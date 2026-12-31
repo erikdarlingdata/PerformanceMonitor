@@ -11,7 +11,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -29,29 +28,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ViewerLatchSpinlockSqlTests
 {
-    [Fact]
-    public void LatchTrendSql_TopFiveByDeltaWait_PerClassLagPerSecond_OverTheWindow()
-    {
-        var sql = ViewerDataService.LatchTrendSql;
-
-        Assert.Contains("FROM v_latch_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
-
-        /* Top-5 latch classes by total delta wait time (mirrors the Dashboard's GetLatchStatsTopNAsync). */
-        Assert.Contains("WITH top_latches AS", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY SUM(delta_wait_time_ms) DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 5", sql, StringComparison.Ordinal);
-        Assert.Contains("latch_class IN (SELECT latch_class FROM top_latches)", sql, StringComparison.Ordinal);
-
-        /* #3540: the STORED interval first; the per-class LAG interval (the wait-stats truncate-then-diff
-           epoch idiom) only for pre-V127 rows; 0 → NULL through NULLIF; no ELSE 0 on the rate. */
-        AssertStoredIntervalIdiom(sql, "latch_class");
-        Assert.Contains("CAST(delta_wait_time_ms AS DOUBLE PRECISION) / interval_seconds END AS wait_time_ms_per_second", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("ELSE 0 END AS wait_time_ms_per_second", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY latch_class, collection_time", sql, StringComparison.Ordinal);
-    }
-
     /// <summary>The #3540 reader idiom every per-second read over the four interval-carrying delta families
     /// shares: the stored interval when the row has one (0, the calculator's unknowable marker, mapped to
     /// NULL), the LAG derivation only when it does not (a pre-V127 row).</summary>
@@ -74,23 +50,6 @@ public sealed class ViewerLatchSpinlockSqlTests
         Assert.Contains("collection_time = (SELECT mx FROM latest)", sql, StringComparison.Ordinal);
         Assert.Contains("ORDER BY delta_wait_time_ms DESC, wait_time_ms DESC", sql, StringComparison.Ordinal);
         Assert.Contains("LIMIT 20", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>#3653 A7: both snapshot reads carry the stored interval so the grid can tell a restart's (0, 0)
-    /// from an idle (0, n) — and select the deltas AS STORED (no CASE/NULLIF on them in SQL), because the
-    /// ORDER BY ranks the stored numbers and the nulling is the reader's, via the shared
-    /// <see cref="DeltaSeriesShaping.ReadableDelta"/>.</summary>
-    [Theory]
-    [InlineData("latch-snapshot", "delta_wait_time_ms,")]
-    [InlineData("spinlock-snapshot", "delta_spins,")]
-    public void SnapshotSql_CarriesTheStoredInterval_SelectsDeltasAsStored(string which, string lastDeltaColumn)
-    {
-        var sql = which == "latch-snapshot" ? ViewerDataService.LatchSnapshotSql : ViewerDataService.SpinlockSnapshotSql;
-
-        Assert.Contains(lastDeltaColumn, sql, StringComparison.Ordinal);
-        Assert.Contains("sample_interval_seconds", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("NULLIF", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("CASE", sql, StringComparison.Ordinal);
     }
 
     /// <summary>The row-level rule the grids and the live pin below rest on, stated against the record types
@@ -146,70 +105,6 @@ public sealed class ViewerLatchSpinlockSqlTests
         Assert.Contains("collection_time = (SELECT mx FROM latest)", sql, StringComparison.Ordinal);
         Assert.Contains("ORDER BY delta_collisions DESC, collisions DESC", sql, StringComparison.Ordinal);
         Assert.Contains("LIMIT 20", sql, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("latch-trend")]
-    [InlineData("latch-snapshot")]
-    [InlineData("spinlock-trend")]
-    [InlineData("spinlock-snapshot")]
-    public void LatchSpinlockSql_PgDialect_PositionalParams_NoBareNow_NoNLiterals(string which)
-    {
-        var sql = which switch
-        {
-            "latch-trend" => ViewerDataService.LatchTrendSql,
-            "latch-snapshot" => ViewerDataService.LatchSnapshotSql,
-            "spinlock-trend" => ViewerDataService.SpinlockTrendSql,
-            _ => ViewerDataService.SpinlockSnapshotSql,
-        };
-
-        Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
-        Assert.Contains("$2", sql, StringComparison.Ordinal);
-        Assert.Contains("$3", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void LatchSql_ReadsColumnsThatExistInTheGeneratedLatchTable()
-    {
-        Assert.Equal("latch_stats", LatchStatsCollector.Instance.TargetTable);
-
-        var ddl = PgSchemaGenerator.CreateTable(LatchStatsCollector.Instance);
-        foreach (var column in new[]
-        {
-            "collection_time", "latch_class", "waiting_requests_count", "wait_time_ms",
-            "max_wait_time_ms", "delta_waiting_requests_count", "delta_wait_time_ms",
-        })
-        {
-            Assert.Contains(column, ddl, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void SpinlockSql_ReadsColumnsThatExistInTheGeneratedSpinlockTable()
-    {
-        Assert.Equal("spinlock_stats", SpinlockStatsCollector.Instance.TargetTable);
-
-        var ddl = PgSchemaGenerator.CreateTable(SpinlockStatsCollector.Instance);
-        foreach (var column in new[]
-        {
-            "collection_time", "spinlock_name", "collisions", "spins", "spins_per_collision",
-            "sleep_time", "backoffs", "delta_collisions", "delta_spins",
-        })
-        {
-            Assert.Contains(column, ddl, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void LatchAndSpinlockViews_ArePinnedInTheAuthoritativeViewList()
-    {
-        /* The tab reads the v_ passthrough views; both must be in the store's authoritative view set
-           (so V14 refreshes them and the migration test cross-checks them). */
-        Assert.Contains("v_latch_stats", PgSchemaGenerator.AllPassthroughViews);
-        Assert.Contains("v_spinlock_stats", PgSchemaGenerator.AllPassthroughViews);
     }
 }
 

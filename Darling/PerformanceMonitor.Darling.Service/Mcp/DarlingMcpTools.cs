@@ -142,9 +142,10 @@ public sealed class DarlingMcpTools
                 ReadScope.NoteLeftOutForTime();
             }
 
-            var storedFindings = anchor is null && !leftOutForTime;
+            var mostlyUnread = analysisService.LastPassMostlyUnread;
+            var storedFindings = anchor is null && !leftOutForTime && !mostlyUnread;
             var persistenceNote = anchor is null
-                ? leftOutForTime ? StageTimeBudget.NotStored : null
+                ? leftOutForTime ? StageTimeBudget.NotStored : mostlyUnread ? CollectionCaveats.NotStored : null
                 : "as_of was supplied, so this analysis ran over a PAST window and is exploratory: the findings below are complete but were NOT written to the store. A finding row carries the time the analysis RAN, and the reads that consume those rows (get_analysis_findings, the viewer's Recommendations tab) treat the newest analysis_time as this server's CURRENT state, so persisting a backdated run would make last week's findings today's headline and would inflate the occurrence stats of any live incident sharing a story path. Re-run without as_of to analyze and persist the present.";
 
             /* #9879: a family the pass's time budget stopped is not a failed read, so it is said beside the collection
@@ -321,6 +322,8 @@ public sealed class DarlingMcpTools
                 ReadScope.NoteLeftOutForTime();
             }
 
+            var engineEdition = await NextToolsEngineEditionAsync(postgres, resolved.ServerId, passEnd.Token, cancellationToken);
+
             /* #3691: collection.Attach returns this very object on a clean pass — same object, same
                serializer call, same bytes — and a JsonObject with collection_caveats appended last otherwise. */
             /* #8569: each finding is serialized once, here, so the packer below can measure it and keep going past one that
@@ -372,7 +375,7 @@ public sealed class DarlingMcpTools
                            renders the lever's CARD and FactRanked the root's objects, and this is the third thing
                            a lever owes a reader — the read that acts on it. Lever-carrying findings therefore move
                            bytes here; a finding with no lever is byte-for-byte what it was. */
-                        next_tools = ToolRecommendations.GetForStoryPath(StoryKeys.ForFinding(f)),
+                        next_tools = ToolRecommendations.GetForStoryPath(StoryKeys.ForFinding(f), engineEdition),
                         incident_id = f.IncidentId,
                         co_fired = CoFiredSummary.OtherTitles(advice?.Headline ?? f.RootFactKey, coFiredTitles),
                         advice = advice is null ? null : new
@@ -418,7 +421,7 @@ public sealed class DarlingMcpTools
                 finding_count = findings.Count,
                 findings_returned = packed.KeptCount,
                 truncated = packed.LeftOut.Count > 0 || packed.TrimmedCount > 0,
-                truncation_note = AnalysisFindingsBudget.TruncationNote(findings.Count, packed, persisted: storedFindings, leftOutForTime: anchor is null && leftOutForTime),
+                truncation_note = AnalysisFindingsBudget.TruncationNote(findings.Count, packed, persisted: storedFindings, leftOutForTime: anchor is null && leftOutForTime, mostlyUnread: anchor is null && mostlyUnread),
                 analysis_time = analysisService.LastAnalysisTime?.ToString("o"),
                 persisted = storedFindings,
                 /* Null on the ordinary unanchored run — nothing needs saying when the answer is the
@@ -498,6 +501,9 @@ public sealed class DarlingMcpTools
                     noticeStart, windowEnd, coverageTable, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken, retentionRemoved: retentionRemoved);
             }
 
+            Task<string> OrAddedLaterAsync(string answer) =>
+                DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, noticeStart, windowEnd, answer, cancellationToken);
+
             /* #8910: a window that ends before the oldest row the store keeps was removed by retention, and an unavailable answer for it
                must not blame collection. Read only for the two unavailable answers below; null when the window sits inside the span. */
             async Task<RetentionBoundary?> RetentionRemovedAsync()
@@ -512,12 +518,12 @@ public sealed class DarlingMcpTools
                and read no fact. A window that straddles the oldest row reads the facts as before. */
             if (anchor is not null && await RetentionRemovedAsync() is { } removedBeforeRead)
             {
-                return McpHelpers.Status(
+                return await OrAddedLaterAsync(McpHelpers.Status(
                     "unavailable",
                     WindowEmptyText.RemovedFactsMessage(resolved.DisplayName, removedBeforeRead),
                     DarlingMcpWindowNotice.AttachToHints(
                         new CollectionCaveatState([], 0).Attach(new { secondary_replica_note = (string?)null, coverage = (object?)null }, McpHelpers.JsonOptions),
-                        await NoticeAsync(emptyAnswer: true, removedBeforeRead)));
+                        await NoticeAsync(emptyAnswer: true, removedBeforeRead))));
             }
 
             /* #8570: with a source, the read collects only the families that source and its scoring need, and each fact of
@@ -558,12 +564,12 @@ public sealed class DarlingMcpTools
                     ? "No facts collected. The collector may not have run yet, or no data exists in the requested time range."
                     : $"No facts were collected in the requested window. {removedWindow.Describe()} This is NOT an all-clear.";
                 var noFactsMessage = secondaryReplicaNote is null ? noFacts : $"{noFacts} {secondaryReplicaNote}";
-                return McpHelpers.Status(
+                return await OrAddedLaterAsync(McpHelpers.Status(
                     "unavailable",
                     collectionCaveat is null ? noFactsMessage : $"{noFactsMessage} COLLECTION CAVEAT: {collectionCaveat}",
                     DarlingMcpWindowNotice.AttachToHints(
                         collection.AttachTimeBudget(collection.Attach(new { secondary_replica_note = secondaryReplicaNote, coverage = coverage?.ToPayload() }, McpHelpers.JsonOptions), McpHelpers.JsonOptions),
-                        await NoticeAsync(emptyAnswer: true, removedWindow)));
+                        await NoticeAsync(emptyAnswer: true, removedWindow))));
             }
 
             if (coverage is null || !coverage.IsObserved)
@@ -575,7 +581,7 @@ public sealed class DarlingMcpTools
                    this is the unavailable envelope, with the count of what COULD be read so a caller
                    after configuration alone knows audit_config still has it. */
                 var removedWindow = await RetentionRemovedAsync();
-                return McpHelpers.Status(
+                return await OrAddedLaterAsync(McpHelpers.Status(
                     "unavailable",
                     (removedWindow is null
                         ? $"The collector observed none of the requested window for {resolved.DisplayName}, so no windowed fact (wait fractions, blocking or deadlock rates) exists to show. "
@@ -585,7 +591,7 @@ public sealed class DarlingMcpTools
                     (collectionCaveat is null ? string.Empty : $" COLLECTION CAVEAT: {collectionCaveat}"),
                     DarlingMcpWindowNotice.AttachToHints(
                         collection.AttachTimeBudget(collection.Attach(new { secondary_replica_note = secondaryReplicaNote, coverage = coverage?.ToPayload() }, McpHelpers.JsonOptions), McpHelpers.JsonOptions),
-                        await NoticeAsync(emptyAnswer: true, removedWindow)));
+                        await NoticeAsync(emptyAnswer: true, removedWindow))));
             }
 
             var filtered = facts.AsEnumerable();
@@ -652,9 +658,11 @@ public sealed class DarlingMcpTools
                (#9140). The cut comes after the window notice so the notice's keys count against the budget. The facts are worst first, so the
                cut drops the mildest, and budget_truncated and budget_note say so. total_facts, shown and coverage count what was scored, not
                what fit. */
+            var sources = filtered.OrderByDescending(f => f.Severity).Select(f => f.Source).ToList();
             return McpResponseBudget.CapArrayInReply(
                 factsReply, "facts", "highest severity first", "facts",
-                _ => "Narrow the read with source or min_severity, or use a shorter hours_back, to see the rest. total_facts and shown count every fact that was scored.",
+                kept => McpResponseBudget.RestRemedy(kept, sources.Count, null, new McpResponseBudget.ReadOnFilter("source", i => sources[i]))
+                    + " total_facts and shown count every fact that was scored.",
                 "budget_truncated", "budget_note");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -893,7 +901,7 @@ public sealed class DarlingMcpTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "audit_config"), Description("Evaluates SQL Server configuration settings against best practices and the server's resources (memory, cores per socket, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns current values, recommended values, and reasoning. Edition is reported for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). Darling also audits PostgreSQL targets. <<GUIDE>> Evaluates SQL Server configuration settings against best practices and the server's resources (memory, cores per socket, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns specific recommendations with current values, recommended values, and reasoning. The payload reports the server's edition for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). For a PostgreSQL target it projects the analysis pass's CONFIG_PG_* setting facts into the same recommendations shape (setting, current_value with unit, status, recommendation; no suggested_value - the recommendation sentence carries the evidence), reports engine in place of edition, and renders checkpoint_timeout / max_wal_size / shared_buffers as not_applicable on Aurora, where the engine manages checkpointing and sizes shared_buffers from the instance's capacity. A row with status ok only states the setting and its value, and advice appears on the rows that fired plus the context settings (checkpoint_timeout, wal_compression, work_mem). get_analysis_facts has each setting's full investigation; get_pg_server_config has the raw snapshot.")]
+    [McpServerTool(Name = "audit_config"), Description("Evaluates SQL Server configuration settings against best practices and the server's resources (memory, logical processors, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns current values, recommended values, and reasoning. Edition is reported for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). Darling also audits PostgreSQL targets. <<GUIDE>> Evaluates SQL Server configuration settings against best practices and the server's resources (memory, logical processors, database footprint). Checks CTFP, MAXDOP, max server memory, and max worker threads. Returns specific recommendations with current values, recommended values, and reasoning. The payload reports the server's edition for context; NO check branches on it (MAXDOP is topology-based, the others are resource-based). A server with fewer than 8 logical processors (vCores on Azure SQL Database) gets no MAXDOP suggestion: suggested_value is null. For a PostgreSQL target it projects the analysis pass's CONFIG_PG_* setting facts into the same recommendations shape (setting, current_value with unit, suggested_value from host memory and workload or null, status, recommendation), reports engine in place of edition, and renders checkpoint_timeout / max_wal_size / shared_buffers as not_applicable on Aurora, where the engine manages checkpointing and the parameter group, or the capacity on Serverless, sets shared_buffers. A row with status ok only states the setting and its value. Advice appears on the rows that fired, on a row that did not fire but is outside its suggested range (status review, with a suggested_value or the reason a change is blocked), and on the context settings (checkpoint_timeout, wal_compression, work_mem). get_analysis_facts has each setting's full investigation; get_pg_server_config has the raw snapshot.")]
     public static async Task<string> AuditConfig(
         DarlingAnalysisService analysisService,
         NpgsqlDataSource postgres,
@@ -917,10 +925,8 @@ public sealed class DarlingMcpTools
                stated in the tool's description so the contract changes once: `engine` in place of `edition`
                (PostgreSQL ships no editions, and the token is the registry's, resolved below); a STRING
                `current_value`, because "random_page_cost 4.0", "shared_buffers 4 GB" and "autovacuum off"
-               are not integers; and NO `suggested_value`, because the right value for a PostgreSQL knob is
-               host- and workload-specific — the advice's remediation sentence carries the evidence and the
-               counter-objective that a bare number would strip, which is exactly what the evidence-first
-               discipline forbids shipping. Investigation is not duplicated here either: get_analysis_facts
+               are not integers; and a `suggested_value` that is null unless PgConfigSizing has the host memory and
+               workload facts to size the setting. Investigation is not duplicated here either: get_analysis_facts
                has each fact's full block, and this payload carries the headline and the remediation.
 
                What it does NOT do: grade anything. Severity is the analysis pass's, read off the fact; the
@@ -935,13 +941,9 @@ public sealed class DarlingMcpTools
             var (_, engineKind) = await DarlingEngineCapability.PostgresTargetFactsAsync(postgres, resolved.ServerId, cancellationToken);
             if (MonitoredEngineKind.IsPostgres(engineKind))
             {
-                /* Coverage discarded for the reason the SQL Server arm states below (#3538 A2): these are
-                   point-in-time settings — the latest row regardless of window — and an hour the collector
-                   missed changes nothing about what the server is configured to. #4192: the narrow read, not
-                   the full collect + detect pass — this tool never touches wait stats, blocking, plan
-                   regression or any of the other families the full pass runs. The scorer IS run inside
-                   CollectConfigAuditFactsAsync (#4206): the status projection below reads fact.Severity,
-                   so facts must arrive scored. */
+                /* #4192: the narrow read, not the full pass. The setting rows are the latest snapshot. The last hour's spill,
+                   checkpoint and read latency facts only size suggested values, and are absent when nothing was observed.
+                   The facts arrive scored (#4206): the status below reads fact.Severity. */
                 var pgFacts = await analysisService.CollectConfigAuditFactsAsync(
                     resolved.ServerId, resolved.ServerName, cancellationToken: cancellationToken);
 
@@ -951,66 +953,7 @@ public sealed class DarlingMcpTools
                    not-applicable arm are the same question asked twice. */
                 var isAurora = MonitoredEngineKind.IsAurora(engineKind);
 
-                /* Filtered by KEY prefix, not by source: the CONFIG_PG_* family lives on THREE sources —
-                   pg_config for the pg_settings reads, pg_memory for the composition check
-                   (CONFIG_PG_MEMORY_OVERCOMMIT), pg_vacuum for the per-table reloption
-                   (CONFIG_PG_AUTOVACUUM_DISABLED) — so a source filter would silently drop the two checks
-                   that are not settings snapshots. Iterated as a LIST rather than through the lookup because
-                   the reloption check is per table and may legitimately repeat its key; ordered by key so
-                   two calls on one server read alike. */
-                var pgRecommendations = pgFacts
-                    .Where(f => f.Key.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal))
-                    .OrderBy(f => f.Key, StringComparer.Ordinal)
-                    .ThenBy(f => f.ObjectName, StringComparer.Ordinal)
-                    .Select(fact =>
-                    {
-                        var advice = FactAdvice.Compose(fact.Key, pgFactsByKey);
-
-                        /* not_applicable comes from the FACT, where the collector stamps BOTH keys on an Aurora
-                           target (max_wal_size since lane 15 / #3728 §A4; checkpoint_timeout since #3868, which
-                           moved the truth into the collector so get_analysis_facts says it too). The
-                           checkpoint_timeout arm below is belt and braces: the fact is stamped since #3868, and
-                           this tool is the surface that guarantees rider 1 of Erik's ruling — it RENDERS the
-                           setting with a recommendation whose composed context sentence says "tune it with
-                           max_wal_size", which on Aurora sends an operator to a knob the storage layer ignores.
-                           One read of an already-true flag costs nothing and keeps the guarantee stated where
-                           it is made. */
-                        var notApplicable = fact.Metadata.GetValueOrDefault("not_applicable") > 0
-                            || (isAurora && fact.Key == PgTargetFactKeys.ConfigCheckpointTimeout);
-
-                        var settingName = PgTargetFactKeys.ConfigPgSettingName(fact.Key) ?? fact.Key;
-                        var currentValue = FormatConfigPgValue(fact);
-
-                        return new PgConfigRecommendation(
-                            Setting: settingName,
-                            FactKey: fact.Key,
-                            CurrentValue: currentValue,
-                            Status: notApplicable ? "not_applicable"
-                                : fact.Severity >= 0.5 ? "warning"
-                                : fact.Severity > 0 ? "review"
-                                : "ok",
-                            /* #7447: a row at severity 0 states the setting and its value in plain words, because most
-                               advice blocks are written for the fired case and would say something false beside a healthy
-                               value. The three context-by-design blocks, the not_applicable rows and every fired row keep
-                               their advice, joined with a full stop. max_wal_size needs no special case: lane 15 composed
-                               the not-applicable sentence INTO its advice block. checkpoint_timeout's block is the base-0
-                               context one ("tune it with max_wal_size"), which has no Aurora arm, so the sentence is
-                               appended here, where the headline still states the value the parameter group holds and the
-                               rider says who actually decides it. The discriminator is the KEY, not the stamp: #3868
-                               stamped the fact, so "unstamped" would have silently stopped appending the one sentence
-                               rider 1 exists to guarantee. */
-                            Recommendation: PgConfigAuditText.Compose(
-                                fact, settingName, currentValue, advice, notApplicable,
-                                isAuroraCheckpointTimeout: notApplicable && fact.Key == PgTargetFactKeys.ConfigCheckpointTimeout),
-                            /* The fact's own lineage stamp, passed through: 0 = the bar was chosen, not
-                               measured; 1 = measured against the dogfood PostgreSQL fleet. ABSENT (null) is
-                               the config family's normal case and means neither — the bar IS PostgreSQL's own
-                               shipped default, so there is no chosen number to disclose (PgTargetScorer.Config
-                               says exactly this in its class summary). */
-                            ThresholdLineage: fact.Metadata.TryGetValue("threshold_lineage", out var lineage) ? lineage : null,
-                            ObjectName: fact.ObjectName);
-                    })
-                    .ToList();
+                var pgRecommendations = PgConfigAuditRows.Build(pgFacts, isAurora);
 
                 if (pgRecommendations.Count == 0)
                 {
@@ -1036,17 +979,19 @@ public sealed class DarlingMcpTools
                 return JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
-                    engine = isAurora ? MonitoredEngineKind.AuroraPostgres : MonitoredEngineKind.IsAzurePostgres(engineKind) ? MonitoredEngineKind.AzurePostgres : MonitoredEngineKind.Postgres,
+                    engine = MonitoredEngineKind.PostgresKindOf(engineKind),
                     total_physical_memory_mb = hostMemoryMb,
                     summary = new
                     {
                         /* not_applicable rows are counted on their own line and EXCLUDED here (rider 1): a
                            knob the engine does not consult was not checked, and folding it into the checked
                            count would inflate the audit's own idea of how much it looked at. */
-                        settings_checked = pgRecommendations.Count(r => r.Status != "not_applicable"),
+                        settings_checked = pgRecommendations.Count(r => r.Status is not ("not_applicable" or "unknown")),
                         warnings = pgRecommendations.Count(r => r.Status == "warning"),
                         needs_review = pgRecommendations.Count(r => r.Status == "review"),
-                        not_applicable = pgRecommendations.Count(r => r.Status == "not_applicable")
+                        not_applicable = pgRecommendations.Count(r => r.Status == "not_applicable"),
+                        /* The monitoring login or its database overrides the setting, so the server value is not known. */
+                        unknown = pgRecommendations.Count(r => r.Status == "unknown")
                     },
                     recommendations = pgRecommendations.Select(r => r.ToPayload()).ToList()
                 }, McpHelpers.JsonOptions);
@@ -1073,104 +1018,7 @@ public sealed class DarlingMcpTools
             var propertiesRow = await DarlingDataReader.GetLatestServerPropertiesAsync(postgres, resolved.ServerId, cancellationToken);
             var (editionName, editionNote) = AuditEditionLabel(propertiesRow?.Edition, edition);
             totalMemoryMb = AuditPhysicalMemoryMb(totalMemoryMb, propertiesRow);
-            /* The recommended MAXDOP follows the cores per socket the SERVER_HARDWARE fact carries. On an Azure SQL Database the fact carries its vCores instead, because the stored
-               cores_per_socket is the host's (see FactRemediation.MaxdopBasisFrom). */
-            var maxdopBasis = FactRemediation.MaxdopBasisFrom(factsByKey);
-
-            var recommendations = new List<ConfigRecommendation>();
-
-            // CTFP audit
-            if (factsByKey.TryGetValue("CONFIG_CTFP", out var ctfpFact))
-            {
-                var ctfp = (int)ctfpFact.Value;
-
-                if (ctfp <= 5)
-                {
-                    recommendations.Add(new("cost threshold for parallelism", ctfp, 50, "warning",
-                        $"CTFP is at the default ({ctfp}). Most OLTP workloads benefit from 50. " +
-                        "A low CTFP causes excessive parallelism for trivial queries, wasting worker threads and causing CXPACKET waits."));
-                }
-                else if (ctfp < 25)
-                {
-                    recommendations.Add(new("cost threshold for parallelism", ctfp, 50, "review",
-                        $"CTFP ({ctfp}) is low. Consider raising to 50 unless you have a specific reason for this value."));
-                }
-                else if (ctfp > 100)
-                {
-                    recommendations.Add(new("cost threshold for parallelism", ctfp, 50, "review",
-                        $"CTFP ({ctfp}) is unusually high. This forces serial execution for many queries that would benefit from parallelism. " +
-                        "Review whether this was set intentionally. Consider 50 as a starting point."));
-                }
-                else
-                {
-                    recommendations.Add(new("cost threshold for parallelism", ctfp, ctfp, "ok",
-                        $"CTFP ({ctfp}) is in a reasonable range."));
-                }
-            }
-
-            // MAXDOP audit — topology-based (min(cores-per-socket, 8); min(vCores, 8) on an Azure SQL Database), NOT edition-based.
-            if (factsByKey.TryGetValue("CONFIG_MAXDOP", out var maxdopFact))
-            {
-                var maxdop = (int)maxdopFact.Value;
-                var recommended = (int)FactRemediation.RecommendedMaxdop(maxdopBasis.Cores);
-
-                if (maxdop == 0)
-                {
-                    recommendations.Add(new("max degree of parallelism", maxdop, recommended, "warning",
-                        ConfigAuditGuidance.MaxdopUnlimitedMessage(recommended, maxdopBasis)));
-                }
-                else if (maxdop == 1 && recommended > 1)
-                {
-                    recommendations.Add(new("max degree of parallelism", maxdop, recommended, "review",
-                        $"MAXDOP 1 forces every query serial. Large analytical queries, index rebuilds, and DBCC operations " +
-                        $"will be significantly slower. Consider {recommended} unless this was set to fix a specific parallelism problem."));
-                }
-                else if (maxdop > recommended)
-                {
-                    recommendations.Add(new("max degree of parallelism", maxdop, recommended, "review",
-                        ConfigAuditGuidance.MaxdopAboveMessage(maxdop, recommended, maxdopBasis)));
-                }
-                else
-                {
-                    recommendations.Add(new("max degree of parallelism", maxdop, maxdop, "ok",
-                        $"MAXDOP {maxdop} is within the topology-based guidance (≤ {recommended})."));
-                }
-            }
-
-            // Max memory audit
-            if (factsByKey.TryGetValue("CONFIG_MAX_MEMORY_MB", out var maxMemFact))
-            {
-                var maxMemory = (int)maxMemFact.Value;
-
-                /* #7400: one shared reserve (never more than half of RAM), so a server under 4 GB no longer gets a negative
-                   suggestion, and the text states the reserve it used. */
-                var memAudit = ConfigAuditGuidance.AuditMaxMemory(maxMemory, totalMemoryMb);
-                recommendations.Add(new("max server memory (MB)", maxMemory, memAudit.Suggested, memAudit.Status, memAudit.Message));
-            }
-
-            // Max worker threads audit
-            if (factsByKey.TryGetValue("CONFIG_MAX_WORKER_THREADS", out var mwtFact))
-            {
-                var mwt = (int)mwtFact.Value;
-
-                if (mwt == 0)
-                {
-                    recommendations.Add(new("max worker threads", mwt, 0, "ok",
-                        "Max worker threads is 0 (auto-configured by SQL Server). This is the recommended setting " +
-                        "for most workloads. SQL Server calculates the optimal value based on the number of processors."));
-                }
-                else if (mwt < 256)
-                {
-                    recommendations.Add(new("max worker threads", mwt, 0, "review",
-                        $"Max worker threads is set to {mwt}, which is low. Unless this was set to diagnose a specific " +
-                        "thread exhaustion issue, consider resetting to 0 (auto) and addressing the root cause of thread pressure instead."));
-                }
-                else
-                {
-                    recommendations.Add(new("max worker threads", mwt, 0, "ok",
-                        $"Max worker threads is set to {mwt}. If this was explicitly configured, ensure it was for a documented reason."));
-                }
-            }
+            var recommendations = ConfigAudit.Build(factsByKey, totalMemoryMb);
 
             if (recommendations.Count == 0)
             {
@@ -1213,6 +1061,21 @@ public sealed class DarlingMcpTools
         }
     }
 
+    /// <summary>The edition <c>next_tools</c> is built for (#13347). A read the pass's end stops answers unknown, and the caller's own
+    /// cancellation still leaves the tool.</summary>
+    private static async Task<int> NextToolsEngineEditionAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken passEnd, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await DarlingEngineCapability.EngineEditionAsync(postgres, serverId, passEnd);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return CollectorEngineCapability.UnknownEngineEdition;
+        }
+    }
+
     /// <summary>
     /// The <c>edition</c> word audit_config echoes, from <see cref="CollectorEngineCapability.DescribeEngineEdition"/>'s table that every
     /// other surface uses. <c>0</c> stays "Unknown": it is the absence of a probed edition, and the shared table would render
@@ -1247,90 +1110,6 @@ public sealed class DarlingMcpTools
         return label == "Unknown"
             ? (label, "No server properties snapshot holds the Edition string yet, and the engine edition is unknown.")
             : (label, "This is the engine edition, not the SKU: no server properties snapshot holds the Edition string yet, and engine edition 3 covers Enterprise, Developer and Evaluation alike.");
-    }
-
-    /// <summary>
-    /// A <c>CONFIG_PG_*</c> value with its unit, keyed off the FACT KEY: a magnitude heuristic would call a 1 GB <c>work_mem</c> a boolean.
-    /// <para>Two inversions. <c>CONFIG_PG_AUTOVACUUM_OFF</c> is a FINDING flag, so 1 means <c>autovacuum</c> is <c>off</c>.
-    /// <c>CONFIG_PG_AUTOVACUUM_DISABLED</c>'s value is the table's backlog RATIO, not its reloption,
-    /// so the row states <c>off</c> and the ratio stays in the advice.</para>
-    /// <para>Renders the same shapes as <c>PgTargetAdvice</c>'s private <c>Knob*</c> formatters, so a value reads alike in both.</para>
-    /// </summary>
-    private static string FormatConfigPgValue(Fact fact) => fact.Key switch
-    {
-        /* Megabyte-valued facts: the collector divides bytes down to MB (ToMb) before scoring. */
-        PgTargetFactKeys.ConfigSharedBuffers
-            or PgTargetFactKeys.ConfigMaxWalSize
-            or PgTargetFactKeys.ConfigEffectiveCacheSize
-            or PgTargetFactKeys.ConfigWorkMem
-            or PgTargetFactKeys.ConfigMaintWorkMem
-            => FormatConfigPgMb(fact.Value),
-
-        /* Seconds, as the collector stores checkpoint_timeout (ms / 1000). */
-        PgTargetFactKeys.ConfigCheckpointTimeout => FormatConfigPgSeconds(fact.Value),
-
-        /* Booleans, as the setting spells itself. */
-        PgTargetFactKeys.ConfigTrackIoTiming
-            or PgTargetFactKeys.ConfigWalCompression
-            => fact.Value > 0 ? "on" : "off",
-
-        /* The two inversions from the summary above. */
-        PgTargetFactKeys.ConfigAutovacuumOff => fact.Value > 0 ? "off" : "on",
-        PgTargetFactKeys.ConfigAutovacuumDisabled => "off",
-
-        /* Counts. */
-        PgTargetFactKeys.ConfigMaxConnections
-            or PgTargetFactKeys.ConfigSuperuserReserved
-            or PgTargetFactKeys.ConfigReservedConnections
-            => fact.Value.ToString("#,0", CultureInfo.InvariantCulture),
-
-        /* Presence, not a value: the extension is either in shared_preload_libraries or it is not. */
-        PgTargetFactKeys.ConfigStatStatementsMissing
-            => fact.Value > 0 ? "not loaded" : "loaded",
-
-        /* The evicting hours out of the last six. */
-        PgTargetFactKeys.ConfigStatStatementsEviction
-            => fact.Value.ToString("0", CultureInfo.InvariantCulture) + " of " + EvictionFinding.WindowHours + " hours",
-
-        /* #12094: how many settings wait for a restart. */
-        PgTargetFactKeys.PendingRestart
-            => fact.Value.ToString("#,0", CultureInfo.InvariantCulture) + (fact.Value == 1 ? " setting" : " settings"),
-
-        /* #12191: the fact's value is shared_buffers, and it exists only when huge_pages_status is off. */
-        PgTargetFactKeys.ConfigHugePages
-            => "off (shared_buffers " + FormatConfigPgMb(fact.Value) + ")",
-
-        /* A ratio of the configured worst case to the host's physical memory — stated as what it divides, so
-           1.4 cannot be read as 1.4 GB. */
-        PgTargetFactKeys.ConfigMemoryOvercommit
-            => fact.Value.ToString("0.0", CultureInfo.InvariantCulture) + "\u00d7 host memory",
-
-        /* Planner cost ratios and anything else this build has not classified: one decimal, no unit to
-           invent. random_page_cost 4.0 is the shipped default and reads as the planner writes it. */
-        _ => fact.Value.ToString("0.0", CultureInfo.InvariantCulture),
-    };
-
-    /// <summary>Megabytes as an operator would write them: whole GB when whole, else MB — the shape
-    /// <c>PgTargetAdvice</c>'s <c>KnobMb</c> renders inside an advice sentence, so one value does not read two
-    /// ways across the two surfaces.</summary>
-    private static string FormatConfigPgMb(double mb)
-    {
-        if (mb >= 1024 && mb % 1024 == 0)
-            return (mb / 1024).ToString("0", CultureInfo.InvariantCulture) + " GB";
-        if (mb >= 1024)
-            return (mb / 1024).ToString("0.#", CultureInfo.InvariantCulture) + " GB";
-        if (mb >= 1 || mb == 0)
-            return mb.ToString("0.#", CultureInfo.InvariantCulture) + " MB";
-        return (mb * 1024).ToString("0.#", CultureInfo.InvariantCulture) + " kB";
-    }
-
-    /// <summary>Seconds in the unit the operator set them in: hours or minutes when whole, else seconds
-    /// (<c>KnobSeconds</c>'s shape, for the same reason).</summary>
-    private static string FormatConfigPgSeconds(double seconds)
-    {
-        if (seconds >= 3600 && seconds % 3600 == 0) return (seconds / 3600).ToString("0", CultureInfo.InvariantCulture) + " h";
-        if (seconds >= 60 && seconds % 60 == 0) return (seconds / 60).ToString("0", CultureInfo.InvariantCulture) + " min";
-        return seconds.ToString("0.#", CultureInfo.InvariantCulture) + " s";
     }
 
     /// <summary>
@@ -1981,9 +1760,9 @@ internal static class ToolRecommendations
         ["DEADLOCKS"] =
         [
             new("get_deadlocks", "Get recent deadlock events with victim info"),
-            new("get_deadlock_detail", "Get full deadlock graph XML for deep analysis"),
-            new("get_deadlock_trend", "Track deadlock frequency over time")
+            new("get_deadlock_detail", "Get full deadlock graph XML for deep analysis")
         ],
+        /* #12816: no get_deadlock_trend in the row above, because /core's tool set is full. It counts the events get_deadlocks lists. */
         ["SCH_M"] =
         [
             new("get_waiting_tasks", "See what's waiting on schema locks"),
@@ -2218,8 +1997,8 @@ internal static class ToolRecommendations
         ],
         ["PAGELATCH_UP"] =
         [
-            new("get_tempdb_trend", "Check tempdb allocation pressure behind the UP-mode waits"),
-            new("get_active_queries", "See the allocation page the waits sit on", new() { ["wait_type"] = "PAGELATCH_UP" }),
+            new("get_active_queries", "See the database and page the waits sit on: wait_resource starts with the database id, 2 is tempdb", new() { ["wait_type"] = "PAGELATCH_UP" }),
+            new("get_tempdb_trend", "Check tempdb allocation pressure when the pages are in tempdb"),
             new("get_wait_trend", "Track the PAGELATCH_UP wait over time", new() { ["wait_type"] = "PAGELATCH_UP" })
         ],
         ["MISSING_INDEX"] =
@@ -2235,9 +2014,9 @@ internal static class ToolRecommendations
         ],
         ["PLAN_CACHE_BLOAT"] =
         [
-            new("get_plan_cache_bloat", "See single-use plan counts and size by database"),
+            new("get_plan_cache_bloat", "See single-use plan counts and size by plan type"),
             new("get_memory_clerks", "See how much memory the plan cache clerks hold"),
-            new("audit_config", "Check the optimize for ad hoc workloads setting")
+            new("get_server_config", "Check the optimize for ad hoc workloads setting")
         ],
         ["CONFIG_MAXDOP"] =
         [
@@ -2321,7 +2100,7 @@ internal static class ToolRecommendations
     /// rather than splitting the rendered path (item 4), and the levers put their own reads into <c>next_tools</c> (item 5), which
     /// moves bytes on every finding carrying a lever, here a <c>CONFIG_PG_*</c> knob on a PostgreSQL chain.
     /// </summary>
-    public static List<object> GetForStoryPath(StoryKeys keys)
+    public static List<object> GetForStoryPath(StoryKeys keys, int engineEdition = CollectorEngineCapability.UnknownEngineEdition)
     {
         ArgumentNullException.ThrowIfNull(keys);
         var factKeys = keys.All;
@@ -2359,6 +2138,7 @@ internal static class ToolRecommendations
 
             foreach (var rec in recommendations)
             {
+                if (!ToolEngineCapability.CanHaveData(rec.Tool, engineEdition)) continue;
                 if (!seen.Add(rec.Tool)) continue;
 
                 if (rec.SuggestedParams != null && rec.SuggestedParams.Count > 0)
@@ -2384,6 +2164,9 @@ internal static class ToolRecommendations
         return result;
     }
 
+    /// <summary>The fact keys this table answers for.</summary>
+    internal static IReadOnlyCollection<string> FactKeys => ByFactKey.Keys;
+
     /// <summary>Every distinct tool name this table's <c>next_tools</c> can name, SQL Server keys only (#3898
     /// D7) — the <c>/core</c> profile's closure computation reads this instead of re-walking <see cref="ByFactKey"/>
     /// by hand, so a lane that adds a fact-key row here widens <c>/core</c> automatically. Ordinal, deduplicated,
@@ -2400,49 +2183,3 @@ internal record ToolRecommendation(
     string Tool,
     string Reason,
     Dictionary<string, string>? SuggestedParams = null);
-
-internal record ConfigRecommendation(
-    string Setting,
-    int CurrentValue,
-    int SuggestedValue,
-    string Status,
-    string Recommendation);
-
-/// <summary>
-/// One row of <c>audit_config</c>'s PostgreSQL projection (#3691). Separate from <see cref="ConfigRecommendation"/> so the SQL Server
-/// arm's payload stays byte-identical.
-/// </summary>
-internal record PgConfigRecommendation(
-    string Setting,
-    string FactKey,
-    string CurrentValue,
-    string Status,
-    string Recommendation,
-    double? ThresholdLineage,
-    string? ObjectName)
-{
-    /// <summary>The serialized row. <c>object_name</c> is OMITTED, not null, for the server-level settings:
-    /// a null table name on a <c>shared_buffers</c> row invites a reader to wonder which table it meant, and
-    /// the two arms below are the whole reason this is a record with a payload method rather than an
-    /// anonymous type in the tool body.</summary>
-    public object ToPayload() => ObjectName is null
-        ? new
-        {
-            setting = Setting,
-            fact_key = FactKey,
-            current_value = CurrentValue,
-            status = Status,
-            recommendation = Recommendation,
-            threshold_lineage = ThresholdLineage
-        }
-        : new
-        {
-            setting = Setting,
-            fact_key = FactKey,
-            current_value = CurrentValue,
-            status = Status,
-            recommendation = Recommendation,
-            threshold_lineage = ThresholdLineage,
-            object_name = ObjectName
-        };
-}

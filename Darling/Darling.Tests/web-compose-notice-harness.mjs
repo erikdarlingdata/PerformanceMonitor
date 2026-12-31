@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const [jsDir, scenarioPath] = process.argv.slice(-2);
 const scenario = JSON.parse(fs.readFileSync(scenarioPath, "utf8"));
@@ -106,13 +107,13 @@ try {
 const root = new FakeNode("main");
 await compose.renderComposedInto(root, scenario.panel, scenario.scope);
 // Let the run and the mount settle (each is a few promise hops).
-for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 0));
+await turns(50);
 
-const strips = (kind) => {
+const texts = (className) => {
   const found = [];
   const walk = (n) => {
     if (!n || typeof n !== "object") return;
-    if (n.className === "strip " + kind) found.push(n.textContent);
+    if (n.className === className) found.push(n.textContent);
     n.children.forEach(walk);
   };
   walk(root);
@@ -121,7 +122,8 @@ const strips = (kind) => {
 
 console.log(JSON.stringify({
   fetches,
-  notices: strips("notice"),
-  errors: strips("error"),
+  notices: texts("strip notice"),
+  errors: texts("strip error"),
+  notes: texts("chart-note"),
   rejections,
 }));

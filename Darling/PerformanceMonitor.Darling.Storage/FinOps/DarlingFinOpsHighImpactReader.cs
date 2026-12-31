@@ -8,9 +8,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
@@ -32,15 +34,23 @@ public sealed class HighImpactQuery
     /// raw rows begin, #10095). A measured zero stays zero. The scorer ranks a null as zero.</summary>
     public decimal? PeakMemoryMb { get; set; }
 
+    /// <summary>#13749: the totals of every hash of the window, set by a read that returns only the rows the scorer can keep.</summary>
+    public HighImpactTotals? WindowTotals { get; private set; }
+    public void SetWindowTotals(HighImpactTotals? totals) => WindowTotals = totals;
+
+    /// <summary>True when <see cref="PeakMemoryMb"/> was read from the hash's last hour, outside the grant span. The statements rank such a hash as 0 on memory.</summary>
+    internal bool GrantIsProbed { get; set; }
+
     /// <summary>The hash's last hour with an execution in the window, when the candidate statement measured it (the hourly route, #10095).
     /// The sample lookup reads that hour for a hash with no text or plan in the grant span.</summary>
     public DateTime? LastHourUtc { get; set; }
-    public decimal CpuShare { get; set; }
-    public decimal DurationShare { get; set; }
-    public decimal ReadsShare { get; set; }
-    public decimal WritesShare { get; set; }
-    public decimal MemoryShare { get; set; }
-    public decimal ExecutionsShare { get; set; }
+    /// <summary>Each share is of the window's total over every hash (#13749), null when that total is zero or unread.</summary>
+    public decimal? CpuShare { get; set; }
+    public decimal? DurationShare { get; set; }
+    public decimal? ReadsShare { get; set; }
+    public decimal? WritesShare { get; set; }
+    public decimal? MemoryShare { get; set; }
+    public decimal? ExecutionsShare { get; set; }
     public int ImpactScore { get; set; }
     public string SampleQueryText { get; set; } = "";
     public string FullQueryText { get; set; } = "";
@@ -57,7 +67,7 @@ public static class DarlingFinOpsHighImpactReader
     /// <see cref="HighImpactScorer"/>. Text and plan are looked up for kept rows only (#6803). $1 server, $2 cutoff, $3 keep
     /// count, $4 grant span start. The memory grant is read in the same pass from the newest <see cref="GrantSpanHours"/>
     /// hours (#11262). A hash with no row there ranks 0 and, if kept, probes its own last hour, NULL when none. Ties on time
-    /// and CPU delta take the largest grant.
+    /// and CPU delta take the largest grant. A statement with an empty or zero hash (#13865) is in no row and no total.
     /// </summary>
     public const string HighImpactQueriesSql = $@"
 WITH per_database AS
@@ -86,7 +96,7 @@ WITH per_database AS
     FROM collect.query_stats
     WHERE server_id = $1
     AND   collection_time >= $2
-    AND   query_hash IS NOT NULL AND query_hash != ''
+    AND   query_hash IS NOT NULL AND query_hash != '' AND query_hash != '0x0000000000000000'
     AND   delta_execution_count > 0
     AND   {TimescaleSupport.IntervalHonestSourceFilter}
     GROUP BY query_hash, database_name
@@ -124,6 +134,17 @@ ranked AS
            ROW_NUMBER() OVER (ORDER BY GREATEST(COALESCE(h.newest[4], 0), 0) DESC, h.total_worker_time DESC, h.query_hash) AS memory_rank,
            ROW_NUMBER() OVER (ORDER BY h.total_executions DESC, h.total_worker_time DESC, h.query_hash) AS executions_rank
     FROM per_hash AS h
+),
+totals AS
+(
+    -- #13749: the totals of every hash of the window, the denominators of the shares.
+    SELECT SUM(total_worker_time) AS all_worker_time,
+           SUM(total_elapsed_time) AS all_elapsed_time,
+           SUM(total_reads) AS all_reads,
+           SUM(total_writes) AS all_writes,
+           SUM(total_executions) AS all_executions,
+           SUM(NULLIF(newest[4], -1)) AS all_grant_kb
+    FROM ranked
 )
 SELECT
     r.query_hash,
@@ -136,8 +157,17 @@ SELECT
     -- NULL when no grant was read: the picked row carries none (the -1 of the array), or the hash has no row in the grant span and its
     -- last hour holds none. A grant of zero is a measurement and reads 0.
     CASE WHEN r.newest IS NOT NULL THEN NULLIF(r.newest[4], -1) ELSE o.max_grant_kb END / 1024.0 AS peak_memory_mb,
-    r.database_count
+    r.database_count,
+    t.all_worker_time / 1000.0 AS all_cpu_ms,
+    t.all_elapsed_time / 1000.0 AS all_duration_ms,
+    t.all_reads,
+    t.all_writes,
+    t.all_executions,
+    -- The grants read: every hash with a row in the grant span. The reader adds the probed grant of a kept hash with none.
+    t.all_grant_kb / 1024.0 AS all_memory_mb,
+    o.max_grant_kb / 1024.0 AS probed_memory_mb
 FROM ranked AS r
+CROSS JOIN totals AS t
 -- #11262: a KEPT hash with no row in the grant span (a window longer than the span) reads its last hour alone (one chunk, the batches of
 -- one hour), with the same row rule and order as the pass above. At most one probe per kept hash, and none for any other hash.
 LEFT JOIN LATERAL
@@ -200,7 +230,7 @@ ORDER BY r.total_worker_time DESC, r.query_hash";
     }
 
     /// <summary>
-    /// <see cref="HighImpactQueriesSql"/> over the hourly rollup (#10095), plus a tenth column, the hash's last hour. $4 is the
+    /// <see cref="HighImpactQueriesSql"/> over the hourly rollup (#10095), with the hash's last hour as its tenth column. $4 is the
     /// first rollup hour, $5 the rollup ceiling, $6 the grant pass start. Rollup buckets cover [$4, $5) and raw rows the rest,
     /// with no overlap. Differences from raw: a kept bucket adds its no-delta samples too, the window reaches as far back as
     /// the rollup, a hash with no grant row in the span ranks 0 (grant NULL if raw lacks its last hour, not zero), and ties
@@ -254,7 +284,7 @@ span_head AS
     WHERE server_id = $1
     AND   collection_time >= $6
     AND   collection_time <  LEAST(date_trunc('hour', $6) + INTERVAL '1 hour', $7)
-    AND   query_hash IS NOT NULL AND query_hash != ''
+    AND   query_hash IS NOT NULL AND query_hash != '' AND query_hash != '0x0000000000000000'
     AND   delta_execution_count > 0
     AND   {TimescaleSupport.IntervalHonestSourceFilter}
     GROUP BY query_hash
@@ -298,7 +328,7 @@ WITH recent AS MATERIALIZED
     FROM collect.query_stats
     WHERE server_id = $1
     AND   collection_time >= {recentFloor}
-    AND   query_hash IS NOT NULL AND query_hash != ''
+    AND   query_hash IS NOT NULL AND query_hash != '' AND query_hash != '0x0000000000000000'
     AND   delta_execution_count > 0
     AND   {TimescaleSupport.IntervalHonestSourceFilter}
     GROUP BY query_hash, database_name
@@ -311,7 +341,7 @@ parts AS
     FROM {route.RelationSql}
     WHERE f.server_id = $1
     AND   f.bucket >= $4{RollupCoverage.HourlyCeilingClause(5)}
-    AND   f.query_hash IS NOT NULL AND f.query_hash != ''
+    AND   f.query_hash IS NOT NULL AND f.query_hash != '' AND f.query_hash != '0x0000000000000000'
     AND   f.execution_count_max > 0
 
     UNION ALL
@@ -322,7 +352,7 @@ parts AS
     WHERE server_id = $1
     AND   collection_time >= $2
     AND   collection_time <  $4
-    AND   query_hash IS NOT NULL AND query_hash != ''
+    AND   query_hash IS NOT NULL AND query_hash != '' AND query_hash != '0x0000000000000000'
     AND   delta_execution_count > 0
     AND   {TimescaleSupport.IntervalHonestSourceFilter}
 
@@ -368,10 +398,21 @@ grants AS
 ),
 ranked AS MATERIALIZED
 (
-    -- Every hash of the window with its grant span reading, built once: the six picks below each read it.
+    -- Every hash of the window with its grant span reading, built once: the totals and the six picks below read it.
     SELECT h.*, g.newest
     FROM per_hash AS h
     LEFT JOIN grants AS g ON g.query_hash = h.query_hash
+),
+totals AS
+(
+    -- #13749: the totals of every hash of the window, the denominators of the shares.
+    SELECT SUM(total_worker_time) AS all_worker_time,
+           SUM(total_elapsed_time) AS all_elapsed_time,
+           SUM(total_reads) AS all_reads,
+           SUM(total_writes) AS all_writes,
+           SUM(total_executions) AS all_executions,
+           SUM(NULLIF(newest[4], -1)) AS all_grant_kb
+    FROM ranked
 ),
 kept AS MATERIALIZED
 (
@@ -409,8 +450,17 @@ SELECT
     -- A grant of zero is a measurement and reads 0.
     CASE WHEN k.newest IS NOT NULL THEN NULLIF(k.newest[4], -1) ELSE o.max_grant_kb END / 1024.0 AS peak_memory_mb,
     k.database_count,
-    k.last_hour
+    k.last_hour,
+    t.all_worker_time / 1000.0 AS all_cpu_ms,
+    t.all_elapsed_time / 1000.0 AS all_duration_ms,
+    t.all_reads,
+    t.all_writes,
+    t.all_executions,
+    -- The grants read: every hash with a row in the grant span. The reader adds the probed grant of a kept hash with none.
+    t.all_grant_kb / 1024.0 AS all_memory_mb,
+    o.max_grant_kb / 1024.0 AS probed_memory_mb
 FROM kept AS k
+CROSS JOIN totals AS t
 -- A kept hash with no row in the grant span: its newest row is in its last hour of the window, so the probe reads that hour alone
 -- (one chunk, the batches of one hour), with the raw statement's row rule and order. At most one probe per kept hash.
 LEFT JOIN LATERAL
@@ -711,20 +761,94 @@ ORDER BY d.position";
         CancellationToken cancellationToken, int topN = 10)
     {
         var cutoff = cutoffUtc;
-        var rows = await ReadRoutedCandidatesAsync(dataSource, serverId, cutoff, topN, commandTimeoutSeconds, route, nowUtc, cancellationToken);
+        var samples = new Dictionary<string, HighImpactQuery>(StringComparer.Ordinal);
+        DateTime? pickCeiling = null;
+        var ceilingResolved = false;
+        var limit = TopFill.FirstCandidates(topN);
+        var lookedUp = topN;
+        for (var round = 1; ; round++)
+        {
+            var rows = await ReadRoutedCandidatesAsync(dataSource, serverId, cutoff, limit, commandTimeoutSeconds, route, nowUtc, cancellationToken);
+            List<HighImpactQuery> kept;
+            int fewest;
+            while (true)
+            {
+                (kept, fewest) = HighImpactPlaces.Cut(rows, s_measures, IsWaitFor, limit, topN);
+                var unread = HighImpactPlaces.Cut(rows, s_measures, IsWaitFor, limit, lookedUp).Kept.Where(r => !samples.ContainsKey(r.QueryHash)).ToList();
+                if (unread.Count == 0) break;
 
-        var kept = HighImpactScorer.Score(rows, topN);
-        if (kept.Count == 0)
-            return kept;
+                /* The text and plan lookups run for rows with a place only (#6803), over the sample span (#10095). #13836: a WAITFOR among them
+                   gives its places away. Each pass that finds one looks up twice as many places, so a run of them costs a few lookups, not one each. */
+                if (!ceilingResolved)
+                {
+                    pickCeiling = await ResolvePickRollupCeilingAsync(dataSource, route, SpanStart(cutoff, nowUtc), commandTimeoutSeconds, cancellationToken);
+                    ceilingResolved = true;
+                }
 
-        /* The text and plan lookups run for the kept rows only (#6803), over the sample span (#10095). */
-        var pickCeiling = await ResolvePickRollupCeilingAsync(dataSource, route, SpanStart(cutoff, nowUtc), commandTimeoutSeconds, cancellationToken);
-        await using var lookup = dataSource.CreateCommand(SampleLookupSqlFor(pickCeiling));
+                await ReadSamplesAsync(dataSource, serverId, cutoff, nowUtc, unread, pickCeiling, commandTimeoutSeconds, cancellationToken);
+                foreach (var row in unread) samples[row.QueryHash] = row;
+                if (!unread.Exists(IsWaitFor)) break;
+                lookedUp = Math.Max(lookedUp * 2, TopFill.FirstCandidates(topN));
+            }
+
+            if (TopFill.NextCandidates(topN, round, limit, fewest, rows.Count) is int next)
+            {
+                limit = next;
+                continue;
+            }
+
+            foreach (var row in kept)
+            {
+                var sample = samples[row.QueryHash];
+                row.SampleQueryText = sample.SampleQueryText;
+                row.FullQueryText = sample.FullQueryText;
+                row.QueryPlanXml = sample.QueryPlanXml;
+            }
+
+            LeaveOutOfTotals(rows, kept, IsWaitFor);
+            /* The cut has picked the hashes. It ranks a grant from before the grant span as none, and a second pick by that grant could drop the
+               hash that leads the memory measure. */
+            return HighImpactScorer.Score(kept, kept.Count);
+        }
+
+        bool IsWaitFor(HighImpactQuery row) => samples.TryGetValue(row.QueryHash, out var sample) && WaitForText.StartsWithWaitFor(sample.FullQueryText);
+    }
+
+    /* The orders of the statements' six ranks. The rows arrive with more CPU first, then by hash, which breaks each tie as the ranks do. */
+    private static readonly Func<HighImpactQuery, decimal>[] s_measures =
+    [
+        r => r.TotalCpuMs, r => r.TotalDurationMs, r => r.TotalReads, r => r.TotalWrites, r => r.GrantIsProbed ? 0m : r.PeakMemoryMb ?? 0m, r => r.TotalExecutions
+    ];
+
+    /// <summary>#13836: takes the WAITFOR hashes that were found out of the window totals, and the probed grants of the spare rows: the
+    /// memory total counts a hash outside the grant span only when it is listed.</summary>
+    private static void LeaveOutOfTotals(List<HighImpactQuery> rows, List<HighImpactQuery> kept, Func<HighImpactQuery, bool> isWaitFor)
+    {
+        if (kept.Count == 0 || kept[0].WindowTotals is not HighImpactTotals all) return;
+
+        var waits = rows.Where(isWaitFor).ToList();
+        var keptRows = new HashSet<HighImpactQuery>(kept);
+        var unlistedGrants = rows.Where(r => r.GrantIsProbed && !keptRows.Contains(r) && !isWaitFor(r)).Sum(r => r.PeakMemoryMb ?? 0m);
+        var totals = new HighImpactTotals(
+            HighImpactPlaces.Without(all.Cpu, waits.Sum(r => r.TotalCpuMs)),
+            HighImpactPlaces.Without(all.Duration, waits.Sum(r => r.TotalDurationMs)),
+            HighImpactPlaces.Without(all.Reads, waits.Sum(r => (decimal)r.TotalReads)),
+            HighImpactPlaces.Without(all.Writes, waits.Sum(r => (decimal)r.TotalWrites)),
+            HighImpactPlaces.Without(all.Memory, waits.Sum(r => r.PeakMemoryMb ?? 0m) + unlistedGrants),
+            HighImpactPlaces.Without(all.Executions, waits.Sum(r => (decimal)r.TotalExecutions)));
+        kept.ForEach(r => r.SetWindowTotals(totals));
+    }
+
+    private static async Task ReadSamplesAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, DateTime nowUtc, List<HighImpactQuery> rows, DateTime? pickCeilingUtc,
+        int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using var lookup = dataSource.CreateCommand(SampleLookupSqlFor(pickCeilingUtc));
         lookup.CommandTimeout = commandTimeoutSeconds;
-        BindSampleLookup(lookup, serverId, cutoff, nowUtc, kept, pickCeiling);
+        BindSampleLookup(lookup, serverId, cutoffUtc, nowUtc, rows, pickCeilingUtc);
 
-        var byHash = new Dictionary<string, HighImpactQuery>(kept.Count, StringComparer.Ordinal);
-        foreach (var q in kept) byHash[q.QueryHash] = q;
+        var byHash = new Dictionary<string, HighImpactQuery>(rows.Count, StringComparer.Ordinal);
+        foreach (var q in rows) byHash[q.QueryHash] = q;
         await using var found = await lookup.ExecuteReaderAsync(cancellationToken);
         while (await found.ReadAsync(cancellationToken))
         {
@@ -737,8 +861,6 @@ ORDER BY d.position";
                 found.IsDBNull(3) ? null : found.GetString(3),
                 found.IsDBNull(4) ? null : found.GetFieldValue<byte[]>(4));
         }
-
-        return kept;
     }
 
     /// <summary>
@@ -773,8 +895,14 @@ ORDER BY d.position";
 
         var rows = new List<HighImpactQuery>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        HighImpactTotals? totals = null;
+        var probedMb = 0m;
         while (await reader.ReadAsync(cancellationToken))
         {
+            totals ??= new HighImpactTotals(
+                Total("all_cpu_ms"), Total("all_duration_ms"), Total("all_reads"), Total("all_writes"), Total("all_memory_mb"), Total("all_executions"));
+            var probedGrant = Total("probed_memory_mb");
+            probedMb += probedGrant ?? 0m;
             rows.Add(new HighImpactQuery
             {
                 QueryHash = reader.IsDBNull(0) ? "" : reader.GetString(0),
@@ -786,11 +914,24 @@ ORDER BY d.position";
                 TotalWrites = reader.IsDBNull(6) ? 0 : Convert.ToInt64(reader.GetValue(6)),
                 /* NULL when no grant was read: the picked row carries none (either statement), or the hourly statement found no stored row for the hash. */
                 PeakMemoryMb = reader.IsDBNull(7) ? null : Convert.ToDecimal(reader.GetValue(7)),
+                GrantIsProbed = probedGrant is not null,
                 DatabaseCount = reader.IsDBNull(8) ? 1 : Convert.ToInt32(reader.GetValue(8)),
-                LastHourUtc = reader.FieldCount > 9 && !reader.IsDBNull(9) ? reader.GetDateTime(9) : null
+                LastHourUtc = route is not null && !reader.IsDBNull(9) ? reader.GetDateTime(9) : null
             });
         }
 
+        if (totals is not null)
+        {
+            var withProbed = totals with { Memory = (totals.Memory ?? 0m) + probedMb };
+            rows.ForEach(r => r.SetWindowTotals(withProbed));
+        }
+
         return rows;
+
+        decimal? Total(string column)
+        {
+            var ordinal = reader.GetOrdinal(column);
+            return reader.IsDBNull(ordinal) ? null : Convert.ToDecimal(reader.GetValue(ordinal));
+        }
     }
 }

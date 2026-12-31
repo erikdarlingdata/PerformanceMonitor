@@ -7,9 +7,9 @@
  */
 
 using System;
-using System.Diagnostics;
+using System.Collections.Generic;
 using System.IO;
-using System.Text;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
@@ -21,11 +21,9 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #4239, Lite half: the Active Queries grid and the wait drill-down stopped reading full plan XML for
-/// every snapshot row just to enable the plan buttons. <see cref="LocalDataService.GetLatestQuerySnapshotsAsync"/>,
+/// #4239, #13796, Lite half: the Active Queries grid and the wait drill-down read no plan and no plan flag. <see cref="LocalDataService.GetLatestQuerySnapshotsAsync"/>,
 /// <see cref="LocalDataService.GetQuerySnapshotsByWaitTypeAsync"/> and
-/// <see cref="LocalDataService.GetAllQuerySnapshotsInRangeAsync"/> now select <c>has_query_plan</c> /
-/// <c>has_live_query_plan</c> presence flags instead of the payload; the plan buttons fetch the XML on click
+/// <see cref="LocalDataService.GetAllQuerySnapshotsInRangeAsync"/> leave the buttons on, and those fetch the XML on click
 /// via <see cref="LocalDataService.GetSnapshotPlanTextAsync"/>, keyed by the row's own capture.
 /// </summary>
 public sealed class QuerySnapshotPlanOnDemandTests : IClassFixture<SharedDuckDbFixture>, IDisposable
@@ -67,10 +65,10 @@ public sealed class QuerySnapshotPlanOnDemandTests : IClassFixture<SharedDuckDbF
 
 
 
-    /* ───────────────────────── flags match stored rows; fetch is byte-identical ───────────────────────── */
+    /* ───────────────────────── the fetch is byte-identical to the stored plan ───────────────────────── */
 
     [Fact]
-    public async Task GetLatestQuerySnapshotsAsync_FlagsMatchStoredRows_AndFetchIsByteIdenticalToTheOldPayload()
+    public async Task GetLatestQuerySnapshotsAsync_TheClickFetchesTheStoredPlan_AndNothingWhereNoneWasStored()
     {
         var t = WholeSecondsNow();
         var estimatedXml = "<ShowPlanXML><Estimated>" + new string('x', 500) + "</Estimated></ShowPlanXML>";
@@ -82,6 +80,9 @@ public sealed class QuerySnapshotPlanOnDemandTests : IClassFixture<SharedDuckDbF
         await SeedSnapshotAsync(t, sessionId: 52, requestId: 0, queryPlan: null, liveQueryPlan: null);
         // Row C: pre-v34/archived shape — request_id itself is NULL, not just the plans.
         await SeedSnapshotAsync(t, sessionId: 53, requestId: null, queryPlan: estimatedXml, liveQueryPlan: null);
+        // Three rows of one key: two live plans and none (#13796).
+        string?[] livePlans = ["<ShowPlanXML><Actual>one</Actual></ShowPlanXML>", "<ShowPlanXML><Actual>two</Actual></ShowPlanXML>", null];
+        foreach (var live in livePlans) await SeedSnapshotAsync(t, sessionId: 54, requestId: 0, queryPlan: null, liveQueryPlan: live);
 
         var rows = await _dataService.GetLatestQuerySnapshotsAsync(_serverId, hoursBack: 1);
 
@@ -92,12 +93,14 @@ public sealed class QuerySnapshotPlanOnDemandTests : IClassFixture<SharedDuckDbF
         Assert.Null(rowA.LiveQueryPlan);
 
         var rowB = Assert.Single(rows, r => r.SessionId == 52);
-        Assert.False(rowB.HasQueryPlan);
-        Assert.False(rowB.HasLiveQueryPlan);
+        Assert.True(rowB.HasQueryPlan); // #13796: the read does not ask, so the click answers
+
+        var opened = new List<string?>();
+        foreach (var row in rows.Where(r => r.SessionId == 54)) opened.Add(await _dataService.ResolveSnapshotLivePlanAsync(_serverId, row));
+        Assert.Equal(livePlans.Order(), opened.Order());
 
         var rowC = Assert.Single(rows, r => r.SessionId == 53);
-        Assert.True(rowC.HasQueryPlan);
-        Assert.False(rowC.HasLiveQueryPlan);
+        Assert.Null(await _dataService.ResolveSnapshotLivePlanAsync(_serverId, rowC));
         Assert.Equal(0, rowC.RequestId);
 
         // The click-path fetch, by each row's own capture key, returns exactly what the old bulk read used to carry.
@@ -115,7 +118,7 @@ public sealed class QuerySnapshotPlanOnDemandTests : IClassFixture<SharedDuckDbF
     }
 
     [Fact]
-    public async Task GetQuerySnapshotsByWaitTypeAsync_And_GetAllQuerySnapshotsInRangeAsync_FlagsMatchStoredRows()
+    public async Task GetQuerySnapshotsByWaitTypeAsync_And_GetAllQuerySnapshotsInRangeAsync_TheClickFetchesTheStoredPlan()
     {
         var t = WholeSecondsNow();
         var estimatedXml = "<ShowPlanXML><Estimated>wait-drilldown</Estimated></ShowPlanXML>";
@@ -124,7 +127,7 @@ public sealed class QuerySnapshotPlanOnDemandTests : IClassFixture<SharedDuckDbF
         var byWaitType = await _dataService.GetQuerySnapshotsByWaitTypeAsync(_serverId, "PAGEIOLATCH_SH", hoursBack: 1);
         var waitRow = Assert.Single(byWaitType, r => r.SessionId == 61);
         Assert.True(waitRow.HasQueryPlan);
-        Assert.False(waitRow.HasLiveQueryPlan);
+        Assert.Null(await _dataService.ResolveSnapshotLivePlanAsync(_serverId, waitRow));
         Assert.Null(waitRow.QueryPlan);
         Assert.Equal(estimatedXml, await _dataService.ResolveSnapshotEstimatedPlanAsync(_serverId, waitRow));
 
@@ -194,86 +197,26 @@ public sealed class QuerySnapshotPlanOnDemandTests : IClassFixture<SharedDuckDbF
         Assert.Equal(live ? liveXml : estimatedXml, fetched);
     }
 
-    /* ───────────────────────── before/after payload + timing, for the PR body ───────────────────────── */
-
-    /// <summary>
-    /// Not a correctness assertion beyond the sanity bound — this exists to PRODUCE the #4239 PR's before/after
-    /// numbers on a seeded server, against a real DuckDB, not an estimate. Writes them to a file under the
-    /// test's temp dir because MTP test output does not surface Console/Debug writes for a passing test.
-    /// Seeds 3,500 rows with a ~4 KB estimated + ~4 KB live plan each (~28 MB of XML), matching the issue's
-    /// own "3-4k plan-bearing snapshots" scale.
-    /// </summary>
+    /// <summary>#13661: two databases of an Azure SQL Database server can each have session 81 in one capture. The plan is the named one's.</summary>
     [Fact]
-    public async Task Benchmark_OldPayloadRead_Vs_NewFlagRead_Over3500PlanBearingRows()
+    public async Task GetSnapshotPlanTextAsync_OneSessionIdInTwoDatabases_ReadsThePlanOfTheRowsDatabase()
     {
-        const int rowCount = 3500;
-        const int planSize = 4000;
-        var estimatedXml = "<ShowPlanXML>" + new string('e', planSize) + "</ShowPlanXML>";
-        var liveXml = "<ShowPlanXML>" + new string('a', planSize) + "</ShowPlanXML>";
         var t = WholeSecondsNow();
+        await SeedSnapshotAsync(t, 81, 0, "<ShowPlanXML><A/></ShowPlanXML>", null, database: "alpha");
+        await SeedSnapshotAsync(t, 81, 0, "<ShowPlanXML><B/></ShowPlanXML>", null, database: "beta");
 
-        // One set-based statement (one commit) instead of 3,500 auto-committed single-row inserts (#5208): the
-        // same rows the loop produced -- collection_id -1..-3500, session 100 + i % 500, time t - i seconds.
-        await ExecAsync(@"
-INSERT INTO query_snapshots
-    (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status,
-     blocking_session_id, wait_type, cpu_time_ms, total_elapsed_time_ms, query_plan, live_query_plan, request_id)
-SELECT $1 - r.i, $2 - to_seconds(r.i), $3, $4, 100 + (r.i % 500), 'TestDb', 'SELECT 1', 'running',
-       0, NULL, 1000, 1500, $5, $6, 0
-FROM range($7) AS r(i)",
-            _nextId, Naive(t), _serverId, ServerName, estimatedXml, liveXml, rowCount);
-        _nextId -= rowCount;
-
-        // OLD shape: the payload select GetLatestQuerySnapshotsAsync used before #4239.
-        var oldSw = Stopwatch.StartNew();
-        var oldBytesBefore = GC.GetAllocatedBytesForCurrentThread();
-        var oldPayloadTotal = 0L;
-        {
-            using var readLock = _duckDb.AcquireReadLock();
-            var conn = await SeedConnectionAsync();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT query_plan, live_query_plan FROM v_query_snapshots WHERE server_id = $1 ORDER BY collection_time DESC";
-            cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
-            using var reader = await cmd.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
-            {
-                if (!reader.IsDBNull(0)) oldPayloadTotal += reader.GetString(0).Length;
-                if (!reader.IsDBNull(1)) oldPayloadTotal += reader.GetString(1).Length;
-            }
-        }
-        var oldBytes = GC.GetAllocatedBytesForCurrentThread() - oldBytesBefore;
-        oldSw.Stop();
-
-        // NEW shape: what GetLatestQuerySnapshotsAsync selects today.
-        var newSw = Stopwatch.StartNew();
-        var newBytesBefore = GC.GetAllocatedBytesForCurrentThread();
-        var newRows = await _dataService.GetLatestQuerySnapshotsAsync(_serverId, hoursBack: 24);
-        var newBytes = GC.GetAllocatedBytesForCurrentThread() - newBytesBefore;
-        newSw.Stop();
-
-        Assert.Equal(rowCount, newRows.Count);
-        Assert.All(newRows, r => Assert.True(r.HasQueryPlan && r.HasLiveQueryPlan));
-
-        var report = new StringBuilder();
-        report.AppendLine($"Rows: {rowCount}, plan size: ~{planSize:N0} chars each (estimated + live)");
-        report.AppendLine($"OLD (payload select): {oldSw.ElapsedMilliseconds} ms, {oldBytes:N0} bytes allocated, {oldPayloadTotal:N0} chars of plan text materialized");
-        report.AppendLine($"NEW (flags only):     {newSw.ElapsedMilliseconds} ms, {newBytes:N0} bytes allocated");
-        report.AppendLine($"Allocation reduction: {(1.0 - (double)newBytes / oldBytes) * 100:F1}%");
-        File.WriteAllText(Path.Combine(_tempDir, "benchmark.txt"), report.ToString());
-
-        // Real regression guard, not just descriptive: the new read must allocate markedly less.
-        Assert.True(newBytes < oldBytes / 2,
-            $"Expected the flags-only read to allocate well under half of the payload read's bytes. Old: {oldBytes:N0}, New: {newBytes:N0}.");
+        Assert.Equal("<ShowPlanXML><A/></ShowPlanXML>", await _dataService.GetSnapshotPlanTextAsync(_serverId, t, 81, 0, live: false, databaseName: "alpha"));
+        Assert.Equal("<ShowPlanXML><B/></ShowPlanXML>", await _dataService.GetSnapshotPlanTextAsync(_serverId, t, 81, 0, live: false, databaseName: "beta"));
     }
 
     /* ───────────────────────── seeding ───────────────────────── */
 
-    private Task SeedSnapshotAsync(DateTime at, int sessionId, int? requestId, string? queryPlan, string? liveQueryPlan, string? waitType = null) => ExecAsync(@"
+    private Task SeedSnapshotAsync(DateTime at, int sessionId, int? requestId, string? queryPlan, string? liveQueryPlan, string? waitType = null, string database = "TestDb") => ExecAsync(@"
 INSERT INTO query_snapshots
     (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status,
      blocking_session_id, wait_type, cpu_time_ms, total_elapsed_time_ms, query_plan, live_query_plan, request_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
-        _nextId--, Naive(at), _serverId, ServerName, sessionId, "TestDb", "SELECT 1", "running",
+        _nextId--, Naive(at), _serverId, ServerName, sessionId, database, "SELECT 1", "running",
         0, waitType, 1000L, 1500L, queryPlan, liveQueryPlan, requestId);
 
     private static DateTime WholeSecondsNow()

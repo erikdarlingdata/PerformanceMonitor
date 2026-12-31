@@ -50,11 +50,6 @@ public class ArchivableTableBareReadSweepTests
            reads tell the two apart or verify the UPDATE. The alert history itself reads v_config_alert_log. */
         [("LocalDataService.AlertHistory.cs", "config_alert_log")] = 6,
 
-        /* #7014: the hot half of the idle-coverage oldest-sample check. The hot table answers "a row at or before the cutoff"
-           first, and a server it does not decide goes to the bounded LIMIT 1 probes over v_query_stats, so an archived oldest
-           sample still counts. */
-        [("LocalDataService.FinOps.Recommendations.cs", "query_stats")] = 1,
-
         /* #7216: the probe that picks the relation for the "newest server_properties row with an offset" reads. A hot row with a
            non-NULL utc_offset_minutes proves the newest such row is hot (archival moves only older rows), so the read skips the
            archive; no such row sends the read to v_server_properties. The probe itself must be on the hot table. */
@@ -149,8 +144,7 @@ public class ArchivableTableBareReadSweepTests
         [("RemoteCollectorService.cs", "collection_log")] = 1,
 
         /* #4938: the start-up read of each daily collector's last run, so a restart does not make it due again. It
-           reads the live log within the longest daily interval plus a day: a collector whose last run is older than
-           that is due anyway, and the run it makes is then a live row. */
+           reads the live log first, and v_collection_log for a collector the live log does not name (#14072). */
         [("RemoteCollectorService.RunTime.cs", "collection_log")] = 1,
 
         /* #12953: the object usage day groups read the hot table live beside the kept rows of the archive files, and an empty arm of it gives

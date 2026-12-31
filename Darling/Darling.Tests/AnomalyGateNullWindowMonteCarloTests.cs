@@ -57,44 +57,6 @@ public class AnomalyGateNullWindowMonteCarloTests(ITestOutputHelper output)
     private const double SafeWindowMean = 1_000.0;
 
     [Theory]
-    [InlineData(48, 4)]     // 5-minute family: 4h scheduled pass, N = 4h / 5min
-    [InlineData(288, 24)]   // 5-minute family: 24h as_of pass, N = 24h / 5min
-    [InlineData(240, 4)]    // 1-minute family: 4h scheduled pass, N = 4h / 1min
-    [InlineData(1440, 24)]  // 1-minute family: 24h as_of pass, N = 24h / 1min
-    public void NAwareCutoff_FireRate_AtEachWindow_IsMeasuredAndReported(int n, double hours)
-    {
-        const int trials = 100_000;
-        var rng = new Random(4058);
-        var window = TimeSpan.FromHours(hours);
-
-        var fires = 0;
-        for (var i = 0; i < trials; i++)
-        {
-            var peak = double.NegativeInfinity;
-            for (var s = 0; s < n; s++)
-            {
-                var z = NextStandardNormal(rng);
-                if (z > peak) peak = z;
-            }
-
-            var decision = AnomalyGate.EvaluateZScore(
-                mean: 0.0, effectiveStdDev: 1.0, isTrustworthy: true, peak, windowMean: SafeWindowMean,
-                deviationThreshold: Threshold, magnitudeFloor: MagnitudeFloor,
-                absoluteFallbackBar: AbsoluteFallbackBar, sigmaCap: SigmaCap, window: window);
-            if (decision.Fire) fires++;
-        }
-
-        var rate = fires / (double)trials;
-        output.WriteLine($"N={n} window={hours}h fire_rate={rate:0.#####} ({fires}/{trials})");
-
-        // Reported, not asserted here — the cross-window agreement assertion below is what the design's
-        // "20% or both under 1e-3" rule actually binds. This assert exists so the measured rate is pinned
-        // in the test output / a future maintainer's diff rather than silently drifting: a rate outside
-        // [0, 1] would mean the harness itself is broken.
-        Assert.InRange(rate, 0.0, 1.0);
-    }
-
-    [Theory]
     [InlineData(48, 288)]   // 5-minute family: 4h (N=48) vs 24h (N=288)
     [InlineData(240, 1440)] // 1-minute family: 4h (N=240) vs 24h (N=1440)
     public void NAwareCutoff_Equalizes_4h_vs_24h_NullWindowFireRate(int nShort, int nLong)

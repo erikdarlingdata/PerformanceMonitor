@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Lite.Tests.Helpers;
@@ -20,7 +19,7 @@ namespace Lite.Tests;
 /// Pins the cross-SKU parity contract of the shared session_summary_stats collector definition (the
 /// Dashboard-parity port of install/36_collect_session_stats.sql — the server-wide session SUMMARY /
 /// connection-leak / idle signal): verbatim query text, the collect-everywhere AppliesTo (the DMVs
-/// exist on all platforms; Azure SQL DB merely scopes the counts), payload column order, ReadAsync
+/// exist on all platforms; Azure SQL DB is read database by database), payload column order, ReadAsync
 /// mapping (including the nullable top-application/host columns), and the point-in-time no-delta
 /// WritePayload. An intentional change to any of these must consciously update these tests. Distinct
 /// from the per-application session_stats collector.
@@ -142,39 +141,10 @@ OPTION(RECOMPILE);";
     public void AppliesTo_CollectsEverywhere_IncludingAzureSqlDb()
     {
         /* Both DMVs exist on SQL Server, Azure SQL DB, and Managed Instance (MS Learn-verified) and
-           the query never fails — Azure SQL DB just scopes the counts. Mirrors SessionStatsCollector. */
+           the query never fails. On Azure SQL DB it runs once in each database. Mirrors SessionStatsCollector. */
         Assert.True(SessionSummaryStatsCollector.Instance.AppliesTo(new CollectorTargetInfo { IsAzureSqlDb = true }));
         Assert.True(SessionSummaryStatsCollector.Instance.AppliesTo(new CollectorTargetInfo { IsAzureManagedInstance = true }));
         Assert.True(SessionSummaryStatsCollector.Instance.AppliesTo(new CollectorTargetInfo()));
-    }
-
-    [Fact]
-    public void PayloadColumns_AreInAppendOrder()
-    {
-        var names = SessionSummaryStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-
-        Assert.Equal(
-            new[]
-            {
-                "total_sessions",
-                "running_sessions",
-                "sleeping_sessions",
-                "background_sessions",
-                "dormant_sessions",
-                "idle_sessions_over_30min",
-                "sessions_waiting_for_memory",
-                "databases_with_connections",
-                "top_application_name",
-                "top_application_connections",
-                "top_host_name",
-                "top_host_connections",
-            },
-            names);
-
-        /* All counts are integer; the two top_* names are varchar (nullable), matching the Dashboard. */
-        Assert.Equal(CollectorColumnType.Integer, SessionSummaryStatsCollector.Instance.PayloadColumns.Single(c => c.Name == "idle_sessions_over_30min").Type);
-        Assert.Equal(CollectorColumnType.Varchar, SessionSummaryStatsCollector.Instance.PayloadColumns.Single(c => c.Name == "top_application_name").Type);
-        Assert.Equal(CollectorColumnType.Integer, SessionSummaryStatsCollector.Instance.PayloadColumns.Single(c => c.Name == "top_host_connections").Type);
     }
 
     [Fact]

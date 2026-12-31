@@ -12,11 +12,14 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
@@ -102,6 +105,72 @@ public sealed class ViewerSubTabPickCancelTests
         Assert.True(pickedLoads >= 1);
     }
 
+    /* #13976: the driver sends its cancel from the token's callback, which can hang with the store. The pick does not wait for it. */
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APick_ReturnsWhileTheLeftReadsCancelStillBlocks_AndTheCancelRuns(bool range)
+    {
+        var endedAtReturn = true;
+        var entered = 0;
+        var ended = 0;
+        RunThemed(async () =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            using var release = new ManualResetEventSlim();
+            var holds = 0;
+            var tab = NewTab(17, "pick-blocked-cancel-alias", [], [], range ? MonitoredEngineKind.Postgres : null);
+            tab.LoadStartHook = async (_, token) =>
+            {
+                if (holds++ > 0)
+                {
+                    return;
+                }
+
+                token.Register(() =>
+                {
+                    Volatile.Write(ref entered, 1);
+                    release.Wait(Bound);
+                    Volatile.Write(ref ended, 1);
+                });
+                await Task.Delay(Timeout.Infinite, token);
+            };
+            var inner = (TabControl)tab.FindName("InnerTabs");
+            inner.SelectedIndex = range ? ViewerServerTab.PgActivityInnerTabIndex : ViewerServerTab.QueriesInnerTabIndex;
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                var first = tab.RefreshActiveInnerTabAsync();
+                await TestWait.UntilAsync(() => holds > 0, "the held load to start", Bound, ct);
+
+                if (range)
+                {
+                    typeof(ViewerServerTab).GetMethod("RangePicker_RangeChanged", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .Invoke(tab, [null, new TimeRangeChangedEventArgs(tab.HeldRange, tab.RangePicker.Resolve()!)]);
+                }
+                else
+                {
+                    inner.SelectedIndex = ViewerServerTab.FileIoInnerTabIndex;
+                }
+
+                endedAtReturn = Volatile.Read(ref ended) == 1;
+                await TestWait.UntilAsync(() => Volatile.Read(ref entered) == 1, "the left read's cancel to start", Bound, ct);
+                release.Set();
+                await TestWait.UntilAsync(() => Volatile.Read(ref ended) == 1, "the left read's cancel to end", Bound, ct);
+                await Task.WhenAny(first, Task.Delay(Bound, ct));
+            }
+            finally
+            {
+                release.Set();
+                window.Close();
+            }
+        });
+
+        Assert.False(endedAtReturn, "the pick waited for the cancel");
+        Assert.Equal(1, ended);
+    }
+
     /* A load that runs without a token is not cut short, so the picked tab waits behind it with no overlap, and the status line names
        the refresh it waits for. */
     [Fact]
@@ -156,6 +225,112 @@ public sealed class ViewerSubTabPickCancelTests
         Assert.Contains(statuses, s => s.Contains("waiting for the Queries refresh to finish", StringComparison.Ordinal));
         Assert.False(pickedStartedWhileHeld, "the picked load started while the load in flight still ran");
         Assert.True(pickedStartedAfterRelease, "the picked load never started");
+    }
+
+    /* #13891: leaving the tab ends its load and drops the refresh queued behind it. The refresh the shell asks for on the return loads again. */
+    [Fact]
+    public void LeavingTheTab_EndsItsLoad_AndTheQueuedOne_WithNoLine()
+    {
+        var statuses = new List<string>();
+        var saidWhileAway = new List<string>();
+        var loads = 0;
+        var loadsWhileAway = 0;
+        var endedByLeaving = false;
+        RunThemed(async () =>
+        {
+            var heldStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tab = NewTab(15, "leave-cancel-alias", [], statuses);
+            tab.LoadStartHook = async (_, token) =>
+            {
+                loads++;
+                heldStarted.TrySetResult();
+                await release.Task.WaitAsync(token);
+            };
+            ((TabControl)tab.FindName("InnerTabs")).SelectedIndex = ViewerServerTab.FileIoInnerTabIndex;
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                var first = tab.RefreshActiveInnerTabAsync();
+                Assert.Same(heldStarted.Task, await Task.WhenAny(heldStarted.Task, Task.Delay(Bound)));
+                await tab.RefreshActiveInnerTabAsync();
+                statuses.Clear();
+
+                window.Content = null;
+                await Task.WhenAny(first, Task.Delay(Bound));
+                endedByLeaving = first.IsCompleted;
+                loadsWhileAway = loads;
+                saidWhileAway.AddRange(statuses);
+                release.SetResult();
+                await first;
+
+                window.Content = tab;
+                await tab.RefreshActiveInnerTabAsync();
+            }
+            finally
+            {
+                release.TrySetResult();
+                window.Close();
+            }
+        });
+
+        Assert.True(endedByLeaving, "the load went on after the tab was left");
+        Assert.Equal(1, loadsWhileAway);
+        Assert.Empty(saidWhileAway);
+        Assert.True(loads > loadsWhileAway, "the return loaded nothing");
+    }
+
+    /* #13891: the page is back on screen before its stopped load has ended. The load that follows fills the page, so until then it says that it is
+       loading and not that there is nothing. */
+    [Fact]
+    public void AReturnBeforeTheStoppedLoadHasEnded_KeepsLoading()
+    {
+        var stoppedByLeaving = false;
+        var loadingBefore = false;
+        var loadingAfter = false;
+        RunThemed(async () =>
+        {
+            var heldStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tab = NewTab(16, "leave-return-alias", [], []);
+            tab.LoadStartHook = async (_, token) =>
+            {
+                heldStarted.TrySetResult(token);
+                await release.Task;
+                token.ThrowIfCancellationRequested();
+            };
+            ((TabControl)tab.FindName("InnerTabs")).SelectedIndex = ViewerServerTab.RunningJobsInnerTabIndex;
+            var grid = (DataGrid)tab.FindName("RunningJobsGrid");
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                var first = tab.RefreshActiveInnerTabAsync();
+                Assert.Same(heldStarted.Task, await Task.WhenAny(heldStarted.Task, Task.Delay(Bound)));
+                loadingBefore = PerformanceMonitor.Ui.EmptyState.IsShowingLoading(grid);
+
+                window.Hide();
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle);
+                stoppedByLeaving = (await heldStarted.Task).IsCancellationRequested;
+                StaTestThread.ShowOffScreen(window);
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle);
+
+                release.SetResult();
+                await Task.WhenAny(first, Task.Delay(Bound));
+                Assert.True(first.IsCompleted, "the stopped refresh did not end");
+                loadingAfter = PerformanceMonitor.Ui.EmptyState.IsShowingLoading(grid);
+            }
+            finally
+            {
+                release.TrySetResult();
+                window.Close();
+            }
+        });
+
+        Assert.True(loadingBefore, "the page did not say that it was loading");
+        Assert.True(stoppedByLeaving, "leaving did not stop the load");
+        Assert.True(loadingAfter, "the page stopped saying that it was loading before the next load");
     }
 
     /* The cancel reaches a store read the tab's loaders start without a token. The store here accepts the connection, finishes the startup
@@ -253,7 +428,7 @@ public sealed class ViewerSubTabPickCancelTests
         await Task.WhenAll(clients);
     }
 
-    private static ViewerServerTab NewTab(int serverId, string alias, List<string> lines, List<string> statuses)
+    private static ViewerServerTab NewTab(int serverId, string alias, List<string> lines, List<string> statuses, string? engineKind = null)
     {
         /* A port nothing listens on: the reads around the held load fail at once. */
         var probe = new TcpListener(IPAddress.Loopback, 0);
@@ -262,7 +437,7 @@ public sealed class ViewerSubTabPickCancelTests
         probe.Stop();
         var tab = new ViewerServerTab(
             new ViewerDataService($"Host=127.0.0.1;Port={port};Database=darling;Username=darling;Timeout=1"),
-            new DarlingServer(serverId, alias + "-host.invalid", alias, true, null))
+            new DarlingServer(serverId, alias + "-host.invalid", alias, true, null, engineKind: engineKind))
         {
             /* Zero makes a first open that ends normally write its line, so a cancelled one that wrote none shows. */
             FirstOpenSlowThresholdMs = 0,

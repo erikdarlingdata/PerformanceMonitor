@@ -65,6 +65,12 @@ internal sealed class PgPlanNode
     public string? SortSpaceType { get; init; }
     public double? SortSpaceUsedKb { get; init; }
 
+    /// <summary>The parallel workers' own sorts (#13473). The sort fields above are the leader's, and are null when it sorted nothing.</summary>
+    public bool WorkerSortMeasured { get; init; }
+    public int WorkerSortsOnDisk { get; init; }
+    public double? WorkerSortDiskKb { get; init; }
+    public string? WorkerSortMethod { get; init; }
+
     public double? HashBatches { get; init; }
     public double? OriginalHashBatches { get; init; }
     public double? PeakMemoryUsageKb { get; init; }

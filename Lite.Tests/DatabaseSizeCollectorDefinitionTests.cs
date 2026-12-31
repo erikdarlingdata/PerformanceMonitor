@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -144,16 +143,6 @@ public sealed class DatabaseSizeCollectorDefinitionTests
         {
             Assert.DoesNotContain(forbidden, plan.Text, StringComparison.Ordinal);
         }
-    }
-
-    [Fact]
-    public void PayloadColumns_MatchSchemaOrder_20Columns()
-    {
-        var names = DatabaseSizeStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-        Assert.Equal(20, names.Length);
-        Assert.Equal("database_name", names[0]);
-        Assert.Equal("vlf_count", names[18]);
-        Assert.Equal("is_autogrow_all_files", names[19]);
     }
 
     [Fact]

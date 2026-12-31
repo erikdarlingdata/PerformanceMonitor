@@ -15,6 +15,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
@@ -316,14 +317,15 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         return new PostgresPoisonWaitWindow(rows, capturesInWindow);
     }
 
-    /// <summary>The top three wait events of the window by summed wait time, idle classes left out (#7082).</summary>
-    internal const string PoisonTopEventsSql = """
+    /// <summary>The top three wait events of the window by summed wait time, idle classes and the idle Extension wait left out (#7082).</summary>
+    internal const string PoisonTopEventsSql = $"""
         SELECT MAX(wait_type), MAX(wait_event), (SUM(delta_wait_time_us) / 1000)::bigint AS wait_ms
         FROM pg_wait_stats
         WHERE server_id = $1
         AND   collection_time >= $2
         AND   delta_wait_time_us > 0
         AND   lower(coalesce(wait_type, '')) NOT IN ('activity', 'client')
+        AND   {PgIdleWaits.EngineNotIdleSql}
         GROUP BY lower(wait_type), lower(wait_event)
         ORDER BY wait_ms DESC
         LIMIT 3
@@ -354,6 +356,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                 CROSS JOIN first_snapshot AS f
                 WHERE server_id = $1
                 AND   collection_time >= $2::timestamp - interval '{{PgWaitSamplingLookback.Minutes}} minutes'
+                AND   collection_time > f.run_after
                 AND   lower(event_type) = lower($3)
                 AND   lower(event) = lower($4)
                 AND   query_id IS NOT NULL
@@ -896,7 +899,10 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// <summary>
     /// #12274: each standby stored in the lookback ($2), aged against the latest <c>pg_replication_stats</c> SUCCESS in
     /// <c>collection_log</c> inside the freshness floor ($3, #12287). <c>missing</c> means the last row is older than twice the
-    /// cadence ($4 minutes, at least 2) before that run.
+    /// cadence ($4 minutes, at least 2) before that run. A standby that is gone after less than 15 minutes is left out (#13226).
+    /// So is one that another standby of its instance replaced (#13234): each join replaces one leave, from 15 minutes before that leave on,
+    /// newest leave first. A leave that no join can take is a new low in <c>spare</c>, so it does not count against the older ones.
+    /// An AlloyDB node name is the instance name plus a random ending, so the ending is cut off to find the instance.
     /// The clock is the collector's log, not its table (the only standby leaving would leave nothing newer) nor another collector's
     /// (#12303), or a stopped collector reads every standby as missing.
     /// <c>$1</c> is the server id. One clock-only row when no standby is stored clears a standing alert. A NULL clock is no sample.
@@ -920,22 +926,51 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         agg AS (
             SELECT application_name, client_addr,
                    max(collection_time) AS last_seen,
+                   min(collection_time) AS first_seen,
                    max(replay_bytes_behind) FILTER (WHERE rn = 1) AS bytes,
                    max(replay_lag_ms) FILTER (WHERE rn = 1) AS lag_ms
             FROM ranked
             GROUP BY application_name, client_addr
+        ),
+        known AS (
+            SELECT a.*,
+                   regexp_replace(coalesce(a.application_name, ''), '-[0-9a-f]{8}-[0-9a-z]{4}(-rep)?$', '') AS instance,
+                   coalesce(a.last_seen < c.newest - greatest(make_interval(mins => $4::int * 2), INTERVAL '2 minutes'), FALSE) AS gone
+            FROM agg AS a
+            CROSS JOIN clock AS c
+        ),
+        lasting AS (
+            SELECT k.*,
+                   row_number() OVER (PARTITION BY instance, gone ORDER BY last_seen DESC, application_name, client_addr) AS leaves
+            FROM known AS k
+            WHERE NOT k.gone OR k.last_seen - k.first_seen >= INTERVAL '15 minutes'
+        ),
+        slack AS (
+            SELECT l.*,
+                   (SELECT count(*)
+                    FROM lasting AS o
+                    WHERE o.instance = l.instance
+                    AND   o.first_seen > l.last_seen - INTERVAL '15 minutes') - l.leaves AS spare
+            FROM lasting AS l
+        ),
+        judged AS (
+            SELECT s.*,
+                   s.spare < least(0, min(s.spare) OVER (PARTITION BY s.instance, s.gone ORDER BY s.leaves
+                                                         ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)) AS unreplaced
+            FROM slack AS s
         )
         SELECT
             c.newest,
-            a.application_name,
-            a.client_addr,
-            a.bytes,
-            a.lag_ms,
-            coalesce(a.last_seen < c.newest - greatest(make_interval(mins => $4::int * 2), INTERVAL '2 minutes'), FALSE) AS missing
+            j.application_name,
+            j.client_addr,
+            j.bytes,
+            j.lag_ms,
+            coalesce(j.gone, FALSE) AS missing
         FROM clock AS c
-        LEFT JOIN agg AS a
-          ON  TRUE
-        ORDER BY a.application_name, a.client_addr
+        LEFT JOIN judged AS j
+          ON  NOT j.gone
+          OR  j.unreplaced
+        ORDER BY j.application_name, j.client_addr
         """;
 
     /// <summary>#12274: the CloudWatch lag signals, as seconds, in the one place the unit is decided. <c>ReplicaLag</c> is published in seconds, <c>AuroraReplicaLag</c> and
@@ -955,6 +990,9 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         "AuroraReplicaLagMaximum" => PostgresReplicationLagSources.AuroraCluster,
         _ => PostgresReplicationLagSources.CloudWatch,
     };
+
+    /// <summary>The subject of a monitored server that is itself a standby.</summary>
+    private const string ThisStandby = "this standby";
 
     /// <summary>
     /// #12274: a server's standbys from the primary's view, CloudWatch replica lag, then its own standby state. A CloudWatch age
@@ -1000,16 +1038,24 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             return new PostgresReplicationLagRead(PostgresReadStatus.NoSample, null, standbys);
         }
 
+        var sampledAt = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+
         /* CloudWatch, when the target publishes it. */
         var primaryCarriesLag = standbys.Any(s => !s.Missing && s.Bytes >= PostgresAlertEvaluator.ReplicationLagBytes && s.Seconds > PostgresAlertEvaluator.ReplicationLagSeconds);
         var primaryBytes = standbys.Where(s => !s.Missing && s.Bytes is not null).Select(s => s.Bytes).DefaultIfEmpty(null).Max();
         var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(
-            _postgres, serverId, now - DarlingPgInstanceReader.ConnectionsFreshness, now, cancellationToken);
+            _postgres, serverId, now - DarlingPgInstanceReader.ConnectionsFreshness, now, cancellationToken: cancellationToken);
         foreach (var signal in signals)
         {
             if (CloudWatchLagSeconds(signal.MetricName, signal.Value) is not { } seconds)
             {
                 continue;
+            }
+
+            /* #13387: set for a stale or dropped signal too. A 5-minute datapoint can cross the staleness bar before the next one, and that gap is not a clear sample. */
+            if (!sampledAt.TryGetValue(signal.SourceId, out var known) || signal.MetricTimeUtc > known)
+            {
+                sampledAt[signal.SourceId] = signal.MetricTimeUtc;
             }
 
             /* #12303: a signal keeps its last datapoint for the whole window, so one that stopped publishing is no sample for its standby, judged by the collector's bar
@@ -1034,18 +1080,232 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         /* The monitored server's own state when it is a standby: the stalled fact's lag rule, applied to its newest samples. */
         var standbyRow = await DarlingPgStandbyStatsReader.GetPgStandbyStatsAsync(
             _postgres, serverId, now - TimeSpan.FromMinutes(StandbyStalledFinding.FreshMinutes), now, cancellationToken);
+        if (standbyRow is not null)
+        {
+            sampledAt[ThisStandby] = standbyRow.CapturedAt;
+        }
+
         if (standbyRow is not null
             && StandbyStalledFinding.Decide(standbyRow.ReceiverStatus, standbyRow.ReplayPauseState, standbyRow.ReplayLagBytes, standbyRow.ReplayLagSeconds, standbyRow.ApplyDelaySeconds) is { ReplayLagging: true })
         {
             standbys.Add(new PostgresReplicationLagStandby(
-                "this standby",
+                ThisStandby,
                 standbyRow.ReplayLagBytes,
                 standbyRow.ReplayLagSeconds,
                 PostgresReplicationLagSources.Standby,
                 ApplyDelaySeconds: standbyRow.ApplyDelaySeconds ?? 0));
         }
 
-        return new PostgresReplicationLagRead(PostgresReadStatus.Ok, newest, standbys);
+        return new PostgresReplicationLagRead(PostgresReadStatus.Ok, newest, standbys) { SampledAtUtc = sampledAt };
+    }
+
+    /// <summary>
+    /// #12875: the newest snapshot of server <c>$1</c> within the floor <c>$2</c>, and the members of the same scope seen since then and
+    /// absent from it. The two arrays hold each other enabled server id whose newest snapshot is of the same cluster, and that snapshot's time:
+    /// the lower ids, and every id when this server's own snapshot is older than <c>$3</c>.
+    /// A standby cluster can share the scope and the system identifier, so the two snapshots must also share a member name.
+    /// </summary>
+    internal const string PatroniSql = """
+        WITH recent AS (
+            SELECT collection_time, row_kind, scope, system_identifier, paused, member_name, role, state
+            FROM pg_patroni_cluster
+            WHERE server_id = $1
+            AND   collection_time >= $2
+        ),
+        newest AS (
+            SELECT * FROM recent WHERE collection_time = (SELECT MAX(collection_time) FROM recent)
+        ),
+        head AS (
+            SELECT collection_time, scope, system_identifier, paused FROM newest WHERE row_kind = 'cluster' LIMIT 1
+        ),
+        member AS (
+            SELECT member_name, role, state, FALSE AS gone FROM newest WHERE row_kind = 'member' AND member_name IS NOT NULL
+            UNION ALL
+            SELECT DISTINCT r.member_name, NULL, NULL, TRUE
+            FROM recent AS r
+            JOIN head AS h ON r.scope IS NOT DISTINCT FROM h.scope
+            WHERE r.row_kind = 'member'
+            AND   r.member_name IS NOT NULL
+            AND   NOT EXISTS (SELECT 1 FROM newest AS n WHERE n.row_kind = 'member' AND n.member_name = r.member_name)
+        ),
+        other AS (
+            SELECT s.server_id, o.collection_time
+            FROM head AS h
+            JOIN servers AS s ON s.server_id <> $1 AND s.is_enabled AND (s.server_id < $1 OR h.collection_time < $3)
+            JOIN LATERAL (
+                SELECT p.collection_time, p.scope, p.system_identifier
+                FROM pg_patroni_cluster AS p
+                WHERE p.server_id = s.server_id
+                AND   p.row_kind = 'cluster'
+                AND   p.collection_time >= $2
+                ORDER BY p.collection_time DESC
+                LIMIT 1
+            ) AS o ON TRUE
+            WHERE o.system_identifier = h.system_identifier
+            AND   o.scope IS NOT DISTINCT FROM h.scope
+            AND   EXISTS (
+                SELECT 1
+                FROM pg_patroni_cluster AS p
+                JOIN newest AS n ON n.row_kind = 'member' AND n.member_name = p.member_name
+                WHERE p.server_id = s.server_id
+                AND   p.collection_time = o.collection_time
+                AND   p.row_kind = 'member'
+            )
+        )
+        SELECT
+            h.collection_time,
+            h.scope,
+            h.paused,
+            ARRAY(SELECT o.server_id FROM other AS o ORDER BY o.server_id) AS other_ids,
+            ARRAY(SELECT o.collection_time FROM other AS o ORDER BY o.server_id) AS other_times,
+            m.member_name,
+            m.role,
+            m.state,
+            m.gone
+        FROM head AS h
+        LEFT JOIN member AS m ON TRUE
+        ORDER BY m.member_name
+        LIMIT 500
+        """;
+
+    /// <summary>#12875: the lowest server id whose newest snapshot is within this many of its own collection intervals raises a cluster's alerts.</summary>
+    internal const int PatroniOwnerFreshIntervals = 3;
+
+    /// <summary>#12875: the Patroni snapshot the two cluster alerts judge, in one round trip.</summary>
+    public async Task<PostgresPatroniRead> GetPatroniAsync(int serverId, Func<int, int> collectorMinutesOf, CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        TimeSpan FreshFor(int id) => TimeSpan.FromMinutes(PatroniOwnerFreshIntervals * Math.Max(1, collectorMinutesOf(id)));
+        await using var command = _postgres.CreateCommand(PatroniSql);
+        command.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(now - TimeSpan.FromHours(24), DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(now - FreshFor(serverId), DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        DateTime? newest = null;
+        var scope = "(no scope)";
+        var paused = false;
+        var taken = false;
+        var members = new List<PostgresPatroniMember>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            newest = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
+            scope = reader.IsDBNull(1) ? scope : reader.GetString(1);
+            paused = !reader.IsDBNull(2) && reader.GetBoolean(2);
+            var otherIds = reader.GetFieldValue<int[]>(3);
+            var otherTimes = reader.GetFieldValue<DateTime[]>(4);
+            taken = otherIds.Where((id, i) =>
+                now - DateTime.SpecifyKind(otherTimes[i], DateTimeKind.Utc) <= FreshFor(id)).Any();
+            if (!reader.IsDBNull(5))
+            {
+                members.Add(new PostgresPatroniMember(
+                    reader.GetString(5),
+                    reader.IsDBNull(6) ? null : reader.GetString(6),
+                    reader.IsDBNull(7) ? null : reader.GetString(7),
+                    reader.GetBoolean(8)));
+            }
+        }
+
+        var status = newest is null || taken || DarlingWorker.IsPgLongRunningSampleStale(newest, now, collectorMinutesOf(serverId))
+            ? PostgresReadStatus.NoSample
+            : PostgresReadStatus.Ok;
+        return new PostgresPatroniRead(status, newest, scope, paused, members, taken);
+    }
+
+    /// <summary>
+    /// #12844: of server <c>$1</c>'s runs since <c>$2</c>, each address's newest answered run and its pools at or over <c>$3</c> waiters and
+    /// <c>$4</c> microseconds, worst wait first.
+    /// </summary>
+    internal const string PgBouncerPoolsSql = """
+        WITH recent AS (
+            SELECT collection_time, pgbouncer_address, is_total, console_status, database_name, username, clients_waiting, max_wait_us,
+                   servers_active, servers_tested, servers_login, pool_size, paused, so_reuseport
+            FROM pg_pgbouncer_pools
+            WHERE server_id = $1
+            AND   collection_time >= $2
+        ),
+        answered AS (
+            SELECT pgbouncer_address, MAX(collection_time) AS judged, bool_or(so_reuseport) AS shares_port
+            FROM recent
+            WHERE is_total AND console_status = 'ok'
+            GROUP BY pgbouncer_address
+        ),
+        breach AS (
+            SELECT r.*
+            FROM recent AS r
+            JOIN answered AS a ON a.pgbouncer_address = r.pgbouncer_address AND a.judged = r.collection_time
+            WHERE NOT r.is_total
+            AND   r.clients_waiting >= $3
+            AND   r.max_wait_us >= $4
+            ORDER BY r.max_wait_us DESC
+            LIMIT 200
+        )
+        SELECT
+            h.newest,
+            a.pgbouncer_address,
+            a.judged,
+            b.database_name,
+            b.username,
+            b.clients_waiting,
+            b.max_wait_us,
+            b.servers_active + b.servers_tested + b.servers_login AS servers_in_use,
+            b.pool_size,
+            b.paused,
+            a.shares_port
+        FROM (SELECT MAX(collection_time) AS newest FROM recent) AS h
+        LEFT JOIN answered AS a ON TRUE
+        LEFT JOIN breach AS b ON b.pgbouncer_address = a.pgbouncer_address
+        ORDER BY b.max_wait_us DESC NULLS LAST
+        """;
+
+    /// <summary>#12844: the PgBouncer pools the waiting alert judges, in one round trip.</summary>
+    public async Task<PostgresPgBouncerRead> GetPgBouncerPoolsAsync(
+        int serverId, int collectorMinutes, bool manyAddresses, CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        var freshFor = TimeSpan.FromMinutes(Math.Max(
+            (double)DarlingWorker.PgLongRunningSampleMaxCycles * Math.Max(1, collectorMinutes), DarlingWorker.PgLongRunningSampleFloorMinutes));
+        await using var command = _postgres.CreateCommand(PgBouncerPoolsSql);
+        command.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(now - freshFor, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(1L);
+        command.Parameters.AddWithValue(PostgresAlertEvaluator.PgBouncerWaitMicroseconds);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        DateTime? newest = null;
+        var judged = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        var pools = new List<PostgresPgBouncerPool>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            newest = reader.IsDBNull(0) ? null : DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
+            if (reader.IsDBNull(1))
+            {
+                continue;
+            }
+
+            var address = reader.GetString(1);
+            judged[address] = DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc);
+            if (!reader.IsDBNull(3) && !reader.IsDBNull(4))
+            {
+                pools.Add(new PostgresPgBouncerPool(
+                    address,
+                    reader.GetString(3),
+                    reader.GetString(4),
+                    reader.IsDBNull(5) ? null : reader.GetInt64(5),
+                    reader.IsDBNull(6) ? null : reader.GetInt64(6),
+                    reader.IsDBNull(7) ? null : reader.GetInt64(7),
+                    reader.IsDBNull(8) ? null : reader.GetInt64(8),
+                    reader.IsDBNull(9) ? null : reader.GetBoolean(9),
+                    !reader.IsDBNull(10) && reader.GetBoolean(10)));
+            }
+        }
+
+        var status = newest is null || DarlingWorker.IsPgLongRunningSampleStale(newest, now, collectorMinutes)
+            ? PostgresReadStatus.NoSample
+            : PostgresReadStatus.Ok;
+        return new PostgresPgBouncerRead(status, newest, manyAddresses, pools, judged);
     }
 
     /// <summary>#12274: the newest <c>pg_host_stats</c> row inside the freshness floor ($2, naive UTC) that carries a disk figure, and when it was collected. <c>$1</c> is the server id.</summary>
@@ -1076,11 +1336,14 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     {
         var now = DateTime.UtcNow;
         var floor = now - DarlingPgInstanceReader.ConnectionsFreshness;
-        var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(_postgres, serverId, now - StorageSignalLookback, now, cancellationToken);
-        var storage = signals.Where(s => s.MetricName is "FreeStorageSpace" or "FreeLocalStorage").ToList();
-        if (storage.Count > 0)
+        var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(_postgres, serverId, now - StorageSignalLookback, now, cancellationToken: cancellationToken);
+        if (signals.Any(s => s.MetricName is "FreeStorageSpace" or "FreeLocalStorage" or "storage_free"))
         {
-            return GradeCloudStorage(signals, floor);
+            /* Azure and Cloud SQL store the same metric names, so the engine kind tells them apart. */
+            var isGoogle = signals.Any(s => s.MetricName == "storage_free")
+                && MonitoredEngineKind.IsGooglePostgres(await DarlingSqlLimitsReader.ReadEngineKindAsync(
+                    _postgres, serverId, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, cancellationToken));
+            return GradeCloudStorage(signals, floor, isGoogle);
         }
 
         DateTime? newest = null;
@@ -1137,21 +1400,37 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             : new PostgresStorageRead(PostgresReadStatus.Ok, collectedUtc, volumes);
     }
 
+    /// <summary>How far apart an Azure or Cloud SQL server's free and used readings may be and still add up to its storage size.</summary>
+    internal static readonly TimeSpan AzureStoragePairing = TimeSpan.FromMinutes(15);
+
     /// <summary>
     /// #12274: the managed volumes of a target from its newest instance signals. A <c>FreeStorageSpace</c> older than <paramref name="floorUtc"/> is no sample. The allocated size makes a percent only when it is
     /// stored, is not under the free figure, and no <c>MaxAllocatedStorage</c> is stored (storage autoscaling on: the size is a ceiling that grows, so only the GB floor is honest).
     /// </summary>
-    internal static PostgresStorageRead GradeCloudStorage(IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceSignalRow> signals, DateTime floorUtc)
+    /// <remarks>Azure, and Cloud SQL when <paramref name="isGoogle"/>: <c>storage_free</c>, with a percent only when a <c>storage_used</c> of the same source is within <see cref="AzureStoragePairing"/> of it.</remarks>
+    internal static PostgresStorageRead GradeCloudStorage(IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceSignalRow> signals, DateTime floorUtc, bool isGoogle = false)
     {
         var volumes = new List<PostgresStorageVolume>();
+        var sampledAt = new Dictionary<string, DateTime>(StringComparer.Ordinal);
         DateTime? newest = null;
-        foreach (var signal in signals.Where(s => s.MetricName is "FreeStorageSpace" or "FreeLocalStorage" && s.MetricTimeUtc >= floorUtc))
+        foreach (var signal in signals.Where(s => s.MetricName is "FreeStorageSpace" or "FreeLocalStorage" or "storage_free" && s.MetricTimeUtc >= floorUtc))
         {
             var free = (long)signal.Value;
             newest = newest is null || signal.MetricTimeUtc > newest ? signal.MetricTimeUtc : newest;
             if (signal.MetricName == "FreeLocalStorage")
             {
-                volumes.Add(new PostgresStorageVolume($"Aurora local storage ({signal.SourceId})", free, null, null, PostgresStorageSources.AuroraLocal));
+                Add(new PostgresStorageVolume($"Aurora local storage ({signal.SourceId})", free, null, null, PostgresStorageSources.AuroraLocal), signal.MetricTimeUtc);
+                continue;
+            }
+
+            if (signal.MetricName == "storage_free")
+            {
+                long? size = signals.Where(s => s.MetricName == "storage_used" && s.SourceId == signal.SourceId
+                        && (s.MetricTimeUtc - signal.MetricTimeUtc).Duration() <= AzureStoragePairing && s.Value + signal.Value > 0)
+                    .Select(s => (long?)(s.Value + signal.Value)).FirstOrDefault();
+                Add(new PostgresStorageVolume(
+                    $"{(isGoogle ? "Cloud SQL" : "Azure")} storage ({signal.SourceId})", free, size, size is { } whole ? (double)free / whole * 100 : null,
+                    isGoogle ? PostgresStorageSources.CloudSql : PostgresStorageSources.Azure), signal.MetricTimeUtc);
                 continue;
             }
 
@@ -1167,13 +1446,19 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                 total = (long)sized.Value;
             }
 
-            volumes.Add(new PostgresStorageVolume(
-                $"RDS storage ({signal.SourceId})", free, total, total is { } t ? (double)free / t * 100 : null, PostgresStorageSources.Rds));
+            Add(new PostgresStorageVolume(
+                $"RDS storage ({signal.SourceId})", free, total, total is { } t ? (double)free / t * 100 : null, PostgresStorageSources.Rds), signal.MetricTimeUtc);
+        }
+
+        void Add(PostgresStorageVolume volume, DateTime at)
+        {
+            volumes.Add(volume);
+            sampledAt[volume.Volume] = at;
         }
 
         return volumes.Count == 0
             ? new PostgresStorageRead(PostgresReadStatus.NoSample, null, [])
-            : new PostgresStorageRead(PostgresReadStatus.Ok, newest, volumes);
+            : new PostgresStorageRead(PostgresReadStatus.Ok, newest, volumes) { SampledAtUtc = sampledAt };
     }
 
     /// <summary>

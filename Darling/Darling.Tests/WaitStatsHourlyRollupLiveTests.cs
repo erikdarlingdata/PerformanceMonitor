@@ -168,7 +168,7 @@ public sealed class WaitStatsHourlyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
@@ -229,7 +229,7 @@ public sealed class WaitStatsHourlyRollupLiveTests
         Assert.SkipWhen(!timescaleEnabled, "The live #8824 tests need TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
         return connection;
     }

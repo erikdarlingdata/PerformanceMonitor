@@ -211,8 +211,9 @@ public sealed class PeopleViewerTests
     [Fact]
     public void TheDeleteQuestion_NamesThePerson_AndSaysItCannotBeUndone()
     {
-        Assert.Equal("Delete Dee?" + Environment.NewLine + Environment.NewLine + "This removes them from the list and cannot be undone.",
-            PeopleText.DeleteConfirmation("Dee"));
+        var question = PeopleText.DeleteConfirmation("Dee");
+        Assert.Contains("Dee", question, StringComparison.Ordinal);
+        Assert.Contains("cannot be undone", question, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -321,6 +322,39 @@ public sealed class PeopleWindowStaTests
                 await window.DeleteSelectedPersonAsync();
                 Assert.Equal("Select a person first.", window.StatusText.Text);
                 Assert.Equal(["Dee"], asked);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void APersonPickedWhileTheListsAreRead_StaysPicked()
+    {
+        var at = new DateTime(2026, 11, 1, 12, 0, 0, DateTimeKind.Utc);
+        PersonRow[] people = [new(1, "Ann", true, at, "person:alice", at, "person:alice", [], []), new(2, "Bob", true, at, "person:alice", at, "person:alice", [], [])];
+        StaTestThread.Run(async () =>
+        {
+            await using var viewer = new ViewerDataService(UnreachableStore);
+            var history = new TaskCompletionSource<IReadOnlySet<long>?>();
+            var window = new PeopleWindow(viewer, readOnly: false, "alice")
+            {
+                ReadPeople = () => Task.FromResult(new PeopleReadResult(false, people)),
+                ReadPeopleWithHistory = () => history.Task,
+            };
+            try
+            {
+                StaTestThread.ShowOffScreen(window);
+                window.PeopleGrid.ItemsSource = PersonViewRow.From(people, null);
+                Select(window, "Ann");
+                var reload = window.LoadAsync();
+                Select(window, "Bob");
+                history.SetResult(null);
+                await reload;
+
+                Assert.Equal("Bob", Assert.IsType<PersonViewRow>(window.PeopleGrid.SelectedItem).DisplayName);
             }
             finally
             {

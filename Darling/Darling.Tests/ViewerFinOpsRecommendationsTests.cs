@@ -68,7 +68,7 @@ public sealed class ViewerFinOpsRecommendationsTests
         var rec = Assert.Single(recs);
         Assert.Equal("High", rec.Severity);
         Assert.Equal("Medium", rec.Confidence);
-        Assert.Equal("Enterprise Edition: no database uses TDE (only TDE was checked)", rec.Finding);
+        Assert.Equal("Enterprise Edition: no database uses TDE (no other feature was checked)", rec.Finding);
         Assert.Equal(400m, rec.EstMonthlySavings);
         Assert.Contains("Transparent Data Encryption", rec.Detail, StringComparison.Ordinal);
         Assert.DoesNotContain("Basic Availability Groups", rec.Detail, StringComparison.Ordinal);
@@ -92,10 +92,10 @@ public sealed class ViewerFinOpsRecommendationsTests
         Assert.Contains("Sales", blocker.Detail, StringComparison.Ordinal);
         Assert.Contains("Payroll", blocker.Detail, StringComparison.Ordinal);
 
-        // Check 10: core-count list-price math (8 cores * $5,000/yr / 12 = $3,333/mo).
+        // Check 10: list-price math (8 logical processors, the host type is unknown, * $5,000/yr / 12 = $3,333/mo).
         var licenseMath = recs[1];
         Assert.Equal("Low", licenseMath.Confidence);
-        Assert.Contains("8 cores", licenseMath.Finding, StringComparison.Ordinal);
+        Assert.Contains("8 logical processors", licenseMath.Finding, StringComparison.Ordinal);
         Assert.Contains("$3,333/mo", licenseMath.Finding, StringComparison.Ordinal);
         Assert.NotNull(licenseMath.EstMonthlySavings);
         Assert.Equal(8 * 5000m / 12m, licenseMath.EstMonthlySavings!.Value);

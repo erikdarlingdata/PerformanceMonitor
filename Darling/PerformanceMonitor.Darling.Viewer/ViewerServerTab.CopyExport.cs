@@ -58,7 +58,7 @@ public partial class ViewerServerTab
         {
             switch (row)
             {
-                case ViewerQueryStatsRow stats when !string.IsNullOrEmpty(stats.QueryHash):
+                case ViewerQueryStatsRow stats when !PerformanceMonitor.Common.QueryHashIdentity.IsUnknown(stats.QueryHash):
                     enrichedPlanXml = await _dataService.GetQueryStatsPlanXmlAsync(_server.ServerId, stats.DatabaseName, stats.QueryHash);
                     break;
                 case ViewerQueryStoreRow qs:
@@ -67,7 +67,7 @@ public partial class ViewerServerTab
                 case ViewerQuerySnapshotRow snapshot when snapshot.HasQueryPlan:
                     enrichedPlanXml = !string.IsNullOrEmpty(snapshot.QueryPlan)
                         ? snapshot.QueryPlan
-                        : await _dataService.GetQuerySnapshotPlanXmlAsync(_server.ServerId, snapshot.CollectionTime, snapshot.SessionId, snapshot.RequestId, live: false);
+                        : await _dataService.GetQuerySnapshotPlanXmlAsync(_server.ServerId, snapshot.CollectionTime, snapshot.SessionId, snapshot.RequestId, live: false, snapshot.DatabaseName);
                     break;
             }
         }

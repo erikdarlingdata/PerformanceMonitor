@@ -22,7 +22,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// The fleet-wide roll-up. Every server shares one store, so one cross-server aggregate totals the fleet.
-/// <para>Blocking per server takes the XE count when it has any XE row this window, else the DMV count
+/// <para>Blocking is every report wait, plus the snapshot waits of each session scope without a report
 /// (<c>ServerSummaryBlockingSql</c>), so the total matches the card counts.</para>
 /// <para>Health bands, failures and worst-N (<see cref="FleetRollup.Build"/>) reduce in C# over the Overview's
 /// <see cref="ServerSummaryItem"/> list (#1426). Pass the cards' one-hour window.</para>
@@ -44,8 +44,8 @@ public sealed partial class ViewerDataService
             return Array.Empty<AgentAlertGap>();
         }
 
-        /* #11361: the gaps the Severe Error alert covers are not gaps, by the one resolver every surface uses. */
-        var covered = await SevereErrorCoverage.IsCoveredAsync(
+        /* #11361, #14043: the gaps Darling's own alerts cover are not gaps, by the one resolver every surface uses. */
+        var covered = await SevereErrorCoverage.ReadAgentAlertCoverageForServerAsync(
             _dataSource, serverId, nowUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
         return AgentAlertStatus.Evaluate(read.Alerts, covered).Gaps;
     }
@@ -68,11 +68,11 @@ public sealed partial class ViewerDataService
 
         /* #11361: the one resolver every surface uses, asked once for every server. It judges each server by its own registry row and the mute rules, as
            the per-server ask does, so a server's answer does not depend on the others asked. */
-        var covered = await SevereErrorCoverage.ReadCoveredServerIdsAsync(
+        var covered = await SevereErrorCoverage.ReadAgentAlertCoverageAsync(
             _dataSource, nowUtc, null, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
         foreach (var (serverId, read) in reads.Where(r => r.Value.HasCapture))
         {
-            gaps[serverId] = AgentAlertStatus.Evaluate(read.Alerts, covered.Contains(serverId)).Gaps;
+            gaps[serverId] = AgentAlertStatus.Evaluate(read.Alerts, covered.GetValueOrDefault(serverId)).Gaps;
         }
 
         return gaps;
@@ -118,7 +118,7 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Cross-server fleet totals. Blocking applies the XE-preferred, DMV-fallback rule per server before summing.
+    /// Cross-server fleet totals. Blocking is every report wait, plus the snapshot waits of each server and session scope without one.
     /// <c>total_deadlocks</c> is the SQL Server graph count plus PostgreSQL positive counter differences (#3539): never
     /// <c>SUM(deadlocks)</c>, a lifetime counter. $1 start, $2 end, $3 <see cref="EventWindowFloor"/> of $1 (naive UTC).
     /// <para>The PostgreSQL arm <c>LAG</c>s only pairs whose counter moved (#5526, <c>DarlingFleetReader.FleetPgDeadlockSql</c>).</para>
@@ -129,40 +129,19 @@ public sealed partial class ViewerDataService
     public static readonly string FleetTotalsSql = @"
 WITH " + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "xe_waits",
-        @"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms
+        @"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope
     FROM v_blocked_process_reports
     WHERE event_time > $1
     AND   event_time <= $2
-    AND   collection_time >= $3", new[] { "server_id" }) + "," + BlockingWaits.WaitsCteSql(
+    AND   collection_time >= $3", new[] { "server_id", "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "dmv_waits",
-        @"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms
+        @"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope
     FROM v_dmv_blocking_snapshots
     WHERE event_time > $1
     AND   event_time <= $2
-    AND   collection_time >= $3", new[] { "server_id" }) + @"
+    AND   collection_time >= $3", new[] { "server_id", "session_scope" }) + @"
 SELECT
-    (
-        SELECT COALESCE(SUM(CASE WHEN per_server.xe_count > 0 THEN per_server.xe_count ELSE per_server.dmv_count END), 0)
-        FROM
-        (
-            SELECT
-                COALESCE(xe.server_id, dmv.server_id) AS server_id,
-                COALESCE(xe.cnt, 0) AS xe_count,
-                COALESCE(dmv.cnt, 0) AS dmv_count
-            FROM
-            (
-                SELECT server_id, COUNT(*) AS cnt
-                FROM xe_waits
-                GROUP BY server_id
-            ) AS xe
-            FULL OUTER JOIN
-            (
-                SELECT server_id, COUNT(*) AS cnt
-                FROM dmv_waits
-                GROUP BY server_id
-            ) AS dmv ON xe.server_id = dmv.server_id
-        ) AS per_server
-    )
+    " + BlockingWaits.ChosenWaitCountSql("xe_waits", "dmv_waits", new[] { "server_id", "session_scope" }) + @"
     /* #7654: a PostgreSQL target adds the captures that saw blocking, the count its Fleet card shows (the service's fleet total adds
        the same). A server with no capture in the window adds nothing. collection_log is windowed on collection_time alone, like the
        pg_database_stats arm below. A SQL Server has no pg_blocking row, so it adds 0 here. */
@@ -209,12 +188,13 @@ SELECT
             SELECT COALESCE(SUM(GREATEST(sampled.raw_delta, 0)), 0) AS cnt
             FROM
             (
-                SELECT deadlocks - LAG(deadlocks) OVER (PARTITION BY database_name ORDER BY collection_time) AS raw_delta
+                SELECT CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @" THEN deadlocks - LAG(deadlocks) OVER series END AS raw_delta
                 FROM pg_database_stats
                 WHERE server_id = s.server_id
                 AND   collection_time >= $1
                 AND   collection_time <= $2
                 AND   (database_name = ANY (s.ordered_names) OR (s.ordered_null_name AND database_name IS NULL))
+                WINDOW series AS (PARTITION BY database_name ORDER BY collection_time)
             ) AS sampled
         ) AS per_server
     ) AS total_deadlocks";
@@ -275,23 +255,21 @@ public sealed class FleetTotals
 /// </summary>
 public sealed class FleetRankedServer
 {
-    private static readonly SolidColorBrush s_criticalBrush = MakeBrush("#E57373");
-    private static readonly SolidColorBrush s_warningBrush = MakeBrush("#FFD54F");
-    private static readonly SolidColorBrush s_healthyBrush = MakeBrush("#81C784");
-    private static readonly SolidColorBrush s_offlineBrush = MakeBrush("#888888");
-
     public int ServerId { get; init; }
     public string DisplayName { get; init; } = "";
 
+    /// <summary>The name the row shows: the card's <see cref="ServerSummaryItem.ShownName"/>.</summary>
+    public string ShownName { get => field ?? DisplayName; init; }
+
     /// <summary>What a screen reader announces for a Needs Attention row: UI Automation names a list row by its item's text, and the
     /// default text is the type name ("PerformanceMonitor.Darling.Viewer.FleetRankedServer").</summary>
-    public override string ToString() => DisplayName;
+    public override string ToString() => ShownName;
 
     /// <summary>What a screen reader announces for the row (#6138): the server and why it needs attention, since the painted row
     /// reads as a dot, a band word, a name and a reason that a reader would otherwise say as unrelated pieces.</summary>
     public string AutomationName => string.IsNullOrWhiteSpace(Reason)
-        ? DisplayName + ", needs attention"
-        : DisplayName + ", needs attention: " + Reason;
+        ? ShownName + ", needs attention"
+        : ShownName + ", needs attention: " + Reason;
 
     public FleetHealthBand Band { get; init; }
 
@@ -310,21 +288,13 @@ public sealed class FleetRankedServer
 
     public string BandLabel => ShowsAttention ? "Attention" : ServerHealthClassifier.BandLabel(Band);
 
-    /// <summary>The band's dot / label brush — the card's severity palette (offline = the Unknown grey).</summary>
-    public SolidColorBrush BandBrush => ShowsAttention ? s_warningBrush : Band switch
+    /// <summary>The band's dot / label brush: the card's severity palette. Offline is red on every surface (#12805).</summary>
+    public SolidColorBrush BandBrush => SeverityBrushConverter.BrushFor(ShowsAttention ? HealthSeverity.Warning : Band switch
     {
-        FleetHealthBand.Critical => s_criticalBrush,
-        FleetHealthBand.Warning => s_warningBrush,
-        FleetHealthBand.Offline => s_offlineBrush,
-        _ => s_healthyBrush,
-    };
-
-    private static SolidColorBrush MakeBrush(string hex)
-    {
-        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
-        brush.Freeze();
-        return brush;
-    }
+        FleetHealthBand.Critical or FleetHealthBand.Offline => HealthSeverity.Critical,
+        FleetHealthBand.Warning => HealthSeverity.Warning,
+        _ => HealthSeverity.Healthy,
+    });
 }
 
 /// <summary>
@@ -443,10 +413,11 @@ public sealed class FleetRollup
     public bool HasProblems => WorstServers.Count > 0;
 
     /// <summary>
-    /// True only when EVERY registered server is accounted for and known-healthy: no ranked problems and no unknown status (#2753).
+    /// True only when EVERY registered server is accounted for and known-healthy: no ranked problems, no unknown status (#2753), and
+    /// no server a search could not look at (#13994).
     /// Otherwise "All N servers healthy" would claim health for servers with no summary this cycle.
     /// </summary>
-    public bool IsAllClear => !HasProblems && UnknownCount == 0;
+    public bool IsAllClear => !HasProblems && UnreportedCount == 0;
 
     /// <summary>#8115: how many of <see cref="AdditionalProblemCount"/> are Healthy-banded servers listed for a tile no band reads
     /// (<see cref="FleetRankedServer.HasAdvisoryTile"/>). The band counts leave them under <see cref="HealthyCount"/>, so the overflow
@@ -459,11 +430,11 @@ public sealed class FleetRollup
     /// <summary>"N server(s) didn't report this cycle" when some registered server has no summary this
     /// cycle, else empty — the only place that gap is stated in words rather than silently absorbed into
     /// either the healthy or the problem counts.</summary>
-    public string UnknownStatusText => UnknownCount switch
+    public string UnknownStatusText => UnreportedCount switch
     {
         0 => "",
         1 => "1 server didn't report this cycle",
-        _ => $"{UnknownCount} servers didn't report this cycle",
+        _ => $"{UnreportedCount} servers didn't report this cycle",
     };
 
     /// <summary>The all-clear affirmation shown when nothing needs attention. Content assumes the caller
@@ -475,6 +446,13 @@ public sealed class FleetRollup
     /// <summary>The enabled fleet size when this roll-up counts only the servers the Overview search leaves
     /// (<see cref="OverviewCardView.BuildRollup"/>); null when it counts the whole enabled fleet.</summary>
     public int? FilteredOfTotal { get; internal set; }
+
+    /// <summary>With a search on, the enabled servers without a card, which the search cannot look at (#13994). <see cref="UnknownCount"/>
+    /// is 0 then, as it counts only within the matched cards.</summary>
+    public int OutsideSearchCount { get; internal set; }
+
+    /// <summary>The enabled servers without a summary this cycle, with a search on or off.</summary>
+    public int UnreportedCount => UnknownCount + OutsideSearchCount;
 
     /// <summary>"Monitoring N enabled servers" subtitle for the fleet header; "Monitoring N of M enabled servers"
     /// while the Overview search narrows it to N of the M enabled. The count is the enabled fleet, the servers the
@@ -686,6 +664,7 @@ public sealed class FleetRollup
             {
                 ServerId = s.ServerId,
                 DisplayName = s.DisplayName,
+                ShownName = s.ShownName,
                 Band = ClassifyBand(s),
                 HasAdvisoryTile = s.HasAdvisoryTile,
                 Score = FleetHealthScore(s),
@@ -985,7 +964,7 @@ public sealed class FleetRollup
 
         return headline.Equals(label, StringComparison.Ordinal)
             ? label + ": " + coverage
-            : headline + " · " + coverage;
+            : headline + ", " + coverage;
     }
 
     /// <summary>"N of M measured" when the card banded over unmeasured metrics, else "" — the web fleet

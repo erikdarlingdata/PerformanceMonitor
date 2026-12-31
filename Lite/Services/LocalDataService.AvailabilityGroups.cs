@@ -53,7 +53,7 @@ LIMIT 1";
 
         using var command = connection.CreateCommand();
         command.CommandText = @"
-SELECT ag_name, replica_server_name, role_desc, connected_state_desc
+SELECT ag_name, replica_server_name, role_desc, connected_state_desc, group_id
 FROM ag_replica_states
 WHERE server_id = $1
 AND   collection_time = $2
@@ -73,7 +73,8 @@ ORDER BY ag_name, replica_server_name";
                 AgName: reader.GetString(0),
                 ReplicaServerName: reader.GetString(1),
                 RoleDesc: reader.IsDBNull(2) ? null : reader.GetString(2),
-                ConnectedStateDesc: reader.IsDBNull(3) ? null : reader.GetString(3)));
+                ConnectedStateDesc: reader.IsDBNull(3) ? null : reader.GetString(3),
+                GroupId: reader.IsDBNull(4) ? null : reader.GetString(4)));
         }
 
         return (newest, replicas);
@@ -116,7 +117,7 @@ LIMIT 1";
         using var command = connection.CreateCommand();
         command.CommandText = @"
 SELECT ag_name, database_name, replica_server_name, secondary_lag_seconds, redo_queue_size,
-       is_suspended, suspend_reason_desc
+       is_suspended, suspend_reason_desc, group_id
 FROM ag_database_replica_states
 WHERE server_id = $1
 AND   collection_time = $2
@@ -139,7 +140,8 @@ ORDER BY ag_name, database_name, replica_server_name";
                 SecondaryLagSeconds: reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3)),
                 RedoQueueSizeKb: reader.IsDBNull(4) ? null : Convert.ToInt64(reader.GetValue(4)),
                 IsSuspended: reader.IsDBNull(5) ? null : reader.GetBoolean(5),
-                SuspendReasonDesc: reader.IsDBNull(6) ? null : reader.GetString(6)));
+                SuspendReasonDesc: reader.IsDBNull(6) ? null : reader.GetString(6),
+                GroupId: reader.IsDBNull(7) ? null : reader.GetString(7)));
         }
 
         return (newest, databases);

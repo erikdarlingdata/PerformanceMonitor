@@ -73,10 +73,10 @@ export function drawBlockChain(answer) {
    one stylesheet and the one dock panel serve both. get_pg_blocking_tree rebuilds the trees of one stored capture. A node is a
    session or a cycle: a cycle lists its members and is never walked into, and the sessions queued behind it hang under it. */
 
-/** The label line of one PostgreSQL node: the backend pid, or the pids of a cycle. */
+/** The label line of one PostgreSQL node: the backend pid, or the pids of a cycle. pg_blocking_pids() gives pid 0 for a prepared transaction. */
 function pgNodeTitle(n, isRoot) {
   if (n.kind === "cycle") return "Lock cycle - PIDs " + (Array.isArray(n.members) ? n.members.map((m) => m.pid).join(", ") : n.pid);
-  return "PID " + n.pid + (isRoot ? " - lead blocker" : "");
+  return (n.pid === 0 ? "Prepared transaction" : "PID " + n.pid) + (isRoot ? " - lead blocker" : "");
 }
 
 /** The fields a PostgreSQL node shows, as [label, text] pairs in a fixed order; a field the capture did not hold is left out. */
@@ -157,7 +157,7 @@ export function drawPgBlockingTree(answer) {
   return host;
 }
 
-/* What each opened row holds, by the row's own identity (server, event time, blocked session), so a grid that draws again
+/* What each opened row holds, by the row's own identity (server, event time, blocked session, database), so a grid that draws again
    (the page's refresh redraws every row) finds its chain still open and already read instead of closing it or reading it a
    second time. `body` is the one panel element: the read fills it in, whichever cell currently holds it. Oldest entries are
    dropped past MAX_ENTRIES so a long session does not keep every chain it ever opened. */
@@ -236,11 +236,14 @@ function actionCell(entry, spec, labels) {
 export function blockChainCell(server, row) {
   if (!row || row.event_time == null || row.event_time === "" || row.blocked_spid == null) return document.createTextNode("—");
   const ecid = row.blocked_ecid == null ? 0 : row.blocked_ecid;
-  const entry = entryFor([server, row.event_time, row.blocked_spid, ecid].join("|"));
+  const entry = entryFor([server, row.event_time, row.blocked_spid, ecid, row.database_name || ""].join("|"));
+  const params = { server, event_time: row.event_time, blocked_spid: row.blocked_spid, blocked_ecid: ecid };
+  /* On an Azure SQL Database server two databases can hold one session id at one time (#13667). */
+  if (row.database_name) params.database = row.database_name;
   return actionCell(entry, {
     loading: "Reading the block chain…",
     tool: "get_block_chain",
-    params: { server, event_time: row.event_time, blocked_spid: row.blocked_spid, blocked_ecid: ecid },
+    params,
     draws: (data) => !!data.chain,
     drawn: drawBlockChain,
     none: NONE_TEXT,

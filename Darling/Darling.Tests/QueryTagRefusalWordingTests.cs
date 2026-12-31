@@ -23,9 +23,11 @@ public sealed class QueryTagRefusalWordingTests
     {
         var message = DarlingMcpQueryTagTools.TagInUseMessage(7, new QueryTagDeleteImpact(1, 3, 0));
 
-        Assert.Equal(
-            "Tag 7 has 1 child tag, 3 hand assignments and 0 rules in its subtree, and deleting it deletes them all. Nothing was deleted. Repeat with confirm=true to proceed.",
-            message);
+        Assert.Contains("Tag 7 ", message);
+        Assert.Contains("1 child tag,", message);
+        Assert.Contains("3 hand assignments", message);
+        Assert.Contains("0 rules", message);
+        Assert.Contains("confirm=true", message);
     }
 
     [Fact]

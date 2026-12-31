@@ -615,6 +615,70 @@ public sealed class PgTargetMemoryTests
         }
     }
 
+    /// <summary>#13183: the pressure card says the sum fits only for the sum that was graded. At the window's peak it fits here, at
+    /// max_connections it does not. A window with no computed sum gets no verdict.</summary>
+    [Fact]
+    public void ThePressureAdvice_DoesNotSayTheConfiguredWorstCaseFits_WhenOnlyTheObservedOneDoes()
+    {
+        var wide = Snapshot(new[] { ("max_connections", "5000", (string?)null), ("work_mem", "4096", (string?)"kB") });
+        var host = PgTargetFactCollector.SummariseHostMemory(Series(48, 0, 0.05, 16 * GiB), 3);
+        var facts = new List<Fact>();
+        PgTargetFactCollector.EmitMemoryFacts(Context(), facts, host,
+            PgTargetFactCollector.ReadTerms(wide)!.Value with { PeakBackends = 50, PeakBackendsSamples = 1440 }, 300, isAurora: true);
+        new FactScorer().ScoreAll(facts);
+        var sum = facts.Single(f => f.Key == PgTargetFactKeys.ConfigMemoryOvercommit);
+        Assert.Equal(0.0, sum.BaseSeverity);
+        Assert.True(sum.Metadata[PgTargetScorer.MemoryConfiguredOvercommitRatioKey] > 1.0);
+
+        var text = PgTargetAdvice.Compose(PgTargetFactKeys.HostMemoryPressure, facts.ToFactLookup())!.Investigation;
+        Assert.DoesNotContain("configured worst case fits", text, StringComparison.Ordinal);
+        Assert.Contains("3.92×", text, StringComparison.Ordinal);
+
+        facts.Remove(sum);
+        Assert.DoesNotContain("fits this host", PgTargetAdvice.Compose(PgTargetFactKeys.HostMemoryPressure, facts.ToFactLookup())!.Investigation, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13183: Aurora Serverless ignores a custom shared_buffers, so only there the overcommit card does not offer it as a term to
+    /// shrink. A provisioned Aurora instance uses the value and keeps the advice.</summary>
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    public void TheOvercommitRemediation_OffersASmallerSharedBuffers_ExceptOnServerless(bool aurora, bool serverless, bool offered)
+    {
+        var knob = new Fact { Source = PgTargetSources.ConfigSource, Key = PgTargetFactKeys.ConfigSharedBuffers, Value = 4096, ServerId = 1 };
+        if (aurora) knob.Metadata["not_applicable_on_aurora"] = 1;
+        var sum = Sum(1.5);
+        sum.Metadata[PgTargetScorer.MemoryIsServerlessKey] = serverless ? 1 : 0;
+
+        var text = PgTargetAdvice.Compose(PgTargetFactKeys.ConfigMemoryOvercommit, new List<Fact> { sum, knob }.ToFactLookup())!.Remediation;
+
+        Assert.Equal(offered, text.Contains("A smaller shared_buffers", StringComparison.Ordinal));
+        Assert.Equal(!offered, text.Contains("ignores a custom value", StringComparison.Ordinal));
+    }
+
+    /// <summary>#13198: the overcommit card names a change that moves the graded figure, and the real cost of a smaller shared_buffers.
+    /// The fixture's max_connections is 500. A null peak is a sum graded at max_connections.</summary>
+    [Theory]
+    [InlineData(120.0, false, "max_connections alone does not change this figure unless it goes below the 120 sessions seen", "Fewer max_connections")]
+    [InlineData(null, false, "Fewer max_connections behind a pooler", "sessions seen")]
+    [InlineData(500.0, false, "Fewer max_connections behind a pooler", "sessions seen")]
+    [InlineData(120.0, true, "more reads from storage", "OS page cache")]
+    [InlineData(120.0, false, "OS page cache", "more reads from storage")]
+    public void TheOvercommitRemediation_NamesAChangeThatMovesTheFigure_AndItsRealCost(double? peak, bool aurora, string says, string doesNotSay)
+    {
+        var knob = new Fact { Source = PgTargetSources.ConfigSource, Key = PgTargetFactKeys.ConfigSharedBuffers, Value = 4096, ServerId = 1 };
+        if (aurora) knob.Metadata["not_applicable_on_aurora"] = 1;
+        var sum = Sum(1.5);
+        sum.Metadata[PgTargetScorer.MemoryOvercommitBasisKey] = peak is null ? 0 : 1;
+        if (peak is { } sessions) sum.Metadata[PgTargetScorer.MemoryPeakBackendsKey] = sessions;
+
+        var text = PgTargetAdvice.Compose(PgTargetFactKeys.ConfigMemoryOvercommit, new List<Fact> { sum, knob }.ToFactLookup())!.Remediation;
+
+        Assert.Contains(says, text, StringComparison.Ordinal);
+        Assert.DoesNotContain(doesNotSay, text, StringComparison.Ordinal);
+    }
+
     /* ───────────────────────── live: the careful test ───────────────────────── */
 
     /// <summary>The careful test. A stock-stamped server with a day of <c>pg_database_stats</c>, a config snapshot, and NO

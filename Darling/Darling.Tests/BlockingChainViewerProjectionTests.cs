@@ -50,6 +50,6 @@ public class BlockingChainViewerProjectionTests
     public void EmptyStateDetail_ReadsWithPlainPunctuation()
     {
         Assert.DoesNotContain("\u2014", BlockingChainViewerProjection.EmptyStateDetail, StringComparison.Ordinal);
-        Assert.Contains("in the selected time range, from either the", BlockingChainViewerProjection.EmptyStateDetail, StringComparison.Ordinal);
+        Assert.Contains("in this window, from either the", BlockingChainViewerProjection.EmptyStateDetail, StringComparison.Ordinal);
     }
 }

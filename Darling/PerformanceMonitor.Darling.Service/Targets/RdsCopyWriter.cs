@@ -27,7 +27,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 internal static class RdsCopyWriter
 {
     public static async Task<int> WriteAsync<TRow>(
-        PostgresCollectorDefinitionBase<TRow> definition,
+        CollectorDefinitionBase<TRow> definition,
         NpgsqlDataSource postgres,
         ILogger? logger,
         int serverId,

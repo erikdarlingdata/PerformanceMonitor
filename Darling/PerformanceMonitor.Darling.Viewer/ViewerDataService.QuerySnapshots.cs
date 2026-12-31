@@ -14,7 +14,16 @@ using Npgsql;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
+using SnapshotRunReach = PerformanceMonitor.Collectors.SnapshotRunReach;
+
 namespace PerformanceMonitor.Darling.Viewer;
+
+/// <summary>The newest stored capture: its time, null when none passes the filter on the monitor's own statements, and the rows to show.</summary>
+public sealed record LatestSnapshotRead(DateTime? BatchTime, List<ViewerQuerySnapshotRow> Rows)
+{
+    /// <summary>True when captures are stored, and each holds only the monitor's own statements while those are left out (#13682).</summary>
+    public bool OnlyMonitorCaptures { get; init; }
+}
 
 /// <summary>
 /// One Active-Queries snapshot row, the viewer copy of Lite's <c>QuerySnapshotRow</c>, plus the #1286 triage columns.
@@ -129,19 +138,39 @@ public sealed partial class ViewerDataService
     private const int MaxLatestQuerySnapshotRows = 1000;
 
     /// <summary>
+    /// The head blockers of the window $1/$2/$3: each (capture, session) another session of the SAME capture names as its blocker.
+    /// Materialized, so a read that names it once still reads the window for it once and not once for each row.
+    /// </summary>
+    private static readonly string HeadBlockersCte = $"""
+        heads AS MATERIALIZED (
+            SELECT DISTINCT collection_time AS head_time, blocking_session_id AS head_session, {SnapshotSessionScope.Of("")} AS head_scope
+            FROM query_snapshots
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time <= $3
+            AND   blocking_session_id > 0
+            AND   blocking_session_id <> session_id
+        )
+        """;
+
+    /// <summary>The <c>WAITFOR</c> rule of the grid, its strip and the wait drill-down (#13804): a head blocker stays. Needs <see cref="HeadBlockersCte"/>.</summary>
+    private static readonly string WaitForClause =
+        $"(query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After} OR (collection_time, session_id, {SnapshotSessionScope.Of("")}) IN (SELECT head_time, head_session, head_scope FROM heads))";
+
+    /// <summary>
     /// The rows of the Active-Queries grid population: window $1/$2/$3, database filter $4, include-monitor switch $5, and the
-    /// <c>WAITFOR</c> trim over the head blockers (<c>heads</c> in <see cref="LatestQuerySnapshotsSql"/>). The count, the page and the scan of the page's
-    /// wide columns all take their rows through this one text, so they agree on the population. A head blocker is a membership test on the narrow
+    /// <c>WAITFOR</c> trim over the head blockers (<see cref="HeadBlockersCte"/>). The count, the page, the scan of the page's
+    /// wide columns and the strip all take their rows through this one text, so they agree on the population. A head blocker is a membership test on the narrow
     /// <c>heads</c> keys, not a join, so the planner cannot hash or sort the window's wide rows to join them.
     /// </summary>
-    private const string QuerySnapshotPopulation = $"""
+    private static readonly string QuerySnapshotPopulation = $"""
         FROM query_snapshots
         WHERE server_id = $1
         AND   collection_time > $2
         AND   collection_time <= $3
         AND   ($4::text[] IS NULL OR database_name = ANY($4))
         AND   ($5::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})
-        AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%' OR (collection_time, session_id) IN (SELECT head_time, head_session FROM heads))
+        AND   {WaitForClause}
         """;
 
     /// <summary>
@@ -154,16 +183,14 @@ public sealed partial class ViewerDataService
     /// keeps chunk exclusion and the <c>collection_time</c> index. A per-row lookup would decompress a batch per probe. The tail
     /// <c>LIMIT</c> repeats the cap because rows can share a <c>collection_id</c>. A window with no row returns no row.</para>
     /// </summary>
-    public static readonly string LatestQuerySnapshotsSql = $"""
-        WITH heads AS (
-            SELECT DISTINCT collection_time AS head_time, blocking_session_id AS head_session
-            FROM query_snapshots
-            WHERE server_id = $1
-            AND   collection_time > $2
-            AND   collection_time <= $3
-            AND   blocking_session_id > 0
-            AND   blocking_session_id <> session_id
-        ),
+    public static readonly string LatestQuerySnapshotsSql = QuerySnapshotPageSql("collection_time DESC, cpu_time_ms DESC, session_id, request_id");
+
+    /// <summary><see cref="LatestQuerySnapshotsSql"/> cut by the wait drill-down's figure instead of by time (#13459).</summary>
+    internal static string RankedQuerySnapshotsSql(string sortProperty) => QuerySnapshotPageSql(
+        $"{PerformanceMonitor.Common.WaitDrillDownHelper.SortColumn(sortProperty)} DESC NULLS LAST, collection_time DESC, session_id, request_id");
+
+    private static string QuerySnapshotPageSql(string order) => $"""
+        WITH {HeadBlockersCte},
         matched_count AS (
             SELECT COUNT(*) AS total_count
             {QuerySnapshotPopulation}
@@ -171,7 +198,7 @@ public sealed partial class ViewerDataService
         page AS MATERIALIZED (
             SELECT collection_time, collection_id
             {QuerySnapshotPopulation}
-            ORDER BY collection_time DESC, cpu_time_ms DESC, session_id, request_id
+            ORDER BY {order}
             LIMIT {MaxLatestQuerySnapshotRows}
         )
         SELECT
@@ -180,8 +207,31 @@ public sealed partial class ViewerDataService
         {QuerySnapshotPopulation}
         AND   collection_time >= (SELECT min(collection_time) FROM page)
         AND   collection_id = ANY (ARRAY(SELECT collection_id FROM page))
-        ORDER BY collection_time DESC, cpu_time_ms DESC, session_id, request_id
+        ORDER BY {order}
         LIMIT {MaxLatestQuerySnapshotRows}
+        """;
+
+    /// <summary>The time of the newest capture $3 lets through.</summary>
+    private static readonly string NewestCaptureTime = $"""
+        SELECT MAX(collection_time) FROM query_snapshots WHERE server_id = $1
+                                 AND ($3::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})
+        """;
+
+    /// <summary>The rows <see cref="LatestQuerySnapshotBatchSql"/> shows, the filter it shares with <see cref="EmptySnapshotBatchSql"/>.</summary>
+    private static string LatestBatchRows(string newestTime) => $"""
+        FROM query_snapshots
+        WHERE server_id = $1
+        AND   collection_time = ({newestTime})
+        AND   ($2::text[] IS NULL OR database_name = ANY($2))
+        AND   ($3::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})
+        AND   (query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After} OR EXISTS (
+                  SELECT 1
+                  FROM query_snapshots AS b
+                  WHERE b.server_id = query_snapshots.server_id
+                  AND   b.collection_time = query_snapshots.collection_time
+                  AND   b.blocking_session_id = query_snapshots.session_id
+                  AND   {SnapshotSessionScope.Of("b.")} = {SnapshotSessionScope.Of("query_snapshots.")}
+                  AND   b.session_id <> b.blocking_session_id))
         """;
 
     /// <summary>
@@ -193,20 +243,20 @@ public sealed partial class ViewerDataService
     public static readonly string LatestQuerySnapshotBatchSql = $"""
         SELECT
         {QuerySnapshotColumns}
-        FROM query_snapshots
-        WHERE server_id = $1
-        AND   collection_time = (SELECT MAX(collection_time) FROM query_snapshots WHERE server_id = $1
-                                 AND ($3::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}))
-        AND   ($2::text[] IS NULL OR database_name = ANY($2))
-        AND   ($3::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})
-        AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%' OR EXISTS (
-                  SELECT 1
-                  FROM query_snapshots AS b
-                  WHERE b.server_id = query_snapshots.server_id
-                  AND   b.collection_time = query_snapshots.collection_time
-                  AND   b.blocking_session_id = query_snapshots.session_id
-                  AND   b.session_id <> b.blocking_session_id))
+        {LatestBatchRows(NewestCaptureTime)}
         ORDER BY cpu_time_ms DESC
+        """;
+
+    /// <summary>
+    /// Why <see cref="LatestQuerySnapshotBatchSql"/> had no row (#13682), with its parameters: the newest capture $3 lets through, whether
+    /// that capture has a row to show after all (stored since), and whether the server has any capture.
+    /// </summary>
+    internal static readonly string EmptySnapshotBatchSql = $"""
+        WITH newest (captured) AS MATERIALIZED ({NewestCaptureTime})
+        SELECT
+            (SELECT captured FROM newest),
+            EXISTS (SELECT 1 {LatestBatchRows("SELECT captured FROM newest")}),
+            EXISTS (SELECT 1 FROM query_snapshots WHERE server_id = $1)
         """;
 
     /// <summary>Active-Queries grid rows over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], newest
@@ -226,11 +276,81 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
+    /// The wait drill-down's rows for a wait too brief to be caught (#13459): the highest <see cref="MaxLatestQuerySnapshotRows"/> of the range
+    /// by <paramref name="sortProperty"/>, with the count before the cap.
+    /// </summary>
+    public async Task<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)> GetRankedQuerySnapshotsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, string sortProperty, CancellationToken cancellationToken = default)
+    {
+        await using var command = _dataSource.CreateCommand(RankedQuerySnapshotsSql(sortProperty));
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        AddServerWindowParameters(command, serverId, startUtc, endUtc);
+        command.Parameters.Add(DatabaseFilterParameter(null));
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = false });
+        return await ReadQuerySnapshotsWithTotalAsync(command, cancellationToken);
+    }
+
+    /// <summary>The full rows of a set of collection ids, every request of a session (#13459). $1 server_id, $2/$3 first and last snapshot, $4 ids.</summary>
+    internal static readonly string QuerySnapshotsByRowKeySql = $"""
+        SELECT
+        {QuerySnapshotColumns}
+        FROM query_snapshots
+        WHERE server_id = $1
+        AND   collection_time >= $2
+        AND   collection_time <= $3
+        AND   collection_id = ANY ($4)
+        ORDER BY collection_time DESC, cpu_time_ms DESC, session_id, request_id
+        """;
+
+    /// <summary>
+    /// A lock wait's head blockers over the range (#13459), the monitor's sessions included (#7573), each stamped with its blocked count and path.
+    /// A head that runs nothing has no stored row, so its row holds the session and <c>no running request</c> only.
+    /// </summary>
+    public async Task<(PerformanceMonitor.Common.WaitDrillDownHelper.BlockingChainRead Chains, List<ViewerQuerySnapshotRow> Heads)> GetHeadBlockersAsync(
+        int serverId, string waitType, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var chains = await BlockingChainReader.ReadAsync(
+            _dataSource, serverId, startUtc, endUtc, waitType, DatabaseFilter.All, tags: null, includeMonitor: false,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+        var heads = chains.ShownHeads;
+        var (keys, first, last) = chains.ShownRows();
+        var byKey = new Dictionary<(DateTime, int, string), ViewerQuerySnapshotRow>();
+        if (keys.Length > 0)
+        {
+            await using var command = _dataSource.CreateCommand(QuerySnapshotsByRowKeySql);
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            AddServerWindowParameters(command, serverId, first, last);
+            command.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = keys });
+            foreach (var row in await ReadQuerySnapshotsAsync(command, cancellationToken))
+                byKey.TryAdd(chains.Key(row.CollectionTime, row.SessionId, row.DatabaseName), row);
+        }
+
+        var rows = new List<ViewerQuerySnapshotRow>(heads.Count);
+        foreach (var head in heads)
+        {
+            if (!byKey.TryGetValue(chains.Key(head.CollectionTime, head.SessionId, head.DatabaseName), out var row))
+                row = new ViewerQuerySnapshotRow
+                {
+                    CollectionTime = head.CollectionTime,
+                    SessionId = head.SessionId,
+                    DatabaseName = head.DatabaseName,
+                    Status = head.StatusWithoutRequest,
+                };
+            row.BlockedSessionCount = head.BlockedSessionCount;
+            row.ChainBlockingPath = head.BlockingPath;
+            rows.Add(row);
+        }
+
+        return (chains, rows);
+    }
+
+    /// <summary>
     /// The "Show Queries With This Wait" drill-down read (Lite's <c>GetQuerySnapshotsByWaitTypeAsync</c>).
     /// Matches the name as given or with one trailing space, which SQL Server reports on a few waits and some stored rows keep
     /// (#4884). The column stays bare in the predicate. $1 server_id, $2 window start, $3 window end (naive UTC), $4 wait_type.
     /// </summary>
     public static readonly string QuerySnapshotsByWaitTypeSql = $"""
+        WITH {HeadBlockersCte}
         SELECT
         {QuerySnapshotColumns}
         FROM query_snapshots
@@ -240,7 +360,7 @@ public sealed partial class ViewerDataService
         AND   ($5::text[] IS NULL OR database_name = ANY($5))
         AND   wait_type IN ($4, $4 || ' ')
         AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
-        AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%')
+        AND   {WaitForClause}
         ORDER BY collection_time DESC, cpu_time_ms DESC
         """;
 
@@ -257,22 +377,57 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The newest stored snapshot batch (rows at MAX(collection_time)) plus its time (null when no snapshots are stored), for the "Latest Snapshot" button.
+    /// The newest stored snapshot batch (rows at MAX(collection_time)) plus its time, for the "Latest Snapshot" button. The time is there
+    /// without rows too (#13682), and null only when no capture passes <paramref name="includeMonitor"/>.
     /// </summary>
     #pragma warning disable CA1068 // #7573: includeMonitor trails the token on purpose; putting it before would shift every positional caller
-    public async Task<(DateTime? BatchTime, List<ViewerQuerySnapshotRow> Rows)> GetLatestQuerySnapshotBatchAsync(
+    public async Task<LatestSnapshotRead> GetLatestQuerySnapshotBatchAsync(
         int serverId, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default, bool includeMonitor = false)
     #pragma warning restore CA1068
     {
-        await using var command = _dataSource.CreateCommand(LatestQuerySnapshotBatchSql);
+        while (true)
+        {
+            await using var command = LatestBatchCommand(LatestQuerySnapshotBatchSql, serverId, databaseNames, includeMonitor);
+            var rows = await ReadQuerySnapshotsAsync(command, cancellationToken);
+            if (rows.Count > 0)
+            {
+                return new LatestSnapshotRead(rows[0].CollectionTime, rows);
+            }
+
+            await using var emptyCommand = LatestBatchCommand(EmptySnapshotBatchSql, serverId, databaseNames, includeMonitor);
+            var token = ViewerReadScope.Effective(cancellationToken);
+            await using var reader = await emptyCommand.ExecuteReaderAsync(token);
+            await reader.ReadAsync(token);
+            /* A capture with rows to show was stored between the two statements: read it. */
+            if (reader.GetBoolean(1))
+            {
+                continue;
+            }
+
+            DateTime? newest = reader.IsDBNull(0) ? null : reader.GetDateTime(0);
+            return new LatestSnapshotRead(newest, rows) { OnlyMonitorCaptures = newest is null && reader.GetBoolean(2) };
+        }
+    }
+
+    private NpgsqlCommand LatestBatchCommand(string sql, int serverId, IReadOnlyList<string>? databaseNames, bool includeMonitor)
+    {
+        var command = _dataSource.CreateCommand(sql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(DatabaseFilterParameter(databaseNames));
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = includeMonitor });
-        var rows = await ReadQuerySnapshotsAsync(command, cancellationToken);
-        DateTime? batchTime = rows.Count > 0 ? rows[0].CollectionTime : null;
-        return (batchTime, rows);
+        return command;
     }
+
+    /// <summary>What the run behind the capture at <paramref name="captureTimeUtc"/> did not read (#13682, #13703). Null when it read every
+    /// database, or when no run can be tied to the capture for certain.</summary>
+    internal Task<SnapshotRunReach?> GetSnapshotRunReachAsync(int serverId, DateTime captureTimeUtc, CancellationToken cancellationToken = default) =>
+        SnapshotRunNotes.ReadAsync(_dataSource, serverId, captureTimeUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+
+    /// <summary>What the snapshot runs of the range did not read of the picked databases, empty for every database (#13720).</summary>
+    internal Task<PerformanceMonitor.Collectors.SnapshotRangeReach> GetSnapshotRangeReachAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string> picked, CancellationToken cancellationToken = default) =>
+        SnapshotRunNotes.ReadRangeAsync(_dataSource, serverId, startUtc, endUtc, picked, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
 
     /// <summary>
     /// The stored estimated plan for one snapshot row. query_snapshots enforces no key uniqueness, so <c>IS NOT NULL</c> and
@@ -287,6 +442,7 @@ public sealed partial class ViewerDataService
         AND   collection_time = $2
         AND   session_id = $3
         AND   COALESCE(request_id, 0) = $4
+        AND   ($5::text IS NULL OR database_name = $5)
         AND   query_plan IS NOT NULL
         LIMIT 1
         """;
@@ -300,6 +456,7 @@ public sealed partial class ViewerDataService
         AND   collection_time = $2
         AND   session_id = $3
         AND   COALESCE(request_id, 0) = $4
+        AND   ($5::text IS NULL OR database_name = $5)
         AND   live_query_plan IS NOT NULL
         LIMIT 1
         """;
@@ -307,10 +464,11 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// On-demand plan fetch for one Active-Queries / wait drill-down snapshot row (#4239): a stored-row read carries only the has-plan flags.
     /// <paramref name="collectionTimeUtc"/> must be the row's <see cref="ViewerQuerySnapshotRow.CollectionTime"/> exactly (naive UTC, microsecond-preserving),
-    /// never <c>CollectionTimeLocal</c>, which is shifted for display. Returns null when no plan was captured for that request.
+    /// never <c>CollectionTimeLocal</c>, which is shifted for display. <paramref name="databaseName"/> is the row's own: on Azure SQL Database
+    /// two databases can hold one session id (#13661). Returns null when no plan was captured for that request.
     /// </summary>
     public async Task<string?> GetQuerySnapshotPlanXmlAsync(
-        int serverId, DateTime collectionTimeUtc, int sessionId, int requestId, bool live, CancellationToken cancellationToken = default)
+        int serverId, DateTime collectionTimeUtc, int sessionId, int requestId, bool live, string? databaseName = null, CancellationToken cancellationToken = default)
     {
         await using var command = _dataSource.CreateCommand(live ? QuerySnapshotLivePlanSql : QuerySnapshotEstimatedPlanSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
@@ -318,6 +476,7 @@ public sealed partial class ViewerDataService
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectionTimeUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = sessionId });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = requestId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = string.IsNullOrEmpty(databaseName) ? System.DBNull.Value : databaseName });
         var result = await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken));
         return result is string s ? s : null;
     }
@@ -407,9 +566,10 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// Active-Queries buckets for the slicer, Lite's <c>GetActiveQuerySlicerDataAsync</c> ported, at the width <see cref="SlicerBuckets"/> picks
     /// for the window ($6 minutes). The default metric is session count (Value = SessionCount).
-    /// $1 server_id, $2 window start, $3 window end (naive UTC).
+    /// $1 to $5 are the grid's (<see cref="QuerySnapshotPopulation"/>), so the strip counts the grid's sessions.
     /// </summary>
     public static readonly string ActiveQuerySlicerSql = $"""
+        WITH {HeadBlockersCte}
         SELECT
             date_bin(CAST($6 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}) AS bucket,
             COUNT(*) AS session_count,
@@ -418,12 +578,7 @@ public sealed partial class ViewerDataService
             COALESCE(SUM(reads), 0) AS total_reads,
             COALESCE(SUM(logical_reads), 0) AS total_logical_reads,
             COALESCE(SUM(writes), 0) AS total_writes
-        FROM query_snapshots
-        WHERE server_id = $1
-        AND   collection_time > $2
-        AND   collection_time <= $3
-        AND   ($4::text[] IS NULL OR database_name = ANY($4))
-        AND   ($5::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})
+        {QuerySnapshotPopulation}
         GROUP BY 1
         ORDER BY bucket
         """;

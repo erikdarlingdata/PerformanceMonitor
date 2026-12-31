@@ -238,7 +238,8 @@ public static class PgLogEntryAssembler
         string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, out int foreignZoneLines)
     {
         var (applyCheck, separator) = ForgeryCheckFor(logLinePrefix);
-        return Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones: null, PgLogErrorVerbosity.Unknown, out foreignZoneLines);
+        return WithPrefixFields(
+            Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones: null, PgLogErrorVerbosity.Unknown, out foreignZoneLines), logLinePrefix);
     }
 
     /// <summary>
@@ -261,7 +262,8 @@ public static class PgLogEntryAssembler
         string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, PgLogZoneMap? zones, PgLogErrorVerbosity verbosity, out int foreignZoneLines)
     {
         var (applyCheck, separator) = ForgeryCheckFor(logLinePrefix);
-        return Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones, verbosity, out foreignZoneLines);
+        return WithPrefixFields(
+            Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones, verbosity, out foreignZoneLines), logLinePrefix);
     }
 
     /// <summary>
@@ -284,6 +286,23 @@ public static class PgLogEntryAssembler
             default:
                 return false;
         }
+    }
+
+    /// <summary>
+    /// What one line's prefix says, for a source that delivers a record's parts apart (#13228). Null when <see cref="Assemble(string?)"/>
+    /// would not read the line as a prefix line either.
+    /// </summary>
+    internal static PgLogLineHead? HeadOf(string line, string? logLinePrefix)
+    {
+        var match = s_prefixLine.Match(line);
+        var (applyCheck, separator) = ForgeryCheckFor(logLinePrefix);
+        if (!match.Success || IsForgedLabel(match.Groups["label"].Value, match.Groups["text"].Value, applyCheck, separator))
+        {
+            return null;
+        }
+
+        var label = match.Groups["label"].Value;
+        return new PgLogLineHead(match.Groups["stamp"].Value, match.Groups["pid"].Value, label, match.Groups["text"].Index, s_primaryLabels.Contains(label));
     }
 
     /// <summary>
@@ -441,6 +460,38 @@ public static class PgLogEntryAssembler
         }
 
         return start;
+    }
+
+    /* #12817: %a, %h and %r are read from each entry's primary line, ahead of the label the walk matched. A second label in the line
+       could be the real one behind a planted one, so such a line gives neither. */
+    private static List<PgLogEntry> WithPrefixFields(List<PgLogEntry> entries, string? logLinePrefix)
+    {
+        var application = PgLogApplicationName.PrefixPattern(logLinePrefix);
+        var client = PgLogClientAddress.PrefixPattern(logLinePrefix);
+
+        if (application is null && client is null)
+        {
+            return entries;
+        }
+
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var raw = entries[i].RawText;
+            var end = raw.IndexOf('\n');
+            var match = s_prefixLine.Match(end < 0 ? raw : raw[..end]);
+
+            if (match.Success && !s_nextLabel.IsMatch(match.Groups["text"].Value))
+            {
+                var prefix = raw[..match.Groups["label"].Index];
+                entries[i] = entries[i] with
+                {
+                    ApplicationName = application is null ? null : PgLogApplicationName.FromPrefix(application, prefix),
+                    ClientAddress = client is null ? null : PgLogClientAddress.FromPrefix(client, prefix),
+                };
+            }
+        }
+
+        return entries;
     }
 
     /// <summary>The walk itself, parameterised over the #4501 forgery rule (see <see cref="IsForgedLabel"/>)
@@ -781,3 +832,6 @@ public static class PgLogEntryAssembler
         }
     }
 }
+
+/// <summary>The prefix facts of one log line: its text starts at <paramref name="TextIndex"/>, and <paramref name="StartsRecord"/> is false for a companion label.</summary>
+internal readonly record struct PgLogLineHead(string Stamp, string Pid, string Label, int TextIndex, bool StartsRecord);

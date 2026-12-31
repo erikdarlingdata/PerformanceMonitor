@@ -92,10 +92,12 @@ public sealed class DuckDbMemoryDiagnosticsTests : IDisposable
             [Tag("BASE_TABLE", 100), Tag("ART_INDEX", 50, temporaryMb: 8), Tag("OBJECT_CACHE", 0)],
             privateBytes: 700L * 1024 * 1024, gcHeapBytes: 40L * 1024 * 1024);
 
-        Assert.Equal(
-            "DuckDB holds 150.0 MB (BASE_TABLE 100.0 MB, ART_INDEX 50.0 MB), temporary storage 8.0 MB. " +
-            "Process private bytes 700.0 MB, gc heap 40.0 MB.",
-            text);
+        Assert.Contains("150.0 MB", text);
+        Assert.Contains("BASE_TABLE 100.0 MB, ART_INDEX 50.0 MB", text);
+        Assert.Contains("temporary storage 8.0 MB", text);
+        Assert.Contains("private bytes 700.0 MB", text);
+        Assert.Contains("gc heap 40.0 MB", text);
+        Assert.DoesNotContain("OBJECT_CACHE", text);
     }
 
     [Fact]

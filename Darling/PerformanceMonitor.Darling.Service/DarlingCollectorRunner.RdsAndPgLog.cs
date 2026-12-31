@@ -89,6 +89,9 @@ public sealed partial class DarlingCollectorRunner
     /// <summary>Drops the assumed-role sessions that no enabled server names any more (#5452). Called after each reload of the server list.</summary>
     internal void RetainAwsRoles(IEnumerable<Targets.AwsRoleKey> liveKeys) => _awsRoles.Retain(liveKeys);
 
+    /// <summary>The tests' way to hand the runner roles over a scripted STS (#13242).</summary>
+    internal Targets.AwsRoleCredentialCache AwsRolesForTests { init => _awsRoles = value; }
+
     /// <summary>The role-credential cache the RDS readers use, for the tests (#5452).</summary>
     internal Targets.AwsRoleCredentialCache AwsRoles => _awsRoles;
 
@@ -138,6 +141,9 @@ public sealed partial class DarlingCollectorRunner
     /// <summary>#12603: when set, the RDS routes take their <c>log_timezone</c> and <c>log_destination</c> answers from here and open no connection to the target, so a test can run a csvlog route with no target to read.</summary>
     internal (bool TimezoneIsUtc, bool UsesCsvlog)? TargetLogSettingsForTests { get; set; }
 
+    /// <summary>The zone check that goes with <see cref="TargetLogSettingsForTests"/>.</summary>
+    internal PgLogZoneCheck? LogZoneCheckForTests { get; set; }
+
     /// <summary>The one CPU ingestor of this runner, built the first time a target needs it.</summary>
     internal RdsCpuIngestor PublishedRdsCpuIngestor()
         => LazyInitializer.EnsureInitialized(ref _rdsCpu, () => new RdsCpuIngestor(_postgres, logger: _logger, verifier: _rdsVerifier, lookups: _rdsLookups, roles: _awsRoles));
@@ -174,18 +180,6 @@ public sealed partial class DarlingCollectorRunner
             : result;
     }
 
-    /// <summary>The sentence beside <see cref="PgServerLogTail.ResumeFileMissingMeasurement"/> on the RDS route (#4708):
-    /// the self-hosted sentence names <c>log_directory</c> and a 4 MB read, neither of which exists there.</summary>
-    internal const string RdsLogResumeLostNote =
-        "The RDS log file this collector had read up to is no longer listed, so this read fell back to the newest "
-        + "file's last 10,000 lines and whatever the old file received after the previous read was not collected";
-
-    /// <summary>The sentence beside <see cref="PgServerLogTail.FilesSkippedByRotationMeasurement"/> on the RDS route (#4708).</summary>
-    internal const string RdsLogFilesSkippedNote =
-        "More than one RDS log rotation happened between two reads: this read finished the file the previous read stopped "
-        + "in and read the newest one, and log_files_skipped_by_rotation counts the files between them that no read "
-        + "opened";
-
     /// <summary>
     /// <paramref name="result"/> with the resume notes of the stderr log tail merged into its host note for each resume
     /// measurement the run recorded above zero (#4699). <paramref name="managedRoute"/> is true for an Aurora or RDS target,
@@ -199,9 +193,9 @@ public sealed partial class DarlingCollectorRunner
 
         foreach (var (label, note) in new[]
         {
-            (PgServerLogTail.ResumeFileMissingMeasurement, managedRoute ? RdsLogResumeLostNote : PgServerLogTail.LogResumeLostNote),
+            (PgServerLogTail.ResumeFileMissingMeasurement, managedRoute ? PgServerLogTail.RdsLogResumeLostNote : PgServerLogTail.LogResumeLostNote),
             (PgServerLogTail.ResumeFileRecycledMeasurement, PgServerLogTail.LogResumeLostNote),
-            (PgServerLogTail.FilesSkippedByRotationMeasurement, managedRoute ? RdsLogFilesSkippedNote : PgServerLogTail.LogFilesSkippedNote),
+            (PgServerLogTail.FilesSkippedByRotationMeasurement, managedRoute ? PgServerLogTail.RdsLogFilesSkippedNote : PgServerLogTail.LogFilesSkippedNote),
             (PgServerLogTail.BytesSkippedMeasurement, PgServerLogTail.LogBytesSkippedNote),
             (PgServerLogTail.MatchesLimitedMeasurement, PgServerLogTail.LogMatchesLimitedNote),
             (PgPlanCaptureCollector.UnreadablePlanMeasurement, PgPlanCaptureCollector.UnreadablePlanNote),
@@ -227,6 +221,20 @@ public sealed partial class DarlingCollectorRunner
         return result.Measurements.Any(m =>
                 string.Equals(m.Label, PgPlanCaptureCollector.ForgedCaptureMeasurement, StringComparison.Ordinal) && m.Value > 0)
             ? result with { HostNote = EnumeratedCollectorDriver.MergeNotes(result.HostNote, PgPlanCaptureCollector.ForgedCaptureNote) }
+            : result;
+    }
+
+    /// <summary>
+    /// <paramref name="result"/> with <see cref="PgCronJobRunsCollector.JobsHiddenNote"/> merged into its host note when
+    /// the run recorded <see cref="PgCronJobRunsCollector.JobsHiddenMeasurement"/> (#13217).
+    /// </summary>
+    internal static CollectorRunResult WithCronJobsHiddenNote(CollectorRunResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+
+        return result.Measurements.Any(m =>
+                string.Equals(m.Label, PgCronJobRunsCollector.JobsHiddenMeasurement, StringComparison.Ordinal) && m.Value > 0)
+            ? result with { HostNote = EnumeratedCollectorDriver.MergeNotes(result.HostNote, PgCronJobRunsCollector.JobsHiddenNote) }
             : result;
     }
 
@@ -349,7 +357,7 @@ LIMIT 1";
     /// NULL verdict (unknown, not false), a TRUE verdict, and a failed store read, as <see cref="GetCollectorStateAsync"/>
     /// does. Not cached.
     /// </summary>
-    internal async Task<string?> AutoExplainNotLoadedReasonAsync(int serverId, CancellationToken cancellationToken)
+    internal async Task<string?> AutoExplainNotLoadedReasonAsync(int serverId, CancellationToken cancellationToken, string logName = "RDS log")
     {
         try
         {
@@ -371,7 +379,7 @@ LIMIT 1";
             var detail = reader.IsDBNull(2) ? null : reader.GetString(2);
             var checkedAt = reader.GetDateTime(3);
 
-            return AutoExplainNotLoadedSentence(observed, detail, checkedAt);
+            return AutoExplainNotLoadedSentence(observed, detail, checkedAt, logName);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -381,10 +389,10 @@ LIMIT 1";
     }
 
     /// <summary>#8982: the stored stand-down sentence: what readiness saw, its remedy, and when capture resumes.</summary>
-    internal static string AutoExplainNotLoadedSentence(string? observed, string? detail, DateTime checkedAtUtc)
+    internal static string AutoExplainNotLoadedSentence(string? observed, string? detail, DateTime checkedAtUtc, string logName = "RDS log")
     {
         var sb = new StringBuilder();
-        sb.Append("auto_explain is not loaded on this target, so its server log holds no plan to capture. ");
+        sb.Append(PerformanceMonitor.Collectors.CollectorRuntimePrecondition.AutoExplainNotLoadedText).Append(", so its server log holds no plan to capture. ");
         sb.Append("The plan-capture readiness check (facet library_loaded, ");
         sb.Append(checkedAtUtc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
         sb.Append(" UTC) read shared_preload_libraries as '");
@@ -401,7 +409,7 @@ LIMIT 1";
             sb.Append(' ');
         }
 
-        sb.Append("The RDS log was not downloaded this run. Plan capture resumes on the first run after the readiness ");
+        sb.Append("The ").Append(logName).Append(" was not downloaded this run. Plan capture resumes on the first run after the readiness ");
         sb.Append("check sees auto_explain loaded. This is a setup step, not 'no new plans'.");
         return sb.ToString();
     }
@@ -454,7 +462,7 @@ LIMIT 1";
     {
         if (TargetLogSettingsForTests is { } fixedSettings)
         {
-            return (fixedSettings.TimezoneIsUtc, null);
+            return (fixedSettings.TimezoneIsUtc, LogZoneCheckForTests);
         }
 
         try
@@ -712,7 +720,7 @@ LIMIT 1";
 
         var outcome = await rdsLogEvents.IngestAsync(
             server.ServerId, server.StorageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, server.ConnectionString, server.Config.AwsRoleKey, zoneCheck,
-            logErrorVerbosity, cancellationToken);
+            logErrorVerbosity, pgLogUsesCsvlog ? null : await StoredLogLinePrefixAsync(server.ServerId, cancellationToken), cancellationToken);
 
         /* #12078: entries read in the other format than the setting names make the next cycle ask the target again. */
         ForgetPgLogErrorVerbosityIfReread(outcome.ErrorVerbosityReread, server);
@@ -725,6 +733,34 @@ LIMIT 1";
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, measurements,
             RdsIngestNote(outcome, RdsLogEventsNotReachedNote, RdsLogEventsEmptyNote));
+    }
+
+    private const string StoredLogLinePrefixSql = @"
+SELECT c.setting
+FROM collect.pg_server_config AS c
+WHERE c.server_id = $1
+AND   c.collection_time = (SELECT max(x.collection_time) FROM collect.pg_server_config AS x WHERE x.server_id = $1)
+AND   c.name = 'log_line_prefix'
+AND   c.database_name IS NULL
+AND   c.role_name IS NULL
+LIMIT 1";
+
+    /// <summary>#12817: the <c>log_line_prefix</c> in the target's newest stored settings, or null when none is stored or the read fails.</summary>
+    private async Task<string?> StoredLogLinePrefixAsync(int serverId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken);
+            using var command = new NpgsqlCommand(StoredLogLinePrefixSql, connection);
+            command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+            command.Parameters.AddWithValue(serverId);
+            return await command.ExecuteScalarAsync(cancellationToken) as string;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger?.LogDebug(ex, "Reading the stored log_line_prefix for server {ServerId} failed; the RDS default is used", serverId);
+            return null;
+        }
     }
 
     /// <summary>
@@ -751,8 +787,9 @@ LIMIT 1";
             var usesCsvlog = await PgLogFormatCapability.IsCsvlogEnabledAsync(
                 connection, ReadBinaryFileCacheKey(server), cancellationToken);
 
-            /* #12078: a csvlog route reads no stderr text, so nothing reads the verbosity there. */
-            var errorVerbosity = readErrorVerbosity && !usesCsvlog
+            /* #12078: a csvlog route reads no stderr text, so nothing reads the verbosity there. Azure writes its one text format also when
+               log_destination is csvlog (#13238). */
+            var errorVerbosity = readErrorVerbosity && (!usesCsvlog || server.Target.IsAzurePostgres)
                 ? await PgLogFormatCapability.ErrorVerbosityAsync(connection, ReadBinaryFileCacheKey(server), cancellationToken)
                 : PgLogErrorVerbosity.Unknown;
 
@@ -782,22 +819,38 @@ LIMIT 1";
         }
     }
 
-    /* #12337 security review: no redirect is followed (the management endpoint never legitimately redirects a metrics read) and the answer is capped
+    /* #12337 security review: no redirect is followed (neither Azure nor Google legitimately redirects a metrics read) and the answer is capped
        at MaxResponseBytes. DarlingCloudIdentityProbe caps at 257 bytes, far under a metrics answer, so this cap is 4 MiB. */
-    private static readonly System.Net.Http.HttpClient AzureMonitorHttp = new(new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false })
+    private static readonly System.Net.Http.HttpClient CloudMetricsHttp = new(new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false })
     {
-        Timeout = Targets.AzureMonitorCpuIngestor.RequestTimeout,
-        MaxResponseContentBufferSize = Targets.AzureMonitorCpuIngestor.MaxResponseBytes,
+        Timeout = Targets.AzureMonitorClient.RequestTimeout,
+        MaxResponseContentBufferSize = Targets.AzureMonitorClient.MaxResponseBytes,
+    };
+
+    /* #13228: a page of query plans is far larger than a metrics answer, so the log reads have a client with a higher cap. */
+    internal static readonly System.Net.Http.HttpClient CloudLogsHttp = new(new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false })
+    {
+        Timeout = Targets.GoogleCloudClient.RequestTimeout,
+        MaxResponseContentBufferSize = 48 * 1024 * 1024,
     };
 
     private Targets.AzureMonitorCpuIngestor? _azureCpu;
 
     internal Targets.AzureMonitorCpuIngestor PublishedAzureCpuIngestor()
         => LazyInitializer.EnsureInitialized(ref _azureCpu, () => new Targets.AzureMonitorCpuIngestor(
-            _postgres, AzureMonitorHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
+            _postgres, CloudMetricsHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
 
     /// <summary>#12299: hands this runner the Azure Monitor ingestor <see cref="PublishedAzureCpuIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
     internal void UseAzureCpuIngestorForTests(Targets.AzureMonitorCpuIngestor ingestor) => Volatile.Write(ref _azureCpu, ingestor);
+
+    private Targets.GoogleMonitorCpuIngestor? _googleCpu;
+
+    internal Targets.GoogleMonitorCpuIngestor PublishedGoogleCpuIngestor()
+        => LazyInitializer.EnsureInitialized(ref _googleCpu, () => new Targets.GoogleMonitorCpuIngestor(
+            _postgres, CloudMetricsHttp, () => Targets.GoogleCloudCredentials.Current.GetAsync(), _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedGoogleCpuIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and token.</summary>
+    internal void UseGoogleCpuIngestorForTests(Targets.GoogleMonitorCpuIngestor ingestor) => Volatile.Write(ref _googleCpu, ingestor);
 
     /// <summary>
     /// Instance CPU for Aurora and RDS Postgres, read from the AWS Performance Insights API (#2719). The only route:
@@ -823,10 +876,20 @@ LIMIT 1";
                 azure.Rows == 0 ? "no new Azure Monitor CPU samples this cycle" : null);
         }
 
+        if (server.Target.IsGooglePostgres)
+        {
+            var google = await PublishedGoogleCpuIngestor().IngestAsync(
+                server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb, cancellationToken);
+            var (googleSqlMs, googleStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, google.StoreMs);
+
+            return new CollectorRunResult(google.Rows, googleSqlMs, googleStorageMs, CollectorContext.NoMeasurements,
+                google.Rows == 0 ? "no new Google Cloud CPU sample this cycle" : null);
+        }
+
         var rdsCpu = PublishedRdsCpuIngestor();
 
-        var outcome = await rdsCpu.IngestAsync(
-            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+        var outcome = await LimitedRdsAsync(server, host, (store, limited) => rdsCpu.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, store, limited), cancellationToken);
 
         /* #9523: booked the way the three log ingests are. The watermark read and the COPY are storage time, and
            the Describe calls and the Performance Insights call are the fetch. */
@@ -851,9 +914,9 @@ LIMIT 1";
 
         var started = Stopwatch.GetTimestamp();
 
-        var outcome = await ingestor.IngestAsync(
+        var outcome = await LimitedRdsAsync(server, host, (store, limited) => ingestor.IngestAsync(
             server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey,
-            CollectorFrequencyMinutesFor("pg_wait_insights", server.ServerId), cancellationToken);
+            CollectorFrequencyMinutesFor("pg_wait_insights", server.ServerId), store, limited), cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
@@ -863,27 +926,258 @@ LIMIT 1";
             outcome.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(note, gap) : note);
     }
 
+    private Targets.AzureActivityLogIngestor? _azureEvents;
+
+    internal Targets.AzureActivityLogIngestor PublishedAzureEventsIngestor()
+        => LazyInitializer.EnsureInitialized(ref _azureEvents, () => new Targets.AzureActivityLogIngestor(
+            _postgres, CloudMetricsHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedAzureEventsIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
+    internal void UseAzureEventsIngestorForTests(Targets.AzureActivityLogIngestor ingestor) => Volatile.Write(ref _azureEvents, ingestor);
+
+    private Targets.GoogleLogIngestor? _googleLogs;
+
+    internal Targets.GoogleLogIngestor PublishedGoogleLogIngestor()
+        => LazyInitializer.EnsureInitialized(ref _googleLogs, () => new Targets.GoogleLogIngestor(
+            _postgres, CloudLogsHttp, () => Targets.GoogleCloudCredentials.Current.GetAsync(), GetCollectorStateAsync, SaveCollectorStateAsync, _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedGoogleLogIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and token.</summary>
+    internal void UseGoogleLogIngestorForTests(Targets.GoogleLogIngestor ingestor) => Volatile.Write(ref _googleLogs, ingestor);
+
+    /// <summary>Deadlocks of a Cloud SQL or AlloyDB server, from Google Cloud Logging (#13228).</summary>
+    public async Task<CollectorRunResult> IngestGoogleDeadlocksAsync(ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var outcome = await PublishedGoogleLogIngestor().IngestDeadlocksAsync(
+            server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb,
+            await GoogleLogFormatAsync(server, cancellationToken), cancellationToken);
+        return GoogleLogResult(server, started, 0, outcome, "no new deadlock in Google Cloud Logging this cycle");
+    }
+
+    /// <summary>Classified log events of a Cloud SQL or AlloyDB server, from Google Cloud Logging (#13228).</summary>
+    public async Task<CollectorRunResult> IngestGoogleLogEventsAsync(ServerRuntime server, CancellationToken cancellationToken)
+    {
+        /* #4004: no key, no hashing. */
+        var logHashKey = _logHashKey ?? throw new InvalidOperationException(PgLogHashKey.UnavailableMessage);
+        var started = Stopwatch.GetTimestamp();
+        var outcome = await PublishedGoogleLogIngestor().IngestLogEventsAsync(
+            server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb,
+            await GoogleLogFormatAsync(server, cancellationToken), logHashKey, RdsLogEventIngestor.MonitoringLoginOf(server.ConnectionString), cancellationToken);
+        ForgetPgLogErrorVerbosityIfReread(outcome.Ingest.ErrorVerbosityReread, server);
+        return GoogleLogResult(server, started, 0, outcome, "no new classifiable log event in Google Cloud Logging this cycle");
+    }
+
+    /// <summary>Captured plans of a Cloud SQL or AlloyDB server, from Google Cloud Logging (#13228).</summary>
+    public async Task<CollectorRunResult> IngestGooglePlansAsync(ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var notLoaded = await AutoExplainNotLoadedReasonAsync(server.ServerId, cancellationToken, "log in Google Cloud Logging");
+        var readinessMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        if (notLoaded is not null)
+        {
+            throw new PgPlanCapturePreconditionException(notLoaded);
+        }
+
+        var outcome = await PublishedGoogleLogIngestor().IngestPlansAsync(
+            server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb,
+            await GoogleLogFormatAsync(server, cancellationToken), cancellationToken);
+        return GoogleLogResult(server, started, readinessMs, outcome, "no new auto_explain plan in Google Cloud Logging this cycle");
+    }
+
+    private async Task<Targets.GoogleLogFormat> GoogleLogFormatAsync(ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var (timezoneIsUtc, zoneCheck) = await TryReadLogTimezoneAsync(server, cancellationToken);
+        var (_, verbosity) = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken, readErrorVerbosity: true);
+        return new Targets.GoogleLogFormat(timezoneIsUtc, await StoredLogLinePrefixAsync(server.ServerId, cancellationToken), verbosity, zoneCheck);
+    }
+
+    private CollectorRunResult GoogleLogResult(ServerRuntime server, long started, long readinessMs, Targets.GoogleLogOutcome outcome, string nothingNewNote)
+    {
+        var ingest = outcome.Ingest;
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, readinessMs + ingest.StoreMs);
+        var measurements = MeasurementsFor(server, ingest.ForeignZoneLines, forgedCaptures: ingest.ForgedCaptures, raiseShapedSkipped: ingest.RaiseShapedSkipped,
+            slowStatementsDropped: ingest.SlowStatementsDropped, unreadablePlans: ingest.UnreadablePlans);
+        var note = ingest.Rows > 0 ? null
+            : outcome.SawAnyLine ? nothingNewNote
+            : nothingNewNote + " (Google sent no line for this read)";
+        return new CollectorRunResult(ingest.Rows, sqlMs, storageMs, measurements,
+            ingest.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(note, gap) : note);
+    }
+
+    private Targets.AzureLogIngestor? _azureLogs;
+
+    internal Targets.AzureLogIngestor PublishedAzureLogIngestor()
+        => LazyInitializer.EnsureInitialized(ref _azureLogs, () => new Targets.AzureLogIngestor(
+            _postgres, CloudLogsHttp, () => Targets.AzureMonitorCredentials.Current.Get(), GetCollectorStateAsync, SaveCollectorStateAsync, _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedAzureLogIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
+    internal void UseAzureLogIngestorForTests(Targets.AzureLogIngestor ingestor) => Volatile.Write(ref _azureLogs, ingestor);
+
+    /// <summary>Deadlocks of an Azure flexible server, from its server log files (#13238).</summary>
+    public async Task<CollectorRunResult> IngestAzureDeadlocksAsync(ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var outcome = await PublishedAzureLogIngestor().IngestDeadlocksAsync(
+            server.ServerId, server.StorageName, server.Config.Host, server.Config.AzureResourceId, await AzureLogFormatAsync(server, cancellationToken), cancellationToken);
+        return AzureLogResult(server, started, 0, outcome, "no new deadlock in the Azure server log files this cycle");
+    }
+
+    /// <summary>Classified log events of an Azure flexible server, from its server log files (#13238).</summary>
+    public async Task<CollectorRunResult> IngestAzureLogEventsAsync(ServerRuntime server, CancellationToken cancellationToken)
+    {
+        /* #4004: no key, no hashing. */
+        var logHashKey = _logHashKey ?? throw new InvalidOperationException(PgLogHashKey.UnavailableMessage);
+        var started = Stopwatch.GetTimestamp();
+        var outcome = await PublishedAzureLogIngestor().IngestLogEventsAsync(
+            server.ServerId, server.StorageName, server.Config.Host, server.Config.AzureResourceId, await AzureLogFormatAsync(server, cancellationToken),
+            logHashKey, RdsLogEventIngestor.MonitoringLoginOf(server.ConnectionString), cancellationToken);
+        return AzureLogResult(server, started, 0, outcome, "no new classifiable log event in the Azure server log files this cycle");
+    }
+
+    /// <summary>Captured plans of an Azure flexible server, from its server log files (#13238).</summary>
+    public async Task<CollectorRunResult> IngestAzurePlansAsync(ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var notLoaded = await AutoExplainNotLoadedReasonAsync(server.ServerId, cancellationToken, "Azure server log");
+        var readinessMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        if (notLoaded is not null)
+        {
+            throw new PgPlanCapturePreconditionException(notLoaded);
+        }
+
+        var outcome = await PublishedAzureLogIngestor().IngestPlansAsync(
+            server.ServerId, server.StorageName, server.Config.Host, server.Config.AzureResourceId, await AzureLogFormatAsync(server, cancellationToken), cancellationToken);
+        return AzureLogResult(server, started, readinessMs, outcome, "no new auto_explain plan in the Azure server log files this cycle");
+    }
+
+    private async Task<Targets.AzureLogFormat> AzureLogFormatAsync(ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var (_, verbosity) = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken, readErrorVerbosity: true);
+        return new Targets.AzureLogFormat(await StoredLogLinePrefixAsync(server.ServerId, cancellationToken), verbosity);
+    }
+
+    private CollectorRunResult AzureLogResult(ServerRuntime server, long started, long readinessMs, Targets.RdsIngestOutcome ingest, string nothingNewNote)
+    {
+        ForgetPgLogErrorVerbosityIfReread(ingest.ErrorVerbosityReread, server);
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, readinessMs + ingest.StoreMs);
+        var measurements = MeasurementsFor(server, ingest.ForeignZoneLines, forgedCaptures: ingest.ForgedCaptures, raiseShapedSkipped: ingest.RaiseShapedSkipped,
+            slowStatementsDropped: ingest.SlowStatementsDropped, unreadablePlans: ingest.UnreadablePlans);
+        var note = ingest.Rows > 0 ? null : nothingNewNote;
+        return new CollectorRunResult(ingest.Rows, sqlMs, storageMs, measurements,
+            ingest.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(note, gap) : note);
+    }
+
+    private Targets.GoogleOperationsIngestor? _googleEvents;
+
+    internal Targets.GoogleOperationsIngestor PublishedGoogleEventsIngestor()
+        => LazyInitializer.EnsureInitialized(ref _googleEvents, () => new Targets.GoogleOperationsIngestor(
+            _postgres, CloudMetricsHttp, () => Targets.GoogleCloudCredentials.Current.GetAsync(), _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedGoogleEventsIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and token.</summary>
+    internal void UseGoogleEventsIngestorForTests(Targets.GoogleOperationsIngestor ingestor) => Volatile.Write(ref _googleEvents, ingestor);
+
     /// <summary>
-    /// The control-plane events of an Aurora or RDS PostgreSQL target, read from RDS <c>DescribeEvents</c> (#12056). The only
-    /// route, since a failover or restart is not visible from a database connection. The collector's own gate
+    /// The control-plane events of an Aurora or RDS PostgreSQL target from RDS <c>DescribeEvents</c> (#12056), or of an Azure
+    /// flexible server with a resource id from the Azure Activity Log, or of a Google one from its operations list. The only routes, since a failover or restart is not visible from a database connection. The collector's own gate
     /// (<see cref="PgInstanceEventsCollector.AppliesTo"/>) keeps a stock server from reaching it.
     /// </summary>
     public async Task<CollectorRunResult> IngestPgInstanceEventsAsync(
         ServerRuntime server, CancellationToken cancellationToken)
     {
-        var ingestor = PublishedRdsEventsIngestor();
-
         var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
 
         var started = Stopwatch.GetTimestamp();
 
-        var outcome = await ingestor.IngestAsync(
-            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+        if (server.Target.IsAzurePostgres)
+        {
+            var azure = await PublishedAzureEventsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, host, server.Config.AzureResourceId, cancellationToken);
+            var (azureSqlMs, azureStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, azure.StoreMs);
+            var azureNote = azure.Rows == 0 ? "no new Azure Activity Log event this cycle" : null;
+
+            return new CollectorRunResult(azure.Rows, azureSqlMs, azureStorageMs, CollectorContext.NoMeasurements,
+                azure.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(azureNote, gap) : azureNote);
+        }
+
+        if (server.Target.IsGooglePostgres)
+        {
+            return await IngestGoogleEventsAsync(server, PgInstanceEventsCollector.Instance, cancellationToken);
+        }
+
+        var ingestor = PublishedRdsEventsIngestor();
+
+        var outcome = await LimitedRdsAsync(server, host, (store, limited) => ingestor.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, store: store, cancellationToken: limited), cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
+        var note = RdsIngestNote(outcome, RdsEventsNotReachedNote, RdsEventsEmptyNote);
+
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
-            RdsIngestNote(outcome, RdsEventsNotReachedNote, RdsEventsEmptyNote));
+            outcome.ReadGapNote is { } cut ? EnumeratedCollectorDriver.MergeNotes(note, cut) : note);
+    }
+
+    /// <summary>The operations of a SQL Server on Google Cloud SQL (#13241), the Azure Activity Log of an Azure SQL target (#13243) or the RDS events of one on Amazon RDS (#13242).</summary>
+    public Task<CollectorRunResult> IngestInstanceCloudEventsAsync(ServerRuntime server, CancellationToken cancellationToken) =>
+        server.Target.IsAzureSql
+            ? RunAzureSqlAsync(PublishedAzureEventsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, server.Config.Host, server.Config.AzureResourceId, cancellationToken,
+                InstanceCloudEventsCollector.Instance, server.Config.Database), "no new Azure Activity Log event this cycle")
+            : server.Target.IsAwsRds
+            ? RunSqlServerRdsAsync(server, RdsEventsEmptyNote, readsCloudWatch: false, (host, store, ct) => PublishedRdsEventsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, InstanceCloudEventsCollector.Instance, store, ct), cancellationToken)
+            : IngestGoogleEventsAsync(server, InstanceCloudEventsCollector.Instance, cancellationToken);
+
+    private static async Task<CollectorRunResult> RunAzureSqlAsync(Task<RdsIngestOutcome> run, string? emptyNote)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var azure = await run;
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, azure.StoreMs);
+        var note = azure.Rows == 0 ? emptyNote : null;
+
+        return new CollectorRunResult(azure.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
+            azure.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(note, gap) : note);
+    }
+
+    private Targets.AwsHostCredentials _awsHost = new();
+
+    /// <summary>The tests' way to say whether the monitoring host has AWS credentials, without a search.</summary>
+    internal void UseAwsHostCredentialsForTests(Targets.AwsHostCredentials credentials) => _awsHost = credentials;
+
+    /// <summary>The AWS read of a PostgreSQL server under the run's time limit (#13272). A host that is not an RDS endpoint makes no AWS call.</summary>
+    private Task<RdsIngestOutcome> LimitedRdsAsync(
+        ServerRuntime server, string host, Func<Targets.RdsStorePhase, CancellationToken, Task<RdsIngestOutcome>> ingest, CancellationToken cancellationToken)
+    {
+        var store = new Targets.RdsStorePhase();
+
+        return Targets.RdsEndpoint.TryParse(host) is { } endpoint
+            ? Targets.RdsRunLimit.RunAsync(
+                _awsHost.RunLimit, _awsRoles, server.Config.AwsRoleKey, endpoint.Region, store, limited => ingest(store, limited), cancellationToken)
+            : ingest(store, cancellationToken);
+    }
+
+    private async Task<CollectorRunResult> RunSqlServerRdsAsync(
+        ServerRuntime server, string nothingNewNote, bool readsCloudWatch,
+        Func<string, Targets.RdsStorePhase, CancellationToken, Task<RdsIngestOutcome>> ingest, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var (outcome, note) = await Targets.SqlServerRdsRun.RunAsync(server, _awsHost, _awsRoles, readsCloudWatch, ingest, cancellationToken);
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
+
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements, note ?? outcome.ReadGapNote ?? (outcome.Rows == 0 ? nothingNewNote : null));
+    }
+
+    private async Task<CollectorRunResult> IngestGoogleEventsAsync(
+        ServerRuntime server, CollectorDefinitionBase<PgInstanceEventsCollector.Row> into, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var google = await PublishedGoogleEventsIngestor().IngestAsync(
+            server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb, cancellationToken, into);
+        var (googleSqlMs, googleStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, google.StoreMs);
+        var googleNote = google.Rows == 0 ? "no new Google Cloud operation this cycle" : null;
+
+        return new CollectorRunResult(google.Rows, googleSqlMs, googleStorageMs, CollectorContext.NoMeasurements,
+            google.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(googleNote, gap) : googleNote);
     }
 
     private RdsInstanceMetricsIngestor? _rdsMetrics;
@@ -894,26 +1188,84 @@ LIMIT 1";
     /// <summary>#12056: hands this runner the signals ingestor <see cref="PublishedRdsMetricsIngestor"/> returns, so a test can run the worker's dispatch over a fake CloudWatch client.</summary>
     internal void UseRdsMetricsIngestorForTests(RdsInstanceMetricsIngestor ingestor) => Volatile.Write(ref _rdsMetrics, ingestor);
 
+    private Targets.AzureMonitorMetricsIngestor? _azureMetrics;
+
+    internal Targets.AzureMonitorMetricsIngestor PublishedAzureMetricsIngestor()
+        => LazyInitializer.EnsureInitialized(ref _azureMetrics, () => new Targets.AzureMonitorMetricsIngestor(
+            _postgres, CloudMetricsHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedAzureMetricsIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
+    internal void UseAzureMetricsIngestorForTests(Targets.AzureMonitorMetricsIngestor ingestor) => Volatile.Write(ref _azureMetrics, ingestor);
+
+    private Targets.GoogleMonitorMetricsIngestor? _googleMetrics;
+
+    internal Targets.GoogleMonitorMetricsIngestor PublishedGoogleMetricsIngestor()
+        => LazyInitializer.EnsureInitialized(ref _googleMetrics, () => new Targets.GoogleMonitorMetricsIngestor(
+            _postgres, CloudMetricsHttp, () => Targets.GoogleCloudCredentials.Current.GetAsync(), _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedGoogleMetricsIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and token.</summary>
+    internal void UseGoogleMetricsIngestorForTests(Targets.GoogleMonitorMetricsIngestor ingestor) => Volatile.Write(ref _googleMetrics, ingestor);
+
     /// <summary>
-    /// The CloudWatch instance signals of an Aurora or RDS target (#12056). The only route, and the collector's own gate
+    /// The instance signals of an Aurora or RDS target from CloudWatch (#12056), or of an Azure flexible server with a resource id
+    /// from Azure Monitor, or of a Google one from Cloud Monitoring. The only routes, and the collector's own gate
     /// (<see cref="PgInstanceMetricsCollector.AppliesTo"/>) keeps a stock server from reaching it.
     /// </summary>
     public async Task<CollectorRunResult> IngestPgInstanceMetricsAsync(
         ServerRuntime server, CancellationToken cancellationToken)
     {
-        var ingestor = PublishedRdsMetricsIngestor();
-
         var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
 
         var started = Stopwatch.GetTimestamp();
 
-        var outcome = await ingestor.IngestAsync(
-            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+        if (server.Target.IsAzurePostgres)
+        {
+            var azure = await PublishedAzureMetricsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, host, server.Config.AzureResourceId, cancellationToken);
+            var (azureSqlMs, azureStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, azure.StoreMs);
+            var azureNote = azure.Rows == 0 ? "no new Azure Monitor signal datapoint this cycle" : null;
+
+            return new CollectorRunResult(azure.Rows, azureSqlMs, azureStorageMs, CollectorContext.NoMeasurements,
+                azure.ReadGapNote is { } gap ? EnumeratedCollectorDriver.MergeNotes(azureNote, gap) : azureNote);
+        }
+
+        if (server.Target.IsGooglePostgres)
+        {
+            return await IngestGoogleMetricsAsync(server, PgInstanceMetricsCollector.Instance, cancellationToken);
+        }
+
+        var ingestor = PublishedRdsMetricsIngestor();
+
+        var outcome = await LimitedRdsAsync(server, host, (store, limited) => ingestor.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, store: store, cancellationToken: limited), cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
             RdsIngestNote(outcome, RdsMetricsNotReachedNote, RdsMetricsEmptyNote));
+    }
+
+    /// <summary>The Cloud Monitoring figures of a SQL Server on Google Cloud SQL (#13241), the Azure Monitor ones of an Azure SQL target (#13243) or the CloudWatch ones on Amazon RDS (#13242).</summary>
+    public Task<CollectorRunResult> IngestInstanceCloudMetricsAsync(ServerRuntime server, CancellationToken cancellationToken) =>
+        server.Target.IsAzureSql
+            ? RunAzureSqlAsync(PublishedAzureMetricsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, server.Config.Host, server.Config.AzureResourceId, cancellationToken,
+                InstanceCloudMetricsCollector.Instance, server.Config.Database), "no new Azure Monitor signal datapoint this cycle")
+            : server.Target.IsAwsRds
+            ? RunSqlServerRdsAsync(server, RdsMetricsEmptyNote, readsCloudWatch: true, (host, store, ct) => PublishedRdsMetricsIngestor().IngestAsync(
+                server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, InstanceCloudMetricsCollector.Instance, store, ct), cancellationToken)
+            : IngestGoogleMetricsAsync(server, InstanceCloudMetricsCollector.Instance, cancellationToken);
+
+    private async Task<CollectorRunResult> IngestGoogleMetricsAsync(
+        ServerRuntime server, CollectorDefinitionBase<PgInstanceMetricsCollector.Row> into, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var google = await PublishedGoogleMetricsIngestor().IngestAsync(
+            server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb, cancellationToken, into);
+        var (googleSqlMs, googleStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, google.StoreMs);
+
+        return new CollectorRunResult(google.Rows, googleSqlMs, googleStorageMs, CollectorContext.NoMeasurements,
+            google.Rows == 0 ? "no new Google Cloud signal this cycle" : null);
     }
 
     private RdsInstanceClusterIngestor? _rdsCluster;
@@ -924,26 +1276,134 @@ LIMIT 1";
     /// <summary>#12056: hands this runner the cluster ingestor <see cref="PublishedRdsClusterIngestor"/> returns, so a test can run the worker's dispatch over a fake RDS client.</summary>
     internal void UseRdsClusterIngestorForTests(RdsInstanceClusterIngestor ingestor) => Volatile.Write(ref _rdsCluster, ingestor);
 
+    private Targets.GoogleInstancesIngestor? _googleInstances;
+
+    internal Targets.GoogleInstancesIngestor PublishedGoogleInstancesIngestor()
+        => LazyInitializer.EnsureInitialized(ref _googleInstances, () => new Targets.GoogleInstancesIngestor(
+            _postgres, CloudMetricsHttp, () => Targets.GoogleCloudCredentials.Current.GetAsync(), _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedGoogleInstancesIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and token.</summary>
+    internal void UseGoogleInstancesIngestorForTests(Targets.GoogleInstancesIngestor ingestor) => Volatile.Write(ref _googleInstances, ingestor);
+
     /// <summary>
-    /// The cluster shape and pending maintenance of an Aurora or RDS target (#12056). The only route, and the collector's own
+    /// The cluster shape and pending maintenance of an Aurora or RDS target (#12056), or of a Google one from its instance list (#13239). The only routes, and the collector's own
     /// gate (<see cref="PgInstanceClusterCollector.AppliesTo"/>) keeps a stock server from reaching it.
     /// </summary>
     public async Task<CollectorRunResult> IngestPgInstanceClusterAsync(
         ServerRuntime server, CancellationToken cancellationToken)
     {
+        var started = Stopwatch.GetTimestamp();
+
+        if (server.Target.IsGooglePostgres)
+        {
+            return await IngestGoogleInstancesAsync(server, PgInstanceClusterCollector.Instance, cancellationToken);
+        }
+
         var ingestor = PublishedRdsClusterIngestor();
 
         var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
 
-        var started = Stopwatch.GetTimestamp();
-
-        var outcome = await ingestor.IngestAsync(
-            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+        var outcome = await LimitedRdsAsync(server, host, (store, limited) => ingestor.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, store: store, cancellationToken: limited), cancellationToken);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
             RdsIngestNote(outcome, RdsClusterNotReachedNote, RdsClusterEmptyNote));
+    }
+
+    private Targets.AzureSqlInstancesIngestor? _azureSqlInstances;
+
+    internal Targets.AzureSqlInstancesIngestor PublishedAzureSqlInstancesIngestor()
+        => LazyInitializer.EnsureInitialized(ref _azureSqlInstances, () => new Targets.AzureSqlInstancesIngestor(
+            _postgres, CloudMetricsHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
+
+    /// <summary>Hands this runner the ingestor <see cref="PublishedAzureSqlInstancesIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
+    internal void UseAzureSqlInstancesIngestorForTests(Targets.AzureSqlInstancesIngestor ingestor) => Volatile.Write(ref _azureSqlInstances, ingestor);
+
+    /// <summary>The instances and maintenance of a SQL Server on Google Cloud SQL (#13241) or Amazon RDS (#13242), or the databases or managed instance of an Azure SQL target (#13243).</summary>
+    public Task<CollectorRunResult> IngestInstanceCloudStateAsync(ServerRuntime server, CancellationToken cancellationToken) =>
+        server.Target.IsAzureSql
+            ? RunAzureSqlAsync(PublishedAzureSqlInstancesIngestor().IngestAsync(
+                server.ServerId, server.StorageName, server.Config.Host, server.Config.AzureResourceId, server.Config.Database, cancellationToken), null)
+            : server.Target.IsAwsRds
+            ? RunSqlServerRdsAsync(server, RdsClusterEmptyNote, readsCloudWatch: false, (host, store, ct) => PublishedRdsClusterIngestor().IngestAsync(
+                server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, InstanceCloudStateCollector.Instance, store, ct), cancellationToken)
+            : IngestGoogleInstancesAsync(server, InstanceCloudStateCollector.Instance, cancellationToken);
+
+    private async Task<CollectorRunResult> IngestGoogleInstancesAsync(
+        ServerRuntime server, CollectorDefinitionBase<PgInstanceClusterCollector.Row> into, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var google = await PublishedGoogleInstancesIngestor().IngestAsync(
+            server.ServerId, server.StorageName, server.Config.GoogleResourceName, server.Target.IsAlloyDb, cancellationToken, into);
+        var (googleSqlMs, googleStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, google.StoreMs);
+
+        return new CollectorRunResult(google.Rows, googleSqlMs, googleStorageMs, CollectorContext.NoMeasurements, null);
+    }
+
+    private PatroniIngestor? _patroni;
+
+    internal PatroniIngestor PublishedPatroniIngestor()
+        => LazyInitializer.EnsureInitialized(ref _patroni, () => new PatroniIngestor(_postgres, logger: _logger));
+
+    /// <summary>#12875: hands this runner a Patroni ingestor over a fake HTTP handler.</summary>
+    internal void UsePatroniIngestorForTests(PatroniIngestor ingestor) => Volatile.Write(ref _patroni, ingestor);
+
+    public Task<CollectorRunResult> IngestPgPatroniClusterAsync(ServerRuntime server, CancellationToken cancellationToken) =>
+        RunPatroniAsync(server, PublishedPatroniIngestor().IngestClusterAsync, cancellationToken);
+
+    public Task<CollectorRunResult> IngestPgPatroniHistoryAsync(ServerRuntime server, CancellationToken cancellationToken) =>
+        RunPatroniAsync(server, PublishedPatroniIngestor().IngestHistoryAsync, cancellationToken);
+
+    private static async Task<CollectorRunResult> RunPatroniAsync(
+        ServerRuntime server,
+        Func<int, string, PatroniOptions, string?, CancellationToken, Task<PatroniIngestOutcome>> ingest,
+        CancellationToken cancellationToken)
+    {
+        var addresses = PatroniUrlsSetting.Parse(server.Target.PatroniUrls)
+            ?? throw new PatroniSetupException("The Patroni addresses are not 1 to 5 http or https addresses with no path or user name.");
+
+        var started = Stopwatch.GetTimestamp();
+
+        /* MachineIdentity is the system identifier, a colon and the port. */
+        var outcome = await ingest(
+            server.ServerId, server.StorageName,
+            new PatroniOptions(addresses, server.Config.TrustServerCertificate),
+            server.MachineIdentity?.Split(':')[0], cancellationToken);
+
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
+
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements, outcome.Note);
+    }
+
+    private PgBouncerIngestor? _pgBouncer;
+
+    internal PgBouncerIngestor PublishedPgBouncerIngestor()
+        => LazyInitializer.EnsureInitialized(ref _pgBouncer, () => new PgBouncerIngestor(_postgres, _logger));
+
+    public Task<CollectorRunResult> IngestPgPgBouncerPoolsAsync(ServerRuntime server, CancellationToken cancellationToken) =>
+        RunPgBouncerAsync(server, PublishedPgBouncerIngestor().IngestPoolsAsync, cancellationToken);
+
+    public Task<CollectorRunResult> IngestPgPgBouncerStatsAsync(ServerRuntime server, CancellationToken cancellationToken) =>
+        RunPgBouncerAsync(server, PublishedPgBouncerIngestor().IngestStatsAsync, cancellationToken);
+
+    public Task<CollectorRunResult> IngestPgPgBouncerClientsAsync(ServerRuntime server, CancellationToken cancellationToken) =>
+        RunPgBouncerAsync(server, PublishedPgBouncerIngestor().IngestClientsAsync, cancellationToken);
+
+    private static async Task<CollectorRunResult> RunPgBouncerAsync(
+        ServerRuntime server,
+        Func<int, string, IReadOnlyList<PgBouncerConsoleOptions>, CancellationToken, Task<PgBouncerIngestOutcome>> ingest,
+        CancellationToken cancellationToken)
+    {
+        /* A password reference that does not resolve throws here, before any connection. */
+        var options = PgBouncerSignIn.ConsoleOptions(server.Config);
+
+        var started = Stopwatch.GetTimestamp();
+        var outcome = await ingest(server.ServerId, server.StorageName, options, cancellationToken);
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
+
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements, outcome.Note);
     }
 
     /// <summary>AWS answered and reported no instance for this target.</summary>
@@ -1327,10 +1787,42 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
                     $"extension \"{dependency.ExtensionName}\"{ExtensionNotCreatedTail}",
                     "ERROR", "ERROR", PostgresErrorCodes.UndefinedTable);
             }
+
+            if (dependency.LoadedSetting is { } setting
+                && definition.ReadsPgExtension(dependency, context)
+                && !await PgSettingExistsAsync(targetConnection, setting, cancellationToken))
+            {
+                throw new PostgresException(
+                    $"extension \"{dependency.ExtensionName}\"{CollectorRuntimePrecondition.LibraryNotLoadedText}",
+                    "ERROR", "ERROR", PostgresErrorCodes.UndefinedTable);
+            }
         }
 
         return true;
     }
+
+    /// <summary>#13230: whether the server knows a setting. A name that is only written in postgresql.conf is not listed.</summary>
+    internal const string PgSettingExistsSql =
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_settings AS s WHERE s.name OPERATOR(pg_catalog.=) @setting)";
+
+    private static async Task<bool> PgSettingExistsAsync(DbConnection connection, string setting, CancellationToken cancellationToken)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandTimeout = PgExtensionSchemasTimeoutSeconds;
+        command.CommandText = PerformanceMonitor.Collectors.PgOwnStatement.Mark(PgSettingExistsSql);
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = "setting";
+        parameter.Value = setting;
+        command.Parameters.Add(parameter);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    /// <summary>#13230: whether <paramref name="ex"/> is the answer <see cref="ResolvePgExtensionSchemasAsync"/> raises for an
+    /// extension that is created while its library is not loaded.</summary>
+    internal static bool IsExtensionNotLoaded(PostgresException ex) =>
+        ex.SqlState == PostgresErrorCodes.UndefinedTable
+        && ex.MessageText.StartsWith("extension \"", StringComparison.Ordinal)
+        && ex.MessageText.EndsWith(CollectorRuntimePrecondition.LibraryNotLoadedText, StringComparison.Ordinal);
 
     private const string ExtensionNotCreatedTail = " is not created in this database";
 

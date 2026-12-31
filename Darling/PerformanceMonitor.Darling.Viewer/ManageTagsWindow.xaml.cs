@@ -14,6 +14,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using PerformanceMonitor.Common.Tags;
 using PerformanceMonitor.Darling.Storage;
 
@@ -98,14 +99,27 @@ public partial class ManageTagsWindow : Window
 
     private TagNode? _selectedNode;
 
+    private readonly PerformanceMonitor.Ui.ReloadOrder _reloads = new();
+
+    /// <summary>Reads the tags and their servers. Tests replace it to choose which read ends last.</summary>
+    internal Func<Task<(List<DarlingTag> Tags, List<DarlingTagAssignment> Assignments)>> ReadTags { get; set; }
+
+    /// <summary>Saves one tag's change for some servers. Tests replace it.</summary>
+    internal Func<IReadOnlyList<int>, int, bool, Task> SaveAssignment { get; set; }
+
     /// <summary>True once anything changed, so the caller reloads the sidebar tree on close.</summary>
     public bool ChangedAny { get; private set; }
 
     public ManageTagsWindow(ViewerDataService dataService, IReadOnlyList<DarlingServer> servers)
     {
         InitializeComponent();
+        Closed += (_, _) => _reloads.Close();
 
         _dataService = dataService;
+        ReadTags = async () => (await _dataService.GetServerTagsAsync(), await _dataService.GetServerTagAssignmentsAsync());
+        SaveAssignment = (serverIds, tagId, assign) => assign
+            ? _dataService.AssignServerTagAsync(serverIds, tagId)
+            : _dataService.UnassignServerTagAsync(serverIds, tagId);
         _servers = servers;
         ServerCheckList.ItemsSource = _serverItems;
 
@@ -116,7 +130,7 @@ public partial class ManageTagsWindow : Window
            content tree), so it cannot drift as buttons are added. */
         if (dataService.IsReadOnly)
         {
-            Title += ", read-only seat (tag editing needs the admin connection)";
+            Title += ": read-only connection, editing tags needs the admin connection";
             if (Content is FrameworkElement root)
             {
                 root.IsEnabled = false;
@@ -128,12 +142,30 @@ public partial class ManageTagsWindow : Window
         Loaded += async (_, _) => await ReloadTagsAsync();
     }
 
+    /// <summary>
+    /// An assignment was saved. A reload that began before the save can hold the state without it, so the tags are read again
+    /// when one ran beside the save (#13606).
+    /// </summary>
+    private Task ReloadIfOneRanBesideAsync(int? mark) => _reloads.RanBeside(mark) ? ReloadTagsAsync() : Task.CompletedTask;
+
     private async Task ReloadTagsAsync()
     {
+        if (_reloads.Closed)
+        {
+            return;
+        }
+
+        var load = _reloads.Begin();
         try
         {
-            _tags = await _dataService.GetServerTagsAsync();
-            var assignments = await _dataService.GetServerTagAssignmentsAsync();
+            var (tags, assignments) = await ReadTags();
+            /* #13606: a reload that began later owns the list. */
+            if (!_reloads.IsNewest(load))
+            {
+                return;
+            }
+
+            _tags = tags;
 
             _assignedServersByTag = new Dictionary<int, HashSet<int>>();
             foreach (var a in assignments)
@@ -147,14 +179,23 @@ public partial class ManageTagsWindow : Window
                 set.Add(a.ServerId);
             }
 
+            var focusedServer = FocusedServerId();
             BuildTree();
             RefreshMembers();
+            FocusServer(focusedServer);
         }
         catch (Exception ex)
         {
             ViewerLogger.Error("ManageTags", "Failed to load tags", ex);
-            MessageBox.Show(this, $"Could not load tags: {ex.Message}", "Manage Tags",
-                MessageBoxButton.OK, MessageBoxImage.Error);
+            if (_reloads.IsNewest(load))
+            {
+                MessageBox.Show(this, $"Could not load tags: {ex.Message}", "Manage Tags",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+        finally
+        {
+            _reloads.End(load);
         }
     }
 
@@ -218,6 +259,11 @@ public partial class ManageTagsWindow : Window
         }
 
         TagTree.ItemsSource = nodes;
+        NoTagsMessage.Visibility = nodes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (reselect is null)
+        {
+            MembersHeader.Text = nodes.Count == 0 ? "No tags yet, so there is nothing to assign servers to." : "Select a tag to assign servers";
+        }
 
         _selectedNode = reselect;
         UpdateButtons();
@@ -294,7 +340,10 @@ public partial class ManageTagsWindow : Window
 
         try
         {
-            if (await _dataService.MoveServerTagAsync(_selectedNode.Tag.Id, direction))
+            var movedId = _selectedNode.Tag.Id;
+            var wrote = false;
+            await SaveAsync(async () => wrote = await _dataService.MoveServerTagAsync(movedId, direction));
+            if (wrote)
             {
                 ChangedAny = true;
             }
@@ -309,6 +358,11 @@ public partial class ManageTagsWindow : Window
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
+
+    private int? FocusedServerId() => PerformanceMonitor.Ui.ServerListKeyboard.FocusedRowId<ServerCheckItem, int>(ServerCheckList, i => i.ServerId);
+
+    /// <summary>Disabling the list and rebuilding its rows both take the keyboard off the server's box (#13879).</summary>
+    private void FocusServer(int? serverId) => PerformanceMonitor.Ui.ServerListKeyboard.RestoreRowFocus<ServerCheckItem, int>(ServerCheckList, serverId, i => i.ServerId);
 
     private void RefreshMembers()
     {
@@ -357,16 +411,10 @@ public partial class ManageTagsWindow : Window
         }
 
         var tagId = _selectedNode.Tag.Id;
+        var mark = _reloads.Mark();
         try
         {
-            if (assign)
-            {
-                await _dataService.AssignServerTagAsync(new[] { serverId }, tagId);
-            }
-            else
-            {
-                await _dataService.UnassignServerTagAsync(new[] { serverId }, tagId);
-            }
+            await SaveAsync(() => SaveAssignment(new[] { serverId }, tagId, assign));
 
             if (!_assignedServersByTag.TryGetValue(tagId, out var set))
             {
@@ -384,6 +432,7 @@ public partial class ManageTagsWindow : Window
             }
 
             ChangedAny = true;
+            await ReloadIfOneRanBesideAsync(mark);
         }
         catch (Exception ex)
         {
@@ -406,6 +455,7 @@ public partial class ManageTagsWindow : Window
         }
 
         var tagId = _selectedNode.Tag.Id;
+        var mark = _reloads.Mark();
         var ids = _serverItems.Where(i => i.IsChecked != assign).Select(i => i.ServerId).ToList();
         if (ids.Count == 0)
         {
@@ -414,14 +464,7 @@ public partial class ManageTagsWindow : Window
 
         try
         {
-            if (assign)
-            {
-                await _dataService.AssignServerTagAsync(ids, tagId);
-            }
-            else
-            {
-                await _dataService.UnassignServerTagAsync(ids, tagId);
-            }
+            await SaveAsync(() => SaveAssignment(ids, tagId, assign));
 
             if (!_assignedServersByTag.TryGetValue(tagId, out var set))
             {
@@ -441,12 +484,17 @@ public partial class ManageTagsWindow : Window
                 }
             }
 
-            foreach (var item in _serverItems)
+            /* #13606: the tag and the filter can change during the save, so only a saved server of the saved tag gets its box set. */
+            if (_selectedNode?.Tag.Id == tagId)
             {
-                item.IsChecked = assign;
+                foreach (var item in _serverItems.Where(i => ids.Contains(i.ServerId)))
+                {
+                    item.IsChecked = assign;
+                }
             }
 
             ChangedAny = true;
+            await ReloadIfOneRanBesideAsync(mark);
         }
         catch (Exception ex)
         {
@@ -454,6 +502,31 @@ public partial class ManageTagsWindow : Window
             MessageBox.Show(this, $"Could not update assignments: {ex.Message}", "Manage Tags",
                 MessageBoxButton.OK, MessageBoxImage.Error);
             await ReloadTagsAsync();
+        }
+    }
+
+    /// <summary>Runs one write with the tree, the buttons and the server list off (#13646), so a second press cannot start another write from boxes
+    /// that still show the state before this one. They come back when it ends, saved or not. Close stays on.</summary>
+    internal async Task SaveAsync(Func<Task> write)
+    {
+        var focusedServer = FocusedServerId();
+        var focused = FocusManager.GetFocusedElement(this) as UIElement;
+        TagWorkArea.IsEnabled = false;
+        try
+        {
+            await write();
+        }
+        finally
+        {
+            TagWorkArea.IsEnabled = true;
+            if (focusedServer is null)
+            {
+                PerformanceMonitor.Ui.ServerListKeyboard.RestoreFocus(this, focused);
+            }
+            else
+            {
+                FocusServer(focusedServer);
+            }
         }
     }
 
@@ -485,7 +558,7 @@ public partial class ManageTagsWindow : Window
     {
         try
         {
-            await _dataService.CreateServerTagAsync(name, parentId);
+            await SaveAsync(() => _dataService.CreateServerTagAsync(name, parentId));
             ChangedAny = true;
             await ReloadTagsAsync();
             return null;
@@ -513,7 +586,7 @@ public partial class ManageTagsWindow : Window
     {
         try
         {
-            await _dataService.RenameServerTagAsync(renamedId, name);
+            await SaveAsync(() => _dataService.RenameServerTagAsync(renamedId, name));
             ChangedAny = true;
             await ReloadTagsAsync();
             return null;
@@ -540,14 +613,15 @@ public partial class ManageTagsWindow : Window
 
         try
         {
-            await _dataService.SetServerTagColorAsync(_selectedNode.Tag.Id, dialog.SelectedColour);
+            var colouredId = _selectedNode.Tag.Id;
+            await SaveAsync(() => _dataService.SetServerTagColorAsync(colouredId, dialog.SelectedColour));
             ChangedAny = true;
             await ReloadTagsAsync();
         }
         catch (Exception ex)
         {
             ViewerLogger.Error("ManageTags", "Set tag colour failed", ex);
-            MessageBox.Show(this, $"Could not set the tag colour: {ex.Message}", "Manage Tags",
+            MessageBox.Show(this, $"Could not set the tag color: {ex.Message}", "Manage Tags",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -585,7 +659,8 @@ public partial class ManageTagsWindow : Window
 
         try
         {
-            await _dataService.DeleteServerTagAsync(_selectedNode.Tag.Id);
+            var deletedId = _selectedNode.Tag.Id;
+            await SaveAsync(() => _dataService.DeleteServerTagAsync(deletedId));
             _selectedNode = null;
             ChangedAny = true;
             await ReloadTagsAsync();

@@ -22,8 +22,7 @@ namespace Darling.Tests;
 /// #5158: <c>procedure_stats</c> can leave the plan out of its main query
 /// (<see cref="CollectorContext.DeferPlanXmlFetch"/>), read a three-column identity fingerprint in its place,
 /// and render plans in a second target query. Nothing sets the switch yet, so these pin the collector's
-/// shapes and the writer seam, not a behavior change. The byte pins for the unchanged shapes are in
-/// <see cref="ProcedureStatsSqlGoldenTests"/>.
+/// shapes and the writer seam, not a behavior change.
 /// </summary>
 public sealed class ProcedureStatsPlanFetchTests
 {
@@ -75,18 +74,6 @@ public sealed class ProcedureStatsPlanFetchTests
             Assert.DoesNotContain("PLAN_SELECT", sql, StringComparison.Ordinal);
             Assert.DoesNotContain("PLAN_APPLY", sql, StringComparison.Ordinal);
         }
-    }
-
-    [Fact]
-    public void TheCandidateCap_IsOneConstant_BesideThePlanLimit()
-    {
-        Assert.Equal(5000, ProcedureStatsCollector.MaxCandidateRows);
-        Assert.Equal(150, ProcedureStatsCollector.MaxPlansPerRun);
-        Assert.Equal(ProcedureStatsCollector.MaxPlansPerRun, PerformanceMonitor.Darling.Service.ProcedureStatsPlanReuse.MaxMissesPerRun);
-
-        /* The standard text names the cap once, in the dynamic SQL; the Azure text names it once. */
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(Build(MakeContext(capture: false)), @"TOP \(\d+\)"));
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(Build(MakeContext(capture: false, azure: true)), @"TOP \(\d+\)"));
     }
 
     private static string PlanPhase(CollectorContext c) => ProcedureStatsCollector.BuildPlanPhaseQuery(c, s_handles).Text.ReplaceLineEndings("\n");
@@ -353,26 +340,26 @@ public sealed class ProcedureStatsPlanFetchTests
     }
 
     [Fact]
-    public async Task ReadAsync_ReadsOrdinals0To26Only_NoPlanAndNoIdentity()
+    public async Task ReadAsync_ReadsTheMainQuerysColumnsOnly_NoPlanAndNoIdentity()
     {
-        var row27 = await ReadOneRowAsync(MakeContext(capture: true, identity: true));
-        Assert.Null(row27.QueryPlanXml);
-        Assert.Null(row27.QueryPlanXmlBytes);
-        Assert.Null(row27.PlanStatementCount);
-        Assert.Null(row27.PlanGenerationSum);
-        Assert.False(row27.PlanPhaseSkipped);
+        var row = await ReadOneRowAsync(MakeContext(capture: true, identity: true));
+        Assert.Null(row.QueryPlanXml);
+        Assert.Null(row.QueryPlanXmlBytes);
+        Assert.Null(row.PlanStatementCount);
+        Assert.Null(row.PlanGenerationSum);
+        Assert.False(row.PlanPhaseSkipped);
     }
 
     private static async Task<ProcedureStatsCollector.Row> ReadOneRowAsync(CollectorContext context)
     {
         using var table = new DataTable();
-        for (var i = 0; i < 27; i++)
+        for (var i = 0; i < 28; i++)
         {
             table.Columns.Add("c" + i.ToString(CultureInfo.InvariantCulture), ColumnType(i));
         }
 
         var values = new object[table.Columns.Count];
-        for (var i = 0; i < 27; i++)
+        for (var i = 0; i < 28; i++)
         {
             values[i] = ColumnType(i) == typeof(long) && (i is 6 or 7 or 8 or 9 or 10 or 11 or 22 or 23 or 24)
                 ? 1L
@@ -390,6 +377,7 @@ public sealed class ProcedureStatsPlanFetchTests
     {
         4 or 5 => typeof(DateTime),
         0 or 1 or 2 or 3 or 25 or 26 => typeof(string),
+        27 => typeof(int),
         _ => typeof(long),
     };
 

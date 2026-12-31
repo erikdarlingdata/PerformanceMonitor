@@ -311,6 +311,34 @@ public sealed class PerfCastPlanRiskEngineTests
         Assert.Contains("2 had no stored plan the section could read (1 too large to read", mixed.Sentence, StringComparison.Ordinal);
     }
 
+    /// <summary>#13191: the page prints the section's sentence, so it holds no tool, field or plan attribute name, and next_call names the
+    /// tool that lists the plans too large to read only when there is one.</summary>
+    [Fact]
+    public void TheSectionSentenceHoldsNoCodeName_AndNextCallNamesTheOversizedPlanTool()
+    {
+        var noLine = Candidate("0xA", Grant(1000, 11000));
+        var missing = Candidate("0xB", null, rank: 2);
+        var tooLarge = new PlanRiskCandidate("0xC", "db", 1000, 3, null, true, 0, null);
+        (PlanRiskRequest Request, bool Names)[] cases =
+        [
+            (new([noLine, missing, tooLarge], null), true),
+            (new([tooLarge], null), true),
+            (new([noLine, tooLarge], 1_000_000), true),
+            (new([missing], null), false),
+            (new([noLine], 1_000_000, SpillsRead: false, SpillsOutOfReach: true), false),
+        ];
+
+        foreach (var (request, names) in cases)
+        {
+            var result = PlanRiskEngine.Compute(request);
+            Assert.DoesNotMatch("[a-z]_[a-z]|as_of|[a-z][A-Z]", result.Sentence);
+            using var node = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(DarlingMcpHeadroomPlanRisk.Node(result, result.Queries.Count)));
+            var next = node.RootElement.GetProperty("next_call").GetString();
+            Assert.Equal(names, next?.Contains("get_oversized_plan_backlog", StringComparison.Ordinal) ?? false);
+            Assert.Equal(names, next is not null);
+        }
+    }
+
     [Fact]
     public void SpillsNotRead_NoSentenceSaysAQueryHasNoSpills_AndTheAssumptionNamesTheDeadline()
     {
@@ -330,7 +358,7 @@ public sealed class PerfCastPlanRiskEngineTests
         Assert.DoesNotContain("spills in reach", quiet.Sentence, StringComparison.Ordinal);
         Assert.DoesNotContain("spill in reach", quiet.Sentence, StringComparison.Ordinal);
         Assert.DoesNotContain("only their spills are judged", quiet.Sentence, StringComparison.Ordinal);
-        Assert.Contains("1 of them had no stored plan the section could read (0 too large to read, see get_oversized_plan_backlog), and its spills were not read, so it is not judged.", quiet.Sentence, StringComparison.Ordinal);
+        Assert.Contains("1 of them had no stored plan the section could read (0 too large to read), and its spills were not read, so it is not judged.", quiet.Sentence, StringComparison.Ordinal);
         Assert.EndsWith(NotRead, quiet.Sentence, StringComparison.Ordinal);
         Assert.Equal(NotRead, Assert.Single(quiet.Assumptions, a => a.Key == "spills_not_read").Sentence);
 
@@ -384,8 +412,8 @@ public sealed class PerfCastPlanRiskEngineTests
             PlanRiskEngine.Compute(new PlanRiskRequest([Unread("0xA", 1), Unread("0xB", 2)], 20000, SpillsRead: false, SpillsReadSeconds: 5)).Sentence, StringComparison.Ordinal);
 
         var noPlan = Compute(1000, Candidate("0xA", null));
-        Assert.StartsWith("The 1 query with the most CPU has no stored plan the section could read in its newest 100 samples at or before as_of, so no plan risk is judged.", noPlan.Sentence, StringComparison.Ordinal);
-        Assert.StartsWith("None of the 2 queries with the most CPU has a stored plan the section could read in its newest 100 samples at or before as_of, so no plan risk is judged.",
+        Assert.StartsWith("The 1 query with the most CPU has no stored plan the section could read in its newest 100 samples up to the end of the window, so no plan risk is judged.", noPlan.Sentence, StringComparison.Ordinal);
+        Assert.StartsWith("None of the 2 queries with the most CPU has a stored plan the section could read in its newest 100 samples up to the end of the window, so no plan risk is judged.",
             Compute(1000, Candidate("0xA", null), Candidate("0xB", null, rank: 2)).Sentence, StringComparison.Ordinal);
         /* #11073: the retention is named in words, never by its setting key. */
         Assert.EndsWith(" so no plan risk is judged. The store keeps a plan only for the plan content retention period after it was last seen, so an older plan may have been purged.",
@@ -420,9 +448,9 @@ public sealed class PerfCastPlanRiskEngineTests
 
         string singular = spillsRead ? "so only its spills are judged." : "and its spills were not read, so it is not judged.";
         string plural = spillsRead ? "so only their spills are judged." : "and their spills were not read, so they are not judged.";
-        Assert.Contains(" 1 of them had no stored plan the section could read (0 too large to read, see get_oversized_plan_backlog), " + singular, one.Sentence, StringComparison.Ordinal);
+        Assert.Contains(" 1 of them had no stored plan the section could read (0 too large to read), " + singular, one.Sentence, StringComparison.Ordinal);
         Assert.Contains(" 1 parsed with no line to judge against, " + singular, one.Sentence, StringComparison.Ordinal);
-        Assert.Contains(" 2 of them had no stored plan the section could read (0 too large to read, see get_oversized_plan_backlog), " + plural, two.Sentence, StringComparison.Ordinal);
+        Assert.Contains(" 2 of them had no stored plan the section could read (0 too large to read), " + plural, two.Sentence, StringComparison.Ordinal);
         Assert.Contains(" 2 parsed with no line to judge against, " + plural, two.Sentence, StringComparison.Ordinal);
         string expectedState = spillsRead ? PlanRiskEngine.StateNothingFlagged : PlanRiskEngine.StateSpillsNotRead;
         Assert.Equal(expectedState, one.State);
@@ -492,7 +520,7 @@ public sealed class PerfCastPlanRiskEngineTests
         var noPlan = Compute(1000, Candidate("0xA", null, spills: 3));
         Assert.Equal(PlanRiskEngine.StatePlanRisk, noPlan.State);
         Assert.StartsWith("Of the 1 query with the most CPU in the lookback, 1 carries a plan risk: ", noPlan.Sentence, StringComparison.Ordinal);
-        Assert.EndsWith(" It had no stored plan the section could read (0 too large to read, see get_oversized_plan_backlog), so only its spills are judged.",
+        Assert.EndsWith(" It had no stored plan the section could read (0 too large to read), so only its spills are judged.",
             noPlan.Sentence, StringComparison.Ordinal);
         Assert.DoesNotContain("of them", noPlan.Sentence, StringComparison.Ordinal);
 

@@ -25,11 +25,11 @@
  * descriptions) reaches the DOM through el()/textContent (R4 — never innerHTML).
  */
 
-import { el, mount, apiGetFleet, loadingStrip, errorStrip, emptyStrip, noticeStrip, relTime, localTime, localizeIsoText, localizeAlertDetail, fmtNum, isStateZero, storeHash } from "../util.js";
+import { el, mount, apiGetFleet, loadingStrip, errorStrip, emptyStrip, noticeStrip, relTime, localTime, localizeIsoText, localizeAlertDetail, fmtNum, alertValueText, storeHash } from "../util.js";
 import { rollingHoursPicker } from "../page-range.js";
 import { renderPanel, setPanelSignal, VIZ } from "../panels.js";
 import { holdsPage, keepScroll, refreshGridInPlace, showAround, showPage, showRefreshError } from "../refresh-in-place.js";
-import { orderServers } from "../server-order.js";
+import { distinctLabels, orderServers } from "../server-order.js";
 import { forgetStoppedCells, renderComposedPanelCard } from "../compose.js";
 import { keepLonePanelsWide } from "../panel-layout.js";
 import { renderMarkdown } from "../markdown.js";
@@ -38,6 +38,7 @@ import { DASHBOARD_TEMPLATES } from "../view-templates.js";
 import { resolveReadTable, withCatalogWords } from "../read-fields.js";
 import * as api from "../views-api.js";
 import { withEmptyText } from "./pg-index-candidates.js";
+import { isPostgresRow } from "./finops/gate.js";
 import { refreshChoiceOf } from "../refresh-policy.js";
 import { buildRefreshControl } from "../refresh-control.js";
 import { viewAccess, folderOf } from "../view-folders.js";
@@ -200,7 +201,7 @@ function editShown(main) {
 
 /* #7925: the poll's fleet answer, put into the pickers on screen: the head's template menu, and over the hero its menu and its starter
    row. A picker that is up keeps its element and its picked server, so an open menu stays open and a pick stays picked; only its
-   options follow the fleet. A menu or starter row drawn while the fleet had no server gains the picker. An empty answer (a fleet with
+   options and the dashboards that fit the pick follow the fleet. A menu or starter row drawn while the fleet had no server gains the picker. An empty answer (a fleet with
    no server, or a failed read) leaves the pickers as they are, as the first paint leaves them. */
 function refreshPickers(main, servers) {
   if (!servers.length) return;
@@ -222,10 +223,15 @@ function refreshPickers(main, servers) {
    options already shown changes nothing. */
 function refreshServerSelect(select, servers) {
   const shown = Array.from(select.children || []);
-  if (shown.length === servers.length && shown.every((o, i) => o.getAttribute("value") === servers[i].value && o.textContent === servers[i].label)) return;
+  if (
+    shown.length === servers.length &&
+    shown.every((o, i) => o.getAttribute("value") === servers[i].value && o.textContent === servers[i].label && o.getAttribute("data-engine") === servers[i].engine)
+  ) return;
   const picked = select.value;
-  mount(select, servers.map((s) => el("option", { value: s.value, text: s.label })));
+  mount(select, servers.map(serverOption));
   select.value = servers.some((s) => s.value === picked) ? picked : servers[0].value;
+  const draw = templateDraws.get(select);
+  if (draw) draw();
 }
 
 function hasClass(n, name) {
@@ -247,8 +253,7 @@ function firstRunHero(canEdit, servers) {
       el("div", {
         class: "hero-pitch",
         text:
-          "Your session couldn't be confirmed, so the composer is read-only right now — reload the page to create a " +
-          "view. Once created, custom views appear here for every seat to open and export.",
+          "Couldn't confirm your session, so you can't create views. Reload the page to try again.",
       }),
     ]);
   }
@@ -257,9 +262,7 @@ function firstRunHero(canEdit, servers) {
     el("div", {
       class: "hero-pitch",
       text:
-        "Build a DASHBOARD: pick a metric, aggregate it, group and filter it, and chart it as a line, bar, pie, " +
-        "stacked area, or stat. Or build a NOTEBOOK that mixes markdown notes with those same charts into a guided " +
-        "investigation. Both save for every seat and re-scope live by server and time range. No SQL to write.",
+        "A dashboard charts metrics. A notebook adds notes between the charts. Everyone who signs in can open them.",
     }),
     el("div", { class: "hero-ctas" }, [
       el("a", { class: "btn primary hero-cta", href: storeHash("#/view/new"), text: "New view" }),
@@ -283,7 +286,7 @@ function starterRow(servers) {
       el("span", { class: "hero-suggest-label", text: "Starting points" }),
       el("div", {
         class: "muted",
-        text: "The ready-made dashboards are scoped to a server, so they appear once the fleet has one.",
+        text: "Add a server to use the ready-made dashboards.",
       }),
     ]);
   }
@@ -291,18 +294,14 @@ function starterRow(servers) {
   return el("div", { class: "hero-suggest" }, [
     el("span", { class: "hero-suggest-label", text: "Ready-made dashboards" }),
     el("label", { class: "starter-server" }, [el("span", { text: "for" }), select]),
-    el(
-      "div",
-      { class: "hero-suggest-chips" },
-      DASHBOARD_TEMPLATES.map((t) =>
-        el("button", {
-          class: "hero-chip clickable",
-          type: "button",
-          title: t.description,
-          text: t.label,
-          onClick: () => createFromTemplate(t, select.value, status),
-        })
-      )
+    templateButtons(select, "hero-suggest-chips", (t) =>
+      el("button", {
+        class: "hero-chip clickable",
+        type: "button",
+        title: t.description,
+        text: t.label,
+        onClick: () => createFromTemplate(t, select, status),
+      })
     ),
     status,
   ]);
@@ -332,20 +331,20 @@ function templateMenu(servers) {
     list.push(
       el("div", {
         class: "template-note",
-        text: "Scoped to a server — available once the fleet has one.",
+        text: "Add a server to use this.",
       })
     );
   } else {
     const select = serverSelect(servers);
     list.push(el("label", { class: "template-server" }, [el("span", { text: "Server" }), select]));
-    for (const t of DASHBOARD_TEMPLATES) {
-      list.push(
-        el("button", { class: "template-item", type: "button", title: t.description, onClick: () => createFromTemplate(t, select.value, status) }, [
+    list.push(
+      templateButtons(select, "template-dashboards", (t) =>
+        el("button", { class: "template-item", type: "button", title: t.description, onClick: () => createFromTemplate(t, select, status) }, [
           el("span", { class: "template-label", text: t.label }),
           el("span", { class: "template-desc", text: t.description }),
         ])
-      );
-    }
+      )
+    );
     list.push(status);
   }
 
@@ -371,53 +370,83 @@ function serverSelect(servers) {
   const sel = el(
     "select",
     { class: "starter-select", "aria-label": "Server for the new dashboard" },
-    servers.map((s) => el("option", { value: s.value, text: s.label }))
+    servers.map(serverOption)
   );
   sel.value = servers[0].value;
   return sel;
+}
+
+function serverOption(s) {
+  return el("option", { value: s.value, text: s.label, "data-engine": s.engine });
+}
+
+/* Each picker's redraw of its dashboard buttons. A pick set from script fires no change event, so the fleet refresh calls it. */
+const templateDraws = new WeakMap();
+
+/* The dashboards that fit the picked server's engine. The buttons are replaced only when the engine changes, so a poll keeps the
+   focus and the hover. */
+function templateButtons(select, cls, button) {
+  const box = el("div", { class: cls });
+  let drawn = null;
+  const draw = () => {
+    const option = Array.from(select.children).find((o) => o.getAttribute("value") === select.value);
+    const engine = option ? option.getAttribute("data-engine") : "sqlserver";
+    if (engine === drawn) return;
+    drawn = engine;
+    mount(box, DASHBOARD_TEMPLATES.filter((t) => t.engine === engine).map(button));
+  };
+  templateDraws.set(select, draw);
+  select.addEventListener("change", draw);
+  draw();
+  return box;
 }
 
 /* Create a template as an ORDINARY view and open it. The backend re-validates the definition as the authority, so
    a template that ever named a removed read is refused with its own message rather than saved broken — which is
    why the failure is surfaced verbatim here instead of being flattened to "could not create". A 409 means the name
    is taken, which on a second click of the same template is the likely case, so it gets its own sentence. */
-async function createFromTemplate(template, server, status) {
+async function createFromTemplate(template, select, status) {
+  const server = select.value;
   if (!server) {
     mount(status, errorStrip("Pick a server first."));
     return;
   }
   mount(status, loadingStrip("Creating “" + template.label + "”…"));
-  const res = await api.createView(template.make(server));
+  /* The option's value is the address a read takes, its text the display name. */
+  const option = Array.from(select.children).find((o) => o.getAttribute("value") === server);
+  const view = template.make(server, option ? option.textContent : server);
+  const res = await api.createView(view);
   if (res.kind === "data" && res.data && res.data.id != null) {
     location.hash = storeHash("#/view/") + encodeURIComponent(res.data.id);
     return;
   }
   const message =
     res.status === 409
-      ? "A view named “" + template.make(server).name + "” already exists — open it from the list, or rename it first."
+      ? "A view named “" + view.name + "” already exists — open it from the list, or rename it first."
       : res.message || "Could not create this dashboard.";
   mount(status, errorStrip(message));
 }
 
-/* The fleet's server names for the template picker. Deliberately its own tiny read rather than importing the
+/* The fleet's server names and engines for the template picker. Deliberately its own tiny read rather than importing the
    composer's loadFleetOptions: that helper also enriches each option with the D4 platform fields the composed
    measure picker greys on, none of which a v1 read template uses, and importing it would couple this page to the
-   editor module for a name and a label. Returns [] on any failure; every caller handles an empty fleet. */
+   editor module for three small fields. Returns [] on any failure; every caller handles an empty fleet. */
 async function loadServerNames() {
   const res = await apiGetFleet();
   if (res.kind !== "data" || !res.data) return [];
-  return orderServers(res.data.cards || [])
-    .map((c) => ({ value: c.server_name || c.display_name, label: c.display_name || c.server_name }))
+  const servers = orderServers(res.data.cards || [])
+    .map((c) => ({ value: c.server_name || c.display_name, label: c.display_name || c.server_name, engine: isPostgresRow(c) ? "postgres" : "sqlserver" }))
     .filter((o) => o.value);
+  return distinctLabels(servers);
 }
 
 function viewCard(v) {
   const isNotebook = v.kind === "notebook";
   /* #6214: where the view sits. A personal view says whose it is; a shared one names its folder. */
   const folder = folderOf(v);
-  const placed = v.personal === true ? "personal: " + (v.created_by || "unknown") + " · " : folder !== null ? "folder " + folder + " · " : "";
+  const placed = v.personal === true ? "personal: " + (v.created_by || "unknown") + ", " : folder !== null ? "folder " + folder + ", " : "";
   const meta =
-    placed + "v" + v.version + " · updated " + relTime(v.updated_at) + (v.updated_by ? " by " + v.updated_by : "");
+    placed + "v" + v.version + ", updated " + relTime(v.updated_at) + (v.updated_by ? " by " + v.updated_by : "");
   const chips = el("div", { class: "vc-chips" });
   /* The list summary carries a concrete `kind` (backend #56), so the link + "Notebook" badge are set SYNCHRONOUSLY
      here — no wait on the per-card definition fetch (which only fills in the count chips). */
@@ -484,7 +513,7 @@ function importPanel() {
   const textarea = el("textarea", {
     class: "import-box",
     rows: "4",
-    placeholder: 'Paste exported view or notebook JSON — {"name": "...", "definition": { ... }}',
+    placeholder: 'Paste exported view or notebook JSON, like {"name": "...", "definition": { ... }}',
     "aria-label": "Paste exported view or notebook JSON",
   });
   const status = el("div", { class: "import-status" });
@@ -572,8 +601,10 @@ function savedServerScope(variables, fleet) {
   if (!wanted) return "All";
   const names = [];
   for (const want of wanted) {
-    const o = (fleet || []).find((x) => x.value === want || x.label === want);
-    if (o && !names.includes(o.value)) names.push(o.value);
+    /* A display name that two servers share is both of them. */
+    const stored = (fleet || []).filter((x) => x.value === want);
+    const found = stored.length ? stored : (fleet || []).filter((x) => x.name === want);
+    for (const o of found) if (!names.includes(o.value)) names.push(o.value);
   }
   return names.length ? names : "All";
 }
@@ -611,11 +642,17 @@ function panelFilterName(panels) {
   return name;
 }
 
-function panelFilterServer(panels, fleet) {
+/* Every fleet server the panels' one name fits: two when they share a display name. */
+function panelFilterServers(panels, fleet) {
   const name = panelFilterName(panels);
-  if (name === null) return null;
-  const o = (fleet || []).find((x) => String(x.value).toLowerCase() === name || String(x.label).toLowerCase() === name);
-  return o ? { value: o.value, label: o.label } : null;
+  if (name === null) return [];
+  return (fleet || []).filter((x) => String(x.value).toLowerCase() === name || String(x.name).toLowerCase() === name);
+}
+
+/* The one server the panels are set to, for the note. A name that two servers share is no single server. */
+function panelFilterServer(panels, fleet) {
+  const found = panelFilterServers(panels, fleet);
+  return found.length === 1 ? { value: found[0].value, label: found[0].label } : null;
 }
 
 /* #9960: whether the scope a saved view or notebook opens on is worked out from the fleet's server names, so its panels wait for the
@@ -628,16 +665,16 @@ function scopeNeedsFleet(id, variables, panels) {
   return !viewScopeMemory.has(String(id)) && savedServerNames(variables) !== null;
 }
 
-/* True while the scope is exactly the server the panels are set to, the one case their own filter and the scope agree. */
-function onPanelServer(state, panelServer) {
-  return !!panelServer && Array.isArray(state.server) && state.server.length === 1 && state.server[0] === panelServer.value;
+/* True while the scope is exactly the servers the panels are set to, the one case their own filter and the scope agree. */
+function onPanelServers(state, panelServers) {
+  return Array.isArray(state.server) && state.server.length === panelServers.length && panelServers.every((s) => state.server.includes(s.value));
 }
 
 /* A panel as it runs under the picked scope. Choosing a server other than the one the panels are set to (or "All servers")
    REPLACES that setting for every panel: the panel's server filter is dropped so the scope decides, rather than the two
    being ANDed into an empty panel. Any other panel, and any scope that still matches, runs as saved. */
-function panelUnderScope(p, state, panelServer) {
-  if (!panelServer || onPanelServer(state, panelServer) || !p || typeof p !== "object" || p.source == null) return p;
+function panelUnderScope(p, state, panelServers) {
+  if (!panelServers.length || onPanelServers(state, panelServers) || !p || typeof p !== "object" || p.source == null) return p;
   const kept = (Array.isArray(p.filters) ? p.filters : []).filter((f) => !serverEqFilters({ filters: [f] }).length);
   return { ...p, filters: kept };
 }
@@ -646,7 +683,7 @@ function panelUnderScope(p, state, panelServer) {
    scope. A scope the view's own server variable chose is the view's setting, and the note says so. */
 function panelServerNote(state, panelServer) {
   if (!panelServer) return "";
-  if (onPanelServer(state, panelServer)) {
+  if (onPanelServers(state, [panelServer])) {
     return "This view sets its server: every panel is set to " + panelServer.label + ". Pick another server, or All servers, to replace that for every panel.";
   }
   if (state.picked) return "Showing your pick instead of " + panelServer.label + ", the server this view's panels are set to.";
@@ -657,7 +694,7 @@ function panelServerNote(state, panelServer) {
     : "Showing the server this view's own setting names instead of " + panelServer.label + ", the server this view's panels are set to.";
 }
 
-function seedState(id, defaultHours, variables, fleet, panelServer) {
+function seedState(id, defaultHours, variables, fleet, panelServers) {
   const cached = viewScopeMemory.get(String(id));
   if (cached) {
     return { server: cached.server, hours: cached.hours, values: { ...cached.values }, picked: cached.picked === true };
@@ -666,7 +703,7 @@ function seedState(id, defaultHours, variables, fleet, panelServer) {
   /* An explicit server variable decides first, "All" included: the panels' server seeds the scope only when the view has no
      server variable at all. */
   const hasServerVariable = (variables || []).some((v) => v && v.dimension === "server");
-  if (state.server === "All" && panelServer && !hasServerVariable) state.server = [panelServer.value];
+  if (state.server === "All" && panelServers.length && !hasServerVariable) state.server = panelServers.map((s) => s.value);
   for (const v of variables) {
     if (v.dimension !== "server" && v.default) state.values[v.name] = v.default;
   }
@@ -759,8 +796,10 @@ export async function renderView(main, id, opts) {
   const defaultHours = def.range && typeof def.range.hours === "number" ? def.range.hours : 24;
   const hasComposed = panels.some((p) => p && p.source != null);
 
-  const panelServer = panelFilterServer(panels.filter((p) => p && p.source != null), fleet);
-  const state = seedState(id, defaultHours, variables, fleet, panelServer);
+  const composedPanels = panels.filter((p) => p && p.source != null);
+  const panelServer = panelFilterServer(composedPanels, fleet);
+  const panelServers = panelFilterServers(composedPanels, fleet);
+  const state = seedState(id, defaultHours, variables, fleet, panelServers);
   const scopeNote = panelServer && hasComposed ? el("div", { class: "meta view-scope-note", text: panelServerNote(state, panelServer) }) : null;
 
   function currentScope() {
@@ -774,8 +813,8 @@ export async function renderView(main, id, opts) {
 
   /* On a poll the grid already on screen stays and is refreshed in place (refreshGridInPlace), so the scope controls built below
      keep drawing into it. */
-  const liveGrid = hold ? Array.from(main.children).find((n) => n.className === "panel-grid") : null;
-  const gridBox = liveGrid || el("div", { class: "panel-grid" });
+  const liveGrid = hold ? Array.from(main.children).find((n) => n.className === "panel-grid view-grid") : null;
+  const gridBox = liveGrid || el("div", { class: "panel-grid view-grid" });
   if (!liveGrid) keepLonePanelsWide(gridBox); /* #7534: a half-width panel with no partner on its row takes the whole row. */
   /* #7257: the panels of a render start their reads three at a time. A new render ends the one before it. */
   let panelRender = null;
@@ -783,7 +822,7 @@ export async function renderView(main, id, opts) {
     if (scopeNote) scopeNote.textContent = panelServerNote(state, panelServer);
     if (panelRender) panelRender.end();
     const render = (panelRender = newPanelRender(ourHash));
-    return panels.map((p, i) => panelOrError(panelUnderScope(p, state, panelServer), readSet, sourceSet, currentScope(), undefined, i, render.gate));
+    return panels.map((p, i) => panelOrError(panelUnderScope(p, state, panelServers), readSet, sourceSet, currentScope(), undefined, i, render.gate));
   }
   function renderGrid() {
     mount(gridBox, buildGrid());
@@ -945,9 +984,11 @@ export async function renderNotebookDoc(main, opts) {
     const fleet = pickerFleet(fleetRes, needsFleet, opts.hold);
     const defaultHours = def.range && typeof def.range.hours === "number" ? def.range.hours : 24;
     const hasPanels = cells.some((c) => c && c.type === "panel" && c.source != null);
-    const panelServer = panelFilterServer(cells.filter((c) => c && c.type === "panel"), fleet);
-    const state = seedState(opts.view.id, defaultHours, variables, fleet, panelServer);
-    cellUnderScope = (cell) => (cell && cell.type === "panel" ? panelUnderScope(cell, state, panelServer) : cell);
+    const panelCells = cells.filter((c) => c && c.type === "panel");
+    const panelServer = panelFilterServer(panelCells, fleet);
+    const panelServers = panelFilterServers(panelCells, fleet);
+    const state = seedState(opts.view.id, defaultHours, variables, fleet, panelServers);
+    cellUnderScope = (cell) => (cell && cell.type === "panel" ? panelUnderScope(cell, state, panelServers) : cell);
     if (panelServer && hasPanels) {
       scopeNote = el("div", { class: "meta view-scope-note", text: panelServerNote(state, panelServer) });
       refreshScopeNote = () => { scopeNote.textContent = panelServerNote(state, panelServer); };
@@ -1041,6 +1082,17 @@ class InFlightLimiter {
   }
 }
 
+/* #13781: a finding's story with its times in the display zone. The Window and Last analyzed lines are the endpoint's own UTC instants. In the prose only
+   a whole date and time with "UTC" or "Z" after it moves: the text can quote statements and a server's own clock, so a quoted or zoneless stamp stays. */
+function localizeStoryText(text) {
+  if (typeof text !== "string") return text;
+  return text
+    .replace(/^(\*\*(?:Window|Last analyzed):\*\* )(.*)$/gm, (m, lead, value) => lead + localizeIsoText(value))
+    /* "A to B UTC": the zone is that of both. */
+    .replace(/(?<!['"])\b(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)(?= (?:to|-|–) \d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)? UTC\b)/g, "$1 UTC")
+    .replace(/(?<!['"])\b\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?(?: UTC|Z)\b(?!['"])/g, (m) => localizeIsoText(m, { minutes: true }));
+}
+
 /* One alert-notebook cell -> a document block. header/status render directly from the endpoint's own facts (no
    read); a read cell queues on the limiter, then renders through the SAME v1 renderPanel dashboards use —
    explicit `viz` per cell, no derive.js guessing (#4222). A stale/empty firing (no alert, "Unknown" status, an
@@ -1068,7 +1120,7 @@ function renderAlertCell(cell, index, readSet, sourceSet, scope, opts, limiter) 
   }
   /* A markdown cell is prose: no load, so no slot — the same air-gapped renderMarkdown a saved notebook uses. */
   if (cell.type === "markdown") {
-    return renderCell(cell, readSet, sourceSet, scope);
+    return renderCell({ ...cell, text: localizeStoryText(cell.text) }, readSet, sourceSet, scope);
   }
   /* A composed panel cell (a chart): saved mode's own renderCell -> panelOrError -> renderComposedPanelCard path,
      scoped to the alert's server and windowed by the cell's own `range` (the scope's hours only apply once "Open
@@ -1123,12 +1175,6 @@ function notShownCard(title, message) {
   ]);
 }
 
-/* One side of the alert's value line: a state-only row's stored 0 (util.js's isStateZero, the rule Alert History applies) is not a
-   reading and shows as the dash Alert History shows; anything else is the number, in this page's format. */
-function stateOrNum(a, key) {
-  return isStateZero(a, key) ? "—" : fmtNum(a[key], 1);
-}
-
 /* The header cell: the endpoint's own alert facts, rendered directly (no read — they arrived with the envelope).
    A null `alert` (stale/no match) renders the honest empty state instead of blank fields. */
 function renderAlertHeaderCell(cell, opts) {
@@ -1149,8 +1195,8 @@ function renderAlertHeaderCell(cell, opts) {
     if (typeof a.current_value === "number" || typeof a.threshold_value === "number") {
       /* A state-only row's stored zeros are not readings (stateOrNum): the line is left out when both sides are dashes
          rather than print 0 against 0, the way Alert History shows a dash in each column. */
-      const current = stateOrNum(a, "current_value");
-      const threshold = stateOrNum(a, "threshold_value");
+      const current = alertValueText(a, "current_value", (v) => fmtNum(v, 1));
+      const threshold = alertValueText(a, "threshold_value", (v) => fmtNum(v, 1));
       if (current !== "—" || threshold !== "—") {
         rows.push(["Value vs threshold", "current " + current + " vs threshold " + threshold]);
       }
@@ -1161,7 +1207,7 @@ function renderAlertHeaderCell(cell, opts) {
         /* #7918: a dismissed firing is still the firing the link names. The card says it was dismissed, so the reader
            knows the alert was acknowledged and why Alert History does not list it. */
         a.dismissed === true
-          ? noticeStrip("This alert was dismissed. It still fired; dismissal only hides it from Alert History unless Show dismissed is on.")
+          ? noticeStrip("This alert was dismissed. It still fired, and Alert History hides it unless Show dismissed is on.")
           : null,
         el("div", { class: "detail-fields" }, rows.map(([k, v]) =>
           el("div", { class: "detail-field" }, [el("span", { class: "fk", text: k }), el("span", { class: "fv", text: v })])
@@ -1233,12 +1279,12 @@ function backToViews() {
   return el("a", { href: storeHash("#/views"), text: "← Views" });
 }
 
-/* Fleet server options for the scope picker (value = stored server_name, label = display name). */
+/* Fleet server options for the scope picker (value = stored server_name, label = display name, with the address when two share it). */
 function fleetOptions(fleetRes) {
   if (!fleetRes || fleetRes.kind !== "data" || !fleetRes.data) return [];
-  return orderServers(fleetRes.data.cards || [])
-    .map((c) => ({ value: c.server_name || c.display_name, label: c.display_name }))
-    .filter((o) => o.value);
+  return distinctLabels(orderServers(fleetRes.data.cards || [])
+    .map((c) => ({ value: c.server_name || c.display_name, label: c.display_name, name: c.display_name }))
+    .filter((o) => o.value));
 }
 
 /* The servers the last roll-up listed, kept so a poll over a page that drew its picker without waiting for the roll-up (#9960) keeps the
@@ -1407,7 +1453,7 @@ function panelOrError(p, readSet, sourceSet, scope, onSettled, slot = null, gate
 }
 
 /* #8630: a read cell that names an `as_of` is drawn "Pinned" only when its tool takes one. The catalog lists each read's parameters, so a
-   read with no `as_of` of its own (get_server_summary, get_collection_health) is marked `asOfIgnored` and the cell says it shows the
+   read with no `as_of` of its own (get_collection_health) is marked `asOfIgnored` and the cell says it shows the
    current state. This covers a template cell and a custom notebook's alike, so no template has to drop its `as_of`. */
 function withAsOfSupport(cell, readSet) {
   const read = cell && cell.read ? readSet.get(cell.read) : null;

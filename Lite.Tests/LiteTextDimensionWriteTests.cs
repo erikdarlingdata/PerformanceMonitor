@@ -32,7 +32,7 @@ namespace PerformanceMonitorLite.Tests;
 /// dimension into another, and the reads of both must agree.
 /// </summary>
 [Collection("CollectionResetGate")]
-public sealed class LiteTextDimensionWriteTests : IDisposable
+public sealed class LiteTextDimensionWriteTests : IClassFixture<LiteTextDimensionWriteTests.OraclePair>, IDisposable
 {
     private const string ServerName = "TextDimServer";
     private static readonly DateTime s_now = DateTime.UtcNow;
@@ -40,11 +40,13 @@ public sealed class LiteTextDimensionWriteTests : IDisposable
     /// <summary>The id the MCP tools resolve for <see cref="ServerName"/>, so the oracle's rows are the ones every reader asks for.</summary>
     private static readonly int s_oracleServerId = RemoteCollectorService.GetServerId(new ServerConnection { ServerName = ServerName, DisplayName = ServerName });
 
+    private readonly OraclePair _oracle;
     private readonly string _tempDir;
     private readonly List<DuckDbInitializer> _stores = [];
 
-    public LiteTextDimensionWriteTests()
+    public LiteTextDimensionWriteTests(OraclePair oracle)
     {
+        _oracle = oracle;
         _tempDir = Path.Combine(Path.GetTempPath(), "LiteTextDimWrite_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
     }
@@ -65,7 +67,7 @@ public sealed class LiteTextDimensionWriteTests : IDisposable
     {
         var store = new DuckDbInitializer(Path.Combine(_tempDir, name + ".duckdb"));
         _stores.Add(store);
-        await store.InitializeAsync();
+        await store.InitializeFromTemplateAsync();
         return store;
     }
 
@@ -318,34 +320,68 @@ public sealed class LiteTextDimensionWriteTests : IDisposable
         Assert.Equal(1, await CountAsync(store, $"SELECT count(*) FROM {table} WHERE query_text = 'SELECT inline' AND query_text_digest IS NULL"));
     }
 
-    /// <summary>The same rows through the inline path (the store has no vh_ view while they are written) and through the dimension.</summary>
-    private async Task<(DuckDbInitializer Inline, DuckDbInitializer Dimension)> SeedBothAsync()
+    /// <summary>The same rows through the inline path (the store has no vh_ view while they are written) and through the dimension.
+    /// The oracle tests only read, so one pair with every diverted table serves the class.</summary>
+    public sealed class OraclePair : IDisposable
     {
-        var inline = await NewStoreAsync("oracle_inline");
-        var dimension = await NewStoreAsync("oracle_dim");
-        await DropTextViewsAsync(inline);
+        private readonly string _folder = Path.Combine(Path.GetTempPath(), "LiteTextDimOracle_" + Guid.NewGuid().ToString("N")[..8]);
+        private readonly List<DuckDbInitializer> _open = [];
+        private (DuckDbInitializer Inline, DuckDbInitializer Dimension)? _seeded;
 
-        var texts = new List<string?> { "SELECT a FROM t", "SELECT b FROM t", "", null, new string('z', 4500), "SELECT N'日本語'" };
-        foreach (var (store, deltas) in new[] { (inline, new DeltaCalculator()), (dimension, new DeltaCalculator()) })
+        internal async Task<(DuckDbInitializer Inline, DuckDbInitializer Dimension)> SeededAsync()
         {
-            foreach (var diverted in s_diverted)
-            {
-                /* Two rounds on one server, then a second server repeating the first text. */
-                diverted.Write(store, texts, s_oracleServerId, s_now.AddMinutes(-20), deltas);
-                diverted.Write(store, texts, s_oracleServerId, s_now.AddMinutes(-10), deltas);
-                diverted.Write(store, [texts[0]], s_oracleServerId + 1, s_now.AddMinutes(-10), deltas);
-            }
+            _seeded ??= await SeedAsync();
+            return _seeded.Value;
         }
 
-        await RestoreTextViewsAsync(inline);
-        return (inline, dimension);
+        private async Task<DuckDbInitializer> OpenAsync(string name)
+        {
+            var store = new DuckDbInitializer(Path.Combine(_folder, Guid.NewGuid().ToString("N")[..8], name + ".duckdb"));
+            _open.Add(store);
+            await store.InitializeFromTemplateAsync();
+            return store;
+        }
+
+        private async Task<(DuckDbInitializer Inline, DuckDbInitializer Dimension)> SeedAsync()
+        {
+            var inline = await OpenAsync("oracle_inline");
+            var dimension = await OpenAsync("oracle_dim");
+            await DropTextViewsAsync(inline);
+
+            var texts = new List<string?> { "SELECT a FROM t", "SELECT b FROM t", "", null, new string('z', 4500), "SELECT N'日本語'" };
+            foreach (var (store, deltas) in new[] { (inline, new DeltaCalculator()), (dimension, new DeltaCalculator()) })
+            {
+                foreach (var diverted in s_diverted)
+                {
+                    /* Two rounds on one server, then a second server repeating the first text. */
+                    diverted.Write(store, texts, s_oracleServerId, s_now.AddMinutes(-20), deltas);
+                    diverted.Write(store, texts, s_oracleServerId, s_now.AddMinutes(-10), deltas);
+                    diverted.Write(store, [texts[0]], s_oracleServerId + 1, s_now.AddMinutes(-10), deltas);
+                }
+            }
+
+            await RestoreTextViewsAsync(inline);
+            return (inline, dimension);
+        }
+
+        public void Dispose()
+        {
+            foreach (var store in _open)
+            {
+                store.Dispose();
+            }
+
+            try { if (Directory.Exists(_folder)) Directory.Delete(_folder, recursive: true); }
+            catch (IOException) { /* best-effort cleanup */ }
+            catch (UnauthorizedAccessException) { /* best-effort cleanup */ }
+        }
     }
 
     [Theory]
     [MemberData(nameof(DivertedTables))]
     public async Task Oracle_TheViewOverTheDimensionStoreEqualsTheViewOverTheInlineStore(string table)
     {
-        var (inline, dimension) = await SeedBothAsync();
+        var (inline, dimension) = await _oracle.SeededAsync();
         Assert.True(await CountAsync(inline, $"SELECT count(*) FROM v_{table}") > 0);
 
         /* collection_id comes from a generator that differs per write, so the comparison leaves that one column out. */
@@ -386,13 +422,13 @@ public sealed class LiteTextDimensionWriteTests : IDisposable
         return result;
     }
 
-    /// <summary>The first text <see cref="SeedBothAsync"/> writes to every table, which every reader below reads.</summary>
+    /// <summary>The first text <see cref="OraclePair"/> writes to every table, which every reader below reads.</summary>
     private const string SeededText = "SELECT a FROM t";
 
     [Fact]
     public async Task Oracle_KeyReaders_ReturnTheSameResultsFromBothStores()
     {
-        var (inline, dimension) = await SeedBothAsync();
+        var (inline, dimension) = await _oracle.SeededAsync();
         var serverManager = new ServerManager(_tempDir);
         var connection = new ServerConnection { ServerName = ServerName, DisplayName = ServerName };
         serverManager.AddServer(connection);

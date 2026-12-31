@@ -25,13 +25,13 @@ namespace Darling.Tests;
 /// reader asks AWS itself, and what it costs when they share one <see cref="RdsLookupCache"/>.
 ///
 /// <para>The clock is the cache's own, moved by the test, so a lifetime ends when the test says so. No test waits.
-/// The store is a data source on a closed loopback port, as in <c>RdsDeadlockIngestorTests</c>: a write through the
+/// The store is a data source on a store that closes every connection, as in <c>RdsDeadlockIngestorTests</c>: a write through the
 /// ingestor's row hook succeeds, and a read of the store fails at the connection.</para>
 /// </summary>
 public sealed class RdsSharedLookupsTests
 {
-    private const string DeadStore =
-        "Host=127.0.0.1;Port=1;Username=none;Password=none;Database=none;Timeout=15";
+    private static readonly string DeadStore =
+        FastFailingStore.Endpoint + ";Username=none;Password=none;Database=none;Timeout=15";
 
     private const string ClusterHost = "shared.cluster-abc123.us-east-1.rds.amazonaws.com";
 

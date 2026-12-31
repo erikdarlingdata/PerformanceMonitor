@@ -10,12 +10,15 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using Npgsql;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Ui;
 
@@ -51,17 +54,12 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Picks the engine's tab set once, in the constructor (#2530). Only a positive PostgreSQL claim switches:
+    /// Picks the engine's tab set in the constructor (#2530), and again when <see cref="UpdateServer"/> learns the engine (#13530). Only a positive PostgreSQL claim switches:
     /// <see cref="DarlingServer.IsPostgres"/> is false for an unknown or never-connected server, which keeps the SQL Server tabs.
     /// </summary>
     private void ApplyEngineTabSet()
     {
-        var engine = _server.EngineDescription;
-        if (engine is not null)
-        {
-            ServerEngineText.Text = engine;
-            ServerEngineBadge.Visibility = Visibility.Visible;
-        }
+        ShowEngineBadge();
 
         if (!_server.IsPostgres)
         {
@@ -93,17 +91,24 @@ public partial class ViewerServerTab
            worse answer than not offering. */
         DatabaseFilterButton.Visibility = Visibility.Collapsed;
 
-        /* IsPostgres is only true for a token the describer recognises, so `engine` has words here by
+        /* IsPostgres is only true for a token the describer recognises, so the description has words here by
            construction; the coalesce is the compiler's, not a state this can reach. */
-        PgEngineBanner.Text = $"{_server.DisplayName} runs {engine ?? "PostgreSQL"}.";
+        PgEngineBanner.Text = $"{_server.DisplayName} runs {_server.EngineDescription ?? "PostgreSQL"}.";
 
         /* Looked up by ID, never by position: the registry's order is the STRIP order and is free to change,
-           while these four assignments are about which tab gets which framing. Indexing All[0..2] would
-           have silently put the Vacuum note above the Activity grids the first time someone reordered. */
-        PgOverviewNote.Text = ViewerPostgresTabs.NoteFor("overview");
-        PgActivityNote.Text = ViewerPostgresTabs.NoteFor("activity");
-        PgVacuumNote.Text = ViewerPostgresTabs.NoteFor("vacuum");
-        PgStorageNote.Text = ViewerPostgresTabs.NoteFor("storage");
+           while these assignments are about which tab gets which framing. Indexing by position would
+           have put the Storage note above the Activity grids the first time someone reordered. */
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgActivityNote, ViewerPostgresTabs.NoteFor("activity"));
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgStorageNote, ViewerPostgresTabs.NoteFor("storage"));
+    }
+
+    private void ShowEngineBadge()
+    {
+        if (_server.EngineDescription is { } engine)
+        {
+            ServerEngineText.Text = engine;
+            ServerEngineBadge.Visibility = Visibility.Visible;
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -170,11 +175,12 @@ public partial class ViewerServerTab
     /// Rows left out because they are not in the collector's newest capture (#7878, #7910). <see cref="NothingNow"/> is
     /// shown when no current row is left, and <see cref="AtLeast"/> marks a count read from a full page.
     /// </summary>
-    internal readonly record struct ClearedRows(int Count, string Noun, string NothingNow, bool AtLeast = false)
+    internal readonly record struct ClearedRows(int Count, string Noun, string NothingNow, bool AtLeast = false, string? Dropped = null)
     {
-        /// <summary>The count, as the note says it.</summary>
-        internal string Sentence =>
-            $"{(AtLeast ? "At least " : string.Empty)}{Count} {Noun}{(Count == 1 ? string.Empty : "s")} from earlier in this window "
+        /// <summary>The names in <see cref="Dropped"/> when the caller has them, else the count, as the note says it.</summary>
+        internal string Sentence => Dropped is not null
+            ? $"{Dropped} {CountText.WasOrWere(Count)} present earlier in this window and {(Count == 1 ? "has" : "have")} been dropped since."
+            : $"{(AtLeast ? "At least " : string.Empty)}{Count} {Noun}{(Count == 1 ? string.Empty : "s")} from earlier in this window "
             + $"{(Count == 1 && !AtLeast ? "is" : "are")} not in the newest capture, so {(Count == 1 && !AtLeast ? "it is" : "they are")} not listed here.";
 
         internal static ClearedRows Xmin(int count) => new(count, "xmin holder", "Nothing holds the xmin horizon back in the newest capture.");
@@ -185,27 +191,35 @@ public partial class ViewerServerTab
         internal static ClearedRows Wraparound(int count) => new(count, "database", "No per-database freeze headroom was collected in the newest capture.");
 
         internal static ClearedRows Slot(int count) => new(count, "replication slot", "The newest capture has no replication slots.");
+
+        /// <summary>The dropped slots by name, as get_pg_replication_slots names them (#13259).</summary>
+        internal static ClearedRows Slot(IReadOnlyList<string> dropped) => Slot(dropped.Count) with { Dropped = CountText.Names(dropped) };
     }
 
     /// <summary>Shows a note on a panel's TextBlock: the short line, and the full explanation as its tooltip (cleared when there is none).</summary>
     private static void ShowNote(TextBlock block, PanelNoteText note, string suffix = "")
     {
-        block.Text = note.Text + suffix;
-        if (note.Detail is null)
+        PerformanceMonitor.Ui.EmptyState.SetShortened(block, note.Text + suffix, note.Detail);
+    }
+
+    /// <summary>The note with the failed read beside it (#13452), unless it already gives that reason.</summary>
+    internal static PanelNoteText WithFailedRun(PanelNoteText note, CollectorWatchReader.FailedRun? run, Func<DateTime, string> formatTime)
+    {
+        if (run is null || (run.Reason is { } said && $"{note.Text} {note.Detail}".Contains(said, StringComparison.Ordinal)))
         {
-            block.ToolTip = null;
-            block.Cursor = null;
-            return;
+            return note;
         }
 
-        block.ToolTip = new TextBlock { Text = note.Detail, TextWrapping = TextWrapping.Wrap, MaxWidth = 520 };
-        System.Windows.Controls.ToolTipService.SetShowDuration(block, 120000);
-        block.Cursor = System.Windows.Input.Cursors.Help;
+        var why = run.Reason ?? $"The run ended as {(run.Status.Length == 0 ? "an unknown status" : run.Status)}. The collection log names the failure.";
+        return new PanelNoteText($"{note.Text} A read failed at {formatTime(run.AtUtc)}, so events can be missing.".TrimStart(), $"{note.Detail} {why}".TrimStart());
     }
 
     /// <summary>The words a panel with no rows shows when the shared Overview card calls this server Offline (#6155).</summary>
     internal const string OfflineEmptyText =
-        "This server is offline: nothing has been collected from it recently, so an empty panel here may be missing data, not a healthy answer.";
+        "This server is offline, so an empty panel may be missing data, not a healthy answer.";
+
+    /// <summary>The words of an offline server's panel whose collector has no run in the range (#13529).</summary>
+    internal const string OfflineNotMeasuredText = "This server is offline, and nothing was measured in this range.";
 
     /// <summary>
     /// The pure half of <see cref="PanelNote"/>. An engine gap speaks first. An offline server's empty panel says it may be
@@ -236,26 +250,26 @@ public partial class ViewerServerTab
     /// </summary>
     private System.Collections.Generic.IReadOnlyCollection<string>? _extensionsNotOffered;
 
-    /// <summary>#12296: the Aurora or RDS only collectors that have a run for this server in the two days before the window end. Null until read.</summary>
-    private System.Collections.Generic.IReadOnlyCollection<string>? _rdsEndpointRan;
+    /// <summary>#12296: the Aurora or RDS only collectors that have a run on record for this server, each with its newest run. Null until read.</summary>
+    private System.Collections.Generic.Dictionary<string, DateTime>? _rdsEndpointRan;
 
     private async Task RefreshPgOfflineAsync(ViewerLoadTimer? timer = null)
     {
         if (MonitoredEngineKind.IsAurora(_server.EngineKind))
         {
-            var notOffered = await Timed(timer, "PostgreSQL extensions not offered read", _dataService.GetExtensionsNotOfferedAsync(_server.ServerId));
+            var notOffered = await ExplainOrAsync(
+                Timed(timer, "PostgreSQL extensions not offered read", _dataService.GetExtensionsNotOfferedAsync(_server.ServerId)), _extensionsNotOffered, "Extensions not offered");
             _extensionsNotOffered = notOffered;
         }
 
         /* #12033: the stored role, read with each PostgreSQL tab load because a failover moves it, so a read replica's writer-only panels say so. */
-        _postgresIsInRecovery = await Timed(timer, "PostgreSQL role read", ReadPostgresRoleAsync());
+        (_postgresIsInRecovery, _collectorAddresses) = await Timed(timer, "PostgreSQL role read", ReadPostgresGateFactsAsync());
 
         /* #12296: a stock-kind server is self-hosted or RDS and only the collectors' run record says which, so the Aurora or RDS only collectors are read
            with each tab load. A failed read leaves it null, which makes no claim. */
         try
         {
-            var (_, windowEndUtc) = GetWindowUtc();
-            _rdsEndpointRan = await Timed(timer, "PostgreSQL RDS endpoint collector runs read", _dataService.GetPostgresRdsEndpointRunsAsync(_server.ServerId, _server.EngineKind, windowEndUtc));
+            _rdsEndpointRan = await Timed(timer, "PostgreSQL RDS endpoint collector runs read", _dataService.GetPostgresRdsEndpointRunsAsync(_server.ServerId, _server.EngineKind));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -284,16 +298,18 @@ public partial class ViewerServerTab
     /// <summary>The sentence for a collector this target can never run: the engine's gap, else (#8918) the PostgreSQL version's, else null.
     /// The server's role is left out (#12033).</summary>
     private string? PgCollectorEngineGap(string collectorName) =>
-        CollectorEngineCapability.NotCollectedMessage(
+        GooglePostgresCloudGap.Message(_server.DisplayName, _server.EngineKind, collectorName)
+        ?? (_server.IsHorizonDb ? CollectorEngineCapability.HorizonDbServerLogGapMessage(_server.DisplayName, collectorName) : null)
+        ?? CollectorEngineCapability.NotCollectedMessage(
             _server.DisplayName, _server.EngineEdition, _server.EngineKind, collectorName, _server.AwsRdsKind, _extensionsNotOffered)
-        ?? ViewerDataService.RdsEndpointGap(_server, collectorName, _rdsEndpointRan)
         ?? ViewerDataService.PostgresVersionGap(_server, collectorName);
 
     /// <summary>#12033: the sentence for a collector only the stored role gates off (a read replica), or null when the role does not, or when an
-    /// engine or version gap already speaks (<see cref="PgCollectorEngineGap"/>).</summary>
+    /// engine or version gap already speaks (<see cref="PgCollectorEngineGap"/>). #13526: an Aurora or RDS only collector with no run on record is
+    /// here too, because the log can be shorter than the stored rows.</summary>
     private string? PgCollectorReplicaGap(string collectorName) =>
         PgCollectorEngineGap(collectorName) is null
-            ? CollectorEngineCapability.NotCollectedMessage(
+            ? ViewerDataService.RdsEndpointGap(_server, collectorName, _rdsEndpointRan?.Keys) ?? CollectorEngineCapability.NotCollectedMessage(
                 _server.DisplayName, _server.EngineEdition, _server.EngineKind, collectorName, _server.AwsRdsKind, _extensionsNotOffered,
                 postgresIsInRecovery: _postgresIsInRecovery)
             : null;
@@ -325,7 +341,7 @@ public partial class ViewerServerTab
 
         /* Two sections share this note: each load starts from the tab's own words, so a failure does not outlive it. */
         ShowNote(PgOverviewNote, new PanelNoteText(ViewerPostgresTabs.NoteFor("overview"), null));
-        PgOverviewNote.Visibility = Visibility.Visible;
+        PgOverviewNote.Visibility = PgOverviewNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         await RunPgSectionsAsync(
         [
@@ -333,6 +349,9 @@ public partial class ViewerServerTab
             Section("collection caveats", PgOverviewNote, () => LoadPgCollectionCaveatsAsync(timer), PgCollectionCaveatsGrid),
             Section("extensions", PgExtensionsNote, () => LoadPgExtensionsAsync(startUtc, endUtc, timer), PgExtensionsGrid, PgExtensionCensusGrid),
             Section("configuration changes", PgConfigChangesNote, () => LoadPgConfigChangesAsync(startUtc, endUtc, timer), PgConfigChangesGrid),
+            Section("schema changes", PgSchemaChangesNote, () => LoadPgSchemaChangesAsync(startUtc, endUtc, timer), PgSchemaChangesGrid),
+            Section("security checks", PgSecurityChecksNote, () => LoadPgSecurityChecksAsync(timer), PgSecurityChecksGrid),
+            Section("configuration audit", PgConfigAuditNote, () => LoadPgConfigAuditAsync(timer), PgConfigAuditGrid),
             Section("server configuration", PgServerConfigNote, () => LoadPgServerConfigAsync(timer), PgServerConfigGrid),
             Section("logging audit", PgLoggingAuditNote, () => LoadPgLoggingAuditAsync(timer), PgLoggingAuditGrid),
             Section("CPU utilization", PgCpuNote, () => LoadPgCpuUtilizationAsync(startUtc, endUtc, timer), PgCpuGrid),
@@ -342,19 +361,21 @@ public partial class ViewerServerTab
 
     private async Task LoadPgCollectorHealthAsync(IReadOnlyList<ICollectorSchemaInfo> collectors, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
+        AskAlertReadsOnce();
         var facts = await Timed(timer, "PostgreSQL collector log facts read", _dataService.GetPostgresCollectorLogFactsAsync(
             _server.ServerId, startUtc, endUtc, collectors.Select(c => c.Name).ToList()));
 
         PgCollectorHealthGrid.ItemsSource =
-            ViewerDataService.BuildPostgresCollectorHealth(_server, collectors, facts, _extensionsNotOffered, _postgresIsInRecovery, _rdsEndpointRan);
+            ViewerDataService.BuildPostgresCollectorHealth(_server, collectors, facts, _extensionsNotOffered, _postgresIsInRecovery, _rdsEndpointRan?.Keys, _collectorAddresses,
+                _rdsEndpointRan?.Where(r => r.Value < endUtc - CollectorEngineCapability.RdsEndpointRunLookback).ToDictionary(r => r.Key, r => r.Value));
     }
 
     private async Task LoadPgCollectionCaveatsAsync(ViewerLoadTimer? timer)
     {
         /* #3691 part a2: the persisted analysis collection caveats, as on the SQL Server Collection Health tab. */
-        var caveats = await Timed(timer, "collection caveats read", _dataService.GetCollectionCaveatsAsync(_server.ServerId));
-        ClientStep(timer, "PostgreSQL collection caveats grid build", () => PgCollectionCaveatsGrid.ItemsSource = caveats);
-        PgCollectionCaveatsExpander.Visibility = caveats.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var caveats = await ExplainOrAsync<List<CollectionCaveatRow>?>(
+            Timed(timer, "collection caveats read", _dataService.GetCollectionCaveatsAsync(_server.ServerId))!, null, "Collection Health analysis caveats");
+        ClientStep(timer, "PostgreSQL collection caveats grid build", () => ShowCaveats(PgCollectionCaveatsExpander, PgCollectionCaveatsGrid, caveats));
     }
 
     /// <summary>
@@ -366,7 +387,7 @@ public partial class ViewerServerTab
         if (PgCollectorIsGatedOff("pg_host_stats"))
         {
             PgHostStatsGrid.ItemsSource = null;
-            PgHostStatsNote.Text = PanelNote("pg_host_stats", 0, string.Empty);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgHostStatsNote, PanelNote("pg_host_stats", 0, string.Empty));
             return;
         }
 
@@ -374,21 +395,21 @@ public partial class ViewerServerTab
 
         ClientStep(timer, "PostgreSQL host stats grid build", () => PgHostStatsGrid.ItemsSource = rows);
         var hostMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_host_stats", 5));
-        PgHostStatsNote.Text = PanelNote("pg_host_stats", rows.Count,
-            "This panel reads the optional system_stats extension. If it is not installed, run CREATE EXTENSION system_stats in the database the collector "
-            + "connects to, then GRANT monitor_system_stats TO the monitoring login: pg_monitor does not cover it. "
-            + $"The collector samples {CollectorCadenceText.Every(hostMinutes)}, and each CPU figure is a short sample taken then, with I/O wait counted as idle, not an average.");
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgHostStatsNote, PanelNote("pg_host_stats", rows.Count,
+            "Needs the system_stats extension: run CREATE EXTENSION system_stats in the collector's database, "
+                + "then GRANT monitor_system_stats TO the monitoring login. pg_monitor does not cover it. "
+                + $"CPU figures are short samples taken {CollectorCadenceText.Every(hostMinutes)}, with I/O wait counted as idle."));
     }
 
     /// <summary>
-    /// The instance CPU gauge (#2719), read from AWS Performance Insights, so an empty grid means the ingestor has not run.
+    /// The instance CPU gauge, read from AWS Performance Insights (#2719) or Azure Monitor (#12299), so an empty grid means the ingestor has not run.
     /// </summary>
     private async Task LoadPgCpuUtilizationAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         if (PgCollectorIsGatedOff("pg_cpu_utilization"))
         {
             PgCpuGrid.ItemsSource = null;
-            PgCpuNote.Text = PanelNote("pg_cpu_utilization", 0, string.Empty);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgCpuNote, PanelNote("pg_cpu_utilization", 0, string.Empty));
             PgCpuDataStartBanner.Visibility = Visibility.Collapsed;
             return;
         }
@@ -400,12 +421,18 @@ public partial class ViewerServerTab
         var rows = rowsTask.Result;
         readFanOut.Release();
 
-        ClientStep(timer, "PostgreSQL CPU grid build", () => PgCpuGrid.ItemsSource = rows);
+        ClientStep(timer, "PostgreSQL CPU grid build", () =>
+        {
+            PgCpuMemoryColumn.Visibility = rows.Any(r => r.MemoryPercent is not null) ? Visibility.Visible : Visibility.Collapsed;
+            PgCpuGrid.ItemsSource = rows;
+        });
         UpdateTruncationBanner(PgCpuDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL CPU"), startUtc);
         var cpuMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_cpu_utilization", 5));
-        PgCpuNote.Text = await WatchedPanelNoteAsync("pg_cpu_utilization", rows.Count,
-            $"This collector samples AWS Performance Insights {CollectorCadenceText.Every(cpuMinutes)}, so a server added "
-            + "recently may have nothing here yet.", startUtc, endUtc, timer);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgCpuNote, await WatchedPanelNoteAsync("pg_cpu_utilization", rows.Count,
+            $"This collector samples {(_server.IsAzurePostgres ? "Azure Monitor" : _server.IsGooglePostgres ? "Google Cloud Monitoring" : "AWS Performance Insights")} {CollectorCadenceText.Every(cpuMinutes)}, so a server added "
+            + "recently may have nothing here yet."
+            + (_server.IsAzurePostgres && !_server.HasAzureResourceId ? " It needs the server's Azure resource id, which is not set."
+                : _server.IsGooglePostgres && !_server.HasGoogleResourceName ? " It needs the server's Google resource name, which is not set." : string.Empty), startUtc, endUtc, timer));
     }
 
     /// <summary>
@@ -418,8 +445,8 @@ public partial class ViewerServerTab
         {
             PgExtensionsGrid.ItemsSource = null;
             PgExtensionCensusGrid.ItemsSource = null;
-            PgExtensionCensusNote.Text = string.Empty;
-            PgExtensionsNote.Text = PanelNote("pg_extension_availability", 0, string.Empty);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgExtensionCensusNote, string.Empty);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgExtensionsNote, PanelNote("pg_extension_availability", 0, string.Empty));
             return;
         }
 
@@ -430,10 +457,10 @@ public partial class ViewerServerTab
         await LoadPgExtensionInstallCensusAsync(startUtc, endUtc, timer);
 
         var extensionMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_extension_availability", 1440));
-        PgExtensionsNote.Text = PanelNote("pg_extension_availability", rows.Count,
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgExtensionsNote, PanelNote("pg_extension_availability", rows.Count,
             $"The extension collector runs {CollectorCadenceText.Every(extensionMinutes)}, so a server added in the last "
             + $"{CollectorCadenceText.Span(extensionMinutes)} has nothing here yet.")
-            + (rows.Count == 0 ? string.Empty : PgExtensionPanelText.Headline(rows, panel.EntryDatabase));
+            + (rows.Count == 0 ? string.Empty : PgExtensionPanelText.Headline(rows, panel.EntryDatabase)));
     }
 
     /// <summary>Fills the Extension Install Census under the Extensions grid: one row per extension created anywhere on the server,
@@ -444,11 +471,9 @@ public partial class ViewerServerTab
         var census = await Timed(timer, "PostgreSQL extension install census read", _dataService.GetPgExtensionInstallCensusAsync(_server.ServerId, startUtc, endUtc));
         var rows = census.Where(r => r.ExtensionName is not null).Select(PgExtensionCensusGridRow.From).ToList();
         ClientStep(timer, "PostgreSQL extension census grid build", () => PgExtensionCensusGrid.ItemsSource = rows);
-        PgExtensionCensusNote.Text = rows.Count == 0
-            ? "Extension Install Census: nothing is created on this server beyond what PostgreSQL installs itself, or the inventory has not been collected yet. "
-              + "This census counts only extensions somebody created; the available-but-absent ones are the actionable rows in the grid above."
-            : $"Extension Install Census: {CountText.Plural(rows.Count, "extension")} created on this server, one row each, counted across all {CountText.Plural(census[0].DatabasesTotal, "database")}. "
-              + "No row limit touches it.";
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgExtensionCensusNote, rows.Count == 0
+            ? PanelNote("pg_extension_availability", 0, "Extensions: nothing is created on this server beyond what PostgreSQL installs itself, or the inventory has not been collected yet.")
+            : $"Extensions: {CountText.Plural(rows.Count, "extension")} created on this server, counted across all {CountText.Plural(census[0].DatabasesTotal, "database")}.");
     }
 
     /// <summary>
@@ -490,11 +515,43 @@ public partial class ViewerServerTab
         ShowNote(PgConfigChangesNote, PanelNoteParts("pg_server_config", rows.Count, configShort, configFull),
             rows.Count == 0
                 ? string.Empty
-                : $"Configuration changes, newest first. The collector runs {CollectorCadenceText.Every(configMinutes)}, so a change happened in the "
-                  + $"{CollectorCadenceText.Span(configMinutes)} before it was seen."
+                : $"Newest first. The collector runs {CollectorCadenceText.Every(configMinutes)}, so a change happened in the {CollectorCadenceText.Span(configMinutes)} before it was seen."
                   + (truncated
                       ? $"  Showing the newest {ViewerDataService.PgConfigChangesRowCap}; narrow the window to see the rest."
                       : string.Empty));
+    }
+
+    /// <summary>The configuration audit, the rows <c>audit_config</c> serves. Takes no window.</summary>
+    private async Task LoadPgConfigAuditAsync(ViewerLoadTimer? timer = null)
+    {
+        var rows = await Timed(timer, "PostgreSQL configuration audit read", _dataService.GetPgConfigAuditAsync(
+            _server.ServerId, _server.DisplayName, MonitoredEngineKind.IsAurora(_server.EngineKind)));
+        /* An empty audit of a stored snapshot is an answer; without a snapshot nothing was audited. */
+        var note = "No configuration settings to audit.";
+        if (rows.Count == 0
+            && await Timed(timer, "PostgreSQL configuration snapshot read", _dataService.GetPgLoggingAuditAsync(_server.ServerId)) is null)
+        {
+            var minutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_server_config", 60));
+            note = PanelNote("pg_server_config", 0,
+                $"No configuration has been collected yet. The configuration collector runs {CollectorCadenceText.Every(minutes)}.");
+        }
+
+        ClientStep(timer, "PostgreSQL configuration audit grid build", () => ShowPgConfigAudit(rows, note));
+    }
+
+    private const string BufferUsageSetupText = "Nothing recorded. This panel needs the pg_buffercache extension, see Extensions on the Overview tab.";
+
+    /// <summary>The empty buffer pool panel (#13761): the setup step only when the runs were refused for it, else the range's own answer.</summary>
+    internal static string BufferUsageEmptyText(WatchVerdict? watched, bool endsInThePast) =>
+        !endsInThePast && PgSetupIsMissing(watched)
+            ? BufferUsageSetupText
+            : PgRangeNote(watched, "No buffer pool contents recorded in this window.", string.Empty).Short;
+
+    /// <summary>The PostgreSQL Configuration Audit grid, with its one sentence when the audit has no row.</summary>
+    internal void ShowPgConfigAudit(List<PgConfigRecommendation> rows, string emptyNote = "No configuration settings to audit.")
+    {
+        PgConfigAuditGrid.ItemsSource = rows;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgConfigAuditNote, rows.Count == 0 ? emptyNote : string.Empty);
     }
 
     /// <summary>
@@ -510,6 +567,116 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
+    /// #12809: the schema changes seen in the window, the stored log <c>get_schema_changes</c> reads. One row past the cap is fetched
+    /// to tell "exactly full" from "more". The log has a row only for a change, so its data starts at the first baseline.
+    /// </summary>
+    private async Task LoadPgSchemaChangesAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_schema_changes"))
+        {
+            PgSchemaChangesGrid.ItemsSource = null;
+            ShowNote(PgSchemaChangesNote, PanelNoteParts("pg_schema_changes", 0, string.Empty, string.Empty));
+            PgSchemaChangesDataStartBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        using var readFanOut = ViewerReadFanOut.Of(2);
+        var coverageTask = ExplainOrAsync<DarlingPgSchemaChangesReader.PgSchemaCoverage?>(
+            Timed(timer, "PostgreSQL schema changes coverage read", _dataService.GetPgSchemaChangesCoverageAsync(_server.ServerId, startUtc, endUtc))!, null, "PostgreSQL Schema Changes coverage");
+        var fetchedTask = Timed(timer, "PostgreSQL schema changes read", _dataService.GetPgSchemaChangesAsync(
+            _server.ServerId, startUtc, endUtc, ViewerDataService.PgSchemaChangesRowCap + 1));
+        await Task.WhenAll(coverageTask, fetchedTask);
+        var coverage = coverageTask.Result;
+        var fetched = fetchedTask.Result;
+        readFanOut.Release();
+
+        var (rows, truncated, bannerRowCap) = TrimSchemaChanges(fetched);
+
+        ClientStep(timer, "PostgreSQL schema changes grid build", () => PgSchemaChangesGrid.ItemsSource = rows.Select(PgDisplay.SchemaChange).ToList());
+        await ShowEventDataStartAsync(PgSchemaChangesDataStartBanner, Task.FromResult(coverage?.SinceUtc), "PostgreSQL Schema Changes", startUtc,
+            rows.Select(r => (DateTime?)r.DetectedAt), bannerRowCap);
+
+        var empty = SchemaChangesEmptyText(coverage, _server.DisplayName);
+        var (emptyShort, emptyFull) = coverage is { Captured: true }
+            ? PgRangeNote(await PgWatchedAsync("pg_schema_changes", rows.Count, startUtc, endUtc, timer), empty.Text, empty.Detail ?? empty.Text)
+            : (empty.Text, empty.Text);
+        var note = rows.Count > 0 && coverage is null or { Unread.Count: > 0 } ? empty : PanelNoteParts("pg_schema_changes", rows.Count, emptyShort, emptyFull);
+        ShowNote(PgSchemaChangesNote, note,
+            truncated ? (note.Text.Length > 0 ? " " : string.Empty) + $"Showing the newest {ViewerDataService.PgSchemaChangesRowCap}; narrow the window to see the rest." : string.Empty);
+    }
+
+    /// <summary>#12809: what an empty Schema Changes grid says. A server or a database that no pass has read is not "no change".
+    /// The tooltip names every part that was not read, and the note names the first two.</summary>
+    internal static PanelNoteText SchemaChangesEmptyText(DarlingPgSchemaChangesReader.PgSchemaCoverage? coverage, string serverName) =>
+        coverage is null ? new("Which databases were read is not known, so changes can be missing here.", null)
+        : !coverage.Captured ? new($"The schema of {serverName} has not been collected yet.", null)
+        : coverage.Unread.Count == 0 ? new("No schema change in this window.", null)
+        : new(DarlingPgSchemaChangesReader.UnreadNote(coverage.Unread, 2), DarlingPgSchemaChangesReader.UnreadNote(coverage.Unread));
+
+    /// <summary>Trims the one-past-cap read (#12809), as <see cref="TrimConfigChanges"/> does.</summary>
+    internal static (List<DarlingPgSchemaChangesReader.PgSchemaChangeRow> Rows, bool Truncated, int? BannerRowCap) TrimSchemaChanges(
+        List<DarlingPgSchemaChangesReader.PgSchemaChangeRow> fetched)
+    {
+        var truncated = fetched.Count > ViewerDataService.PgSchemaChangesRowCap;
+        var rows = truncated ? fetched.Take(ViewerDataService.PgSchemaChangesRowCap).ToList() : fetched;
+        return (rows, truncated, truncated ? (int?)ViewerDataService.PgSchemaChangesRowCap : null);
+    }
+
+    /// <summary>#12816: the current security checks, not windowed. A store that does not have the table yet leaves the grid empty.</summary>
+    private async Task LoadPgSecurityChecksAsync(ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_security_checks"))
+        {
+            PgSecurityChecksGrid.ItemsSource = null;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgSecurityChecksNote, PanelNote("pg_security_checks", 0, string.Empty));
+            return;
+        }
+
+        IReadOnlyList<DarlingPgSecurityChecksReader.PgSecurityCheckRow> rows;
+        try
+        {
+            rows = await Timed(timer, "PostgreSQL security checks read", _dataService.GetPgSecurityChecksAsync(_server.ServerId));
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            PgSecurityChecksGrid.ItemsSource = null;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgSecurityChecksNote, "Update the collector service to see security checks.");
+            return;
+        }
+
+        ClientStep(timer, "PostgreSQL security checks grid build", () => PgSecurityChecksGrid.ItemsSource = rows.Select(PgDisplay.SecurityCheck).ToList());
+        if (rows.Count > 0)
+        {
+            var notRead = await Timed(timer, "PostgreSQL security checks databases read", _dataService.GetPgSecurityNotReadAsync(_server.ServerId));
+            var (lastStatus, lastError, lastAt) = await Timed(timer, "PostgreSQL security checks last run read", _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, "pg_security_checks"));
+            var note = SecurityChecksNote(notRead, PgSecurityCheckText.LastRunFailedNote(lastStatus, lastError, lastAt, rows.Max(r => r.CapturedAt)));
+            ShowNote(PgSecurityChecksNote, new PanelNoteText(note.Short, note.Full));
+            return;
+        }
+
+        var (status, error, at) = await Timed(timer, "PostgreSQL security checks last run read", _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, "pg_security_checks"));
+        var (shortText, fullText) = SecurityChecksEmptyText(_server.DisplayName, status, error, at);
+        ShowNote(PgSecurityChecksNote, PanelNoteParts("pg_security_checks", 0, shortText, fullText));
+    }
+
+    /// <summary>What a Security grid with rows says: a failed last run first, then the databases the newest run did not read.</summary>
+    internal static (string Short, string? Full) SecurityChecksNote(IReadOnlyList<string> notRead, (string Short, string Full)? lastRunFailed)
+    {
+        var names = PgSecurityCheckText.NotReadShort(notRead);
+        var allNames = PgSecurityCheckText.NotReadFull(notRead);
+        return lastRunFailed is { } failed
+            ? ((failed.Short + " " + names).TrimEnd(), (failed.Full + " " + allNames).TrimEnd())
+            : (names, notRead.Count == 0 ? null : allNames);
+    }
+
+    /// <summary>#12816: what an empty Security grid says, from the last logged run. A null status is no run.</summary>
+    internal static (string Short, string Full) SecurityChecksEmptyText(string serverName, string? status, string? error, DateTime? atUtc) =>
+        status is null ? (PgSecurityCheckText.NoRunYet, PgSecurityCheckText.NoRunYet)
+        : status == "SUCCESS" ? ("The last security check stored no rows.", PgSecurityCheckText.LastRunDetail(status, error, atUtc))
+        : (PgSecurityCheckText.LastRunFailed,
+            CollectorOutcomeNote(serverName, "pg_security_checks", status, error, atUtc) ?? PgSecurityCheckText.LastRunDetail(status, error, atUtc));
+
+    /// <summary>
     /// The logging-settings audit (#6387), the same judgment as <c>get_pg_logging_audit</c>. Takes no window.
     /// </summary>
     private async Task LoadPgLoggingAuditAsync(ViewerLoadTimer? timer = null)
@@ -517,7 +684,7 @@ public partial class ViewerServerTab
         if (PgCollectorIsGatedOff("pg_server_config"))
         {
             PgLoggingAuditGrid.ItemsSource = null;
-            PgLoggingAuditNote.Text = PanelNote("pg_server_config", 0, string.Empty);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgLoggingAuditNote, PanelNote("pg_server_config", 0, string.Empty));
             return;
         }
 
@@ -526,10 +693,10 @@ public partial class ViewerServerTab
         {
             PgLoggingAuditGrid.ItemsSource = null;
             var auditMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_server_config", 60));
-            PgLoggingAuditNote.Text =
-                $"No configuration snapshot to audit. pg_server_config runs {CollectorCadenceText.Every(auditMinutes)}, so a server registered in the last "
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgLoggingAuditNote,
+                $"No configuration snapshot to audit. The configuration collector runs {CollectorCadenceText.Every(auditMinutes)}, so a server registered in the last "
                 + $"{CollectorCadenceText.Span(auditMinutes)} has not reached its first collection. This is the absence of evidence, not a verdict about "
-                + "the server's logging.";
+                + "the server's logging.");
             return;
         }
 
@@ -539,14 +706,23 @@ public partial class ViewerServerTab
         var unknown = audit.Facets.Where(f => f.Verdict == DarlingPgLoggingAudit.Unknown).Select(f => f.Setting).ToList();
         var instrumented = audit.Facets.Count(f => f.Verdict == DarlingPgLoggingAudit.Instrumented);
         var partial = audit.Facets.Count(f => f.Verdict == DarlingPgLoggingAudit.Partial);
-        PgLoggingAuditNote.Text =
-            $"From the newest configuration snapshot ({PgDisplay.SnapshotTime(audit.CapturedAt)}), not the live server. "
-            + $"{CountText.Plural(instrumented, "setting")} {(instrumented == 1 ? "writes" : "write")} every line "
-            + $"{(instrumented == 1 ? "it" : "they")} can, {partial} {(partial == 1 ? "is" : "are")} partial (a threshold "
-            + "is filtering, which is the recommended posture for log_min_duration_statement), "
-            + $"{off.Count} {(off.Count == 1 ? "is" : "are")} off and {unknown.Count} {(unknown.Count == 1 ? "is" : "are")} not in the snapshot."
-            + (off.Count > 0 ? "  Off: " + string.Join(", ", off) + "." : string.Empty)
-            + (unknown.Count > 0 ? "  Not in the snapshot: " + string.Join(", ", unknown) + "." : string.Empty);
+        /* A note shows its first sentence only, so the counts are one sentence and the names are its tooltip. */
+        var counts =
+            $"As of {PgDisplay.SnapshotTime(audit.CapturedAt)}, {CountText.Plural(instrumented, "setting")} {(instrumented == 1 ? "writes" : "write")} every line "
+            + $"{(instrumented == 1 ? "it" : "they")} can, {partial} {(partial == 1 ? "is" : "are")} filtered by a threshold, "
+            + $"{off.Count} {(off.Count == 1 ? "is" : "are")} off and {unknown.Count} {(unknown.Count == 1 ? "is" : "are")} not in the snapshot.";
+        var names = new List<string>();
+        if (off.Count > 0)
+        {
+            names.Add("Off: " + string.Join(", ", off) + ".");
+        }
+
+        if (unknown.Count > 0)
+        {
+            names.Add("Not in the snapshot: " + string.Join(", ", unknown) + ".");
+        }
+
+        ShowNote(PgLoggingAuditNote, new PanelNoteText(counts, names.Count == 0 ? null : string.Join("\n", names)));
     }
 
     /// <summary>
@@ -560,9 +736,16 @@ public partial class ViewerServerTab
         }
 
         var timer = new ViewerLoadTimer();
+        var listed = PgDeadlocksGrid.ItemsSource;
         try
         {
             var detail = await Timed(timer, "deadlock graph read", _dataService.GetPgDeadlockDetailAsync(_server.ServerId, row.DeadlockHash));
+            var owner = Window.GetWindow(this);
+            if (owner.IsGone())
+            {
+                return;
+            }
+
             var text = detail.Count == 0
                 ? "No wait graph is stored for this deadlock any more: a report can age out of retention while its row is still on screen."
                 : $"Deadlock at {PgDisplay.SnapshotTime(detail[0].OccurredAtUtc)}, victim PID {detail[0].VictimPid}, "
@@ -571,7 +754,7 @@ public partial class ViewerServerTab
             var window = new Window
             {
                 Title = "PostgreSQL deadlock graph",
-                Owner = Window.GetWindow(this),
+                Owner = owner,
                 Width = 900,
                 Height = 600,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
@@ -588,10 +771,14 @@ public partial class ViewerServerTab
             };
             window.Show();
         }
+        catch (Exception) when (PgDeadlocksGrid.ItemsSource != listed)
+        {
+            /* The note belongs to the newer list. */
+        }
         catch (Exception ex)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in place of the driver's text. */
-            PgDeadlocksNote.Text = ViewerRefreshFailure.Report($"{_server.DisplayName}: Deadlocks", timer, ex, hasRange: true);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgDeadlocksNote, ViewerRefreshFailure.Report($"{_server.DisplayName}: Deadlocks", timer, ex, hasRange: true));
         }
     }
 
@@ -604,7 +791,7 @@ public partial class ViewerServerTab
         if (PgCollectorIsGatedOff("pg_server_config"))
         {
             PgServerConfigGrid.ItemsSource = null;
-            PgServerConfigNote.Text = PanelNote("pg_server_config", 0, string.Empty);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgServerConfigNote, PanelNote("pg_server_config", 0, string.Empty));
             return;
         }
 
@@ -617,19 +804,8 @@ public partial class ViewerServerTab
 
         var pendingRestart = rows.Where(r => r.PendingRestart).Select(r => r.Name).ToList();
 
-        PgServerConfigNote.Text = PanelNote("pg_server_config", chosen.Count,
-            "This collector runs HOURLY, so a server added in the last hour has nothing here yet.")
-            + (chosen.Count == 0
-                ? string.Empty
-                : $"  {CountText.Plural(chosen.Count, "setting")} {(chosen.Count == 1 ? "differs" : "differ")} from the compiled-in default; the rest are omitted "
-                  + "rather than truncated.")
-            + (pendingRestart.Count > 0
-                ? $"  {CountText.Plural(pendingRestart.Count, "setting")} {(pendingRestart.Count == 1 ? "is" : "are")} PENDING RESTART: "
-                  + string.Join(", ", pendingRestart)
-                  + ", meaning the configuration file has been changed and reloaded but the running "
-                  + "server is still using the previous value. The file and the server disagree until the "
-                  + "next restart, at which point behaviour changes with no deployment to explain it."
-                : string.Empty);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgServerConfigNote, (PgDisplay.ServerConfigNote(chosen.Count, pendingRestart) + " " + PanelNote("pg_server_config", chosen.Count,
+            "This collector runs hourly, so a server added in the last hour has nothing here yet.")).Trim());
     }
 
     /// <summary>The Blocking sub-tab of <c>PgActivitySubTabs</c> (its first).</summary>
@@ -663,12 +839,41 @@ public partial class ViewerServerTab
             _suppressDrillDownAutoRefresh = false;
         }
 
+        ShowPickedChoice();
         /* This server's clock, so the picker draws the held window in the tab's display zone. */
         await RefreshServerClockAsync();
         ApplyServerClockToHelper();
         RefreshRangePicker();
 
-        await LoadPgActivityAsync();
+        _loadPass?.Cancel();
+        await LoadPgActivityInPassAsync();
+    }
+
+    private BackgroundCancelSource? _pgActivityPass;
+
+    /// <summary>An Activity load that no tab refresh started. A newer range or a newer load cancels it, and then it draws nothing more (#13525).</summary>
+    private async Task LoadPgActivityInPassAsync()
+    {
+        _pgActivityPass?.Cancel();
+        using var pass = new BackgroundCancelSource();
+        _pgActivityPass = pass;
+        ViewerReadScope.Enter(pass.Token);
+        try
+        {
+            await LoadPgActivityAsync();
+            if (!pass.IsCancellationRequested) FirstPaint.Resolve(PgActivityTab.Content as DependencyObject);
+        }
+        catch (Exception) when (pass.IsCancellationRequested)
+        {
+            /* The newer load owns the panels. */
+        }
+        finally
+        {
+            if (_pgActivityPass == pass)
+            {
+                _pgActivityPass = null;
+            }
+        }
     }
 
     /// <summary>Activity: blocking and query shapes. One load reads every section, so switching sub-tabs needs no second load.</summary>
@@ -691,10 +896,13 @@ public partial class ViewerServerTab
             Section("kernel statistics", PgKernelStatsNote, 2, () => LoadPgKernelStatsAsync(startUtc, endUtc, timer), PgKernelStatsGrid),
             Section("captured plans", PgCapturedPlansNote, 2, () => LoadPgPlanCaptureAsync(startUtc, endUtc, timer), PgCapturedPlansGrid),
             Section("deadlocks", PgDeadlocksNote, 2, () => LoadPgDeadlocksAsync(startUtc, endUtc, timer), PgDeadlocksGrid),
+            Section("log summary", PgLogSummaryNote, 1, () => LoadPgLogSummaryAsync(startUtc, endUtc, timer), PgLogSummaryGrid),
             Section("log events", PgLogEventsNote, 2, () => LoadPgLogEventsAsync(startUtc, endUtc, timer), PgLogEventsGrid),
             Section("instance events", PgInstanceEventsNote, () => LoadPgInstanceEventsAsync(startUtc, endUtc, timer), PgInstanceEventsGrid),
-            Section("database trends", PgDatabaseTrendNote, 2, () => LoadPgActivityTrendsAsync(startUtc, endUtc, timer)),
+            TrendSection("database trend", PgDatabaseTrendNote, PgDatabaseTrendHost, 1, () => LoadPgDatabaseTrendAsync(startUtc, endUtc, timer)),
+            TrendSection("query duration trend", PgQueryDurationTrendNote, PgQueryDurationTrendHost, 1, () => LoadPgQueryDurationTrendAsync(startUtc, endUtc, timer)),
             .. PgConnectionSections(startUtc, endUtc, timer),
+            .. PgBouncerSections(startUtc, endUtc, timer),
         ]);
     }
 
@@ -703,7 +911,8 @@ public partial class ViewerServerTab
         /* Three reads and the data-start probe (#4966): priced together. */
         using var readFanOut = ViewerReadFanOut.Of(4);
 
-        var countsTask = Timed(timer, "PostgreSQL blocking capture counts read", _dataService.GetPgBlockingCaptureCountsAsync(_server.ServerId, startUtc, endUtc));
+        var countsTask = ExplainOrAsync<DarlingPgBlockingReader.PgBlockingCaptureCounts?>(
+            Timed(timer, "PostgreSQL blocking capture counts read", _dataService.GetPgBlockingCaptureCountsAsync(_server.ServerId, startUtc, endUtc))!, null, "PostgreSQL Blocking capture counts");
         var chainsTask = Timed(timer, "PostgreSQL blocking chains read", _dataService.GetPgBlockingChainsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
         var cyclesTask = Timed(timer, "PostgreSQL blocking cycles read", _dataService.GetPgBlockingCyclesAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
 
@@ -730,17 +939,25 @@ public partial class ViewerServerTab
            different in a window of 60 captures than in a window of 4, and the edge table cannot tell an
            absent capture from a capture that found nothing: both are an absence of rows. This is the whole
            reason the read carries capture counts from collection_log. */
-        PgBlockingNote.Text = PgCollectorIsGatedOff("pg_blocking")
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgBlockingNote, PgCollectorIsGatedOff("pg_blocking")
             ? PanelNote("pg_blocking", 0, string.Empty)
+            : BlockingCapturesNote(counts, chains.Count == 0 && cycles.Count == 0));
+
+        UpdateTruncationBanner(PgBlockingDataStartBanner, await DataStartOrNullAsync(blockingStartTask, "PostgreSQL Blocking"), startUtc);
+    }
+
+    /// <summary>What the blocking grids' note says of the captures. Null counts mean their read failed (#13660).</summary>
+    internal static string BlockingCapturesNote(DarlingPgBlockingReader.PgBlockingCaptureCounts? counts, bool gridsEmpty) =>
+        counts is null
+            ? "How many captures ran is not known, because that read failed."
+              + (gridsEmpty ? " This grid being empty says nothing about whether anything blocked." : "")
             : counts.CapturesTotal == 0
                 ? "No blocking capture ran for this server in this window, so this grid being empty says "
                   + "nothing about whether anything blocked. Check the Overview tab for the pg_blocking "
                   + "collector's status."
                 : $"{counts.CapturesWithBlocking:N0} of {counts.CapturesTotal:N0} captures in this window "
-                  + $"saw blocking{(chains.Count == 0 && cycles.Count == 0 ? ", and none of them produced a chain or a cycle in view" : "")}.";
-
-        UpdateTruncationBanner(PgBlockingDataStartBanner, await DataStartOrNullAsync(blockingStartTask, "PostgreSQL Blocking"), startUtc);
-    }
+                  + $"saw blocking{(gridsEmpty ? ", and none of them produced a chain or a cycle in view" : "")}."
+                  + " Blocking is sampled, so read chain counts against the number of samples.";
 
     private async Task LoadPgDatabasesSectionAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
@@ -755,11 +972,15 @@ public partial class ViewerServerTab
         ViewerReadScope.Current.ThrowIfCancellationRequested();
 
         ClientStep(timer, "PostgreSQL database stats grid build", () => PgDatabaseStatsGrid.ItemsSource = databasesTask.Result.Select(PgDisplay.Database).ToList());
-        PgDatabasesNote.Text = await WatchedPanelNoteAsync("pg_database_stats", databasesTask.Result.Count,
-            "No database counter moved in this window.", startUtc, endUtc, timer);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgDatabasesNote, await WatchedPanelNoteAsync("pg_database_stats", databasesTask.Result.Count,
+            "No database counter moved in this window.", startUtc, endUtc, timer));
 
         UpdateTruncationBanner(PgDatabasesDataStartBanner, await DataStartOrNullAsync(databasesStartTask, "PostgreSQL Database Stats"), startUtc);
     }
+
+    /// <summary>The eviction caveat. Null means its read failed, which names no cause on the server (#13660).</summary>
+    internal static string? EvictionNote(DarlingPgStatementReader.PgEvictionInfo? evictions) =>
+        evictions is null ? "Eviction count unknown: its read failed." : PgStatementEvictionNote.Build(evictions);
 
     private async Task LoadPgTopQueriesSectionAsync(DateTime startUtc, DateTime endUtc, bool byStatement, ViewerLoadTimer? timer)
     {
@@ -774,7 +995,7 @@ public partial class ViewerServerTab
         /* #12201: the Top Waits read feeds the per-query grid, which the ticked box hides, so it runs only while that grid is shown. */
         var statementsTask = statementsGatedOff
             ? Task.FromResult(new ViewerDataService.PgTopQueriesRead(new List<DarlingPgStatementReader.PgStatementRow>(), null))
-            : Timed(timer, "PostgreSQL top queries read", _dataService.GetPgTopQueriesAsync(_server.ServerId, startUtc, endUtc, withWaits: !byStatement));
+            : _dataService.GetPgTopQueriesAsync(_server.ServerId, startUtc, endUtc, withWaits: !byStatement, timer);
 
         var fingerprintsTask = byStatement && !statementsGatedOff
             ? Timed(timer, "PostgreSQL top statements by fingerprint read", _dataService.GetPgTopFingerprintsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit))
@@ -783,8 +1004,9 @@ public partial class ViewerServerTab
         /* #4677: the eviction inputs behind the caveat under the statement grid. Not read when the collector is
            gated off: there are no statements to qualify. */
         var evictionsTask = statementsGatedOff
-            ? Task.FromResult(new DarlingPgStatementReader.PgEvictionInfo(false, null, null))
-            : Timed(timer, "PostgreSQL statement evictions read", _dataService.GetPgStatementEvictionsAsync(_server.ServerId, startUtc, endUtc));
+            ? Task.FromResult<DarlingPgStatementReader.PgEvictionInfo?>(null)
+            : ExplainOrAsync<DarlingPgStatementReader.PgEvictionInfo?>(
+                Timed(timer, "PostgreSQL statement evictions read", _dataService.GetPgStatementEvictionsAsync(_server.ServerId, startUtc, endUtc))!, null, "PostgreSQL statement evictions");
 
         /* #4966: where the grid's table starts, kept OUT of the WhenAll so a probe that throws costs only its banner. */
         var statementsStartTask = statementsGatedOff ? Task.FromResult<DateTime?>(null) : Timed(timer, "PostgreSQL statement stats data start read", StartPgDataStartProbe("pg_statement_stats", startUtc, endUtc));
@@ -808,7 +1030,8 @@ public partial class ViewerServerTab
         }
 
         ClientStep(timer, "PostgreSQL top queries grid build", () => PgTopQueriesGrid.ItemsSource = statementsTask.Result.Rows.Select(PgDisplay.Statement).ToList());
-        PgStatementsNote.Text = statementsNote;
+        KeepRowsRange(PgTopQueriesGrid, startUtc, endUtc);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgStatementsNote, statementsNote);
         /* #12050: one of the two grids is drawn. The empty note of the grouped one says why when per-query rows exist and none has a fingerprint. */
         PgTopQueriesGrid.Visibility = byStatement ? Visibility.Collapsed : Visibility.Visible;
         PgTopFingerprintsGrid.Visibility = byStatement ? Visibility.Visible : Visibility.Collapsed;
@@ -818,7 +1041,7 @@ public partial class ViewerServerTab
             ClientStep(timer, "PostgreSQL top statements grid build", () => PgTopFingerprintsGrid.ItemsSource = PgDisplay.StatementFingerprints(fingerprints));
             if (PgDisplay.StatementFingerprintEmptyNote(fingerprints, statementsTask.Result.Rows.Count) is { } emptyNote)
             {
-                PgStatementsNote.Text = emptyNote;
+                PerformanceMonitor.Ui.EmptyState.SetMessage(PgStatementsNote, emptyNote);
             }
         }
         else
@@ -827,15 +1050,15 @@ public partial class ViewerServerTab
         }
 
         /* Same wording as get_pg_top_queries' evictions.note: unknown says so, a counter read as 0 says nothing. */
-        if (!statementsGatedOff && PgStatementEvictionNote.Build(evictionsTask.Result) is { } evictionNote)
+        if (!statementsGatedOff && EvictionNote(evictionsTask.Result) is { } evictionNote)
         {
-            PgStatementsNote.Text += " " + evictionNote;
+            PerformanceMonitor.Ui.EmptyState.AddMessage(PgStatementsNote, evictionNote);
         }
 
         /* #12055: the per-query grid only, since the grouped one carries no waits. */
         if (!byStatement && PgDisplay.InsightsNotJoinedNote(statementsTask.Result.Waits) is { } insightsNote)
         {
-            PgStatementsNote.Text += " " + insightsNote;
+            PerformanceMonitor.Ui.EmptyState.AddMessage(PgStatementsNote, insightsNote);
         }
 
         UpdateTruncationBanner(PgStatementsDataStartBanner, await DataStartOrNullAsync(statementsStartTask, "PostgreSQL Top Queries"), startUtc);
@@ -855,21 +1078,96 @@ public partial class ViewerServerTab
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            await LoadPgActivityAsync();
+            await LoadPgActivityInPassAsync();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in place of the driver's text. */
-            PgStatementsNote.Text = ViewerRefreshFailure.Report($"{_server.DisplayName}: PostgreSQL Top Queries", null, clock.ElapsedMilliseconds, ex, hasRange: true);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgStatementsNote, ViewerRefreshFailure.Report($"{_server.DisplayName}: PostgreSQL Top Queries", null, clock.ElapsedMilliseconds, ex, hasRange: true));
         }
     }
 
+    private static string AzureServiceNoun(DarlingServer server) =>
+        server.IsAzureSql ? "Azure SQL server or managed instance" : server.IsHorizonDb ? "Azure HorizonDB cluster" : "Azure Database for PostgreSQL flexible server";
+
+    /// <summary>The empty Instance Signals note of an Azure server with no resource id stored, whose collector never runs. Null for any other server.</summary>
+    internal static PanelNoteText? AzureResourceIdNote(DarlingServer server, int rowCount) =>
+        rowCount > 0 || !(server.IsAzurePostgres || server.IsAzureSql) || server.HasAzureResourceId
+            ? null
+            : new PanelNoteText(
+                "No signals: this server's Azure resource id is not set.",
+                $"This is an {AzureServiceNoun(server)} with no Azure resource id stored, so its storage, I/O and {(server.IsAzureSql ? "CPU" : "connection")} "
+                + "figures are not read from Azure Monitor. Set the Azure resource id on the server's settings and the collector reads them from the next run.");
+
+    /// <summary>The empty Instance Signals or Instance Events note of a Google server with no resource name stored (#13213), whose collector
+    /// never runs. Null for any other server.</summary>
+    internal static PanelNoteText? GoogleResourceNameNote(DarlingServer server, int rowCount, bool events) =>
+        rowCount > 0 || !(server.IsGooglePostgres || server.IsCloudSql) || server.HasGoogleResourceName
+            ? null
+            : new PanelNoteText(
+                $"No {(events ? "events" : "signals")}: this server's Google resource name is not set.",
+                (events
+                    ? "Its restarts, failovers and changes are not read from the Google Cloud operations list. "
+                    : $"Its storage, I/O and {(server.IsCloudSql ? "memory" : "connection")} figures are not read from Google Cloud Monitoring. ")
+                + "Set the Google resource name on the server's settings and the collector reads them from the next run.");
+
+    /// <summary>The empty Instance Cluster note of a Google server with no resource name stored. Null for any other server.</summary>
+    internal static PanelNoteText? GoogleInstancesNameNote(DarlingServer server, int rowCount) =>
+        rowCount > 0 || !(server.IsGooglePostgres || server.IsCloudSql) || server.HasGoogleResourceName
+            ? null
+            : new PanelNoteText(
+                "No instances: this server's Google resource name is not set.",
+                "Its instances and maintenance are not read from Google Cloud. "
+                + "Set the Google resource name on the server's settings and the collector reads them from the next run.");
+
+    /// <summary>The empty instances note of an Azure SQL server with no resource id stored (#13243). Null for any other server.</summary>
+    internal static PanelNoteText? AzureInstancesIdNote(DarlingServer server, int rowCount) =>
+        rowCount > 0 || !server.IsAzureSql || server.HasAzureResourceId
+            ? null
+            : new PanelNoteText(
+                "No instances: this server's Azure resource id is not set.",
+                "Its databases, or the managed instance, are not read from Azure. "
+                + "Set the Azure resource id on the server's settings and the collector reads them from the next run.");
+
+    /// <summary>The empty Deadlocks, Log Events or Captured Plans note of a Google server with no resource name stored (#13228), whose server
+    /// log is not read. Null for any other server.</summary>
+    internal static PanelNoteText? GoogleLogNote(DarlingServer server, int rowCount) =>
+        rowCount > 0 || !server.IsGooglePostgres || server.HasGoogleResourceName
+            ? null
+            : new PanelNoteText(
+                "Not collected: this server's Google resource name is not set.",
+                "Its server log is not read from Google Cloud Logging. "
+                + "Set the Google resource name on the server's settings and the collector reads it from the next run.");
+
+    /// <summary>The empty Deadlocks, Log Events or Captured Plans note of an Azure flexible server with no resource id stored (#13238), whose
+    /// server log is not read. Null for any other server: a HorizonDB cluster has a permanent gap instead.</summary>
+    internal static PanelNoteText? AzureLogNote(DarlingServer server, int rowCount) =>
+        rowCount > 0 || !server.IsAzurePostgres || server.IsHorizonDb || server.HasAzureResourceId
+            ? null
+            : new PanelNoteText(
+                "Not collected: this server's Azure resource id is not set.",
+                "Its server log is not read through Azure. Set the Azure resource id on the server's settings, and set the server parameter "
+                + "logfiles.download_enable to on. The collector reads the log from the next run.");
+
+    /// <summary>The note of a server-log panel of a Google or Azure server that lacks its resource name or id, else null.</summary>
+    internal static PanelNoteText? CloudLogNote(DarlingServer server, int rowCount) => GoogleLogNote(server, rowCount) ?? AzureLogNote(server, rowCount);
+
+    /// <summary>The empty Instance Events note of an Azure server with no resource id stored, whose collector never runs. Null for any other server.</summary>
+    internal static PanelNoteText? AzureEventsIdNote(DarlingServer server, int rowCount) =>
+        rowCount > 0 || !(server.IsAzurePostgres || server.IsAzureSql) || server.HasAzureResourceId
+            ? null
+            : new PanelNoteText(
+                "No events: this server's Azure resource id is not set.",
+                $"This is an {AzureServiceNoun(server)} with no Azure resource id stored, so its restarts and changes are not read "
+                + "from the Azure Activity Log. Set the Azure resource id on the server's settings and the collector reads them from the next run.");
+
     /// <summary>
-    /// AWS control-plane events for an Aurora or RDS instance and the newest CloudWatch metrics (#12056). The collectors
+    /// AWS control-plane events for an Aurora or RDS instance, the Azure Activity Log of an Azure server or the operations list of a Google one, and the newest CloudWatch metrics (#12056). The collectors
     /// have separate gates, and the metrics show low local storage even when there are no events.
     /// </summary>
     private async Task LoadPgInstanceEventsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
+        PgInstanceEventsDataStartBanner.Visibility = Visibility.Collapsed;
         if (PgCollectorIsGatedOff("pg_instance_events"))
         {
             PgInstanceEventsGrid.ItemsSource = null;
@@ -880,15 +1178,32 @@ public partial class ViewerServerTab
             var page = await Timed(timer, "PostgreSQL instance events read", _dataService.GetPgInstanceEventsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
             ClientStep(timer, "PostgreSQL instance events grid build", () => PgInstanceEventsGrid.ItemsSource = PgDisplay.InstanceEventRows(page.Rows));
 
+            /* #13345: rows say nothing about the time before the first read. An empty grid has its own sentence. */
+            if (page.Rows.Count > 0)
+            {
+                await ShowEventDataStartAsync(PgInstanceEventsDataStartBanner,
+                    Timed(timer, "PostgreSQL instance events data start read", _dataService.GetCloudEventsDataStartAsync(_server.ServerId, isSqlServer: false, startUtc, endUtc)),
+                    "PostgreSQL Instance Events", startUtc, page.Rows.Select(r => (DateTime?)r.EventTimeUtc), PgGridRowLimit);
+            }
+
             var (eventsShort, eventsFull) = PgRangeNote(await PgWatchedAsync("pg_instance_events", page.Rows.Count, startUtc, endUtc, timer),
                 "No control-plane event was stored in this window.",
-                "No control-plane event was stored in this window. AWS recorded none, which is the healthy answer, or the collector has not "
+                _server.IsAzurePostgres
+                    ? "No control-plane event was stored in this window. The Azure Activity Log recorded none, or the collector has not read the window yet. "
+                      + "It holds actions on the server, not a restart by the platform or a crash. It needs the Monitoring Reader role."
+                    : _server.IsGooglePostgres
+                    ? "No control-plane event was stored in this window. The Google Cloud operations list held none, or the collector has not read the window yet. "
+                      + "It needs roles/cloudsql.viewer for Cloud SQL or roles/alloydb.viewer for AlloyDB."
+                    : "No control-plane event was stored in this window. AWS recorded none, which is the healthy answer, or the collector has not "
                 + "read the window yet. A role without rds:DescribeEvents shows as a refused read on the Overview tab, not as an empty list.");
-            ShowNote(PgInstanceEventsNote, PanelNoteParts("pg_instance_events", page.Rows.Count, eventsShort, eventsFull),
+            var partRead = page.Rows.Count > 0
+                ? await _dataService.GetEventsPartReadNoteAsync(_server.ServerId, "pg_instance_events", startUtc, endUtc, BannerTime) : null;
+            var failedRun = await _dataService.GetEventsFailedRunAsync(_server.ServerId, "pg_instance_events", startUtc, endUtc);
+            ShowNote(PgInstanceEventsNote, AzureEventsIdNote(_server, page.Rows.Count) ?? GoogleResourceNameNote(_server, page.Rows.Count, events: true)
+                    ?? WithFailedRun(PanelNoteParts("pg_instance_events", page.Rows.Count, eventsShort, eventsFull), failedRun, BannerTime),
                 page.Rows.Count == 0
                     ? string.Empty
-                    : $"  Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first. When is the time AWS stamped on the "
-                      + "event, not the time the collector found it.");
+                    : (partRead is null ? "" : "  " + partRead) + $"  Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first. When is the time {(_server.IsAzurePostgres ? "Azure" : _server.IsGooglePostgres ? "Google" : "AWS")} stamped on the event.");
         }
 
         if (PgCollectorIsGatedOff("pg_instance_metrics"))
@@ -902,14 +1217,21 @@ public partial class ViewerServerTab
             var signalRows = PgDisplay.InstanceSignalRows(signals, endUtc);
             ClientStep(timer, "PostgreSQL instance signals grid build", () => PgInstanceSignalsGrid.ItemsSource = signalRows);
 
-            ShowNote(PgInstanceSignalsNote, PanelNoteParts("pg_instance_metrics", signalRows.Count,
-                "No CloudWatch signal was stored in this window.",
-                "No CloudWatch signal was stored in this window. The collector reads CloudWatch every 5 minutes and needs cloudwatch:GetMetricData, "
-                + "so a window shorter than that, or a role without the grant, reads the same way. The Overview tab shows the collector's last run."),
+            ShowNote(PgInstanceSignalsNote, AzureResourceIdNote(_server, signalRows.Count) ?? GoogleResourceNameNote(_server, signalRows.Count, events: false) ?? await WatchedPanelNotePartsAsync("pg_instance_metrics", signalRows.Count,
+                $"No {(_server.IsAzurePostgres ? "Azure Monitor" : _server.IsGooglePostgres ? "Google Cloud Monitoring" : "CloudWatch")} signal was stored in this window.",
+                _server.IsAzurePostgres
+                    ? "No Azure Monitor signal was stored in this window. The collector reads Azure Monitor every 5 minutes. It needs the server's Azure "
+                      + "resource id and the Monitoring Reader role. The Overview tab shows the collector's last run."
+                    : _server.IsGooglePostgres
+                    ? "No Google Cloud Monitoring signal was stored in this window. The collector reads it every 5 minutes and needs roles/monitoring.viewer "
+                      + "on the project. The Overview tab shows the collector's last run."
+                    : "No CloudWatch signal was stored in this window. The collector reads CloudWatch every 5 minutes and needs cloudwatch:GetMetricData, "
+                      + "so a window shorter than that, or a role without the grant, reads the same way. The Overview tab shows the collector's last run.",
+                startUtc, endUtc, timer, setupInText: true),
                 signalRows.Count == 0
                     ? string.Empty
                     : $"  {CountText.Plural(signalRows.Count, "signal")}, the newest reading of each metric in the window. Every row carries its own "
-                      + "time and age: a metric the engine stopped publishing keeps its last reading and is not current because its neighbours are.");
+                      + "time and age. A metric that stopped publishing keeps its last reading.");
         }
 
         if (PgCollectorIsGatedOff("pg_instance_cluster"))
@@ -923,15 +1245,24 @@ public partial class ViewerServerTab
         var clusterRows = cluster is null ? new List<PgDisplay.InstanceClusterRow>() : PgDisplay.InstanceClusterRows(cluster);
         ClientStep(timer, "PostgreSQL instance cluster grid build", () => PgInstanceClusterGrid.ItemsSource = clusterRows);
 
-        ShowNote(PgInstanceClusterNote, PanelNoteParts("pg_instance_cluster", clusterRows.Count,
+        /* #13135: the members are stored even when AWS refuses the maintenance call, so an empty list then is not a count of none. */
+        var notRead = clusterRows.Count > 0 && cluster!.Maintenance.Count == 0 ? await PgMaintenanceNotReadAsync(cluster.CollectionTimeUtc, endUtc, timer) : null;
+
+        ShowNote(PgInstanceClusterNote, GoogleInstancesNameNote(_server, clusterRows.Count) ?? await WatchedPanelNotePartsAsync("pg_instance_cluster", clusterRows.Count,
             "No cluster snapshot was stored in this window.",
-            "No cluster snapshot was stored in this window. The collector reads the cluster members and the queued maintenance from AWS and needs "
+            _server.IsGooglePostgres
+                ? "No cluster snapshot was stored in this window. The collector reads Google Cloud every 15 minutes. It needs roles/cloudsql.viewer "
+                  + "for Cloud SQL or roles/alloydb.viewer for AlloyDB. The Overview tab shows the collector's last run."
+                : "No cluster snapshot was stored in this window. The collector reads the cluster members and the queued maintenance from AWS and needs "
             + "rds:DescribeDBClusters and rds:DescribePendingMaintenanceActions, so a window shorter than its schedule, or a role without those "
-            + "grants, reads the same way. The Overview tab shows the collector's last run."),
+            + "grants, reads the same way. The Overview tab shows the collector's last run.",
+            startUtc, endUtc, timer, setupInText: true),
             clusterRows.Count == 0
                 ? string.Empty
-                : $"  The newest snapshot, collected at {PgDisplay.Timestamp(cluster!.CollectionTimeUtc)}: "
-                  + $"{CountText.Plural(cluster.Members.Count, "member")} and {CountText.Plural(cluster.Maintenance.Count, "queued maintenance action")}.");
+                : $"  The latest snapshot, collected at {PgDisplay.Timestamp(cluster!.CollectionTimeUtc)}: "
+                  + (notRead is null
+                      ? $"{CountText.Plural(cluster.Members.Count, "member")} and {CountText.Plural(cluster.Maintenance.Count, "maintenance action")}."
+                      : $"{CountText.Plural(cluster.Members.Count, "member")}, and {notRead}"));
     }
 
     /// <summary>
@@ -942,26 +1273,93 @@ public partial class ViewerServerTab
     {
         if (PgCollectorIsGatedOff("pg_log_events"))
         {
+            _pgLogSummaryReads.Begin();
+            _pgLogEventReads.Begin();
+            _pgLogFilter = null;
+            ShowPgLogFilter();
+            PgLogSummaryPanel.Visibility = Visibility.Collapsed;
             PgLogEventsGrid.ItemsSource = null;
             ShowNote(PgLogEventsNote, PanelNoteParts("pg_log_events", 0, string.Empty, string.Empty));
             PgLogEventsDataStartBanner.Visibility = Visibility.Collapsed;
             return;
         }
 
+        _pgLogWindow = (startUtc, endUtc);
+        _pgLogChoice = PickedChoice;
+        await ShowPgLogEventsAsync(startUtc, endUtc, timer);
+    }
+
+    /// <summary>A section of its own: a slow summary never holds the events grid, and the load ends after both (#13885).</summary>
+    private Task LoadPgLogSummaryAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer) =>
+        PgCollectorIsGatedOff("pg_log_events") ? Task.CompletedTask : ShowPgLogSummaryAsync(startUtc, endUtc, timer);
+
+    private PgLogFilterChoice? _pgLogFilter;
+    private (DateTime Start, DateTime End) _pgLogWindow;
+    private ComparisonChoice? _pgLogChoice;
+    private bool _pgLogSelecting;
+    /* Every lock wait row carries the same choice, so the picked row is found again by its name. The grid drops its selection while it loads. */
+    private string? _pgLogPickedRow;
+    private readonly PgLogLatestRead _pgLogSummaryReads = new();
+    private readonly PgLogLatestRead _pgLogEventReads = new();
+
+    /// <summary>Test seam: answers the log events read, given the filter, in place of the store.</summary>
+    internal Func<PgLogFilterChoice?, Task<DarlingPgLogEventReader.PgLogEventsPage>>? PgLogEventsReadOverride { get; set; }
+
+    /// <summary>The Log Events grid under the current filter. A late answer or failure for an older filter or range is dropped.</summary>
+    private async Task ShowPgLogEventsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        var ticket = _pgLogEventReads.Begin();
+        try
+        {
+            await ShowPgLogEventsAtAsync(ticket, startUtc, endUtc, timer);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !_pgLogEventReads.IsLatest(ticket))
+        {
+            /* The newer read owns the grid and the note. */
+        }
+    }
+
+    private async Task ShowPgLogEventsAtAsync(int ticket, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
+        var filter = _pgLogFilter;
+        ShowPgLogFilter();
+
         using var readFanOut = ViewerReadFanOut.Of(2);
         var dataStartTask = Timed(timer, "PostgreSQL log events data start read", StartPgDataStartProbe("pg_log_events", startUtc, endUtc));
-        var pageTask = Timed(timer, "PostgreSQL log events read", _dataService.GetPgLogEventsAsync(_server.ServerId, startUtc, endUtc));
+        var pageTask = Timed(timer, "PostgreSQL log events read", PgLogEventsReadOverride?.Invoke(filter) ?? _dataService.GetPgLogEventsAsync(
+            _server.ServerId, startUtc, endUtc, family: filter?.Family, filters: filter?.Filters ?? default));
         await AwaitReadWatchingProbeAsync(pageTask, dataStartTask, "PostgreSQL Log Events");
         var page = pageTask.Result;
         readFanOut.Release();
+        if (!_pgLogEventReads.IsLatest(ticket))
+        {
+            return;
+        }
 
         ClientStep(timer, "PostgreSQL log events grid build", () => PgLogEventsGrid.ItemsSource = page.Rows);
         await ShowEventDataStartAsync(PgLogEventsDataStartBanner, dataStartTask, "PostgreSQL Log Events", startUtc,
             page.Rows.Select(r => (DateTime?)r.OccurredAtUtc), ViewerDataService.PgLogEventsRowCap);
+        if (!_pgLogEventReads.IsLatest(ticket))
+        {
+            return;
+        }
 
         var watched = await PgWatchedAsync("pg_log_events", page.Rows.Count, startUtc, endUtc, timer);
+        if (!_pgLogEventReads.IsLatest(ticket))
+        {
+            return;
+        }
+
+        var lastRead = page.Rows.Count == 0
+            ? null
+            : PgLogSummaryRows.LastReadNote(await _dataService.JudgePgWatchedAsync("pg_log_events", _server.ServerId, startUtc, endUtc, BannerTime), BannerTime);
+        if (!_pgLogEventReads.IsLatest(ticket))
+        {
+            return;
+        }
+
         var (logShort, logFull) = PgRangeNote(watched,
-            "No log event was stored in this window.",
+            filter is null ? "No log event was stored in this window." : "No log event matches the filter.",
             "No classified log event was stored in this window. That is the healthy answer for the error "
             + "and lock-wait families, and it is also what a target with the relevant settings off looks "
             + "like: connection lines need log_connections / log_disconnections, lock waits need "
@@ -969,14 +1367,123 @@ public partial class ViewerServerTab
             + "also needs log_autoanalyze_min_duration for automatic analyze runs). "
             + "It is also what an unreadable log, a log_timezone that is neither UTC nor a named zone, or a non-English lc_messages looks "
             + "like. The Vacuum tab's plan-capture readiness panel reads the same file and reports those.");
-        ShowNote(PgLogEventsNote, PanelNoteParts("pg_log_events", page.Rows.Count, logShort, logFull),
+        ShowNote(PgLogEventsNote, CloudLogNote(_server, page.Rows.Count) ?? PanelNoteParts("pg_log_events", page.Rows.Count, logShort, logFull),
             page.Rows.Count == 0
                 ? string.Empty
                 : $"  Showing {page.Rows.Count} of {page.WindowTotal} distinct entries in the window, newest "
-                  + "first; messages are as PostgreSQL wrote them with the SQL in them normalized, and the "
-                  + "statement text is never stored, only fingerprinted. Sightings counts how often the "
-                  + "collector saw the SAME line while it stayed inside the log tail it re-reads.");
+                  + "first. Sightings counts repeat reads of the same line."
+                  + (lastRead is null ? string.Empty : " " + lastRead));
     }
+
+    /// <summary>The Log Summary grid (#12817). With nothing logged it is collapsed, and the Log Events note says why.</summary>
+    private async Task ShowPgLogSummaryAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
+        var ticket = _pgLogSummaryReads.Begin();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var from = PgLogSummaryRows.ReadStart(startUtc, endUtc);
+            var summary = await Timed(timer, "PostgreSQL log summary read", _dataService.GetPgLogSummaryAsync(_server.ServerId, from, endUtc));
+            if (!_pgLogSummaryReads.IsLatest(ticket))
+            {
+                return;
+            }
+
+            var rows = PgLogSummaryRows.Build(summary);
+            var kept = PgLogSummaryRows.Keep(_pgLogFilter, rows);
+            var cleared = kept != _pgLogFilter;
+            _pgLogFilter = kept;
+
+            _pgLogSelecting = true;
+            PgLogSummaryGrid.ItemsSource = rows;
+            PgLogSummaryGrid.SelectedItem = kept is null ? null : rows.Where(r => r.Filter == kept).OrderByDescending(r => r.Name == _pgLogPickedRow).First();
+            _pgLogSelecting = false;
+
+            PgLogSummaryNote.Text = from == startUtc ? string.Empty : "Newest 7 days of the range.";
+            PgLogSummaryNote.Visibility = from == startUtc ? Visibility.Collapsed : Visibility.Visible;
+            PgLogSummaryNote.ToolTip = null;
+            PgLogSummaryGrid.Visibility = Visibility.Visible;
+            PgLogSummaryPanel.Visibility = rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+
+            if (cleared)
+            {
+                await ShowPgLogEventsAsync(startUtc, endUtc);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (!_pgLogSummaryReads.IsLatest(ticket))
+            {
+                return;
+            }
+
+            var failure = ViewerRefreshFailure.Report($"{_server.DisplayName}: PostgreSQL Log Summary", null, clock.ElapsedMilliseconds, ex, hasRange: true);
+            PgLogSummaryNote.Text = failure;
+            PgLogSummaryNote.ToolTip = failure;
+            PgLogSummaryNote.Visibility = Visibility.Visible;
+            PgLogSummaryGrid.ItemsSource = null;
+            PgLogSummaryGrid.Visibility = Visibility.Collapsed;
+            PgLogSummaryPanel.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void ShowPgLogFilter()
+    {
+        var text = _pgLogFilter?.Describe();
+        PgLogFilterText.Text = text;
+        PgLogFilterText.ToolTip = text;
+        PgLogFilterPanel.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private async void PgLogSummaryGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_pgLogSelecting || PgLogSummaryGrid.SelectedItem is not PgLogSummaryRow { Filter: { } filter } row)
+        {
+            return;
+        }
+
+        _pgLogPickedRow = row.Name;
+        if (filter == _pgLogFilter)
+        {
+            return;
+        }
+
+        _pgLogFilter = filter;
+        await ReloadPgLogEventsAsync();
+    }
+
+    private async void PgLogClearFilter_Click(object sender, RoutedEventArgs e)
+    {
+        _pgLogFilter = null;
+        _pgLogPickedRow = null;
+        _pgLogSelecting = true;
+        PgLogSummaryGrid.SelectedItem = null;
+        _pgLogSelecting = false;
+        await ReloadPgLogEventsAsync();
+    }
+
+    private async Task ReloadPgLogEventsAsync()
+    {
+        if (_pgLogChoice is not { } read || read != PickedChoice)
+        {
+            return; // #13885: the first load, or the load of the newer pick, reads with this filter
+        }
+
+        EnterPickedRead();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            await ShowPgLogEventsAsync(_pgLogWindow.Start, _pgLogWindow.End);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            PgLogEventsGrid.ItemsSource = null;
+            PerformanceMonitor.Ui.EmptyState.SetShortened(PgLogEventsNote,
+                ViewerRefreshFailure.Report($"{_server.DisplayName}: PostgreSQL Log Events", null, clock.ElapsedMilliseconds, ex, hasRange: true), null);
+        }
+    }
+
+    private static async Task<(bool Read, string? Value)> TrackFunctionsAsync(Task<string?> read) => (true, await read);
 
     /// <summary>#12757: the Functions sub-tab, time per function ordered by self time.</summary>
     private async Task LoadPgFunctionStatsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
@@ -991,7 +1498,8 @@ public partial class ViewerServerTab
 
         using var readFanOut = ViewerReadFanOut.Of(3);
         var dataStartTask = Timed(timer, "PostgreSQL function stats data start read", StartPgDataStartProbe("pg_function_stats", startUtc, endUtc));
-        var settingTask = Timed(timer, "PostgreSQL track_functions read", _dataService.GetPgTrackFunctionsAsync(_server.ServerId, endUtc));
+        var settingTask = ExplainOrAsync<(bool Read, string? Value)>(
+            TrackFunctionsAsync(Timed(timer, "PostgreSQL track_functions read", _dataService.GetPgTrackFunctionsAsync(_server.ServerId, endUtc))), (false, null), "PostgreSQL track_functions");
         var pageTask = Timed(timer, "PostgreSQL top functions read", _dataService.GetPgTopFunctionsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
         await AwaitReadWatchingProbeAsync(Task.WhenAll(pageTask, settingTask), dataStartTask, "PostgreSQL Functions");
         var page = pageTask.Result;
@@ -1001,8 +1509,9 @@ public partial class ViewerServerTab
         UpdateTruncationBanner(PgFunctionStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Functions"), startUtc);
 
         /* With track_functions off nothing is recorded however well the range was watched, so that reason goes first (#12948). */
-        var emptyNote = PgDisplay.FunctionsEmptyNote(settingTask.Result);
-        var note = settingTask.Result == "none"
+        var setting = settingTask.Result;
+        var emptyNote = setting.Read ? PgDisplay.FunctionsEmptyNote(setting.Value) : PgDisplay.FunctionsSettingUnreadNote;
+        var note = setting.Value == "none"
             ? PanelNote("pg_function_stats", page.Rows.Count, emptyNote)
             : await WatchedPanelNoteAsync("pg_function_stats", page.Rows.Count, emptyNote, startUtc, endUtc, timer);
         if (page.Rows.Count > 0 && page.Rows.Count < page.ActiveFunctions)
@@ -1010,7 +1519,7 @@ public partial class ViewerServerTab
             note = $"Showing the top {page.Rows.Count} of {page.ActiveFunctions} functions by self time.";
         }
 
-        PgFunctionStatsNote.Text = note;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgFunctionStatsNote, note);
     }
 
     /// <summary>
@@ -1029,7 +1538,7 @@ public partial class ViewerServerTab
 
         using var readFanOut = ViewerReadFanOut.Of(2);
         var dataStartTask = Timed(timer, "PostgreSQL lock stats data start read", StartPgDataStartProbe("pg_lock_stats", startUtc, endUtc));
-        var rowsTask = Timed(timer, "PostgreSQL lock stats read", _dataService.GetPgLockStatsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
+        var rowsTask = Timed(timer, "PostgreSQL lock stats read", PgLockStatsReadOverride?.Invoke() ?? _dataService.GetPgLockStatsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
         await AwaitReadWatchingProbeAsync(rowsTask, dataStartTask, "PostgreSQL Lock Stats");
         var rows = rowsTask.Result;
         readFanOut.Release();
@@ -1043,10 +1552,10 @@ public partial class ViewerServerTab
         var totalCaptures = rows.Count == 0 ? 0 : rows[0].TotalCaptures;
 
         ShowNote(PgLockStatsNote, rows.Count == 0
-            ? PanelNoteParts("pg_lock_stats", 0,
+            ? await WatchedPanelNotePartsAsync("pg_lock_stats", 0,
                 "No lock sample was taken for this server in this window.",
                 "No lock sample was taken for this server in this window, so an empty grid says nothing "
-                + "about whether anything contended. Check the pg_lock_stats collector on the Overview tab.")
+                + "about whether anything contended. Check the pg_lock_stats collector on the Overview tab.", startUtc, endUtc, timer)
             : LockStatsRowsNote(queued.Count, totalCaptures));
     }
 
@@ -1065,8 +1574,8 @@ public partial class ViewerServerTab
         }
 
         return new PanelNoteText(
-            $"{CountText.Plural(queuedCount, "lock queue")} across {CountText.Plural(totalCaptures, "capture")}.",
-            $"{CountText.Plural(queuedCount, "lock queue")} across {CountText.Plural(totalCaptures, "capture")}. These are SAMPLES, "
+            $"{CountText.Plural(queuedCount, "lock queue")} across {CountText.Plural(totalCaptures, "capture")}. Granted locks are listed too.",
+            $"{CountText.Plural(queuedCount, "lock queue")} across {CountText.Plural(totalCaptures, "capture")}. Granted locks are listed too. These are SAMPLES, "
             + "so the capture columns are the denominator: a queue seen once in 60 captures is a blip, "
             + "and one seen in 55 is a standing problem. The Mode column decides the remedy: an "
             + "ungranted AccessExclusiveLock is a DDL everything else is queued behind. A blank "
@@ -1084,6 +1593,7 @@ public partial class ViewerServerTab
             PgWaitSamplingGrid.ItemsSource = null;
             PgWaitInsightsGrid.ItemsSource = null;
             ShowWaitSamplingSource(fromInsights: false);
+            PgWaitSamplingGridHost.Visibility = Visibility.Collapsed;
             ShowNote(PgWaitSamplingNote, PanelNoteParts("pg_wait_sampling", 0, string.Empty, string.Empty));
             PgWaitSamplingDataStartBanner.Visibility = Visibility.Collapsed;
             return;
@@ -1102,6 +1612,7 @@ public partial class ViewerServerTab
         if (view.FromInsights)
         {
             ClientStep(timer, "PostgreSQL wait sampling grid build", () => PgWaitInsightsGrid.ItemsSource = view.InsightsRows);
+            KeepRowsRange(PgWaitInsightsGrid, startUtc, endUtc);
             PgWaitSamplingGrid.ItemsSource = null;
             ShowWaitSamplingSource(fromInsights: true);
             ShowNote(PgWaitSamplingNote, new PanelNoteText(PgDisplay.WaitInsightsSummary(view.InsightsRows.Count, view.InsightsTotalSessionSeconds), null));
@@ -1110,27 +1621,30 @@ public partial class ViewerServerTab
 
         PgWaitInsightsGrid.ItemsSource = null;
         ShowWaitSamplingSource(fromInsights: false);
-        /* #3604: the arm that fed the grid, off the collector's own state — the same disclosure the MCP read
+        /* #3604: the arm that wrote the grid's rows — the same disclosure the MCP read
            makes, because the same table now holds two grains and the note is where this panel says which. */
-        var instrument = await Timed(timer, "PostgreSQL wait instrument read", _dataService.GetPgWaitInstrumentAsync(_server.ServerId));
+        var instrument = await Timed(timer, "PostgreSQL wait instrument read", _dataService.GetPgWaitInstrumentAsync(_server.ServerId, startUtc, endUtc));
         var serviceTier = instrument is not null
             && string.Equals(instrument.Instrument, PgWaitInstrument.ServiceSampled, StringComparison.Ordinal);
         var waitMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_wait_sampling", 5));
 
         ClientStep(timer, "PostgreSQL wait sampling grid build", () => PgWaitSamplingGrid.ItemsSource = PgDisplay.WaitSamplingRows(rows));
+        KeepRowsRange(PgWaitSamplingGrid, startUtc, endUtc);
 
         var reset = rows.Any(r => r.CounterReset);
+        var switched = SamplerSwitchText(instrument);
 
-        var waitSamplingEmptyShort = "No wait samples were taken for this server in this window.";
-        var waitSamplingEmptyFull = serviceTier
+        var waitSamplingEmptyShort = switched + "No wait samples were taken for this server in this window.";
+        var waitSamplingEmptyFull = switched + (serviceTier
                     ? "No wait samples for this server in this window. This server is on the service-sampled "
-                      + "tier (pg_wait_sampling is not installed), so the service polled pg_stat_activity once a "
+                      + "tier (pg_wait_sampling is not installed or not loaded at server start), so the service polled pg_stat_activity once a "
                       + "second for a 30-second window each cycle and found nothing worth counting, the healthy "
                       + "answer at that grain. " + PgWaitInstrument.ServiceSampledCaveat
                     : "No wait samples for this server in this window. The usual cause is that "
                       + "pg_wait_sampling is not in shared_preload_libraries. Check the Extensions panel, "
                       + "which says whether it is installed, available or absent. If it IS loaded, an empty "
-                      + "grid means the server waited on nothing worth sampling, which is the healthy answer.";
+                      + "grid means the server waited on nothing worth sampling, which is the healthy answer.");
+        PgWaitSamplingGridHost.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (rows.Count == 0)
         {
             var (waitShort, waitFull) = PgRangeNote(await PgWatchedAsync("pg_wait_sampling", 0, startUtc, endUtc, timer), waitSamplingEmptyShort, waitSamplingEmptyFull);
@@ -1138,7 +1652,7 @@ public partial class ViewerServerTab
         }
         else
         {
-            ShowNote(PgWaitSamplingNote, new PanelNoteText(PgDisplay.WaitSamplingSummary(rows, serviceTier, instrument is not null,
+            ShowNote(PgWaitSamplingNote, new PanelNoteText(switched + PgDisplay.WaitSamplingSummary(rows, serviceTier, instrument is not null,
                 CollectorCadenceText.Every(waitMinutes), reset), null));
         }
     }
@@ -1171,24 +1685,22 @@ public partial class ViewerServerTab
         readFanOut.Release();
 
         ClientStep(timer, "PostgreSQL kernel stats grid build", () => PgKernelStatsGrid.ItemsSource = rows.Select(PgDisplay.KernelStat).ToList());
+        KeepRowsRange(PgKernelStatsGrid, startUtc, endUtc);
         UpdateTruncationBanner(PgKernelStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Kernel Stats"), startUtc);
 
         var reset = rows.Any(r => r.CounterReset);
 
         ShowNote(PgKernelStatsNote, rows.Count == 0
-            ? PanelNoteParts("pg_kernel_stats", 0,
+            ? await WatchedPanelNotePartsAsync("pg_kernel_stats", 0,
                 "No OS CPU figures were collected for this server in this window.",
                 "No kernel statistics for this server in this window. The usual cause is that "
                 + "pg_stat_kcache is not installed - the Extensions panel says whether it is available "
                 + "here. Where it IS installed, this separates a query that was WAITING from one that "
-                + "was burning processor, which elapsed time alone cannot do.")
-            : new PanelNoteText($"{CountText.Plural(rows.Count, "statement")} by OS CPU. Read bytes are I/O that reached the DEVICE, so "
-              + "zero with high CPU is a cached workload behaving well rather than a missing "
-              + "measurement. Query ID joins the statement grid above."
-              + (reset
-                  ? " One or more counters RESET inside this window, so those rows cover only the "
-                    + "time since the reset."
-                  : string.Empty), null));
+                + "was burning processor, which elapsed time alone cannot do.", startUtc, endUtc, timer, setupInText: true)
+            : new PanelNoteText($"{CountText.Plural(rows.Count, "statement")} by OS CPU"
+              + (reset ? ", and rows with a counter reset in this window cover only the time since the reset" : string.Empty)
+              + ". Read bytes are I/O that reached the device, so zero with high CPU is a cached workload behaving well, not a missing "
+              + "measurement. Query ID joins the statement grid above.", null));
     }
 
     /// <summary>
@@ -1207,17 +1719,19 @@ public partial class ViewerServerTab
         var rows = await Timed(timer, "PostgreSQL predicate stats read", _dataService.GetPgPredicateStatsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
 
         ClientStep(timer, "PostgreSQL predicate stats grid build", () => PgPredicateStatsGrid.ItemsSource = rows.Select(PgDisplay.PredicateStat).ToList());
+        KeepRowsRange(PgPredicateStatsGrid, startUtc, endUtc);
 
         var sampled = rows.Count == 0 ? 1.0 : rows[0].SampleRate;
         var misestimated = rows.Count(r => r.WorstEstimateErrorRatio >= 10);
 
         ShowNote(PgPredicateStatsNote, rows.Count == 0
-            ? PanelNoteParts("pg_predicate_stats", 0,
+            ? await WatchedPanelNotePartsAsync("pg_predicate_stats", 0,
                 "No predicate statistics were collected for this server in this window.",
                 "No predicate statistics for this server in this window. pg_qualstats is created PER "
                 + "DATABASE, so it may be installed in one database and not another - the Extensions "
-                + "panel says which. Note also that its sample_rate defaults to 1/max_connections, so a "
-                + "lightly-used database can genuinely record nothing.")
+                + "panel says which. It also needs its library in shared_preload_libraries and a restart, on a "
+                + "read replica too. Note also that its sample_rate defaults to 1/max_connections, so a "
+                + "lightly-used database can genuinely record nothing.", startUtc, endUtc, timer, setupInText: true)
             : new PanelNoteText(PgDisplay.PredicateStatsSummary(rows.Count, sampled) + " - these counts are a "
               + "SAMPLE, so a small number means the sampler fired rarely rather than the predicate "
               + "being rare. Filtered % with no supporting index is the index candidate. "
@@ -1248,27 +1762,28 @@ public partial class ViewerServerTab
         readFanOut.Release();
 
         ClientStep(timer, "PostgreSQL captured plans grid build", () => PgCapturedPlansGrid.ItemsSource = rows.Select(PgDisplay.CapturedPlan).ToList());
+        KeepRowsRange(PgCapturedPlansGrid, startUtc, endUtc);
         UpdateTruncationBanner(PgCapturedPlansDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Captured Plans"), startUtc);
 
         var orphans = rows.Count(r => r.QueryId == 0);
 
         ShowNote(PgCapturedPlansNote, rows.Count == 0
-            ? PanelNoteParts("pg_plan_capture", 0,
+            ? CloudLogNote(_server, rows.Count) ?? await WatchedPanelNotePartsAsync("pg_plan_capture", 0,
                 "No plans have been captured. The Plan Capture Readiness panel says what is missing.",
                 "No captured plans. The Plan Capture Readiness panel says which precondition is missing - "
                 + "usually auto_explain is not loaded, or the monitoring login cannot read the server log. "
                 + "That read needs an explicit GRANT EXECUTE on pg_read_file(text, bigint, bigint) on top of "
                 + "pg_monitor. pg_read_server_files is not needed: EXECUTE reads files under the data "
-                + "directory and under an absolute log_directory. On Aurora and RDS there is no filesystem to read, so this "
-                + "panel stays empty by design.")
-            : new PanelNoteText($"{CountText.Plural(rows.Count, "plan shape")}, ranked by TOTAL time - a plan that takes 40ms constantly "
-              + "costs more than one that took 900ms once. Captures counts how often the collector SAW "
-              + "the plan, not how often it ran. Double-click a row to open its statement, right-click and choose Open plan tree to open its plan, or Compare with to set it beside another plan of the same statement. Plan JSON is redacted at collection: query text is "
-              + "dropped and literals are replaced, so nothing here carries customer values."
+                + "directory and under an absolute log_directory. Aurora, RDS, Azure, Cloud SQL and AlloyDB need no "
+                + "such grant: their log is read through the cloud provider.", startUtc, endUtc, timer, setupInText: true)
+            : new PanelNoteText($"{CountText.Plural(rows.Count, "plan shape")}, ranked by total time. "
+              + "Captures counts how often a plan was seen, which is not how often it ran."
               + (orphans > 0
                   ? $" {CountText.Plural(orphans, "plan")} {(orphans == 1 ? "has" : "have")} no query id, so {(orphans == 1 ? "it" : "they")} cannot be joined to a statement. A zero id means "
                     + "compute_query_id is off, or the target logs to csvlog on PostgreSQL 13, whose csvlog has no query_id column."
-                  : string.Empty), null));
+                  : string.Empty),
+                "Double-click a row to open its statement. Right-click to open its plan tree or compare it with another plan of the same statement. "
+                + "Literals in the plan are replaced when it is collected."));
     }
 
     /// <summary>#12275 part 2: a captured plan opens as a tree, with the stored JSON on its second tab. Opened from the row's context menu because a double-click opens the statement (#12273).</summary>
@@ -1351,12 +1866,10 @@ public partial class ViewerServerTab
             + "grid is filled by matching English message text. The Vacuum tab's plan-capture readiness "
             + "panel reads the same file and reports both: whether it can be read, and whether "
             + "lc_messages leaves the messages in English.");
-        ShowNote(PgDeadlocksNote, PanelNoteParts("pg_deadlocks", rows.Count, deadlockShort, deadlockFull),
+        ShowNote(PgDeadlocksNote, CloudLogNote(_server, rows.Count) ?? PanelNoteParts("pg_deadlocks", rows.Count, deadlockShort, deadlockFull),
             rows.Count == 0
                 ? string.Empty
-                : "  Sightings counts how often the collector saw the SAME report while it stayed inside "
-                  + "the log tail it re-reads; a deadlock that genuinely recurred is its own row, because "
-                  + "the process IDs differ.  Double-click a row to see its whole wait graph.");
+                : "  Sightings counts how often the collector read the same report. Double-click a row to see its wait graph.");
     }
 
     /// <summary>
@@ -1418,12 +1931,13 @@ public partial class ViewerServerTab
         var sessionsStart = await DataStartAnswerAsync(sessionsStartTask, "PostgreSQL Session States");
         var xminStart = await DataStartAnswerAsync(xminStartTask, "PostgreSQL Xmin Horizon");
         var autovacuumStart = await DataStartAnswerAsync(autovacuumStartTask, "PostgreSQL Autovacuum");
-        /* #12948: up to three asks, priced together. */
-        using var askFanOut = ViewerReadFanOut.Of(3);
+        /* #12948: up to four asks, priced together. */
+        using var askFanOut = ViewerReadFanOut.Of(4);
         var sessionsAsk = PgWatchedAsync("pg_session_states", sessionsTask.Result.Count, startUtc, endUtc, timer);
         var xminAsk = PgWatchedAsync("pg_xmin_horizon", xminTask.Result.Rows.Count, startUtc, endUtc, timer);
         var autovacuumAsk = PgWatchedAsync("pg_autovacuum_stats", autovacuumTask.Result.Count, startUtc, endUtc, timer);
-        await Task.WhenAll(sessionsAsk, xminAsk, autovacuumAsk);
+        var wraparoundAsk = PgWatchedAsync("pg_wraparound_stats", wraparoundTask.Result.Count, startUtc, endUtc, timer);
+        await Task.WhenAll(sessionsAsk, xminAsk, autovacuumAsk, wraparoundAsk);
         _pgAutovacuumWatched = (startUtc, endUtc, await autovacuumAsk);
         askFanOut.Release();
         UpdateTruncationBanner(PgSessionStatesDataStartBanner, sessionsStart.Start, startUtc);
@@ -1437,23 +1951,15 @@ public partial class ViewerServerTab
            so a transaction that opened and closed between two captures left no trace to find. Saying only
            the first half would overstate it; saying only the second would read as broken collection. */
         var sessionsQuiet = PgRangeNote(await sessionsAsk,
-            "No session held a transaction open past the collector's floor in this window. Zero rows "
-                + "is the HEALTHY answer here rather than a missing read: the collector stores nothing "
-                + "when every transaction is short. It is also a SAMPLE taken once per collection cycle, "
-                + "not an event log: PostgreSQL records nothing about session state unless something "
-                + "asks, so a transaction that opened and closed between two captures is genuinely "
-                + "invisible here.",
+            "No session held a transaction open past the collector's floor in this window. This is sampled, so a short transaction between two samples is not seen.",
             string.Empty).Short;
-        PgSessionStatesNote.Text = PgCollectorIsGatedOff("pg_session_states")
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgSessionStatesNote, PgCollectorIsGatedOff("pg_session_states")
             ? PanelNote("pg_session_states", 0, string.Empty)
             : sessionsTask.Result.Count == 0
                 ? PanelNote("pg_session_states", 0, sessionsQuiet)
-                : "Duration is NOT evidence that a session is starving vacuum. Read the Pinned Horizon "
-                  + "column, where \"" + PgDisplay.PinsNothingText + "\" means the session held neither a "
-                  + "snapshot nor a transaction id in any sample and terminating it would not reclaim one "
-                  + "dead row. This is a SAMPLE at the collection interval, so a transaction that opened "
-                  + "and closed between two captures never appears, and a grey row is one PostgreSQL "
-                  + "redacted because the monitoring login lacks pg_monitor.";
+                : "Duration alone does not show that a session starves vacuum. \"" + PgDisplay.PinsNothingText + "\" means it held no snapshot "
+                  + "or transaction id in any sample, so terminating it would not reclaim a dead row. Sampled, so short transactions are missed. "
+                  + "A grey row is redacted because the monitoring login lacks pg_monitor.");
 
         /* #7878, #7910: the reads return the rows that cleared too (includeCleared), and each grid shows only the current ones. */
         var (xminRows, xminCapturesInWindow) = xminTask.Result;
@@ -1480,8 +1986,8 @@ public partial class ViewerServerTab
 
         var wraparoundCurrent = wraparoundTask.Result.Where(r => r.IsCurrent).ToList();
         ClientStep(timer, "PostgreSQL wraparound grid build", () => PgWraparoundGrid.ItemsSource = wraparoundCurrent.Select(PgDisplay.Wraparound).ToList());
-        ShowNote(PgWraparoundNote, PanelNoteParts("pg_wraparound_stats", wraparoundCurrent.Count,
-            "No per-database freeze headroom has been collected in this window.", string.Empty,
+        var (wraparoundShort, wraparoundFull) = PgRangeNote(await wraparoundAsk, "No per-database freeze headroom has been collected in this window.", string.Empty);
+        ShowNote(PgWraparoundNote, PanelNoteParts("pg_wraparound_stats", wraparoundCurrent.Count, wraparoundShort, wraparoundFull,
             ClearedRows.Wraparound(wraparoundTask.Result.Count - wraparoundCurrent.Count)));
 
         /* #12133: the 20 oldest relations across all databases, beside the per-database headroom it explains. The collector is hourly, so a window shorter than that can hold no capture. */
@@ -1496,13 +2002,15 @@ public partial class ViewerServerTab
             ClientStep(timer, "PostgreSQL wraparound tables grid build", () => PgWraparoundTablesGrid.ItemsSource = wraparoundTableRows);
             var temporary = wraparoundTableRows.Count(r => r.Temporary == "yes");
             ShowNote(PgWraparoundTablesNote, wraparoundTableRows.Count == 0
-                ? PanelNoteParts("pg_wraparound_tables", 0,
+                ? await WatchedPanelNotePartsAsync("pg_wraparound_tables", 0,
                     "No relation was collected for this server in this window.",
                     "No relation was collected for this server in this window. The collector runs once an hour, so a window shorter than that can hold no capture. "
-                    + "It lists the 20 oldest relations across all databases, so a database with no relation at all reads the same way.")
+                    + "It lists the 20 oldest relations across all databases, so a database with no relation at all reads the same way.", startUtc, endUtc, timer)
                 : new PanelNoteText($"{CountText.Plural(wraparoundTableRows.Count, "relation")} from the newest capture, oldest unfrozen id first"
-                  + (temporary == 0 ? "" : $", {temporary} of them temporary (autovacuum cannot clean another session's temporary table, and a crashed session's leftover is the usual cause)")
-                  + ". A TOAST relation names the table it belongs to, and vacuuming that table is what freezes it. A blank MultiXID age is a relation with no multixact id.", null));
+                  + (temporary == 0 ? "" : $", {temporary} of them temporary, which autovacuum cannot clean")
+                  + ".",
+                    "A TOAST relation names the table it belongs to, and vacuuming that table is what freezes it. A blank MultiXID age is a relation with no multixact id. "
+                    + "A leftover temporary table usually comes from a crashed session."));
         }
 
         ClientStep(timer, "PostgreSQL plan capture grid build", () => PgPlanCaptureGrid.ItemsSource = planCaptureTask.Result.Select(PgDisplay.PlanCapture).ToList());
@@ -1517,7 +2025,9 @@ public partial class ViewerServerTab
             ? PanelNoteParts("pg_plan_capture_readiness", 0, string.Empty, string.Empty)
             : PlanCaptureReadinessNote(
                 planCaptureTask.Result.Select(r => (r.Facet, r.IsSatisfied)).ToList(),
-                planCaptureTask.Result.Where(r => r.IsEngineLimit).Select(r => r.Facet).ToHashSet(StringComparer.Ordinal)));
+                planCaptureTask.Result.Where(r => r.IsEngineLimit).Select(r => r.Facet).ToHashSet(StringComparer.Ordinal),
+                MonitoredEngineKind.IsGooglePostgres(_server.EngineKind),
+                _server.IsAzurePostgres && !_server.IsHorizonDb));
     }
 
     /// <summary>The index builds, ANALYZEs, CLUSTERs, base backups and COPYs seen in the window, running ones first (#12756).</summary>
@@ -1579,11 +2089,10 @@ public partial class ViewerServerTab
                 "No autovacuum worker sample was collected for this server in this window. The collector runs every minute, so a server it has not reached yet has none. "
                 + "It does not run on a read replica, which has no autovacuum.", startUtc, endUtc, timer)
             : unreadableNewest
-                ? new PanelNoteText("The newest sample was taken by a login that cannot see other backends, so how many workers ran is unknown, not zero. "
-                    + "GRANT pg_monitor TO <the monitoring login>; makes it readable. " + windowLine + ".", null)
+                ? new PanelNoteText("This login cannot see other backends, so the worker count is unknown. GRANT pg_monitor TO <the monitoring login>; fixes it. " + windowLine + ".", null)
                 : rows.Count == 0
-                    ? new PanelNoteText((autovacuumOff ? "autovacuum is off on this server and no worker was running" : "No autovacuum worker was running") + " in the newest sample. " + windowLine + ".", null)
-                    : new PanelNoteText($"{CountText.Plural(rows.Count, "worker")} running in the newest sample, longest first. A run is one worker in one transaction on one table. " + windowLine + ".", null));
+                    ? new PanelNoteText(PgDisplay.AutovacuumWorkersNote((autovacuumOff ? "Autovacuum is off on this server and no worker was running" : "No autovacuum worker was running") + " in the newest sample", windowLine, window.SaturatedSamples), null)
+                    : new PanelNoteText(PgDisplay.AutovacuumWorkersNote($"{CountText.Plural(rows.Count, "worker")} running in the newest sample, longest first", windowLine, window.SaturatedSamples), "A run is one worker in one transaction on one table."));
     }
 
     /// <summary>
@@ -1632,8 +2141,10 @@ public partial class ViewerServerTab
     /// </summary>
     /// <param name="facets">Every facet row, with whether it is met.</param>
     /// <param name="engineLimited">#8912: unmet facets no setting can meet (plan_attribution on Aurora before PostgreSQL 14,
-    /// log_capture on Azure), named separately from the unmet list.</param>
-    internal static PanelNoteText PlanCaptureReadinessNote(IReadOnlyList<(string Facet, bool IsSatisfied)> facets, IReadOnlySet<string>? engineLimited = null)
+    /// log_capture on Azure HorizonDB), named separately from the unmet list.</param>
+    /// <param name="isGoogle">The server is Cloud SQL or AlloyDB (#13195), so its log is read from Google Cloud Logging.</param>
+    /// <param name="isAzureFlexible">The server is an Azure flexible server, so its log files are read through Azure (#13238).</param>
+    internal static PanelNoteText PlanCaptureReadinessNote(IReadOnlyList<(string Facet, bool IsSatisfied)> facets, IReadOnlySet<string>? engineLimited = null, bool isGoogle = false, bool isAzureFlexible = false)
     {
         if (facets.Count == 0)
         {
@@ -1645,10 +2156,9 @@ public partial class ViewerServerTab
 
         var unmet = facets.Where(f => !f.IsSatisfied && engineLimited?.Contains(f.Facet) != true).Select(f => PlanCaptureFacetLabel(f.Facet)).ToList();
         var limitText = engineLimited?.Contains("log_capture") == true
-            ? "Azure Database for PostgreSQL keeps the server log out of reach of SQL, and no setting or grant changes that."
+            ? "Azure HorizonDB does not hand out its server log. No setting or grant changes that."
             : engineLimited is { Count: > 0 }
-            ? "Query ids in the log are an Aurora engine limit before PostgreSQL 14, not a setting you can change. Its parameter group does not let log_line_prefix carry %Q, "
-              + "and its csvlog has no query id, so no plan can be joined to a statement. PostgreSQL 14 or later can use csvlog."
+            ? "Aurora before PostgreSQL 14 cannot log query ids, so no plan can be joined to a statement. This is an engine limit."
             : null;
         if (unmet.Count == 0 && limitText is not null)
         {
@@ -1664,7 +2174,27 @@ public partial class ViewerServerTab
                 "Every precondition for auto_explain capture is satisfied on this server, and a captured plan carries "
                 + "the query id that joins it back to pg_stat_statements. That means plans CAN be captured, not that "
                 + "this product is reading them, which is a separate thing: auto_explain writes to the server log, "
-                + "which a SQL connection cannot read.");
+                + (isGoogle ? "which Darling reads from Google Cloud Logging."
+                    : isAzureFlexible ? "which Darling reads through Azure. Azure leaves out a record of about 16,000 characters or more, so a large plan does not arrive."
+                    : "which a SQL connection cannot read."));
+        }
+
+        if (isGoogle)
+        {
+            return new PanelNoteText(
+                "Plan capture is not ready on this server. Not met: " + string.Join(", ", unmet) + ".",
+                "At least one precondition is unmet, so no plans are captured here or they cannot be joined to a statement. "
+                + "Read the rows in order. Each names the database flag to set. Darling reads the log from Google Cloud Logging, "
+                + "which needs the server's Google resource name.");
+        }
+
+        if (isAzureFlexible)
+        {
+            return new PanelNoteText(
+                "Plan capture is not ready on this server. Not met: " + string.Join(", ", unmet) + ".",
+                "At least one precondition is unmet, so no plans are captured here or they cannot be joined to a statement. "
+                + "Read the rows in order. Each names the server parameter to set. Darling reads the log files through Azure, "
+                + "which needs the server's Azure resource id and logfiles.download_enable set to on.");
         }
 
         return new PanelNoteText(
@@ -1695,7 +2225,7 @@ public partial class ViewerServerTab
         [
             Section("wait statistics", PgWaitsNote, () => LoadPgWaitStatsAsync(startUtc, endUtc, timer), PgWaitStatsGrid),
             Section("wait sampling", PgWaitSamplingNote, () => LoadPgWaitSamplingAsync(startUtc, endUtc, timer), PgWaitSamplingGrid, PgWaitInsightsGrid),
-            Section("wait trend", PgWaitTrendNote, () => LoadPgWaitTrendAsync(startUtc, endUtc, timer)),
+            TrendSection("wait trend", PgWaitTrendNote, PgWaitTrendHost, 1, () => LoadPgWaitTrendAsync(startUtc, endUtc, timer)),
         ]);
     }
 
@@ -1713,8 +2243,10 @@ public partial class ViewerServerTab
 
         UpdateTruncationBanner(PgWaitStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Wait Stats"), startUtc);
         ClientStep(timer, "PostgreSQL wait stats grid build", () => PgWaitStatsGrid.ItemsSource = rows.Select(PgDisplay.Wait).ToList());
-        PgWaitsNote.Text = await WatchedPanelNoteAsync("pg_wait_stats", rows.Count,
-            "No wait time was recorded for this server in this window.", startUtc, endUtc, timer);
+        /* The note above says why there are no rows, so an empty grid is not drawn (#12805). */
+        PgWaitStatsGridHost.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgWaitsNote, await WatchedPanelNoteAsync("pg_wait_stats", rows.Count,
+            "No wait time was recorded for this server in this window.", startUtc, endUtc, timer));
     }
 
     /// <summary>I/O — <c>pg_stat_io</c>, differenced over the window.</summary>
@@ -1726,8 +2258,9 @@ public partial class ViewerServerTab
         [
             Section("I/O statistics", PgIoNote, () => LoadPgIoStatsAsync(startUtc, endUtc, timer), PgIoStatsGrid),
             Section("write statistics", PgWriteStatsNote, () => LoadPgWriteStatsAsync(startUtc, endUtc, timer), PgWriteStatsGrid),
+            Section("SLRU caches", PgSlruNote, () => LoadPgSlruAsync(startUtc, endUtc, timer), PgSlruGrid),
             Section("buffer usage", PgBufferUsageNote, () => LoadPgBufferUsageAsync(startUtc, endUtc, timer), PgBufferUsageGrid),
-            Section("I/O trend", PgIoTrendNote, () => LoadPgIoTrendAsync(startUtc, endUtc, timer)),
+            TrendSection("I/O trend", PgIoTrendNote, PgIoTrendHost, 1, () => LoadPgIoTrendAsync(startUtc, endUtc, timer)),
         ]);
     }
 
@@ -1735,18 +2268,21 @@ public partial class ViewerServerTab
     {
         /* #8918: PostgreSQL 15 has no pg_stat_io, so there is nothing to read and the note says so instead of calling the window idle. */
         var ioGatedOff = PgCollectorIsGatedOff("pg_io_stats");
-        using var readFanOut = ViewerReadFanOut.Of(2);
+        using var readFanOut = ViewerReadFanOut.Of(3);
         var dataStartTask = ioGatedOff ? Task.FromResult<DateTime?>(null) : Timed(timer, "PostgreSQL io stats data start read", StartPgDataStartProbe("pg_io_stats", startUtc, endUtc));
         var rowsTask = ioGatedOff
             ? Task.FromResult(new List<DarlingPgIoReader.PgIoRow>())
             : Timed(timer, "PostgreSQL I/O read", _dataService.GetPgIoAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
-        await AwaitReadWatchingProbeAsync(rowsTask, dataStartTask, "PostgreSQL I/O Stats");
-        var rows = rowsTask.Result;
+        var timingTask = ioGatedOff
+            ? Task.FromResult(DarlingPgIoTiming.Summary.Unknown)
+            : Timed(timer, "PostgreSQL I/O timing setting read", _dataService.GetPgIoTimingAsync(_server.ServerId, startUtc, endUtc));
+        await AwaitReadWatchingProbeAsync(Task.WhenAll(rowsTask, timingTask), dataStartTask, "PostgreSQL I/O Stats");
+        var (rows, timing) = (rowsTask.Result, timingTask.Result);
         readFanOut.Release();
 
-        ClientStep(timer, "PostgreSQL I/O stats grid build", () => PgIoStatsGrid.ItemsSource = PgDisplay.IoRows(rows));
+        ClientStep(timer, "PostgreSQL I/O stats grid build", () => PgIoStatsGrid.ItemsSource = PgDisplay.IoRows(rows, timing));
         UpdateTruncationBanner(PgIoStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL I/O Stats"), startUtc);
-        ShowNote(PgIoNote, await WatchedPanelNotePartsAsync("pg_io_stats", rows.Count,
+        ShowNote(PgIoNote, PgDisplay.IoTimingNote(rows, timing) is { } timingNote ? new PanelNoteText(timingNote, null) : await WatchedPanelNotePartsAsync("pg_io_stats", rows.Count,
             "No I/O was recorded in this window.",
             "No backend / object / context combination did any I/O in this window. This view needs "
             + "PostgreSQL 16 or newer, where pg_stat_io exists; below that the collector does not run and "
@@ -1762,7 +2298,7 @@ public partial class ViewerServerTab
         if (PgCollectorIsGatedOff("pg_buffer_usage"))
         {
             PgBufferUsageGrid.ItemsSource = null;
-            PgBufferUsageNote.Text = PanelNote("pg_buffer_usage", 0, string.Empty);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgBufferUsageNote, PanelNote("pg_buffer_usage", 0, string.Empty));
             return;
         }
 
@@ -1776,29 +2312,26 @@ public partial class ViewerServerTab
 
         if (rows.Count > 0 && rows[0].IsTotalsOnly)
         {
-            PgBufferUsageNote.Text = DarlingPgBufferUsageReader.BreakdownNote(rows[0].RelationBreakdown, total)
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgBufferUsageNote, DarlingPgBufferUsageReader.BreakdownNote(rows[0].RelationBreakdown, total)
                 + (rows[0].RelationBreakdown == DarlingPgBufferUsageReader.SkippedOverCap
                     ? $" Latest snapshot: {used:N0} of {total:N0} buffers in use ({(total == 0 ? 0 : 100.0 * used / total):N1}% of the pool)."
-                    : string.Empty);
+                    : string.Empty));
             return;
         }
 
-        PgBufferUsageNote.Text = rows.Count == 0
-            ? "Nothing recorded. This panel needs the pg_buffercache extension: without it the collector "
-              + "reports the object as missing rather than failing, and the Overview tab's extension panel "
-              + "says whether it is available on this server and one CREATE EXTENSION away."
-            : (rows[0].RelationsInSnapshot > rows.Count
-                  ? $"Showing the largest {rows.Count:N0} of {rows[0].RelationsInSnapshot:N0} relations in the snapshot. "
+        PerformanceMonitor.Ui.EmptyState.SetShortened(PgBufferUsageNote, rows.Count == 0
+            ? PanelNoteParts("pg_buffer_usage", 0, BufferUsageEmptyText(
+                await PgWatchedAsync("pg_buffer_usage", 0, startUtc, endUtc, timer), WatchedRange.EndsInThePast(endUtc, DateTime.UtcNow)), string.Empty).Text
+            : $"Latest snapshot: {used:N0} of {total:N0} buffers in use "
+              + $"({(total == 0 ? 0 : 100.0 * used / total):N1}% of the pool)"
+              + (rows[0].RelationsInSnapshot > rows.Count
+                  ? $", showing the largest {rows.Count:N0} of {rows[0].RelationsInSnapshot:N0} relations"
                   : string.Empty)
-              + $"Latest snapshot: {used:N0} of {total:N0} buffers in use "
-              + $"({(total == 0 ? 0 : 100.0 * used / total):N1}% of the pool). Residency is a LEVEL, so this "
-              + "is the newest sample rather than a window average. Averaging what was resident over a day "
-              + "answers nothing. A Relation shown as " + DarlingPgBufferUsageReader.NotResolvedLabel + " or "
-              + DarlingPgBufferUsageReader.SharedOrDroppedLabel + " is not a missing name: the pool is cluster-wide "
-              + "while pg_class is per-database, and the collector names a relation only in the database it is "
-              + "connected to. The first is usually a buffer in another database, but it also covers a relation in "
-              + "the connected database that did not resolve. Avg Usage near 0 "
-              + "means a relation is holding memory it is not earning.";
+              + ". A low Avg Usage means memory held and little used.",
+            rows.Count == 0
+                ? null
+                : "A Relation shown as " + DarlingPgBufferUsageReader.NotResolvedLabel + " or " + DarlingPgBufferUsageReader.SharedOrDroppedLabel
+                  + " is usually a buffer in another database. Names are collected only in the database the collector connects to.");
     }
 
     /// <summary>
@@ -1810,7 +2343,7 @@ public partial class ViewerServerTab
         if (PgCollectorIsGatedOff("pg_write_stats"))
         {
             PgWriteStatsGrid.ItemsSource = null;
-            PgWriteStatsNote.Text = PanelNote("pg_write_stats", 0, string.Empty);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgWriteStatsNote, PanelNote("pg_write_stats", 0, string.Empty));
             PgWriteStatsDataStartBanner.Visibility = Visibility.Collapsed;
             return;
         }
@@ -1820,12 +2353,30 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL write stats grid build", () => PgWriteStatsGrid.ItemsSource = row is null ? null : PgDisplay.WriteStatsRows(row, _server.EngineKind, _server.PostgresMajorVersion));
         /* #4966: the row already holds the window's first sample (WindowStartUtc), so it is the coverage start and needs no probe. */
         UpdateTruncationBanner(PgWriteStatsDataStartBanner, row?.WindowStartUtc, startUtc);
-        const string tooFewSamples = "Write-side counters need TWO collections before a change exists between them, so a server "
-            + "added in the last cycle has nothing here yet. This is not the same as a quiet server, "
-            + "which would show zeroes.";
-        PgWriteStatsNote.Text = row is null
-            ? PgRangeNote(await PgWatchedAsync("pg_write_stats", 0, startUtc, endUtc, timer), tooFewSamples, tooFewSamples).Short
-            : PgDisplay.WriteStatsNote(row, _server.EngineKind);
+        if (row is null)
+        {
+            const string tooFewSamples = "A change needs two collections, so a newly added server shows nothing here yet.";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgWriteStatsNote,
+                PgRangeNote(await PgWatchedAsync("pg_write_stats", 0, startUtc, endUtc, timer), tooFewSamples, tooFewSamples).Short);
+            return;
+        }
+
+        PerformanceMonitor.Ui.EmptyState.SetShortened(PgWriteStatsNote,
+            PgDisplay.WriteStatsShortNote(row, _server.EngineKind), PgDisplay.WriteStatsNote(row, _server.EngineKind));
+    }
+
+    /// <summary>The SLRU caches over the window (#13379), from the reads and the sentences get_pg_write_stats uses.</summary>
+    private async Task LoadPgSlruAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        var (status, rows) = await Timed(timer, "PostgreSQL SLRU caches read",
+            _dataService.GetPgSlruAsync(_server.ServerId, _server.PostgresMajorVersion, startUtc, endUtc));
+
+        var shown = PgDisplay.SlruRows(status, rows);
+        ClientStep(timer, "PostgreSQL SLRU caches grid build", () => PgSlruGrid.ItemsSource = shown);
+        PgSlruGridHost.Visibility = shown.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var (line, full) = PgDisplay.SlruNote(status, rows, _server.EngineKind, _server.PostgresMajorVersion, BannerTime);
+        PerformanceMonitor.Ui.EmptyState.SetShortened(PgSlruNote, line, full);
+        PgSlruNote.Visibility = line.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>Replication — slot WAL retention and the xmin each slot pins.</summary>
@@ -1833,8 +2384,11 @@ public partial class ViewerServerTab
     {
         var (startUtc, endUtc) = GetWindowUtc();
 
+        var patroni = Section("Patroni cluster", PgPatroniNote, () => LoadPgPatroniAsync(endUtc, timer), PgPatroniGrid, PgPatroniPromotionsGrid);
         await RunPgSectionsAsync(
         [
+            /* The panel is hidden until a read says the server has a Patroni address, so a failed read has to show it. */
+            patroni with { Failed = failure => { PgPatroniPanel.Visibility = Visibility.Visible; patroni.Failed(failure); } },
             Section("replication slots", PgReplicationNote, () => LoadPgSlotsAsync(startUtc, endUtc, timer), PgReplicationSlotsGrid),
             Section("replication standbys", PgReplicationStatsNote, () => LoadPgReplicationStatsAsync(startUtc, endUtc, timer), PgReplicationStatsGrid),
             Section("subscriptions", PgSubscriptionsNote, () => LoadPgSubscriptionsAsync(startUtc, endUtc, timer), PgSubscriptionsGrid),
@@ -1852,10 +2406,45 @@ public partial class ViewerServerTab
             "This server has no replication slots, so nothing is retaining WAL or pinning an xmin on their "
             + "account. Zero rows is the healthy answer here, not a missing read.");
         var note = PanelNoteParts("pg_replication_slots", current.Count, slotShort, slotFull,
-            ClearedRows.Slot(rows.Count - current.Count));
+            ClearedRows.Slot(rows.Where(r => !r.IsCurrent).Select(r => r.SlotName).OrderBy(n => n, StringComparer.Ordinal).ToList()));
         /* #12755: says so when no slot is logical, so the dashes read as nothing to decode. */
         var noLogical = current.Count > 0 && current.All(r => r.SlotType != "logical") ? DarlingPgSlotReader.NoLogicalSlotNote : "";
         ShowNote(PgReplicationNote, note, noLogical.Length > 0 ? " " + noLogical : "");
+    }
+
+    /// <summary>The Patroni cluster and its promotions (#12875). Neither grid shows for a server with no Patroni address.</summary>
+    private async Task LoadPgPatroniAsync(DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_patroni_cluster"))
+        {
+            PgPatroniPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        try
+        {
+            var read = await Timed(timer, "PostgreSQL Patroni read", _dataService.GetPgPatroniAsync(_server.ServerId, endUtc));
+
+            if (read is null)
+            {
+                PgPatroniPanel.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            PgPatroniGrid.ItemsSource = PgDisplay.PatroniMembers(read.Snapshot?.Members ?? []);
+            PgPatroniPromotionsGrid.ItemsSource = PgDisplay.PatroniPromotions(read.History);
+            var note = PgDisplay.PatroniNote(read.Snapshot, read.Run, endUtc, read.RunRead);
+            ShowNote(PgPatroniNote, new PanelNoteText(note, null));
+            PgPatroniNote.Visibility = note.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            var historyNote = PgDisplay.PatroniHistoryNote(read.HistoryRun, read.HistoryTruncated, read.HistoryRunRead, read.HistoryRead);
+            ShowNote(PgPatroniPromotionsNote, historyNote);
+            PgPatroniPromotionsNote.Visibility = historyNote.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            PgPatroniPanel.Visibility = Visibility.Visible;
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.UndefinedColumn)
+        {
+            PgPatroniPanel.Visibility = Visibility.Collapsed;
+        }
     }
 
     /// <summary>
@@ -1882,10 +2471,10 @@ public partial class ViewerServerTab
             "This server has no logical replication subscription in this window, so there is no subscriber to fall behind. Zero rows is the healthy answer here, not a missing read.");
         ShowNote(PgSubscriptionsNote, rows.Count == 0
             ? PanelNoteParts("pg_subscription_stats", 0, subscriptionShort, subscriptionFull)
-            : new PanelNoteText($"{CountText.Plural(rows.Count, "subscription")}, {stalled} with no apply worker or with errors in the window"
+            : new PanelNoteText($"{CountText.Plural(rows.Count, "subscription")}, {stalled} with no apply worker or with errors that continue"
               + (stalled == 0 ? "" : " (tinted, listed first)")
-              + ". Errors are counted across the window from the cumulative counters, and a blank error cell is a server older than PostgreSQL 15, which has no counters: unknown, not zero. "
-              + "A disabled subscription is its owner's choice and is not flagged unless it logged errors.", null));
+              + ". A blank error count means the server is older than PostgreSQL 15, so it is unknown.",
+                "The error columns count the whole window. A subscription whose errors stopped is not flagged, and a disabled one is flagged only when it logged errors."));
     }
 
     /// <summary>
@@ -1897,7 +2486,7 @@ public partial class ViewerServerTab
         if (PgCollectorIsGatedOff("pg_replication_stats"))
         {
             PgReplicationStatsGrid.ItemsSource = null;
-            PgReplicationStatsNote.Text = PanelNote("pg_replication_stats", 0, string.Empty);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgReplicationStatsNote, PanelNote("pg_replication_stats", 0, string.Empty));
             PgReplicationStatsDataStartBanner.Visibility = Visibility.Collapsed;
             return;
         }
@@ -1915,18 +2504,12 @@ public partial class ViewerServerTab
         var worst = rows.Count == 0 ? 0L : rows.Max(r => r.WorstReplayBytesBehind ?? 0L);
         var flapping = rows.Count(r => r.TotalSamples > 0 && r.Samples < r.TotalSamples);
 
-        PgReplicationStatsNote.Text = rows.Count == 0
+        PerformanceMonitor.Ui.EmptyState.SetShortened(PgReplicationStatsNote, rows.Count == 0
             ? await ReplicationStatsEmptyNoteAsync(startUtc, endUtc, timer)
-            : $"{CountText.Plural(rows.Count, "standby connection")}. The worst {(rows.Count == 1 ? "it" : "any of them")} fell behind in this window was "
-              + $"{PgDisplay.Bytes(worst)} of unapplied WAL - that column, not the current one, is what catches a "
-              + "replica that drifts far behind and recovers before anybody looks. Rank on BYTES rather than "
-              + "the lag columns: measured against a stalled standby, the time lag read 2.8 seconds for a "
-              + "33.7 MB backlog, because it times the round trip of the last replayed record rather than "
-              + "sizing the backlog."
-              + (flapping > 0
-                  ? $"  {CountText.Plural(flapping, "standby")} appeared in fewer samples than were taken, which means {(flapping == 1 ? "it has" : "they have")} "
-                    + "been DISCONNECTING: every other column shows that as healthy."
-                  : string.Empty);
+            : PgDisplay.ReplicationStatsNote(rows.Count, flapping, worst),
+            rows.Count == 0
+                ? null
+                : "Compare standbys by bytes behind. The time lag can stay low while a large backlog builds.");
     }
 
     /// <summary>#9112: the PostgreSQL Storage tab's two store reads, so a test can hand the tab reads that take a known time. The product uses the data service's.</summary>
@@ -2019,32 +2602,20 @@ public partial class ViewerServerTab
            PROJECTED rows so the sentence and the grid cannot disagree about which rows were suppressed. */
         var suppressed = bloatRows.Count(r => r.EstimateSuppressed);
 
-        PgTableBloatNote.Text = PgCollectorIsGatedOff("pg_table_bloat_stats")
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgTableBloatNote, PgCollectorIsGatedOff("pg_table_bloat_stats")
             ? PanelNote("pg_table_bloat_stats", 0, string.Empty)
             : bloatRows.Count == 0
                 /* #12033: the replica sentence is this panel's empty-state note, and only when no rows are stored: a failover moves the role. */
                 ? PanelGap(null, PgCollectorReplicaGap("pg_table_bloat_stats"), bloatRows.Count) ?? Held(bloatWatched, storageEmpty.TableBloat)
-                : suppressed == 0
-                    ? "Bloat figures are ESTIMATES computed from column-width statistics - the table itself "
-                      + "is never read. Confirm one with pgstattuple before rewriting anything."
-                    : $"Bloat figures are ESTIMATES computed from column-width statistics. {suppressed} of "
-                      + $"{CountText.Plural(bloatRows.Count, "row")} {(suppressed == 1 ? "has" : "have")} NO publishable estimate and {(suppressed == 1 ? "shows" : "show")} a dash rather than "
-                      + "a number - see the Confidence column. If most of them say 'no column statistics', "
-                      + "the monitoring login cannot SELECT these tables: pg_stats is filtered by SELECT "
-                      + "privilege and pg_monitor does not grant it, so granting pg_read_all_data "
-                      + "(PostgreSQL 14+) fixes the whole instance at once.";
+                : PgDisplay.TableBloatNote(bloatRows.Count, suppressed));
 
         ClientStep(timer, "PostgreSQL index usage grid build", () => PgIndexUsageGrid.ItemsSource = indexes.Select(PgDisplay.IndexUsage).ToList());
-        PgIndexUsageNote.Text = PgCollectorIsGatedOff("pg_index_usage_stats")
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexUsageNote, PgCollectorIsGatedOff("pg_index_usage_stats")
             ? PanelNote("pg_index_usage_stats", 0, string.Empty)
             : indexes.Count == 0
                 ? PanelGap(null, PgCollectorReplicaGap("pg_index_usage_stats"), indexes.Count) ?? Held(indexWatched, storageEmpty.IndexUsage)
-                : "Scans are cumulative since each database's statistics were last reset. An index with no "
-                  + "scans is a CANDIDATE, never a conclusion: check the Can It Go? column, and widen the "
-                  + "window past the slowest scheduled job you have before acting - a monthly report looks "
-                  + "exactly like a dead index over seven days. This panel floors at 64 KB, so it lists "
-                  + "FEWER indexes than the measured-bloat panel below, which floors at nothing - that is "
-                  + "the whole of the difference between the two counts.";
+                : "Scans count from the last statistics reset. Check Can It Go? and a long window before you drop an index. "
+                  + "Lists indexes of 64 KB or more.");
     }
 
     /// <summary>
@@ -2064,6 +2635,7 @@ public partial class ViewerServerTab
             };
 
             var read = await _dataService.GetPgIndexCandidatesAsync(_server.ServerId, _server.DisplayName, startUtc, endUtc);
+            ViewerReadScope.Current.ThrowIfCancellationRequested();
             var rows = read.Candidates.Take(PgIndexCandidateListLimit).ToList();
 
             _pgCandidateSelection = new PgIndexCandidateSelection(rows, _pgCandidateLoginReason);
@@ -2072,9 +2644,9 @@ public partial class ViewerServerTab
 
             /* A new window ranks new candidates, so the result of the last check is no longer about this list (#12336). */
             PgIndexCandidateResultsGrid.ItemsSource = null;
-            PgIndexCandidateResultsNote.Text = string.Empty;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexCandidateResultsNote, string.Empty);
 
-            PgIndexCandidatesNote.Text = PgIndexCandidateNote.Compose(read.Sources, read.Candidates.Count, rows.Count, read.Notes);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexCandidatesNote, PgIndexCandidateNote.Compose(read.Sources, read.Candidates.Count, rows.Count, read.Notes));
 
             UpdatePgCandidateButton();
         }
@@ -2084,9 +2656,9 @@ public partial class ViewerServerTab
             PgIndexCandidatesGrid.ItemsSource = null;
             /* A new window ranks new candidates, so the result of the last check is no longer about this list (#12336). */
             PgIndexCandidateResultsGrid.ItemsSource = null;
-            PgIndexCandidateResultsNote.Text = string.Empty;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexCandidateResultsNote, string.Empty);
 
-            PgIndexCandidatesNote.Text = $"The index candidates could not be read: {ex.Message}";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexCandidatesNote, $"The index candidates could not be read: {ex.Message}");
             UpdatePgCandidateButton();
         }
     }
@@ -2137,14 +2709,15 @@ public partial class ViewerServerTab
         var unreadable = rows.Count(r => r.Band == "not readable");
 
         ShowNote(PgSequenceCapacityNote, rows.Count == 0
-            ? PanelNoteParts("pg_sequence_capacity", 0,
+            ? await WatchedPanelNotePartsAsync("pg_sequence_capacity", 0,
                 "No sequence was collected for this server in this window.",
                 "No sequence was collected for this server in this window. The collector runs once a day, so a window shorter than a day can hold no "
-                + "row. A server with no sequences at all reads the same way.")
+                + "row. A server with no sequences at all reads the same way.", startUtc, endUtc, timer)
             : new PanelNoteText($"{CountText.Plural(rows.Count, "sequence")}, {graded} graded, {flagged} at warning or critical"
-              + (unreadable == 0 ? "" : $", {unreadable} not readable by the monitoring login (never healthy: the Note column names the grant)")
-              + ". Percent is measured from the sequence's minimum, and an int4 key on a bigint sequence ends at the column's own limit. "
-              + "Days left needs two stored samples at least 12 hours apart and uses the pace between the oldest and newest.", null));
+              + (unreadable == 0 ? "" : $", {unreadable} not readable by the monitoring login, so not checked. The Note column names the grant")
+              + "." + PgDisplay.SequenceRateNote(stored),
+                "Percent is measured from the sequence's minimum, and an int4 key on a bigint sequence ends at the column's own limit. "
+                + "Days left needs two stored samples at least 12 hours apart and uses the pace between the oldest and newest."));
     }
 
     /// <summary>
@@ -2161,21 +2734,25 @@ public partial class ViewerServerTab
         }
 
         var stored = await Timed(timer, "PostgreSQL index gaps read", _dataService.GetPgIndexGapsAsync(_server.ServerId, startUtc, endUtc));
-        var rows = PgDisplay.IndexGaps(stored).Take(PgGridRowLimit).ToList();
+        var found = PgDisplay.IndexGaps(stored);
+        var rows = found.Take(PgGridRowLimit).ToList();
 
         ClientStep(timer, "PostgreSQL index gaps grid build", () => PgIndexGapsGrid.ItemsSource = rows);
 
-        var droppable = rows.Count(r => r.CanItGo == "Yes");
-        var foreignKeys = rows.Count(r => r.Kind == "Foreign key");
+        var droppable = found.Count(r => r.CanItGo == "Yes");
+        var foreignKeys = found.Count(r => r.Kind == "Foreign key");
+        var replicaNote = rows.Count == 0 ? null : await _dataService.GetPgIndexReplicaNoteAsync(_server.ServerId);
 
         ShowNote(PgIndexGapsNote, rows.Count == 0
             ? await WatchedPanelNotePartsAsync("pg_index_gaps", 0,
                 "No duplicate index, overlapping index or foreign key without an index was stored in this window.",
                 "No finding was stored in this window. The collector runs once a day and stores a row only for a finding, so an empty list is either a schema with none or a collector "
-                + "that has not run yet: Collection Health shows its runs.", startUtc, endUtc, timer)
-            : new PanelNoteText($"{CountText.Plural(rows.Count - foreignKeys, "redundant index")} ({droppable} droppable), {CountText.Plural(foreignKeys, "foreign key")} without an index"
-              + ". Scans are cumulative since each database's statistics were reset, so a count of 0 right after a reset says little, and a blank count means the usage collector has no row for the index. "
-              + "Check which queries use an index before dropping it, and drop with DROP INDEX CONCURRENTLY.", null));
+                + "that has not run yet. Collector health on the Overview tab lists its runs.", startUtc, endUtc, timer)
+            : new PanelNoteText($"{CountText.Plural(found.Count - foreignKeys, "redundant index", "redundant indexes")} ({droppable} droppable), {CountText.Plural(foreignKeys, "foreign key")} without an index"
+              + (found.Count > rows.Count ? $", {rows.Count} of {found.Count:N0} listed" : string.Empty)
+              + ". Scans count from the last statistics reset. Check an index's use before you drop it with DROP INDEX CONCURRENTLY."
+              + (replicaNote is null ? string.Empty : " " + replicaNote),
+                "A count of 0 right after a reset says little. A blank count means the usage collector has no row for the index."));
     }
 
     /// <summary>
@@ -2197,11 +2774,11 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL disk usage grid build", () => PgDiskUsageGrid.ItemsSource = rows);
 
         ShowNote(PgDiskUsageNote, rows.Count == 0
-            ? PanelNoteParts("pg_disk_usage", 0,
+            ? await WatchedPanelNotePartsAsync("pg_disk_usage", 0,
                 "No disk usage snapshot was collected for this server in this window.",
-                "No disk usage snapshot was collected for this server in this window. The collector runs every five minutes, so a server it has not reached yet has none.")
-            : new PanelNoteText("The newest snapshot. A part the monitoring login cannot read is blank and says why: it is unknown, never zero. "
-              + "Free space on the volume is not shown because core PostgreSQL has no function that returns it.", null));
+                "No disk usage snapshot was collected for this server in this window. The collector runs every five minutes, so a server it has not reached yet has none.", startUtc, endUtc, timer)
+            : new PanelNoteText("The latest snapshot. A blank part could not be read by the monitoring login, so it is unknown.",
+                "This grid has no volume free space, because core PostgreSQL has no function that returns it. Capacity Forecast uses it where the host statistics or the cloud metrics collect it."));
     }
 
     /// <summary>
@@ -2223,13 +2800,24 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL pg_cron jobs grid build", () => PgCronJobsGrid.ItemsSource = rows);
 
         var failing = rows.Count(r => r.Failures > 0);
+        var counts = $"{CountText.Plural(rows.Count, "job")}, {failing} with a failed run in this window, failing jobs first. ";
+
+        if (await Timed(timer, "PostgreSQL pg_cron hidden jobs read", _dataService.GetPgCronJobsHiddenAsync(_server.ServerId, startUtc, endUtc)))
+        {
+            var past = WatchedRange.EndsInThePast(endUtc, DateTime.UtcNow);
+            ShowNote(PgCronJobsNote, new PanelNoteText(
+                (rows.Count == 0 ? string.Empty : counts) + (past ? "Jobs of other logins may have been hidden in this range." : "Jobs of other logins may be hidden."),
+                past ? PgCronJobRunsCollector.JobsHiddenThenNote : PgCronJobRunsCollector.JobsHiddenNote));
+            return;
+        }
 
         ShowNote(PgCronJobsNote, rows.Count == 0
-            ? PanelNoteParts("pg_cron_job_runs", 0,
+            ? await WatchedPanelNotePartsAsync("pg_cron_job_runs", 0,
                 "No pg_cron job or finished run was collected for this server in this window.",
                 "No pg_cron job or finished run was collected for this server in this window. pg_cron may not be installed, or the monitoring login may lack "
-                + "GRANT USAGE ON SCHEMA cron and SELECT on cron.job and cron.job_run_details, which pg_monitor does not cover. The collector runs every five minutes.")
-            : new PanelNoteText($"{CountText.Plural(rows.Count, "job")}, {failing} with a failed run in this window, failing jobs first. "
+                + "GRANT USAGE ON SCHEMA cron and SELECT on cron.job and cron.job_run_details, which pg_monitor does not cover. "
+                + "It also needs a policy on each table to see the jobs of other logins: " + PgCronJobRunsCollector.PolicyStatements + " The collector runs every five minutes.", startUtc, endUtc, timer, setupInText: true)
+            : new PanelNoteText(counts
               + "Only finished runs are stored, so a job that hangs shows no failure until it ends.", null));
     }
 
@@ -2257,16 +2845,18 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// #8943: the two Storage empty sentences. Null <paramref name="runs"/> makes no claim. A collector with no run gets
-    /// <see cref="WriterOnlyEmptyText"/>, except on an offline server.
+    /// <see cref="WriterOnlyEmptyText"/>. An offline server gets no healthy sentence (#13529).
     /// </summary>
     internal static (string TableBloat, string IndexUsage) StorageEmptyTexts(IReadOnlyList<ViewerDataService.PostgresCollectorLogFacts>? runs, bool offline)
     {
-        if (runs is null || offline)
-        {
-            return (TableBloatHealthyEmptyText, IndexUsageHealthyEmptyText);
-        }
+        bool Ran(string name) => runs is null || runs.Any(r => string.Equals(r.CollectorName, name, StringComparison.Ordinal) && r.Runs > 0);
 
-        bool Ran(string name) => runs.Any(r => string.Equals(r.CollectorName, name, StringComparison.Ordinal) && r.Runs > 0);
+        if (offline)
+        {
+            return (
+                Ran("pg_table_bloat_stats") ? OfflineEmptyText : OfflineNotMeasuredText,
+                Ran("pg_index_usage_stats") ? OfflineEmptyText : OfflineNotMeasuredText);
+        }
 
         return (
             Ran("pg_table_bloat_stats") ? TableBloatHealthyEmptyText : WriterOnlyEmptyText("pg_table_bloat_stats", "table bloat"),
@@ -2300,7 +2890,7 @@ public partial class ViewerServerTab
         if (PgCollectorIsGatedOff("pg_index_bloat"))
         {
             PgIndexBloatGrid.ItemsSource = null;
-            PgIndexBloatNote.Text = PanelNote("pg_index_bloat", 0, string.Empty);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexBloatNote, PanelNote("pg_index_bloat", 0, string.Empty));
             return;
         }
 
@@ -2355,7 +2945,7 @@ public partial class ViewerServerTab
            sentence is the note only when no rows are stored. The coverage census below says nothing a replica's empty panel needs. */
         if (PanelGap(null, PgCollectorReplicaGap("pg_index_bloat"), rows.Count) is { } replicaNote)
         {
-            PgIndexBloatNote.Text = replicaNote;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexBloatNote, replicaNote);
             return;
         }
 
@@ -2369,38 +2959,21 @@ public partial class ViewerServerTab
         var coverage = await Timed(timer, "PostgreSQL index bloat coverage read", _dataService.GetPgIndexBloatCoverageAsync(
             _server.ServerId, endUtc, rows.Count));
 
-        var exactly = rows.Count(r => r.SkippedReason is null && !r.IsEstimate);
-
-        PgIndexBloatNote.Text = rows.Count == 0
-            /* The verdict rather than a guess at the cause. This note used to assert the missing pg_stats
-               grant outright, which is a diagnosis the panel had no evidence for and is wrong wherever the
-               collector simply has not run - measured on a live target, 3 of its 7 runs in a week errored,
-               one on a 300-second command deadline that stored nothing. */
-            ? "Nothing recorded in this window. That is NOT the same as no bloat. Only B-TREE indexes are "
-              + "covered, and when this does record it records EVERY btree at any size, which is why its "
-              + "index count exceeds the usage panel's. " + coverage.Message
-            : $"ESTIMATED from catalog statistics - no index page is read. About "
-              + $"{PgDisplay.Bytes(page.ReclaimableBytesShown)} looks reclaimable across {CountText.Plural(rows.Count, "index", "indexes")}, "
-              + "and the answered rows are ranked by that figure: a percentage ranks the wrong thing, "
-              + "since a tiny index at 20% is worth kilobytes next to a large one at 70%. Measured against "
-              + "pgstatindex ground truth, median absolute error is 2.79 percentage points and p90 is 6.63 "
-              + "- close enough to choose WHICH index to act on, not close enough to justify a REINDEX on "
-              + "its own. The Exact Measurement column carries the pgstatindex call for that; it walks "
-              + "every page, so run it on the one index concerned rather than on a schedule."
-              + (exactly > 0
-                  ? $"  {CountText.Plural(exactly, "row")} {(exactly == 1 ? "is an older EXACT measurement" : "are older EXACT measurements")} still inside retention rather "
-                    + "than estimates - the Kind column says which, and Leaf Density is populated only on "
-                    + "those. A blank density on an estimated row means the index was never walked, which "
-                    + "is not the same as a walk that found no leaf pages."
+        PerformanceMonitor.Ui.EmptyState.SetShortened(PgIndexBloatNote, rows.Count == 0
+            /* The coverage verdict, not a guess at the cause: a missing pg_stats grant is only one of them. */
+            ? "Nothing recorded in this window, so nothing is known about bloat. Only B-tree indexes are covered. " + coverage.Message
+            : PgDisplay.IndexBloatSummary(rows, page.ReclaimableBytesShown)
+              + (coverage.Arm is PgIndexBloatCoverageArm.PartialCoverage or PgIndexBloatCoverageArm.NothingTrusted
+                  ? ", and some indexes have no trusted estimate"
                   : string.Empty)
-              /* WHAT THIS GRID IS, in figures off the composed page (#3434) - how many of its rows have no
-                 answer, how many do, and what the reservation cost the lead. Ahead of the census so the
-                 reader meets the grid's own counts before the server's, and never instead of them. */
+              + ". No index page is read. Confirm with pgstatindex (Exact Measurement) before a REINDEX. It reads every page, so run it on one index at a time."
+              /* The grid's own counts before the server's (#3434), and coverage on the populated path too. */
               + "  " + page.Composition
-              /* On the POPULATED path too, and last. A grid ranking four answered indexes while six
-                 thousand are withheld reads as a ranking of the server, and the rows themselves show no
-                 difference - which is how three independent readers got this surface wrong in one night. */
-              + "  " + coverage.Message;
+              + "  " + coverage.Message,
+            rows.Count == 0
+                ? null
+                : "Rows with an answer are ranked by reclaimable size. Against pgstatindex the median error is 2.79 points and p90 is 6.63. "
+                  + "A blank leaf density on an estimated row means the index was not walked.");
     }
 
     /// <summary>
@@ -2412,7 +2985,7 @@ public partial class ViewerServerTab
         if (PgCollectorIsGatedOff("pg_column_stats"))
         {
             PgColumnStatsGrid.ItemsSource = null;
-            PgColumnStatsNote.Text = PanelNote("pg_column_stats", 0, string.Empty);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgColumnStatsNote, PanelNote("pg_column_stats", 0, string.Empty));
             return;
         }
 
@@ -2428,20 +3001,10 @@ public partial class ViewerServerTab
         var coverage = await Timed(timer, "PostgreSQL column stats coverage read", _dataService.GetPgColumnStatsCoverageAsync(
             _server.ServerId, endUtc, rows.Count));
 
-        PgColumnStatsNote.Text = rows.Count == 0
-            ? "No column statistics were collected. That is NOT the same as clean statistics. "
-              + coverage.Message
-            : $"Ranked by suspicion, not alphabetically. {CountText.Plural(skewed, "column")} {(skewed == 1 ? "has" : "have")} a single value covering "
-              + "a quarter or more of the table, which is the PostgreSQL analogue of parameter sniffing: a "
-              + "plan that suits most values is catastrophic for that one. Low correlation on a wide column "
-              + "is the other shape, and it is why an index scan was rejected on a column that obviously "
-              + "has an index. Distinct is NEGATIVE when it is a ratio of row count: -1 means nearly every "
-              + "row is unique, not minus one value. Most-common VALUES and histogram bounds are "
-              + "deliberately not collected: they hold raw column data. "
-              /* On the POPULATED path too. A grid that ranks the columns of four tables while sixteen more
-                 are withheld by the privilege filter reads as a ranking of the server, and the operator has
-                 no way to see the difference from the grid itself. */
-              + coverage.Message;
+        PerformanceMonitor.Ui.EmptyState.SetShortened(PgColumnStatsNote, PgDisplay.ColumnStatsNote(rows.Count, skewed, coverage),
+            rows.Count == 0
+                ? null
+                : "Low correlation on a wide column is why an index scan can be rejected. Most-common values and histogram bounds are not collected, because they hold column data.");
     }
 
     /// <summary>
@@ -2449,6 +3012,9 @@ public partial class ViewerServerTab
     /// under the pointer can scroll that way (<c>PageScroll.ForwardWheel</c>).
     /// </summary>
     private void PgVacuumScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);
+
+    /// <summary>#13554: the Replication page scrolls as one, like Vacuum and Storage.</summary>
+    private void PgReplicationScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);
 
     /// <summary>#8663: the Storage page scrolls as one, like Vacuum: a wheel over a grid at its end moves the page.</summary>
     private void PgStorageScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);

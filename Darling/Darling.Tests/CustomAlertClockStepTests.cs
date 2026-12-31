@@ -8,11 +8,13 @@
 
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Notifications;
 using Xunit;
@@ -212,6 +214,41 @@ public sealed class CustomAlertClockStepTests
             true, "test", ct));
 
         Assert.Single((await evaluator.BuildHealthReportAsync(monitored, ct))!.NeverFiringRules);
+    }
+
+    /// <summary>#13492: a rule saved with a display name runs for the one server that has it. A display name two servers share runs for none.</summary>
+    [Fact]
+    public async Task ARuleSavedWithADisplayName_AppliesToTheOneServerThatHasIt()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (owner/superuser) to run the display name scope live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var insert = dataSource.CreateCommand(
+            "INSERT INTO servers (server_id, server_name, display_name) VALUES (1, 'host-a', 'Sales'), (2, 'host-b', 'Twin'), (3, 'host-c', 'Twin')"))
+        {
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+
+        static string Scoped(string server) =>
+            "{\"metric\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"hours\":0.25},"
+            + "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1},\"scope\":{\"mode\":\"servers\",\"servers\":[\"" + server + "\"]}}";
+        var rules = new CustomAlertRuleStore(dataSource, StorageCommandDeadlines.McpReadSeconds);
+        Assert.IsType<CustomAlertRuleResult.Ok>(await rules.CreateAsync("one server", null, Scoped("Sales"), true, "test", ct));
+        var shared = Assert.IsType<CustomAlertRuleResult.Ok>(await rules.CreateAsync("two servers", null, Scoped("Twin"), true, "test", ct)).Rule!;
+        var evaluator = new CustomAlertEvaluator(
+            rules, new CustomAlertStateStore(dataSource, StorageCommandDeadlines.McpReadSeconds), dataSource, new StagedDeliverer(),
+            isAlertMuted: _ => false, alertsEnabled: static () => true,
+            new PgAlertHistoryStore(dataSource, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds),
+            defaultIntervalSeconds: 60, cacheTtl: TimeSpan.FromSeconds(30), new CapturingTestLogger());
+
+        var report = await evaluator.BuildHealthReportAsync(new[] { (1, "host-a"), (2, "host-b"), (3, "host-c") }, ct);
+
+        Assert.Equal(shared.Id, Assert.Single(report!.NeverFiringRules).RuleId);
+        var test = JsonNode.Parse(await DarlingMcpCustomAlertTools.TestCustomAlertRule(dataSource, definition: Scoped("Sales")))!;
+        Assert.Single(test["results"]!.AsArray());
     }
 
     /// <summary>One evaluator over a deliverer we control, plus the (rule, server) state carried from pass to pass the way

@@ -64,8 +64,8 @@ AND   collector_name <> '{CollectionCycleSkip.CollectorName}'";
     /// The oldest instant the store holds data from for <paramref name="serverId"/>, for the time range picker's "Data starts" note, or null
     /// when the server has no row yet. When the archive span (<see cref="GetArchiveSpanAsync"/>) holds none, the answer is the first hot collection
     /// (<see cref="GetServerDataStartAsync"/>). When the archive holds rows, the hot table's oldest row cannot say where this server's data starts,
-    /// so it reads <c>MIN(collection_time)</c> over <c>v_collection_log</c>, cached per server per archive view generation for at most
-    /// <see cref="ServerDataStartMaxAge"/>. The generation is sampled before the read, so a rebuild mid-read leaves an entry the next call reads again.
+    /// so it reads <c>MIN(collection_time)</c> over <c>v_collection_log</c>, cached per server per archive rows generation for at most
+    /// <see cref="ServerDataStartMaxAge"/>. The generation is sampled before the read, so a change of rows mid-read leaves an entry the next call reads again.
     /// </summary>
     public async Task<DateTime?> GetOldestRetainedAsync(int serverId, CancellationToken cancellationToken = default)
     {
@@ -75,7 +75,7 @@ AND   collector_name <> '{CollectionCycleSkip.CollectorName}'";
             return await GetServerDataStartAsync(serverId, DateTime.MinValue, cancellationToken);
         }
 
-        var generation = _duckDb.ArchiveViewGeneration;
+        var generation = _duckDb.ArchiveRowsGeneration("collection_log");
         if (_oldestRetained.TryGetValue(serverId, out var cached)
             && cached.Generation == generation
             && DateTime.UtcNow - cached.ReadUtc < ServerDataStartMaxAge)

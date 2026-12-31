@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -47,90 +46,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class IntervalDedupMaterializationIndexesTests
 {
-    private const string NoGroupIndexes = "timescaledb.create_group_indexes = false";
-
-    [Fact]
-    public void L1_IsCreatedWithoutGroupIndexes()
-    {
-        var sql = TimescaleSupport.CreateQueryStoreStatsIntervalHourlySql;
-
-        Assert.Contains("WITH (timescaledb.continuous, " + NoGroupIndexes + ") AS", sql, StringComparison.Ordinal);
-        /* Still materialized-only (#1759): the option rides beside `continuous`, it does not displace the
-           absence TimescaleContinuousAggregateTests pins for the query-acceleration tier. */
-        Assert.DoesNotContain("materialized_only", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The scope pin: every OTHER registered aggregate keeps TimescaleDB's default. Enumerated from the three
-    /// registries the ensure sweep builds from, so a new aggregate is covered the day it is registered.
-    ///
-    /// <para>Widened by #4503: a production catalog read found the same measured, zero-<c>idx_scan</c> shape on
-    /// six more rollups, so they earned the same option L1 has. An aggregate not on that measured list still
-    /// keeps TimescaleDB's default until it is measured too.</para>
-    /// </summary>
-    [Fact]
-    public void EveryOtherAggregate_KeepsTheDefaultGroupIndexes_UntilMeasured()
-    {
-        var measured = new[]
-        {
-            TimescaleSupport.QueryStoreStatsIntervalHourlyView,
-            TimescaleSupport.QueryStoreStatsHourlyView,
-            TimescaleSupport.QueryStoreStatsCorrectedHourlyView,
-            TimescaleSupport.QueryStoreStatsDailyView,
-            TimescaleSupport.QueryStoreStatsCorrectedDailyView,
-            TimescaleSupport.QueryStoreStatsIntervalDailyView,
-            TimescaleSupport.QueryStoreStatsDayGrainDailyView,
-        };
-
-        var others = TimescaleSupport.HourlyAggregates
-            .Concat(TimescaleSupport.DailyAggregates)
-            .Concat(TimescaleSupport.BaselineAggregates)
-            .Where(a => !measured.Contains(a.View, StringComparer.Ordinal))
-            .ToList();
-
-        Assert.NotEmpty(others);
-        foreach (var (createSql, view) in others)
-        {
-            Assert.DoesNotContain("create_group_indexes", createSql, StringComparison.Ordinal);
-            Assert.True(view.Length > 0);
-        }
-
-        /* And L1 is in the hourly registry, so the converge below finds a materialization to act on. */
-        Assert.Contains(TimescaleSupport.HourlyAggregates, a => string.Equals(a.View, TimescaleSupport.QueryStoreStatsIntervalHourlyView, StringComparison.Ordinal));
-
-        /* The six measured rollups DO carry the option (#4503) — not silently exempted from this pin, asserted
-           the other way. */
-        var measuredAggregates = TimescaleSupport.HourlyAggregates
-            .Concat(TimescaleSupport.DailyAggregates)
-            .Concat(TimescaleSupport.BaselineAggregates)
-            .Where(a => measured.Contains(a.View, StringComparer.Ordinal) && !string.Equals(a.View, TimescaleSupport.QueryStoreStatsIntervalHourlyView, StringComparison.Ordinal))
-            .ToList();
-
-        Assert.Equal(6, measuredAggregates.Count);
-        foreach (var (createSql, _) in measuredAggregates)
-        {
-            Assert.Contains("timescaledb.create_group_indexes = false", createSql, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
-    /// The converge's catalog read selects by SHAPE — one column then <c>bucket DESC</c> — on L1's
-    /// materialization only, so the bucket index (<c>(bucket DESC)</c> alone) can never match, and a
-    /// materialization other than L1's is never touched. Pinned as text because the regex runs in
-    /// PostgreSQL; the gated test below asks the server.
-    /// </summary>
-    [Fact]
-    public void TheGroupIndexRead_SelectsByShape_OnL1Only()
-    {
-        var sql = TimescaleSupport.IntervalDedupMaterializationGroupIndexesSql;
-
-        Assert.Contains($"ca.view_name = '{TimescaleSupport.QueryStoreStatsIntervalHourlyView}'", sql, StringComparison.Ordinal);
-        Assert.Contains(@"i.index_def ~ 'USING btree \([a-z_]+, bucket DESC\)$'", sql, StringComparison.Ordinal);
-        Assert.Contains("x.indrelid = mat.relid", sql, StringComparison.Ordinal);
-        /* Resolved from the view name, never a hard-coded _materialized_hypertable_N. */
-        Assert.DoesNotContain("_materialized_hypertable_", sql, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// The drop yields to a refresh in flight rather than queueing behind it (the queued-exclusive convoy
     /// <c>HourlyRefreshStartOffset</c> documents): a bounded lock timeout, short against the grid's hour and

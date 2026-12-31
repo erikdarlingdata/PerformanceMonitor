@@ -22,6 +22,10 @@ namespace PerformanceMonitor.Analysis;
 /// </remarks>
 public static partial class PgTargetAdvice
 {
+    /// <summary>Where a managed service changes a setting, in each provider's own word (#13195). It completes "change it ...".</summary>
+    public const string ManagedSettings =
+        "in the service's own settings (a parameter group on AWS, a server parameter on Azure, a database flag on Google Cloud)";
+
     /// <summary>Whether <paramref name="rootFactKey"/> belongs to the PostgreSQL-target vocabulary.</summary>
     public static bool IsPgKey(string? rootFactKey) => PgTargetFactKeys.IsPgKey(rootFactKey);
 
@@ -34,6 +38,38 @@ public static partial class PgTargetAdvice
         ArgumentNullException.ThrowIfNull(rootFactKey);
         ArgumentNullException.ThrowIfNull(factsByKey);
 
+        var block = ComposeByKey(rootFactKey, factsByKey);
+        /* shared_buffers, effective_cache_size and maintenance_work_mem place the sizing sentence inside their own block. The
+           spill and checkpoint cards carry the remediation of the setting they lead to. */
+        var sized = rootFactKey switch
+        {
+            PgTargetFactKeys.TempSpill => PgTargetFactKeys.ConfigWorkMem,
+            PgTargetFactKeys.CheckpointPressure => PgTargetFactKeys.ConfigMaxWalSize,
+            PgTargetFactKeys.ConfigRandomPageCost or PgTargetFactKeys.ConfigMaxWalSize or PgTargetFactKeys.ConfigWalCompression
+                or PgTargetFactKeys.ConfigWorkMem => rootFactKey,
+            _ => null,
+        };
+        if (block is null || sized is null) return block;
+        /* Appended, so a block's own opening stays first for the audit row's restated-value trim. */
+        return SizingSentence(factsByKey, sized) is { } why ? block with { Remediation = block.Remediation + " " + why } : block;
+    }
+
+    /// <summary>The sizing sentence for a setting that has a value to suggest or sits outside its range.</summary>
+    private static string? SizingSentence(IReadOnlyDictionary<string, Fact> facts, string key) =>
+        PgConfigSizing.Suggest(facts).TryGetValue(key, out var s) && (s.Text is not null || s.OutOfRange)
+            ? s.Why
+            : null;
+
+    /// <summary>The sentence for a setting whose current value the sizing accepts.</summary>
+    private static string? InRangeSentence(IReadOnlyDictionary<string, Fact> facts, string key) =>
+        PgConfigSizing.Suggest(facts).TryGetValue(key, out var s) && s is { Text: null, OutOfRange: false, Missing: null } ? s.Why : null;
+
+    /// <summary>The missing host memory sentence, for the settings sized from memory alone.</summary>
+    private static string? NoMemorySentence(IReadOnlyDictionary<string, Fact> facts, string key) =>
+        PgConfigSizing.Suggest(facts).TryGetValue(key, out var s) && s.Missing == "host memory" ? s.Why : null;
+
+    private static AdviceBlock? ComposeByKey(string rootFactKey, IReadOnlyDictionary<string, Fact> factsByKey)
+    {
         if (PgTargetFactKeys.IsPgAnomalyKey(rootFactKey))
             return ComposeAnomaly(rootFactKey, factsByKey);
         if (rootFactKey.StartsWith(PgTargetFactKeys.WaitKeyPrefix, StringComparison.Ordinal))
@@ -105,6 +141,8 @@ public static partial class PgTargetAdvice
                 or PgTargetFactKeys.StandbyConflicts or PgTargetFactKeys.SyncStandbyMissing
                 or PgTargetFactKeys.DuplicateIndex or PgTargetFactKeys.FkWithoutIndex
                 or PgTargetFactKeys.LockTableHeadroom or PgTargetFactKeys.BackgroundWorkerHeadroom or PgTargetFactKeys.PreparedTransactionHeadroom or PgTargetFactKeys.PreparedTransactionAge
+                or PgTargetFactKeys.SecurityHbaNoPassword or PgTargetFactKeys.SecurityHbaClearPassword or PgTargetFactKeys.SecurityPasswordEncryption
+                or PgTargetFactKeys.SecurityUnencryptedSessions or PgTargetFactKeys.SecurityPublicSchemaCreate
                 => ComposeConfig(rootFactKey, factsByKey),
             _ when rootFactKey.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal)
                 => ComposeConfig(rootFactKey, factsByKey),

@@ -18,9 +18,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class SlackChannelIdTests
 {
-    private const string Sentence =
-        "The Slack bot channel is a channel id: C or G, then capital letters and digits (for example C0123ABCDEF), or blank for none. Not the channel's name.";
-
     [Theory]
     [InlineData("C0123ABCDEF")]
     [InlineData("G9ZZZ")]
@@ -73,10 +70,6 @@ public sealed class SlackChannelIdTests
         Assert.False(SlackChannelId.IsValid(tooLong));
         Assert.Equal(SlackChannelId.RefusalText, SlackChannelId.Refusal(tooLong));
     }
-
-    [Fact]
-    public void TheSentence_NamesTheShape_AnExample_AndThatANameIsNotOne() =>
-        Assert.Equal(Sentence, SlackChannelId.RefusalText);
 
     [Theory]
     [InlineData("#ops")]

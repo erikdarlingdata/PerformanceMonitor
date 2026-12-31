@@ -33,7 +33,7 @@ On Docker Compose the service runs in the `darling` container, and the container
 | --- | --- | --- | --- | --- | --- |
 | `--help`, `-h`, `-?`, `/?` | Prints the help text. | no | either | `0` | This page |
 | `--version`, `-v` | Prints the product version. | no | either | `0` | This page |
-| `--test-connection`, `--validate-config` | Checks `darling.json` and probes every configured server. | no | either | `0`, `1` | [Validate the config](install.md#validate-the-config-pre-flight) |
+| `--test-connection`, `--validate-config` | Checks `darling.json` and probes every configured server. It also signs in to each `pgBouncer` address, from the process that runs the verb, and an address that fails is a warning only. | no | either | `0`, `1` | [Validate the config](install.md#validate-the-config-pre-flight) |
 | `--check-settings` | Prints the store host profile and a verdict for each sizing setting. | no | either (1) | `0`, `1`, `2`, `3` | [Check settings](install.md#check-hoststore-sizing-settings) |
 | `--diagnostics-bundle`, `--diag-bundle` | Writes one aliased file to attach to a bug report. | yes on the store host | either | `0` to `5` | [Diagnostics bundle](#diagnostics-bundle) |
 | `--encrypt-password` | Encrypts a SQL login password for `darling.json`. Windows only. | no | no | `0`, `1` | [Configure darling.json](install.md#configure-darlingjson) |
@@ -161,13 +161,13 @@ Each entry of the array is an object. Only `host` is required. The names below a
 | `engine` | text | `sqlserver` | `engine` | `sqlserver` or `postgres`. A PostgreSQL target needs `auth` of `SQL`. |
 | `auth` | text | `Windows` | `auth` | `Windows`, `SQL`, `ServicePrincipal` or `ManagedIdentity`, in any letter case. The word `integrated` is for the flags form only. |
 | `username` | text | *(none)* | `username` | Required for `SQL` (the login) and `ServicePrincipal` (the client id). For `ManagedIdentity` it is the client id of a user-assigned identity, and a system-assigned one leaves it out. |
-| `password` | text | *(none)* | `password` | Required for `SQL` and `ServicePrincipal`. A literal, or an `env:NAME` or `file:/path` reference, which this verb accepts and the `add_servers` tool does not. It is tested against the server before it is saved. |
+| `password` | text | *(none)* | `password` | Required for `SQL` and `ServicePrincipal`. A literal, or an `env:NAME` or `file:/path` reference, which this verb accepts and the `add_servers` tool does not. Keep the file outside the folder that holds `darling.json`: a reference into that folder is refused. The password is tested against the server before it is saved. |
 | `port` | number | `0`, the driver's default | `port` | PostgreSQL only. A whole number from 1 to 65535. A SQL Server target refuses it. |
 | `encrypt_mode` | text | `Mandatory` | `encryptMode` | `Optional`, `Mandatory` or `Strict`. |
 | `trust_server_certificate` | `true` or `false` | `false` | `trustServerCertificate` | `true` accepts any certificate the server presents. |
 | `read_only_intent` | `true` or `false` | `false` | `readOnlyIntent` | Connect to a readable availability group secondary. |
 | `multi_subnet_failover` | `true` or `false` | `false` | `multiSubnetFailover` | |
-| `aws_role_arn` | text | *(none)* | `awsRoleArn` | PostgreSQL on Amazon RDS or Aurora only. |
+| `aws_role_arn` | text | *(none)* | `awsRoleArn` | Amazon RDS or Aurora only. |
 | `aws_external_id` | text | *(none)* | `awsExternalId` | Needs `aws_role_arn`. |
 | `query_store_replica` | text | *(none)* | `queryStoreReplica` | SQL Server only. |
 | `capture_plans` | `true`, `false` or `null` | `null`, which follows the service setting | `capturePlans` | |
@@ -178,7 +178,7 @@ A worked entry for a SQL Server with a self-signed certificate, and one for a Po
 ```json
 [
   { "host": "sql01", "display_name": "Orders", "auth": "SQL", "username": "darling_monitor",
-    "password": "file:/etc/darling/sql01.pw", "trust_server_certificate": true },
+    "password": "file:/etc/darling-servers/sql01.pw", "trust_server_certificate": true },
   { "host": "pg01", "engine": "postgres", "port": 5433, "auth": "SQL",
     "username": "darling_monitor", "password": "env:PG01_PASSWORD" }
 ]
@@ -356,11 +356,11 @@ The exit codes are the usual `0`, `1` and `2`, and two more. `3` means the two a
 ### `--grant-script`
 
 ```
-PerformanceMonitor.Darling.Service.exe --grant-script <server-name> [--finops] [--azure] [--rds] [--column-stats-databases <db>]... [--config <path>]
-PerformanceMonitor.Darling.Service.exe --grant-script --host <host> [--auth sql|integrated|windows|serviceprincipal|managedidentity] [--username <login>] [--finops] [--azure] [--rds] [--column-stats-databases <db>]...
+PerformanceMonitor.Darling.Service.exe --grant-script <server-name> [--finops] [--azure] [--rds] [--cloudsql] [--column-stats-databases <db>]... [--config <path>]
+PerformanceMonitor.Darling.Service.exe --grant-script --host <host> [--auth sql|integrated|windows|serviceprincipal|managedidentity] [--username <login>] [--finops] [--azure] [--rds] [--cloudsql] [--column-stats-databases <db>]...
 ```
 
-The first form reads the server from the configuration. The second form is for a host that is not added yet. With no `--auth`, the second form is `integrated` on Windows or when `--service-account` names the Windows account, and `sql` otherwise on Linux and in a container, because a Linux or Compose service connects with a SQL login. With `sql` and no `--username` the script names the placeholder login `YourLogin` and says to replace it. The SQL login script also has `N'<strong password>'` in its `CREATE LOGIN`. A comment above it says to replace the password before running. Replace it with the password the service is to use. On Compose that is the one in `secrets/sql_password.txt`. A login made with the placeholder keeps the service's connections failing. Both print T-SQL, and neither connects to a monitored server. The script is safe to run twice. `--azure` prints the Azure SQL Database form and a `*.database.windows.net` host implies it. `--rds` prints the Amazon RDS for SQL Server form, which a `*.rds.amazonaws.com` host implies. Run the RDS form as the RDS master user, see [AWS RDS for SQL Server](../permissions.md#aws-rds-for-sql-server). `--column-stats-databases` adds the optional database-level `SELECT` for the column_stats collector, in the databases you list and nowhere else. Give it once per database (`--column-stats-databases SalesDb --column-stats-databases "Sales, Archive"`): each value is one name taken whole, so a name with a comma or a space works when it is quoted, and a comma never splits a list. See [Column selectivity](../permissions.md#column-selectivity-per-database-select-optional).
+The first form reads the server from the configuration. The second form is for a host that is not added yet. With no `--auth`, the second form is `integrated` on Windows or when `--service-account` names the Windows account, and `sql` otherwise on Linux and in a container, because a Linux or Compose service connects with a SQL login. With `sql` and no `--username` the script names the placeholder login `YourLogin` and says to replace it. The SQL login script also has `N'<strong password>'` in its `CREATE LOGIN`. A comment above it says to replace the password before running. Replace it with the password the service is to use. On Compose that is the one in `secrets/sql_password.txt`. A login made with the placeholder keeps the service's connections failing. Both print T-SQL, and neither connects to a monitored server. The script is safe to run twice. `--azure` prints the Azure SQL Database form and a `*.database.windows.net` host implies it. `--rds` prints the Amazon RDS for SQL Server form, which a `*.rds.amazonaws.com` host implies. Run the RDS form as the RDS master user, see [AWS RDS for SQL Server](../permissions.md#aws-rds-for-sql-server). `--cloudsql` prints the Google Cloud SQL for SQL Server form. A `*.sql.goog` host implies it, and so does a registered server that the service found to be Cloud SQL. Run the Cloud SQL form as the `sqlserver` login, see [Google Cloud SQL for SQL Server](../permissions.md#google-cloud-sql-for-sql-server). `--column-stats-databases` adds the optional database-level `SELECT` for the column_stats collector, in the databases you list and nowhere else. Give it once per database (`--column-stats-databases SalesDb --column-stats-databases "Sales, Archive"`): each value is one name taken whole, so a name with a comma or a space works when it is quoted, and a comma never splits a list. See [Column selectivity](../permissions.md#column-selectivity-per-database-select-optional).
 
 ### `--export-investigations`
 

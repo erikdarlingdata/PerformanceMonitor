@@ -60,7 +60,6 @@ public sealed class AwsPerServerRoleLiveTests
         var connection = new NpgsqlConnection(
             new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
         return connection;
     }
 
@@ -150,6 +149,7 @@ public sealed class AwsPerServerRoleLiveTests
         try
         {
             await using var owner = await OpenOwnerAsync(scratch, ct);
+            await PgMigrations.MigrateAsync(owner, ct);
 
             /* A fresh store took every rung in order, this one included. */
             Assert.Equal("3", await TextAsync(owner,
@@ -208,7 +208,7 @@ public sealed class AwsPerServerRoleLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live AWS role tests (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
@@ -279,7 +279,7 @@ public sealed class AwsPerServerRoleLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live AWS role tests (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         string? login = null;
         var bodySucceeded = false;
         try
@@ -319,7 +319,7 @@ public sealed class AwsPerServerRoleLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live AWS role tests (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
@@ -383,7 +383,7 @@ public sealed class AwsPerServerRoleLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live AWS role tests (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
@@ -439,7 +439,7 @@ public sealed class AwsPerServerRoleLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live AWS role tests (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         string? login = null;
         var bodySucceeded = false;
         try
@@ -495,7 +495,7 @@ public sealed class AwsPerServerRoleLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live AWS role tests (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
@@ -523,7 +523,7 @@ public sealed class AwsPerServerRoleLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live AWS role tests (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         string? login = null;
         var bodySucceeded = false;
         try

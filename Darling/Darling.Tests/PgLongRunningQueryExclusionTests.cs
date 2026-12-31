@@ -535,9 +535,8 @@ public sealed class PgLongRunningQueryExclusionLiveTests
             var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
             var captureAt = now.AddMinutes(-1);
             var collectionId = CollectionIdGenerator.Next();
-            const string platformDatabase = PerformanceMonitor.Darling.Service.Targets.PostgresTargetProvider.ManagedMaintenanceDatabase;
-            await PlantAsync(connection, collectionId, captureAt, backendId: 1, pid: 7001, "psql", "rdsadmin", durationMs: 10_549 * 60_000L, ct, databaseName: platformDatabase);
-            await PlantAsync(connection, collectionId, captureAt, backendId: 2, pid: 7002, "psql", "rdsadmin", durationMs: 300 * 60_000L, ct, databaseName: platformDatabase);
+            await PlantAsync(connection, collectionId, captureAt, backendId: 1, pid: 7001, "psql", "rdsadmin", durationMs: 10_549 * 60_000L, ct, databaseName: "rdsadmin");
+            await PlantAsync(connection, collectionId, captureAt, backendId: 2, pid: 7002, "psql", "cloudsqladmin", durationMs: 300 * 60_000L, ct, databaseName: "cloudsqladmin");
             await PlantAsync(connection, collectionId, captureAt, backendId: 3, pid: 7003, "psql", "analyst", durationMs: 90 * 60_000L, ct, databaseName: "appdb");
             await PlantAsync(connection, collectionId, captureAt, backendId: 4, pid: 7004, "psql", "analyst", durationMs: 80 * 60_000L, ct, databaseName: null);
 
@@ -560,6 +559,60 @@ public sealed class PgLongRunningQueryExclusionLiveTests
             await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
                 await DeleteRowsAsync(cleanup, cleanupCt));
         }
+    }
+
+    /// <summary>#13388: a run that stored nothing after the capture ends the capture's sessions. A failed run and the capture's own run do not.</summary>
+    [Fact]
+    public async Task AQuietRunAfterTheCapture_LeavesNoSession_AndAFailedRunKeepsThem()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to a PostgreSQL connection string to run the live quiet-run test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        var bodySucceeded = false;
+        try
+        {
+            var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+            var captureAt = now.AddMinutes(-5);
+            await LogRunAsync(connection, captureAt.AddMinutes(-1), "SUCCESS", 0, ct);
+            await PlantAsync(connection, CollectionIdGenerator.Next(), captureAt, backendId: 1, pid: 7001, "psql", "analyst", durationMs: 90 * 60_000L, ct);
+            await LogRunAsync(connection, captureAt.AddSeconds(1), "SUCCESS", 1, ct);
+            await LogRunAsync(connection, captureAt.AddMinutes(1), "ERROR", 0, ct);
+            Assert.Single((await ReadAsync(postgres, now, LongRunningQueryExclusions.None, limit: 5, ct)).Sessions);
+
+            await LogRunAsync(connection, captureAt.AddMinutes(2), "SUCCESS", 0, ct);
+            Assert.Empty((await ReadAsync(postgres, now, LongRunningQueryExclusions.None, limit: 5, ct)).Sessions);
+
+            /* A later capture with a session is current again. */
+            await PlantAsync(connection, CollectionIdGenerator.Next(), captureAt.AddMinutes(3), backendId: 2, pid: 7002, "psql", "analyst", durationMs: 60 * 60_000L, ct);
+            Assert.Equal(2, Assert.Single((await ReadAsync(postgres, now, LongRunningQueryExclusions.None, limit: 5, ct)).Sessions).BackendId);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    private static async Task LogRunAsync(NpgsqlConnection connection, DateTime at, string status, int rows, CancellationToken ct)
+    {
+        using var command = new NpgsqlCommand(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, 'pg_session_states', $4, 12, $5, $6)", connection);
+        command.Parameters.AddWithValue(CollectionIdGenerator.Next());
+        command.Parameters.AddWithValue(ServerId);
+        command.Parameters.AddWithValue(ServerName);
+        command.Parameters.AddWithValue(at);
+        command.Parameters.AddWithValue(status);
+        command.Parameters.AddWithValue(rows);
+        await command.ExecuteNonQueryAsync(ct);
     }
 
     /// <summary>The host's call, verbatim: the five-argument builder over the reader's three column
@@ -613,7 +666,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $10, $7, $8, NULL,
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        using var command = new NpgsqlCommand($"DELETE FROM pg_session_states WHERE server_id = {ServerId}", connection);
+        using var command = new NpgsqlCommand($"DELETE FROM pg_session_states WHERE server_id = {ServerId}; DELETE FROM collection_log WHERE server_id = {ServerId}", connection);
         await command.ExecuteNonQueryAsync(ct);
     }
 }

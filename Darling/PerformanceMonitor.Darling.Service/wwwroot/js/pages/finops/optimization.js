@@ -13,9 +13,10 @@
 
 import { VIZ } from "../../panels.js";
 import { planColumn } from "../plan-viewer.js";
-import { el, mount, loadingStrip, emptyStrip, dataClaimStrip, captionStrip, noticeStrip, readErrorStrip, errorStrip, readTool, applyFormat } from "../../util.js";
+import { el, mount, loadingStrip, emptyStrip, dataClaimStrip, captionStrip, noticeStrip, readErrorStrip, errorStrip, readTool, applyFormat, textNotStored } from "../../util.js";
 import { gatedEmptyStrip, gatedSections } from "./gate.js";
 import { finopsWindowControl } from "./window.js";
+import { checkLines, checkedTable, displayRow } from "./recommendations.js";
 
 // The default window.
 const HOURS = 24;
@@ -48,19 +49,19 @@ export const WAIT_COLUMNS = [
   { key: "pct_of_total", label: "% of total", format: "num1" },
   { key: "top_wait_type", label: "Top wait type" },
   { key: "top_wait_time_ms", label: "Top wait", format: "ms" },
-  { key: "est_cost_usd", label: "Est. cost share ($)", format: "num2" },
+  { key: "est_cost_usd", label: "Est. Cost ($)", format: "num2" },
 ];
 
-const QUERY_COLUMNS = [
+export const QUERY_COLUMNS = [
   { key: "database_name", label: "Database", name: true },
-  { key: "query_preview", label: "Query preview", valueList: false },
+  { key: "query_preview", label: "Query preview", valueList: false, blankNote: textNotStored },
   { key: "total_cpu_ms", label: "Total CPU", format: "ms" },
-  { key: "avg_cpu_ms_per_exec", label: "Avg CPU/exec (ms)", format: "num2" },
+  { key: "avg_cpu_ms_per_exec", label: "CPU/exec (ms)", format: "num2" },
   { key: "total_reads", label: "Total reads", format: "int" },
-  { key: "avg_reads_per_exec", label: "Avg reads/exec", format: "int" },
+  { key: "avg_reads_per_exec", label: "Reads/exec", format: "avgreads" },
   { key: "executions", label: "Executions", format: "int" },
   { key: "has_plan", label: "Has plan", format: "bool" },
-  { key: "est_cost_usd", label: "Est. cost share ($)", format: "num2" },
+  { key: "est_cost_usd", label: "Est. Cost ($)", format: "num2" },
 ];
 
 export const GRANT_COLUMNS = [
@@ -115,10 +116,11 @@ export function capitalize(text) {
 }
 
 export function costLine(data) {
-  const hours = data.hours_back ?? HOURS;
-  return data.monthly_cost_usd != null
-    ? "Est. cost shares split the server's $" + applyFormat("num2", data.monthly_cost_usd) + " monthly cost pro-rated to this window (" + hours + " hours); they are an attribution, not a measured cost."
-    : capitalize(data.cost_reason ?? "monthly cost not set") + ", so Est. cost share is blank.";
+  if (data.monthly_cost_usd == null) return capitalize(data.cost_reason ?? "monthly cost not set") + ", so Est. cost share is blank.";
+  const start = (data.expensive_queries || {}).cost_start;
+  return "Est. cost is an attribution of the server's $" + applyFormat("num2", data.monthly_cost_usd) + " monthly cost, not a measured cost. "
+    + "The wait categories split the cost of this window (" + (data.hours_back ?? HOURS) + " hours)."
+    + (start ? " An expensive query's cost is its share of the CPU of all queries, listed or not, since " + applyFormat("time", start) + " (local time); a gap in the collection after that still counts." : "");
 }
 
 // One section: a heading, then the table, the empty strip or the notice, by the section's own status.
@@ -153,6 +155,14 @@ export const tab = {
         if (res.kind === "error") return mount(body, readErrorStrip(res.message));
         if (res.kind === "empty") return mount(body, gatedEmptyStrip(res, ctx));
         const data = gatedSections(res.data || {}, ctx);
+        /* #12842: an Aurora or RDS PostgreSQL target has one section, with fixed windows, so the page has no picker. */
+        const aws = data.aws_cost;
+        if (aws) {
+          root.removeChild(win.node);
+          const checks = aws.checks || [];
+          const rows = (aws.recommendations || []).map((r) => displayRow(r, true));
+          return mount(body, el("div", { class: "finops-section" }, [el("h3", { text: "AWS Cost" }), ...checkLines(checks), ...checkedTable(checks, rows)]));
+        }
         mount(body, [
           noticeStrip(costLine(data)),
           sectionView("Idle Databases", data.idle_databases, IDLE_COLUMNS, "No idle databases detected", idleNotice),

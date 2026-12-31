@@ -10,6 +10,7 @@ using System;
 using System.Globalization;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Notifications;
 using PerformanceMonitor.Ui;
 using Xunit;
 
@@ -54,7 +55,7 @@ public sealed class ViewerAlertRowClockTests : IDisposable
 
     private static DateTime Utc(int y, int mo, int d, int h, int mi) => new(y, mo, d, h, mi, 0, DateTimeKind.Unspecified);
 
-    private static ViewerAlertRow Alert(DateTime alertTimeUtc, ServerClock? clock) => new()
+    private static ViewerAlertRow Alert(DateTime alertTimeUtc, ServerClock? clock, string? contextJson = null) => new()
     {
         AlertTime = alertTimeUtc,
         ServerId = 1,
@@ -65,6 +66,7 @@ public sealed class ViewerAlertRowClockTests : IDisposable
         NotificationType = "tray",
         Muted = false,
         Clock = clock,
+        ContextJson = contextJson,
     };
 
     private static ManagedServerListItem Server(DateTime collectedUtc, ServerClock? clock) =>
@@ -148,5 +150,22 @@ public sealed class ViewerAlertRowClockTests : IDisposable
                 ViewerTimeHelper.FormatForDisplay(instant, ViewerTimeHelper.CurrentDisplayZone(), "yyyy-MM-dd HH:mm:ss"),
                 ViewerTimeHelper.FormatForDisplay(instant, "yyyy-MM-dd HH:mm:ss"));
         }
+    }
+
+    /// <summary>
+    /// #13802: Newest Sample reads on the clock of the Time column beside it, whose zone its heading names, and carries no "UTC".
+    /// </summary>
+    [Fact]
+    public void NewestSample_ReadsOnTheClockOfTheTimeColumn()
+    {
+        var row = Alert(Utc(2026, 7, 1, 15, 45), Eastern, AlertContextSerializer.Serialize(new AlertContext
+        {
+            NewestSample = new AlertNewestSample("CPU", new DateTime(2026, 7, 1, 15, 43, 29, DateTimeKind.Utc), TimeSpan.FromSeconds(320)),
+        }));
+
+        ViewerTimeHelper.CurrentDisplayMode = TimeDisplayMode.ServerTime;
+        Assert.Equal("Newest CPU sample: 11:43:29, 5m 20s old", row.NewestSampleDisplay);
+        ViewerTimeHelper.CurrentDisplayMode = TimeDisplayMode.UTC;
+        Assert.Equal("Newest CPU sample: 15:43:29, 5m 20s old", row.NewestSampleDisplay);
     }
 }

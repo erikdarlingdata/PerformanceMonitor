@@ -118,6 +118,8 @@ if (scenario === "crosshair") {
   out.at12Text = readoutTexts(drawn.node);
   out.reportsSeries = strips.buildStrips({ ...reads, blocking: data({ source: "blocked-process-report", trend: [{ time: iso(12), count: 3 }] }) })
     .find((s) => s.key === "blocking").series.map((s) => s.label);
+  out.bothSeries = strips.buildStrips({ ...reads, blocking: data({ source: "blocked-process-report and DMV snapshot", trend: [{ time: iso(12), count: 3 }] }) })
+    .find((s) => s.key === "blocking").series.map((s) => s.label);
 } else if (scenario === "zoom") {
   const built = strips.buildStrips(reads);
   let zoomed = null;
@@ -266,6 +268,8 @@ if (scenario === "crosshair") {
     notes: find(root, (n) => n.attrs.class === "strip-baseline-note").length,
   });
   out.whilePending = stats(body);
+  /* #13120: a refresh fills the strips off the page and swaps them in a frame later, and the baseline can answer in between. */
+  find(body, (n) => n.className === "chart overview-strips-host").forEach((n) => { n.isConnected = false; });
   releaseBaseline();
   await new Promise((r) => setTimeout(r, 50));
   out.afterBaseline = stats(body);
@@ -275,6 +279,14 @@ if (scenario === "crosshair") {
   strips.fillOverviewStrips(body2, "A", { hours: 1, label: "1h", signal: null });
   await new Promise((r) => setTimeout(r, 50));
   out.afterFailure = stats(body2);
+} else if (scenario === "order") {
+  const drawn = strips.drawStrips(strips.buildStrips(reads), domain, 1000, null);
+  const stripNode = (key) => find(drawn.node, (n) => n.attrs["data-strip"] === key)[0];
+  out.cpuStrokes = [...new Set(find(stripNode("cpu"), (n) => n.tag === "polyline").map((n) => n.attrs.stroke))];
+  const keys = (key) => find(stripNode(key), (n) => n.attrs.class === "strip-key").map((n) => ({ text: n.textContent, style: n.attrs.style }));
+  out.cpuKeys = keys("cpu");
+  out.blockingKeys = keys("blocking");
+  out.waitKeys = keys("waits");
 } else if (scenario === "waitsaxis") {
   /* the waits sample runs 100..220 ms/sec; the strip's lower axis label must be 0, not the series minimum */
   const drawn = strips.drawStrips(strips.buildStrips(reads), domain, 1000, null);
@@ -444,6 +456,13 @@ if (scenario === "crosshair") {
   out.waits = { lines: find(g("waits"), (n) => n.tag === "polyline").length, text: none_("waits") };
   out.blocking = { bars: find(g("blocking"), (n) => n.tag === "rect").length, text: none_("blocking") };
   out.memoryLines = find(g("memory"), (n) => n.tag === "polyline").length;
+} else if (scenario === "lostevents") {
+  /* #14176: both reads found nothing over a range the collector watched whole, and the blocking read's ring buffer lost events. */
+  const clear = (loss) => ({ kind: "empty", status: "empty", message: "Nothing in this window.", hints: { window_state: "all_clear", ...(loss ? { ring_buffer_loss: loss } : {}) } });
+  const noteOf = (blocking, deadlocks) => strips.buildStrips({ ...reads, blocking, deadlocks }).find((s) => s.key === "blocking").note;
+  out.clean = noteOf(clear(), clear());
+  out.lossy = noteOf(clear({ evicted_events: 3, dropped_events: 0 }), clear());
+  out.deadlocksLossy = noteOf(clear(), clear({ evicted_events: 3, dropped_events: 0 }));
 } else if (scenario === "failedread") {
   /* #7921: the blocking strip has two reads. When one fails and the other answers points, the strip draws the points and says in its header
      which read failed, so the missing series is not read as "no blocking". With both answering there is no such note. */

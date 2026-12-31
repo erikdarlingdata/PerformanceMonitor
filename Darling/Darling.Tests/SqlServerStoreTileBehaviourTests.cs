@@ -437,6 +437,81 @@ public sealed class SqlServerStoreTileBehaviourTests
         }
     }
 
+    /// <summary>#13567: STEADY waits 500 ms/sec in all four hours, BURST waits 900 in the last one only. Over the window
+    /// STEADY adds up to more, in the hour that fired BURST does, so the anomaly names BURST first.</summary>
+    [Fact]
+    public async Task Waits_TheLeadingContributorIsThatOfTheHourThatFired()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the live tile-behaviour test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        const int serverId = -4172_15;
+        const string serverName = "sqlstore-tile-waits-contrib-e2e";
+        const string insertWait =
+            "INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_waiting_tasks, delta_wait_time_ms) VALUES ($1, $2, $3, $4, $5, $6, $7)";
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await CleanupWaitsAsync(connection, serverId, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        var bodySucceeded = false;
+        try
+        {
+            var id = 950_000L;
+            for (var week = 1; week <= 21; week++)
+            {
+                foreach (var hourOffset in new[] { 0, 1 })
+                {
+                    for (var i = 0; i < 12; i++)
+                    {
+                        var at = TruncateToSeconds(T.AddDays(-7 * week).AddHours(hourOffset).AddMinutes(5 * i));
+                        await InsertAsync(connection, insertWait, id++, at, serverId, serverName, "TILE_TEST_STEADY", 10L, 30000L * (1 + i % 3));
+                    }
+                }
+            }
+
+            for (var i = 0; i < 48; i++)
+            {
+                var at = TruncateToSeconds(T.AddMinutes(5 * i));
+                await InsertAsync(connection, insertWait, id++, at, serverId, serverName, "TILE_TEST_STEADY", 10L, 500L * 300);
+                if (i >= 36)
+                    await InsertAsync(connection, insertWait, id++, at, serverId, serverName, "TILE_TEST_BURST", 10L, 900L * 300);
+            }
+
+            await TimescaleSupport.EnsureBaselineFallbackViewsAsync(connection, null, ct);
+            var detector = new PgAnomalyDetector(postgres, new PgBaselineProvider(postgres));
+            var facts = await detector.DetectAnomaliesAsync(new AnalysisContext
+            {
+                ServerId = serverId,
+                ServerName = serverName,
+                TimeRangeStart = T,
+                TimeRangeEnd = T.AddHours(4),
+                ServerUtcOffset = TimeSpan.Zero
+            });
+            var fact = Assert.Single(facts, f => f.Key == "ANOMALY_WAIT_PROFILE");
+
+            Assert.Equal(13.0, fact.Metadata["tile_local_hour"]);
+            var leading = fact.Metadata.Where(m => m.Key.StartsWith("contrib_", StringComparison.Ordinal)).MaxBy(m => m.Value);
+            Assert.Equal("contrib_TILE_TEST_BURST", leading.Key);
+            Assert.Equal(12 * 900.0 * 300, leading.Value);
+            Assert.Equal(12 * 500.0 * 300, fact.Metadata["contrib_TILE_TEST_STEADY"]);
+            Assert.Equal((48 * 500.0 + 12 * 900.0) * 300, fact.Metadata["total_wait_ms"]); // the whole window's
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await CleanupWaitsAsync(cleanup, serverId, cleanupCt);
+                await DropBaselineFallbackViewsAsync(cleanup, cleanupCt);
+            });
+        }
+    }
+
     // ───────────────────────── shared helpers ─────────────────────────
 
     /// <summary>The 21-Wednesday CPU baseline's population stddev for the deterministic pseudo-noise shape

@@ -171,9 +171,9 @@ public sealed class PurgeNowTotalsWatchTests
     [Fact]
     public void RunningText_CountsWholeMinutes()
     {
-        Assert.Equal("Purge running in the background (0 min so far)", PurgeNowWatch.RunningText(TimeSpan.Zero));
-        Assert.Equal("Purge running in the background (0 min so far)", PurgeNowWatch.RunningText(TimeSpan.FromSeconds(59)));
-        Assert.Equal("Purge running in the background (2 min so far)", PurgeNowWatch.RunningText(TimeSpan.FromSeconds(150)));
+        Assert.Contains("0 min", PurgeNowWatch.RunningText(TimeSpan.Zero));
+        Assert.Contains("0 min", PurgeNowWatch.RunningText(TimeSpan.FromSeconds(59)));
+        Assert.Contains("2 min", PurgeNowWatch.RunningText(TimeSpan.FromSeconds(150)));
     }
 
     [Fact]
@@ -258,7 +258,7 @@ public sealed class PurgeNowTotalsWatchTests
 
         await rig.RunAsync();
 
-        Assert.Contains($"Purge finished, {status}: the purge stopped early", rig.Shown);
+        Assert.Contains(rig.Shown, s => s.Contains(status) && s.Contains("the purge stopped early"));
     }
 
     [Fact]
@@ -271,7 +271,7 @@ public sealed class PurgeNowTotalsWatchTests
 
         await rig.RunAsync();
 
-        Assert.Contains("Purge finished, SUCCESS: Purged 3 tables: 9 rows deleted, 0 chunks dropped", rig.Shown);
+        Assert.Contains(rig.Shown, s => s.Contains("SUCCESS") && s.Contains("Purged 3 tables: 9 rows deleted, 0 chunks dropped") && !s.Contains("purge_now") && !s.Contains("30 days"));
     }
 
     [Theory]

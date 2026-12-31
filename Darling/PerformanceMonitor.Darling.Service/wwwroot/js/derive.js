@@ -32,6 +32,9 @@ export function isScalar(value) {
   return value === null || typeof value !== "object";
 }
 
+/** False for a reply key that describes the read and is no figure, so the composer does not offer it (#13244). */
+export const isFigureKey = (key) => key !== "range_start_held" && key !== "first_sample_utc" && key !== "last_sample_utc" && key !== "window_start_utc" && key !== "window_end_utc";
+
 /** snake_case / lower_case key -> a Title Case label ("wait_type" -> "Wait Type"). */
 export function humanizeKey(key) {
   return String(key == null ? "" : key)
@@ -44,7 +47,7 @@ export function humanizeKey(key) {
 /**
  * Guess a FORMATTERS registry key (util.js) for a column from its NAME and a sample VALUE. A concrete
  * value wins first (a boolean is bool, an ISO string is time, any other string is text — a non-numeric string
- * can't take a numeric formatter); otherwise the name's unit suffix decides (ms / mb / pct), then a number
+ * can't take a numeric formatter); otherwise the name's unit suffix decides (ms / mb / pct / average reads), then a number
  * falls back to int (whole) or num1 (fractional), and finally a count/id name hint or plain text.
  */
 export function inferFormat(key, value) {
@@ -60,6 +63,7 @@ export function inferFormat(key, value) {
   if (/(pct|percent)/.test(k)) return "pct";
   if (k.endsWith("_enabled") || /^(is_|has_|can_|are_)/.test(k)) return "bool";
   if (k.endsWith("_at") || k.endsWith("_date") || k.startsWith("last_")) return "time";
+  if (/^avg_.*reads/.test(k)) return "avgreads";
   if (typeof value === "number") return Number.isInteger(value) ? "int" : "num1";
   if (/(_id$|_count$|count|_runs$|tasks)/.test(k)) return "int";
   return "text";
@@ -93,11 +97,11 @@ export function deriveColumns(rows) {
     .map((k) => ({ key: k, label: humanizeKey(k), format: inferFormat(k, first[k]) }));
 }
 
-/** Derive stat tiles from a flat top-level object — every scalar top-level key. */
+/** Derive stat tiles from a flat top-level object — every scalar top-level key that is a figure (isFigureKey). */
 export function deriveStats(data) {
   if (!data || typeof data !== "object" || Array.isArray(data)) return [];
   return Object.entries(data)
-    .filter(([, v]) => isScalar(v))
+    .filter(([k, v]) => isScalar(v) && isFigureKey(k))
     .map(([k, v]) => ({ key: k, label: humanizeKey(k), format: inferFormat(k, v) }));
 }
 

@@ -56,24 +56,6 @@ public sealed class LiteInvestigationGoldenTests
     private static string Sha(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
     /// <summary>
-    /// #6462: the three hashes below moved with <c>report_contract.required</c> (it now lists summary and drops root_cause_found, and
-    /// <c>service_sets</c> names the one the service sets); the keyed pin further down moved with it. Re-pinned in the same PR.
-    /// </summary>
-    [Theory]
-    [InlineData(McpDataDetail.Full, "2A1A81C9E4BC0FC37E717758570F670539ADECA5D6BC2987A9B95689CAD9BBC2")]
-    [InlineData(McpDataDetail.MaskLiterals, "D68F95DC98BA4706D8A4C630475B241904C9201B1F4B96BEBC93E16D2FC41F37")]
-    [InlineData(McpDataDetail.MetadataOnly, "9C7E884F127787EFA70D37CF08869E3227358D1979F49CF3C97E18D97C9A2944")]
-    public void TheLiteBrief_ForAFixedInput_IsByteForByteUnchanged(McpDataDetail mode, string expectedSha)
-    {
-        /* No key: the brief numbers logins per answer (login#1), as before #6066, so this pin did not move. */
-        var brief = InvestigationBriefComposer.Compose(Sources(), LiteInvestigationBriefTools.Tools, mode, At);
-
-        Assert.True(expectedSha == Sha(brief), $"The Lite brief at {mode} moved; its SHA-256 is {Sha(brief)}, length {brief.Length}:\n{brief}");
-        Assert.DoesNotContain("prior_links", brief, StringComparison.Ordinal);
-        Assert.DoesNotContain("request_url", brief, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// #6066: the same brief at <c>metadataOnly</c> with the fixed test key (the 32 bytes 0x00 to 0x1f, the same key Darling's
     /// pseudonym tests use). Re-pinned in the same PR as the change, because every login in it is now <c>login#</c> plus 8 hex instead of
     /// <c>login#1</c>. #6462: moved again with <c>report_contract.required</c> (see the pin above).

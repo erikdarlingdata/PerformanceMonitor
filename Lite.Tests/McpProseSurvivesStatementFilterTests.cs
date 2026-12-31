@@ -8,6 +8,7 @@
 
 using System.Linq;
 using Darling.Tests;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using Xunit;
 
@@ -18,6 +19,7 @@ namespace Lite.Tests;
 /// the withheld marker. A tool guide is prose the product wrote, so a guide the judge names is a wording defect
 /// caught here, not a leak caught on a store. Darling's twin is <c>Darling.Tests/McpProseSurvivesStatementFilterTests</c>.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpProseSurvivesStatementFilterTests
 {
     /// <summary>Every served tool's guide tail, discovered from the served list and not a hand-kept roster, comes
@@ -35,6 +37,19 @@ public sealed class McpProseSurvivesStatementFilterTests
             .Select(t => t.Name + " (" + t.Verdict + ")")
             .ToList();
         Assert.True(withheld.Count == 0, "guide tail(s) the statement filter withholds: " + string.Join(", ", withheld));
+    }
+
+    /// <summary>#13371: the missing-grant notes Lite stores and serves. Both still name the server role.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheMissingGrantNotes_AreNotNamed(bool azure)
+    {
+        var note = azure
+            ? new AzureDatabaseGrantMissingException("Sales", "pm", "pm").Message
+            : IdentityCapacityCollector.SkipReasonText(IdentityCapacityCollector.SkipNoViewDefinition)!;
+        Assert.Contains("##MS_DefinitionReader##", note, System.StringComparison.Ordinal);
+        Assert.Same(note, SensitiveStatements.Text(note));
     }
 
     /// <summary>#10822: the shared test judge is a copy of the production check with a longer timeout, and a copy can

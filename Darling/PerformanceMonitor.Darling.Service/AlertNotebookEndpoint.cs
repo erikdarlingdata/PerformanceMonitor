@@ -266,6 +266,8 @@ internal static partial class AlertNotebookEndpoint
                 {
                     LeaveOutServerCells(cells, notes, explain: !scopeReadFailed);
                 }
+
+                EndSnapshotCellsAtTheAlert(cells, DarlingTriageEndpoint.AlertAsOf(anchor, now));
             }
 
             var body = new JsonObject
@@ -409,7 +411,7 @@ internal static partial class AlertNotebookEndpoint
             var (authored, kind) = resolvedAuthored.Value;
             var windowStart = windowEnd - AuthoredLookback(trimmedMetric!);
             var authoredContext = ShouldPrefetch(authored, kind)
-                ? await PrefetchAsync(kind, trimmedMetric!, serverId, anchor, postgres, analysis, logger, notes, ct)
+                ? await PrefetchAsync(kind, trimmedMetric!, serverId, anchor, postgres, analysis, logger, notes, matchedIncident?.Database, ct)
                 : AuthoredContext.Empty;
 
             /* #8323: a context template also learns the resolved server's engine, so the High CPU template emits that
@@ -437,7 +439,7 @@ internal static partial class AlertNotebookEndpoint
            through their context (#8323's pattern): a PostgreSQL target gets the PostgreSQL cells and no SQL Server read, an
            engine that cannot be resolved gets both. Only these metrics pay the registry read; a SQL Server target's cells
            are exactly what they were.
-           #8555: the CPU Resolved notebook does the same, so a SQL Server target has no Instance CPU (Performance Insights) cell
+           #8555: the CPU Resolved notebook does the same, so a SQL Server target has no Instance CPU cell
            and a PostgreSQL target has no SQL Server CPU read. */
         var resolvedFiring = trimmedMetric is null ? null : ResolvedMetricOf(trimmedMetric);
         var enginePickedMetric = EnginePickedResolutionMetric(resolvedFiring);
@@ -615,6 +617,27 @@ internal static partial class AlertNotebookEndpoint
             ["viz"] = ReadVizFor(section.Read),
             ["title"] = section.Title,
         };
+    }
+
+    /// <summary>Gives every cell of a <see cref="DarlingTriageEndpoint.SnapshotReads"/> read the firing's own time as its
+    /// <c>as_of</c>, whichever template built the cell.</summary>
+    private static void EndSnapshotCellsAtTheAlert(JsonArray cells, string? alertAsOf)
+    {
+        foreach (var cell in cells)
+        {
+            if (cell?["read"] is not JsonValue read
+                || !DarlingTriageEndpoint.SnapshotReads.Contains(read.GetValue<string>())
+                || cell["params"] is not JsonObject parameters)
+            {
+                continue;
+            }
+
+            parameters.Remove("as_of");
+            if (alertAsOf is not null)
+            {
+                parameters["as_of"] = alertAsOf;
+            }
+        }
     }
 
     /// <summary>The fixed limit a mechanical read cell gets when its <see cref="DarlingTriageEndpoint.TriageSection"/>
@@ -835,7 +858,7 @@ internal static partial class AlertNotebookEndpoint
         AuthoredContextKind kind, string metric, int? serverId, DateTime anchor,
         NpgsqlDataSource postgres, DarlingAnalysisService analysis, CancellationToken ct)
     {
-        return await PrefetchAsync(kind, metric, serverId, anchor, postgres, analysis, logger: null, notes: null, ct);
+        return await PrefetchAsync(kind, metric, serverId, anchor, postgres, analysis, logger: null, notes: null, database: null, ct);
     }
 
     /// <summary>The full pre-fetch, with the optional logger/notes the endpoint's call site passes so a store
@@ -844,7 +867,7 @@ internal static partial class AlertNotebookEndpoint
     internal static async Task<AuthoredContext> PrefetchAsync(
         AuthoredContextKind kind, string metric, int? serverId, DateTime anchor,
         NpgsqlDataSource postgres, DarlingAnalysisService analysis,
-        ILogger? logger, JsonArray? notes, CancellationToken ct)
+        ILogger? logger, JsonArray? notes, string? database, CancellationToken ct)
     {
         Interlocked.Increment(ref s_prefetchCallsForTest);
 
@@ -857,7 +880,7 @@ internal static partial class AlertNotebookEndpoint
                 return await PrefetchCustomRuleAsync(metric, postgres, logger, notes, ct);
 
             case AuthoredContextKind.AnalysisFinding:
-                return await PrefetchAnalysisFindingAsync(metric, serverId, anchor, analysis, logger, notes, ct);
+                return await PrefetchAnalysisFindingAsync(metric, serverId, anchor, analysis, logger, notes, database, ct);
 
             default:
                 return AuthoredContext.Empty;
@@ -905,7 +928,7 @@ internal static partial class AlertNotebookEndpoint
     /// past retention, muted, or the parse itself failed) is an honest missing context.</summary>
     private static async Task<AuthoredContext> PrefetchAnalysisFindingAsync(
         string metric, int? serverId, DateTime anchor, DarlingAnalysisService analysis,
-        ILogger? logger, JsonArray? notes, CancellationToken ct)
+        ILogger? logger, JsonArray? notes, string? database, CancellationToken ct)
     {
         var openBracket = metric.LastIndexOf('[');
         var closeBracket = metric.LastIndexOf(']');
@@ -922,7 +945,7 @@ internal static partial class AlertNotebookEndpoint
         try
         {
             var findings = await analysis.GetRecentFindingsAsync(serverId.Value, hoursBack: 24, limit: 200, asOfUtc: anchor, ct);
-            var match = PickFindingByHash(findings, hash8);
+            var match = PickFindingByHash(findings, hash8, database);
 
             return match is null
                 ? AuthoredContext.Empty with { FindingMissing = true }
@@ -944,10 +967,17 @@ internal static partial class AlertNotebookEndpoint
     /// starts with all of <paramref name="hash8"/> (ordinal), skipping any finding with no hash at all — the
     /// same first-match rule <see cref="PrefetchAnalysisFindingAsync"/> always used, unchanged. Two findings
     /// sharing a shorter prefix but differing at the 8th character are never confused, because the compare is
-    /// always all 8 characters.</summary>
-    internal static AnalysisFinding? PickFindingByHash(IEnumerable<AnalysisFinding> findings, string hash8) =>
-        findings.FirstOrDefault(f =>
-            !string.IsNullOrEmpty(f.StoryPathHash) && f.StoryPathHash.StartsWith(hash8, StringComparison.Ordinal));
+    /// always all 8 characters. A match in <paramref name="database"/>, the alert's own, goes first: one statement that piles up
+    /// in two databases has one hash (#13710), so a pile-up of another database is no match. Another finding's own database can differ
+    /// from its incident's, so that finding still matches.</summary>
+    internal static AnalysisFinding? PickFindingByHash(IEnumerable<AnalysisFinding> findings, string hash8, string? database = null)
+    {
+        var matches = findings
+            .Where(f => !string.IsNullOrEmpty(f.StoryPathHash) && f.StoryPathHash.StartsWith(hash8, StringComparison.Ordinal))
+            .ToList();
+        return (string.IsNullOrEmpty(database) ? null : matches.FirstOrDefault(f => f.DatabaseName == database))
+            ?? matches.FirstOrDefault(f => string.IsNullOrEmpty(database) || f.RootFactKey != SameStatementPileupDetector.RootFactKey);
+    }
 
     /// <summary>Authored-template reads that declare no <c>limit</c> param (their budget is the bucket count).
     /// <see cref="AuthoredReadCell"/> must not force one on them, or <c>ValidateReadPanelSpec</c> rejects it (#4223).</summary>
@@ -967,9 +997,7 @@ internal static partial class AlertNotebookEndpoint
         "get_top_queries_by_cpu",
         "get_top_procedures_by_cpu",
         "get_cpu_scheduler_pressure",
-        /* #4223: get_collection_health and get_running_jobs declare only PServer() — no hours/limit/as_of at
-           all — so ServerOnlyReadCell never adds a limit param and this exemption applies here too, even
-           though neither is a trend read. */
+        /* #4223: get_collection_health declares only the server, get_running_jobs the server and as_of. Neither has a limit. */
         "get_collection_health",
         "get_running_jobs",
         /* #4223 (dev merge): none of the three PostgreSQL primary reads declare a 'limit' param (PServer/PHours/
@@ -1530,6 +1558,8 @@ internal static partial class AlertNotebookEndpoint
             ["server_name"] = row.ServerName,
             ["metric_name"] = row.MetricName,
             ["current_value"] = row.CurrentValue,
+            ["current_value_text"] = AlertContextSerializer.FormatHistoryValue(row.MetricName, row.CurrentValue, row.ContextJson),
+            ["threshold_value_text"] = AlertContextSerializer.FormatHistoryValue(row.MetricName, row.ThresholdValue, row.ContextJson),
             ["threshold_value"] = row.ThresholdValue,
             /* The flag get_alert_history carries: a row whose alert reports a state, not a measurement (a resolution, Database State,
                Agent Not Running), so its stored 0 is not a reading and the header shows the dash Alert History shows for it. */

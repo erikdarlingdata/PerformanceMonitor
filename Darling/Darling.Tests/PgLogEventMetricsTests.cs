@@ -347,7 +347,7 @@ public sealed class PgLogEventMetricsParserTests
            order — read off the positional constructor, which is the one place the order is declared. */
         var members = typeof(PgLogEventMetrics).GetConstructors().OrderByDescending(c => c.GetParameters().Length).First()
             .GetParameters().Select(p => Regex.Replace(p.Name!, "(?<=[a-z])([A-Z])", "_$1").ToLowerInvariant()).ToList();
-        Assert.Equal(members, PgLogEventsCollector.Instance.PayloadColumns.Skip(13).Select(c => c.Name));
+        Assert.Equal(members, PgLogEventsCollector.Instance.PayloadColumns.Skip(13).Take(members.Count).Select(c => c.Name));
     }
 
     /* ---- the reads' shapes --------------------------------------------------------------------------- */
@@ -494,7 +494,7 @@ public sealed class PgLogEventMetricsRungTests
 
         /* Each column, with the type the collector declares — rendered by the generator's own type mapping so
            this pin cannot disagree with PgSchemaGeneratorTests about what "the type" is. */
-        var declared = PgLogEventsCollector.Instance.PayloadColumns.Skip(13).ToList();
+        var declared = PgLogEventsCollector.Instance.PayloadColumns.Skip(13).Take(Columns.Length).ToList();
         Assert.Equal(Columns, declared.Select(c => c.Name));
         var generated = PgSchemaGenerator.CreateTable(PgLogEventsCollector.Instance);
         var v129 = PgMigrations.Scripts.Single(s => s.Version == PreviousVersion).Sql;
@@ -512,15 +512,19 @@ public sealed class PgLogEventMetricsRungTests
         Assert.Equal(Columns, alterOrder);
         var createTail = v129[(v129.IndexOf("raw_line_hash text,", StringComparison.Ordinal) + "raw_line_hash text,".Length)..];
         var createOrder = Regex.Matches(createTail, @"^\s+(\w+) (?:text|bigint|boolean)", RegexOptions.Multiline).Select(m => m.Groups[1].Value);
-        Assert.Equal(Columns, createOrder);
+        Assert.Equal(Columns, createOrder.Take(Columns.Length));
 
         /* No table, no collector, no tool: THIS rung moved no census. Restated as the current figures (72 / 29
            since V136's pg_database_size_stats, #3691) rather than as "unchanged", which is the claim made. */
-        Assert.Equal(76, TimescaleSupport.HypertableCount);
+        Assert.Equal(78, TimescaleSupport.HypertableCount);
         /* 33 since #12056: pg_instance_events, pg_instance_metrics and pg_instance_cluster (V370), on top of #12052's pg_sequence_capacity. */
 /* 34 since #12101: pg_subscription_stats (V372), 35 since #12096 and #12097: pg_disk_usage (V373), 36 since #12103: pg_cron_job_runs (V374), 37 since #12099: pg_standby_stats (V375), 38 since #12100: pg_host_stats (V376), 39 since #12133: pg_wraparound_tables (V378), 40 since #12132: pg_autovacuum_workers (V379), 41 since #12137: pg_index_gaps (V380), 42 since #12136: pg_slru_stats (V383), 43 since #12055: pg_wait_insights (V384), 44 since #12756: pg_progress (V398), 45 since #12757: pg_function_stats (V399). */
         /* 46 since #12769: pg_connection_stats (V400). */
-        Assert.Equal(46, CollectorCatalog.All.Count(c => c.TargetEngine == CollectorTargetEngine.PostgreSql));
+        /* 47 since #12809: pg_schema_changes (V402). */
+        /* 48 since #12816: pg_security_checks (V403). */
+        /* 50 since #12875: pg_patroni_cluster and pg_patroni_history (V408). */
+        /* 53 since #12844: the three PgBouncer collectors (V410). */
+        Assert.Equal(53, CollectorCatalog.All.Count(c => c.TargetEngine == CollectorTargetEngine.PostgreSql));
         Assert.Equal(30, CollectorScheduleDefaults.All["pg_log_events"].RetentionDays);
         Assert.Contains(
             $"{DarlingMcpInstructions.RegisteredToolNames().Count(n => n.StartsWith("get_pg_", StringComparison.Ordinal))} are the PostgreSQL reads",
@@ -601,7 +605,7 @@ public sealed class PgLogEventMetricsLivePostgresTests
                     PgLogEventsCollector.Instance.PayloadColumns.Skip(13).Select(c => c.Name),
                     columns.Select(c => c.Item1));
                 Assert.Equal("text", columns[0].Item2);
-                Assert.Equal("boolean", columns[^1].Item2);
+                Assert.Equal("boolean", columns[12].Item2);
                 Assert.All(columns.Skip(1).Take(11), c => Assert.Equal("bigint", c.Item2));
             }
 

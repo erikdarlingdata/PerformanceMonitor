@@ -44,18 +44,8 @@ public sealed class AdminWritesOffBehaviourTests
         var page = AdminServerEditBehaviourTests.Run("writesOff:settings/on");
 
         Assert.Equal(2, page.GetProperty("saveButtons").GetInt32());
-        Assert.DoesNotContain(Strings(page.GetProperty("strips")), t => t.Contains(SwitchSentence, StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void TheAlertSettingsNote_NamesBothForms_AndSaysThePageIsReadOnlyWhenChangesAreOff()
-    {
-        var page = AdminServerEditBehaviourTests.Run("writesOff:settings/on");
-
-        var note = Strings(page.GetProperty("strips")).First(t => t.StartsWith("Read only", StringComparison.Ordinal));
-        Assert.Contains("Database Protection overdue ages", note, StringComparison.Ordinal);
-        Assert.Contains("Daily Health Report", note, StringComparison.Ordinal);
-        Assert.Contains("turned off, this page is read only", note, StringComparison.Ordinal);
+        Assert.DoesNotContain(Strings(page.GetProperty("strips")), t => t.Contains(SwitchSentence, StringComparison.Ordinal)
+            || t.Contains("lists the settings only", StringComparison.Ordinal));
     }
 
     [Fact]

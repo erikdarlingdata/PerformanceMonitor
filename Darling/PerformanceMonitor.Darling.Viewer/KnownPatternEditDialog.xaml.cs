@@ -40,7 +40,7 @@ public partial class KnownPatternEditDialog : Window
         InitializeComponent();
         _saver = new DialogSave(this, SaveButton, StatusText);
 
-        _servers = new List<ServerChoice> { new(null, "(any server)") };
+        _servers = new List<ServerChoice> { new(null, "All servers") };
         foreach (var (serverId, name) in servers)
         {
             _servers.Add(new ServerChoice(serverId, name));
@@ -71,7 +71,10 @@ public partial class KnownPatternEditDialog : Window
             TimeZoneBox.Text = existing.TimeZone ?? "";
             WindowBox.Text = existing.WindowMinutes.ToString(CultureInfo.InvariantCulture);
             NoteBox.Text = existing.Note;
-            ExpiresBox.Text = existing.ExpiresAtUtc is { } at ? at.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "";
+            ExpiresBox.Text = existing.ExpiresAtUtc is { } at
+                ? TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(at, DateTimeKind.Utc), ViewerTimeHelper.FleetWideZone())
+                    .ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+                : "";
         }
     }
 

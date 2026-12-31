@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -65,10 +66,10 @@ public sealed class ManageQueryTagsBehaviourTests
     {
         if (!TryRun("render", out var r)) return;
 
-        Assert.Equal(new[] { "Reports (2 hand, 1 rules)", "Batch<b> (0 hand, 0 rules)" }, Strings(r.GetProperty("tree")));
-        Assert.Equal(new[] { "hash 0xAB12 — every serverRemove", "object db<i>.dbo.proc1 — srv-gRemove" }, Strings(r.GetProperty("assignments")));
+        Assert.Equal(new[] { "Reports (2 hand, 1 rule)", "Batch<b> (0 hand, 0 rules)" }, Strings(r.GetProperty("tree")));
+        Assert.Equal(new[] { "hash 0xAB12 — all serversRemove", "object db<i>.dbo.proc1 — srv-gRemove" }, Strings(r.GetProperty("assignments")));
         Assert.Equal(new[] { "5", "6" }, Strings(r.GetProperty("rules")));
-        Assert.Contains("The tag map is current.", r.GetProperty("text").GetString());
+        Assert.Contains("Query tags are up to date.", r.GetProperty("text").GetString());
     }
 
     /// <summary>#12912: a cut hand assignment list is said on the page.</summary>
@@ -77,7 +78,7 @@ public sealed class ManageQueryTagsBehaviourTests
     {
         if (!TryRun("cutList", out var r)) return;
 
-        Assert.Contains("Only the first 2 hand assignments are listed.", r.GetProperty("text").GetString());
+        Assert.Contains("first 2", r.GetProperty("text").GetString());
     }
 
     [Fact]
@@ -132,6 +133,29 @@ public sealed class ManageQueryTagsBehaviourTests
         Assert.Equal("DELETE", call.GetProperty("method").GetString());
         Assert.Equal("db<i>", call.GetProperty("body").GetProperty("database_name").GetString());
         Assert.Equal(7, call.GetProperty("body").GetProperty("server_id").GetInt32());
+        Assert.Equal(2, call.GetProperty("body").GetProperty("assignment_id").GetInt32());
+
+        if (!TryRun("unassignMoved", out var moved)) return;
+        Assert.Contains("Moved meanwhile.", moved.GetProperty("text").GetString());
+        Assert.Equal(1, moved.GetProperty("reloads").GetInt32());
+    }
+
+    /// <summary>#13504: a rule test on PostgreSQL servers counts sessions, as the whole answer or beside the SQL Server part.</summary>
+    [Theory]
+    [InlineData("only", true, false)]
+    [InlineData("mixed", true, true)]
+    [InlineData("not_tested", false, true)]
+    public void TheRuleTest_DrawsThePostgresPart(string answer, bool tested, bool besideSqlServer)
+    {
+        if (!TryRun("ruleTestPostgres:" + answer, out var run)) return;
+        var text = run.GetProperty("text").GetString()!;
+        Assert.DoesNotContain("undefined", text, StringComparison.Ordinal);
+        Assert.Equal(besideSqlServer, text.Contains("SQL part.", StringComparison.Ordinal));
+        Assert.Equal(!tested, text.Contains("PG timed out.", StringComparison.Ordinal));
+        foreach (var fact in new[] { "9 sessions", "billing-api", "app<b>", "shop", "/cart", "11 samples" })
+        {
+            Assert.Equal(tested, text.Contains(fact, StringComparison.Ordinal));
+        }
     }
 
     [Fact]
@@ -153,10 +177,29 @@ public sealed class ManageQueryTagsBehaviourTests
         Assert.True(patch.GetProperty("body").GetProperty("enabled").GetBoolean());
 
         if (!TryRun("ruleTest", out var test)) return;
+        var withoutTag = test.GetProperty("withoutTag");
+        Assert.Equal(0, withoutTag.GetProperty("calls").GetInt32());
+        Assert.Contains("Pick the tag", withoutTag.GetProperty("text").GetString());
+        Assert.StartsWith("/api/query-tag-rules/test?field=text_tag", test.GetProperty("calls")[1].GetProperty("url").GetString());
         Assert.StartsWith("/api/query-tag-rules/test?field=application&pattern=rep", test.GetProperty("calls")[0].GetProperty("url").GetString());
         var text = test.GetProperty("text").GetString();
         Assert.Contains("12 keys examined, 5 matched: 3 would be tagged, 1 held by a hand assignment, 1 held by a higher rule.", text);
         Assert.Contains("would_tag: 0xAA (application = <script>x</script>)", text);
+    }
+
+    /// <summary>#13617: the figures of a rule test never stand beside a form that holds another rule by then.</summary>
+    [Fact]
+    public void ARuleTestResult_IsNotShown_OnceTheFormHoldsAnotherRule()
+    {
+        if (!TryRun("ruleTestChanged", out var r)) return;
+
+        Assert.Contains("12 keys", r.GetProperty("current").GetString());
+        foreach (var changed in new[] { "late", "edited" })
+        {
+            var text = r.GetProperty(changed).GetString();
+            Assert.NotEqual("", text);
+            Assert.DoesNotContain("12 keys", text);
+        }
     }
 
     /// <summary>#12968: a blank or non-whole priority is refused in the form, on Edit and on New.</summary>
@@ -175,16 +218,30 @@ public sealed class ManageQueryTagsBehaviourTests
     }
 
     [Fact]
-    public void ARuleOnAKnownServer_ShowsItsName_AnUnlistedIdFallsBackToServerN_AndANameLessCardShowsTheServerName()
+    public void ARuleOnAKnownServer_ShowsItsName_AnUnlistedIdReadsRemoved_AndANameLessCardShowsTheServerName()
     {
         if (!TryRun("ruleServerNames", out var r)) return;
 
         var rules = Strings(r.GetProperty("rules"));
         Assert.Contains("(Server G)", rules[1]);
         Assert.DoesNotContain("server 7", rules[1]);
-        Assert.Contains("(server 99)", rules[2]);
+        Assert.Contains("(server 99 (removed))", rules[2]);
         Assert.Contains("(srv-i)", rules[3]);
-        Assert.Equal(new[] { "Every server", "Server G", "Server H", "srv-i" }, Strings(r.GetProperty("options")));
+        Assert.Equal(new[] { "All servers", "Server G", "Server H", "srv-i" }, Strings(r.GetProperty("options")));
+    }
+
+    [Fact]
+    public void ARemovedServer_ReadsRemovedInTheListAndThePick_ButNotBeforeThatIsKnown_AndADisabledOneKeepsItsName()
+    {
+        if (!TryRun("serverRemoved", out var r)) return;
+
+        var unread = Strings(r.GetProperty("unread"));
+        Assert.Contains("(server 99)", unread[0]);
+        Assert.Contains("(server 12)", unread[1]);
+        var read = Strings(r.GetProperty("read"));
+        Assert.Contains("(server 99 (removed))", read[0]);
+        Assert.Contains("(Server Off)", read[1]);
+        Assert.Contains("server 99 (removed)", Strings(r.GetProperty("options")));
     }
 
     [Fact]
@@ -209,7 +266,7 @@ public sealed class ManageQueryTagsBehaviourTests
     {
         if (!TryRun("ruleServerPick", out var pick)) return;
         Assert.Equal("select", pick.GetProperty("tag").GetString());
-        Assert.Equal(new[] { "Every server", "Server G", "Server H", "srv-i" }, Strings(pick.GetProperty("options")));
+        Assert.Equal(new[] { "All servers", "Server G", "Server H", "srv-i" }, Strings(pick.GetProperty("options")));
         Assert.Equal(8, pick.GetProperty("calls")[0].GetProperty("body").GetProperty("server_id").GetInt32());
 
         if (!TryRun("fleetDown", out var down)) return;

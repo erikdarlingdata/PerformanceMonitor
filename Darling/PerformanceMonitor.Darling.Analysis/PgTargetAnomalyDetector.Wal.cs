@@ -40,8 +40,8 @@ public sealed partial class PgTargetAnomalyDetector
 WITH sampled AS (
     SELECT
         collection_time,
-        wal_bytes   - LAG(wal_bytes)   OVER series AS raw_wal_bytes,
-        wal_records - LAG(wal_records) OVER series AS raw_wal_records,
+        CASE WHEN NOT " + PostmasterRestart.OtherNodeWalSql + @" THEN wal_bytes   - LAG(wal_bytes)   OVER series END AS raw_wal_bytes,
+        CASE WHEN NOT " + PostmasterRestart.OtherNodeWalSql + @" THEN wal_records - LAG(wal_records) OVER series END AS raw_wal_records,
         extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER series))) AS interval_sec,
         (ROW_NUMBER() OVER series > 1
          AND wal_stats_reset IS DISTINCT FROM LAG(wal_stats_reset) OVER series) AS wal_reset_here,

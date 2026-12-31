@@ -80,7 +80,7 @@ public sealed class DarlingMcpBlockingTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_blocking"), Description("Blocked process report XE + DMV fallback events, newest first, window ends at as_of. not_collected wins if the engine can't run blocked_process_report; empty means none in the window, or none collected in it. limit caps ROWS, not hours_back: raise limit or narrow the window, not widen hours_back. dedup_key scans the whole window before limit, up to a stated ceiling (rows_examined/scan_truncated); a no-match answer is still empty. wait_time_ms is milliseconds; last_tran/last_batch stamps are de-skewed to event_time. budget_truncated: the 32 KB budget cut the page.<<GUIDE>>Gets blocking events captured by the blocked process report extended event (plus the always-on DMV blocking-snapshot fallback), NEWEST FIRST. Shows the blocked and blocking sessions, wait types, wait times, and query text for both. Use this first for a quick overview, then use get_blocked_process_xml for deep analysis of prolonged blocking. A row with self_wait true is a parallel query waiting on its own session (same spid on both sides), not blocking: it is listed and marked, and left out of get_blocking_trend, get_blocking_stats, get_daily_summary and the fleet counts; self_wait_count is how many the page holds. A row with has_report_xml false (a DMV snapshot) has no XML, so skip get_blocked_process_xml for it. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: hours_back is the window you ASKED for, events_returned is how many rows you GOT, truncated says the window held more than limit, and oldest_returned_event_time / newest_returned_event_time bound the page you are looking at. Because the page is a contiguous newest-first slice, oldest_returned_event_time IS how far back this read reached, on a server blocking steadily, a 24-hour request at the default limit is answered by the newest few minutes, and nothing in the rows themselves says so. When truncated is true, raise limit or narrow hours_back (or anchor as_of) before drawing a conclusion about the window; widening hours_back cannot help, because the cap is on rows, not time. With dedup_key the read scans the window for the fingerprint BEFORE limit applies (so a matching incident is never lost to the cap), up to a stated scan ceiling: rows_examined is how many rows were fingerprinted and scan_truncated says whether the window held more than the scan could reach. Every timestamp here is UTC: event_time already was, and the six blocked_/blocking_ last_tran/last_batch stamps are de-skewed from the monitored server's local clock by this read, so comparing them against event_time to see whether a transaction predates the block is direct. blocked_sql_text/blocking_sql_text are a preview by default (*_truncated marks the cut rows): pass full_text for the whole text on every row; a dedup_key call always gets the whole text regardless of full_text. On a DMV-snapshot row (source 'DMV snapshot') the head blocker's evidence is stored too; an XE report row has blocking_open_transaction_count from the report itself (null on older rows) and the rest only when a DMV-snapshot row for the same sessions in the same minute was folded in, else null: blocking_login_time is when its session signed in (UTC, so a later kill can check it is the same session), blocking_last_request_end_time is when its last request ended (UTC; with blocking_status sleeping it is how long the head has been idle), blocking_open_transaction_count is its open transactions, and blocking_tran_log_bytes_used is the exact transaction log bytes those transactions have used, summed over every database (0 means it has written no log, so a kill rolls back nothing; null means no transaction row). dedup_key: Optional alert fingerprint (the alert's Dedup Key). When supplied, returns only the incident with that key: paste it straight from an alert or ticket instead of scanning the window. The key is scoped to the server's display name and the incident's involved objects. The fingerprint scan runs over the window BEFORE limit, up to the scan ceiling the payload reports as rows_examined / scan_truncated.")]
+    [McpServerTool(Name = "get_blocking"), Description("Blocked process report XE + DMV fallback events, newest first, window ends at as_of. not_collected wins if the engine can't run blocked_process_report; empty means none in the window, or none collected in it. limit caps ROWS, not hours_back: raise limit or move as_of back, not widen hours_back. dedup_key scans the whole window before limit, up to a stated ceiling (rows_examined/scan_truncated); a no-match answer is still empty. wait_time_ms is milliseconds; last_tran/last_batch stamps are de-skewed to event_time. budget_truncated: the 32 KB budget cut the page.<<GUIDE>>Gets blocking events captured by the blocked process report extended event (plus the always-on DMV blocking-snapshot fallback), NEWEST FIRST. Shows the blocked and blocking sessions, wait types, wait times, and query text for both. Use this first for a quick overview, then use get_blocked_process_xml for deep analysis of prolonged blocking. A row with self_wait true is a parallel query waiting on its own session (same spid on both sides), not blocking: it is listed and marked, and left out of get_blocking_trend, get_blocking_stats, get_daily_summary and the fleet counts; self_wait_count is how many the page holds. A row with has_report_xml false (a DMV snapshot) has no XML, so skip get_blocked_process_xml for it. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: hours_back is the window you ASKED for, events_returned is how many rows you GOT, truncated says the window held more than limit, and oldest_returned_event_time / newest_returned_event_time bound the page you are looking at. Because the page is a contiguous newest-first slice, oldest_returned_event_time IS how far back this read reached, on a server blocking steadily, a 24-hour request at the default limit is answered by the newest few minutes, and nothing in the rows themselves says so. When truncated is true, raise limit or move as_of back before drawing a conclusion about the window; widening hours_back cannot help, because the cap is on rows, not time. With dedup_key the read scans the window for the fingerprint BEFORE limit applies (so a matching incident is never lost to the cap), up to a stated scan ceiling: rows_examined is how many rows were fingerprinted and scan_truncated says whether the window held more than the scan could reach. Every timestamp here is UTC: event_time already was, and the six blocked_/blocking_ last_tran/last_batch stamps are de-skewed from the monitored server's local clock by this read, so comparing them against event_time to see whether a transaction predates the block is direct. blocked_sql_text/blocking_sql_text are a preview by default (*_truncated marks the cut rows): pass full_text for the whole text on every row; a dedup_key call always gets the whole text regardless of full_text. On a DMV-snapshot row (source 'DMV snapshot') the head blocker's evidence is stored too; an XE report row has blocking_open_transaction_count from the report itself (null on older rows) and the rest only when a DMV-snapshot row for the same sessions in the same minute was folded in, else null: blocking_login_time is when its session signed in (UTC, so a later kill can check it is the same session), blocking_last_request_end_time is when its last request ended (UTC; with blocking_status sleeping it is how long the head has been idle), blocking_open_transaction_count is its open transactions, and blocking_tran_log_bytes_used is the exact transaction log bytes those transactions have used, summed over every database (0 means it has written no log, so a kill rolls back nothing; null means no transaction row). dedup_key: Optional alert fingerprint (the alert's Dedup Key). When supplied, returns only the incident with that key: paste it straight from an alert or ticket instead of scanning the window. The key is scoped to the server's display name and the incident's involved objects. The fingerprint scan runs over the window BEFORE limit, up to the scan ceiling the payload reports as rows_examined / scan_truncated.")]
     public static Task<string> GetBlocking(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -169,9 +169,10 @@ public sealed class DarlingMcpBlockingTools
                         await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, BlockingPageSources, resolved.ServerName, windowStart, now, cancellationToken),
                             null, windowStart, now, BlockingPageTables, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
-                            watched: DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, windowStart, now, logger, cancellationToken, "blocked_process_report", "dmv_blocking_snapshot")),
+                            watched: DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, windowStart, now, logger, cancellationToken, "blocked_process_report", "dmv_blocking_snapshot")), now,
                             await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowStart, now, cancellationToken), !databases.IsAll,
-                            await DarlingBlockingReader.ReportsOffWithSnapshotCoverAsync(postgres, resolved.ServerId, windowStart, now, cancellationToken)), cancellationToken, windowStart);
+                            await BlockedProcessReportsOffReader.ReadAsync(postgres, resolved.ServerId, windowStart, now, McpCommandDeadlines.ReadSeconds, cancellationToken),
+                            await DarlingRuntimePrecondition.IsCloudSqlAsync(postgres, resolved.ServerId, cancellationToken)), cancellationToken, windowStart);
 
             var scanTruncated = filtering && rows.Count > DarlingBlockingReader.FingerprintScanCeiling;
             if (scanTruncated) rows = rows.Take(DarlingBlockingReader.FingerprintScanCeiling).ToList();
@@ -326,7 +327,9 @@ public sealed class DarlingMcpBlockingTools
                     budget_truncated = kept < page.Count,
                     budget_note = kept < page.Count
                         ? McpResponseBudget.PageCutNote(page.Count, kept, "newest first", "blocking events",
-                            "Pass as_of at oldest_returned_event_time to read on from there, or narrow the page with database_name or a smaller hours_back.")
+                            McpResponseBudget.ReadOnRemedy(page.Select(r => (DateTime?)r.EventTime).ToList(), kept, "oldest_returned_event_time", "blocking events",
+                                null,
+                            new McpResponseBudget.ReadOnFilter("database_name", i => page[i].DatabaseName)))
                         : null,
                     /* Min/Max over the rows rather than rows[0] / rows[^1]: those coincide only under time
                        ordering, and a dedup_key page is the matching rows rather than a contiguous slice.
@@ -367,14 +370,14 @@ public sealed class DarlingMcpBlockingTools
 
     /// <summary>An event read's empty answer (#12948, #13034): only a range watched to its end that lost no events says plainly that nothing was found in it.</summary>
     private static string EmptyEvents(
-        string factual, McpWindowNotice notice, RingBufferLossNote.LossWindow? loss = null, bool databaseFiltered = false, bool reportsOff = false) =>
+        string factual, McpWindowNotice notice, DateTime endUtc, RingBufferLossNote.LossWindow? loss = null, bool databaseFiltered = false, bool reportsOff = false, bool isCloudSql = false) =>
         McpHelpers.Status(
             "empty",
             notice.QuietUnlessCut(
                 factual: factual,
                 coveredClaim: loss is { } claimed ? ", but " + RingBufferLossAnswer.Claim(claimed) + "." : ".",
                 tail: notice.WindowTruncated && loss is { } cutLoss ? " Also, " + RingBufferLossAnswer.Claim(cutLoss) + "." : ""),
-            BlockedProcessThresholdOffNote.WithHint(RingBufferLossAnswer.WithLoss(notice.AsHints(), loss, databaseFiltered), reportsOff));
+            BlockedProcessThresholdOffNote.WithHint(RingBufferLossAnswer.WithLoss(notice.AsHints(), loss, databaseFiltered), reportsOff, endUtc, isCloudSql));
 
     /// <summary>The table names <see cref="BlockingPageSources"/> probes, as the truncation note names them.</summary>
     private const string BlockingPageTables = "blocked_process_reports and dmv_blocking_snapshots";
@@ -410,7 +413,7 @@ public sealed class DarlingMcpBlockingTools
             : string.Empty;
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_deadlocks"), Description("Deadlocks with victim process info, newest first, window ends at as_of. Use get_deadlock_detail for the graph XML. not_collected wins if the engine can't run deadlocks; then precondition names a fixable gap; else empty means none in the window, or none collected in it. limit caps ROWS, not hours_back: truncated true means raise limit or narrow the window, not widen hours_back. budget_truncated: the 32 KB budget cut the page. Darling: dedup_key scans the whole window before limit, up to a stated ceiling (rows_examined/scan_truncated); a no-match answer is still empty. <<GUIDE>> Gets recent deadlock events with victim process info, NEWEST FIRST. Deadlocks occur when two or more sessions permanently block each other. Use get_deadlock_detail for the full deadlock graph XML. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: deadlocks_returned is how many rows you got, truncated says the window held more than limit, and oldest_returned_deadlock_time / newest_returned_deadlock_time bound the page, under the newest-first ordering the oldest stamp IS how far back this read reached, so a truncated page says nothing about the earlier part of the window. Raise limit or narrow hours_back when truncated is true; widening hours_back cannot help, because the cap is on rows. With dedup_key the fingerprint scan runs over the window BEFORE limit, up to a stated ceiling (rows_examined / scan_truncated). dedup_key: Optional alert fingerprint (the alert's Dedup Key). When supplied, returns only the incident with that key: paste it straight from an alert or ticket instead of scanning the window. The key is scoped to the server's display name and the incident's involved objects. The fingerprint scan runs over the window BEFORE limit, up to the scan ceiling the payload reports as rows_examined / scan_truncated. database_name: the database the deadlock is recorded under: the event's own database on an Azure SQL Database master target, otherwise the capture database on Azure, or the victim's database. A cross-database deadlock lists every database in get_deadlock_detail's graph." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_deadlocks"), Description("Deadlocks with victim process info, newest first, window ends at as_of. Use get_deadlock_detail for the graph XML. not_collected wins if the engine can't run deadlocks; then precondition names a fixable gap; else empty means none in the window, or none collected in it. limit caps ROWS, not hours_back: truncated true means raise limit or move as_of back, not widen hours_back. budget_truncated: the 32 KB budget cut the page. Darling: dedup_key scans the whole window before limit, up to a stated ceiling (rows_examined/scan_truncated); a no-match answer is still empty. <<GUIDE>> Gets recent deadlock events with victim process info, NEWEST FIRST. Deadlocks occur when two or more sessions permanently block each other. Use get_deadlock_detail for the full deadlock graph XML. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: deadlocks_returned is how many rows you got, truncated says the window held more than limit, and oldest_returned_deadlock_time / newest_returned_deadlock_time bound the page, under the newest-first ordering the oldest stamp IS how far back this read reached, so a truncated page says nothing about the earlier part of the window. Raise limit or move as_of back when truncated is true; widening hours_back cannot help, because the cap is on rows. With dedup_key the fingerprint scan runs over the window BEFORE limit, up to a stated ceiling (rows_examined / scan_truncated). dedup_key: Optional alert fingerprint (the alert's Dedup Key). When supplied, returns only the incident with that key: paste it straight from an alert or ticket instead of scanning the window. The key is scoped to the server's display name and the incident's involved objects. The fingerprint scan runs over the window BEFORE limit, up to the scan ceiling the payload reports as rows_examined / scan_truncated. database_name: the database the deadlock is recorded under: the event's own database on an Azure SQL Database master target, otherwise the capture database on Azure, or the victim's database. A cross-database deadlock lists every database in get_deadlock_detail's graph." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetDeadlocks(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -459,7 +462,7 @@ public sealed class DarlingMcpBlockingTools
                        read's own miss. A deadlock capture whose XE session is gone records SESSION_MISSING
                        and then returns zero rows forever, which is byte-identical to a server that simply
                        did not deadlock — the one answer nobody should be given without being told. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", (windowStart, windowEnd), cancellationToken)
                     /* #10250: no run of the collector ever logged is not an all-clear, so it is `unavailable`, not the healthy empty below; an
                        offline server's answer still comes first (NeverRanAsync leaves anything but an empty answer alone). Lite's twin. */
                     ?? await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks",
@@ -469,7 +472,7 @@ public sealed class DarlingMcpBlockingTools
                         await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "deadlocks", resolved.ServerName, windowStart, now, cancellationToken),
                             null, windowStart, now, "deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
-                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "deadlocks", resolved.ServerName, windowStart, now, logger, cancellationToken)),
+                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "deadlocks", resolved.ServerName, windowStart, now, logger, cancellationToken)), now,
                             await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, DeadlocksCollector.Instance.Name, windowStart, now, cancellationToken)), cancellationToken, windowStart), cancellationToken);
 
             var scanTruncated = filtering && rows.Count > DarlingBlockingReader.FingerprintScanCeiling;
@@ -555,7 +558,8 @@ public sealed class DarlingMcpBlockingTools
                     budget_truncated = kept < page.Count,
                     budget_note = kept < page.Count
                         ? McpResponseBudget.PageCutNote(page.Count, kept, "newest first", "deadlocks",
-                            "Pass as_of at oldest_returned_deadlock_time to read on from there, or narrow the window with hours_back.")
+                            McpResponseBudget.ReadOnRemedy(page.Select(r => (DateTime?)r.DeadlockTime).ToList(), kept, "oldest_returned_deadlock_time", "deadlocks",
+                                "page get_deadlock_detail with offset"))
                         : null,
                     oldest_returned_deadlock_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Min(r => r.DeadlockTime)),
                     newest_returned_deadlock_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Max(r => r.DeadlockTime)),
@@ -673,7 +677,7 @@ public sealed class DarlingMcpBlockingTools
             if (candidates.Count == 0)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", cancellationToken)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", (windowStart, windowEnd), cancellationToken)
                     /* #10250: no run of the collector ever logged is `unavailable`, as get_deadlocks answers it. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks",
                     /* #4966: the window keys ride on an empty answer under hints; not_collected stays bare. */
@@ -681,7 +685,7 @@ public sealed class DarlingMcpBlockingTools
                         await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "deadlocks", resolved.ServerName, windowStart, now, cancellationToken),
                             null, windowStart, now, "deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
-                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "deadlocks", resolved.ServerName, windowStart, now, logger, cancellationToken)),
+                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "deadlocks", resolved.ServerName, windowStart, now, logger, cancellationToken)), now,
                             await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, DeadlocksCollector.Instance.Name, windowStart, now, cancellationToken)), cancellationToken, windowStart), cancellationToken);
 
             var examined = candidates.Count;
@@ -861,7 +865,7 @@ public sealed class DarlingMcpBlockingTools
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report", cancellationToken)
                     /* #2546: same order and same reason as get_deadlocks — a blocked-process capture whose
                        session is gone is indistinguishable here from a server that never blocked. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report", (windowStart, windowEnd), cancellationToken)
                     /* #10250: no run of the collector ever logged is `unavailable`, as get_deadlocks answers it. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report",
                     /* #4966: the report XML exists only in the XE arm, so the probe is the XE collector's alone: the DMV snapshots are
@@ -870,8 +874,11 @@ public sealed class DarlingMcpBlockingTools
                         await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "blocked_process_reports", resolved.ServerName, windowStart, now, cancellationToken),
                             null, windowStart, now, "blocked_process_reports", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
-                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "blocked_process_reports", resolved.ServerName, windowStart, now, logger, cancellationToken)),
-                            await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowStart, now, cancellationToken), !databases.IsAll), cancellationToken, windowStart), cancellationToken);
+                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "blocked_process_reports", resolved.ServerName, windowStart, now, logger, cancellationToken)), now,
+                            await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowStart, now, cancellationToken), !databases.IsAll,
+                            /* #13750: at a threshold of 0 no report exists, so the answer names the setting. */
+                            await BlockedProcessReportsOffReader.ReadAsync(postgres, resolved.ServerId, windowStart, now, McpCommandDeadlines.ReadSeconds, cancellationToken),
+                            await DarlingRuntimePrecondition.IsCloudSqlAsync(postgres, resolved.ServerId, cancellationToken)), cancellationToken, windowStart), cancellationToken);
 
             /* #4966: the XE collector's coverage, earlier-of the oldest report shown (see get_deadlocks).
                #6180: "shown" is the reports the page SERVES, and the size target decides how many that is after this point, so the
@@ -938,7 +945,10 @@ public sealed class DarlingMcpBlockingTools
                     r.event_time, r.database_name, r.blocked_spid, r.blocking_spid, r.wait_time_ms, r.self_wait
                 }).ToList(),
                 size_note = leftOut > 0
-                    ? $"{leftOut} of the {CountText.Plural(allReports.Count, "report")} this page selected {(leftOut == 1 ? "was" : "were")} left out so the answer stays within about 32 KB; a report is never cut mid-way, so each one returned is whole. left_out_reports lists the ones left out (first 20). Fetch one by calling again with as_of set to its event_time (hours_back wide enough to reach it) and limit 1, or narrow with database_name."
+                    ? $"{leftOut} of the {CountText.Plural(allReports.Count, "report")} this page selected {(leftOut == 1 ? "was" : "were")} left out so the answer stays within about 32 KB; a report is never cut mid-way, so each one returned is whole. left_out_reports lists the ones left out (first 20). Fetch one by calling again with as_of set to its event_time (hours_back wide enough to reach it) and limit 1."
+                        + (allReports.Skip(fitCount).Any(r => allReports.Count(o => o.event_time == r.event_time) > 1)
+                            ? " Where several reports have one event_time, that call returns only the first of them: get_blocking lists the others as rows, without the XML."
+                            : string.Empty)
                     : null,
                 reports = allReports.Take(fitCount)
             }, McpHelpers.JsonOptions);
@@ -954,16 +964,17 @@ public sealed class DarlingMcpBlockingTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_blocking_trend"), Description("Gets a time-series of blocked-process report counts per minute over time (reports, not blocked sessions: one wait can write several reports; when the window holds no reports for the chosen databases the count is the always-on DMV blocking snapshot's rows instead). Useful for identifying patterns (e.g., blocking spikes during batch jobs) or confirming whether blocking is a new, worsening, or resolved issue. The source key names the collector that answered, blocked-process-report or DMV snapshot; the DMV snapshot is used only when the blocked process reports have no rows for the chosen databases, so source can differ between filters. The covered list gives the stretches of the window the blocked-process-report collector's successful runs read, as start and end times: a minute outside them has no row because nobody was looking (the service was stopped, the server unreachable, the collector off), not because there was no blocking, and a minute inside them with no row is a count of 0. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_blocking_trend"), Description("Gets a time-series of blocked-process report counts per minute over time (reports, not blocked sessions: one wait can write several reports; when the window holds no reports for the chosen databases the count is the always-on DMV blocking snapshot's rows instead). Useful for identifying patterns (e.g., blocking spikes during batch jobs) or confirming whether blocking is a new, worsening, or resolved issue. The source key names the collector that answered: blocked-process-report, or DMV snapshot when the reports have no rows for the chosen databases (judged per database on Azure SQL Database, where source can name both). The watched_ranges list gives the stretches of the window the collector looked at, as start and end times: a minute inside them with no row is a count of 0 (a snapshot sees only its own moment, and lost events are named apart), and one outside them has no row because nobody looked (the service was stopped, the server unreachable, the collector off, its runs over an hour apart, or its newest run failed). Null when too few runs tell or they could not be read. The covered list is the same for older pages, empty in place of null. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetBlockingTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history. Default 24.")] int hours_back = 24,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
+        MonitoredServerRegistryState? registryState = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetBlockingTrend(postgres, server_name, hours_back, as_of, DatabaseFilter.One(database_name), logger, cancellationToken);
+        GetBlockingTrend(postgres, server_name, hours_back, as_of, DatabaseFilter.One(database_name), registryState, logger, cancellationToken);
 
     /// <summary>
     /// get_blocking_trend over a set of databases (#5244): both arms (XE reports and DMV fallback) count only the named databases' blocking.
@@ -972,7 +983,7 @@ public sealed class DarlingMcpBlockingTools
     /// </summary>
     internal static async Task<string> GetBlockingTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, DatabaseFilter databases,
-        ILogger? logger = null, CancellationToken cancellationToken = default)
+        MonitoredServerRegistryState? registryState = null, ILogger? logger = null, CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -1005,7 +1016,7 @@ public sealed class DarlingMcpBlockingTools
                 }
 
                 /* #10204: the collector's newest run recorded a named skip: that is the answer, asked before the empty and unavailable words. Lite's twin. */
-                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report", cancellationToken) is { } precondition)
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report", (start, windowEnd), cancellationToken) is { } precondition)
                 {
                     return precondition;
                 }
@@ -1024,7 +1035,11 @@ public sealed class DarlingMcpBlockingTools
                         "blocking", resolved.DisplayName, hours_back, captures,
                         () => DarlingBlockingTrendReader.HasAnyBlockingCollectorRunAsync(postgres, resolved.ServerId, cancellationToken),
                         databases, emptyNotice,
-                        await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, start, now, cancellationToken)), cancellationToken, start));
+                        await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, start, now, cancellationToken),
+                        /* #13750: the snapshots answered alone, so an empty trend says nothing about reports. */
+                        await BlockedProcessReportsOffReader.ReadAsync(postgres, resolved.ServerId, start, now, McpCommandDeadlines.ReadSeconds, cancellationToken)
+                            ? BlockedProcessThresholdOffNote.HintFor(now, await DarlingRuntimePrecondition.IsCloudSqlAsync(postgres, resolved.ServerId, cancellationToken))
+                            : null), cancellationToken, start));
             }
 
             /* #7010: where the store's data starts for the window, as get_blocking writes it. The probe is skipped for a window of 90
@@ -1032,31 +1047,31 @@ public sealed class DarlingMcpBlockingTools
             var notice = await DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, BlockingPageSources, resolved.ServerName, start, now, cancellationToken),
                 start, now, BlockingPageTables, logger: logger, cancellationToken: cancellationToken);
-            /* #7850: the time the blocked-process-report collector's runs read, so the page draws a 0 only inside it. */
-            var covered = await DarlingBlockingTrendReader.TryGetCoveredRangesAsync(
-                postgres, resolved.ServerId, resolved.DisplayName, start, now, "blocked_process_report", logger, cancellationToken);
+            var source = BlockingWaits.Combine(points.Select(p => p.Source));
+            /* #13820: the page draws a 0 only inside these. The snapshots watch the trend only when they answered it, as in get_blocking_stats. */
+            var watched = await DarlingWatchedRunReader.TryReadAsync(
+                postgres, resolved.ServerId, start, now, logger, cancellationToken,
+                points.Exists(p => p.Source?.EndsWith("DMV snapshot", StringComparison.Ordinal) == true) ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"]);
+            var separate = await SeparatelyMonitoredForAsync(postgres, registryState, resolved.ServerId, cancellationToken);
             var reply = new Dictionary<string, object?>
             {
                 ["server"] = resolved.DisplayName,
                 ["hours_back"] = hours_back,
-                /* #7850: the trend's SQL buckets by minute (DATE_TRUNC('minute', ...)), so the reply says so. The page lays its zero fill on
-                   this step and breaks the line at a jump longer than it; without the field it guessed the step from the events' spacing. */
                 ["bucket_minutes"] = TrendBucketMinutes,
                 ["effective_start"] = notice.EffectiveStart,
                 ["window_truncated"] = notice.WindowTruncated,
                 ["truncation_note"] = notice.TruncationNote,
                 /* #5244: which databases the trend is limited to (null for all), and which collector answered: the blocked-process
-                   reports, or the DMV snapshot when those have no rows for the chosen databases. One source per answer. */
+                   reports, or the DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
                 ["database_name"] = databases.Describe(),
-                ["source"] = points[0].Source,
+                ["source"] = source,
+                /* The snapshots skip the separate databases, so a trend from them alone includes none of their events (#13839). */
+                ["separately_monitored_note"] = source != BlockingWaits.SnapshotSource && DarlingMcpObjectStatsTools.SeparatelyMonitoredInScope(separate, databases) ? AzureMasterScope.SeparatelyMonitoredListNote : null,
+                ["watched_ranges"] = watched is null ? null : CoveredJson(watched),
+                /* A page of an older version draws 0 over the whole window without this field, so an unknown is an empty list there. */
+                ["covered"] = CoveredJson(watched ?? []),
                 ["trend"] = points.Select(p => new { time = McpHelpers.FormatUtcInstant(p.Time), count = p.Count })
             };
-            /* #7850: a covered read that failed leaves the field out, and the page keeps its whole-window fill. */
-            if (covered != null)
-            {
-                reply["covered"] = CoveredJson(covered);
-            }
-
             /* #8146: the blocked-process-report collector's ring-buffer loss over the window, a top-level key when there was any. */
             return RingBufferLossAnswer.Attach(
                 DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(reply, McpHelpers.JsonOptions), notice),
@@ -1068,21 +1083,22 @@ public sealed class DarlingMcpBlockingTools
         }
     }
 
-    /// <summary>#7850: the reply's <c>covered</c> list, ending in Z like every other time in the trend replies uses.</summary>
     /// <summary>#7850: the width of a bucket of the blocking and deadlock trends, in minutes. <see cref="DarlingBlockingTrendReader"/> groups by
-    /// <c>DATE_TRUNC('minute', ...)</c>; the replies state it so the page's zero fill needs no guess.</summary>
+    /// <c>DATE_TRUNC('minute', ...)</c>; the replies state it.</summary>
     internal const int TrendBucketMinutes = 1;
 
-    private static IEnumerable<object> CoveredJson(List<DarlingBlockingTrendReader.CoveredRange> covered) =>
+    /// <summary>A reply's list of watched stretches, each time ending in Z like the trend's own.</summary>
+    internal static IEnumerable<object> CoveredJson(List<DarlingBlockingTrendReader.CoveredRange> covered) =>
         covered.Select(c => new { start = McpHelpers.FormatUtcInstant(c.Start), end = McpHelpers.FormatUtcInstant(c.End) });
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_deadlock_trend"), Description("Gets a time-series of deadlock event counts per minute over time. Useful for identifying patterns or confirming whether deadlock issues are new, worsening, or resolved. The covered list gives the stretches of the window the deadlock collector's successful runs read, as start and end times: a minute outside them has no row because nobody was looking (the service was stopped, the server unreachable, the collector off), not because there was no deadlock, and a minute inside them with no row is a count of 0. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_deadlock_trend"), Description("Gets a time-series of deadlock event counts per minute over time. Useful for identifying patterns or confirming whether deadlock issues are new, worsening, or resolved. The watched_ranges list gives the stretches of the window the collector looked at, as start and end times: a minute inside them with no row is a count of 0 (lost events are named apart), and one outside them has no row because nobody looked (the service was stopped, the server unreachable, the collector off, its runs over an hour apart, or its newest run failed). Null when too few runs tell or they could not be read. The covered list is the same for older pages, empty in place of null. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetDeadlockTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history. Default 24.")] int hours_back = 24,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        MonitoredServerRegistryState? registryState = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
@@ -1110,7 +1126,7 @@ public sealed class DarlingMcpBlockingTools
                 }
 
                 /* #10204: the collector's newest run recorded a named skip: that is the answer, asked before the empty and unavailable words. Lite's twin. */
-                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", cancellationToken) is { } precondition)
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", (start, windowEnd), cancellationToken) is { } precondition)
                 {
                     return precondition;
                 }
@@ -1138,9 +1154,9 @@ public sealed class DarlingMcpBlockingTools
             var notice = await DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, "deadlocks", resolved.ServerName, start, now, cancellationToken),
                 start, now, "deadlocks", logger: logger, cancellationToken: cancellationToken);
-            /* #7850: the time the deadlock collector's runs read, so the page draws a 0 only inside it. */
-            var covered = await DarlingBlockingTrendReader.TryGetCoveredRangesAsync(
-                postgres, resolved.ServerId, resolved.DisplayName, start, now, "deadlocks", logger, cancellationToken);
+            /* #13820: the page draws a 0 only inside these. */
+            var watched = await DarlingWatchedRunReader.TryReadAsync(postgres, resolved.ServerId, start, now, logger, cancellationToken, "deadlocks");
+            var separate = await SeparatelyMonitoredForAsync(postgres, registryState, resolved.ServerId, cancellationToken);
             var reply = new Dictionary<string, object?>
             {
                 ["server"] = resolved.DisplayName,
@@ -1150,14 +1166,12 @@ public sealed class DarlingMcpBlockingTools
                 ["effective_start"] = notice.EffectiveStart,
                 ["window_truncated"] = notice.WindowTruncated,
                 ["truncation_note"] = notice.TruncationNote,
+                ["separately_monitored_note"] = separate is null ? null : AzureMasterScope.SeparatelyMonitoredListNote,
+                ["watched_ranges"] = watched is null ? null : CoveredJson(watched),
+                /* A page of an older version draws 0 over the whole window without this field, so an unknown is an empty list there. */
+                ["covered"] = CoveredJson(watched ?? []),
                 ["trend"] = points.Select(p => new { time = McpHelpers.FormatUtcInstant(p.Time), count = p.Count })
             };
-            /* #7850: a covered read that failed leaves the field out, and the page keeps its whole-window fill. */
-            if (covered != null)
-            {
-                reply["covered"] = CoveredJson(covered);
-            }
-
             /* #8146: the deadlock collector's ring-buffer loss over the window, a top-level key when there was any. */
             return RingBufferLossAnswer.Attach(
                 DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(reply, McpHelpers.JsonOptions), notice),
@@ -1201,6 +1215,7 @@ public sealed class DarlingMcpBlockingTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var end = windowEnd;
             var start = end.AddHours(-hours_back);
             var points = await DarlingBlockingTrendReader.GetLockWaitTrendAsync(
@@ -1225,14 +1240,14 @@ public sealed class DarlingMcpBlockingTools
                 var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken);
                 if (gated != null)
                 {
-                    return gated;
+                    return AzureMasterFiguresReply.Attach(gated, masterNote);
                 }
 
                 /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
-                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken);
+                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", (start, windowEnd), cancellationToken);
                 if (precondition != null)
                 {
-                    return precondition;
+                    return AzureMasterFiguresReply.Attach(precondition, masterNote);
                 }
 
                 /* #7010: the window keys ride on either empty answer under hints; the family reads wait_stats, so that is the probe. */
@@ -1242,7 +1257,7 @@ public sealed class DarlingMcpBlockingTools
                     watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "wait_stats", resolved.ServerName, start, end, logger, cancellationToken));
                 var emptyHints = emptyNotice.AsHints();
                 /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. */
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, end, await DarlingDataReader.HasAnyWaitStatAsync(postgres, resolved.ServerId, cancellationToken)
+                return AzureMasterFiguresReply.Attach(await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, end, await DarlingDataReader.HasAnyWaitStatAsync(postgres, resolved.ServerId, cancellationToken)
                     ? McpHelpers.Status(
                         "empty",
                         emptyNotice.QuietUnlessCut(
@@ -1251,7 +1266,7 @@ public sealed class DarlingMcpBlockingTools
                         emptyHints)
                     : McpHelpers.Status(
                         "unavailable",
-                        $"No wait stats have EVER been recorded for {resolved.DisplayName}, so this is NOT a report of a server without lock contention: nothing has been stored for it at all. Delta wait stats need a SECOND collection cycle before the first row exists, so on a newly added server this clears itself; otherwise check that collection is running and that the server is enabled.", emptyHints), cancellationToken, start);
+                        $"No wait stats have EVER been recorded for {resolved.DisplayName}, so this is NOT a report of a server without lock contention: nothing has been stored for it at all. Delta wait stats need a SECOND collection cycle before the first row exists, so on a newly added server this clears itself; otherwise check that collection is running and that the server is enabled.", emptyHints), cancellationToken, start), masterNote);
             }
 
             /*
@@ -1271,13 +1286,13 @@ public sealed class DarlingMcpBlockingTools
                 start, end, "wait_stats", logger: logger, cancellationToken: cancellationToken);
             var json = TrendPayloads.LockWaitTrend(
                 resolved.DisplayName, hours_back, types, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints);
-            if (notice.IsUnavailable) return json;
+            if (notice.IsUnavailable) return AzureMasterFiguresReply.Attach(json, masterNote);
             var envelope = JsonNode.Parse(json)!.AsObject();
             var at = envelope.IndexOf("hours_back") + 1;
             envelope.Insert(at, "effective_start", notice.EffectiveStart);
             envelope.Insert(at + 1, "window_truncated", notice.WindowTruncated);
             envelope.Insert(at + 2, "truncation_note", notice.TruncationNote);
-            return envelope.ToJsonString(McpHelpers.JsonOptions);
+            return AzureMasterFiguresReply.Attach(envelope.ToJsonString(McpHelpers.JsonOptions), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1312,7 +1327,8 @@ public sealed class DarlingMcpBlockingTools
         Func<Task<bool>> hasEverCapturedAsync,
         DatabaseFilter databases = default,
         McpWindowNotice? window = null,
-        RingBufferLossNote.LossWindow? loss = null)
+        RingBufferLossNote.LossWindow? loss = null,
+        string? reportsOffNote = null)
     {
         var captureCount = captures.Sum(c => c.Runs);
         var hints = new Dictionary<string, object?>
@@ -1340,6 +1356,11 @@ public sealed class DarlingMcpBlockingTools
                 hints["effective_end"] = notice.EffectiveEnd;
                 hints["window_state"] = state;
             }
+        }
+
+        if (reportsOffNote is not null)
+        {
+            hints[BlockedProcessThresholdOffNote.HintKey] = reportsOffNote;
         }
 
         /* #8146: events the ring buffer lost over the window, so an empty trend is not read as an all-clear. */

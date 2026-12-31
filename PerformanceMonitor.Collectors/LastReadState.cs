@@ -29,13 +29,16 @@ public static class LastReadState
     /// <summary>The cutoff with no stored event: the last read less the window, or on a first run the collection time less it.</summary>
     public static DateTime CutoffWithNoStoredEvent(CollectorContext context, string stateKey = StateKey)
     {
-        var lastRead = context.State.TryGetValue(KeyFor(context.CurrentDatabaseName, stateKey), out var raw)
-            && DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed)
-                ? parsed
-                : context.CollectionTime;
-
+        var lastRead = ReadAt(context, stateKey) ?? context.CollectionTime;
         return lastRead - CollectorContext.EventFallbackWindow;
     }
+
+    /// <summary>The last successful read's collection time, or null with none stored.</summary>
+    public static DateTime? ReadAt(CollectorContext context, string stateKey = StateKey) =>
+        context.State.TryGetValue(KeyFor(context.CurrentDatabaseName, stateKey), out var raw)
+        && DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed)
+            ? parsed
+            : null;
 
     /// <summary>Staged, so a failed write leaves the earlier time in place.</summary>
     public static void Stage(CollectorContext context, DateTime readAt, string stateKey = StateKey) =>

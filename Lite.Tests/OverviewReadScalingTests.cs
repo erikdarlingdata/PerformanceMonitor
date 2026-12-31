@@ -27,8 +27,8 @@ public sealed class OverviewReadScalingTests : IDisposable
     private const int ServerId = 1;
     private const int Databases = 300;
     private const int SnapshotsPerDay = 48;
-    /* Days of history that stay in DuckDB (past the widest window any read here uses, collection health's 7 days). */
-    private const int HotDays = 8;
+    /* Days of history that stay in DuckDB (past the widest window any read here uses: idle coverage starts 8 days before today). */
+    private const int HotDays = 9;
     /* A read that follows its window scans the same Parquet rows in both stores; the slack is a small constant, not a ratio. */
     private const long AllowedExtraParquetRows = 100;
     /* A WINDOW operator (the ranking #6096 ran over the archive) may rank only a fraction of the window's rows of the busiest
@@ -40,10 +40,10 @@ public sealed class OverviewReadScalingTests : IDisposable
        history, as Darling's twin does on purpose (a collection_time bound would turn a module into "ad hoc" when the procedure_stats
        collector is disabled or failed for the window), so its READ_PARQUET scan and its WINDOW rows grow with the archive: 72,000
        rows with one archived day, 576,000 with eight, and 167 ms for the whole read at 30 archived days. It is exempt from the
-       two growth checks. It still fails above a third of the procedure_stats rows both stores hold: #6362's handle filter ranks
-       the handles of the page's groups (23,815 and 42,295 rows measured), a revert ranks every row (129,600 and 230,400). */
+       two growth checks. It still fails above a third of 16 days of procedure_stats rows: #6362's handle filter ranks only the
+       handles of the page's groups, a revert ranks every row of the two stores (144,000 and 244,800). */
     private const string TopQueriesRead = "top queries by CPU";
-    private const long MaxTopQueriesWindowRows = Databases * SnapshotsPerDay * (HotDays + 8) / 3;
+    private const long MaxTopQueriesWindowRows = Databases * SnapshotsPerDay * 16 / 3;
 
     private const string InventoryRead = "FinOps server inventory";
 
@@ -142,7 +142,7 @@ FROM slots, range(10) b(c) ORDER BY t;
     /// A store as the app leaves it after days of running: <see cref="HotDays"/> days in DuckDB and <paramref name="archivedDays"/>
     /// older days moved to Parquet by one real <c>ArchiveOldDataAsync</c> pass (the archive is one file per table). Rows are stamped from .NET UTC; DuckDB's <c>now()::TIMESTAMP</c> goes through the session time zone.
     /// </summary>
-    private async Task<LocalDataService> BuildStoreAsync(string name, int archivedDays, int hotDays = HotDays)
+    private async Task<LocalDataService> BuildStoreAsync(string name, int archivedDays, int hotDays = HotDays, int servers = 1, string? beforeArchiveSql = null)
     {
         var dir = Path.Combine(_tempDir, name);
         var archiveDir = Path.Combine(dir, "archive");
@@ -161,6 +161,17 @@ FROM slots, range(10) b(c) ORDER BY t;
             var slotsSql = $"CREATE TEMP TABLE slots AS SELECT s, TIMESTAMP '{now}' - (s * INTERVAL 30 MINUTE) AS t FROM range({totalDays * SnapshotsPerDay}) a(s);";
             cmd.CommandText = slotsSql + (MetricTablesSql + CollectionLogSql).Replace("{1}", ServerId.ToString()).Replace("{2}", Databases.ToString());
             await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            for (var server = 2; server <= servers; server++)
+            {
+                cmd.CommandText = $"INSERT INTO query_stats SELECT * REPLACE (collection_id + {server * 100_000_000L} AS collection_id, {server} AS server_id) FROM query_stats WHERE server_id = {ServerId}";
+                await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            }
+
+            if (beforeArchiveSql != null)
+            {
+                cmd.CommandText = beforeArchiveSql;
+                await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            }
         }
 
         /* One real pass archives every day older than hotDays. #8754: a pass takes about four seconds whatever it moves, and
@@ -243,7 +254,8 @@ FROM slots, range(10) b(c) ORDER BY t;
         var profiled = new ProfiledRead();
         foreach (var file in Directory.GetFiles(profileDir, "p*.json"))
         {
-            using var profile = JsonDocument.Parse(await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken));
+            /* Each plan operator nests two JSON levels, and the utilization card's plan is deeper than the default limit of 64 (#13748). */
+            using var profile = JsonDocument.Parse(await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken), new JsonDocumentOptions { MaxDepth = 1024 });
             CollectParquetScans(profile.RootElement, Path.GetFileName(file), profiled);
         }
 
@@ -336,8 +348,8 @@ FROM slots, range(10) b(c) ORDER BY t;
     /// The idle-coverage rule's second condition, the oldest sample at or before now minus 7 days, with a store whose hot table holds only
     /// 3 days, so the hot table cannot decide it and the archive does (#7014). The answer is true in both stores (every older day is
     /// archived, the 7 complete days before today are all sampled), and the archive rows the fleet rule and the per-server check read
-    /// must not grow with the archived days: the per-day count reads only its window, and the oldest-sample question stops at the first
-    /// matching row. Measured by rows OUT of the scans: with the archive held in one file per table, DuckDB's rows-scanned count is the
+    /// must not grow with the archived days: the coverage scan reads only its window, which here also holds a sample before the
+    /// cutoff, so no probe runs (#14013). Measured by rows OUT of the scans: with the archive held in one file per table, DuckDB's rows-scanned count is the
     /// file's row count whatever the filter (864,000 for a one-hour window and for the whole archive alike), while rows out are what the
     /// pushed-down filter and a LIMIT let through (600 for one hour).
     /// </summary>
@@ -345,8 +357,8 @@ FROM slots, range(10) b(c) ORDER BY t;
     public async Task IdleCoverageDecidedByTheArchive_ReadsABoundedPartOfItNotTheArchive()
     {
         const int hotDays = 3;
-        var small = await BuildStoreAsync("c5", archivedDays: 5, hotDays: hotDays);
-        var large = await BuildStoreAsync("c12", archivedDays: 12, hotDays: hotDays);
+        var small = await BuildStoreAsync("c6", archivedDays: 6, hotDays: hotDays);
+        var large = await BuildStoreAsync("c13", archivedDays: 13, hotDays: hotDays);
 
         var lines = new List<string>();
         long smallRows = 0, largeRows = 0;
@@ -361,16 +373,51 @@ FROM slots, range(10) b(c) ORDER BY t;
             var largeScans = await ParquetScansAsync(large, tag + "_l", read);
             smallRows += smallScans.Scans.Sum(x => x.RowsOut);
             largeRows += largeScans.Scans.Sum(x => x.RowsOut);
-            lines.Add($"{name}: READ_PARQUET rows out {smallScans.Scans.Sum(x => x.RowsOut):N0} ({smallScans.Scans.Count} nodes) with 5 archived days, "
-                + $"{largeScans.Scans.Sum(x => x.RowsOut):N0} ({largeScans.Scans.Count} nodes) with 12");
+            lines.Add($"{name}: READ_PARQUET rows out {smallScans.Scans.Sum(x => x.RowsOut):N0} ({smallScans.Scans.Count} nodes) with 6 archived days, "
+                + $"{largeScans.Scans.Sum(x => x.RowsOut):N0} ({largeScans.Scans.Count} nodes) with 13");
         }
 
-        Assert.True(await small.HasQueryStatsCoverageAsync(ServerId), "5 archived days: covered");
-        Assert.True(await large.HasQueryStatsCoverageAsync(ServerId), "12 archived days: covered");
+        Assert.True(await small.HasQueryStatsCoverageAsync(ServerId), "6 archived days: covered");
+        Assert.True(await large.HasQueryStatsCoverageAsync(ServerId), "13 archived days: covered");
         Assert.Equal(new[] { ServerId }, (await large.IdleCoveredServerIdsAsync(DateTime.UtcNow, serverId: null)).ToArray());
-        /* The probe's LIMIT 1 ends after a few 2,048-row vectors (about 10,000 rows out), so the slack is a few vectors. */
+        /* The slack is a few 2,048-row vectors at the edges of the window. */
         Assert.True(largeRows <= smallRows + 5 * 2048,
             "the idle-coverage reads scan the archive, not their window:" + Environment.NewLine + string.Join(Environment.NewLine, lines));
+    }
+
+    /// <summary>
+    /// #14013: DuckDB opens the archive once per <c>v_query_stats</c> reference while it plans, so the coverage read's Parquet scan
+    /// nodes must not grow with the servers in the archive. The hot table holds 3 days, so it can settle no server.
+    /// </summary>
+    [Fact]
+    public async Task IdleCoverage_ArchiveScansDoNotGrowWithTheServerCount()
+    {
+        var one = await BuildStoreAsync("s1", archivedDays: 8, hotDays: 3);
+        var four = await BuildStoreAsync("s4", archivedDays: 8, hotDays: 3, servers: 4);
+        var now = DateTime.UtcNow;
+
+        var oneScans = await ParquetScansAsync(one, "s1", d => d.IdleCoveredServerIdsAsync(now, serverId: null));
+        var fourScans = await ParquetScansAsync(four, "s4", d => d.IdleCoveredServerIdsAsync(now, serverId: null));
+
+        Assert.Equal(new[] { 1, 2, 3, 4 }, (await four.IdleCoveredServerIdsAsync(now, serverId: null)).Order().ToArray());
+        Assert.NotEmpty(oneScans.Scans);
+        Assert.Equal(oneScans.Scans.Count, fourScans.Scans.Count);
+    }
+
+    /// <summary>
+    /// A server with seven full days whose only old sample is archived and older than the coverage scan's window: the existence probe
+    /// answers for it from the archive.
+    /// </summary>
+    [Fact]
+    public async Task IdleCoverage_OldSampleOnlyInTheArchiveBeforeTheScan_IsFoundByTheProbe()
+    {
+        var today = DateTime.UtcNow.Date;
+        var gapStart = today.AddDays(-10).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        var gapEnd = today.AddDays(-7).AddHours(12).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        var store = await BuildStoreAsync("p1", archivedDays: 10, hotDays: 3,
+            beforeArchiveSql: $"DELETE FROM query_stats WHERE collection_time >= TIMESTAMP '{gapStart}' AND collection_time < TIMESTAMP '{gapEnd}'");
+
+        Assert.Equal(new[] { ServerId }, (await store.IdleCoveredServerIdsAsync(today.AddHours(10), serverId: null)).ToArray());
     }
 
     /// <summary>

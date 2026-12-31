@@ -702,6 +702,12 @@ public class AlertHistoryRow
     /// <summary>The name shown for the server: its display name, else the name the row was stored with.</summary>
     public string ServerName { get; set; } = "";
 
+    /// <summary>What the Server column shows (#14148): <see cref="ServerName"/>, with the server's address when another server has that
+    /// name too. For reading only: everything that identifies the server takes the name or the id.</summary>
+    public string ServerLabel { get => _serverLabel ?? ServerName; set => _serverLabel = value; }
+
+    private string? _serverLabel;
+
     /// <summary>The server name exactly as stored in the alert log (analysis rows: <c>host:database</c>). Mute rules match on it.</summary>
     public string StoredServerName { get; set; } = "";
     public string MetricName { get; set; } = "";
@@ -744,11 +750,11 @@ public class AlertHistoryRow
 
     /// <summary>A stored naive-UTC instant of another row on this row's server, in the same display zone as <see cref="TimeLocal"/>
     /// (#7084 part 4: the attached findings of an engine alert read on the alert's own clock).</summary>
-    public string FormatSameZone(DateTime storedUtc) => ServerTimeHelper.FormatInstant(
+    public string FormatSameZone(DateTime storedUtc, string format = "yyyy-MM-dd HH:mm:ss") => ServerTimeHelper.FormatInstant(
         storedUtc, ServerTimeHelper.DisplayZoneFor(
             PerformanceMonitor.Ui.MultiServerTime.EffectiveMode(ServerTimeHelper.CurrentDisplayMode, MixedServers),
             Clock ?? ServerTimeHelper.ActiveServerClock),
-        "yyyy-MM-dd HH:mm:ss");
+        format);
 
     /// <summary>True when the list this row sits in holds rows of several servers (#6137), stamped with <see cref="Clock"/>. Server
     /// time cannot apply across servers, so such a row reads in this machine's time like every other row of the list.</summary>
@@ -811,6 +817,7 @@ public class AlertHistoryRow
        incident roster. Cheap enough per read that the reference-keyed cache it replaces is gone. */
     public AlertNewestSample? NewestSample => AlertContextSerializer.TryReadNewestSample(ContextJson);
 
-    /// <summary>The one-line sample age the shared formatter prints everywhere else, or empty when the row has none.</summary>
-    public string NewestSampleDisplay => AlertDetailText.SampleAgeLine(NewestSample) ?? "";
+    /// <summary>The one-line sample age in the time zone of <see cref="TimeLocal"/>, which the heading names, or empty when the row has none.</summary>
+    public string NewestSampleDisplay =>
+        AlertDetailText.SampleAgeLine(NewestSample, at => FormatSameZone(DateTime.SpecifyKind(at, DateTimeKind.Unspecified), "HH:mm:ss")) ?? "";
 }

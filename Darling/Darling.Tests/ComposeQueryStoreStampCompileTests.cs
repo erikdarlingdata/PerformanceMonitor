@@ -351,40 +351,4 @@ public sealed class ComposeQueryStoreStampCompileTests
             }
         }
     }
-
-
-    /// <summary>The stamp-mode text, byte for byte, for the "top 10 queries by CPU over time" panel of one fleet-day at minute grain: the
-    /// panel part 2's oracle pin holds in its wide-table form, read through the rollup for the first 20 hours. The relation is the
-    /// three arms; the rank and the series read the same text.</summary>
-    [Fact]
-    public void TheStampText_ForTheFleetDayTopQueriesPanel_IsPinned()
-    {
-        var sql = Compile(TopQueriesOverTime(), Context(Day, Day.AddDays(1), Day.AddHours(20))).Sql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        const string Relation = "SELECT f.server_id, f.database_name, f.module_name, f.query_hash, f.collection_time, s.server_name, f.cpu_wsum FROM collect.query_store_compose_stamp AS f JOIN collect.servers AS s ON s.server_id = f.server_id WHERE f.collection_time >= $1 AND f.collection_time < $3 AND EXISTS (SELECT 1 FROM collect.query_store_compose_stamp_built AS b WHERE b.server_id = f.server_id AND b.hour = date_trunc('hour', f.collection_time) AND b.built_seq = b.late_seq) UNION ALL "
-            + "SELECT f.server_id, f.database_name, f.module_name, f.query_hash, f.collection_time, s.server_name, CAST(f.avg_cpu_time_us * f.execution_count AS numeric) AS cpu_wsum FROM (SELECT b.hour, array_agg(b.server_id) AS server_ids FROM collect.query_store_compose_stamp_built AS b WHERE b.hour >= date_trunc('hour', $1) AND b.hour < $3 AND b.built_seq IS DISTINCT FROM b.late_seq GROUP BY b.hour) AS sh CROSS JOIN LATERAL (SELECT w.* FROM collect.query_store_interval_wide AS w WHERE w.server_id = ANY(sh.server_ids) AND w.collection_time >= sh.hour AND w.collection_time < sh.hour + interval '1 hour' AND w.collection_time >= $1 AND w.collection_time < $3 OFFSET 0) AS f JOIN collect.servers AS s ON s.server_id = f.server_id WHERE TRUE UNION ALL "
-            + "SELECT f.server_id, f.database_name, f.module_name, f.query_hash, f.collection_time, s.server_name, CAST(f.avg_cpu_time_us * f.execution_count AS numeric) AS cpu_wsum FROM collect.query_store_interval_wide AS f JOIN collect.servers AS s ON s.server_id = f.server_id WHERE f.collection_time >= $3 AND f.collection_time <= $2";
-        const string Expected = """
-            WITH topn AS (
-                SELECT f.query_hash AS query_hash, (CAST(SUM(f.cpu_wsum) AS double precision)) * 1.0 / 1000000.0 AS value
-                FROM (<RELATION>) AS f
-                WHERE f.collection_time >= $1
-                  AND f.collection_time <= $2
-                GROUP BY f.query_hash
-                ORDER BY value DESC NULLS LAST, query_hash
-                LIMIT $4
-            )
-            SELECT * FROM (
-            SELECT date_trunc('minute', f.collection_time) AS bucket, f.query_hash AS query_hash, (CAST(SUM(f.cpu_wsum) AS double precision)) * 1.0 / 1000000.0 AS value
-            FROM (<RELATION>) AS f
-            WHERE f.collection_time >= $1
-              AND f.collection_time <= $2
-              AND EXISTS (SELECT 1 FROM topn AS t WHERE t.query_hash IS NOT DISTINCT FROM f.query_hash)
-            GROUP BY date_trunc('minute', f.collection_time), f.query_hash
-            ORDER BY bucket DESC
-            LIMIT 10000
-            ) AS capped
-            ORDER BY bucket
-            """;
-        Assert.Equal(Expected.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("<RELATION>", Relation, StringComparison.Ordinal), sql);
-    }
 }

@@ -24,8 +24,9 @@ namespace PerformanceMonitor.Collectors;
 /// SIMPLE) or <c>unavailable</c> (Azure SQL Database read refused). A read with no rows, as on Hyperscale, is
 /// <c>none_in_window</c>, never overdue on the platform-managed label.</para>
 /// <para>Platform: <c>native</c>, <c>platform_managed</c> (Azure SQL Database and Managed Instance) or
-/// <c>native_only</c> (Amazon RDS: backupset holds only native backups, so backups are not judged, CHECKDB is, #6902).</para>
-/// <para>Azure SQL Database reads the current database without msdb; backups come from
+/// <c>native_only</c> (Amazon RDS and Cloud SQL: backupset holds only native backups, so backups are not judged, CHECKDB is,
+/// #6902). Cloud SQL refuses CHECKDB on master, model and msdb, so theirs reads <c>not_expected</c> without a time (#13258).</para>
+/// <para>Azure SQL Database is read once in each database (<see cref="RunsPerDatabase"/>), without msdb; backups come from
 /// <c>sys.dm_database_backups</c> (needs VIEW DATABASE PERFORMANCE STATE).</para>
 /// <para>Times are UTC: a backup converts with its <c>backupset.time_zone</c>, CHECKDB and create times with today's
 /// offset, so they can be an hour off after a clock change.</para>
@@ -328,6 +329,15 @@ OPTION(RECOMPILE);";
     /// <summary>Darling stores and reads it; Lite has no twin (new collection is Darling-only).</summary>
     public override bool IsDarlingOnly => true;
 
+    /// <summary>
+    /// Azure SQL Database answers for the connected database only, so the statement runs once in each (#13721). There is no
+    /// pass budget: readers take the newest capture whole, so a pass that stopped early would hide the databases it left.
+    /// </summary>
+    public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
+
+    /// <summary>One capture is one write with one time: readers take the newest capture of the server (#13721).</summary>
+    public override bool StoresPassAsOneBatch => true;
+
     /* AppliesTo stays true on every SQL Server shape: Azure SQL Database, Managed Instance and RDS all have rows to show, labelled by
        platform, so none of them reads as "not collected". */
 
@@ -336,8 +346,7 @@ OPTION(RECOMPILE);";
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        /* Azure SQL Database reads one database, the target itself, so there is nothing to leave out: an excluded name there is a database the
-           user chose to connect to (#8775). */
+        /* On Azure SQL Database the host leaves excluded databases out of its list, except the one a server was added with (#8775, #13721). */
         if (context.Target.IsAzureSqlDb)
         {
             return new CollectorQuery(AzureSqlDbQueryText);
@@ -374,7 +383,7 @@ OPTION(RECOMPILE);";
         new CollectorColumn("group_database_id", CollectorColumnType.Guid),
     };
 
-    /// <summary>The platform label for a target: Azure SQL Database and Managed Instance are platform_managed, RDS native_only.</summary>
+    /// <summary>The platform label for a target: Azure SQL Database and Managed Instance are platform_managed, RDS and Cloud SQL native_only.</summary>
     public static string PlatformFor(CollectorTargetInfo target)
     {
         ArgumentNullException.ThrowIfNull(target);
@@ -383,8 +392,12 @@ OPTION(RECOMPILE);";
             return PlatformManaged;
         }
 
-        return target.IsAwsRds ? PlatformNativeOnly : PlatformNative;
+        return target.IsAwsRds || target.IsCloudSql ? PlatformNativeOnly : PlatformNative;
     }
+
+    /* #13258: Cloud SQL refuses DBCC CHECKDB on these three to every login its owner can use. sys.databases spells them in lowercase. */
+    private static bool IsCheckDbRefused(CollectorTargetInfo target, string databaseName) =>
+        target.IsCloudSql && databaseName is ("master" or "model" or "msdb");
 
     /// <summary>The message a row carries until the supplemental read of the error logs succeeds and replaces it.</summary>
     public const string ErrorLogDidNotComplete = "The error log read did not complete in this cycle (timeout or error).";
@@ -426,12 +439,18 @@ OPTION(RECOMPILE);";
                 checkDb = checkDbRaw;
             }
 
+            var databaseName = reader.GetString(0);
+            if (checkDb is null && IsCheckDbRefused(context.Target, databaseName))
+            {
+                checkDbState = BackupNotExpected;
+            }
+
             var simple = string.Equals(recovery, "SIMPLE", StringComparison.OrdinalIgnoreCase);
             instance ??= reader.IsDBNull(9) ? null : reader.GetString(9);
             allowConnections.Add(reader.IsDBNull(10) ? null : reader.GetString(10));
 
             rows.Add(new Row(
-                reader.GetString(0),
+                databaseName,
                 reader.IsDBNull(1) ? null : reader.GetString(1),
                 recovery,
                 reader.IsDBNull(3) ? null : reader.GetDateTime(3),

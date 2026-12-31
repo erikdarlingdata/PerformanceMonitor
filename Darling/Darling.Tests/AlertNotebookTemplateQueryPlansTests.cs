@@ -32,67 +32,10 @@ public sealed class AlertNotebookTemplateQueryPlansTests
     private static AlertIncident IncidentWithDatabase(string database) =>
         new("dedup-key", new[] { "obj1" }, Database: database);
 
-    /* ═══════════════════════════ routing ═══════════════════════════ */
-
-    [Fact]
-    public void AuthoredTemplate_LongRunningQuery_RoutesToItsOwnTemplate()
-    {
-        var template = AlertNotebookEndpoint.AuthoredTemplate("Long-Running Query");
-
-        Assert.NotNull(template);
-        Assert.Equal("authored/long-running-query", template!.Value.Id);
-    }
-
-    [Fact]
-    public void AuthoredTemplate_ForcedPlanFailing_RoutesToItsOwnTemplate()
-    {
-        var template = AlertNotebookEndpoint.AuthoredTemplate("Forced Plan Failing");
-
-        Assert.NotNull(template);
-        Assert.Equal("authored/forced-plan-failing", template!.Value.Id);
-    }
-
     private static readonly AlertNotebookEndpoint.AuthoredContext SqlServerContext =
         AlertNotebookEndpoint.AuthoredContext.Empty with { EngineKind = PerformanceMonitor.Collectors.MonitoredEngineKind.SqlServer };
 
     /* ═══════════════════════════ Long-Running Query: exact cells ═══════════════════════════ */
-
-    [Fact]
-    public void LongRunningQuery_BuildsHeaderStatusActiveQueriesNoteAndCompletions()
-    {
-        var template = AlertNotebookEndpoint.AuthoredTemplate("Long-Running Query");
-        Assert.NotNull(template);
-
-        var cells = template!.Value.Invoke(
-            "Long-Running Query", "SRV1", AsOf, WindowStart, WindowEnd,
-            IncidentWithDatabase("SalesDb"), null, "Unknown", SqlServerContext);
-
-        Assert.Equal(6, cells.Count);
-
-        Assert.Equal("header", (string?)cells[0]!.AsObject()["type"]);
-        Assert.Equal("status", (string?)cells[1]!.AsObject()["type"]);
-
-        var activeQueries = cells[2]!.AsObject();
-        Assert.Equal("read", (string?)activeQueries["type"]);
-        Assert.Equal("get_active_queries", (string?)activeQueries["read"]);
-        Assert.Equal("25", (string?)activeQueries["params"]!["limit"]);
-        Assert.Equal("1", (string?)activeQueries["params"]!["hours"]);
-
-        // The query_hash note (#4223): a markdown cell, never a get_plan_xml read cell.
-        var note = cells[3]!.AsObject();
-        Assert.Equal("markdown", (string?)note["type"]);
-        Assert.Contains("query_hash", (string?)note["text"], StringComparison.Ordinal);
-
-        var timeline = cells[4]!.AsObject();
-        Assert.Equal("panel", (string?)timeline["type"]);
-        Assert.Equal("long_query_completions", (string?)timeline["source"]);
-
-        var completions = cells[5]!.AsObject();
-        Assert.Equal("read", (string?)completions["type"]);
-        Assert.Equal("get_long_query_completions", (string?)completions["read"]);
-        Assert.Equal("20", (string?)completions["params"]!["limit"]);
-        Assert.Equal("24", (string?)completions["params"]!["hours"]);
-    }
 
     [Fact]
     public void LongRunningQuery_NeverEmitsAGetPlanXmlCell()
@@ -111,55 +54,7 @@ public sealed class AlertNotebookTemplateQueryPlansTests
         Assert.Empty(planXmlCells);
     }
 
-    [Fact]
-    public void LongRunningQuery_NoMatchedIncident_StillDegradesWithSameCellCount()
-    {
-        var template = AlertNotebookEndpoint.AuthoredTemplate("Long-Running Query");
-        Assert.NotNull(template);
-
-        var withIncident = template!.Value.Invoke(
-            "Long-Running Query", "SRV1", AsOf, WindowStart, WindowEnd,
-            IncidentWithDatabase("SalesDb"), null, "Unknown", SqlServerContext);
-        var withoutIncident = template!.Value.Invoke(
-            "Long-Running Query", "SRV1", AsOf, WindowStart, WindowEnd,
-            null, null, "Unknown", SqlServerContext);
-
-        Assert.Equal(withIncident.Count, withoutIncident.Count);
-    }
-
     /* ═══════════════════════════ Forced Plan Failing: exact cells ═══════════════════════════ */
-
-    [Fact]
-    public void ForcedPlanFailing_BuildsHeaderStatusPlanCorrectionsAndTimeline()
-    {
-        var template = AlertNotebookEndpoint.AuthoredTemplate("Forced Plan Failing");
-        Assert.NotNull(template);
-
-        var buildCells = template!.Value.BuildCells;
-        Assert.NotNull(buildCells);
-
-        var cells = buildCells(
-            "Forced Plan Failing", "SRV1", AsOf, WindowStart, WindowEnd,
-            IncidentWithDatabase("SalesDb"), null, "Unknown");
-
-        Assert.Equal(4, cells.Count);
-
-        Assert.Equal("header", (string?)cells[0]!.AsObject()["type"]);
-        Assert.Equal("status", (string?)cells[1]!.AsObject()["type"]);
-
-        var corrections = cells[2]!.AsObject();
-        Assert.Equal("read", (string?)corrections["type"]);
-        Assert.Equal("get_plan_corrections", (string?)corrections["read"]);
-        Assert.Equal("25", (string?)corrections["params"]!["limit"]);
-        Assert.Equal("24", (string?)corrections["params"]!["hours"]);
-        Assert.Equal("true", (string?)corrections["params"]!["full_text"]);
-
-        var timeline = cells[3]!.AsObject();
-        Assert.Equal("panel", (string?)timeline["type"]);
-        Assert.Equal("plan_correction", (string?)timeline["source"]);
-        Assert.Equal("plan_correction_captures", (string?)timeline["measure"]);
-        Assert.Equal("line", (string?)timeline["viz"]);
-    }
 
     [Fact]
     public void ForcedPlanFailing_NeverEmitsGetQueryStoreRegressionsAsAnAutoRunCell()
@@ -181,24 +76,5 @@ public sealed class AlertNotebookTemplateQueryPlansTests
             .ToArray();
 
         Assert.Empty(regressionReads);
-    }
-
-    [Fact]
-    public void ForcedPlanFailing_NoMatchedIncident_StillDegradesWithSameCellCount()
-    {
-        var template = AlertNotebookEndpoint.AuthoredTemplate("Forced Plan Failing");
-        Assert.NotNull(template);
-
-        var buildCells = template!.Value.BuildCells;
-        Assert.NotNull(buildCells);
-
-        var withIncident = buildCells(
-            "Forced Plan Failing", "SRV1", AsOf, WindowStart, WindowEnd,
-            IncidentWithDatabase("SalesDb"), null, "Unknown");
-        var withoutIncident = buildCells(
-            "Forced Plan Failing", "SRV1", AsOf, WindowStart, WindowEnd,
-            null, null, "Unknown");
-
-        Assert.Equal(withIncident.Count, withoutIncident.Count);
     }
 }

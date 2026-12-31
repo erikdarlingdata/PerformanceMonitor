@@ -75,6 +75,7 @@ public sealed class PgCapacityHeadroomFindingTests
         Assert.Contains("number of requested standby connections exceeds max_wal_senders", senders.Investigation);
         Assert.Contains("already waiting for a restart", senders.Investigation);
         Assert.Contains("ALTER SYSTEM SET max_wal_senders = 20;", senders.Remediation);
+        Assert.InRange(senders.Remediation.IndexOf("On a managed service", StringComparison.Ordinal), 0, senders.Remediation.IndexOf("ALTER SYSTEM SET max_wal_senders", StringComparison.Ordinal));
         Assert.Contains("restart", senders.Remediation);
         Assert.Contains("parameter group", senders.Remediation);
 

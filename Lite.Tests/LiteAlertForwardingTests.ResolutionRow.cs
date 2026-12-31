@@ -32,7 +32,7 @@ public partial class LiteAlertForwardingTests
         var dir = Path.Combine(Path.GetTempPath(), "LiteResolutionRow_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(dir);
         db = new DuckDbInitializer(Path.Combine(dir, "lite.duckdb"));
-        db.InitializeAsync().GetAwaiter().GetResult();
+        db.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         return dir;
     }
 

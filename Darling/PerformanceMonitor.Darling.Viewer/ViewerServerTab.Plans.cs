@@ -29,7 +29,7 @@ public partial class ViewerServerTab
 {
     /* Cancels a slow stored-plan fetch/parse (a large TOASTed plan over the wire) — the CancelPlanButton
        in the loading overlay drives it. There is no live-execution path to cancel, unlike Lite. */
-    private CancellationTokenSource? _planLoadCts;
+    private BackgroundCancelSource? _planLoadCts;
 
     /// <summary>
     /// Opens a plan as a closable sub-tab in the Plan Viewer host and focuses it. <see cref="PlanViewerControl.LoadPlan"/>
@@ -150,7 +150,7 @@ public partial class ViewerServerTab
         switch (grid.CurrentItem)
         {
             case ViewerQueryStatsRow stats:
-                if (string.IsNullOrEmpty(stats.QueryHash)) return;
+                if (PerformanceMonitor.Common.QueryHashIdentity.IsUnknown(stats.QueryHash)) return;
                 label = $"Stored Plan - {stats.QueryHash}";
                 queryText = stats.QueryText;
                 fetch = ct => _dataService.GetQueryStatsPlanXmlAsync(_server.ServerId, stats.DatabaseName, stats.QueryHash, cancellationToken: ct);
@@ -173,11 +173,11 @@ public partial class ViewerServerTab
 
         ShowPlanLoading(label);
         _planLoadCts?.Dispose();
-        _planLoadCts = new CancellationTokenSource();
+        _planLoadCts = new BackgroundCancelSource();
 
         try
         {
-            var planXml = await fetch(_planLoadCts.Token);
+            var planXml = await _planLoadCts.ReadAsync(fetch);
             if (string.IsNullOrEmpty(planXml))
             {
                 HidePlanLoading();

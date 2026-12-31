@@ -26,7 +26,7 @@ public sealed class ViewerVacuumAdviceDisplayTests
         PgVacuumRecommendations.TableBasis[] tables = withTable
             ? [new("appdb", "public", "orders", 1_000_000, 300_000, 200_050, 0, 200_000, 5, 4)]
             : [];
-        var server = new PgVacuumRecommendations.ServerBasis(100, 100, 3, 200);
+        var server = new PgVacuumRecommendations.ServerBasis(100, 100, 100, 3, 200, 200);
         var result = PgVacuumRecommendations.Build(
             tables, [], server, [], managed, (schema, table) => PgIdentifier.Quote(schema ?? "public") + "." + PgIdentifier.Quote(table ?? ""));
         return new DarlingPgVacuumAdvice.Section(result, truncated);
@@ -49,12 +49,11 @@ public sealed class ViewerVacuumAdviceDisplayTests
     }
 
     [Fact]
-    public void TheNote_SaysAdviceOnly_AndTheTruncationOnlyWhenTheReadWasCut()
+    public void TheNote_SaysTheTruncationOnlyWhenTheReadWasCut()
     {
         var cut = PgDisplay.VacuumAdviceNote(Section(truncated: true, managed: false));
-        Assert.Contains("statistics views only", cut, StringComparison.Ordinal);
+        Assert.Contains("Statistics views only", cut, StringComparison.Ordinal);
         Assert.Contains(PgVacuumRecommendations.NoLogRunsReason, cut, StringComparison.Ordinal);
-        Assert.Contains("Advice only: nothing here is run by the product.", cut, StringComparison.Ordinal);
         Assert.Contains("More tables fell behind than shown.", cut, StringComparison.Ordinal);
 
         Assert.DoesNotContain("More tables fell behind", PgDisplay.VacuumAdviceNote(Section(truncated: false, managed: false)), StringComparison.Ordinal);

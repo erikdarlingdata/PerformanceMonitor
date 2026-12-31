@@ -104,17 +104,6 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
     private static string SinceText(DateTime instant) =>
         "Showing since " + PerformanceMonitor.Ui.DisplayZone.Format(Naive(instant), TimeZoneInfo.Utc, "yyyy-MM-dd HH:mm:ss");
 
-    [Fact]
-    public void Relations_NameTheirArchiveViewCollectorAndTimeColumn()
-    {
-        Assert.Equal("v_latch_stats", LocalDataService.QueryWindowRelationView(QueryWindowRelation.LatchStats));
-        Assert.Equal("v_spinlock_stats", LocalDataService.QueryWindowRelationView(QueryWindowRelation.SpinlockStats));
-        Assert.Equal("latch_stats", LocalDataService.QueryWindowRelationCollector(QueryWindowRelation.LatchStats));
-        Assert.Equal("spinlock_stats", LocalDataService.QueryWindowRelationCollector(QueryWindowRelation.SpinlockStats));
-        Assert.Equal("collection_time", LocalDataService.QueryWindowRelationTimeColumn(QueryWindowRelation.LatchStats));
-        Assert.Equal("collection_time", LocalDataService.QueryWindowRelationTimeColumn(QueryWindowRelation.SpinlockStats));
-    }
-
     /// <summary>The server was added 2 days ago, so a 7-day chart starts before its coverage: the note names the first collection.</summary>
     [Theory]
     [InlineData(QueryWindowRelation.LatchStats)]

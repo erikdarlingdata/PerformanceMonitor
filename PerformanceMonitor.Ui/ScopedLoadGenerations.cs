@@ -26,8 +26,9 @@ internal sealed class ScopedLoadGenerations
     private readonly Dictionary<string, int> _generations = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Claims the next generation for <paramref name="surface"/>. Call it at the top of a loader, BELOW any early return that means no
-    /// load happens: a claim that does not load discards its predecessor's paint without replacing it.
+    /// Claims the next generation for <paramref name="surface"/>. Call it at the moment of the choice, before a check
+    /// that can refuse the read: a refused choice is still the newest one (#13502). A loader that then leaves without loading ends the
+    /// loading text of the load it replaced. A call that is no new choice returns before it claims.
     /// </summary>
     /// <param name="surface">The painted surface, spelled the same at claim and check (<c>nameof</c> the loader).</param>
     internal int Claim(string surface)
@@ -39,7 +40,7 @@ internal sealed class ScopedLoadGenerations
         return next;
     }
 
-    private readonly Dictionary<string, CancellationTokenSource> _sources = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, BackgroundCancelSource> _sources = new(StringComparer.Ordinal);
 
     /// <summary>
     /// <see cref="Claim"/>, and a token cancelled when the next load claims the same surface (#8549). A superseded load's
@@ -55,7 +56,7 @@ internal sealed class ScopedLoadGenerations
             previous.Dispose();
         }
 
-        var source = new CancellationTokenSource();
+        var source = new BackgroundCancelSource();
         _sources[surface] = source;
         return (generation, source.Token);
     }

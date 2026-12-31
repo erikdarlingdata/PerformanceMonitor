@@ -52,6 +52,14 @@ try {
     out.everyWeekHasSeven = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].every((m) => [0, 1, 6].every((dow) => cal.monthLayout(2026, m, dow).weeks.every((w) => w.length === 7)));
     out.shifts = [cal.shiftMonth({ year: 2026, month0: 0 }, -1), cal.shiftMonth({ year: 2026, month0: 11 }, 1), cal.shiftMonth({ year: 2026, month0: 5 }, -18)];
     out.iso = cal.isoDay(2026, 2, 5);
+  } else if (scenario === "tableRows") {
+    const zeros = { total_wait_time_sec: 0, unique_queries: 0, blocking_events: 0, deadlock_count: 0, alert_count: 0, collection_errors: 0 };
+    out.rows = cal.dailyTableRows([
+      { ...zeros, summary_date: "2026-10-01", data_state: "purged", data_note: "PURGED: long.", alert_count: 2 },
+      { ...zeros, summary_date: "2026-10-02", data_state: "past_horizon", data_note: "PAST HORIZON: long.", blocking_events: 3 },
+      { ...zeros, summary_date: "2026-10-03", data_state: "collected", data_note: null },
+    ]);
+    out.missing = cal.missingOnShownDays(["2026-10-01", "2026-10-03"], out.rows);
   } else if (scenario === "params") {
     out.current = cal.monthReadParams("SRV1", { year: 2026, month0: 9 }, "2026-10-21");
     out.future = cal.monthReadParams("SRV1", { year: 2026, month0: 11 }, "2026-10-21");
@@ -149,6 +157,24 @@ try {
     await settle();
     out.tableOct = tables[tables.length - 1];
     out.totalReads = reads.length; // October came back from the first fetch, not a second read
+  } else if (scenario === "notes") {
+    /* #13018: a partly watched day, and a no-run day whose note carries the watched range. */
+    const days = [
+      { summary_date: "2026-10-03", health_band: "Healthy", data_state: "partly_watched", data_note: "Blocking and deadlocks: Only 08:00 to 09:00 was watched." },
+      { summary_date: "2026-10-04", health_band: "NoData", data_state: "no_run_record", data_note: "Deadlocks: Only 10:00 to 10:20 was watched." },
+      { summary_date: "2026-10-05", health_band: "NoData", data_state: "partly_watched", data_note: process.argv[4] },
+    ];
+    const read = async (tool, params) => ({ kind: "data", data: days.find((d) => d.summary_date === params.summary_date) });
+    const root = cal.dailyHealthCalendar({ server: "SRV1", initial: { to_date: "2026-10-21", days, days_missing: [] }, read, nowMs: Date.parse("2026-10-21T08:00:00Z"), firstDow: 0, renderTable: () => new FakeNode("div"), openDay: async () => null });
+    await settle();
+    out.days = [];
+    for (const day of days) {
+      const cell = root.every((n) => n.getAttribute("data-day") === day.summary_date)[0];
+      for (const fn of cell.listeners.click || []) fn({});
+      await settle();
+      const strips = root.every((n) => String(n.className).includes("plain-note"));
+      out.days.push({ count: strips.length, line: strips[0].children[0].textContent, text: strips[0].textContent, note: day.data_note });
+    }
   } else if (scenario === "future") {
     /* #6353: a day after the calendar's today. The calendar's today is the read's to_date (the service's UTC day), so a browser clock
        that is already on the next UTC day (nowMs) must not make the 22nd a "today" or a past day. */

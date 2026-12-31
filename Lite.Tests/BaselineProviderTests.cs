@@ -476,6 +476,35 @@ public class BaselineProviderTests : IClassFixture<SharedDuckDbFixture>, IDispos
         Assert.InRange(baseline.Mean, 12, 18);
     }
 
+    /// <summary>#13667: rows from before the server's sessions were counted over all its databases are no part of the normal range.</summary>
+    [Fact]
+    public async Task GetBaseline_SessionCount_StartsAtTheFirstRunOverAllDatabases()
+    {
+        for (int week = 1; week <= 4; week++)
+        {
+            for (int i = 0; i < 12; i++)
+            {
+                await SeedSessionStatAsync(AnalysisTime.AddDays(-7 * week).AddMinutes(i * 5), "App", week == 4 ? 2 : 200);
+            }
+        }
+
+        using (_duckDb.AcquireReadLock())
+        {
+            var conn = await SeedConnectionAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "INSERT INTO collector_state VALUES ($1, 'session_stats', 'all_databases_since', $2, $3)";
+            cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = AnalysisTime.AddDays(-21).ToString("yyyy-MM-ddTHH:mm:ss.ffffff", System.Globalization.CultureInfo.InvariantCulture) });
+            cmd.Parameters.Add(new DuckDBParameter { Value = AnalysisTime });
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        _provider.ClearCache();
+        var baseline = await _provider.GetBaselineAsync(ServerId, MetricNames.SessionCount, AnalysisTime);
+
+        Assert.Equal(200, baseline.Mean);
+    }
+
     // ── Cache behavior ──
 
     [Fact]

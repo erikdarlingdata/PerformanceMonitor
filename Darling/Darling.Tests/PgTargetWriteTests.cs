@@ -311,7 +311,7 @@ public sealed class PgTargetWriteTests
         }
 
         Assert.Contains("CAST(count(*) FILTER (WHERE restart_here) AS integer)           AS postmaster_restart_count", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("postmaster_start_time", PgTargetFactCollector.PgTargetWalVolumeSql, StringComparison.Ordinal);
+        Assert.DoesNotContain("restart_here", PgTargetFactCollector.PgTargetWalVolumeSql, StringComparison.Ordinal);
 
         /* The rule's text: stamps compared on both sides when both carry one, else the older sample's time
            against the newer's start, never NULL. */
@@ -332,8 +332,8 @@ public sealed class PgTargetWriteTests
         Assert.Equal(PgTargetAnomalyDetector.WalVolumeWindowSql, sql);
 
         Assert.Contains("FROM pg_write_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("wal_bytes   - LAG(wal_bytes)   OVER series AS raw_wal_bytes", sql, StringComparison.Ordinal);
-        Assert.Contains("wal_records - LAG(wal_records) OVER series AS raw_wal_records", sql, StringComparison.Ordinal);
+        Assert.Contains("wal_bytes   - LAG(wal_bytes)   OVER series", sql, StringComparison.Ordinal);
+        Assert.Contains("wal_records - LAG(wal_records) OVER series", sql, StringComparison.Ordinal);
         Assert.Contains("ROW_NUMBER() OVER series > 1", sql, StringComparison.Ordinal);
         Assert.Contains("wal_stats_reset IS DISTINCT FROM LAG(wal_stats_reset) OVER series", sql, StringComparison.Ordinal);
         Assert.Contains("(wal_bytes IS NOT NULL) AS wal_tracked", sql, StringComparison.Ordinal);
@@ -356,7 +356,7 @@ public sealed class PgTargetWriteTests
         Assert.Contains("FROM pg_write_stats", sql, StringComparison.Ordinal);
         Assert.Contains("server_id = $1 AND collection_time >= $2 AND collection_time < $3", sql, StringComparison.Ordinal);
         Assert.Contains("wal_bytes IS NOT NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("wal_bytes - LAG(wal_bytes) OVER series AS raw_wal_bytes", sql, StringComparison.Ordinal);
+        Assert.Contains("wal_bytes - LAG(wal_bytes) OVER series", sql, StringComparison.Ordinal);
         Assert.Contains("GREATEST(raw_wal_bytes, 0)::DOUBLE PRECISION / interval_sec AS v", sql, StringComparison.Ordinal);
         Assert.Contains("interval_sec > 0", sql, StringComparison.Ordinal);
         Assert.Null(PgBaselineProvider.GetBaselineQuery(MetricNames.PgWalBytesPerSec));
@@ -402,7 +402,9 @@ public sealed class PgTargetWriteTests
         var aurora = PgTargetAdvice.Compose(PgTargetFactKeys.WalVolumeShift, Lookup(UnavailableShift("reason_wal_stats_not_reported")))!;
         Assert.Equal("WAL volume is not reported by this engine", aurora.Headline);
         Assert.Contains("not implemented on Aurora", aurora.Investigation, StringComparison.Ordinal);
-        Assert.Contains("get_pg_top_queries", aurora.Investigation, StringComparison.Ordinal);
+        /* #13734: Aurora counts no WAL per statement either, so no text sends the reader to a tool for it. */
+        Assert.DoesNotContain("wal_bytes per statement", aurora.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain("statements generating WAL", aurora.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("0 B/s", aurora.Headline + aurora.Investigation, StringComparison.Ordinal);
 
         /* #7457: zero while checkpoints wrote buffers is a counter nobody populates - and no Aurora in the text. */
@@ -419,6 +421,7 @@ public sealed class PgTargetWriteTests
         var old = PgTargetAdvice.Compose(PgTargetFactKeys.WalVolumeShift, Lookup(UnavailableShift("reason_pg_stat_wal_absent")))!;
         Assert.Equal("WAL volume is not reported by this engine", old.Headline);
         Assert.Contains("below 14", old.Investigation, StringComparison.Ordinal);
+        Assert.Contains("get_pg_top_queries", old.Investigation, StringComparison.Ordinal);
 
         /* The static path (no fact in hand) is non-null and honest about being context. */
         var stat = PgTargetAdvice.Static(PgTargetFactKeys.WalVolumeShift)!;
@@ -1051,9 +1054,10 @@ public sealed class PgTargetWriteTests
             using (var doc = JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, RestartServerName, 4, as_of: asOf)))
             {
                 var root = doc.RootElement;
-                foreach (var withheld in new[] { "checkpoints_requested", "pct_checkpoints_requested", "checkpoint_write_time_ms", "checkpoint_sync_time_ms", "buffers_written_checkpoint" })
+                foreach (var withheld in new[] { "checkpoints_requested", "pct_checkpoints_requested", "checkpoint_write_time_ms", "checkpoint_sync_time_ms", "buffers_written_checkpoint", "slru_written_checkpoint" })
                 {
                     Assert.Equal(JsonValueKind.Null, root.GetProperty(withheld).ValueKind);
+                    Assert.Contains(withheld, root.GetProperty("note").GetString(), StringComparison.Ordinal);
                 }
 
                 Assert.Equal(48, root.GetProperty("checkpoints_timed").GetInt64());
@@ -1063,7 +1067,6 @@ public sealed class PgTargetWriteTests
                 Assert.False(root.GetProperty("counter_reset").GetBoolean());
                 var note = root.GetProperty("note").GetString();
                 Assert.Contains("PostgreSQL RESTARTED inside this window", note, StringComparison.Ordinal);
-                Assert.Contains("checkpoint_write_time_ms, checkpoint_sync_time_ms and buffers_written_checkpoint are null", note, StringComparison.Ordinal);
             }
 
             using (var doc = JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, SteadyServerName, 4, as_of: asOf)))

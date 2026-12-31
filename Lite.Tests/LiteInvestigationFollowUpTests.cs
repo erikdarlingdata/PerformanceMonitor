@@ -44,7 +44,7 @@ public sealed class LiteInvestigationFollowUpTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "LiteInvestigationFollowUpTests_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _db = new DuckDbInitializer(Path.Combine(_tempDir, "lite.duckdb"));
-        _db.InitializeAsync().GetAwaiter().GetResult();
+        _db.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _store = new DuckDbInvestigationStore(_db, () => _now, DuckDbInvestigationStoreTests.TestLockBudget);
     }
 
@@ -96,6 +96,41 @@ public sealed class LiteInvestigationFollowUpTests : IDisposable
     }
 
     private static string Iso(DateTime value) => value.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+
+    /// <summary>#13433: the resolved journal reads the alert log. When that read fails, a due follow-up still opens.</summary>
+    [Fact]
+    public async Task AFollowUp_Opens_WhenTheResolvedJournalFails()
+    {
+        _now = DateTime.UtcNow;
+        var due = _now.AddHours(2);
+        await ReportAsync(7, 1, Iso(due));
+        Exec("DROP VIEW v_config_alert_log", _db);
+
+        _now = due.AddMinutes(1);
+        var swept = await _store.SweepAsync(Ct);
+        Assert.Equal(1, swept.FollowUps);
+        Assert.Single(swept.Failures);
+    }
+
+    /// <summary>#13646: a follow-up that fails holds back no other, and opens once it can. Its expiry is past what the store can add up.</summary>
+    [Fact]
+    public async Task AFollowUpThatFails_HoldsBackNoOther_AndIsTriedAgain()
+    {
+        _now = DateTime.UtcNow;
+        var due = _now.AddHours(2);
+        var (refused, _) = await ReportAsync(7, 1, Iso(due));
+        var (other, _) = await ReportAsync(8, 1, Iso(due.AddMinutes(1)));
+        Exec($"UPDATE investigation_requests SET expires_at = TIMESTAMP '294246-01-01', opened_at = TIMESTAMP '1900-01-01' WHERE request_id = '{refused}'", _db);
+
+        _now = due.AddMinutes(5);
+        var swept = await _store.SweepAsync(Ct);
+        Assert.Equal(1, swept.FollowUps);
+        Assert.Contains(refused.ToString(), Assert.Single(swept.Failures).Step, StringComparison.Ordinal);
+        Assert.Equal(other.ToString(), Scalar("SELECT follow_up_of FROM investigation_requests WHERE follow_up_of IS NOT NULL"));
+
+        Exec($"UPDATE investigation_requests SET expires_at = TIMESTAMP '1900-01-02' WHERE request_id = '{refused}'", _db);
+        Assert.Equal(1, (await _store.SweepAsync(Ct)).FollowUps);
+    }
 
     [Fact]
     public async Task AFollowUp_OpensOnceAtItsTime_NamesTheEarlierRequest_AndItsBriefCarriesTheEarlierReport()
@@ -193,8 +228,12 @@ VALUES ('{id}', 1, 7, 'srv-7', 'blocking', 'Blocking', TIMESTAMP '{opened:yyyy-M
     public async Task SchemaStepV75_AppliesToANewAndAnExistingDatabase_AndASecondRunChangesNothing()
     {
         const string ColumnsSql = "SELECT string_agg(column_name, ',' ORDER BY column_name) FROM information_schema.columns WHERE table_name = 'investigation_requests' AND column_name IN ('follow_up_of', 'follow_up_at')";
-        Assert.Equal("follow_up_at,follow_up_of", Scalar(ColumnsSql));
-        Assert.Equal(DuckDbInitializer.CurrentSchemaVersion.ToString(CultureInfo.InvariantCulture), Scalar("SELECT max(version) FROM schema_version"));
+        using (var fresh = new DuckDbInitializer(Path.Combine(_tempDir, "fresh.duckdb")))
+        {
+            await fresh.InitializeAsync();
+            Assert.Equal("follow_up_at,follow_up_of", Scalar(ColumnsSql, fresh));
+            Assert.Equal(DuckDbInitializer.CurrentSchemaVersion.ToString(CultureInfo.InvariantCulture), Scalar("SELECT max(version) FROM schema_version", fresh));
+        }
 
         var path = Path.Combine(_tempDir, "old.duckdb");
         using (var old = new DuckDbInitializer(path))

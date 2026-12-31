@@ -11,6 +11,7 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -23,6 +24,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public sealed record ViewerIdentityCapacityRead(string Status, string? Message, IdentityCapacityRead? Read)
 {
+    /// <summary>The one line the tab shows where <see cref="Message"/> is too long for it; the message is then the tooltip.</summary>
+    public string? ShortMessage { get; init; }
+
     public const string Data = "data";
     public const string Empty = "empty";
     public const string NotCollected = "not_collected";
@@ -65,8 +69,9 @@ public sealed partial class ViewerDataService
            the monitored server's own sentence, as get_identity_capacity says it. A diagnostic read that fails leaves the honest miss. */
         try
         {
-            var (status, errorMessage, observedUtc) = await GetLatestCollectorOutcomeAsync(server.ServerId, "identity_capacity", cancellationToken);
-            var note = ViewerServerTab.CollectorOutcomeNote(server.DisplayName, "identity_capacity", status, errorMessage, observedUtc);
+            var (status, errorMessage, observedUtc) = await GetLatestCollectorOutcomeAsync(server.ServerId, "identity_capacity", (windowEndUtc.AddHours(-hoursBack), windowEndUtc), cancellationToken);
+            var note = ViewerServerTab.CollectorOutcomeNote(server.DisplayName, "identity_capacity", status, errorMessage, observedUtc,
+                pastRange: WatchedRange.EndsInThePast(windowEndUtc, DateTime.UtcNow));
             if (!string.IsNullOrEmpty(note))
             {
                 return new ViewerIdentityCapacityRead(ViewerIdentityCapacityRead.Precondition, note, read);
@@ -80,7 +85,8 @@ public sealed partial class ViewerDataService
         return new ViewerIdentityCapacityRead(
             ViewerIdentityCapacityRead.Unavailable,
             string.Create(CultureInfo.InvariantCulture,
-                $"No identity capacity scan in the {hoursBack}-hour window ending {DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Utc):o}. The identity_capacity collector has not run in it, or has not reached the database yet."),
-            read);
+                $"No identity capacity scan in the {hoursBack}-hour window ending {ViewerTimeHelper.FormatForDisplay(windowEndUtc, "yyyy-MM-dd HH:mm")}. The identity_capacity collector has not run in it, or has not reached the database yet."),
+            read)
+        { ShortMessage = "No identity capacity scan ran in this window." };
     }
 }

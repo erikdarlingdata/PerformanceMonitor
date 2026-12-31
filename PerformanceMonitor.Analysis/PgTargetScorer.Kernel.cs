@@ -122,12 +122,24 @@ public static partial class PgTargetScorer
     public const double DiskForecastWarningDays = 30;
     public const double DiskForecastCriticalDays = 7;
 
+    /// <summary>The forecast fact's value when the volume is low but has no date.</summary>
+    public const double DiskForecastNoDate = -1;
+
+    /// <summary>The bytes left before the limit, stamped only on a low volume that no other finding covers (#13469).</summary>
+    public const string DiskForecastLowFreeBytesKey = "low_free_bytes";
+
     private static double ScoreDiskFullForecast(Fact fact)
     {
         fact.Metadata["threshold_lineage"] = 0;
         /* unmeasured: DiskForecastWarningDays / DiskForecastCriticalDays. */
-        if (fact.Value <= DiskForecastCriticalDays) return 1.0;
-        return fact.Value <= DiskForecastWarningDays ? 0.6 : 0.0;
+        var dated = fact.Value < 0 ? 0.0
+            : fact.Value <= DiskForecastCriticalDays ? 1.0
+            : fact.Value <= DiskForecastWarningDays ? 0.6 : 0.0;
+        if (!fact.Metadata.TryGetValue(DiskForecastLowFreeBytesKey, out var free)) return dated;
+
+        var level = new Fact { Value = free };
+        if (fact.Metadata.TryGetValue(LocalStorageTotalBytesKey, out var total)) level.Metadata[LocalStorageTotalBytesKey] = total;
+        return Math.Max(dated, ScoreLocalStorageLow(level));
     }
 
     /// <summary>

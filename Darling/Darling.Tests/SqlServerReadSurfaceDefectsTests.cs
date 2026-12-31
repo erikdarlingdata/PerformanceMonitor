@@ -30,13 +30,13 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class BlockedProcessReportSentinelTests
 {
-    /* The XE select is 38 columns wide: event_time first, the six server-local stamps at 25..30. */
+    /* The XE select has event_time first, the six server-local stamps at 25..30. */
     private static readonly int[] XeStamps = [25, 26, 27, 28, 29, 30];
 
     private static DataTable XeTable()
     {
         var table = new DataTable();
-        for (var i = 0; i < 39; i++)
+        for (var i = 0; i < 40; i++)
         {
             table.Columns.Add("c" + i, i == 0 || XeStamps.Contains(i) ? typeof(DateTime) : typeof(object));
         }
@@ -108,7 +108,7 @@ public sealed class SqlServerReadSurfaceDefectsLiveTests
         e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
 
     [Fact]
-    public async Task TestNow_OnAServersScopeOfDisplayNames_NamesEachUnmatchedEntryAndTheRegistryNameItPointsAt()
+    public async Task TestNow_OnAServersScopeOfPartialNames_NamesEachUnmatchedEntryAndTheRegistryNameItPointsAt()
     {
         await WithStoreAsync(async (c, postgres, ct) =>
         {
@@ -120,7 +120,7 @@ public sealed class SqlServerReadSurfaceDefectsLiveTests
             var definition =
                 "{\"metric\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"hours\":1}," +
                 "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1000}," +
-                "\"scope\":{\"mode\":\"servers\",\"servers\":[\"Prod Core\",\"nowhere\"]}}";
+                "\"scope\":{\"mode\":\"servers\",\"servers\":[\"Prod Cor\",\"nowhere\"]}}";
 
             var answer = Root(await DarlingMcpCustomAlertTools.TestCustomAlertRule(postgres, null, definition));
             Assert.Equal("no_in_scope_servers", StringOrNull(answer, "status"));
@@ -128,10 +128,10 @@ public sealed class SqlServerReadSurfaceDefectsLiveTests
             Assert.True(answer.TryGetProperty("unmatched_servers", out var unmatched) && unmatched.ValueKind == JsonValueKind.Array,
                 "the answer does not list the scope entries that matched nothing: " + answer);
             var entries = unmatched.EnumerateArray().ToDictionary(u => u.GetProperty("entry").GetString()!, u => StringOrNull(u, "registry_name"));
-            Assert.Equal(registryName, entries["Prod Core"]);
+            Assert.Equal(registryName, entries["Prod Cor"]);
             Assert.True(entries.ContainsKey("nowhere"));
             Assert.Null(entries["nowhere"]);
-            Assert.Contains("Prod Core", StringOrNull(answer, "note"));
+            Assert.Contains("Prod Cor'", StringOrNull(answer, "note"));
         });
     }
 

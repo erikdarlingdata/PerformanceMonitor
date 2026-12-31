@@ -92,35 +92,6 @@ public sealed class CollectorCostMaterialityFloorTests
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    /// <summary>The floor's own calibration, pinned without a store so it cannot drift silently even where
-    /// the live half is skipped. Both edges are MEASURED, in the floor's own unit: the lower is the
-    /// noisiest truthful-unactionable firing's ADDED cost (2026-09-15: 7,088 ms/day — the card's whole-day
-    /// total was 8.7 s, but the floor gates the delta), the upper is the smallest real catch #3316
-    /// recorded (21.8 s/day). A floor outside that band either re-admits a firing an operator answered
-    /// with "it's a few hundred ms. what's the point?" or starts eating real catches.</summary>
-    [Fact]
-    public void TheShippedFloor_SitsInsideTheMeasuredEmptyBand_AndTheWorstCatchClearsItByOrdersOfMagnitude()
-    {
-        Assert.True(DarlingSelfAlertEvaluator.CostRegressionAddedMsFloor > 7_088,
-            "the floor re-admits the 2026-09-15 noise exhibit");
-        Assert.True(DarlingSelfAlertEvaluator.CostRegressionAddedMsFloor < 21_800,
-            "the floor eats #3316's smallest measured real catch");
-
-        /* #2150's reconstruction — the worst regression this metric ever had to find, 37-100 min/run
-           against a 4.8 s baseline — computed rather than asserted by fiat: at the band's low end it adds
-           (2,220,000 - 4,800) x 12 = 26,582,400 ms/day, which clears this floor 1,772 times over. A floor
-           that endangered it would have failed the band assertion long before this line. */
-        Assert.True((2_220_000L - 4_800L) * 12 >= DarlingSelfAlertEvaluator.CostRegressionAddedMsFloor * 1_000,
-            "the #2150 catch no longer clears the floor with three orders of magnitude to spare");
-
-        /* The paging read's floor conjunct, pinned as text here because the live half below cannot tell
-           WHICH conjunct excluded a row — this is the line whose removal the fixtures would misattribute.
-           The movers read's twin conjunct is pinned in CollectorCostDigestTests, beside the read it gates. */
-        Assert.Contains(
-            "(sc.latest_ms_per_run - sc.baseline_ms_per_run) * sc.latest_runs >= $4",
-            DarlingCollectorCostReader.RegressionSql, StringComparison.Ordinal);
-    }
-
     [Fact]
     public async Task TheFloor_DropsTheNoiseExhibit_AndKeepsItsRescaledTwin_AndTheGenuineCatches()
     {

@@ -91,6 +91,7 @@ public sealed class DarlingPgStaleStateLiveTests
             var cleared = root.GetProperty("cleared_holders").EnumerateArray().Single();
             Assert.Equal("session", cleared.GetProperty("source").GetString());
             Assert.Equal("holder_cleared", cleared.GetProperty("status").GetString());
+            AssertFindingNames(root, "session", "cleared_holders");
             Assert.Equal("42", cleared.GetProperty("last_holder").GetString());
             Assert.False(cleared.TryGetProperty("is_currently_winning", out _), root.ToString());
         });
@@ -174,6 +175,33 @@ public sealed class DarlingPgStaleStateLiveTests
 
             Assert.Equal("empty", root.GetProperty("status").GetString());
             Assert.Equal(["public.big"], Names(root, "cleared_tables", "table"));
+        });
+    }
+
+    /// <summary>#13259: the read stops one row past the limit, so what it left out is a floor, never the server's count.</summary>
+    [Theory]
+    [InlineData(1, "possibly more")]
+    [InlineData(4, "at least 2 more")]
+    [InlineData(20, "and 3 more")]
+    public async Task Autovacuum_WhenTheLimitCutsTheClearedTables_TheFindingStatesNoExactRest_AgainstDevPostgres(int limit, string rest)
+    {
+        const string Name = "pg13259-autovac-cut";
+        await RunAsync(Name, "pg_autovacuum_stats", "pg_autovacuum_stats", async (c, ds, end) =>
+        {
+            for (var i = 0; i < 6; i++)
+            {
+                await SeedTable(c, Name, end.AddHours(-9), "t" + i, 50000 - i, database: i == 0 ? "otherdb" : "appdb");
+            }
+
+            await Run(c, Name, "pg_autovacuum_stats", end.AddHours(-9));
+            await Run(c, Name, "pg_autovacuum_stats", end.AddMinutes(-5));
+
+            var root = WindowFloorLiveHarness.Parse(await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(ds, Name, 24, limit, as_of: AsOf(end)));
+
+            var finding = root.GetProperty("finding").GetString();
+            Assert.Contains(rest, finding, StringComparison.Ordinal);
+            Assert.Contains("otherdb", finding, StringComparison.Ordinal);
+            Assert.Equal(limit < 6, root.GetProperty("cleared_note").GetString()!.Contains("at least", StringComparison.OrdinalIgnoreCase));
         });
     }
 
@@ -270,7 +298,53 @@ public sealed class DarlingPgStaleStateLiveTests
 
             Assert.Equal("empty", root.GetProperty("status").GetString());
             Assert.Equal(["abandoned"], root.GetProperty("omitted_slots").EnumerateArray().Select(e => e.GetString()!).ToArray());
+            AssertFindingNames(root, "abandoned", "omitted_slots");
         });
+    }
+
+    /// <summary>#13259: the web page shows the finding, so it names the thing that went away and not the payload field.</summary>
+    private static void AssertFindingNames(System.Text.Json.JsonElement root, string name, string field)
+    {
+        var finding = root.GetProperty("finding").GetString();
+        Assert.Contains(name, finding, StringComparison.Ordinal);
+        Assert.DoesNotContain(field, finding, StringComparison.Ordinal);
+    }
+
+    // ------------------------------------------------------------------ offline after the clear (#13180)
+
+    [Fact]
+    public async Task AClearedTableAndADroppedSlot_OnAServerThatThenWentOffline_AreStillNamed_AgainstDevPostgres()
+    {
+        const string Name = "pg13180-offline";
+        await RunAsync(Name, "pg_autovacuum_stats", "pg_autovacuum_stats", async (c, ds, end) =>
+        {
+            await SeedTable(c, Name, end.AddHours(-9), "big", 50000);
+            await Run(c, Name, "pg_autovacuum_stats", end.AddHours(-9));
+            await Run(c, Name, "pg_autovacuum_stats", end.AddHours(-8));
+
+            var root = WindowFloorLiveHarness.Parse(await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(ds, Name, 24, as_of: AsOf(end)));
+            Assert.Equal(["public.big"], Names(root, "cleared_tables", "table"));
+            AssertFindingNames(root, "public.big", "cleared_tables");
+            AssertOfflineAfter(root);
+        });
+        await RunAsync(Name, "pg_replication_slots", "pg_replication_slot_stats", async (c, ds, end) =>
+        {
+            await SeedSlot(c, Name, end.AddHours(-9), "abandoned", 50_000_000_000);
+            await Run(c, Name, "pg_replication_slots", end.AddHours(-9));
+            await Run(c, Name, "pg_replication_slots", end.AddHours(-8));
+
+            var root = WindowFloorLiveHarness.Parse(await DarlingMcpPgSlotTools.GetPgReplicationSlots(ds, Name, 24, as_of: AsOf(end)));
+            Assert.Equal(["abandoned"], root.GetProperty("omitted_slots").EnumerateArray().Select(e => e.GetString()!).ToArray());
+            AssertOfflineAfter(root);
+        });
+    }
+
+    private static void AssertOfflineAfter(JsonElement root)
+    {
+        Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
+        var finding = root.GetProperty("finding").GetString();
+        Assert.Contains("The server is offline, and nothing after its last collection at ", finding, StringComparison.Ordinal);
+        Assert.DoesNotContain("nothing was found", finding, StringComparison.Ordinal);
     }
 
     // ------------------------------------------------------------------ wraparound (#7910)
@@ -314,6 +388,27 @@ public sealed class DarlingPgStaleStateLiveTests
 
             Assert.Equal(["appdb", "otherdb"], Names(root, "databases", "database_name").OrderBy(n => n, StringComparer.Ordinal).ToArray());
             Assert.Empty(root.GetProperty("omitted_databases").EnumerateArray());
+        });
+    }
+
+    /// <summary>#13399: PostgreSQL 14 to 18 warn 40 million IDs before the wrap limit and 19 warns 100 million before it. An unknown version has no figure.</summary>
+    [Fact]
+    public async Task Wraparound_TheServerWarningPoint_FollowsTheServersVersion_AgainstDevPostgres()
+    {
+        const string Name = "pg13399-wrap-warn";
+        await RunAsync(Name, "pg_wraparound_stats", "pg_wraparound_stats", async (c, ds, end) =>
+        {
+            await SeedDatabase(c, Name, end.AddMinutes(-5), "appdb");
+            await Run(c, Name, "pg_wraparound_stats", end.AddMinutes(-5));
+
+            foreach (var (major, expected) in new (int? Major, double? Expected)[] { (14, 98.1), (18, 98.1), (19, 95.3), (null, null) })
+            {
+                await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken,
+                    "UPDATE servers SET postgres_major_version = $2::int WHERE server_name = $1", Name, (object?)major ?? DBNull.Value);
+                var root = WindowFloorLiveHarness.Parse(await DarlingMcpPgWraparoundTools.GetPgWraparoundRisk(ds, Name, 24, as_of: AsOf(end)));
+                var point = root.GetProperty("thresholds").GetProperty("server_warnings_begin_around_pct");
+                Assert.Equal(expected, point.ValueKind == System.Text.Json.JsonValueKind.Null ? null : point.GetDouble());
+            }
         });
     }
 }

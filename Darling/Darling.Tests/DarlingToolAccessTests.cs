@@ -24,6 +24,7 @@ namespace Darling.Tests;
 /// new write that nobody added to the set would be served under the default policy with <c>readOnlyHint</c>; the attribute makes the decision
 /// explicit on every tool and these tests hold it to the set.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class DarlingToolAccessTests
 {
     /// <summary>Every tool method in the assembly, found by walking every type rather than the registry, so a method on a class the host does not register is checked too.</summary>

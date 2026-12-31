@@ -56,6 +56,22 @@ public sealed class AdminReportFeedbackBehaviourTests
         Assert.Empty(Strings(page.GetProperty("lines")));
     }
 
+    /// <summary>#14157: the reports and the cases offered for practice tell two servers with one display name apart by address.</summary>
+    [Fact]
+    public void AReportOnAServerWhoseNameIsShared_ShowsTheAddress_AlsoAsAPracticeCase()
+    {
+        var page = AdminServerEditBehaviourTests.Run("feedbackSharedNames:");
+
+        foreach (var list in new[] { "headings", "cases" })
+        {
+            var shown = Strings(page.GetProperty(list));
+            Assert.Equal(3, shown.Length);
+            Assert.Contains("sql-a.example.com", shown[0], System.StringComparison.Ordinal);
+            Assert.Contains("sql-b.example.com", shown[1], System.StringComparison.Ordinal);
+            Assert.DoesNotContain("sql-c.example.com", shown[2], System.StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void AMissingRequest_ReadsTheListAgain_BecauseItIsStale()
     {
@@ -163,7 +179,7 @@ public sealed class AdminReportFeedbackBehaviourTests
     [Fact]
     public void APanelThatNamesNoteQuiet_DrawsACaption_AndAPanelThatDoesNot_KeepsTheYellowStrip()
     {
-        // #7558: four panels name noteQuiet because their note explains why the table is blank: Query Store Overhead waits, Query Store Memory Clerk,
+        // #7558: four panels name noteQuiet because their note explains why the table is blank: Query Store Overhead waits, Query Store Memory Clerks,
         // PostgreSQL Sampled Waits and Checkpoints and WAL. Every other panel's note warns about data. (Memory Pressure Events per Hour and the
         // System Events intro are captions too, but through captionStrip directly, not this flag.)
         var page = AdminServerEditBehaviourTests.Run("noteStrips");

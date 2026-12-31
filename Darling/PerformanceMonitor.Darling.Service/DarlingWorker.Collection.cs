@@ -45,6 +45,9 @@ public sealed partial class DarlingWorker
     /// </summary>
     internal const int StoreRetryQuietAttempts = 3;
 
+    /// <summary>Test seam: a shorter wait after a failed store attempt than <see cref="StartupFailureTriage.RetryDelay"/>.</summary>
+    internal TimeSpan? StoreRetryDelayForTests { get; set; }
+
     /// <summary>
     /// Everything after the optional managed-Postgres bootstrap. Split from <see cref="ExecuteAsync"/> so the
     /// bootstrap's finally can stop the bundled server after this method's data source is disposed.
@@ -157,28 +160,32 @@ public sealed partial class DarlingWorker
         {
             try
             {
-                await using var migrateConnection = await postgres.OpenConnectionAsync(StoreSessionNames.Startup, stoppingToken);
-                /* MigrateAsync (logger overload) also best-effort sets the database-default search_path to
-                   collect/config for every future connection (V8 security split); a least-privilege BYO
-                   login that cannot ALTER DATABASE is warned, not failed — the managed connection strings
-                   carry Search Path regardless. */
-                var applied = await PgMigrations.MigrateAsync(migrateConnection, _logger, startRecorder, stoppingToken);
-                _logger.LogInformation("Postgres store ready (schema v{Version}, {Applied} migration(s) applied)",
-                    StorageVersion.SchemaVersion, applied);
-                startRecorder.StoreReady();
+                await using (var migrateConnection = await postgres.OpenConnectionAsync(StoreSessionNames.Startup, stoppingToken))
+                {
+                    /* MigrateAsync (logger overload) also best-effort sets the database-default search_path to
+                       collect/config for every future connection (V8 security split); a least-privilege BYO
+                       login that cannot ALTER DATABASE is warned, not failed — the managed connection strings
+                       carry Search Path regardless. */
+                    var applied = await PgMigrations.MigrateAsync(migrateConnection, _logger, startRecorder, stoppingToken);
+                    _logger.LogInformation("Postgres store ready (schema v{Version}, {Applied} migration(s) applied)",
+                        StorageVersion.SchemaVersion, applied);
+                    startRecorder.StoreReady();
+                    /* #4961: this install's id, made (or read back) now that the schema is current and before any worker
+                       starts. Inside this try, on the same connection, so a failure to make it is retried and triaged exactly
+                       like a failed migration. The CLI and the Viewer only read the row. */
+                    _installId = await StoreInstallId.EnsureAsync(migrateConnection, _logger, stoppingToken);
+                    _logger.LogInformation("Install id {InstallId}", _installId);
+                    /* #5450: the newest collection time already in the store, read NOW — the schema is current and no
+                       collector has written yet — so the gap the service was down for can be raised once the alert
+                       engine exists. Best effort: a failed read loses one alert and must not fail or retry the start. */
+                    collectionGapReport = await ReadCollectionGapAsync(migrateConnection, stoppingToken);
+                    /* #9432: the upgrade run file beside the install, recorded now that the schema is current. A run written while the store was down
+                       lands here at the next start. Failure-isolated inside: it never fails or retries the start. */
+                    await TryRecordUpgradeRunAsync(migrateConnection, AppContext.BaseDirectory, stoppingToken);
+                }
+
+                /* #13142: the flush leases its own store connection, so it runs once the one above is back in the pool. */
                 await startRecorder.FlushAsync(postgres, _logger, stoppingToken);
-                /* #4961: this install's id, made (or read back) now that the schema is current and before any worker
-                   starts. Inside this try, on the same connection, so a failure to make it is retried and triaged exactly
-                   like a failed migration. The CLI and the Viewer only read the row. */
-                _installId = await StoreInstallId.EnsureAsync(migrateConnection, _logger, stoppingToken);
-                _logger.LogInformation("Install id {InstallId}", _installId);
-                /* #5450: the newest collection time already in the store, read NOW — the schema is current and no
-                   collector has written yet — so the gap the service was down for can be raised once the alert
-                   engine exists. Best effort: a failed read loses one alert and must not fail or retry the start. */
-                collectionGapReport = await ReadCollectionGapAsync(migrateConnection, stoppingToken);
-                /* #9432: the upgrade run file beside the install, recorded now that the schema is current. A run written while the store was down
-                   lands here at the next start. Failure-isolated inside: it never fails or retries the start. */
-                await TryRecordUpgradeRunAsync(migrateConnection, AppContext.BaseDirectory, stoppingToken);
                 break;
             }
             catch (Exception ex) when (ex is not OperationCanceledException
@@ -222,7 +229,10 @@ public sealed partial class DarlingWorker
                 /* #9794: startIsRetrying, because the line above already says the store cannot be reached: the row is written by the flush
                    after a later attempt or by the one that follows "Postgres store ready". */
                 await startRecorder.FlushAsync(postgres, _logger, stoppingToken, startIsRetrying: true);
-                await Task.Delay(StartupFailureTriage.RetryDelay, stoppingToken);
+                if (StoreRetryDelayForTests is { } shortDelay)
+                    await Task.Delay(shortDelay, stoppingToken);
+                else
+                    await Task.Delay(StartupFailureTriage.RetryDelay, stoppingToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException
                 && StartupFailureTriage.IsRetryable(ex))
@@ -347,17 +357,6 @@ public sealed partial class DarlingWorker
            background QueryStoreBackgroundIndexes.StartDelay after start. Until it has run the regressions read keeps the text probe
            (QueryStoreSelfKeys explains the gate). Once per start, a no-op once the state row exists, and it never throws. */
         var queryStoreSelfKeys = QueryStoreSelfKeys.RunDelayedAsync(postgres, _logger, QueryStoreBackgroundIndexes.StartDelay, stoppingToken);
-
-        /* #8967: the older attention rows. V277 swapped a populated plain collect.attention_events to collect.attention_events_legacy with a rename,
-           and this copies the rows still inside retention into the new table in short, paced batches, then drops the legacy table. It runs
-           whenever the legacy table exists, whatever the TimescaleDB mode, resumes at its last committed batch after a restart, never throws, and a
-           store with no legacy table finishes it at once. Drained with the other background work. */
-        var attentionLegacyCopy = AttentionLegacyCopy.RunDelayedAsync(
-            postgres, _logger, QueryStoreBackgroundIndexes.StartDelay,
-            () => DarlingRetention.EffectivePurgeRetentionDays(
-                "attention", StoreConfigProvider.ResolveFleetRetentionDays("attention", _scheduleOverrides)),
-            async token => new AttentionLegacyCopyPacer(await RetentionWalPacer.CreateAsync(postgres, _logger, token)),
-            stoppingToken);
 
         /* #4957: one rollup-coverage probe in the background RollupCoverageWarmup.ServiceStartDelay after start, so
            the first MCP or web call finds each rollup's floor already measured and does not wait ~10 s on the
@@ -696,7 +695,7 @@ public sealed partial class DarlingWorker
         /* Control-plane Stage 1: SEED the config store from darling.json once (idempotent; only empty
            sections), then read the store view and make it authoritative — the held DarlingConfig is
            mutated in place so the alert-settings/capture-plans/analysis seams below all reflect the
-           store. Store-unreachable degrades to the darling.json-loaded config (never worse than before).
+           store. While the settings cannot be read the start waits for them (LoadStartupViewAsync, #13427).
            The initial server set comes from config_monitored_servers WHERE is_enabled = TRUE (post-seed
            equivalent to darling.json, but store-authoritative); the config_version read here is the
            reload baseline, so the seed's own version bumps do not trigger a spurious first-sweep reload. */
@@ -729,7 +728,8 @@ public sealed partial class DarlingWorker
            Set before the first view so that view's line already knows; the pins it takes bump config_version, which every
            host's reload beacon picks up. */
         configProvider.LegacyPinsWaiting = () => _passwordKeyRuntime?.PinsWaiting == true;
-        var initialView = await configProvider.LoadViewAsync(config, stoppingToken);
+        var initialView = await configProvider.LoadStartupViewAsync(
+            config, StoreConfigProvider.StartupViewRetryDelay, _collectorState.PublishWaitingForSettings, stoppingToken);
         IReadOnlyList<MonitoredServer> initialServers = config.Servers;
         if (initialView is not null)
         {
@@ -755,7 +755,7 @@ public sealed partial class DarlingWorker
 
         /* #1560/#1562: publish the effective MCP + web enable/port (store-authoritative when the view loaded,
            else the darling.json values) so the two hosts' supervisors start from the same truth the worker
-           holds — including on a store-unreachable boot. Re-published on every reload below. */
+           holds. Re-published on every reload below. */
         _mcpState.Publish(config.Mcp.Enabled, config.Mcp.Port);
         _webState.Publish(config.Web.Enabled, config.Web.Port);
         /* #10531: the saved projection checks' CPU tolerance, file-only and read at start. */
@@ -778,6 +778,15 @@ public sealed partial class DarlingWorker
         }
         /* #5812 (L1): the PLAN_REGRESSION candidate cache evicts the entries of servers outside this set on its next store. */
         PerformanceMonitor.Darling.Analysis.PgFactCollector.PlanRegressionCandidateCache.Shared.RetainServers(initialServers.Select(s => s.ServerId));
+
+        /* #8967: copies the older attention rows into the hypertable in the background, then drops the table they were in. Launched after
+           the store's settings are read: the copy saves its cutoff once, and rows older than it are lost with that table. */
+        var attentionLegacyCopy = AttentionLegacyCopy.RunDelayedAsync(
+            postgres, _logger, QueryStoreBackgroundIndexes.StartDelay,
+            () => DarlingRetention.EffectivePurgeRetentionDays(
+                "attention", StoreConfigProvider.ResolveFleetRetentionDays("attention", _scheduleOverrides)),
+            async token => new AttentionLegacyCopyPacer(await RetentionWalPacer.CreateAsync(postgres, _logger, token)),
+            stoppingToken);
 
         /* #7674: the opt-in trigram index on the plan-cache text. Off by default; when on it is built CONCURRENTLY in this background
            task QueryTextTrigramIndex.StartDelay after start (a build is a whole-table read), and when off an existing one is dropped at
@@ -823,6 +832,8 @@ public sealed partial class DarlingWorker
         Targets.AzureSubscriptionAllowlist.Current = Targets.AzureSubscriptionAllowlist.FromConfig(config);
         /* #12299 part B: the credential Azure Monitor is read with, built on the first read from the same block. */
         Targets.AzureMonitorCredentials.Current = new Targets.AzureMonitorCredentials(config.AzureMonitor);
+        Targets.GoogleProjectAllowlist.Current = Targets.GoogleProjectAllowlist.FromConfig(config);
+        Targets.GoogleCloudCredentials.Current = new Targets.GoogleCloudCredentials(config.GoogleCloud);
         var runner = new DarlingCollectorRunner(postgres, deltas, _logger, () => config.CapturePlans, () => config.CollectSchemaChangeEvents,
             () => StoreConfigProvider.ClampTextBudgetMb(config.QueryStoreTextBudgetMb),
             /* #2171: live provider like its siblings — a store reload flipping plan_xml_compression
@@ -1070,6 +1081,8 @@ public sealed partial class DarlingWorker
             reportFailureLookbackMinutes: () => alertSettings.ReportFailureLookbackMinutes,
             /* #6874: the Agent Alert Gaps switch, read live. Off until an operator turns it on. */
             agentAlertSetupEnabled: () => alertSettings.AgentAlertGapsEnabled,
+            /* #14043: the Agent Alert Fired switch, read live. Off until an operator turns it on. */
+            agentAlertFiredEnabled: () => alertSettings.AgentAlertFiredEnabled,
             /* #6873: the three database protection switches, read live. Off until an operator turns each on. */
             backupOverdueEnabled: () => alertSettings.BackupOverdueEnabled,
             logBackupOverdueEnabled: () => alertSettings.LogBackupOverdueEnabled,
@@ -1138,18 +1151,19 @@ public sealed partial class DarlingWorker
            high-severity findings through DarlingFindingAlertSender (email + webhook + history,
            Lite's cadence); the serverId resolver is Lite's shape (the finding's int id as a
            string), no silencing predicate and no tray sink (headless). */
-        var planFetcher = new PgPlanFetcher(
-            /* Enumerated from the command loop (analyze_now) as well as the main loop, so guard the read
-               against a concurrent reconcile add/remove. Held only for the lookup, never across the fetch. */
-            serverId =>
+        /* Enumerated from the command loop (analyze_now) as well as the main loop, so guard the read
+           against a concurrent reconcile add/remove. Held only for the lookup, never across the fetch. */
+        ServerRuntime? ConnectedRuntime(int serverId)
+        {
+            lock (_serversLock)
             {
-                lock (_serversLock)
-                {
-                    return servers
-                        .Select(s => s.Runtime)
-                        .FirstOrDefault(r => r is not null && r.ServerId == serverId)?.ConnectionString;
-                }
-            },
+                return servers.Select(s => s.Runtime).FirstOrDefault(r => r is not null && r.ServerId == serverId);
+            }
+        }
+
+        var planFetcher = new PgPlanFetcher(
+            serverId => ConnectedRuntime(serverId)?.ConnectionString,
+            (serverId, _) => Task.FromResult(ConnectedRuntime(serverId)?.Target.IsAzureSqlDb == true),
             _logger);
         /* #3916 PR B: pages wait out a hold-back window, so the flush re-reads the mute registry — a mute
            written inside the window drops the queued page. The read fails OPEN (logged, "not muted"): the
@@ -1198,7 +1212,9 @@ public sealed partial class DarlingWorker
         var serviceInstance = $"{Environment.MachineName}:{Environment.ProcessId.ToString(CultureInfo.InvariantCulture)}";
         var commandExecutor = new DarlingCommandExecutor(postgres, commandHost, serviceInstance, _logger,
             McpDataDetailModes.TryParse(config.Mcp.DataDetail, out McpDataDetail commandDataDetail) ? commandDataDetail : McpDataDetail.MetadataOnly,
-            () => alertSettings.TriageBaseUrl);
+            () => alertSettings.TriageBaseUrl,
+            customAlertViewerSource, config.Postgres,
+            new PersonalTokenCommands(config.IsFrontDoor ? null : DarlingPersonalTokenSettings.Resolve(config, null), _ownerSource, _personalTokenSnapshot));
         var commandLoop = RunCommandLoopAsync(commandExecutor, stoppingToken);
 
         /* #5654: the drain for alerts other services queue through config.submit_external_alert. The SAME deliverer, mute
@@ -1348,7 +1364,11 @@ public sealed partial class DarlingWorker
                 }
             },
             compute: (serverId, now, token) => PgCapacityForecastPass.ComputeAsync(postgres, serverId, now, token),
-            prune: token => PgCapacityForecastStore.PruneAsync(postgres, token),
+            prune: async token =>
+            {
+                await PgCapacityForecastStore.PruneAsync(postgres, token);
+                await PgSchemaStateStore.PruneAsync(postgres, token);
+            },
             enabled: () => ShouldRunCollection(_paused),
             logger: _logger).RunAsync(stoppingToken);
 
@@ -1702,9 +1722,10 @@ public sealed partial class DarlingWorker
             /* #4130: fire-and-track, exactly like the per-server sweeps just above and the oversized-plan
                backlog just below — see TryStartScheduledPurge's doc for why the inline await was the
                defect. */
+            var purgeLaunchUtc = DateTime.UtcNow;
             TryStartScheduledPurge(
-                DateTime.UtcNow,
-                token => RunScheduledPurgeAsync(postgres, config, token),
+                purgeLaunchUtc,
+                token => RunScheduledPurgeAsync(purgeLaunchUtc, postgres, config, token),
                 stoppingToken);
 
             /* #3392: drain the oversized-plan backlog. Its own low-frequency cadence off this loop, beside
@@ -1841,6 +1862,15 @@ public sealed partial class DarlingWorker
             {
                 _nextModuleMapRecentUtc = NextGridStamp(_nextModuleMapRecentUtc, DateTime.UtcNow, s_moduleMapRecentInterval);
                 TryStartModuleMapRecentTick(token => RefreshModuleMapRecentAsync(token), stoppingToken);
+            }
+
+            /* #13613: the stored top query lists' own timer. The tick stamps its next due time as it ends, so the loop reads the stamp only while
+               none is in flight. The lists are built from TimescaleDB rollups, so a store without it has none. */
+            if (_timescaleAvailable
+                && _queryStatsTopListsTick is not { IsCompleted: false }
+                && StampIsDue(_nextQueryStatsTopListsUtc, QueryStatsTopListsRetryInterval, DateTime.UtcNow))
+            {
+                TryStartQueryStatsTopListsTick(token => BuildQueryStatsTopListsAsync(token), stoppingToken);
             }
 
             /* #10580: the Query Store corrected daily copy's long-batch step, on a tracked task of its own like the module-map refresh above, and
@@ -2004,6 +2034,11 @@ public sealed partial class DarlingWorker
         if (_moduleMapRecentTick is { IsCompleted: false })
         {
             inFlightSweeps.Add(_moduleMapRecentTick);
+        }
+
+        if (_queryStatsTopListsTick is { IsCompleted: false })
+        {
+            inFlightSweeps.Add(_queryStatsTopListsTick);
         }
 
         /* #10580: and the Query Store corrected daily copy's long-batch step, which ends on the same cancellation: its batch rolls back with
@@ -2442,6 +2477,7 @@ public sealed partial class DarlingWorker
 
             /* #7643: the schema-changes session of a collector that is off is dropped once, for a server the store shows ran it. */
             await DropSchemaSessionWhenOffAsync(server, runner, stoppingToken);
+            await DropAgentActivitySessionWhenOffAsync(server, runner, DateTime.UtcNow, stoppingToken);
 
             /* #4961: the always-on deadlock and blocked-process sessions are ensured at connect and then once an hour, so a
                session dropped from outside comes back within the hour. */

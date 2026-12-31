@@ -11,10 +11,13 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Threading;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
@@ -432,6 +435,147 @@ public sealed class OfflineServerStatusTextTests
         Assert.Equal(MainWindow.OfflineStatusText("wiring-test"), flipped);
     }
 
+    /// <summary>#13517: a second open of a server whose connection check has not answered makes no second tab.</summary>
+    [Fact]
+    public void ASecondOpenWhileTheServerConnects_MakesOneTab_ThatCloses()
+    {
+        var (checks, open, left) = Run(w =>
+        {
+            var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "slow-test", DisplayName = "slow-test", IsEnabled = true };
+            w.ServerManager.AddServer(server);
+            var answer = new System.Threading.Tasks.TaskCompletionSource<ServerConnectionStatus>();
+            var asked = 0;
+            w.CheckServerOnOpen = _ =>
+            {
+                asked++;
+                return answer.Task;
+            };
+            var tabs = (TabControl)w.FindName("ServerTabControl");
+            int ServerTabs() => tabs.Items.OfType<TabItem>().Count(t => t.Content is ServerTab);
+
+            StaTestThread.WithDispatcherContext(() =>
+            {
+                var first = w.ConnectToServerAsync(server, null);
+                var second = w.ConnectToServerAsync(server, null);
+                answer.SetResult(new ServerConnectionStatus { ServerId = server.Id, IsOnline = false, UtcOffsetMinutes = 0 });
+                PageLayoutProbe.Pump(System.Threading.Tasks.Task.WhenAll(first, second));
+            });
+
+            var opened = ServerTabs();
+            PageLayoutProbe.Invoke(w, "CloseServerTab", server.Id);
+            return (asked, opened, ServerTabs());
+        });
+
+        Assert.Equal((1, 1, 0), (checks, open, left));
+    }
+
+    /// <summary>#14064: a connection check that answers while the app closes opens no tab, for the first open and for one that waited.</summary>
+    [Fact]
+    public void AnOpenWhoseCheckAnswersDuringTheClose_MakesNoTab()
+    {
+        var (checks, open, connected) = Run(w =>
+        {
+            var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "slow-test", DisplayName = "slow-test", IsEnabled = true, LastConnected = null };
+            w.ServerManager.AddServer(server);
+            var answer = new System.Threading.Tasks.TaskCompletionSource<ServerConnectionStatus>();
+            var asked = 0;
+            w.CheckServerOnOpen = _ =>
+            {
+                asked++;
+                return answer.Task;
+            };
+
+            StaTestThread.WithDispatcherContext(() =>
+            {
+                var first = w.ConnectToServerAsync(server, null);
+                var second = w.ConnectToServerAsync(server, null);
+                var close = w.RunShutdownCleanupAsync();
+                answer.SetResult(new ServerConnectionStatus { ServerId = server.Id, IsOnline = false, UtcOffsetMinutes = 0 });
+                PageLayoutProbe.Pump(System.Threading.Tasks.Task.WhenAll(first, second, close));
+            });
+
+            var tabs = (TabControl)w.FindName("ServerTabControl");
+            return (asked, tabs.Items.OfType<TabItem>().Count(t => t.Content is ServerTab), w.ServerManager.GetServerById(server.Id)?.LastConnected);
+        });
+
+        Assert.Equal((1, 0), (checks, open));
+        Assert.Null(connected);
+    }
+
+    /// <summary>#13517: the second open resumes before the first one does (a double-click after the context menu). It neither
+    /// loops on the finished first open nor, when the first one failed, loses its own entry to it and lets a third open in.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALaterOpenThatResumesFirst_Returns_AndThereIsOneTab(bool firstFails)
+    {
+        var (hung, checks, open) = Run(w =>
+        {
+            var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "slow-test", DisplayName = "slow-test", IsEnabled = true };
+            w.ServerManager.AddServer(server);
+            var answers = new[]
+            {
+                new System.Threading.Tasks.TaskCompletionSource<ServerConnectionStatus>(),
+                new System.Threading.Tasks.TaskCompletionSource<ServerConnectionStatus>(),
+            };
+            var status = new ServerConnectionStatus { ServerId = server.Id, IsOnline = false, UtcOffsetMinutes = 0 };
+            var asked = 0;
+            w.CheckServerOnOpen = _ => answers[Math.Min(asked++, 1)].Task;
+
+            System.Threading.Tasks.Task At(DispatcherPriority priority)
+            {
+                var prior = SynchronizationContext.Current;
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher, priority));
+                try
+                {
+                    return w.ConnectToServerAsync(server, null);
+                }
+                finally
+                {
+                    SynchronizationContext.SetSynchronizationContext(prior);
+                }
+            }
+
+            /* A loop on the UI thread cannot be timed out from that thread. After the limit, another thread takes the entry
+               out so the loop ends, and the test fails instead of holding the shared thread. */
+            var stuck = false;
+            var opening = typeof(MainWindow).GetField("_openingServers", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?.GetValue(w) as System.Collections.Generic.Dictionary<string, System.Threading.Tasks.Task>;
+            using var limit = new Timer(
+                _ =>
+                {
+                    stuck = true;
+                    opening?.Clear();
+                },
+                null, TimeSpan.FromSeconds(20), Timeout.InfiniteTimeSpan);
+
+            var first = At(DispatcherPriority.Input);
+            var second = At(DispatcherPriority.Send);
+            var third = System.Threading.Tasks.Task.CompletedTask;
+            if (firstFails)
+            {
+                answers[0].SetException(new InvalidOperationException("the check failed"));
+                PageLayoutProbe.Pump(first.ContinueWith(t => _ = t.Exception, System.Threading.Tasks.TaskScheduler.Default));
+                third = At(DispatcherPriority.Send);
+                answers[1].SetResult(status);
+                PageLayoutProbe.Pump(System.Threading.Tasks.Task.WhenAll(second, third));
+            }
+            else
+            {
+                answers[0].SetResult(status);
+                PageLayoutProbe.Pump(System.Threading.Tasks.Task.WhenAll(first, second));
+            }
+
+            var tabs = (TabControl)w.FindName("ServerTabControl");
+            var count = tabs.Items.OfType<TabItem>().Count(t => t.Content is ServerTab);
+            PageLayoutProbe.Invoke(w, "CloseServerTab", server.Id);
+            return (stuck, asked, count);
+        });
+
+        Assert.False(hung);
+        Assert.Equal((firstFails ? 2 : 1, 1), (checks, open));
+    }
+
     /// <summary>The window with one server tab hosted and selected; the server is not registered, so the check raises no notices.</summary>
     private static T WithHostedTab<T>(Func<MainWindow, ServerConnection, TextBlock, T> body)
     {
@@ -470,7 +614,7 @@ public sealed class OfflineServerStatusTextTests
 
     private static Window HostOf(MainWindow w) => s_hosts.TryGetValue(w, out var host) ? host : throw new InvalidOperationException("not hosted");
 
-    private static T Run<T>(Func<MainWindow, T> body) =>
+    internal static T Run<T>(Func<MainWindow, T> body) =>
         StaTestThread.Run(() =>
         {
             var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };

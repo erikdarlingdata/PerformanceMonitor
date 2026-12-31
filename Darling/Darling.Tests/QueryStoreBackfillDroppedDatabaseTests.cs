@@ -105,6 +105,42 @@ public sealed class QueryStoreBackfillDroppedDatabaseTests
     }
 
     [Fact]
+    public async Task AHoleThatSankBelowTheHorizon_IsKeptAsLost_AndIsNoLongerAHole()
+    {
+        await using var fixture = await DroppedBackfillStore.CreateAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var to = DateTime.UtcNow - QueryStoreBackfill.PlainStoreHorizon - TimeSpan.FromHours(1);
+        var hole = QueryStoreBackfillState.EncodeHole(to.AddHours(-3), to);
+        await fixture.SeedStateAsync(Kept, TimeSpan.Zero, ct, hole);
+
+        await fixture.RunTicksAsync(1, ct);
+
+        Assert.Null(await fixture.HoleAsync(Kept, ct));
+        Assert.Equal(hole, await fixture.StateAsync(QueryStoreBackfillState.LostKeyPrefix, Kept, ct));
+    }
+
+    [Fact]
+    public async Task WhenTheLostRangeCannotBeStored_TheHoleStays_AndTheNextTickTriesAgain()
+    {
+        await using var fixture = await DroppedBackfillStore.CreateAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var to = DateTime.UtcNow - QueryStoreBackfill.PlainStoreHorizon - TimeSpan.FromHours(1);
+        var hole = QueryStoreBackfillState.EncodeHole(to.AddHours(-3), to);
+        await fixture.SeedStateAsync(Kept, TimeSpan.Zero, ct, hole);
+        await fixture.ExecuteAsync("ALTER TABLE collect.collector_state ADD CONSTRAINT no_lost_ranges CHECK (NOT starts_with(state_key, 'lost:'))", ct);
+
+        await fixture.RunTicksAsync(1, ct);
+
+        Assert.Equal(hole, await fixture.HoleAsync(Kept, ct));
+
+        await fixture.ExecuteAsync("ALTER TABLE collect.collector_state DROP CONSTRAINT no_lost_ranges", ct);
+        await fixture.RunTicksAsync(1, ct);
+
+        Assert.Null(await fixture.HoleAsync(Kept, ct));
+        Assert.Equal(hole, await fixture.StateAsync(QueryStoreBackfillState.LostKeyPrefix, Kept, ct));
+    }
+
+    [Fact]
     public void AbsentFromSnapshot_ReturnsOnlyTheCandidatesTheSnapshotDoesNotName_ComparedOrdinally()
     {
         var snapshot = new HashSet<string>(StringComparer.Ordinal) { "App", "Live" };
@@ -332,14 +368,8 @@ public sealed class QueryStoreBackfillDroppedDatabaseTests
             var ct = TestContext.Current.CancellationToken;
             var fixture = new DroppedBackfillStore
             {
-                _scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true),
+                _scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct),
             };
-            await using (var connection = new NpgsqlConnection(fixture._scratch.ConnectionString))
-            {
-                await connection.OpenAsync(ct);
-                await PgMigrations.MigrateAsync(connection, ct);
-            }
-
             fixture._postgres = NpgsqlDataSource.Create(fixture._scratch.ConnectionString);
             fixture.Runner = new DarlingCollectorRunner(fixture._postgres, new CollectorDeltaCalculator());
             fixture._backfill = new QueryStoreBackfill(
@@ -371,6 +401,12 @@ public sealed class QueryStoreBackfillDroppedDatabaseTests
                 EngineEdition = 3,
             };
             return fixture;
+        }
+
+        public async Task ExecuteAsync(string sql, CancellationToken ct)
+        {
+            await using var command = _postgres.CreateCommand(sql);
+            await command.ExecuteNonQueryAsync(ct);
         }
 
         public async Task RunTicksAsync(int ticks, CancellationToken ct)
@@ -414,7 +450,7 @@ VALUES
 
         /// <summary>A hole key for <paramref name="databaseName"/>, its updated_at set explicitly so it can sit
         /// before a snapshot (a state save stamps "now", which no past snapshot could judge).</summary>
-        public async Task SeedStateAsync(string databaseName, TimeSpan age, CancellationToken ct)
+        public async Task SeedStateAsync(string databaseName, TimeSpan age, CancellationToken ct, string? hole = null)
         {
             await using var connection = await _postgres.OpenConnectionAsync(ct);
             await using var command = new NpgsqlCommand(@"
@@ -423,8 +459,7 @@ VALUES ($1, $2, $3, $4, $5)", connection);
             command.Parameters.AddWithValue(TestServerId);
             command.Parameters.AddWithValue(QueryStoreBackfill.StateCollectorName);
             command.Parameters.AddWithValue(QueryStoreBackfillState.HoleKeyPrefix + databaseName);
-            command.Parameters.AddWithValue(QueryStoreBackfillState.EncodeHole(
-                DateTime.UtcNow.AddDays(-2), DateTime.UtcNow.AddHours(-5)));
+            command.Parameters.AddWithValue(hole ?? QueryStoreBackfillState.EncodeHole(DateTime.UtcNow.AddDays(-2), DateTime.UtcNow.AddHours(-5)));
             command.Parameters.AddWithValue(Ago(age));
             await command.ExecuteNonQueryAsync(ct);
         }

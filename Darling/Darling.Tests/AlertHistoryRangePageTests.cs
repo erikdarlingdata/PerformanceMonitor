@@ -185,8 +185,8 @@ public sealed class AlertHistoryRangePageTests
         Assert.DoesNotContain("older report", rows[0], StringComparison.Ordinal);
         Assert.Contains("open1", rows[1], StringComparison.Ordinal);
         var journal = r.GetProperty("journal").GetString()!;
-        Assert.Contains("opened · service", journal, StringComparison.Ordinal);
-        Assert.Contains("reported · agent:agent-a", journal, StringComparison.Ordinal);
+        Assert.Contains("opened, service", journal, StringComparison.Ordinal);
+        Assert.Contains("reported, agent:agent-a", journal, StringComparison.Ordinal);
         Assert.Equal(1, r.GetProperty("journalRead").GetInt32());
         Assert.Equal(2, r.GetProperty("pollReads").GetInt32());
         Assert.Equal(0, r.GetProperty("closedPollReads").GetInt32());
@@ -305,7 +305,24 @@ public sealed class AlertHistoryRangePageTests
         var r = Run("serverLabel");
         Assert.Equal("Server A", r.GetProperty("optionLabel").GetString());
         var meta = Assert.Single(r.GetProperty("meta").EnumerateArray()).GetString()!;
-        Assert.StartsWith("Server A · ", meta);
+        Assert.Equal("Server A", meta);
+
+        // #13761: servers that share a display name are told apart by their address.
+        var labels = r.GetProperty("twinLabels").EnumerateArray().Select(x => x.GetString()!).ToArray();
+        Assert.Equal(labels.Length, labels.Distinct().Count());
+        Assert.Contains("host-1:sales", labels);
+        Assert.Contains("Server A", labels);
+        Assert.Contains(labels, l => l.Contains("Twin", StringComparison.Ordinal) && l.Contains("10.0.0.2", StringComparison.Ordinal));
+    }
+
+    /// <summary>#13761: Triage opened with no alert in its address links to Alert History and asks the service for nothing.</summary>
+    [Fact]
+    public void TriageWithoutAnAlert_LinksToAlertHistory_AndReadsNothing()
+    {
+        var r = Run("triageWithoutAlert");
+        Assert.Equal(0, r.GetProperty("asked").GetInt32());
+        Assert.Equal("#/alerts", Assert.Single(r.GetProperty("links").EnumerateArray()).GetString());
+        Assert.True(r.GetProperty("askedForServer").GetInt32() > 0);
     }
 
     /// <summary>#7943: a poll whose read failed keeps the table and says so above it, and the next good poll reconciles the same rows, so

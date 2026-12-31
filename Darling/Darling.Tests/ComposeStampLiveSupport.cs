@@ -243,6 +243,12 @@ RETURNING date_trunc('hour', collection_time)", connection) { CommandTimeout = 1
     internal static DateTime ClockWithin(DateTime hourNow) => hourNow + ClockOffset;
 
     /// <summary>
+    /// A time in an hour that is still open. The store's late triggers compare with the real clock, which can pass the end of
+    /// <paramref name="hourNow"/> during a test, so the time is in the hour after it.
+    /// </summary>
+    internal static DateTime InOpenHour(DateTime hourNow) => hourNow.AddMinutes(65);
+
+    /// <summary>
     /// Puts the newest two seeded hours back to never built (their rows leave the hours table), the shape every seed had when the lag was three
     /// hours: the lookup then answers <c>hourNow - 2 h</c> and the tail holds the two newest hours. For the tests that read the tail arm.
     /// </summary>
@@ -293,11 +299,11 @@ RETURNING date_trunc('hour', collection_time)", connection) { CommandTimeout = 1
     /// <summary>The extra backlog hours the plan offers when every built hour is backlog: all of them past the <see cref="QueryStoreComposeStamp.MaxBuildsPerTick"/> normal builds, up to <see cref="QueryStoreComposeStamp.MaxExtraBacklogBuilds"/>.</summary>
     internal static int ExtraBacklogHours => Math.Min(QueryStoreComposeStamp.MaxExtraBacklogBuilds, BuiltHours - QueryStoreComposeStamp.MaxBuildsPerTick);
 
-    /// <summary>A migrated scratch store with the three servers enrolled, the 30-hour seed, and every due hour built (<see cref="BuiltHours"/>). <paramref name="at"/>: the seed's hour (a whole hour), default this hour.</summary>
+    /// <summary>A migrated scratch store with the three servers enrolled, the 30-hour seed, and every due hour built (<see cref="BuiltHours"/>). <paramref name="at"/>: the seed's hour (a whole hour), default this hour. <paramref name="store"/>: the prepared store to clone, default the migrated template.</summary>
     internal static async Task<(ScratchPostgres Scratch, NpgsqlConnection Connection, NpgsqlDataSource Source, DateTime HourNow)> ArrangeAsync(
-        CancellationToken ct, int servers = 3, bool build = true, DateTime? at = null)
+        CancellationToken ct, int servers = 3, bool build = true, DateTime? at = null, PreparedStore? store = null)
     {
-        var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        var scratch = store is null ? await ScratchPostgres.CreateAsync(BaseConnectionString!, ct) : await store.CloneAsync(BaseConnectionString!, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);

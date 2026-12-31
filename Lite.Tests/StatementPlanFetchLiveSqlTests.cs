@@ -105,7 +105,7 @@ public sealed class StatementPlanFetchLiveSqlTests : IDisposable
         manager.AddServer(server, windows ? null : user, windows ? null : password);
 
         var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
-        return new LiveServer(builder.ConnectionString, new SqlPlanFetcher(manager), serverId);
+        return new LiveServer(builder.ConnectionString, new SqlPlanFetcher(manager, store: null), serverId);
     }
 
     /// <summary>

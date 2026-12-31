@@ -111,7 +111,7 @@ ON CONFLICT (id) DO UPDATE SET
         return await reader.ReadAsync(cancellationToken) ? ReadNotificationRow(reader) : null;
     }
 
-    /// <summary>Upserts the single global notification row (Settings window Save). Read-only seats throw
+    /// <summary>Upserts the single global notification row whole. The Settings window saves with <see cref="SaveNotificationCheckingSigningKeysAsync"/>. Read-only seats throw
     /// <see cref="ViewerReadOnlyException"/> via <see cref="ExecuteWriteAsync"/>.</summary>
     public async Task UpsertNotificationAsync(NotificationRow row, CancellationToken cancellationToken = default)
     {
@@ -124,64 +124,45 @@ ON CONFLICT (id) DO UPDATE SET
     }
 
     /// <summary>
-    /// The Settings save (#5998): checks the signing keys and writes the row in one transaction. A sentence from
-    /// <paramref name="refuseWhenKeysWouldBreak"/> refuses the save. The reads take <c>FOR UPDATE</c> locks, so a Generate in
-    /// another viewer waits and is refused. A read-only seat cannot read the key columns, so it skips the check and fails on write.
+    /// The Settings save (#5998): checks the signing keys and writes what the window changed in one transaction
+    /// (<see cref="SaveEditsAsync"/>). <paramref name="refuseWhenKeysWouldBreak"/> gets the row as it would be stored, and a sentence from it
+    /// refuses the save. The reads take <c>FOR UPDATE</c> locks, so a Generate in another viewer waits and is refused.
     /// </summary>
-    public async Task UpsertNotificationCheckingSigningKeysAsync(
-        NotificationRow row, Func<ViewerSigningKeyState?, System.Collections.Generic.IReadOnlyList<int>, string?> refuseWhenKeysWouldBreak,
+    public Task SaveNotificationCheckingSigningKeysAsync(
+        NotificationRow opened, NotificationRow edited,
+        Func<NotificationRow, ViewerSigningKeyState?, System.Collections.Generic.IReadOnlyList<int>, string?> refuseWhenKeysWouldBreak,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(row);
         ArgumentNullException.ThrowIfNull(refuseWhenKeysWouldBreak);
-        if (IsReadOnly)
-        {
-            await UpsertNotificationAsync(row, cancellationToken);
-            return;
-        }
-
-        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        try
-        {
-            ViewerSigningKeyState? state;
-            await using (var stateRead = new NpgsqlCommand(SettingsSigningStateSql + " FOR UPDATE", connection, transaction))
+        return SaveEditsAsync(
+            opened, edited, s_notificationGroups, NotificationSelectSql, ReadNotificationRow, NotificationUpsertSql, AddNotificationUpsertParameters,
+            async (connection, transaction, row) =>
             {
-                stateRead.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-                state = await ReadSigningStateAsync(stateRead, cancellationToken);
-            }
-
-            var ids = new System.Collections.Generic.List<int>();
-            await using (var idsRead = new NpgsqlCommand(
-                "SELECT route_id FROM config_notification_routes WHERE signing_key <> '' ORDER BY route_id FOR UPDATE", connection, transaction))
-            {
-                idsRead.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-                await using var reader = await idsRead.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-                while (await reader.ReadAsync(cancellationToken))
+                ViewerSigningKeyState? state;
+                await using (var stateRead = new NpgsqlCommand(SettingsSigningStateSql + " FOR UPDATE", connection, transaction))
                 {
-                    ids.Add(reader.GetInt32(0));
+                    stateRead.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+                    state = await ReadSigningStateAsync(stateRead, cancellationToken);
                 }
-            }
 
-            if (refuseWhenKeysWouldBreak(state, ids) is { } refusal)
-            {
-                throw new ViewerPasswordRefusedException(refusal);
-            }
+                var ids = new System.Collections.Generic.List<int>();
+                await using (var idsRead = new NpgsqlCommand(
+                    "SELECT route_id FROM config_notification_routes WHERE signing_key <> '' ORDER BY route_id FOR UPDATE", connection, transaction))
+                {
+                    idsRead.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+                    await using var reader = await idsRead.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+                    while (await reader.ReadAsync(cancellationToken))
+                    {
+                        ids.Add(reader.GetInt32(0));
+                    }
+                }
 
-            await using var command = new NpgsqlCommand(NotificationUpsertSql, connection, transaction);
-            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-            AddNotificationUpsertParameters(command, row);
-            await command.ExecuteNonQueryAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-        }
-        catch (PostgresException ex) when (ex.SqlState == InsufficientPrivilegeSqlState)
-        {
-            throw new ViewerReadOnlyException(ex);
-        }
-        catch (PostgresException ex) when (ex.SqlState is UndefinedColumnSqlState or UndefinedTableSqlState)
-        {
-            throw new ViewerSchemaSkewException(ex);
-        }
+                if (refuseWhenKeysWouldBreak(row, state, ids) is { } refusal)
+                {
+                    throw new ViewerPasswordRefusedException(refusal);
+                }
+            },
+            cancellationToken);
     }
 
     private static void AddNotificationUpsertParameters(NpgsqlCommand command, NotificationRow row)

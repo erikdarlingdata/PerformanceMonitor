@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -41,6 +42,7 @@ public partial class ViewerServerTab
     private const int SystemEventsCpuTasksSubTabIndex = 8;
     private const int SystemEventsIoIssuesSubTabIndex = 9;
     private const int SystemEventsDefaultTraceSubTabIndex = 10;
+    private const int SystemEventsEntriesSubTabIndex = 11;
 
     private DataGridFilterManager<SchedulerIssueRow>? _seSchedulerFilterMgr;
     private DataGridFilterManager<SevereErrorRow>? _seSevereErrorFilterMgr;
@@ -51,6 +53,7 @@ public partial class ViewerServerTab
     private DataGridFilterManager<CpuTasksRow>? _seCpuTasksFilterMgr;
     private DataGridFilterManager<IoIssuesRow>? _seIoIssuesFilterMgr;
     private DataGridFilterManager<DefaultTraceEventRow>? _seDefaultTraceFilterMgr;
+    private DataGridFilterManager<SystemHealthEntryRow>? _seEntriesFilterMgr;
 
     /// <summary>
     /// Registers the eight System Events grids' column-filter managers into <c>_filterManagers</c>
@@ -77,6 +80,8 @@ public partial class ViewerServerTab
         _filterManagers[CpuTasksGrid] = _seCpuTasksFilterMgr;
         _filterManagers[IoIssuesGrid] = _seIoIssuesFilterMgr;
         _filterManagers[DefaultTraceGrid] = _seDefaultTraceFilterMgr;
+        _seEntriesFilterMgr = new DataGridFilterManager<SystemHealthEntryRow>(SystemHealthEntriesGrid);
+        _filterManagers[SystemHealthEntriesGrid] = _seEntriesFilterMgr;
     }
 
     /// <summary>
@@ -125,6 +130,9 @@ public partial class ViewerServerTab
             case SystemEventsIoIssuesSubTabIndex:
                 await LoadIoIssuesAsync(timer);
                 break;
+            case SystemEventsEntriesSubTabIndex:
+                await LoadSystemHealthEntriesAsync(timer);
+                break;
             case SystemEventsDefaultTraceSubTabIndex:
                 await LoadDefaultTraceEventsAsync(timer);
                 break;
@@ -141,11 +149,14 @@ public partial class ViewerServerTab
         }
     }
 
+    /// <summary>#13502: a test answers the Scheduler Issues read by hand through this. Null in the app.</summary>
+    internal Func<Task<List<SchedulerIssueRow>>>? SchedulerIssuesReadOverride { get; set; }
+
     private async Task LoadSchedulerIssuesAsync(ViewerLoadTimer? timer = null)
     {
         var (startUtc, endUtc) = GetWindowUtc();
         var dataStartTask = Timed(timer, "System Events data start read", _dataService.GetSystemHealthEventsDataStartAsync(_server.ServerId, startUtc, endUtc));
-        var dataReadTask = Timed(timer, "Scheduler Issues read", _dataService.GetSchedulerIssuesAsync(_server.ServerId, startUtc, endUtc));
+        var dataReadTask = Timed(timer, "Scheduler Issues read", SchedulerIssuesReadOverride?.Invoke() ?? _dataService.GetSchedulerIssuesAsync(_server.ServerId, startUtc, endUtc));
         await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "System Events");
         var data = dataReadTask.Result;
         ClientStep(timer, "Scheduler Issues grid build", () => _seSchedulerFilterMgr!.UpdateData(data));
@@ -245,17 +256,62 @@ public partial class ViewerServerTab
         IoIssuesCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "event") : "";
     }
 
+    private async Task LoadSystemHealthEntriesAsync(ViewerLoadTimer? timer = null)
+    {
+        var (startUtc, endUtc) = GetWindowUtc();
+        var dataStartTask = Timed(timer, "System Events data start read", _dataService.GetSystemHealthEventsDataStartAsync(_server.ServerId, startUtc, endUtc));
+        var dataReadTask = Timed(timer, "system_health Entries read", _dataService.GetSystemHealthAsync(_server.ServerId, startUtc, endUtc));
+        try
+        {
+            await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "System Events");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ShowSystemHealthEntriesReadFailed();
+            throw;
+        }
+
+        var data = SystemHealthEntryRow.NewestFirst(dataReadTask.Result);
+        ClientStep(timer, "system_health Entries grid build", () => ShowSystemHealthEntries(data));
+        await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "System Events", startUtc, data.Select(r => r.EventTime));
+        await ShowEmptyRangeAsync(SystemHealthEntriesNoDataMessage, "system_health_events", data.Count, startUtc, endUtc);
+    }
+
+    internal const string SystemHealthEntriesEmptyText = "No system_health entries in this window.";
+    internal const string SystemHealthEntriesFailedText = "The system_health entries could not be read.";
+
+    internal void ShowSystemHealthEntries(List<SystemHealthEntryRow> rows)
+    {
+        _seEntriesFilterMgr!.UpdateData(rows);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(SystemHealthEntriesNoDataMessage, SystemHealthEntriesEmptyText);
+        SystemHealthEntriesNoDataMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SystemHealthEntriesCountIndicator.Text = rows.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(rows.Count, "entry", "entries") : "";
+    }
+
+    internal void ShowSystemHealthEntriesReadFailed()
+    {
+        _seEntriesFilterMgr!.UpdateData(new List<SystemHealthEntryRow>());
+        PerformanceMonitor.Ui.EmptyState.SetMessage(SystemHealthEntriesNoDataMessage, SystemHealthEntriesFailedText);
+        SystemHealthEntriesNoDataMessage.Visibility = Visibility.Visible;
+        SystemHealthEntriesCountIndicator.Text = "";
+    }
+
     private async Task LoadDefaultTraceEventsAsync(ViewerLoadTimer? timer = null)
     {
         var (startUtc, endUtc) = GetWindowUtc();
         var dataStartTask = Timed(timer, "Default Trace data start read", _dataService.GetDefaultTraceDataStartAsync(_server.ServerId, startUtc, endUtc));
         var dataReadTask = Timed(timer, "Default Trace read", _dataService.GetDefaultTraceEventsAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Default Trace");
-        var data = dataReadTask.Result;
+        var page = dataReadTask.Result;
+        var data = page.Rows;
         ClientStep(timer, "Default Trace grid build", () => _seDefaultTraceFilterMgr!.UpdateData(data));
-        await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "Default Trace", startUtc, data.Select(r => r.EventTimeUtc));
+        /* A cut kind's oldest event is in the store though not in the grid, so the data starts there. */
+        await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "Default Trace", startUtc,
+            data.Select(r => r.EventTimeUtc).Concat(page.Cuts.Select(c => (DateTime?)c.FirstUtc)));
         await ShowEmptyRangeAsync(DefaultTraceNoDataMessage, "default_trace_events", data.Count, startUtc, endUtc);
-        DefaultTraceCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "event") : "";
+        DefaultTraceCountIndicator.Text = PerformanceMonitor.Common.DefaultTraceCountText.For(data.Count, page.Cuts);
+        DefaultTraceCountIndicator.ToolTip = PerformanceMonitor.Common.DefaultTraceCountText.ToolTip(
+            page.Cuts, t => ViewerTimeHelper.FormatForDisplay(t, "yyyy-MM-dd HH:mm:ss"));
     }
 
     /// <summary>
@@ -274,16 +330,15 @@ public partial class ViewerServerTab
         CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, "system_health_events", awsRdsKind: AwsRdsKind.None);
 
     /// <summary>
-    /// The per-sub-tab Refresh button reloads the active System Events sub-tab through the same status-bar
-    /// error surfacing the shell's <see cref="LoadInnerTabAsync"/> uses (mirrors FinOps' RunFinOpsLoad).
+    /// The per-sub-tab Refresh button reloads the active System Events sub-tab through <see cref="RefreshActiveInnerTabAsync"/>,
+    /// so an older refresh cannot end after it (#13502).
     /// </summary>
     private async void SystemEventsRefresh_Click(object sender, RoutedEventArgs e)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            await LoadSystemEventsAsync();
-            StatusChanged?.Invoke($"{_server.DisplayName}: refreshed {ViewerTimeHelper.RefreshedStamp()}");
+            await RefreshActiveInnerTabAsync();
         }
         catch (Exception ex)
         {

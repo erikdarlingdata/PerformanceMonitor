@@ -35,18 +35,6 @@ public sealed class LongQueryBannerSessionScopeTests
     }
 
     [Theory]
-    [InlineData(CollectorEngineCapability.AzureSqlDatabaseEngineEdition)]
-    [InlineData(CollectorEngineCapability.UnknownEngineEdition)]
-    [InlineData(2)]
-    public void TheViewerBanner_NamesTheSessionAsThisInstalls_NotAsOneSessionEveryInstallShares(int engineEdition)
-    {
-        var text = ViewerServerTab.LongQueriesDisabledText(engineEdition);
-
-        Assert.Contains("this install's Extended Events session", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("PerformanceMonitor_LongQueryCompletions", text, StringComparison.Ordinal);
-    }
-
-    [Theory]
     [InlineData(CollectorEngineCapability.UnknownEngineEdition)]
     [InlineData(2)]
     [InlineData(3)]

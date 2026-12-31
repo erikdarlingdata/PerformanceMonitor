@@ -23,7 +23,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class PgIndexCandidatesPageBehaviourTests
 {
-    private static JsonElement Run(string scenario)
+    private static readonly ScenarioRuns Harness = new(RunHarness);
+
+    private static JsonElement Run(string scenario) => Harness.Get(scenario);
+
+    private static JsonElement RunHarness(string scenario)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-pg-index-candidates-harness.mjs"));
@@ -103,11 +107,13 @@ public sealed class PgIndexCandidatesPageBehaviourTests
         var r = Run("notes");
         Assert.Equal(JsonValueKind.Null, r.GetProperty("used").ValueKind);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("none").ValueKind);
-        Assert.Equal("Sampled predicates (pg_qualstats) was read clean and found nothing.", Str(r, "empty"));
+        // A source that ran and found nothing has nothing to say over a list of candidates.
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("empty").ValueKind);
         Assert.Equal("Sampled predicates (pg_qualstats) gave no answer for this range, so this is not an all-clear. reason for unavailable.", Str(r, "unavailable"));
         Assert.Equal("Sampled predicates (pg_qualstats) is not collected on this server. reason for not_collected.", Str(r, "not_collected"));
         Assert.Equal("Sampled predicates (pg_qualstats) is waiting on a setup step on the monitored server. reason for precondition.", Str(r, "precondition"));
         Assert.Equal("Sampled predicates (pg_qualstats) gave no answer for this range, so this is not an all-clear.", Str(r, "noReason"));
+        Assert.Equal("Sampled predicates (pg_qualstats) gave no answer for this range, so this is not an all-clear. Nothing was collected for it in this window. Check the Collectors panel.", Str(r, "noSamples"));
         Assert.Equal("The predicate read was cut.", Str(r, "warned"));
     }
 
@@ -164,6 +170,8 @@ public sealed class PgIndexCandidatesPageBehaviourTests
             Assert.Equal(1, Count(Str(r, name), "no setup step"));
         }
 
+        Assert.Equal(1, Count(Str(r, "notLoadable"), "cannot load the pg_qualstats extension"));
+        Assert.Equal(1, Count(Str(r, "notLoadable"), "no setup step adds it"));
         Assert.Equal(1, Count(Str(r, "otherGap"), "needs a newer version"));
     }
 

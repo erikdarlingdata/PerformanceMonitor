@@ -24,4 +24,25 @@ public static class ElapsedTimeText
             return "";
         return formatted.Length > 3 && formatted.StartsWith("00 ", System.StringComparison.Ordinal) ? formatted[3..] : formatted;
     }
+
+    /// <summary>
+    /// #13855: what a grid cell draws for <paramref name="formatted"/>. A day count of one or more gets its unit and loses the
+    /// milliseconds (<c>24 d 20:31:23</c>). The largest count <c>total_elapsed_time</c> can hold reads as "over" it. Other
+    /// text is drawn as it is. Sorting, filters, copy and export keep the value itself.
+    /// </summary>
+    public static string Shown(string? formatted)
+    {
+        var text = WithoutZeroDays(formatted);
+        var parts = text.Split(' ', System.StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 2
+            || !int.TryParse(parts[0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var days)
+            || days == 0
+            || !System.TimeSpan.TryParse(parts[1], System.Globalization.CultureInfo.InvariantCulture, out var clock))
+        {
+            return text;
+        }
+
+        var shown = $"{days} d {clock.ToString(@"hh\:mm\:ss", System.Globalization.CultureInfo.InvariantCulture)}";
+        return ElapsedTimeCeiling.IsAtCeiling((long)(System.TimeSpan.FromDays(days) + clock).TotalMilliseconds) ? "over " + shown : shown;
+    }
 }

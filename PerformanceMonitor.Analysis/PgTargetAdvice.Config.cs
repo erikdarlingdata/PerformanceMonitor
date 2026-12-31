@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis;
 
@@ -40,6 +41,8 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.PendingRestart => ComposePendingRestart(factsByKey),
             PgTargetFactKeys.ConfigHugePages => ComposeHugePages(factsByKey),
             PgTargetFactKeys.JitShare => ComposeJitShare(factsByKey),
+            PgTargetFactKeys.SecurityHbaNoPassword or PgTargetFactKeys.SecurityHbaClearPassword or PgTargetFactKeys.SecurityPasswordEncryption
+                or PgTargetFactKeys.SecurityUnencryptedSessions or PgTargetFactKeys.SecurityPublicSchemaCreate => ComposeSecurityCheck(key, factsByKey),
             PgTargetFactKeys.StandbyStalled => ComposeStandbyStalled(factsByKey),
             PgTargetFactKeys.StandbyConflicts => ComposeStandbyConflicts(factsByKey),
             PgTargetFactKeys.SyncStandbyMissing => ComposeSyncStandbyMissing(factsByKey),
@@ -266,8 +269,9 @@ public static partial class PgTargetAdvice
                 settingText + check,
             Remediation:
                 "Bring the named standby back: check its log, the network path and its primary_conninfo. " +
-                "To release the waiting commits now, make the standby asynchronous: `ALTER SYSTEM SET synchronous_standby_names = ''; SELECT pg_reload_conf();` (a reload, no restart, and the waiting commits return). " +
+                "You can release the waiting commits now by making the standby asynchronous. " +
                 "Counter-objective: until the standby is named again, a commit is no longer confirmed on it, so a failover can lose transactions that the application was told were committed. " +
+                "If that is acceptable: `ALTER SYSTEM SET synchronous_standby_names = ''; SELECT pg_reload_conf();` (a reload, no restart, and the waiting commits return). " +
                 "To spare only some sessions, `SET synchronous_commit = local` for them instead, which keeps the guarantee for the rest.");
     }
 
@@ -298,7 +302,7 @@ public static partial class PgTargetAdvice
                 $"{(JitShareFinding.MinJitMs / 1000).ToString("0", CultureInfo.InvariantCulture)} s of JIT time) are chosen, not measured.",
             Remediation:
                 "Raise `jit_above_cost` (the default is 100000) so this statement's plan cost no longer passes it, or turn `jit` off for the role or " +
-                "database that runs it (`ALTER ROLE ... SET jit = off`, `ALTER DATABASE ... SET jit = off`). Both are reloadable and need no restart. " +
+                "database that runs it (a role-level or database-level SET of `jit = off`). Both are reloadable and need no restart. " +
                 "Counter-objective: JIT pays off on long analytic queries over many rows, so a server-wide `jit = off` also removes that benefit. Prefer " +
                 "the narrowest scope that covers the statement, then watch `jit_pct_of_exec_time` and the statement's mean time fall.");
     }
@@ -329,7 +333,7 @@ public static partial class PgTargetAdvice
                 "its entries in shared memory, so a larger value costs a little more of it.");
     }
 
-    /// <summary>The fact metadata keys <see cref="ComposeSubscriptionStalled"/> reads (#12101): how many subscriptions have no apply worker, and the apply and sync errors that rose in the window.</summary>
+    /// <summary>The fact metadata keys <see cref="ComposeSubscriptionStalled"/> reads (#12101): whether the named subscription has no apply worker, and its own apply and sync errors in the window.</summary>
     public const string SubscriptionNoWorkerKey = "no_worker";
     public const string SubscriptionApplyErrorsKey = "apply_errors";
     public const string SubscriptionSyncErrorsKey = "sync_errors";
@@ -348,7 +352,7 @@ public static partial class PgTargetAdvice
 
         var reasons = new List<string>();
         if (noWorker > 0)
-            reasons.Add($"{noWorker.ToString("0", CultureInfo.InvariantCulture)} enabled with no apply worker running");
+            reasons.Add("enabled with no apply worker running");
         if (applyErrors > 0)
             reasons.Add($"{applyErrors.ToString("0", CultureInfo.InvariantCulture)} apply error{(applyErrors == 1 ? string.Empty : "s")} in the window");
         if (syncErrors > 0)
@@ -356,7 +360,7 @@ public static partial class PgTargetAdvice
         var why = reasons.Count > 0 ? " (" + string.Join(", ", reasons) + ")" : string.Empty;
 
         return new AdviceBlock(
-            Headline: $"{name}{where} is not applying changes{why}{others}",
+            Headline: $"{name}{where} {(noWorker == 0 && applyErrors == 0 && syncErrors > 0 ? "cannot finish a table's initial copy" : "is not applying changes")}{why}{others}",
             Investigation:
                 "A logical subscription applies the publisher's changes through an apply worker. With no worker the subscriber falls behind and the publisher's replication slot " +
                 "keeps WAL until the subscriber returns. A worker restarts after an error and fails again on the same change, which counts an apply error each time, and a table " +
@@ -364,7 +368,7 @@ public static partial class PgTargetAdvice
                 "a changed password or pg_hba rule, or a publisher that is down. The error counters exist from PostgreSQL 15, so on an older subscriber only the missing worker shows.",
             Remediation:
                 "Read get_pg_subscriptions for each subscription's state, lag and error counts, then the subscriber's server log for the failing change. Fix the cause on the subscriber, " +
-                "or skip the transaction with ALTER SUBSCRIPTION ... SKIP only when you accept losing it. A subscription that stays down holds WAL on the publisher, so check " +
+                "or skip the failing transaction (the subscription's SKIP option with that transaction's LSN, PostgreSQL 15 and later) only when you accept losing it. A subscription that stays down holds WAL on the publisher, so check " +
                 "get_pg_replication_slots on the publisher and drop the slot of a subscription that is gone for good. Counter-objective: re-enabling a subscription that failed with " +
                 "disable_on_error set without fixing the cause only repeats the error.");
     }
@@ -414,7 +418,7 @@ public static partial class PgTargetAdvice
                 if (o.Figures is not null && o.Figures.TryGetValue(InvalidIndexFigureAttached, out var attached) && attached >= 1)
                     dropTargets.Add($"{o.ObjectName} is attached to a partitioned index, so it cannot be dropped on its own: rebuild it with REINDEX INDEX CONCURRENTLY.");
                 else
-                    dropTargets.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX CONCURRENTLY {(cut > 0 ? o.ObjectName[..cut] : o.ObjectName)};");
+                    dropTargets.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX CONCURRENTLY {CommandName(cut > 0 ? o.ObjectName[..cut] : o.ObjectName, o.Relation) ?? "<schema>.<index>"};");
             }
         }
 
@@ -452,6 +456,8 @@ public static partial class PgTargetAdvice
     public const string WalSpanHoursKey = "span_hours";
     public const string WalArchiveReadyFilesKey = "archive_ready_files";
     public const string WalArchivingKey = "archiving";
+    /// <summary><c>wal_keep_size</c> in bytes, present only when it is above 0 (#13335).</summary>
+    public const string WalKeepBytesKey = "wal_keep_bytes";
     /// <summary>#12190: unix seconds of the newest <c>.backup</c> history file seen in pg_wal, a lower bound. Absent when none was seen or pg_wal could not be listed.</summary>
     public const string WalBaseBackupSeenKey = "base_backup_seen_unix";
 
@@ -477,9 +483,15 @@ public static partial class PgTargetAdvice
             ? "Whether the archiver is the cause is not stored with this finding: get_pg_disk_usage shows its backlog and last failure."
             : !archiving
             ? "Archiving is off, so the archiver is not the cause."
-            : backlog is { } files && files > 0
+            : backlog is not { } files
+                ? "The archiver's backlog could not be checked, because the archive_status folder was not readable: a failing archiver is not ruled out."
+            : files > 0
                 ? $"The archiver has {files.ToString("0", CultureInfo.InvariantCulture)} segments waiting (.ready files), so it is not keeping up: check get_pg_disk_usage for the last failure."
                 : "The archiver has no .ready backlog, so it is keeping up.";
+
+        var keepLine = Meta(WalKeepBytesKey) is var keep && keep > 0
+            ? $" wal_keep_size keeps {FmtBytes(keep)} on purpose, and the directory is larger than that."
+            : string.Empty;
 
         /* #12157: the sentence about the two figures is kept only when the block has figures to read, so the no-fact block does not describe numbers it does not print. */
         var figuresNote = fact is null
@@ -493,11 +505,11 @@ public static partial class PgTargetAdvice
             Investigation:
                 "PostgreSQL keeps WAL segments until a checkpoint has passed them and nothing still needs them. A directory that keeps growing means " +
                 "something holds segments back: a failing or slow archive_command, a replication slot whose consumer is behind or gone, a large wal_keep_size, " +
-                "checkpoints that cannot finish, or a burst of writes under a big max_wal_size. " + archiveLine + backupLine + figuresNote,
+                "checkpoints that cannot finish, or a burst of writes under a big max_wal_size. " + archiveLine + keepLine + backupLine + figuresNote,
             Remediation:
                 "Check get_pg_disk_usage for the archiver's failures and backlog, get_pg_replication_slots for a slot that retains WAL, and get_pg_server_config " +
-                "for max_wal_size and wal_keep_size. Fix the archive_command or drop an abandoned slot rather than deleting files from pg_wal, which corrupts " +
-                "recovery. Counter-objective: lowering max_wal_size or wal_keep_size to cap the directory makes checkpoints more frequent and leaves a standby less room to catch up.");
+                "for max_wal_size and wal_keep_size. Fix the archive_command or drop an abandoned slot. " + PgWalFileText.NeverDelete +
+                " Counter-objective: lowering max_wal_size or wal_keep_size to cap the directory makes checkpoints more frequent and leaves a standby less room to catch up.");
     }
 
     /// <summary>The metadata and ranked figure keys of the index gap facts (#12137). A figure the store did not have is absent, never zero.</summary>
@@ -521,20 +533,6 @@ public static partial class PgTargetAdvice
     /// <summary>What a ranked foreign key's name puts between its table, its columns and the referenced table (#12137): <c>schema.table (a, b) -&gt; schema.parent</c>.</summary>
     public const string IndexGapColumnsOpen = " (";
     public const string IndexGapReferenceSeparator = ") -> ";
-
-    /// <summary>A name as a PostgreSQL identifier, quoted when it is not plain lowercase, so a suggested statement runs as written.</summary>
-    private static string QuoteIdentifier(string name)
-    {
-        var plain = name.Length > 0 && (name[0] is (>= 'a' and <= 'z') or '_') && name.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_');
-        return plain ? name : "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
-    }
-
-    /// <summary><c>schema.name</c> as two quoted identifiers.</summary>
-    private static string QuoteQualified(string qualified)
-    {
-        var dot = qualified.IndexOf('.', StringComparison.Ordinal);
-        return dot < 0 ? QuoteIdentifier(qualified) : QuoteIdentifier(qualified[..dot]) + "." + QuoteIdentifier(qualified[(dot + 1)..]);
-    }
 
     private static double? Figure(RankedObject o, string key) =>
         o.Figures is not null && o.Figures.TryGetValue(key, out var v) ? v : null;
@@ -575,13 +573,13 @@ public static partial class PgTargetAdvice
                     $"{db}: {index} ON {table} ({(bytes is { } b ? FmtBytes(b) : "size unknown")}, {Scans(scans)}{write}) - {kind} {covering} " +
                     $"({(coverBytes is { } cb ? FmtBytes(cb) : "size unknown")}, {Scans(coverScans)})");
 
-                var target = QuoteQualified(index);
+                var target = CommandName(index, o.Relation) ?? "<schema>.<index>";
                 if (scans is 0)
                 {
-                    var young = age is { } ya && ya < 7 ? $" The statistics were reset only {FmtDaysAgo(ya)}, so confirm a full business cycle has run since before you rely on the zero." : string.Empty;
+                    var young = age is { } ya && ya < 7 ? $"{index}: the statistics were reset only {FmtDaysAgo(ya)}, so confirm a full business cycle has run since before you rely on the zero and run this. " : string.Empty;
                     var partitioned = Figure(o, IndexGapPartitionedKey) is >= 1;
                     anyPartitioned |= partitioned;
-                    actions.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}{target};{young}");
+                    actions.Add($"{young}{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}{target};");
                 }
                 else if (scans is > 0)
                 {
@@ -666,11 +664,12 @@ public static partial class PgTargetAdvice
                 described.Add($"{db}: {o.ObjectName} ({string.Join(", ", parts)})");
 
                 var (table, columns) = SplitForeignKey(o.ObjectName);
+                columns = o.Relation?.Columns ?? columns;
                 if (columns.Length > 0)
                 {
                     var partitioned = Figure(o, IndexGapPartitionedKey) is >= 1;
                     anyPartitioned |= partitioned;
-                    creates.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}CREATE INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}ON {QuoteQualified(table)} ({columns});");
+                    creates.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}CREATE INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}ON {CommandName(table, o.Relation) ?? "<schema>.<table>"} ({columns});");
                 }
             }
         }
@@ -816,7 +815,7 @@ public static partial class PgTargetAdvice
                 Remediation:
                     $"Read the current {setting} and the rows in use, then raise {setting} with room for the next standby or consumer rather than by one. " +
                     $"It is read at server start, so a restart applies it and a reload does not. On a self-managed server that is `ALTER SYSTEM SET {setting}` and a restart. " +
-                    "On a managed service such as RDS or Aurora, change it in the parameter group instead, where ALTER SYSTEM is not available. " +
+                    "On a managed service, change it " + ManagedSettings + " instead, where ALTER SYSTEM is not available. " +
                     "Counter-objective: a restart drops every connection and empties shared_buffers, so plan it for a window.");
         }
 
@@ -826,8 +825,8 @@ public static partial class PgTargetAdvice
         var raised = raisedFrom > 0 ? Math.Max(raisedFrom * 2, 2) : 20;
         var change = aurora
             ? $"On Aurora this is a DB cluster parameter group setting: raise {setting} in the parameter group the cluster uses (it is a static parameter, so it applies at the next reboot of the instance)."
-            : $"Raise it with ALTER SYSTEM SET {setting} = {F0(raised)}; and restart PostgreSQL, because {setting} is read at server start and a reload does not apply it. " +
-              "On a managed service such as RDS, change it in the parameter group instead, where ALTER SYSTEM is not available.";
+            : "On a managed service, change it " + ManagedSettings + " instead, where ALTER SYSTEM is not available. " +
+              $"Otherwise raise it with ALTER SYSTEM SET {setting} = {F0(raised)}; and restart PostgreSQL, because {setting} is read at server start and a reload does not apply it.";
         var pendingLine = pending ? $" A change to {setting} is already waiting for a restart (pending_restart), so check that value before changing it again." : string.Empty;
         var lockTable = key == PgTargetFactKeys.LockTableHeadroom;
 
@@ -904,10 +903,42 @@ public static partial class PgTargetAdvice
                 "Then set `huge_pages = try` (the server falls back to ordinary pages when none are reserved) or `huge_pages = on` in postgresql.conf. " +
                 "The setting only takes effect at server start, so it needs a restart. " +
                 "On Windows, grant the PostgreSQL service account the \"Lock pages in memory\" user right (secpol.msc, Local Policies, User Rights Assignment), then restart. " +
-                "On a managed service (RDS, Azure, Cloud SQL), set huge_pages in the service's parameter group if the service exposes it, because there is no host access. " +
+                "On a managed service (RDS, Azure, Cloud SQL), set huge_pages " + ManagedSettings + " if the service exposes it, because there is no host access. " +
                 "Counter-objective: with `huge_pages = on` the server refuses to start when the reserved pages are not enough, so reserve first, or use `try` until the reservation is proven. " +
                 "Reserved huge pages are taken from the host whether or not the server uses them, " +
                 "and a restart drops every connection and empties shared_buffers.");
+    }
+
+    /// <summary>#12816: the five warning security checks. <c>ObjectName</c> says where: the first rule's line, or the database names.</summary>
+    private static AdviceBlock ComposeSecurityCheck(string key, IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(key, out var fact);
+        var where = string.IsNullOrEmpty(fact?.ObjectName) ? null : fact.ObjectName;
+        var (headline, open, fix) = key switch
+        {
+            PgTargetFactKeys.SecurityHbaNoPassword => (
+                "A pg_hba.conf rule lets other machines connect without a password",
+                "A trust rule for a remote address is in pg_hba.conf." + (where is null ? "" : $" The first one is at {where}."),
+                "Change trust to scram-sha-256 in pg_hba.conf, then reload."),
+            PgTargetFactKeys.SecurityHbaClearPassword => (
+                "A pg_hba.conf rule sends passwords as clear text",
+                "A password rule for unencrypted remote connections is in pg_hba.conf." + (where is null ? "" : $" The first one is at {where}."),
+                "Change password to scram-sha-256 in pg_hba.conf, or use hostssl, then reload."),
+            PgTargetFactKeys.SecurityPasswordEncryption => (
+                "New passwords are not stored as SCRAM",
+                "password_encryption is not scram-sha-256.",
+                "Set password_encryption to scram-sha-256 (on a managed service, " + ManagedSettings + "), reload, then set each password again. A stored password keeps its old form until then."),
+            PgTargetFactKeys.SecurityUnencryptedSessions => (
+                "Client sessions are not encrypted",
+                "Sessions from other machines use neither TLS nor GSSAPI encryption." + (where is null ? "" : $" Databases: {where}."),
+                "Enable TLS on the server, require it with hostssl rules, and set sslmode=require or stronger in the client."),
+            _ => (
+                "Every role can create objects in the public schema",
+                "PUBLIC has CREATE on schema public." + (where is null ? "" : $" Databases: {where}."),
+                "In each of those databases run REVOKE CREATE ON SCHEMA public FROM PUBLIC;"),
+        };
+
+        return new AdviceBlock(Headline: headline, Investigation: open, Remediation: fix);
     }
 
     private static AdviceBlock ComposePendingRestart(IReadOnlyDictionary<string, Fact> facts)
@@ -943,13 +974,18 @@ public static partial class PgTargetAdvice
                 "miss and index scans are expensive. initdb does not write it, so an untouched install runs at the compiled " +
                 "value indefinitely. This is a convention finding: it is not amplified by any workload evidence and roots " +
                 "only an advisory card (D5). It is NOT a memory figure and this product never treats it as one.",
-            Remediation:
-                "Set effective_cache_size to roughly 50-75 % of the host's RAM (a planner hint; reloadable, no restart). This " +
-                "product does not collect host memory, so the number is yours. Counter-objective: set too high, the planner " +
+            Remediation: InRangeSentence(facts, PgTargetFactKeys.ConfigEffectiveCacheSize) is { } inRange
+                ? inRange + " Keep it, unless this host's memory changes."
+                : (SizingSentence(facts, PgTargetFactKeys.ConfigEffectiveCacheSize)
+                    ?? Join("Set effective_cache_size to roughly 50-75 % of the host's RAM.",
+                        NoMemorySentence(facts, PgTargetFactKeys.ConfigEffectiveCacheSize))) +
+                " It is a planner hint, reloadable with no restart. Counter-objective: set too high, the planner " +
                 "prefers index scans on data that is in fact cold and each one pays a real random read; set too low, it " +
                 "prefers sequential scans on data that was cached. Change it, then watch plan shapes on the top statements " +
                 "(get_pg_top_queries) rather than assuming the move was free.");
     }
+
+    private static string Join(string first, string? second) => second is null ? first : first + " " + second;
 
     private static AdviceBlock ComposeRandomPageCost(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -997,7 +1033,7 @@ public static partial class PgTargetAdvice
                 "advisory (the PostgreSQL analogue of a Query Store that is not capturing): nothing is wrong with the server, " +
                 "something is missing from what can be seen of it.",
             Remediation:
-                "Turn `track_io_timing` on (reloadable, no restart; on a managed service it is a parameter-group change). " +
+                "Turn `track_io_timing` on (reloadable, no restart; on a managed service it is changed " + ManagedSettings + "). " +
                 "Counter-objective: each I/O then takes a clock reading, which is negligible on a host with a fast clock source " +
                 "and measurable on one without, run `pg_test_timing` first if the platform is unknown, and expect the " +
                 "per-statement I/O columns to start from zero at the moment of the change, not to backfill.");
@@ -1033,8 +1069,11 @@ public static partial class PgTargetAdvice
                 "WAL on a write-heavy server; it is stated beside a checkpoint-pressure finding because fewer WAL bytes per " +
                 "checkpoint interval is one of the two ways to reach max_wal_size less often. It is context: no card roots on it.",
             Remediation:
-                "Consider enabling it (lz4 or zstd on PostgreSQL 15+, pglz before) when the checkpoint pressure finding shows a " +
-                "high full-page-image share. Counter-objective: CPU per WAL record, on the backends writing it.");
+                (fact is not null && fact.Value != 0
+                    ? "It is on, so nothing needs to change. "
+                    : "Consider enabling it (lz4 or zstd on PostgreSQL 15+, pglz before) when the checkpoint pressure finding shows a " +
+                      "high full-page-image share. ") +
+                "Counter-objective: CPU per WAL record, on the backends writing it.");
     }
 
     /* ── helpers shared by the knob family's advice partials (Config / Write / Buffer) ── */

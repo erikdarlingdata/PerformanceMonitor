@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Data;
 using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Threading;
@@ -448,6 +449,88 @@ SELECT
 FROM collect.query_store_interval_wide AS t
 WHERE t.server_id = $1;";
 
+    /// <summary>How many rows each lookup of <see cref="OldestRowFromSql"/> reads.</summary>
+    internal const int OldestRowProbeRows = 25;
+
+    /// <summary>
+    /// When one server's oldest row past $2 was collected (#13313), from three short index lookups (#13344): the first rows that ran after $2,
+    /// the last ones that ran before it, and the last ones of the interval before those. An interval's rows are collected again until it
+    /// ends, so the rows next to $2 are the first ones collected after it. The other columns say what the lookups prove:
+    /// <c>within_interval</c> the row lies at most its own interval's length past $2, <c>below_complete</c> every row that ran up to $2 was read,
+    /// <c>above_through</c> the last first execution read past $2, NULL when all were read. $1 server_id, $2 <see cref="WideReadPlan.ReadStart"/>.
+    /// </summary>
+    public static string OldestRowFromSql => $@"
+WITH above AS
+(
+    SELECT
+        t.first_execution_time,
+        t.collection_time,
+        t.interval_start_time_utc,
+        t.interval_end_time_utc
+    FROM collect.query_store_interval_wide AS t
+    WHERE t.server_id = $1
+    AND   t.first_execution_time > $2
+    ORDER BY
+        t.first_execution_time
+    LIMIT {OldestRowProbeRows}
+),
+below AS
+(
+    SELECT
+        t.first_execution_time,
+        t.collection_time,
+        t.interval_start_time_utc,
+        t.interval_end_time_utc
+    FROM collect.query_store_interval_wide AS t
+    WHERE t.server_id = $1
+    AND   t.first_execution_time >= $2 - {PurgeEdgeMarginSql}
+    AND   t.first_execution_time <= $2
+    ORDER BY
+        t.first_execution_time DESC
+    LIMIT {OldestRowProbeRows}
+),
+interval_before AS
+(
+    SELECT
+        t.first_execution_time,
+        t.collection_time,
+        t.interval_start_time_utc,
+        t.interval_end_time_utc
+    FROM collect.query_store_interval_wide AS t
+    WHERE t.server_id = $1
+    AND   t.first_execution_time >= $2 - {PurgeEdgeMarginSql}
+    AND   t.first_execution_time < (SELECT MIN(b.interval_start_time_utc) FROM below AS b)
+    ORDER BY
+        t.first_execution_time DESC
+    LIMIT {OldestRowProbeRows}
+),
+oldest AS
+(
+    SELECT
+        r.collection_time,
+        r.collection_time <= $2 + (r.interval_end_time_utc - r.interval_start_time_utc) AS within_interval
+    FROM
+    (
+        SELECT * FROM above
+        UNION ALL
+        SELECT * FROM below
+        UNION ALL
+        SELECT * FROM interval_before
+    ) AS r
+    WHERE r.collection_time > $2
+    ORDER BY
+        r.collection_time
+    LIMIT 1
+)
+SELECT
+    o.collection_time,
+    COALESCE(o.within_interval, FALSE) AS within_interval,
+    (SELECT COUNT(*) FROM below) < {OldestRowProbeRows} AS below_complete,
+    (SELECT MAX(a.first_execution_time) FROM above AS a HAVING COUNT(*) = {OldestRowProbeRows}) AS above_through
+FROM (SELECT 1) AS one
+LEFT JOIN oldest AS o
+  ON TRUE;";
+
     /// <summary>
     /// The table's floor over every server (#7746), standing in for the purge's cutoff for a young server
     /// (<see cref="IsYoungFloor"/>). <see cref="UseTable"/> raises it to the clock minus the wide horizon, since a
@@ -755,6 +838,14 @@ SELECT EXISTS
     public const string AsOfProbeClockSlackSql = "interval '60 minutes'";
 
     /// <summary>
+    /// The server's oldest raw Query Store snapshot at or before <paramref name="end"/>, as a scalar subquery (one ordered index probe, as
+    /// <see cref="RawWindowFloor"/> reads it). The purge deletes raw by time, so only an interval begun after it, less the clock slack,
+    /// can have lost none of its snapshots (#13435).
+    /// </summary>
+    public static string AsOfRawFloorSql(string rawRelation, string server, string end) =>
+        $"(SELECT f.collection_time FROM {rawRelation} AS f WHERE f.server_id = {server} AND f.collection_time <= {end} ORDER BY f.collection_time LIMIT 1)";
+
+    /// <summary>
     /// The slack either side of a window placed by <c>interval_start_time_utc</c> (#5523, the duration trend's arm 1). Both columns
     /// are the monitored server's clock, so an hour is enough. The <c>first_execution_time</c> floor holds because Microsoft documents
     /// <c>sys.query_store_runtime_stats.first_execution_time</c> as an end time inside the interval.
@@ -778,6 +869,17 @@ SELECT EXISTS
     /// by <c>interval_start_time_utc</c> (#5523).</summary>
     public static readonly string IntervalStartFirstExecMarginSql =
         $"interval '{(long)Math.Ceiling(IntervalStartFirstExecMargin.TotalMinutes)} minutes'";
+
+    /// <summary>
+    /// <see cref="IntervalStartFirstExecMarginSql"/> for a window that ends on an interval border and a server whose longest interval is known (#13853):
+    /// a first execution lies in its own interval, so it is before the window's end, with one interval (an hour at least) of slack.
+    /// Never wider than <see cref="FirstExecUpperSlack"/>.
+    /// </summary>
+    public static string FinishedFirstExecMarginSql(TimeSpan longestSpan)
+    {
+        var margin = longestSpan < IntervalStartSlack ? IntervalStartSlack : longestSpan;
+        return EdgeMarginSqlFor(margin < FirstExecUpperSlack ? margin : FirstExecUpperSlack);
+    }
 
     /// <summary>The expression an interval-start-placed Query Store read windows on (#7776, #7814): the interval's own start, which is
     /// the expression the duration strip's bars are keyed on (#1892). Legacy rows have no interval start and keep <c>collection_time</c>.
@@ -826,6 +928,10 @@ SELECT EXISTS
     /// <summary>The longest a raw row's <c>collection_time</c> can trail its interval's start: <see cref="QueryStoreCollectionCeiling.Span"/>,
     /// which covers one interval (<see cref="IntervalSpanMargin"/>), the collector's catch-up cap and its replica look-back.</summary>
     public static readonly TimeSpan CollectionCeiling = QueryStoreCollectionCeiling.Span;
+
+    /// <summary><see cref="CollectionCeiling"/> less the interval's own length, for a window that ends on an interval border (#13342): each of its
+    /// intervals has ended by then.</summary>
+    public static readonly string FinishedCollectionCeilingSql = $"interval '{(long)(CollectionCeiling - IntervalSpanMargin).TotalMinutes} minutes'";
 
     /// <summary>The <c>collection_time</c> ceiling beside an interval-start-placed window (#7776, #7814): <see cref="CollectionCeiling"/>
     /// above the window end, so it drops no row the window keeps. It is chunk exclusion, not a filter: a historical window reads the chunks
@@ -991,21 +1097,57 @@ FROM (
     private const string RawHoldsAnySql =
         "SELECT EXISTS (SELECT 1 FROM collect.query_store_stats WHERE ($1::integer[] IS NULL OR server_id = ANY($1)) AND collection_time <= $2)";
 
-    /// <summary>Marks an exception that <see cref="ThrowIfRawHoldsNoneAsync"/> has thrown.</summary>
+    /// <summary>Marks an exception that the raw check below has thrown.</summary>
     private const string RawHoldsNoneMark = "PerformanceMonitor.QueryStoreRawHoldsNone";
 
-    /// <summary>
-    /// #13010: rethrows <paramref name="tableFault"/>, a failed table read or source decision, when raw holds none of a window that ends at
-    /// <paramref name="windowEnd"/>, because raw would answer it empty. A window that ends within raw's retention is raw's to answer. An older one
-    /// is too while raw still has a row at or before its end, since a store without raw chunks can keep raw longer. A check that fails rethrows.
-    /// A failure this has thrown before is thrown again with no second check: a decision's failure reaches the reader's own catch as well.
-    /// </summary>
+    /// <summary>#13010: rethrows <paramref name="tableFault"/>, a failed table read, when raw holds none of a window that ends at <paramref name="windowEnd"/>:
+    /// the end is older than raw's retention and raw has no row at or before it. A check that fails rethrows too. A fault thrown here before
+    /// is thrown again with no second check. The caller holds no connection: one that does uses <see cref="ThrowIfRawHoldsNoneOnConnectionAsync"/>.</summary>
     /// <param name="serverIds">The servers the read covers, or null for every server.</param>
-    public static async Task ThrowIfRawHoldsNoneAsync(
+    public static Task ThrowIfRawHoldsNoneAsync(
         Exception tableFault, NpgsqlDataSource store, IReadOnlyCollection<int>? serverIds, DateTime windowEnd, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(tableFault);
         ArgumentNullException.ThrowIfNull(store);
+        return ThrowIfRawHoldsNoneAsync(tableFault, windowEnd, async () =>
+        {
+            await using var connection = await store.OpenConnectionAsync(cancellationToken);
+            return await RawHoldsAnyAsync(connection, serverIds, windowEnd, commandTimeoutSeconds, cancellationToken);
+        });
+    }
+
+    /// <summary><see cref="ThrowIfRawHoldsNoneAsync(Exception, NpgsqlDataSource, IReadOnlyCollection{int}, DateTime, int, CancellationToken)"/> for a caller
+    /// that still holds its connection, such as after a failed source decision: a second one could wait for a pool that has none left (#13070).</summary>
+    /// <param name="connection">Opened again when the fault broke it, also for a window that needs no check: a caller without
+    /// <paramref name="aborted"/> may go on reading on it, unless <paramref name="readsOn"/> is false. A failed reopen rethrows <paramref name="tableFault"/>.</param>
+    /// <param name="aborted">The transaction the fault may have aborted, which is rolled back first, or null when there is none to give up.</param>
+    /// <param name="readsOn">False for a caller that reads nothing more on the connection: a window that needs no check leaves it closed (#13136).</param>
+    public static Task ThrowIfRawHoldsNoneOnConnectionAsync(
+        Exception tableFault, NpgsqlConnection connection, NpgsqlTransaction? aborted, IReadOnlyCollection<int>? serverIds, DateTime windowEnd,
+        int commandTimeoutSeconds, CancellationToken cancellationToken, bool readsOn = true)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        Task<bool> ReopenAsync() => TimescaleSupport.ReopenBrokenConnectionAsync(connection, logger: null, cancellationToken);
+        return ThrowIfRawHoldsNoneAsync(tableFault, windowEnd, async () =>
+        {
+            if (aborted is not null && connection.State == ConnectionState.Open)
+            {
+                try
+                {
+                    await aborted.RollbackAsync(cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException && connection.State != ConnectionState.Open)
+                {
+                    /* The rollback found the connection broken. It is opened again below. */
+                }
+            }
+
+            return await ReopenAsync() && await RawHoldsAnyAsync(connection, serverIds, windowEnd, commandTimeoutSeconds, cancellationToken);
+        }, aborted is null && readsOn ? ReopenAsync : null);
+    }
+
+    private static async Task ThrowIfRawHoldsNoneAsync(Exception tableFault, DateTime windowEnd, Func<Task<bool>> rawHoldsAny, Func<Task<bool>>? reopen = null)
+    {
+        ArgumentNullException.ThrowIfNull(tableFault);
         if (tableFault.Data.Contains(RawHoldsNoneMark))
         {
             ExceptionDispatchInfo.Throw(tableFault);
@@ -1013,17 +1155,17 @@ FROM (
 
         if (!StartIsOlderThanRaw(windowEnd))
         {
+            if (reopen is not null && !await reopen())
+            {
+                ExceptionDispatchInfo.Throw(tableFault);
+            }
+
             return;
         }
 
         try
         {
-            /* A connection of its own: the failed read's transaction may be aborted. */
-            await using var command = store.CreateCommand(RawHoldsAnySql);
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds is null ? DBNull.Value : serverIds.ToArray() });
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified) });
-            if (await command.ExecuteScalarAsync(cancellationToken) is true)
+            if (await rawHoldsAny())
             {
                 return;
             }
@@ -1035,6 +1177,15 @@ FROM (
 
         tableFault.Data[RawHoldsNoneMark] = true;
         ExceptionDispatchInfo.Throw(tableFault);
+    }
+
+    private static async Task<bool> RawHoldsAnyAsync(
+        NpgsqlConnection connection, IReadOnlyCollection<int>? serverIds, DateTime windowEnd, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(RawHoldsAnySql, connection) { CommandTimeout = commandTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds is null ? DBNull.Value : serverIds.ToArray() });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified) });
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     /// <summary>The clamp (review D4R H3): the table read's own lower bound AT and ABOVE raw's floor,
@@ -1059,7 +1210,7 @@ FROM (
     /// <param name="DecisionFault">#11559: the faulted decision's exception text. The Viewer passes no logger.</param>
     /// <param name="AppliedThrough">#13005: the server's applied point, when the table serves. A window that ends before it can have intervals
     /// whose row was collected after that end.</param>
-    /// <param name="DecisionError">#13010: the faulted decision's exception, for <see cref="ThrowIfRawHoldsNoneAsync"/>.</param>
+    /// <param name="DecisionError">#13010: the faulted decision's exception, for <see cref="ThrowIfRawHoldsNoneOnConnectionAsync"/>.</param>
     public readonly record struct WideReadPlan(
         bool UseTable,
         DateTime ClampedStart,
@@ -1364,7 +1515,7 @@ FROM (
     /// <see cref="ResolveReadAsync"/> reduced to the gate's answer and the clamp (<see cref="ClampedStart"/>). A caller reading below
     /// raw's floor binds <see cref="WideReadPlan.ReadStart"/> from <see cref="ResolveReadAsync"/> instead.
     /// <paramref name="legacyRows"/> is required: <see cref="LegacyRows.Refuse"/> turns clause 6 on. A failed decision looks like "raw" here,
-    /// so a reader that falls back to raw asks <see cref="ResolveReadAsync"/> and <see cref="ThrowIfRawHoldsNoneAsync"/> (#13010).
+    /// so a reader that falls back to raw asks <see cref="ResolveReadAsync"/> and <see cref="ThrowIfRawHoldsNoneOnConnectionAsync"/> (#13010).
     /// </summary>
     public static async Task<(bool UseTable, DateTime ClampedStart)> ReadsTableAsync(
         NpgsqlConnection connection,

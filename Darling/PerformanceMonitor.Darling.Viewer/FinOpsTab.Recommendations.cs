@@ -18,36 +18,40 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public partial class FinOpsTab
 {
+    private readonly FinOpsLoadSequence _finopsRecommendationsLoads = new();
+
     /// <summary>Reads the collected recommendations for this server and repaints the grid + count indicator.</summary>
-    private async Task LoadFinOpsRecommendationsAsync() => await LoadFinOpsRecommendationsAsync(null);
+    private async Task<bool> LoadFinOpsRecommendationsAsync() => await LoadFinOpsRecommendationsAsync(null);
 
     /// <summary>#8549: the read and the grid bind are booked on the load's clock by name.</summary>
-    private async Task LoadFinOpsRecommendationsAsync(ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsRecommendationsAsync(ViewerLoadTimer? timer)
     {
+        var server = _server;
         /* #8115: while the read runs the sub-tab says so; empty headers under the caption are otherwise the same picture as no findings. */
         FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Loading;
-        FinOpsRecommendationsNoDataMessage.Visibility = Visibility.Collapsed;
-        try
-        {
-            var (data, skippedNote) = await ViewerServerTab.Timed(timer, "recommendations read", _dataService.GetRecommendationsWithNoteAsync(_server.ServerId, _server.MonthlyCostUsd));
-
-            ViewerServerTab.ClientStep(timer, "recommendations bind", () =>
+        FinOpsRecommendationsNoCostNote.Visibility = server.MonthlyCostUsd > 0 || server.IsPostgres ? Visibility.Collapsed : Visibility.Visible;
+        return await _finopsRecommendationsLoads.RunAsync(
+            () => ViewerServerTab.Timed(timer, "recommendations read", _dataService.GetRecommendationsViewAsync(server, cancellationToken: ViewerReadScope.Current)),
+            view => ViewerServerTab.ClientStep(timer, "recommendations bind", () =>
             {
                 /* #5558: databases this server holds only as an Availability Group secondary copy are left to the primary's findings. */
-                FinOpsRecommendationsSecondaryNote.Text = skippedNote ?? "";
-                FinOpsRecommendationsSecondaryNote.Visibility = skippedNote is null ? Visibility.Collapsed : Visibility.Visible;
-                _finopsRecommendationsFilterMgr!.UpdateData(data);
-                FinOpsRecommendationsNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.For(data.Count);
+                FinOpsRecommendationsSecondaryNote.Text = view.Note ?? "";
+                FinOpsRecommendationsSecondaryNote.Visibility = view.Note is null ? Visibility.Collapsed : Visibility.Visible;
+                FinOpsRecommendationsDataGrid.Tag = view.NoEstimateText;
+                _finopsRecommendationsFilterMgr!.UpdateData(view.Rows);
+                PerformanceMonitor.Ui.EmptyState.SetMessage(FinOpsRecommendationsNoDataMessage, view.EmptyText);
+                FinOpsRecommendationsNoDataMessage.Visibility = view.Rows.Count == 0 && view.EmptyText is not null ? Visibility.Visible : Visibility.Collapsed;
+                FinOpsRecommendationsCountIndicator.Text = view.NotCollected || (view.ChecksFailed && view.Rows.Count == 0) ? "" : FinOpsRecommendationsCountText.For(view.Rows.Count);
+                MarkShown(FinOpsRecommendationsDataGrid, server);
+            }),
+            () => IsPicked(server),
+            () =>
+            {
+                /* The shell's status bar carries the error, and the count must not keep saying it is loading over the rows the
+                   grid already shows. */
+                FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Failed;
+                ShowFailedRead(server, FinOpsRecommendationsDataGrid);
             });
-        }
-        catch
-        {
-            /* The shell's status bar carries the error; whatever ended the load, the count must not keep saying it is loading over the
-               rows the grid already shows. */
-            FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Failed;
-            throw;
-        }
     }
 
     /// <summary>Refresh button — re-runs the checks over the latest collected data with the shell's status-bar error surfacing.</summary>

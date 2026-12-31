@@ -301,6 +301,35 @@ public static class QueryStoreBackgroundIndexes
         "DROP INDEX CONCURRENTLY IF EXISTS collect.idx_query_tag_sightings_key_seen;",
         IndexDefinition: "(server_id, key_kind, key, last_seen)");
 
+    /// <summary>Name of the btree that lets a read of one statement probe each hour of the hourly hash table (#13108).</summary>
+    public const string HashHourlyHourHashIndexName = "collect.ix_query_store_hash_hourly_hour_hash";
+
+    /// <summary>Name of the btree that lets a read of one statement probe each day of the daily hash table (#13108).</summary>
+    public const string HashDailyDayHashIndexName = "collect.ix_query_store_hash_daily_day_hash";
+
+    /// <summary>
+    /// Btree for the exact totals of <c>get_query_fleet_summary</c> (#13108). The hour leads, so an hour's inserts go to the
+    /// end of the index. The hash first would spread them over all of it.
+    /// <para>Partial, so a statement that reads whole hours of every hash (the tag roll-up, the day build, the hour's delete) cannot take it
+    /// and stays on (hour, server_id). <c>query_hash = $1</c> implies the predicate.</para>
+    /// </summary>
+    public static readonly IndexSpec HashHourlyHourHash = new(
+        HashHourlyHourHashIndexName,
+        "collect.query_store_hash_hourly",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_query_store_hash_hourly_hour_hash "
+        + "ON collect.query_store_hash_hourly (hour, query_hash) WHERE query_hash IS NOT NULL;",
+        "DROP INDEX CONCURRENTLY IF EXISTS collect.ix_query_store_hash_hourly_hour_hash;",
+        IndexDefinition: "(hour, query_hash) WHERE query_hash IS NOT NULL");
+
+    /// <summary>The daily table's twin of <see cref="HashHourlyHourHash"/> (#13108).</summary>
+    public static readonly IndexSpec HashDailyDayHash = new(
+        HashDailyDayHashIndexName,
+        "collect.query_store_hash_daily",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_query_store_hash_daily_day_hash "
+        + "ON collect.query_store_hash_daily (day, query_hash) WHERE query_hash IS NOT NULL;",
+        "DROP INDEX CONCURRENTLY IF EXISTS collect.ix_query_store_hash_daily_day_hash;",
+        IndexDefinition: "(day, query_hash) WHERE query_hash IS NOT NULL");
+
     /// <summary>Every background index, in the order the one delayed task ensures them.</summary>
     public static readonly IReadOnlyList<IndexSpec> All = new[]
     {
@@ -317,6 +346,8 @@ public static class QueryStoreBackgroundIndexes
         HostHourlyUnique,
         QueryStoreHintIdentity,
         QueryTagSightingsKeySeen,
+        HashHourlyHourHash,
+        HashDailyDayHash,
     };
 
     /* One read of everything the decision needs. The names are bound, never interpolated. */

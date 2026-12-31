@@ -26,7 +26,7 @@ public static class InvestigationRootFactMatch
     /// True when the finding behind a candidate earlier report is the same root cause as the request's finding. The SQL has already
     /// matched the root fact key and database. For every key but <see cref="PlanRegressionRootFactKey"/> that is the whole test,
     /// since some keys name a kind of fact, not a subject. A plan regression matches only when both findings share a force-plan
-    /// target (same database and Query Store query id). A finding with no force targets, or an unreadable action, matches nothing.
+    /// target (same database, spelled exactly, and Query Store query id). A finding with no force targets, or an unreadable action, matches nothing.
     /// </summary>
     public static bool IsSameRootCause(string? rootFactKey, string? requestRemediationJson, string? candidateRemediationJson)
     {
@@ -39,6 +39,6 @@ public static class InvestigationRootFactMatch
             return false;
 
         return mine.Any(m => theirs.Any(t =>
-            m.QueryId == t.QueryId && string.Equals(m.Database, t.Database, StringComparison.OrdinalIgnoreCase)));
+            m.QueryId == t.QueryId && string.Equals(m.Database, t.Database, StringComparison.Ordinal)));
     }
 }

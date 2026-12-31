@@ -12,7 +12,7 @@ namespace PerformanceMonitorLite.Mcp;
 [McpServerToolType]
 public sealed class McpBlockingTools
 {
-    [McpServerTool(Name = "get_deadlocks"), Description("Deadlocks with victim process info, newest first, window ends at as_of. Use get_deadlock_detail for the graph XML. not_collected wins if the engine can't run deadlocks; then precondition names a fixable gap; else empty means none in the window, or none collected in it. limit caps ROWS, not hours_back: truncated true means raise limit or narrow the window, not widen hours_back. budget_truncated: the 32 KB budget cut the page. Darling: dedup_key scans the whole window before limit, up to a stated ceiling (rows_examined/scan_truncated); a no-match answer is still empty. <<GUIDE>> Gets recent deadlock events with victim process info, NEWEST FIRST. Deadlocks occur when two or more sessions permanently block each other. Use get_deadlock_detail for the full deadlock graph XML. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: deadlocks_returned is how many rows you got, truncated says the window held more than limit, and oldest_returned_deadlock_time / newest_returned_deadlock_time bound the page, under the newest-first ordering the oldest stamp IS how far back this read reached, so a truncated page says nothing about the earlier part of the window. Raise limit or narrow hours_back when truncated is true; widening hours_back cannot help, because the cap is on rows. database_name: the database the deadlock is recorded under: the event's own database on an Azure SQL Database master target, otherwise the capture database on Azure, or the victim's database. A cross-database deadlock lists every database in get_deadlock_detail's graph." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_deadlocks"), Description("Deadlocks with victim process info, newest first, window ends at as_of. Use get_deadlock_detail for the graph XML. not_collected wins if the engine can't run deadlocks; then precondition names a fixable gap; else empty means none in the window, or none collected in it. limit caps ROWS, not hours_back: truncated true means raise limit or move as_of back, not widen hours_back. budget_truncated: the 32 KB budget cut the page. Darling: dedup_key scans the whole window before limit, up to a stated ceiling (rows_examined/scan_truncated); a no-match answer is still empty. <<GUIDE>> Gets recent deadlock events with victim process info, NEWEST FIRST. Deadlocks occur when two or more sessions permanently block each other. Use get_deadlock_detail for the full deadlock graph XML. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: deadlocks_returned is how many rows you got, truncated says the window held more than limit, and oldest_returned_deadlock_time / newest_returned_deadlock_time bound the page, under the newest-first ordering the oldest stamp IS how far back this read reached, so a truncated page says nothing about the earlier part of the window. Raise limit or move as_of back when truncated is true; widening hours_back cannot help, because the cap is on rows. database_name: the database the deadlock is recorded under: the event's own database on an Azure SQL Database master target, otherwise the capture database on Azure, or the victim's database. A cross-database deadlock lists every database in get_deadlock_detail's graph." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetDeadlocks(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -46,7 +46,7 @@ public sealed class McpBlockingTools
                        read's own miss. A deadlock capture the collector cannot read returns zero rows
                        forever, which is byte-identical to a server that simply did not deadlock — the one
                        answer nobody should be given without being told. */
-                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks")
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks", range: (windowEnd.AddHours(-hours_back), windowEnd))
                     /* #10250: no run of the collector ever logged is not an all-clear, so it is `unavailable`, not the healthy empty below; an
                        offline server's answer still comes first (NeverRanAsync leaves anything but an empty answer alone). */
                     ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks",
@@ -108,7 +108,8 @@ public sealed class McpBlockingTools
                     budget_truncated = kept < page.Count,
                     budget_note = kept < page.Count
                         ? McpResponseBudget.PageCutNote(page.Count, kept, "newest first", "deadlocks",
-                            "Pass as_of at oldest_returned_deadlock_time to read on from there, or narrow the window with hours_back.")
+                            McpResponseBudget.ReadOnRemedy(page.Select(r => (DateTime?)r.DeadlockTime).ToList(), kept, "oldest_returned_deadlock_time", "deadlocks",
+                                "page get_deadlock_detail with offset"))
                         : null,
                     oldest_returned_deadlock_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Min(r => r.DeadlockTime)),
                     newest_returned_deadlock_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Max(r => r.DeadlockTime)),
@@ -179,7 +180,7 @@ public sealed class McpBlockingTools
                 var quiet = "No deadlock XML available in this window.";
                 return RingBufferLossAnswer.AttachToEvents(await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "deadlocks")
                     /* #10204: the collector's newest run recorded a named skip: that is the answer, as get_deadlocks gives it. Darling's twin. */
-                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks")
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks", range: (windowEnd.AddHours(-hours_back), windowEnd))
                     /* #10250: no run of the collector ever logged is `unavailable`, as get_deadlocks answers it. Darling's twin. */
                     ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks",
                     await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", quiet,
@@ -264,7 +265,7 @@ public sealed class McpBlockingTools
     /// back to the whole text. Lite has no web viewer mirror to hold the old cap for, unlike Darling's twin.</summary>
     private const int SqlTextPreviewLength = 150;
 
-    [McpServerTool(Name = "get_blocked_process_reports"), Description("Blocking: blocked process report XE + DMV fallback events, newest first, window ends at as_of. not_collected wins if the engine can't run blocked_process_report; else empty means none in the window, or none collected in it. limit caps ROWS, not hours_back: truncated true means raise limit or narrow the window, not widen hours_back. wait_time_ms is milliseconds. Timestamps are UTC; last_tran/last_batch stamps are de-skewed for direct comparison to event_time. *_sql_text is a preview (*_truncated: true) unless full_text. budget_truncated: the 32 KB budget cut the page. <<GUIDE>> Gets detailed blocked process reports from extended events (parsed via sp_HumanEventsBlockViewer) plus the always-on DMV blocking-snapshot fallback, NEWEST FIRST. Provides detailed blocked/blocking session info: isolation levels, transaction names, full query text for both sessions. Use for deep analysis of prolonged blocking. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: hours_back is the window you ASKED for, reports_returned is how many rows you GOT, truncated says the window held more than limit, and oldest_returned_event_time / newest_returned_event_time bound the page you are looking at. Because the page is a contiguous newest-first slice, oldest_returned_event_time IS how far back this read reached, on a server blocking steadily, a 24-hour request at the default limit is answered by the newest few minutes, and nothing in the rows themselves says so. When truncated is true, raise limit or narrow hours_back (or anchor as_of) before drawing a conclusion about the window; widening hours_back cannot help, because the cap is on rows, not time. Every timestamp here is UTC: event_time already was, and the six blocked_/blocking_ last_tran/last_batch stamps are de-skewed from the monitored server's local clock by this read, so comparing them against event_time to see whether a transaction predates the block is direct. On a DMV-snapshot row (source 'DMV snapshot') the head blocker's evidence is stored too; an XE report row has blocking_open_transaction_count from the report itself (null on older rows) and the rest only when a DMV-snapshot row for the same sessions in the same minute was folded in, else null: blocking_login_time is when its session signed in (UTC, so a later kill can check it is the same session), blocking_last_request_end_time is when its last request ended (UTC; with blocking_status sleeping it is how long the head has been idle), blocking_open_transaction_count is its open transactions, and blocking_tran_log_bytes_used is the exact transaction log bytes those transactions have used, summed over every database (0 means it has written no log, so a kill rolls back nothing; null means no transaction row). A row with self_wait true is a parallel query waiting on its own session (same spid on both sides), not blocking: it is listed and marked, and left out of get_blocking_trend, get_blocking_stats, get_daily_summary and the fleet counts; self_wait_count is how many the page holds.")]
+    [McpServerTool(Name = "get_blocked_process_reports"), Description("Blocking: blocked process report XE + DMV fallback events, newest first, window ends at as_of. not_collected wins if the engine can't run blocked_process_report; else empty means none in the window, or none collected in it. limit caps ROWS, not hours_back: truncated true means raise limit or move as_of back, not widen hours_back. wait_time_ms is milliseconds. Timestamps are UTC; last_tran/last_batch stamps are de-skewed for direct comparison to event_time. *_sql_text is a preview (*_truncated: true) unless full_text. budget_truncated: the 32 KB budget cut the page. <<GUIDE>> Gets detailed blocked process reports from extended events (parsed via sp_HumanEventsBlockViewer) plus the always-on DMV blocking-snapshot fallback, NEWEST FIRST. Provides detailed blocked/blocking session info: isolation levels, transaction names, full query text for both sessions. Use for deep analysis of prolonged blocking. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: hours_back is the window you ASKED for, reports_returned is how many rows you GOT, truncated says the window held more than limit, and oldest_returned_event_time / newest_returned_event_time bound the page you are looking at. Because the page is a contiguous newest-first slice, oldest_returned_event_time IS how far back this read reached, on a server blocking steadily, a 24-hour request at the default limit is answered by the newest few minutes, and nothing in the rows themselves says so. When truncated is true, raise limit or move as_of back before drawing a conclusion about the window; widening hours_back cannot help, because the cap is on rows, not time. Every timestamp here is UTC: event_time already was, and the six blocked_/blocking_ last_tran/last_batch stamps are de-skewed from the monitored server's local clock by this read, so comparing them against event_time to see whether a transaction predates the block is direct. On a DMV-snapshot row (source 'DMV snapshot') the head blocker's evidence is stored too; an XE report row has blocking_open_transaction_count from the report itself (null on older rows) and the rest only when a DMV-snapshot row for the same sessions in the same minute was folded in, else null: blocking_login_time is when its session signed in (UTC, so a later kill can check it is the same session), blocking_last_request_end_time is when its last request ended (UTC; with blocking_status sleeping it is how long the head has been idle), blocking_open_transaction_count is its open transactions, and blocking_tran_log_bytes_used is the exact transaction log bytes those transactions have used, summed over every database (0 means it has written no log, so a kill rolls back nothing; null means no transaction row). A row with self_wait true is a parallel query waiting on its own session (same spid on both sides), not blocking: it is listed and marked, and left out of get_blocking_trend, get_blocking_stats, get_daily_summary and the fleet counts; self_wait_count is how many the page holds.")]
     public static async Task<string> GetBlockedProcessReports(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -316,7 +317,8 @@ public sealed class McpBlockingTools
                         BlockedProcessThresholdOffNote.WithHint((await McpQueryTools.EventWindowNoticeAsync(
                             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.BlockedProcessReports, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd),
                             null, windowEnd.AddHours(-hours_back), windowEnd, "blocked_process_report", emptyAnswer: true)).AsHints(),
-                            await dataService.ReportsOffWithSnapshotCoverAsync(resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd))), windowEnd.AddHours(-hours_back), watchedBy: ["blocked_process_report", "dmv_blocking_snapshot"]),
+                            await dataService.ReportsOffWithSnapshotCoverAsync(resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd), windowEnd,
+                            McpEngineCapability.IsCloudSqlOf(serverManager, resolved.ServerId))), windowEnd.AddHours(-hours_back), watchedBy: ["blocked_process_report", "dmv_blocking_snapshot"]),
                     quiet,
                     await dataService.GetLossRunsInWindowAsync(resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowEnd.AddHours(-hours_back), windowEnd), database != null);
             }
@@ -416,7 +418,9 @@ public sealed class McpBlockingTools
                     budget_truncated = kept < page.Count,
                     budget_note = kept < page.Count
                         ? McpResponseBudget.PageCutNote(page.Count, kept, "newest first", "blocked process reports",
-                            "Pass as_of at oldest_returned_event_time to read on from there, or narrow the page with database_name or a smaller hours_back.")
+                            McpResponseBudget.ReadOnRemedy(page.Select(r => (DateTime?)r.EventTime).ToList(), kept, "oldest_returned_event_time", "blocked process reports",
+                                null,
+                                new McpResponseBudget.ReadOnFilter("database_name", i => page[i].DatabaseName)))
                         : null,
                     oldest_returned_event_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Min(r => r.EventTime)),
                     newest_returned_event_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Max(r => r.EventTime)),
@@ -473,13 +477,16 @@ public sealed class McpBlockingTools
                 return RingBufferLossAnswer.AttachToEvents(await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "blocked_process_report")
                     /* #2546: same order and same reason as get_deadlocks — a blocked-process capture the
                        collector cannot read is indistinguishable here from a server that never blocked. */
-                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report")
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report", range: (windowEnd.AddHours(-hours_back), windowEnd))
                     /* #10250: no run of the collector ever logged is `unavailable`, as get_deadlocks answers it. Darling's twin. */
                     ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report",
                     await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", quiet,
-                        (await McpQueryTools.EventWindowNoticeAsync(
+                        /* #13750: at a threshold of 0 no report exists, so the answer names the setting. Darling's twin. */
+                        BlockedProcessThresholdOffNote.WithHint((await McpQueryTools.EventWindowNoticeAsync(
                             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.BlockedProcessReports, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, includeAlsoCovered: false),
-                            null, windowEnd.AddHours(-hours_back), windowEnd, "blocked_process_report", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back), watchedBy: ["blocked_process_report"])),
+                            null, windowEnd.AddHours(-hours_back), windowEnd, "blocked_process_report", emptyAnswer: true)).AsHints(),
+                            await dataService.ReportsOffWithSnapshotCoverAsync(resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd), windowEnd,
+                            McpEngineCapability.IsCloudSqlOf(serverManager, resolved.ServerId))), windowEnd.AddHours(-hours_back), watchedBy: ["blocked_process_report"])),
                     quiet,
                     await dataService.GetLossRunsInWindowAsync(resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowEnd.AddHours(-hours_back), windowEnd), database != null);
             }
@@ -561,7 +568,10 @@ public sealed class McpBlockingTools
                     r.event_time, r.database_name, r.blocked_spid, r.blocking_spid, r.wait_time_ms, r.self_wait
                 }).ToList(),
                 size_note = leftOut > 0
-                    ? $"{leftOut} of the {CountText.Plural(allReports.Count, "report")} this page selected {(leftOut == 1 ? "was" : "were")} left out so the answer stays within about 32 KB; a report is never cut mid-way, so each one returned is whole. left_out_reports lists the ones left out (first 20). Fetch one by calling again with as_of set to its event_time (hours_back wide enough to reach it) and limit 1, or narrow with database_name."
+                    ? $"{leftOut} of the {CountText.Plural(allReports.Count, "report")} this page selected {(leftOut == 1 ? "was" : "were")} left out so the answer stays within about 32 KB; a report is never cut mid-way, so each one returned is whole. left_out_reports lists the ones left out (first 20). Fetch one by calling again with as_of set to its event_time (hours_back wide enough to reach it) and limit 1."
+                        + (allReports.Skip(fitCount).Any(r => allReports.Count(o => o.event_time == r.event_time) > 1)
+                            ? " Where several reports have one event_time, that call returns only the first of them: get_blocked_process_reports lists the others as rows, without the XML."
+                            : string.Empty)
                     : null,
                 reports = allReports.Take(fitCount)
             }, McpHelpers.JsonOptions);
@@ -573,7 +583,7 @@ public sealed class McpBlockingTools
         }
     }
 
-    [McpServerTool(Name = "get_blocking_trend"), Description("Gets a time-series of blocked-process report counts per minute over time (reports, not blocked sessions: one wait can write several reports; when the window holds no reports for the chosen databases the count is the always-on DMV blocking snapshot's rows instead). Useful for identifying patterns (e.g., blocking spikes during batch jobs) or confirming whether blocking is a new, worsening, or resolved issue. The source key names the collector that answered, blocked-process-report or DMV snapshot; the DMV snapshot is used only when the blocked process reports have no rows for the chosen databases, so source can differ between filters." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_blocking_trend"), Description("Gets a time-series of blocked-process report counts per minute over time (reports, not blocked sessions: one wait can write several reports; when the window holds no reports for the chosen databases the count is the always-on DMV blocking snapshot's rows instead). Useful for identifying patterns (e.g., blocking spikes during batch jobs) or confirming whether blocking is a new, worsening, or resolved issue. The source key names the collector that answered: blocked-process-report, or DMV snapshot when the reports have no rows for the chosen databases (judged per database on Azure SQL Database, where source can name both)." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetBlockingTrend(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -625,7 +635,7 @@ public sealed class McpBlockingTools
                 }
 
                 /* #10204: the collector's newest run recorded a named skip: that is the answer, asked before the empty and unavailable words. Darling's twin. */
-                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report") is { } precondition)
+                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report", range: (anchorEnd.AddHours(-hours_back), anchorEnd)) is { } precondition)
                 {
                     return precondition;
                 }
@@ -642,12 +652,16 @@ public sealed class McpBlockingTools
                 return RingBufferLossAnswer.AttachToHints(await McpQueryTools.WithEmptyWindowNoticeAsync(WithNullSource(await EmptyTrend(
                     "blocking", resolved.DisplayName, hours_back, captures,
                     () => dataService.HasAnyBlockingCollectorRunAsync(resolved.ServerId),
-                    database, emptyLoss, emptyNotice)),
+                    database, emptyLoss, emptyNotice, anchorEnd,
+                    /* #13750: the snapshots answered alone, so an empty trend says nothing about reports. */
+                    await dataService.ReportsOffWithSnapshotCoverAsync(resolved.ServerId, emptyStart, anchorEnd),
+                    McpEngineCapability.IsCloudSqlOf(serverManager, resolved.ServerId))),
                     dataService, emptyNotice, resolved.ServerId, emptyStart, anchorEnd),
                     emptyLoss, database != null);
             }
 
             var result = points.Select(p => new { time = McpHelpers.FormatUtcInstant(p.Time), count = p.Count });
+            var source = BlockingWaits.Combine(points.Select(p => p.Source));
 
             /* #8146: the blocked-process-report collector's ring-buffer loss over the window, a top-level key when there was any. */
             return RingBufferLossAnswer.Attach(await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new
@@ -655,9 +669,11 @@ public sealed class McpBlockingTools
                 server = resolved.DisplayName,
                 hours_back,
                 /* #5244: the database the trend is limited to (null for all), and which collector answered: the blocked-process
-                   reports, or the DMV snapshot when those have no rows for the chosen databases. One source per answer. */
+                   reports, or the DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
                 database_name = database,
-                source = points[0].Source,
+                source,
+                /* The snapshots skip the separate databases, so a trend from them alone includes none of their events (#13839). */
+                separately_monitored_note = source == BlockingWaits.SnapshotSource ? null : SeparatelyMonitoredScope.ListNote(resolved.ServerId, database),
                 trend = result
             }, McpHelpers.JsonOptions),
                 dataService, QueryWindowRelation.BlockedProcessReports, resolved.ServerId, anchorEnd.AddHours(-hours_back), anchorEnd, "blocked_process_report"),
@@ -699,7 +715,7 @@ public sealed class McpBlockingTools
                 }
 
                 /* #10204: the collector's newest run recorded a named skip: that is the answer, asked before the empty and unavailable words. Darling's twin. */
-                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks") is { } precondition)
+                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks", range: (windowEnd.AddHours(-hours_back), windowEnd)) is { } precondition)
                 {
                     return precondition;
                 }
@@ -731,6 +747,7 @@ public sealed class McpBlockingTools
             {
                 server = resolved.DisplayName,
                 hours_back,
+                separately_monitored_note = SeparatelyMonitoredScope.ListNote(resolved.ServerId),
                 trend = result
             }, McpHelpers.JsonOptions),
                 dataService, QueryWindowRelation.Deadlocks, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "deadlocks"),
@@ -789,30 +806,30 @@ public sealed class McpBlockingTools
                 }
 
                 /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
-                var precondition = await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "wait_stats");
+                var precondition = await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "wait_stats", range: (windowEnd.AddHours(-hours_back), windowEnd));
                 if (precondition != null)
                 {
                     return precondition;
                 }
 
                 var emptyNotice = await McpQueryTools.EmptyWindowNoticeAsync(dataService, QueryWindowRelation.WaitStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "wait_stats");
-                return await McpQueryTools.WithEmptyWindowNoticeAsync(await dataService.HasAnyWaitStatAsync(resolved.ServerId)
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithEmptyWindowNoticeAsync(await dataService.HasAnyWaitStatAsync(resolved.ServerId)
                     ? McpHelpers.Status(
                         "empty",
                         McpQueryTools.QuietWindowMessage(emptyNotice, $"No lock waits recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}", ". This server has collected wait stats before, so this window was quiet: widen hours_back to find the most recent samples."))
                     : McpHelpers.Status(
                         "unavailable",
                         $"No wait stats have EVER been recorded for {resolved.DisplayName}, so this is NOT a report of a server without lock contention: nothing has been stored for it at all. Delta wait stats need a SECOND collection cycle before the first row exists, so on a newly added server this clears itself; otherwise check that collection is running and that the server is enabled."),
-                    dataService, emptyNotice, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd);
+                    dataService, emptyNotice, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd));
             }
 
             /* The family as the series, the members as a legend listing EVERY type that waited, so no member is
                dropped to fit a top-N; one builder for both SKUs' envelope (TrendPayloads). */
             var types = await dataService.GetLockWaitTypesAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
 
-            return await McpQueryTools.WithDataWindowNoticeAsync(TrendPayloads.LockWaitTrend(
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithDataWindowNoticeAsync(TrendPayloads.LockWaitTrend(
                 resolved.DisplayName, hours_back, types, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints),
-                dataService, QueryWindowRelation.WaitStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "wait_stats");
+                dataService, QueryWindowRelation.WaitStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "wait_stats"));
         }
         catch (Exception ex)
         {
@@ -846,10 +863,13 @@ public sealed class McpBlockingTools
         Func<Task<bool>> hasEverCapturedAsync,
         string? database = null,
         RingBufferLossNote.LossWindow? loss = null,
-        McpQueryTools.McpWindowNotice? window = null)
+        McpQueryTools.McpWindowNotice? window = null,
+        DateTime endUtc = default,
+        bool reportsOff = false,
+        bool isCloudSql = false)
     {
         var captureCount = captures.Sum(c => c.Runs);
-        var hints = new
+        var hints = BlockedProcessThresholdOffNote.WithHint(new
         {
             server = serverName,
             hours_back = hoursBack,
@@ -861,7 +881,7 @@ public sealed class McpBlockingTools
                 first_run_at = McpHelpers.FormatUtcInstant(c.FirstRunAt),
                 last_run_at = McpHelpers.FormatUtcInstant(c.LastRunAt),
             }),
-        };
+        }, reportsOff, endUtc, isCloudSql);
 
         /* #8146: runs that saw nothing say nothing about the events the ring buffer lost before they read it, so a lossy window
            keeps the run count but not the all-clear. The caller attaches hints.ring_buffer_loss. */

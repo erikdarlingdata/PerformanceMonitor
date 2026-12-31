@@ -580,19 +580,33 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
     internal static Task RunLiveAsync(string what, Func<NpgsqlConnection, CancellationToken, Task> body)
         => RunLiveAsync(what, (connection, _, ct) => body(connection, ct));
 
+    /// <summary>The aggregates store with the rows of <see cref="SeedDeeperLegacyAsync"/>.</summary>
+    internal static readonly PreparedStore DeeperLegacyStore = new(PreparedStore.Aggregates, (connection, _, ct) => SeedDeeperLegacyAsync(connection, ct));
+
+    /// <summary>The aggregates store with the rows of <see cref="SeedServersBelowFloorAsync"/>.</summary>
+    internal static readonly PreparedStore ServersBelowFloorStore = new(PreparedStore.Aggregates, (connection, _, ct) => SeedServersBelowFloorAsync(connection, ct));
+
+    internal static Task RunLiveAsync(string what, PreparedStore store, Func<NpgsqlConnection, CancellationToken, Task> body)
+        => RunLiveAsync(what, store, (connection, _, ct) => body(connection, ct));
+
+    internal static Task RunLiveAsync(
+        string what, Func<NpgsqlConnection, string, CancellationToken, Task> body, int cancellationTimeout = 0)
+        => RunLiveAsync(what, PreparedStore.Aggregates, body, cancellationTimeout);
+
     /// <param name="what">Names the test in the skip reason.</param>
+    /// <param name="store">The prepared store the test gets its own clone of.</param>
     /// <param name="body">The test.</param>
     /// <param name="cancellationTimeout">The test connection's Cancellation Timeout: 0 (the default here) keeps the connection through a
     /// cancel, -1 breaks it at once when a cancel reaches a statement under way (#10953).</param>
     internal static async Task RunLiveAsync(
-        string what, Func<NpgsqlConnection, string, CancellationToken, Task> body, int cancellationTimeout = 0)
+        string what, PreparedStore store, Func<NpgsqlConnection, string, CancellationToken, Task> body, int cancellationTimeout = 0)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
             $"Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10227 {what} test.");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await store.CloneAsync(baseConnectionString!, ct);
         /* #10944: a test that cancels a statement on this connection and then reads through it again (the Query Store daily copy tests
            cancel the copy's budget while its cut waits on a held lock) needs the connection to survive the cancel. Npgsql breaks the
            connection when the server does not answer the cancel request within its Cancellation Timeout (2000 ms by default), and the
@@ -604,7 +618,7 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
         var bodySucceeded = false;
         try
         {
-            Assert.SkipWhen(!await PrepareAsync(connection, scratch.ConnectionString, ct), "The live #10227 tests need TimescaleDB.");
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             await body(connection, scratch.ConnectionString, ct);
             bodySucceeded = true;
         }
@@ -697,20 +711,14 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
         return (long)(await read.ExecuteScalarAsync(ct))!;
     }
 
-    /// <summary>
-    /// A finish budget the copy's 30 s lock timeout cannot beat, so a held chunk is cut the way the default settings cut it: the finish
-    /// budget cancels the ANALYZE during its lock wait. The budget starts after the batches, and before the first ANALYZE only the
-    /// heal check's compare and the chunk list run, so 20 s leaves a loaded host far more than that work takes, and the lock timeout,
-    /// which starts only at the ANALYZE, cannot fire first.
-    /// </summary>
-    internal static readonly TimeSpan BudgetBelowTheLockTimeout = TimeSpan.FromSeconds(20);
-
     /// <summary>#10711: the lock timeout for a pass that waits on a held chunk, so the cut a test checks comes after 1 s instead of the copy's
     /// 30 s. The chunk stays held for the whole pass, so a shorter timeout cuts it the same way, and no other statement of the pass waits on a lock.</summary>
     internal const string HeldChunkLockTimeout = "1s";
 
-    /// <summary>#10711: <see cref="BudgetBelowTheLockTimeout"/> for the tests that run three passes on it: 5 s still leaves a loaded host far
-    /// more than the work before the first ANALYZE takes, and stays under the copy's 30 s lock timeout.</summary>
+    /// <summary>
+    /// A finish budget the copy's 30 s lock timeout cannot beat, so a held chunk is cut the way the default settings cut it: during the
+    /// ANALYZE's lock wait. Before the first ANALYZE only the heal check's compare and the chunk list run, which take far less than 5 s.
+    /// </summary>
     internal static readonly TimeSpan ShortBudgetBelowTheLockTimeout = TimeSpan.FromSeconds(5);
 
     internal static async Task SetFailuresAsync(NpgsqlConnection connection, int count, CancellationToken ct)
@@ -1156,10 +1164,7 @@ LIMIT 1", connection);
 
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);

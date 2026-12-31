@@ -366,6 +366,8 @@ public sealed partial class DarlingCollectorRunner
     /// Database accepts <c>EXECUTE [db].sys.sp_executesql</c> only for the current database.</para>
     /// <para>Each fetch isolates its own failures and budget expiry propagates. The caller clears the readings first
     /// (<see cref="ClearFetchPhaseStamps"/>).</para>
+    /// <para><paramref name="cancellationToken"/> also carries the database's time budget. <paramref name="stopToken"/> is
+    /// the service's stop alone, so a fault after it is a cancellation and a fault after the budget is still reported.</para>
     /// </summary>
     private async Task FetchQueryStorePlansAndTextAsync<TRow>(
         ITargetProvider targetProvider,
@@ -377,7 +379,8 @@ public sealed partial class DarlingCollectorRunner
         CollectorContext context,
         int commandTimeoutSeconds,
         List<TRow> batch,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CancellationToken stopToken)
     {
         /* #2210: this database's plan-XML fetch, right after its runtime-stats read. A separate
            query on purpose - it ships in plan_id order, so a budget cut truncates a SUFFIX,
@@ -395,7 +398,7 @@ public sealed partial class DarlingCollectorRunner
            setting (the setting at 0, a batch that is not query_store rows, or a store read that failed: a fault here must cost fetches, never
            the forced plans). Ranked over the rows already read, so it adds nothing to the monitored server. */
         var fetchSelection = ((context.CapturePlanXml || context.FetchQueryTextSeparately) && targetProvider.Engine == CollectorTargetEngine.SqlServer)
-            ? await SelectQueryStoreFetchAsync(storeConnection, server, databaseName, context, batch, cancellationToken)
+            ? await SelectQueryStoreFetchAsync(storeConnection, server, databaseName, context, batch, cancellationToken, stopToken)
             : null;
 
         if (context.CapturePlanXml && targetProvider.Engine == CollectorTargetEngine.SqlServer)
@@ -413,7 +416,7 @@ public sealed partial class DarlingCollectorRunner
             try
             {
                 await FetchAndStorePlansAsync(targetProvider, targetConnection, storeConnection,
-                    server, databaseName, collectorName, context, commandTimeoutSeconds, ExtractPlanReferences(batch), fetchSelection, cancellationToken);
+                    server, databaseName, collectorName, context, commandTimeoutSeconds, ExtractPlanReferences(batch), fetchSelection, cancellationToken, stopToken);
             }
             finally
             {
@@ -438,7 +441,7 @@ public sealed partial class DarlingCollectorRunner
             try
             {
                 await FetchAndStoreQueryTextAsync(targetProvider, targetConnection, storeConnection,
-                    server, databaseName, collectorName, context, commandTimeoutSeconds, TextReferencesWithIdlePersistent(batch, fetchSelection), fetchSelection?.QueryIds, cancellationToken);
+                    server, databaseName, collectorName, context, commandTimeoutSeconds, TextReferencesWithIdlePersistent(batch, fetchSelection), fetchSelection?.QueryIds, cancellationToken, stopToken);
             }
             finally
             {
@@ -463,7 +466,8 @@ public sealed partial class DarlingCollectorRunner
         string databaseName,
         CollectorContext context,
         List<TRow> batch,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CancellationToken stopToken)
     {
         var topN = StoreConfigProvider.ClampQueryStoreFetchTopN(_queryStoreFetchTopN());
         if (topN <= 0 || batch is not List<QueryStoreCollector.Row> rows)
@@ -546,6 +550,11 @@ AND   collection_time >= $3", storeConnection))
                 server.Config.DisplayName, databaseName, topN, selection.PlanIds.Count, selection.ConsideredPlans, selection.RankedPlans,
                 selection.PersistentPlanIds?.Count ?? 0);
             return selection;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException && stopToken.IsCancellationRequested)
+        {
+            /* #13049: the service is stopping, so a fault here is the stop and not a failed read. */
+            throw new OperationCanceledException(ex.Message, ex, stopToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -970,7 +979,8 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
         int itemTimeout,
         IReadOnlyList<(long PlanId, string? PlanHash)> references,
         QueryStoreFetchSelection.Selection? fetchSelection,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CancellationToken stopToken)
     {
         var fetchOnlyPlanIds = fetchSelection?.PlanIds;
         var persistentPlans = PersistentPlansFor(server.ServerId, databaseName);
@@ -1543,6 +1553,11 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                     nextMsPerPlan);
             }
         }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException && stopToken.IsCancellationRequested)
+        {
+            /* #13049: SqlClient reports a cancelled command as its own error. The service is stopping, so nothing failed. */
+            throw new OperationCanceledException(ex.Message, ex, stopToken);
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* #2816: the probe stamp is unreachable once its own await throws, so stamp it here instead.
@@ -1633,7 +1648,8 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
         int itemTimeout,
         IReadOnlyList<(long QueryId, string? QueryHash)> references,
         HashSet<long>? fetchOnlyQueryIds,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CancellationToken stopToken)
     {
         /* Hoisted out of the try (#2776), same reason as the plan side: the catch advances the backoff.
            Collector-scoped since #2902, same as the plan side and for the same measured reason. */
@@ -2021,6 +2037,11 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                     QueryStoreReadBudget.TextFetchWidth(QueryStoreTextFetchBudgetSpan, nextMsPerText, TextFetchIdsPerStatement, firstChunk: true),
                     nextMsPerText);
             }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException && stopToken.IsCancellationRequested)
+        {
+            /* #13049: SqlClient reports a cancelled command as its own error. The service is stopping, so nothing failed. */
+            throw new OperationCanceledException(ex.Message, ex, stopToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

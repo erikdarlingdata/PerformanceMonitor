@@ -134,7 +134,7 @@ public sealed class DarlingMcpStoreCheckpointTools
             /* The rollup is part of every reply, so the budget fit counts it before it fits any checkpoint row: the rows get what the rollup leaves.
                With no row kept, offset + 0 is the offset this call used, so the note names no offset and says to narrow the window instead. */
             string CutRemedy(int kept) => kept > 0
-                ? $"Read on with offset {offset + kept}, or narrow the window."
+                ? $"Read on with offset {offset + kept}, with the same other arguments."
                 : "No checkpoint row fits beside the rollup, so reading on from the same place returns this answer again. Narrow hours_back to a shorter window.";
 
             string Reply(int kept) => JsonSerializer.Serialize(new DarlingStoreCheckpointReader.Report

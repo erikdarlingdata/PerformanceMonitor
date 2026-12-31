@@ -89,16 +89,16 @@ public sealed class BlockingTabArchiveWindowTests : IDisposable
 VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Ts(collected)}, {blocked}, {blocking}, 5000,
      'SELECT blocked_{blocked}', 'UPDATE blocking_{blocking}', 0, 0, 1)";
 
-    /// <summary>Moves the snapshots older than <paramref name="before"/> into a Parquet file, rebuilds the views and reads the
+    /// <summary>Moves the rows of <paramref name="table"/> older than <paramref name="before"/> into a Parquet file, rebuilds the views and reads the
     /// archive's span once, so it is cached. Returns the file.</summary>
-    private async Task<string> ArchiveAsync(DateTime before)
+    private async Task<string> ArchiveAsync(DateTime before, string table = "dmv_blocking_snapshots")
     {
-        var path = Path.Combine(_archiveDir, "20260101_000000_dmv_blocking_snapshots.parquet").Replace("\\", "/");
+        var path = Path.Combine(_archiveDir, $"20260101_000000_{table}.parquet").Replace("\\", "/");
         await ExecuteAsync(
-            $"COPY (SELECT * FROM dmv_blocking_snapshots WHERE collection_time < {Ts(before)}) TO '{DuckDbInitializer.EscapeSqlPath(path)}' (FORMAT PARQUET)",
-            $"DELETE FROM dmv_blocking_snapshots WHERE collection_time < {Ts(before)}");
+            $"COPY (SELECT * FROM {table} WHERE collection_time < {Ts(before)}) TO '{DuckDbInitializer.EscapeSqlPath(path)}' (FORMAT PARQUET)",
+            $"DELETE FROM {table} WHERE collection_time < {Ts(before)}");
         await _duckDb.CreateArchiveViewsAsync();
-        Assert.NotNull(await _duckDb.GetArchiveSpanAsync("dmv_blocking_snapshots", "collection_time", Ct));
+        Assert.NotNull(await _duckDb.GetArchiveSpanAsync(table, "collection_time", Ct));
         return path;
     }
 
@@ -125,5 +125,25 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Ts(collected)}, {b
         var rows = await _service.GetBlockingPairRowsAsync(ServerId, Whole(NowUtc.AddDays(-12)), Whole(NowUtc));
 
         Assert.Equal(new[] { 51, 61 }, rows.Select(r => r.BlockedSpid).OrderBy(s => s).ToArray());
+    }
+
+    private string RunRow(DateTime collected) =>
+        $@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status)
+VALUES ({_nextId++}, {ServerId}, 'TestSrv', 'deadlocks', {Ts(collected)}, 5, 'SUCCESS')";
+
+    /// <summary>#13506: the runs behind a time strip. A window newer than the archive leaves its file alone, one that reaches it reads it.</summary>
+    [Fact]
+    public async Task CollectorRuns_OpenTheArchiveOnlyForAWindowThatReachesIt()
+    {
+        var recent = Whole(NowUtc.AddHours(-1));
+        await ExecuteAsync(RunRow(Whole(NowUtc.AddDays(-10))), RunRow(recent));
+        var archiveFile = await ArchiveAsync(NowUtc.AddDays(-1), "collection_log");
+        Task<System.Collections.Generic.List<CollectionLogRow>> RunsSince(DateTime start) =>
+            _service.GetCollectionLogByCollectorAsync(ServerId, "deadlocks", Whole(start), Whole(NowUtc));
+
+        Assert.Equal(2, (await RunsSince(NowUtc.AddDays(-12))).Count);
+
+        File.WriteAllText(archiveFile, "not a parquet file");
+        Assert.Equal(recent, Assert.Single(await RunsSince(NowUtc.AddHours(-2))).CollectionTime);
     }
 }

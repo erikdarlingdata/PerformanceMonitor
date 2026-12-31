@@ -82,42 +82,55 @@ HAVING count(*) FILTER (WHERE a.state IS DISTINCT FROM 'absent') = 0";
 
     /// <summary>
     /// The absent extensions by server, for one server or (<paramref name="serverId"/> null) every server. A failed read answers none,
-    /// as <see cref="FleetEngineGatedCollectors.ReadAsync"/> does: with no evidence the precondition wording stands.
+    /// as <see cref="FleetEngineGatedCollectors.ReadAsync"/> does: with no evidence the precondition wording stands. With
+    /// <paramref name="throwOnFailure"/> it throws.
     /// </summary>
     public static async Task<Dictionary<int, HashSet<string>>> ReadAsync(
-        NpgsqlDataSource postgres, int? serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int? serverId, int commandTimeoutSeconds, CancellationToken cancellationToken, bool throwOnFailure = false)
     {
-        var byServer = new Dictionary<int, HashSet<string>>();
         try
         {
             await using var command = postgres.CreateCommand(Sql);
             command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = WatchedExtensions });
-            command.Parameters.Add(new NpgsqlParameter<DateTime>
-            {
-                TypedValue = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-LookbackDays), DateTimeKind.Unspecified),
-            });
-            command.Parameters.Add(new NpgsqlParameter
-            {
-                NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer,
-                Value = serverId is { } wanted ? wanted : DBNull.Value,
-            });
+            AddParameters(command.Parameters, serverId);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                var id = reader.GetInt32(0);
-                if (!byServer.TryGetValue(id, out var names))
-                {
-                    names = new HashSet<string>(StringComparer.Ordinal);
-                    byServer[id] = names;
-                }
-
-                names.Add(reader.GetString(1));
-            }
+            return await ReadRowsAsync(reader, cancellationToken);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException && !throwOnFailure)
         {
-            byServer.Clear();
+            return new Dictionary<int, HashSet<string>>();
+        }
+    }
+
+    /// <summary>Binds <see cref="Sql"/>'s parameters for one server or (<paramref name="serverId"/> null) every server.</summary>
+    public static void AddParameters(NpgsqlParameterCollection parameters, int? serverId)
+    {
+        parameters.Add(new NpgsqlParameter<string[]> { TypedValue = WatchedExtensions });
+        parameters.Add(new NpgsqlParameter<DateTime>
+        {
+            TypedValue = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-LookbackDays), DateTimeKind.Unspecified),
+        });
+        parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer,
+            Value = serverId is { } wanted ? wanted : DBNull.Value,
+        });
+    }
+
+    /// <summary>The answer in <paramref name="reader"/>'s current result set, the rows of <see cref="Sql"/>. A failure throws.</summary>
+    public static async Task<Dictionary<int, HashSet<string>>> ReadRowsAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
+    {
+        var byServer = new Dictionary<int, HashSet<string>>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var id = reader.GetInt32(0);
+            if (!byServer.TryGetValue(id, out var names))
+            {
+                names = new HashSet<string>(StringComparer.Ordinal);
+                byServer[id] = names;
+            }
+
+            names.Add(reader.GetString(1));
         }
 
         return byServer;

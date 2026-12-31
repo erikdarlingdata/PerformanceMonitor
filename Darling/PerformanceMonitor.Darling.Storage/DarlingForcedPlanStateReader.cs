@@ -47,12 +47,17 @@ public enum ForcedPlanState
 /// </summary>
 public sealed record ForcedPlanGuide(string Name, bool? Enabled, string? Scope);
 
-/// <summary>One plan of the query other than the forced one, with what it did since the force was first seen.</summary>
-public sealed record ForcedPlanOtherPlan(long PlanId, long Executions, DateTime? LastExecution, DarlingForcedPlanStateReader.Ran? Run = null);
+/// <summary>
+/// One plan of the query other than the forced one, with what it did since the force was first seen. <see cref="Executions"/> and <see cref="Run"/>
+/// are the intervals after it, so they are 0 and null for a plan that ran only in the <see cref="Mixed"/> one. <see cref="LastExecution"/> is the newest of both (#13642).
+/// </summary>
+public sealed record ForcedPlanOtherPlan(long PlanId, long Executions, DateTime? LastExecution, DarlingForcedPlanStateReader.Ran? Run = null,
+    DarlingForcedPlanStateReader.Ran? Mixed = null);
 
 /// <summary>
 /// One force, its state and the evidence behind it. <see cref="Since"/> is the time "after the force" is measured from: the
-/// caller's forced-at when one was given, else <see cref="FirstSeen"/>.
+/// caller's forced-at when one was given, else <see cref="FirstSeen"/>. <see cref="ForcedExecutions"/> and <see cref="ForcedRun"/> leave out
+/// <see cref="ForcedMixed"/>, the interval that began before it and ran after it; <see cref="ForcedLastExecution"/> is the newest of both (#13642).
 /// </summary>
 public sealed record ForcedPlanFact(
     string DatabaseName,
@@ -73,7 +78,8 @@ public sealed record ForcedPlanFact(
     IReadOnlyList<ForcedPlanOtherPlan>? Variants = null,
     ForcedPlanGuide? PlanGuide = null,
     IReadOnlyList<ForcedPlanOtherPlan>? Unknowns = null,
-    string? UnknownReason = null)
+    string? UnknownReason = null,
+    DarlingForcedPlanStateReader.Ran? ForcedMixed = null)
 {
     /// <summary>
     /// The later plans that ran since <see cref="Since"/> whose stored XML could not be checked (#6221), so it is not known whether they
@@ -294,7 +300,7 @@ ORDER BY database_name";
     /// (database, query_id, forced plan_id, since, read_from), then $8, the earliest read_from as a constant so the planner
     /// excludes earlier chunks (a join qual does not). #11774: the arrays also bound the chunk scan, which matters on
     /// compressed chunks segmented by server only. Only an interval's newest snapshot counts (#1841), as open intervals are
-    /// stored again every cycle.
+    /// stored again every cycle. #13642: up to two rows per plan, split at the since time as <see cref="SinceForceSql"/> splits at the force.
     /// </summary>
     public static readonly string StatsSql = @"
 WITH t AS (
@@ -311,10 +317,11 @@ d AS (
         AND s.collection_time >= t.read_from AND s.collection_time >= $8 AND s.collection_time <= $2
         AND s.database_name = ANY($3) AND s.query_id = ANY($4))
 SELECT target_database, forced_plan_id, plan_id, SUM(execution_count), MAX(last_execution_time),
-       " + WeightedAverage("avg_cpu_time_us") + @", " + WeightedAverage("avg_duration_us") + @", MAX(max_duration_us), MIN(first_execution_time)
+       " + WeightedAverage("avg_cpu_time_us") + @", " + WeightedAverage("avg_duration_us") + @", MAX(max_duration_us), MIN(first_execution_time),
+       COALESCE(first_execution_time < since, TRUE) AS mixed
 FROM d
 WHERE rn = 1 AND last_execution_time > since
-GROUP BY target_database, forced_plan_id, plan_id";
+GROUP BY target_database, forced_plan_id, plan_id, COALESCE(first_execution_time < since, TRUE)";
 
     /// <summary>The columns that identify one Query Store interval of one plan: the dedupe key of every stats read here (#1841).</summary>
     private const string IntervalIdentity = "s.runtime_stats_interval_id, s.first_execution_time, s.execution_type_desc, s.replica_role";
@@ -345,6 +352,25 @@ GROUP BY plan_id
 ORDER BY SUM(execution_count) DESC, plan_id
 LIMIT 50";
 
+    /// <summary>
+    /// What every plan of one query did after a force (#13434), with <see cref="WindowStatsSql"/>'s interval dedupe and columns, in up to two
+    /// rows per plan: its intervals whose first execution is after the force, and (<c>mixed</c>) the one that began before it and ran after it.
+    /// An interval that ended before the force is left out. $1 server, $2 database, $3 query_id, $4 force time, $5 window end (naive UTC).
+    /// </summary>
+    public static readonly string SinceForceSql = @"
+WITH d AS (
+    SELECT s.plan_id, s.execution_count, s.last_execution_time, s.avg_cpu_time_us, s.avg_duration_us, s.max_duration_us, s.first_execution_time,
+           ROW_NUMBER() OVER (PARTITION BY s.plan_id, " + IntervalIdentity + @"
+                              ORDER BY s.collection_time DESC, s.execution_count DESC) AS rn
+    FROM query_store_stats AS s
+    WHERE s.server_id = $1 AND s.database_name = $2 AND s.query_id = $3 AND s.collection_time > $4 AND s.collection_time <= $5)
+SELECT plan_id, SUM(execution_count), MAX(last_execution_time),
+       " + WeightedAverage("avg_cpu_time_us") + @", " + WeightedAverage("avg_duration_us") + @", MAX(max_duration_us), MIN(first_execution_time),
+       COALESCE(first_execution_time < $4, TRUE) AS mixed
+FROM d
+WHERE rn = 1 AND last_execution_time > $4
+GROUP BY plan_id, COALESCE(first_execution_time < $4, TRUE)";
+
     private sealed record Inspected(PlanKind Kind, string? Guide);
 
     private sealed record Force(
@@ -362,12 +388,26 @@ LIMIT 50";
         return ids;
     }
 
-    /// <summary>What a plan did after a force: the executions of its intervals that ended after the force, and the newest of those ends.</summary>
+    /// <summary>What a plan did in a set of its intervals: their executions, and the newest last execution among them.</summary>
     public readonly record struct Ran(long Executions, DateTime? LastExecution, double? AvgCpuUs = null, double? AvgDurationUs = null,
         long? MaxDurationUs = null, DateTime? FirstExecution = null);
 
     /// <summary>One plan of a query in <see cref="WindowStatsSql"/>'s window.</summary>
     public sealed record PlanWindow(long PlanId, Ran Run);
+
+    /// <summary>One plan's runs since a force (<see cref="SinceForceSql"/>, <see cref="StatsSql"/>): the intervals after it, and the one it falls in. Null when none is stored.</summary>
+    public sealed record PlanSince(Ran? After, Ran? Mixed)
+    {
+        /// <summary>The last run after the force, in either: the mixed interval is kept only when it ran after the force.</summary>
+        public DateTime? LastExecution =>
+            After?.LastExecution is { } after && !(Mixed?.LastExecution > after) ? after : Mixed?.LastExecution;
+
+        /// <summary>The sort key of "busiest first": executions after the force, then those of the mixed interval, which can be from before it.</summary>
+        internal (long After, long Mixed) Load => (After?.Executions ?? 0, Mixed?.Executions ?? 0);
+    }
+
+    private static PlanSince With(PlanSince? plan, bool mixed, Ran run) =>
+        mixed ? (plan ?? new PlanSince(null, null)) with { Mixed = run } : (plan ?? new PlanSince(null, null)) with { After = run };
 
     private static Ran ReadRan(NpgsqlDataReader reader, int executions) => new(
         reader.IsDBNull(executions) ? 0 : (long)reader.GetDecimal(executions),
@@ -400,6 +440,30 @@ LIMIT 50";
             /* Columns: plan_id, executions, last execution, CPU, duration, max duration, first execution: ReadRan wants them in the stats
                read's order (executions, last, cpu, duration, max, first), which this select keeps. */
             plans.Add(new PlanWindow(reader.GetInt64(0), ReadRan(reader, 1)));
+        }
+
+        return plans;
+    }
+
+    /// <summary>What each plan of one query did from <paramref name="forcedAt"/> to <paramref name="end"/> (naive UTC), by plan id (<see cref="SinceForceSql"/>).</summary>
+    public static async Task<IReadOnlyDictionary<long, PlanSince>> ReadSinceForceAsync(
+        NpgsqlDataSource postgres, int serverId, string database, long queryId, DateTime forcedAt, DateTime end,
+        int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        var plans = new Dictionary<long, PlanSince>();
+        await using var command = postgres.CreateCommand(SinceForceSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(NpgsqlDbType.Text, database);
+        command.Parameters.AddWithValue(NpgsqlDbType.Bigint, queryId);
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(forcedAt, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var planId = reader.GetInt64(0);
+            plans[planId] = With(plans.GetValueOrDefault(planId), reader.GetBoolean(7), ReadRan(reader, 1));
         }
 
         return plans;
@@ -447,7 +511,7 @@ LIMIT 50";
     /// force, busiest first. A plan whose XML is not in the store is <see cref="PlanKind.Unknown"/>.
     /// </summary>
     private static async Task<Dictionary<(string Database, long Plan), Inspected>> InspectLaterPlansAsync(
-        NpgsqlDataSource postgres, int serverId, List<Force> live, Dictionary<(string Database, long ForcedPlan, long Plan), Ran> ran,
+        NpgsqlDataSource postgres, int serverId, List<Force> live, Dictionary<(string Database, long ForcedPlan, long Plan), PlanSince> ran,
         int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         var result = new Dictionary<(string Database, long Plan), Inspected>();
@@ -461,7 +525,7 @@ LIMIT 50";
             if (!byForce.TryGetValue((f.Database, f.PlanId), out var plans)) continue;
             var legacy = ParseVariantPlanIds(f.VariantPlanIds);
             foreach (var r in plans.Where(r => r.Key.Plan > f.PlanId && !legacy.Contains(r.Key.Plan))
-                         .OrderByDescending(r => r.Value.Executions).ThenBy(r => r.Key.Plan))
+                         .OrderByDescending(r => r.Value.Load).ThenBy(r => r.Key.Plan))
             {
                 var key = (f.Database, r.Key.Plan);
                 if (seen.Contains(key)) continue;
@@ -621,7 +685,7 @@ LIMIT 50";
         }
 
         var live = forces.Where(InNewest).ToList();
-        var ran = new Dictionary<(string Database, long ForcedPlan, long Plan), Ran>();
+        var ran = new Dictionary<(string Database, long ForcedPlan, long Plan), PlanSince>();
         DateTime? floor = null;
         var complete = true;
         if (live.Count > 0)
@@ -643,7 +707,8 @@ LIMIT 50";
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
-                    ran[(reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2))] = ReadRan(reader, 3);
+                    var key = (reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2));
+                    ran[key] = With(ran.GetValueOrDefault(key), reader.GetBoolean(9), ReadRan(reader, 3));
                 }
             }
 
@@ -661,9 +726,9 @@ LIMIT 50";
             var inNewest = InNewest(f);
             var variantIds = ParseVariantPlanIds(f.VariantPlanIds);
             var ranOfQuery = ran
-                .Where(r => r.Key.Database == f.Database && r.Key.ForcedPlan == f.PlanId && r.Key.Plan != f.PlanId && r.Value.Executions + 1 > 0)
-                .Select(r => new ForcedPlanOtherPlan(r.Key.Plan, r.Value.Executions, r.Value.LastExecution, r.Value))
-                .OrderByDescending(o => o.Executions).ThenBy(o => o.PlanId)
+                .Where(r => r.Key.Database == f.Database && r.Key.ForcedPlan == f.PlanId && r.Key.Plan != f.PlanId)
+                .OrderByDescending(r => r.Value.Load).ThenBy(r => r.Key.Plan)
+                .Select(r => new ForcedPlanOtherPlan(r.Key.Plan, r.Value.After?.Executions ?? 0, r.Value.LastExecution, r.Value.After, r.Value.Mixed))
                 .ToList();
             /* #6160: a variant (a plan the engine compiled to run the force) is the force running, not another plan. #6221: the collector reads no
                plan XML now, so a LATER plan is a variant, a guided plan or another plan by its stored XML; one with no stored XML is unknown. */
@@ -704,13 +769,13 @@ LIMIT 50";
             }
 
             ran.TryGetValue((f.Database, f.PlanId, f.PlanId), out var own);
-            var state = Classify(inNewest, f.FailureCount, f.FailureReason, others.Count > 0, own.LastExecution is not null, variants.Count > 0, unknowns.Count > 0);
+            var state = Classify(inNewest, f.FailureCount, f.FailureReason, others.Count > 0, own?.LastExecution is not null, variants.Count > 0, unknowns.Count > 0);
             var guide = f.Guide ?? (xmlGuide is null ? null : new ForcedPlanGuide(xmlGuide, null, null));
             var unknownReason = unknowns.Count == 0 ? null : UnknownReasonText(unknowns, notChecked);
             facts.Add(new ForcedPlanFact(
                 f.Database, f.QueryId, f.PlanId, state, f.FirstSeen, f.LastSeen, forcedAtValue, since, f.ForcingType,
-                f.FailureCount, f.FailureReason, own.Executions, own.LastExecution, others, own.Executions > 0 || own.LastExecution is not null ? own : null,
-                variants, guide, unknowns.Count == 0 ? null : unknowns, unknownReason));
+                f.FailureCount, f.FailureReason, own?.After?.Executions ?? 0, own?.LastExecution, others, own?.After,
+                variants, guide, unknowns.Count == 0 ? null : unknowns, unknownReason, own?.Mixed));
         }
 
         var captureList = captures

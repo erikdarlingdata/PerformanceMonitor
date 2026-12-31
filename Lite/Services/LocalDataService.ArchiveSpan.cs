@@ -38,7 +38,7 @@ public sealed partial class LocalDataService
     private async Task<IDisposable> WaitForArchiveSlotAsync(ReadPhaseTimer? timer, CancellationToken cancellationToken)
     {
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var slot = await _archiveReadLimiter.EnterAsync(cancellationToken);
+        var slot = await _archiveReadLimiter.EnterAsync(ReadScope.Effective(cancellationToken));
         timer?.Add(ReadPhaseTimer.ArchiveSlotWait, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         return slot;
     }

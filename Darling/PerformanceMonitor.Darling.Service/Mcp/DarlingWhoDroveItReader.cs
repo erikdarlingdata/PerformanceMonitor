@@ -470,12 +470,12 @@ internal static class DarlingWhoDroveItReader
     /// text as the long-running-query alert does, because it also does Extended Events work. Totals are window
     /// functions over every group before the cap.
     /// </summary>
-    internal const string LoadByCallerSql = $"""
+    internal static readonly string LoadByCallerSql = $"""
         WITH snap AS MATERIALIZED (
             SELECT COALESCE(host_name, '') AS host_name,
                    COALESCE(program_name, '') AS program_name,
                    COALESCE(login_name, '') AS login_name,
-                   COALESCE(session_id, -1) AS session_id,
+                   COALESCE(session_id, -1) AS session_id, {SnapshotSessionScope.Of("")} AS session_scope,
                    date_trunc('second', collection_time - COALESCE(total_elapsed_time_ms, 0) * INTERVAL '1 millisecond') AS request_start,
                    query_hash,
                    collection_time,
@@ -486,16 +486,16 @@ internal static class DarlingWhoDroveItReader
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
-            AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%')
+            AND   (query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After})
             AND   (query_text IS NULL OR query_text NOT ILIKE '%sp_server_diagnostics%')
             AND   (wait_type IS NULL OR wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%')
             AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
         ),
         req AS (
-            SELECT host_name, program_name, login_name, session_id, request_start,
+            SELECT host_name, program_name, login_name, session_id, session_scope, request_start,
                    MAX(cpu_ms) AS cpu_ms, MAX(elapsed_ms) AS elapsed_ms
             FROM snap
-            GROUP BY host_name, program_name, login_name, session_id, request_start
+            GROUP BY host_name, program_name, login_name, session_id, session_scope, request_start
         ),
         grp_req AS (
             SELECT host_name, program_name, login_name,
@@ -529,12 +529,12 @@ internal static class DarlingWhoDroveItReader
         ),
         page AS (SELECT * FROM ranked WHERE rk <= $4),
         hash_req AS (
-            SELECT s.host_name, s.program_name, s.login_name, s.session_id, s.request_start, s.query_hash,
+            SELECT s.host_name, s.program_name, s.login_name, s.session_id, s.session_scope, s.request_start, s.query_hash,
                    COUNT(*) AS samples, MAX(s.cpu_ms) AS cpu_ms
             FROM snap AS s
             JOIN page AS p USING (host_name, program_name, login_name)
             WHERE s.query_hash IS NOT NULL
-            GROUP BY s.host_name, s.program_name, s.login_name, s.session_id, s.request_start, s.query_hash
+            GROUP BY s.host_name, s.program_name, s.login_name, s.session_id, s.session_scope, s.request_start, s.query_hash
         ),
         per_hash AS (
             SELECT host_name, program_name, login_name, query_hash,
@@ -614,16 +614,19 @@ internal static class DarlingWhoDroveItReader
     /// The capture times where at least $4 distinct sessions ran the same non-NULL query_hash at once. The waits of each pile-up come from
     /// the same rows, so the counts add up to its sessions (a session with no wait has a NULL wait_type row).
     /// </summary>
-    internal const string PileupsSql = $"""
+    internal static readonly string PileupsSql = $"""
         WITH snap AS MATERIALIZED (
-            SELECT collection_time, query_hash, session_id, NULLIF(btrim(wait_type), '') AS wait_type,
+            SELECT collection_time, query_hash,
+                   /* #13661: a session id is unique only inside its database on Azure SQL Database. */
+                   (CAST(hashtext({SnapshotSessionScope.Of("")}) AS bigint) << 32) + session_id AS session_id,
+                   NULLIF(btrim(wait_type), '') AS wait_type,
                    COALESCE(wait_time_ms, 0) AS wait_time_ms, COALESCE(blocking_session_id, 0) AS blocking_session_id, query_text
             FROM query_snapshots
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
             AND   query_hash IS NOT NULL
-            AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%')
+            AND   (query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After})
             AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
         ),
         piles AS (
@@ -677,10 +680,10 @@ internal static class DarlingWhoDroveItReader
         return piles;
     }
 
-    /// <summary>One blocked/blocking pair of a DMV blocking snapshot.</summary>
+    /// <summary>One blocked/blocking pair of a DMV blocking snapshot. <c>Scope</c> is what its session ids are unique in (#13667).</summary>
     internal sealed record BlockingPair(
         DateTime CollectionTime, int BlockedSpid, int BlockingSpid, long WaitTimeMs, string? BlockingLogin, string? BlockingHost, string? BlockingApp,
-        string? BlockingSql, string? Database);
+        string? BlockingSql, string? Database, string Scope);
 
     /// <summary>
     /// For each time in $4, the DMV blocking snapshot nearest to it within $5 seconds either side, ties to the earlier. The collector
@@ -702,9 +705,9 @@ internal static class DarlingWhoDroveItReader
         """;
 
     /// <summary>Every blocked/blocking pair of the snapshots in $2 (<c>timestamp[]</c>). $1 server_id.</summary>
-    internal const string BlockingPairsSql = """
+    internal static readonly string BlockingPairsSql = $"""
         SELECT collection_time, blocked_spid, blocking_spid, COALESCE(wait_time_ms, 0), blocking_login_name, blocking_host_name,
-               blocking_client_app, blocking_sql_text, database_name
+               blocking_client_app, blocking_sql_text, database_name, {SnapshotSessionScope.Of("")} AS session_scope
         FROM collect.dmv_blocking_snapshots
         WHERE server_id = $1
         AND   collection_time = ANY($2)
@@ -753,7 +756,7 @@ internal static class DarlingWhoDroveItReader
                 reader.GetDateTime(0), reader.IsDBNull(1) ? 0 : reader.GetInt32(1), reader.IsDBNull(2) ? 0 : reader.GetInt32(2), reader.GetInt64(3),
                 reader.IsDBNull(4) ? null : reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetString(5),
                 reader.IsDBNull(6) ? null : reader.GetString(6), reader.IsDBNull(7) ? null : reader.GetString(7),
-                reader.IsDBNull(8) ? null : reader.GetString(8)));
+                reader.IsDBNull(8) ? null : reader.GetString(8), reader.GetString(9)));
         }
 
         return pairs;

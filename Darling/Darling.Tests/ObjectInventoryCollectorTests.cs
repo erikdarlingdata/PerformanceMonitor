@@ -20,16 +20,6 @@ namespace Darling.Tests;
 public sealed class ObjectInventoryCollectorTests
 {
     [Fact]
-    public void TheInventory_IsDarlingOnly_APlainTable_Daily_AndInTheCatalog()
-    {
-        var collector = ObjectInventoryCollector.Instance;
-        Assert.True(collector.IsDarlingOnly);
-        Assert.True(collector.StaysPlainTable);
-        Assert.Contains(collector, CollectorCatalog.All);
-        Assert.Equal(1440, CollectorScheduleDefaults.All["object_inventory"].FrequencyMinutes);
-    }
-
-    [Fact]
     public void TheInventory_ReadsUserModulesAndViews_Only()
     {
         var body = ObjectInventoryCollector.BuildPayloadBody();

@@ -10,7 +10,7 @@
  * Custom Alert Rules (#3285, Component 7): the list page — the twin of pages/views.js's renderViewList, for
  * user-authored alert rules instead of custom views. A rule is stored JSON { metric, predicate, hysteresis, scope }
  * behind the /api/alerts CRUD; this page lists the summaries as cards (name, enabled/paused, when it last fired,
- * and — enriched per card from the rule's definition — its metric, condition, and scope), and offers New rule + a
+ * and — enriched per card from the rule's definition — its metric, condition, and scope), and offers New Rule + a
  * "start from a template" menu of the server-authored starter templates.
  *
  * Unlike a custom view, an alert rule has no read-only "rendered" surface — the card links straight to the editor
@@ -153,12 +153,12 @@ function listHead(canEdit, templates) {
     el("h2", { text: "Alert Rules" }),
     el("div", { class: "spacer" }),
     canEdit ? templateMenu(templates) : null,
-    canEdit ? el("a", { class: "btn primary", href: storeHash("#/alert-rule/new"), text: "New rule" }) : null,
+    canEdit ? el("a", { class: "btn primary", href: storeHash("#/alert-rule/new"), text: "New Rule" }) : null,
   ]);
 }
 
-/* First-run hero: a centered pitch + a prominent New rule + the template menu. A read-only seat can't author, so
-   it gets an explanatory variant (no New rule / templates). */
+/* First-run hero: a centered pitch + a prominent New Rule + the template menu. A read-only seat can't author, so
+   it gets an explanatory variant (no New Rule / templates). */
 function firstRunHero(canEdit, templates) {
   if (!canEdit) {
     return el("div", { class: "views-hero" }, [
@@ -166,8 +166,7 @@ function firstRunHero(canEdit, templates) {
       el("div", {
         class: "hero-pitch",
         text:
-          "Your session could not be confirmed yet, so authoring is not available — reload the page to try again. Once " +
-          "a rule is created, alert rules evaluate on every collection and deliver to your configured channels.",
+          "Couldn't confirm your session, so you can't create rules. Reload the page to try again.",
       }),
     ]);
   }
@@ -176,12 +175,10 @@ function firstRunHero(canEdit, templates) {
     el("div", {
       class: "hero-pitch",
       text:
-        "Pick a metric, aggregate it over a recent window, and fire a Warning or Critical when it crosses a " +
-        "threshold you set — with hysteresis so a single spike doesn't page, and a scope of all servers or a chosen " +
-        "few. Start from a conservative template and tune it, or build one from scratch. No SQL to write.",
+        "A rule alerts when a metric crosses your threshold over a recent window. Start from a template or build your own.",
     }),
     el("div", { class: "hero-ctas" }, [
-      el("a", { class: "btn primary hero-cta", href: storeHash("#/alert-rule/new"), text: "New rule" }),
+      el("a", { class: "btn primary hero-cta", href: storeHash("#/alert-rule/new"), text: "New Rule" }),
       templateMenu(templates),
     ]),
   ]);
@@ -208,11 +205,19 @@ function templateMenu(templates) {
   return menu;
 }
 
+/* #12805: the Viewer's State column. A list answer without the count says nothing. */
+export function firingState(r) {
+  if (r.expired) return "Not evaluated";
+  if (r.enabled === false) return "Paused";
+  if (typeof r.firing_servers !== "number") return "";
+  return r.firing_servers > 0 ? "Firing on " + r.firing_servers : "Quiet";
+}
+
 /* One rule -> a card linking to its editor. The summary carries name + enabled + last_fired synchronously; the
    metric / condition / scope chips are filled in progressively from the rule's own definition (enrichCard), so the
    card renders immediately and never blocks on that fetch. */
 function ruleCard(r) {
-  const meta = "v" + r.version + " · updated " + relTime(r.updated_at) + (r.updated_by ? " by " + r.updated_by : "");
+  const meta = "v" + r.version + ", updated " + relTime(r.updated_at) + (r.updated_by ? " by " + r.updated_by : "");
   /* #6235: an expired rule is not evaluated; a rule with a future expiry says when it ends. */
   const expiry = r.expires_at_utc
     ? (r.expired ? "Expired " : "Expires ") + String(r.expires_at_utc).slice(0, 16).replace("T", " ") + " UTC"
@@ -226,6 +231,7 @@ function ruleCard(r) {
       el("span", { class: "vc-name-text", text: r.name, title: r.name }),
       r.enabled === false ? el("span", { class: "paused-badge", text: "Paused" }) : null,
       r.expired ? el("span", { class: "paused-badge", text: "Expired" }) : null,
+      el("span", { class: "vc-meta", text: firingState(r) }),
     ]),
     r.description ? el("div", { class: "vc-desc", text: r.description }) : null,
     chips,

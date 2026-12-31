@@ -97,6 +97,8 @@ public static class DatabaseProtectionBands
     public const string SourceErrorLog = "error_log";
     public const string SourceBootPage = "boot_page";
     private const string DetailSecondary = "secondary";
+    /// <summary>#13430: SQL Server resets <c>create_date</c> on a rename, so a recent one the store cannot trace to an earlier name may be either.</summary>
+    public const string DetailCreatedOrRenamed = "created or renamed less than the threshold ago";
     /// <summary>#8865: the sentence a replica that refuses connections gets, said by every surface (the band's detail, the web cell's tooltip, the Viewer's).</summary>
     public const string DetailNotReadable = "replica is not readable, so CHECKDB cannot run on it";
     /// <summary>#8865: the sentence an Availability Group database with no check found gets when the error log holds CHECKDB lines that could
@@ -205,7 +207,7 @@ public static class DatabaseProtectionBands
             }
 
             if (fact.CreateDate is { } created && capturedAt - created < threshold)
-                return new(NewDatabase, false, null, threshold, SourceErrorLog, Detail: notReadable, ReferenceTime: reference);
+                return new(NewDatabase, false, null, threshold, SourceErrorLog, Detail: notReadable ?? DetailCreatedOrRenamed, ReferenceTime: reference);
             return new(Never, true, null, threshold, SourceErrorLog, Detail: notReadable, ReferenceTime: reference);
         }
 
@@ -236,8 +238,8 @@ public static class DatabaseProtectionBands
 
         if (fact.Platform == DatabaseProtectionCollector.PlatformManaged)
             return new(PlatformManaged, false, age, threshold);
-        /* #6902: native_only (Amazon RDS) is about the two backup facts only, because backupset holds native backups only and the
-           automated snapshots are not per database. RDS runs no CHECKDB for the owner and the last good CHECKDB time is read as on
+        /* #6902: native_only (Amazon RDS, Cloud SQL) is about the two backup facts only, because backupset holds native backups only and the
+           automated backups are not in it. Neither runs CHECKDB for the owner and the last good CHECKDB time is read as on
            SQL Server, so the CHECKDB fact falls through to be judged. */
         if (fact.Platform == DatabaseProtectionCollector.PlatformNativeOnly && !isCheckDb)
             return new(NativeOnly, false, age, threshold);
@@ -246,7 +248,7 @@ public static class DatabaseProtectionBands
         {
             /* A database created less than the threshold ago cannot be late yet. */
             if (fact.CreateDate is { } created && capturedAt - created < threshold)
-                return new(NewDatabase, false, null, threshold);
+                return new(NewDatabase, false, null, threshold, Detail: DetailCreatedOrRenamed);
             return new(stored, true, null, threshold);
         }
 

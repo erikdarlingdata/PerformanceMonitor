@@ -43,7 +43,16 @@ public sealed record AlertRuleForm(
     string ClearSamples,
     AlertRuleScopeKind Scope,
     IReadOnlyList<string> Servers,
-    int? TagId);
+    int? TagId,
+    string IntervalSeconds = "")
+{
+    /// <summary>The saved rule's scope entries as the form shows them, null when it shows them as saved. A grouped rule compares its
+    /// scope with these, so a display name shown as its stored name is not read as a change (#13492).</summary>
+    public IReadOnlyList<string>? LoadedServers { get; init; }
+}
+
+/// <summary>One line of the form's server list: the stored name a rule saves and the text shown for it.</summary>
+public sealed record AlertRuleServerChoice(string StoredName, string Label);
 
 /// <summary>
 /// The rule edit form's logic, kept out of the dialog so a test can drive it. It hands the definition JSON the web editor
@@ -54,6 +63,39 @@ public static class AlertRuleEditorModel
 {
     /// <summary>The operators the form offers, as the definition's wire names.</summary>
     public static readonly IReadOnlyList<string> Ops = new[] { "gt", "ge", "lt", "le", "between", "outside" };
+
+    /// <summary>The form's server list: every server under its display name, with the stored name beside a display name that several
+    /// servers share, then each scope entry that names no server (#13492).</summary>
+    internal static IReadOnlyList<AlertRuleServerChoice> ServerChoices(IReadOnlyList<RegisteredServer> servers, IReadOnlyList<string> scope)
+    {
+        var known = servers
+            .Select(s => new AlertRuleServerChoice(s.ServerName, ServerLabel(servers, s)))
+            .OrderBy(c => c.Label, StringComparer.OrdinalIgnoreCase);
+        var unknown = scope
+            .Where(entry => ServerNameMatcher.StoredNameOf(servers, entry) is null)
+            .Distinct(StringComparer.Ordinal)
+            .Select(entry => new AlertRuleServerChoice(entry, UnknownServerLabel(entry)));
+        return known.Concat(unknown).ToList();
+    }
+
+    /// <summary>The scope entries as stored names. One that names no server, or several, stays as saved.</summary>
+    internal static IReadOnlyList<string> StoredServers(IReadOnlyList<RegisteredServer> servers, IReadOnlyList<string> scope) =>
+        scope.Select(entry => ServerNameMatcher.StoredNameOf(servers, entry) ?? entry).Distinct(StringComparer.Ordinal).ToList();
+
+    /// <summary>The rule list's Scope text for a servers scope: display names, and a mark on each entry that names no server.</summary>
+    internal static string DescribeServers(IReadOnlyList<RegisteredServer> servers, IReadOnlyList<string> scope) =>
+        string.Join(", ", StoredServers(servers, scope).Select(name =>
+            servers.FirstOrDefault(s => string.Equals(s.ServerName, name, StringComparison.Ordinal)) is { } server
+                ? ServerLabel(servers, server)
+                : UnknownServerLabel(name)));
+
+    private static string UnknownServerLabel(string entry) => $"{entry} (unknown server)";
+
+    private static string ServerLabel(IReadOnlyList<RegisteredServer> servers, RegisteredServer server) =>
+        string.IsNullOrWhiteSpace(server.DisplayName) ? server.ServerName
+        : servers.Count(s => string.Equals(s.DisplayName, server.DisplayName, StringComparison.OrdinalIgnoreCase)) > 1
+            ? $"{server.DisplayName} ({server.ServerName})"
+            : server.DisplayName;
 
     /// <summary>True for the two band operators, which take lower and upper bounds instead of a warning and critical bar.</summary>
     public static bool IsRangeOp(string op) => op is "between" or "outside";
@@ -146,7 +188,12 @@ public static class AlertRuleEditorModel
         if (HasGroups(existingJson) && Load(existingJson!) is { } stored && MeasureCatalog.Measure(stored.MeasureKey) is { } measure)
         {
             var aggregate = ShownAggregate(measure, stored.Aggregate);
-            var untouched = stored with { Aggregate = aggregate, Unit = ShownUnit(measure, aggregate, stored.Unit) };
+            var untouched = stored with
+            {
+                Aggregate = aggregate,
+                Unit = ShownUnit(measure, aggregate, stored.Unit),
+                Servers = form.LoadedServers ?? stored.Servers,
+            };
             if (Build(existingJson, untouched, out var asStored) is null && JsonNode.DeepEquals(JsonNode.Parse(asStored), JsonNode.Parse(definitionJson)))
             {
                 definitionJson = existingJson!;
@@ -214,7 +261,7 @@ public static class AlertRuleEditorModel
             metric["unit"] = form.Unit;
         }
 
-        if (!TryNumber(form.Hours, "Window (hours)", required: true, out var hours, out var error))
+        if (!TryNumber(form.Hours, "Evaluate over (hours)", required: true, out var hours, out var error))
         {
             return error;
         }
@@ -242,8 +289,8 @@ public static class AlertRuleEditorModel
         root["predicate"] = predicate;
 
         var hysteresis = new JsonObject();
-        if (!TryAdd(hysteresis, "breachSamples", form.BreachSamples, "Breach samples", false, out error)
-            || !TryAdd(hysteresis, "clearSamples", form.ClearSamples, "Clear samples", false, out error))
+        if (!TryAdd(hysteresis, "breachSamples", form.BreachSamples, "Samples to fire", false, out error)
+            || !TryAdd(hysteresis, "clearSamples", form.ClearSamples, "Samples to resolve", false, out error))
         {
             return error;
         }
@@ -272,6 +319,20 @@ public static class AlertRuleEditorModel
             default:
                 root["scope"] = new JsonObject { ["mode"] = "all" };
                 break;
+        }
+
+        if (string.IsNullOrWhiteSpace(form.IntervalSeconds))
+        {
+            root.Remove("evaluationIntervalSeconds");
+        }
+        else if (int.TryParse(form.IntervalSeconds.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var interval)
+            && interval >= CustomAlertRuleDefinition.MinEvaluationIntervalSeconds)
+        {
+            root["evaluationIntervalSeconds"] = interval;
+        }
+        else
+        {
+            return $"The evaluation interval must be at least {CustomAlertRuleDefinition.MinEvaluationIntervalSeconds} seconds.";
         }
 
         definitionJson = root.ToJsonString();
@@ -338,7 +399,7 @@ public static class AlertRuleEditorModel
             Text(metric?["aggregate"]),
             Text(metric?["unit"]),
             Text(metric?["hours"]),
-            Text(predicate?["op"]),
+            CustomAlertRuleDefinition.OpWireName(Text(predicate?["op"])) ?? Text(predicate?["op"]),
             Text(predicate?["warnThreshold"]),
             Text(predicate?["criticalThreshold"]),
             Text(predicate?["lowerBound"]),
@@ -349,7 +410,44 @@ public static class AlertRuleEditorModel
             Text(hysteresis?["clearSamples"]),
             kind,
             servers,
-            tagId);
+            tagId,
+            Text(root["evaluationIntervalSeconds"]));
+    }
+
+    /// <summary>The rule list's Metric text, in the web card's words (#12805): "max cpu_utilization", or a ratio's key.</summary>
+    public static string DescribeMetric(string definitionJson) =>
+        Load(definitionJson) is not { MeasureKey.Length: > 0 } form ? ""
+        : MeasureCatalog.Measure(form.MeasureKey)?.Kind == MeasureKind.Ratio || form.Aggregate is not { Length: > 0 } ? form.MeasureKey
+        : $"{form.Aggregate} {form.MeasureKey}";
+
+    /// <summary>The rule list's Condition text, in the web card's words (#12805).</summary>
+    public static string DescribeCondition(string definitionJson)
+    {
+        if (Load(definitionJson) is not { } form)
+        {
+            return "";
+        }
+
+        if (IsRangeOp(form.Op))
+        {
+            if (form.Lower.Length == 0 || form.Upper.Length == 0)
+            {
+                return "";
+            }
+
+            var band = $"{form.Op} {form.Lower}\u2013{form.Upper}";
+            return form.CriticalLower.Length == 0 || form.CriticalUpper.Length == 0
+                ? band
+                : $"{band} (crit {(form.Op == "outside" ? "outside " : "")}{form.CriticalLower}\u2013{form.CriticalUpper})";
+        }
+
+        if (form.Warn.Length == 0)
+        {
+            return "";
+        }
+
+        var symbol = form.Op switch { "gt" => ">", "ge" => "\u2265", "lt" => "<", "le" => "\u2264", "" => "?", _ => form.Op };
+        return $"{symbol} {form.Warn}" + (form.Critical.Length == 0 ? "" : $" / crit {form.Critical}");
     }
 
     private static string Text(JsonNode? node) => node is null ? string.Empty : Convert.ToString(node.ToString(), CultureInfo.InvariantCulture) ?? string.Empty;

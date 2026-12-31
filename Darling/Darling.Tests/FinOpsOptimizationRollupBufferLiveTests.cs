@@ -60,7 +60,7 @@ public sealed class FinOpsOptimizationRollupBufferLiveTests
                 $"pg_stat_statements is not in shared_preload_libraries ('{preload}'): the buffer count reads it.");
         }
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         var end = new DateTime(DateTime.UtcNow.Ticks - DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute, DateTimeKind.Unspecified);
         var cutoff = end.AddHours(-24);
         long dbId;
@@ -69,12 +69,6 @@ public sealed class FinOpsOptimizationRollupBufferLiveTests
         await using (var setup = new NpgsqlConnection(scratch.ConnectionString))
         {
             await setup.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(setup, ct);
-            var timescale = await TimescaleSupport.TryEnableAsync(setup, null, ct);
-            Assert.SkipWhen(!timescale, "The rollup route reads a continuous aggregate: TimescaleDB is required.");
-            await TimescaleSupport.ConvertToHypertablesAsync(setup, null, ct);
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(setup, null, ct);
-            await Exec(setup, "SELECT _timescaledb_functions.stop_background_workers()", ct);
             await Exec(setup, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements", ct);
 
             foreach (var server in new[] { ServerA, ServerB })
@@ -174,6 +168,20 @@ LIMIT $3", counter))
 
             Assert.Equal(expected.Select(e => e.Hash), rows.Select(r => r.QueryHash));
             Assert.Equal(expected.Select(e => e.CpuMs), rows.Select(r => r.TotalCpuMs));
+
+            /* Every listed row carries the CPU of the whole window, the statements below the cut of TopN included. */
+            await using (var whole = new NpgsqlCommand(@"
+SELECT SUM(delta_worker_time) / 1000.0
+FROM collect.query_stats
+WHERE server_id = $1 AND collection_time >= $2 AND sample_interval_seconds IS DISTINCT FROM 0", counter))
+            {
+                whole.Parameters.AddWithValue(ServerA);
+                whole.Parameters.AddWithValue(cutoff);
+                var windowCpuMs = (decimal)(await whole.ExecuteScalarAsync(ct))!;
+                Assert.True(windowCpuMs > rows.Sum(r => r.TotalCpuMs) + TopN, "the window must hold statements below the cut");
+                Assert.All(rows, r => Assert.Equal(windowCpuMs, r.WindowCpuMs, 3));
+            }
+
             Assert.All(rows, r =>
             {
                 Assert.False(string.IsNullOrEmpty(r.FullQueryText));

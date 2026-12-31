@@ -1,5 +1,5 @@
 /* #7548: runs the shipped PostgreSQL Activity and Storage tabs (wwwroot/js/pages/server-tabs.js) against scripted replies for a healthy server and
-   prints, as one line of JSON, what the Deadlocks, Deadlock Graphs, Column Statistics and Index Bloat (answered ranking) panels drew: the line
+   prints, as one line of JSON, what the Deadlocks, Deadlock Graphs, Column Statistics and Index Bloat (only indexes with a figure) panels drew: the line
    a person reads, and the long text behind "More detail". Each reply carries the text the MCP tool really sends, so the page's line is what
    has to differ from it.
        node web-pg-panel-text-harness.mjs <path to wwwroot/js> */
@@ -65,9 +65,11 @@ globalThis.document = {
 
 /* One scripted answer per read name. A scenario replaces the table before it builds a tab. */
 let answers = {};
+const asked = [];
 globalThis.fetch = async (url) => {
   const u = new URL(String(url), "http://viewer.test");
   const name = u.pathname.split("/").pop();
+  asked.push(name + u.search);
   const body = answers[name] || {};
   return { status: 200, ok: true, text: async () => JSON.stringify(body) };
 };
@@ -155,6 +157,10 @@ try {
   const columnFloor = await draw("activity", {
     get_pg_column_stats: { status: "empty", message: "No column statistics for pg-a in the last 24 hour(s). CAUSE: the size floor. Nothing to fix." },
   });
+  const graphAsked = asked.find((a) => a.startsWith("get_pg_deadlock_detail")) || "";
+  /* #13761: replies with no row and no reason of their own, so each panel says its own line. */
+  const ioNoRows = await draw("io", { get_pg_buffer_usage: { relations: [] } });
+  const storageNoRows = await draw("storage", { get_pg_index_bloat: { indexes: [] } });
   const storage = await draw("storage", { get_pg_index_bloat: bloatReply("ColumnWidthsNotVisible") });
   const storageOther = await draw("storage", { get_pg_index_bloat: bloatReply("Partial") });
   /* #8840: a server with no index bloat run in the window. Both Index Bloat panels read the same empty reply. */
@@ -224,17 +230,20 @@ try {
 
   console.log(JSON.stringify({
     withheld,
+    graphAsked,
+    bufferNoRows: strip(panelTitled(ioNoRows, "Buffer Pool Residency")),
+    bloatNoRows: strip(panelTitled(storageNoRows, "Index Bloat (estimated)")),
     deadlocks: strip(panelTitled(activity, "Deadlocks")),
     graphs: strip(panelTitled(activity, "Deadlock Graphs")),
     columns: strip(panelTitled(activity, "Column Statistics")),
     columnsFloor: strip(panelTitled(columnFloor, "Column Statistics")),
-    bloat: strip(panelTitled(storage, "Index Bloat (answered ranking)")),
-    bloatOther: strip(panelTitled(storageOther, "Index Bloat (answered ranking)")),
+    bloat: strip(panelTitled(storage, "Index Bloat (only indexes with a figure)")),
+    bloatOther: strip(panelTitled(storageOther, "Index Bloat (only indexes with a figure)")),
     bloatEmptyFirst: strip(panelTitled(storageEmpty, "Index Bloat (estimated)")),
-    bloatEmptySecond: strip(panelTitled(storageEmpty, "Index Bloat (answered ranking)")),
-    bloatSomeTrusted: strip(panelTitled(storageSomeTrusted, "Index Bloat (answered ranking)")),
-    bloatGrantFirst: strip(panelTitled(storageGrantFirst, "Index Bloat (answered ranking)")),
-    bloatGrantSecond: strip(panelTitled(storageGrantSecond, "Index Bloat (answered ranking)")),
+    bloatEmptySecond: strip(panelTitled(storageEmpty, "Index Bloat (only indexes with a figure)")),
+    bloatSomeTrusted: strip(panelTitled(storageSomeTrusted, "Index Bloat (only indexes with a figure)")),
+    bloatGrantFirst: strip(panelTitled(storageGrantFirst, "Index Bloat (only indexes with a figure)")),
+    bloatGrantSecond: strip(panelTitled(storageGrantSecond, "Index Bloat (only indexes with a figure)")),
     /* A parenthesized issue reference in a service sentence is dropped from any text the page shows. */
     refs: [
       plainText("The read went on without them (#4046, #6866). The next sentence stays."),

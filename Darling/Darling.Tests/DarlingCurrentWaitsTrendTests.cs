@@ -130,6 +130,20 @@ public sealed class DarlingCurrentWaitsTrendTests
             /* The wait series is server-wide and is deliberately NOT narrowed by the database filter. */
             Assert.Equal(4, filteredRoot.GetProperty("waiting_tasks").GetArrayLength());
 
+            /* #13819: a blocked session without a database name is a series of its own, counted as one, and a filter leaves it out. */
+            var before = BlockedPoints(await DarlingMcpDataTools.GetCurrentWaitsTrend(dataSource, ServerName, 4, null));
+            await SeedWaitAsync(connection, ct, t10, "LCK_M_U", 100, blockingSessionId: 88, database: null);
+
+            var after = BlockedPoints(await DarlingMcpDataTools.GetCurrentWaitsTrend(dataSource, ServerName, 4, null));
+            Assert.Equal(1, Assert.Single(after, b => b.Database == "(unknown database)").Peak);
+            /* The new series leaves the other series' figures as they were. */
+            Assert.Equal(before, after.Where(b => b.Database != "(unknown database)").ToArray());
+            Assert.Equal(3, await DarlingDataReader.CountBlockedSessionSeriesAsync(
+                dataSource, ServerId, DarlingMcpTestData.Naive(HoursAgo(4)), DarlingMcpTestData.Naive(DateTime.UtcNow), DatabaseFilter.All, ct));
+
+            var stillFiltered = JsonDocument.Parse(await DarlingMcpDataTools.GetCurrentWaitsTrend(dataSource, ServerName, 4, "OtherDb")).RootElement;
+            Assert.Equal(1, stillFiltered.GetProperty("blocked_sessions").GetArrayLength());
+
             bodySucceeded = true;
         }
         finally
@@ -479,6 +493,7 @@ public sealed class DarlingCurrentWaitsTrendTests
         }
     }
 
+    /// <summary>A run that starts at <paramref name="collectionTimeUtc"/>, logged when it ends, as the service does.</summary>
     private static async Task SeedCollectionLogAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime collectionTimeUtc, string status, string? errorMessage) =>
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
@@ -486,7 +501,13 @@ INSERT INTO collection_log
     (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             CollectionIdGenerator.Next(), ServerId, ServerName, "waiting_tasks",
-            DarlingMcpTestData.Naive(collectionTimeUtc), 100, status, errorMessage, 0);
+            DarlingMcpTestData.Naive(collectionTimeUtc.AddMilliseconds(100)), 100, status, errorMessage, 0);
+
+    private static (string Time, string Database, double Count, long Peak)[] BlockedPoints(string answer) =>
+        JsonDocument.Parse(answer).RootElement.GetProperty("blocked_sessions").EnumerateArray()
+            .Select(b => (b.GetProperty("collection_time").GetString()!, b.GetProperty("database_name").GetString()!,
+                b.GetProperty("blocked_count").GetDouble(), b.GetProperty("peak_blocked_count").GetInt64()))
+            .ToArray();
 
     private static DateTime MinutesAgo(int minutes) =>
         DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddMinutes(-minutes));
@@ -496,7 +517,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
 
     private static async Task SeedWaitAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime collectionTimeUtc,
-        string waitType, long waitMs, int blockingSessionId, string database) =>
+        string waitType, long waitMs, int blockingSessionId, string? database) =>
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO waiting_tasks
     (collection_id, collection_time, server_id, server_name, session_id, wait_type,

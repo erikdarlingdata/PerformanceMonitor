@@ -53,7 +53,7 @@ public sealed class NotificationRouteSecretGenerationTests : IDisposable
         Directory.CreateDirectory(_tempDir);
         _dbPath = Path.Combine(_tempDir, "lite.duckdb");
         _initializer = new DuckDbInitializer(_dbPath);
-        _initializer.InitializeAsync().GetAwaiter().GetResult();
+        _initializer.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _store = NewStore();
     }
 
@@ -68,6 +68,40 @@ public sealed class NotificationRouteSecretGenerationTests : IDisposable
     /// <summary>A store over the same file and the same fake secrets: what a restart builds.</summary>
     private DuckDbNotificationRouteStore NewStore() =>
         new(_initializer, () => new[] { 7101, 7102 }, _secrets.Access);
+
+    /// <summary>A save that dies after its new keys are written and before its row is.</summary>
+    private async Task CrashBeforeTheRowAsync(Func<DuckDbNotificationRouteStore, Task> save)
+    {
+        var dying = NewStore();
+        dying.BeforeRowWriteForTests = () => { _secrets.Dead = true; throw new InvalidOperationException("process died"); };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => save(dying));
+        _secrets.Dead = false;
+    }
+
+    /// <summary>The key names this database still holds as possible leftovers.</summary>
+    private async Task<string[]> NotedNamesAsync()
+    {
+        using var conn = new DuckDBConnection($"Data Source={_dbPath}");
+        await conn.OpenAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT key_name FROM notification_route_key_leftovers ORDER BY key_name";
+        using var reader = await cmd.ExecuteReaderAsync();
+        var names = new System.Collections.Generic.List<string>();
+        while (await reader.ReadAsync())
+        {
+            names.Add(reader.GetString(0));
+        }
+
+        return [.. names];
+    }
+
+    /// <summary>A second database of the same Windows user, with the same Credential Manager.</summary>
+    private async Task WithAnotherDatabaseAsync(Func<DuckDbNotificationRouteStore, Task> use)
+    {
+        using var other = new DuckDbInitializer(Path.Combine(_tempDir, "other.duckdb"));
+        await other.InitializeFromTemplateAsync();
+        await use(new DuckDbNotificationRouteStore(other, () => new[] { 7101, 7102 }, _secrets.Access));
+    }
 
     private static NotificationRoute Route(string match, int? server = null, string teams = "", string slack = "") =>
         new(0, match, teams, slack, "", "", "", true) { ScopeServerId = server };
@@ -146,9 +180,12 @@ public sealed class NotificationRouteSecretGenerationTests : IDisposable
         Assert.Equal(7101, after.ScopeServerId);
         Assert.Equal(OldTeams, after.TeamsUrl);
         Assert.Equal(2, _secrets.Count);
+        var inUse = DuckDbNotificationRouteStore.SecretKey(id, "Teams", (await GenAsync(id, "teams_secret_gen"))!);
+        Assert.Equal(_secrets.Keys.Single(k => k != inUse), Assert.Single(await NotedNamesAsync()));
 
         Assert.Equal(1, await restarted.SweepOrphanedSecretsAsync());
 
+        Assert.Empty(await NotedNamesAsync());
         Assert.Single(_secrets.Keys);
         Assert.Equal(OldTeams, (await restarted.GetAsync(id))!.TeamsUrl);
     }
@@ -316,11 +353,10 @@ public sealed class NotificationRouteSecretGenerationTests : IDisposable
     // ---- reused ids, kept channels, limits ---------------------------------------------------------
 
     [Fact]
-    public async Task AReusedRouteId_WithLeftoverKeysAtOtherGenerations_InheritsNothing_AndTheSweepRemovesThem()
+    public async Task AReusedRouteId_WithLeftoverKeysAtOtherGenerations_InheritsNothing_AndTheSaveRemovesThem()
     {
-        _secrets.Plant("NotificationRoute_1_Slack_" + new string('a', 32), "https://hooks.slack.leftover-secret.test/h");
-        _secrets.Plant("NotificationRoute_1_Teams_" + new string('b', 32), "https://teams.leftover-secret.test/h");
-        _secrets.Plant("NotificationRoute_1_Teams", "https://teams.legacy-shape-secret.test/h");
+        await CrashBeforeTheRowAsync(s => s.InsertAsync(Route("High CPU", server: 7101, teams: OldTeams, slack: OldSlack)));
+        Assert.Equal(2, _secrets.Count);
 
         var id = await _store.InsertAsync(Route("High CPU", server: 7101, teams: NewTeams));
 
@@ -330,7 +366,7 @@ public sealed class NotificationRouteSecretGenerationTests : IDisposable
         Assert.Equal("", route.SlackUrl);
         Assert.Null(route.OffChannels);
 
-        Assert.Equal(3, await _store.SweepOrphanedSecretsAsync());
+        Assert.Equal(0, await _store.SweepOrphanedSecretsAsync());
         Assert.Single(_secrets.Keys);
         Assert.Equal(NewTeams, (await _store.GetAsync(id))!.TeamsUrl);
     }
@@ -442,7 +478,9 @@ public sealed class NotificationRouteSecretGenerationTests : IDisposable
     {
         var keep = await _store.InsertAsync(Route("High CPU", server: 7101, teams: OldTeams));
         var doomed = await _store.InsertAsync(Route("High CPU", server: 7102, teams: OldTeams, slack: OldSlack));
-        _secrets.Plant($"NotificationRoute_{doomed}_Teams_" + new string('c', 32), "https://teams.stale-secret.test/h");
+        var saved = (await _store.GetAsync(doomed))!;
+        await CrashBeforeTheRowAsync(s => s.UpdateAsync(saved with { TeamsUrl = NewTeams }));
+        Assert.Equal(2, _secrets.KeysOf(doomed, "Teams").Count);
         _secrets.Plant($"NotificationRoute_{doomed}0_Teams_" + new string('d', 32), "https://teams.other-secret.test/h");
 
         Assert.True(await _store.DeleteAsync(doomed));
@@ -457,7 +495,7 @@ public sealed class NotificationRouteSecretGenerationTests : IDisposable
     public async Task TheSweep_KeepsEveryKeyARowPointsAt_AndLogsOnlyACount()
     {
         var id = await _store.InsertAsync(Route("High CPU", server: 7101, teams: OldTeams, slack: OldSlack));
-        _secrets.Plant("NotificationRoute_99_Generic_" + new string('e', 32), "https://example.leftover-secret.test/h");
+        await CrashBeforeTheRowAsync(s => s.InsertAsync(Route("Blocking", server: 7102, teams: NewTeams)));
         AppLogger.DrainBufferedLines();
 
         Assert.Equal(1, await _store.SweepOrphanedSecretsAsync());
@@ -470,6 +508,70 @@ public sealed class NotificationRouteSecretGenerationTests : IDisposable
         Assert.Equal(OldTeams, (await _store.GetAsync(id))!.TeamsUrl);
         Assert.Equal(OldSlack, (await _store.GetAsync(id))!.SlackUrl);
         Assert.Equal(2, _secrets.Count);
+    }
+
+    [Fact]
+    public async Task TheSweep_KeepsAKeyARowPointsAt_WhateverTheLeftoversTableSays()
+    {
+        var id = await _store.InsertAsync(Route("High CPU", server: 7101, teams: OldTeams));
+        using (var conn = new DuckDBConnection($"Data Source={_dbPath}"))
+        {
+            await conn.OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"INSERT INTO notification_route_key_leftovers (key_name, route_id) VALUES ('{_secrets.Keys.Single()}', {id})";
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        Assert.Equal(0, await _store.SweepOrphanedSecretsAsync());
+
+        Assert.Equal(OldTeams, (await _store.GetAsync(id))!.TeamsUrl);
+        Assert.Empty(await NotedNamesAsync());
+    }
+
+    // ---- two databases of one Windows user (#14137) ------------------------------------------------
+
+    [Fact]
+    public async Task TheSweepOfANewDatabase_KeepsTheKeysOfAnotherDatabase()
+    {
+        var id = await _store.InsertAsync(Route("High CPU", server: 7101, teams: OldTeams, slack: OldSlack));
+
+        await WithAnotherDatabaseAsync(async other => Assert.Equal(0, await other.SweepOrphanedSecretsAsync()));
+
+        var route = (await _store.GetAsync(id))!;
+        Assert.Equal(OldTeams, route.TeamsUrl);
+        Assert.Equal(OldSlack, route.SlackUrl);
+    }
+
+    [Fact]
+    public async Task DeletingARoute_KeepsTheKeysOfTheSameRouteNumberInAnotherDatabase()
+    {
+        var id = await _store.InsertAsync(Route("High CPU", server: 7101, teams: OldTeams));
+
+        await WithAnotherDatabaseAsync(async other =>
+        {
+            Assert.Equal(id, await other.InsertAsync(Route("Blocking", server: 7102, teams: NewTeams)));
+            Assert.True(await other.DeleteAsync(id));
+            Assert.False(await other.DeleteAsync(id));
+        });
+
+        Assert.Equal(OldTeams, (await _store.GetAsync(id))!.TeamsUrl);
+        Assert.Single(_secrets.Keys);
+    }
+
+    [Fact]
+    public async Task ARouteWithoutASigningKey_LeavesTheSigningKeyOfAnotherDatabaseAlone()
+    {
+        var id = await _store.InsertAsync(new NotificationRoute(0, "High CPU", "", "", "https://example.old-secret.test/h", "", "", true) { ScopeServerId = 7101 });
+        Assert.NotNull((await _store.GenerateSigningKeyAsync(id)).Key);
+
+        await WithAnotherDatabaseAsync(async other =>
+        {
+            Assert.Equal(id, await other.InsertAsync(Route("Blocking", server: 7102, teams: NewTeams)));
+            Assert.Null(await other.RemoveSigningKeyAsync(id));
+            Assert.True(await other.DeleteAsync(id));
+        });
+
+        Assert.False((await _store.SigningStateAsync(id))!.Value.Unreadable);
     }
 
     [Fact]

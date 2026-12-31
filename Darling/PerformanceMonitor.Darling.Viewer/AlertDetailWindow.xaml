@@ -254,8 +254,7 @@
             </Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0">
                 <TextBlock x:Name="FullChainLinkText" Visibility="Collapsed" TextWrapping="Wrap">
-                    <Hyperlink x:Name="FullChainLink" Click="FullChainLink_Click"
-                               Foreground="{DynamicResource AccentBrush}">
+                    <Hyperlink x:Name="FullChainLink" Click="FullChainLink_Click">
                         <Run x:Name="FullChainLinkRun"/>
                     </Hyperlink>
                 </TextBlock>

@@ -31,7 +31,7 @@ public static class PgWaitSamplingLookback
     /* The rows of a series that can be its base: its lookback rows [K1 - Minutes, K1]. Needs the first-capture CTE joined as f in the grouped
        pass, whose WHERE bounds the scan on (server_id, collection_time) by the window's parameters. */
     public const string BaseRows = $$"""
-        collection_time >= f.first_at - interval '{{Minutes}} minutes' AND collection_time <= f.first_at
+        collection_time >= f.first_at - interval '{{Minutes}} minutes' AND collection_time > f.run_after AND collection_time <= f.first_at
         """;
 
     /* The scan of a per-capture read (a trend, the analysis statements): its rows start at the lookback's start, so a series' row at or before K1 is
@@ -39,6 +39,7 @@ public static class PgWaitSamplingLookback
     public const string ScanFrom = $$"""
         collection_time >= $2::timestamp - interval '{{Minutes}} minutes'
         AND   collection_time >= (SELECT first_at FROM first_snapshot) - interval '{{Minutes}} minutes'
+        AND   collection_time > (SELECT run_after FROM first_snapshot)
         """;
 
     /// <summary>
@@ -90,6 +91,7 @@ public static class PgWaitSamplingLookback
                     WHERE server_id = $1
                     AND   collection_time >= $2::timestamp - interval '{{Minutes}} minutes'
                     AND   collection_time >= (SELECT first_at FROM first_snapshot) - interval '{{Minutes}} minutes'
+                    AND   collection_time > (SELECT run_after FROM first_snapshot)
                     AND   collection_time <= (SELECT first_at FROM first_snapshot) + interval '{{Minutes}} minutes'
                     GROUP BY collection_time
                 ) AS k

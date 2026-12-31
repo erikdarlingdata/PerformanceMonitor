@@ -140,21 +140,31 @@ internal sealed class CaptureSessionRestarts
     public void Mark(string collectorName) => _awaitingRead[collectorName] = DateTime.UtcNow;
 
     /// <summary>
-    /// The collector wrote a run row. A row whose status settles nothing (<see cref="StatusSettles"/>) changes nothing: the
-    /// session was not read, so a started session still awaits its read and the SESSION_MISSING streak goes on. A row that
-    /// read the session ends the wait. A SUCCESS or PERMISSIONS row also ends the streak, except the SUCCESS of the run that
-    /// started the session at its read, because that session has not yet been read running without a start.
+    /// A collector run ended. A status that settles nothing (<see cref="StatusSettles"/>) changes nothing: the session was not
+    /// read, so a started session still awaits its read and the SESSION_MISSING streak goes on. A run that read the session
+    /// ends the wait. A SUCCESS or PERMISSIONS run also ends the streak, except the SUCCESS of the run that started the
+    /// session at its read, because that session has not yet been read running without a start.
     /// </summary>
-    public void RowWritten(string collectorName, string status)
+    /// <param name="rowWritten">Whether the run's row reached the store. The self-alert judges the newest stored row, so the
+    /// holds end and the last row status moves only with a written row (#13426). The streak follows the run itself.</param>
+    public void RunEnded(string collectorName, string status, bool rowWritten)
     {
-        _lastRowStatus[collectorName] = status;
+        if (rowWritten)
+        {
+            _lastRowStatus[collectorName] = status;
+        }
+
         _lastRowSequence[collectorName] = Interlocked.Increment(ref _sequence);
         if (!StatusSettles(status))
         {
             return;
         }
 
-        _awaitingRead.TryRemove(collectorName, out _);
+        if (rowWritten)
+        {
+            _awaitingRead.TryRemove(collectorName, out _);
+        }
+
         if (string.Equals(status, "SESSION_MISSING", StringComparison.Ordinal))
         {
             return;
@@ -165,7 +175,11 @@ internal sealed class CaptureSessionRestarts
             return;
         }
 
-        _awaitingRetry.TryRemove(collectorName, out _);
+        if (rowWritten)
+        {
+            _awaitingRetry.TryRemove(collectorName, out _);
+        }
+
         _retryHoldSpent.TryRemove(collectorName, out _);
         _readEnsureSpent.TryRemove(collectorName, out _);
         _checkedAfterMissingRead.TryRemove(collectorName, out _);

@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Text.Json;
@@ -110,10 +111,14 @@ public class ServerConnection : INotifyPropertyChanged
     public AlertNotificationMode? AlertDeliveryModeOverride { get; set; }
 
     /// <summary>
-    /// Database for the initial connection. Required for Azure SQL Database (no connecting to master).
-    /// Empty on-premises defaults to master.
+    /// Database for the initial connection. Empty connects to master. On Azure SQL Database every database is then read,
+    /// but CPU, waits and memory are master's own (<see cref="PerformanceMonitor.Common.AzureMasterFigures"/>).
     /// </summary>
     public string? DatabaseName { get; set; }
+
+    /// <summary>The engine edition a connection test of these settings read, or 0 when none did. Never saved.</summary>
+    [JsonIgnore]
+    internal int TestedEngineEdition { get; set; }
 
     /// <summary>
     /// Optional database where community stored procedures (sp_IndexCleanup) are installed.
@@ -220,7 +225,33 @@ public class ServerConnection : INotifyPropertyChanged
     /// What a screen reader announces for a server in a list or drop-down box (UI Automation names an item by its text):
     /// the name the box shows, not the type name "ServerConnection".
     /// </summary>
-    public override string ToString() => DisplayNameWithIntent;
+    public override string ToString() => PickerName;
+
+    /// <summary>
+    /// The server's name in a server picker (#14110): <see cref="DisplayNameWithIntent"/>, with its address when another server has that
+    /// name too. <see cref="Services.ServerManager.GetAllServers"/> sets it.
+    /// </summary>
+    [JsonIgnore]
+    public string PickerName => _pickerName ?? DisplayNameWithIntent;
+
+    private string? _pickerName;
+
+    /// <summary>Sets the <see cref="PickerName"/> of every server.</summary>
+    internal static void NameApart(IReadOnlyList<ServerConnection> servers)
+    {
+        var labels = ServerPickerLabels.Of(servers
+            .Select(s => (s.DisplayNameWithIntent, Services.RemoteCollectorService.GetServerNameForStorage(s))).ToList());
+        for (var i = 0; i < servers.Count; i++)
+        {
+            servers[i]._pickerName = labels[i];
+        }
+    }
+
+    /// <summary>The labels for a list that names a server per row (#14157). <paramref name="servers"/> is every listed server, and
+    /// <paramref name="nameOf"/> builds a server's name the way the rows' names are built.</summary>
+    internal static SharedServerNames SharedNames(IEnumerable<ServerConnection> servers, Func<ServerConnection, string> nameOf) =>
+        SharedServerNames.Of(servers.Select(s =>
+            (Services.RemoteCollectorService.GetServerId(s), nameOf(s), Services.RemoteCollectorService.GetServerNameForStorage(s))));
 
     /// <summary>
     /// Display-only property for showing authentication type in UI.

@@ -247,6 +247,7 @@ public partial class RemoteCollectorService
             IsAzureManagedInstance = status.SqlEngineEdition == 8,
             IsAwsRds = status.IsAwsRds,
             IsAwsRdsWebOrExpress = status.IsAwsRdsWebOrExpress,
+            IsCloudSql = status.IsCloudSql,
             SqlMajorVersion = status.SqlMajorVersion,
             HasMsdbAccess = status.HasMsdbAccess,
         };
@@ -308,7 +309,7 @@ public partial class RemoteCollectorService
             {
                 if (holeTo <= floorLimit)
                 {
-                    await DeleteCollectorStateKeyAsync(serverId, QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.HoleKeyPrefix + databaseName, cancellationToken);
+                    await RetireDugHoleRangeAsync(serverId, databaseName, DateTime.MinValue, floorLimit, floorLimit, cancellationToken);
                     continue;
                 }
 
@@ -958,32 +959,6 @@ public partial class RemoteCollectorService
         return null;
     }
 
-    /// <summary>Deletes ONE collector_state key — the retirement path for a serviced or expired
-    /// hole record (#2058), the DuckDB twin of Darling's DeleteCollectorStateKeyAsync. Best-effort:
-    /// a failed delete leaves the row and the next tick re-derives the same verdict.</summary>
-    protected async Task DeleteCollectorStateKeyAsync(
-        int serverId, string collectorName, string stateKey, CancellationToken cancellationToken)
-    {
-        try
-        {
-            /* The write lock, as SaveCollectorStateAsync takes for the same table (#4343). The backfill runs outside
-               the collection gate, so this lock is also what a reopen after a fatal error waits for. */
-            using var writeLock = _duckDb.AcquireWriteLock();
-            using var conn = _duckDb.CreateConnection();
-            await conn.OpenAsync(cancellationToken);
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "DELETE FROM collector_state WHERE server_id = $1 AND collector_name = $2 AND state_key = $3";
-            cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
-            cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = collectorName });
-            cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = stateKey });
-            await cmd.ExecuteNonQueryAsync(cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogDebug(ex, "Deleting collector state {Key} for {Collector} failed; next tick re-derives", stateKey, collectorName);
-        }
-    }
-
     /// <summary>
     /// Retires one collector's per-database <c>collector_state</c> rows for databases gone from the server (#2188), as
     /// <c>DarlingCollectorRunner.PruneOrphanedDatabaseStateKeysSql</c> does. <c>$1</c> server_id, <c>$2</c> collector_name,
@@ -1032,6 +1007,12 @@ RETURNING state_key";
     /// </summary>
     protected async Task<bool> PruneOrphanedQueryStoreDatabaseStateAsync(int serverId, CancellationToken cancellationToken)
     {
+        /* #14023: a value still in memory goes in first, or a later write would store it for a database this prune has retired. */
+        if (!await SaveUnsavedCollectorStateAsync(LocalDataService.WriteLockBudget, cancellationToken))
+        {
+            return false;
+        }
+
         try
         {
             using var conn = _duckDb.CreateConnection();
@@ -1110,6 +1091,12 @@ RETURNING state_key";
             return;
         }
 
+        /* #14023: as in PruneOrphanedQueryStoreDatabaseStateAsync. This prune runs every cycle, so the next one takes what this one leaves. */
+        if (!await SaveUnsavedCollectorStateAsync(LocalDataService.WriteLockBudget, cancellationToken))
+        {
+            return;
+        }
+
         try
         {
             using var conn = _duckDb.CreateConnection();
@@ -1159,74 +1146,82 @@ RETURNING state_key";
 
     /// <summary>Takes the range a hole slice just dug out of the database's recorded holes and saves what is left, or
     /// deletes the key when nothing is (#9352). Reads the value as it is now, so a hole the live collector recorded
-    /// while the slice ran stays.</summary>
-    private async Task RetireDugHoleRangeAsync(
+    /// while the slice ran stays. The part below the floor is saved as lost (#13932).</summary>
+    private protected Task RetireDugHoleRangeAsync(
         int serverId, string databaseName, DateTime dugFromUtc, DateTime dugToUtc, DateTime floorUtc, CancellationToken cancellationToken)
-    {
-        await UpdateHoleStateAsync(
-            serverId, QueryStoreBackfillState.HoleKeyPrefix + databaseName,
-            encoded =>
-            {
-                if (encoded is null)
-                {
-                    /* A state read that fails finds no row, and the slice's own hole key was there when the scan found it. Writing
-                       nothing leaves the hole as it was, where deleting it would lose the backfill opportunity. */
-                    return (null, false);
-                }
-
-                var remaining = QueryStoreBackfillState.RemoveDugRange(encoded, dugFromUtc, dugToUtc, floorUtc);
-                return remaining is null ? (null, true) : (remaining, false);
-            },
+        => UpdateHoleStateAsync(
+            serverId, databaseName,
+            (hole, lost) => (
+                QueryStoreBackfillState.RemoveDugRange(hole, dugFromUtc, dugToUtc, floorUtc),
+                QueryStoreBackfillState.AddLost(lost, hole, dugFromUtc, dugToUtc, floorUtc) ?? lost),
             cancellationToken);
-    }
 
-    /// <summary>Reads a database's hole key, lets <paramref name="next"/> decide what it becomes, and writes that, all under one
-    /// write lock hold (#9359). The slice's retirement and the live collector's hole recorder both change this key, and a read and
-    /// write under separate holds let one overwrite what the other had just stored. <paramref name="next"/> returns the value to
-    /// write, or a delete, or neither (null and false). Best-effort like the other collector_state writes.</summary>
+    /// <summary>Reads a database's holes and lost ranges, lets <paramref name="next"/> decide what they become (null for none), and writes
+    /// what changed, under one write lock hold (#9359) and in one transaction, so a hole goes only when its lost part is stored (#13932).
+    /// The slice's retirement and the live collector's hole recorder both change the holes. Best-effort: a fault changes nothing.</summary>
     private async Task UpdateHoleStateAsync(
-        int serverId, string key, Func<string?, (string? Value, bool Delete)> next, CancellationToken cancellationToken)
+        int serverId, string databaseName, Func<string?, string?, (string? Hole, string? Lost)> next, CancellationToken cancellationToken)
     {
         try
         {
             using var writeLock = _duckDb.AcquireWriteLock();
             using var conn = _duckDb.CreateConnection();
             await conn.OpenAsync(cancellationToken);
+            using var transaction = conn.BeginTransaction();
 
-            string? current;
-            using (var read = conn.CreateCommand())
+            /* #14023: a hole or done mark still in memory goes in first, so the read below sees it and it cannot overwrite this change later. */
+            var unsaved = await WriteUnsavedStateAsync(conn, transaction, cancellationToken);
+
+            async Task<string?> ReadAsync(string key)
             {
+                using var read = conn.CreateCommand();
+                read.Transaction = transaction;
                 read.CommandText = "SELECT state_value FROM collector_state WHERE server_id = $1 AND collector_name = $2 AND state_key = $3";
-                read.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
-                read.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = QueryStoreBackfillState.StateCollectorName });
-                read.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = key });
-                current = await read.ExecuteScalarAsync(cancellationToken) as string;
+                AddKey(read, key);
+                return await read.ExecuteScalarAsync(cancellationToken) as string;
             }
 
-            var (value, delete) = next(current);
-            if (value is null && !delete)
+            async Task WriteAsync(string key, string? current, string? value)
             {
-                return;
+                if (value == current)
+                {
+                    return;
+                }
+
+                using var write = conn.CreateCommand();
+                write.Transaction = transaction;
+                write.CommandText = value is null
+                    ? "DELETE FROM collector_state WHERE server_id = $1 AND collector_name = $2 AND state_key = $3"
+                    : "INSERT OR REPLACE INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, $2, $3, $4, $5)";
+                AddKey(write, key);
+                if (value is not null)
+                {
+                    write.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = value });
+                    write.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = DateTime.UtcNow });
+                }
+
+                await write.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            using var write = conn.CreateCommand();
-            write.CommandText = delete
-                ? "DELETE FROM collector_state WHERE server_id = $1 AND collector_name = $2 AND state_key = $3"
-                : "INSERT OR REPLACE INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, $2, $3, $4, $5)";
-            write.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
-            write.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = QueryStoreBackfillState.StateCollectorName });
-            write.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = key });
-            if (!delete)
+            void AddKey(DuckDB.NET.Data.DuckDBCommand command, string key)
             {
-                write.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = value });
-                write.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = DateTime.UtcNow });
+                command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
+                command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = QueryStoreBackfillState.StateCollectorName });
+                command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = key });
             }
 
-            await write.ExecuteNonQueryAsync(cancellationToken);
+            var holeKey = QueryStoreBackfillState.HoleKeyPrefix + databaseName;
+            var lostKey = QueryStoreBackfillState.LostKeyPrefix + databaseName;
+            var (hole, lost) = (await ReadAsync(holeKey), await ReadAsync(lostKey));
+            var (nextHole, nextLost) = next(hole, lost);
+            await WriteAsync(lostKey, lost, nextLost);
+            await WriteAsync(holeKey, hole, nextHole);
+            transaction.Commit();
+            ForgetSavedState(unsaved);
         }
         catch (Exception ex)
         {
-            _logger?.LogDebug(ex, "Updating query_store backfill state {Key} failed; next tick re-derives", key);
+            _logger?.LogDebug(ex, "Updating the query_store backfill holes of [{Database}] failed; next tick re-derives", databaseName);
         }
     }
 
@@ -1297,8 +1292,8 @@ RETURNING state_key";
             /* #9359: read, merge and save under one write lock hold (UpdateHoleStateAsync), so a slice retiring a dug range cannot
                land between this read and this save and have its progress put back. */
             await UpdateHoleStateAsync(
-                serverId, QueryStoreBackfillState.HoleKeyPrefix + databaseName,
-                encoded => (QueryStoreBackfillState.AddHole(encoded, fromUtc, toUtc), false),
+                serverId, databaseName,
+                (hole, lost) => (QueryStoreBackfillState.AddHole(hole, fromUtc, toUtc), lost),
                 cancellationToken);
         }
         catch (Exception ex)

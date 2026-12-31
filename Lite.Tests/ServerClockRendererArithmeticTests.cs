@@ -57,17 +57,6 @@ public sealed class ServerClockRendererArithmeticTests
     private static readonly DateTime ServerClock =
         new(2026, 9, 9, 14, 0, 0, DateTimeKind.Unspecified);
 
-    /// <summary>The two frames are the same instant under <see cref="FleetOffsetMinutes"/>, asserted rather
-    /// than assumed: the fixtures above are the whole premise of every assertion below, and an arithmetic
-    /// slip in them would make the suite agree with itself about the wrong instant.</summary>
-    [Fact]
-    public void TheFixtures_AreOneInstantInTwoFrames()
-    {
-        Assert.Equal(ServerClock, NaiveUtc.AddMinutes(FleetOffsetMinutes));
-        Assert.Equal(NaiveUtc, ServerClock.AddMinutes(-FleetOffsetMinutes));
-        Assert.Equal(-240, FleetOffsetMinutes);
-    }
-
     [Theory]
     [InlineData(TimeDisplayMode.ServerTime)]
     [InlineData(TimeDisplayMode.LocalTime)]

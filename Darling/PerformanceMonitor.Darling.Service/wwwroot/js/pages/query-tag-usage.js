@@ -24,7 +24,7 @@ import { el, mount, clear, onPageLeave, readTool, readToolWithinKeptHistory, kep
 import { pageRangePicker, windowOfSpec } from "../page-range.js";
 import { plainText } from "../plain-text.js";
 import { relativeSpec } from "../time-range.js";
-import { orderServers, displayNameFor } from "../server-order.js";
+import { distinctLabels, orderServers, displayNameFor } from "../server-order.js";
 
 const DEFAULT_HOURS = 24;
 const FLEET = "";
@@ -53,10 +53,16 @@ export const MANAGE_TAGS_HASH = "#/manage-query-tags";
 /** The page's one line for a store with no query tag: the sentence, with the page that defines one as a link. */
 export function noTagsStrip() {
   return el("div", { class: "strip empty no-tags" }, [
-    "No query tags are defined. Define one in ",
+    "No query tags are defined. Define a tag and a rule in ",
     el("a", { href: MANAGE_TAGS_HASH, text: "Manage Query Tags" }),
     " to see resource use by tag.",
   ]);
+}
+
+/** The read's own sentence for a window with nothing to show (no work at all, or none under the tag), or null. Each section says itself when it was not served. */
+export function nothingLine(data) {
+  const text = String((data && data.message) || "").split("Sections not served:")[0].trim();
+  return text ? emptyStrip(plainText(text)) : null;
 }
 
 /** #8083: whether list_query_tags answered that the store defines no tag: the empty envelope, or a data answer whose tag list is empty. */
@@ -161,10 +167,20 @@ export function untaggedOnly(block) {
     && !!block.untagged && typeof block.untagged === "object" && !!block.total && typeof block.total === "object" && block.total_scope !== "tag_subtree";
 }
 
-/** The one line an untagged-only block draws in place of its table: every measure of the untagged row, which is also the total. */
+/** The one line an untagged-only block draws in place of its table: every measure of the total, which can hold more than the untagged row (#13505). */
 export function untaggedLine(block) {
   const keys = measureKeys(block);
-  return el("div", { class: "muted untagged-only", text: "Nothing here is tagged. The total is all untagged: " + keys.map((k) => measureLabel(k) + " " + fmtFigure(block.untagged[k])).join(", ") + "." });
+  const same = keys.every((k) => block.untagged[k] === block.total[k]);
+  return el("div", { class: "muted untagged-only", text: "Nothing here is tagged. " + (same ? "The total is all untagged: " : "Total: ") + keys.map((k) => measureLabel(k) + " " + fmtFigure(block.total[k])).join(", ") + "." });
+}
+
+/** #13505: what the deadlock figures leave out: the graphs that count in the total only, and a scan that stopped at the ceiling the reply sends. */
+export function deadlockLimits(block, tagPicked) {
+  const lines = [];
+  const n = Number(block.unparsed_graphs);
+  if (n > 0 && !tagPicked) lines.push(fmtInt(n) + (n === 1 ? " deadlock has no readable graph and counts" : " deadlocks have no readable graph and count") + " in the total only.");
+  if (block.scan_truncated === true) lines.push("Only the newest " + fmtInt(block.scan_ceiling) + " deadlocks in the range were read.");
+  return lines.map((text) => el("div", { class: "muted deadlock-limit", text }));
 }
 
 /** "the last 24 hours", "the last 7 days", or "this time range" when the window is not a plain preset. */
@@ -262,7 +278,7 @@ export function sectionCard(section, block, onTag, range = "this time range", se
     parts.push(emptyStrip("The read sent no " + section.title + " section."));
     return el("div", { class: "panel", "data-section": section.name }, parts);
   }
-  if (section.name === "deadlocks") parts.push(el("div", { class: "muted", text: DEADLOCK_NOTE }));
+  if (section.name === "deadlocks") parts.push(el("div", { class: "muted", text: DEADLOCK_NOTE }), ...deadlockLimits(block, !!state.tag));
   const pg = section.name === PG_SECTION.name;
   if (pg) parts.push(el("div", { class: "muted", text: PG_NOTE }));
   /* #12363: the PostgreSQL section's own sentence says why it is empty ("No active session samples in the window."). */
@@ -365,7 +381,7 @@ function serverRows(data) {
 
 function fillServers(sel) {
   clear(sel);
-  const opts = [{ value: FLEET, label: "Fleet" }, ...knownServers.map((r) => ({ value: r.server_name, label: r.display_name || r.server_name }))];
+  const opts = [{ value: FLEET, label: "Fleet" }, ...distinctLabels(knownServers.map((r) => ({ value: r.server_name, label: r.display_name || r.server_name })))];
   if (state.server !== FLEET && !opts.some((o) => o.value === state.server)) opts.push({ value: state.server, label: state.server });
   for (const o of opts) sel.appendChild(el("option", { value: o.value, text: o.label }));
   sel.value = state.server;
@@ -382,7 +398,7 @@ export function renderQueryTagUsage(main) {
   const rangePicker = pageRangePicker({
     read: "get_resource_use_by_tag",
     spec: state.spec,
-    label: "Window",
+    label: "Range",
     onChange: (spec) => {
       state.spec = spec;
       load();
@@ -411,7 +427,7 @@ export function renderQueryTagUsage(main) {
       el("h2", { text: "Query Tag Usage" }),
       el("div", { class: "spacer" }),
       el("label", { class: "range-control" }, [el("span", { text: "Server" }), serverSel]),
-      el("div", { class: "range-control" }, [el("span", { text: "Window" }), rangePicker.node]),
+      el("div", { class: "range-control" }, [el("span", { text: "Range" }), rangePicker.node]),
     ]),
     tagSlot,
     body,
@@ -421,15 +437,17 @@ export function renderQueryTagUsage(main) {
     const ticket = ++loadSeq;
     if (loadAbort) loadAbort.abort();
     const signal = (loadAbort = new AbortController()).signal;
-    mount(
-      tagSlot,
-      state.tag
-        ? el("div", { class: "strip notice tag-subtree-strip" }, [
-            el("span", { text: "Showing " + state.tagLabel + " and its children. " }),
-            el("button", { type: "button", class: "btn small", text: "Show all tags", onClick: clearTag }),
-          ])
-        : []
-    );
+    const showTag = () =>
+      mount(
+        tagSlot,
+        state.tag
+          ? el("div", { class: "strip notice tag-subtree-strip" }, [
+              el("span", { text: "Showing " + state.tagLabel + " and its children. " }),
+              el("button", { type: "button", class: "btn small", text: "Show all tags", onClick: clearTag }),
+            ])
+          : []
+      );
+    showTag();
     mount(body, loadingStrip("Loading query tag usage…"));
     const w = currentWindow();
     /* #8083: the tag list first (a small read). A store with no tag gets the one line and no by-tag read: with nothing to compare, the fleet
@@ -443,6 +461,12 @@ export function renderQueryTagUsage(main) {
       state.tagLabel = "";
       mount(tagSlot, []);
       return mount(body, noTagsStrip());
+    }
+    /* #13505: the picked tag is kept by its id, so its strip takes the path the tag has now. */
+    const picked = state.tag && tagsRes.kind === "data" && Array.isArray(tagsRes.data && tagsRes.data.tags) ? tagsRes.data.tags.find((t) => String(t.tag_id) === state.tag) : null;
+    if (picked && picked.path && picked.path !== state.tagLabel) {
+      state.tagLabel = picked.path;
+      showTag();
     }
     /* #6800: the fleet read is a long read once its history says so, so it can be refused busy while other long reads hold every
        slot. The page says so and asks once more after the Retry-After, instead of showing the refusal as a failure. */
@@ -469,7 +493,7 @@ export function renderQueryTagUsage(main) {
     const cards = sectionCards(sections, openTag, range, knownServers);
     mount(body, [
       kept,
-      noticeStrip("Each section counts from its own source, so sections are not added together: the plan cache and Query Store count the same executions, and procedures overlap both."),
+      nothingLine(data) || noticeStrip("Each table is its own source and is never added to another: the plan cache and Query Store count the same executions."),
       ...cards,
     ]);
   }

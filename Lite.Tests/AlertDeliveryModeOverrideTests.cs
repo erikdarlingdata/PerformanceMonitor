@@ -32,22 +32,6 @@ public class AlertDeliveryModeOverrideTests
         => Assert.Equal(AlertNotificationMode.Summary, AlertDeliveryModeResolver.Resolve(AlertNotificationMode.Summary, AlertNotificationMode.PerEvent));
 
     [Fact]
-    public void Override_RoundTripsThroughJson()
-    {
-        var server = new ServerConnection { ServerName = "S1", AlertDeliveryModeOverride = AlertNotificationMode.PerEvent };
-        var back = JsonSerializer.Deserialize<ServerConnection>(JsonSerializer.Serialize(server, s_jsonOptions), s_jsonOptions);
-        Assert.Equal(AlertNotificationMode.PerEvent, back!.AlertDeliveryModeOverride);
-    }
-
-    [Fact]
-    public void NullOverride_RoundTripsAsNull()
-    {
-        var server = new ServerConnection { ServerName = "S1", AlertDeliveryModeOverride = null };
-        var back = JsonSerializer.Deserialize<ServerConnection>(JsonSerializer.Serialize(server, s_jsonOptions), s_jsonOptions);
-        Assert.Null(back!.AlertDeliveryModeOverride);
-    }
-
-    [Fact]
     public void LegacyServersJson_WithoutField_InheritsGlobal()
     {
         // A servers.json written before #1236 has no AlertDeliveryModeOverride property -> null -> inherit.

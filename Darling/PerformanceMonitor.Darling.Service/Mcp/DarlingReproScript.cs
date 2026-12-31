@@ -74,6 +74,7 @@ internal static class DarlingReproScript
         AND   collection_time = $2
         AND   session_id = $3
         AND   COALESCE(request_id, 0) = $4
+        AND   ($5::text IS NULL OR database_name = $5)
         LIMIT 1
         """;
 
@@ -119,7 +120,7 @@ internal static class DarlingReproScript
     /// <summary>The snapshot's (query_text, isolation, database), or nulls when no such row is stored.
     /// <paramref name="collectionTimeUtc"/> is relabelled Unspecified so it binds as <c>timestamp</c> (#1969).</summary>
     internal static async Task<(string? Text, string? Isolation, string? Database)> ReadSnapshotTextAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime collectionTimeUtc, int sessionId, int requestId, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, DateTime collectionTimeUtc, int sessionId, int requestId, string? databaseName, CancellationToken cancellationToken)
     {
         await using var command = postgres.CreateCommand(SnapshotTextSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
@@ -127,6 +128,7 @@ internal static class DarlingReproScript
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectionTimeUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = sessionId });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = requestId });
+        command.Parameters.Add(new NpgsqlParameter<string?> { TypedValue = string.IsNullOrEmpty(databaseName) ? null : databaseName });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken)) return (null, null, null);
         return (

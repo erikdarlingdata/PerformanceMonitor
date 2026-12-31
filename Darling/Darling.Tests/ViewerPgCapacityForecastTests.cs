@@ -30,15 +30,17 @@ public sealed class ViewerPgCapacityForecastTests
     }
 
     private static PgSeriesForecast Volume(string name, DateTime? date) =>
-        new(name, date is null ? "not_growing" : "dated", name, date, date is null ? null : 12, 1024, 2048, date is null ? null : 10, null);
+        new(name, date is null ? "not_growing" : "dated", date is null ? name : name + " fills on 2027-01-03.", date, date is null ? null : 12, 1024, 2048, date is null ? null : 10, null);
 
     [Fact]
     public void Rows_ShowADateOnlyWhereOneExists()
     {
         var rows = PgCapacityDisplay.Forecast(Result(new PgDiskForecast("dated", "s", [Volume("/data", Date), Volume("/wal", null)], 0)));
 
-        Assert.Equal(["Disk", "Disk", "Transaction IDs", "MultiXacts", "Sequence", "Connections"], rows.Select(r => r.Resource));
-        Assert.Equal("2027-01-03", rows[0].RunsOut);
+        Assert.Equal(["Disk", "Disk", "XIDs", "MultiXacts", "Sequence", "Connections"], rows.Select(r => r.Resource));
+        var day = Date.ToString("d", System.Globalization.CultureInfo.CurrentCulture);
+        Assert.Equal(day, rows[0].RunsOut);
+        Assert.Equal($"/data fills on {day}.", rows[0].Says);
         Assert.Equal(Date, rows[0].DateUtc);
         Assert.Equal("—", rows[1].RunsOut);
         /* A server that freezes normally has days left and no date. */

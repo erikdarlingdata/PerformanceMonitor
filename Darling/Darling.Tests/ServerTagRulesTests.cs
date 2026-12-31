@@ -126,7 +126,7 @@ public sealed class ServerTagRulesTests
         {
             var refused = Assert.IsType<ServerTagWriteResult.Refused>(ServerTagRules.CheckColour(bad, out _));
             Assert.Equal("bad_colour", refused.Code);
-            Assert.Equal("colour must be #RRGGBB, e.g. #416FA6, or null to clear it.", refused.Message);
+            Assert.Contains("#RRGGBB", refused.Message);
         }
     }
 

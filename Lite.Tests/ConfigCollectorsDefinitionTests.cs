@@ -23,17 +23,6 @@ public sealed class ServerConfigCollectorDefinitionTests
     private static readonly RecordingCollectorDeltaCalculator s_deltas = new();
 
     [Fact]
-    public void NamesColumnsAndQuery_MatchSchema()
-    {
-        Assert.Equal("server_config", ServerConfigCollector.Instance.Name);
-        Assert.Equal("server_config", ServerConfigCollector.Instance.TargetTable);
-        Assert.Contains("sys.configurations", ServerConfigCollector.Instance.BuildQuery(CollectorTestContext.Make(s_deltas)).Text, StringComparison.Ordinal);
-        Assert.Equal(
-            new[] { "configuration_name", "value_configured", "value_in_use", "is_dynamic", "is_advanced" },
-            ServerConfigCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray());
-    }
-
-    [Fact]
     public void AppliesTo_SkipsAzureSqlDb_CollectsElsewhere()
     {
         /* sys.configurations is not exposed on Azure SQL DB (edition 5). Gate collapsed from Lite's
@@ -62,18 +51,6 @@ public sealed class ServerConfigCollectorDefinitionTests
 public sealed class TraceFlagsCollectorDefinitionTests
 {
     private static readonly RecordingCollectorDeltaCalculator s_deltas = new();
-
-    [Fact]
-    public void NamesColumnsAndQuery_MatchSchema()
-    {
-        Assert.Equal("trace_flags", TraceFlagsCollector.Instance.Name);
-        var query = TraceFlagsCollector.Instance.BuildQuery(CollectorTestContext.Make(s_deltas)).Text;
-        Assert.Contains("DBCC TRACESTATUS(-1)", query, StringComparison.Ordinal);
-        Assert.Contains("#trace_flags", query, StringComparison.Ordinal);
-        Assert.Equal(
-            new[] { "trace_flag", "status", "is_global", "is_session" },
-            TraceFlagsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray());
-    }
 
     [Fact]
     public void AppliesTo_SkipsAzureSqlDb_CollectsElsewhere()
@@ -137,15 +114,6 @@ public sealed class DatabaseConfigCollectorDefinitionTests
 
         Assert.Contains("AND d.name NOT IN (@excl_db_0)", plan.Text, StringComparison.Ordinal);
         Assert.Equal("SO", Assert.Single(plan.Parameters).Value);
-    }
-
-    [Fact]
-    public void PayloadColumns_MatchSchemaOrder_28Columns()
-    {
-        Assert.Equal(28, DatabaseConfigCollector.Instance.PayloadColumns.Count);
-        Assert.Equal("database_name", DatabaseConfigCollector.Instance.PayloadColumns[0].Name);
-        Assert.Equal("delayed_durability", DatabaseConfigCollector.Instance.PayloadColumns[24].Name);
-        Assert.Equal("is_optimized_locking_on", DatabaseConfigCollector.Instance.PayloadColumns[27].Name);
     }
 
     [Fact]

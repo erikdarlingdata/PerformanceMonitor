@@ -42,7 +42,7 @@ public sealed class DarlingMcpSchemaToolsLiveTests
 
     private static string Iso(DateTime value) => value.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
 
-    private sealed record Store(NpgsqlConnection Connection, NpgsqlDataSource Source);
+    private sealed record Store(NpgsqlConnection Connection, NpgsqlDataSource Source, string ConnectionString);
 
     private static async Task WithStoreAsync(Func<Store, CancellationToken, Task> body)
     {
@@ -58,7 +58,7 @@ public sealed class DarlingMcpSchemaToolsLiveTests
             await PgMigrations.MigrateAsync(connection, ct);
             await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
             await DarlingMcpTestData.RegisterServerAsync(connection, s_serverId, ServerName, ct);
-            await body(new Store(connection, source), ct);
+            await body(new Store(connection, source, scratch.ConnectionString), ct);
             bodySucceeded = true;
         }
         finally
@@ -377,6 +377,46 @@ public sealed class DarlingMcpSchemaToolsLiveTests
         });
     }
 
+    /// <summary>#13456: the indexes alone fill an answer, and paging still reads every column, with the indexes left out counted.</summary>
+    [Fact]
+    public async Task GetObjectDefinition_IndexesFillTheAnswer_EveryColumnIsStillPagedTo()
+    {
+        await WithStoreAsync(async (s, ct) =>
+        {
+            var names = Enumerable.Range(1, 60).Select(i => "Column_" + i.ToString("D2", System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+            var indexes = Enumerable.Range(1, 150)
+                .Select(i => new SchemaIndex(i, "IX_" + i.ToString("D3", System.Globalization.CultureInfo.InvariantCulture), "NONCLUSTERED", false, false, false, names.Take(4).ToArray(), Array.Empty<string>(), null, "NONE", false))
+                .ToList();
+            await Baseline(s, ct, Table(10, "Indexed", names, indexes: indexes));
+
+            var seen = new List<string>();
+            int? offset = 0;
+            while (offset is int from)
+            {
+                var json = await Definition(s, ct, "dbo.Indexed", offset: from);
+                Assert.True(Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes, "a page is under the response budget");
+                var page = await Parse(Task.FromResult(json));
+                Assert.NotEqual(0, page.GetProperty("columns_returned").GetInt32());
+                seen.AddRange(Names(page.GetProperty("columns"), "name"));
+                Assert.True(page.GetProperty("truncated").GetBoolean());
+                Assert.Equal(150, page.GetProperty("index_count").GetInt32());
+                Assert.Equal(150, page.GetProperty("indexes").GetArrayLength() + page.GetProperty("indexes_left_out").GetInt32());
+                Assert.Equal(1, page.GetProperty("constraints_left_out").GetInt32());
+                offset = page.GetProperty("next_column_offset") is { ValueKind: JsonValueKind.Number } next ? next.GetInt32() : null;
+            }
+
+            Assert.Equal(names, seen.ToArray());
+
+            /* The note names the call that lists every index and constraint. */
+            var last = await Parse(Definition(s, ct, "dbo.Indexed", offset: 40));
+            var named = System.Text.RegularExpressions.Regex.Matches(last.GetProperty("budget_note").GetString()!, @"column_offset (\d+)");
+            var without = await Parse(Definition(s, ct, "dbo.Indexed", offset: int.Parse(named[^1].Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)));
+            Assert.Equal(indexes.Select(i => i.Name).ToArray(), Names(without.GetProperty("indexes"), "name").ToArray());
+            Assert.Equal(1, without.GetProperty("constraints").GetArrayLength());
+            Assert.False(without.GetProperty("truncated").GetBoolean());
+        });
+    }
+
     [Fact]
     public async Task GetObjectDefinition_FromSecondary_ResolvesToAgHistory()
     {
@@ -406,6 +446,93 @@ public sealed class DarlingMcpSchemaToolsLiveTests
             var changes = await Parse(DarlingMcpSchemaTools.ReadSchemaChanges(s.Source, "schema-secondary", null, null, 24, null, true, 50, 0, ct));
             Assert.True(changes.GetProperty("resolved_from_ag").GetBoolean());
             Assert.Equal(1, changes.GetProperty("changes_returned").GetInt32());
+        });
+    }
+
+    /// <summary>#13444: of two databases that differ by case alone, the exact spelling answers, in the state rows and in the group sightings.</summary>
+    [Fact]
+    public async Task GetObjectDefinition_NamesThatDifferByCase_TheExactOneAnswers()
+    {
+        await WithStoreAsync(async (s, ct) =>
+        {
+            var lower = Db.ToLowerInvariant();
+            var upper = Db.ToUpperInvariant();
+            foreach (var name in new[] { Db, lower })
+            {
+                var write = Write(new[] { Table(10, "Orders", new[] { "Id", "In_" + name }) }, s_t0, baseline: true, by: "baseline");
+                await SchemaVersionStore.ApplyAsync(s.Connection, write with { DatabaseName = name, NewState = write.NewState with { DatabaseName = name } }, ct);
+            }
+
+            /* The third spelling is only a group's: it is exact there, so the state rows that match ignoring case do not answer. */
+            var agKey = new SchemaHistoryKey(null, Guid.NewGuid(), "SalesAg");
+            var other = ServerIdHelper.GetDeterministicHashCode("schema-primary");
+            var group = Write(new[] { Table(10, "Orders", new[] { "Id", "In_" + upper }) }, s_t0, baseline: true, by: "baseline", key: agKey, server: other);
+            await SchemaVersionStore.ApplyAsync(s.Connection, group with { DatabaseName = upper, NewState = group.NewState with { DatabaseName = upper } }, ct);
+            await DarlingMcpTestData.ExecAsync(
+                s.Connection, ct,
+                "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, group_id) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)), s_serverId, ServerName, "SalesAg", upper, agKey.AgGroupId!.Value.ToString("D"));
+
+            foreach (var name in new[] { Db, lower, upper })
+            {
+                var answer = await Parse(Definition(s, ct, "dbo.Orders", database: name));
+                Assert.Equal(name, answer.GetProperty("database_name").GetString());
+                Assert.Contains("In_" + name, Names(answer.GetProperty("columns"), "name"));
+            }
+        });
+    }
+
+    /// <summary>#13907: a server of a group without a cluster finds the history under the database's id in the group once the primary writes it
+    /// there, also a former primary whose own state still names the group's id. Until then the history under the group's id answers.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Resolve_GroupWhoseIdIsOnlyItsName_FollowsTheHistoryToTheDatabasesId(bool wasPrimary)
+    {
+        await WithStoreAsync(async (s, ct) =>
+        {
+            var secondary = ServerIdHelper.GetDeterministicHashCode("schema-secondary");
+            var hash = Guid.Parse("E4C24E50-B99A-4E5B-2E43-5AE8604A0E56");
+            var (older, current) = (Guid.NewGuid(), Guid.NewGuid());
+            await DarlingMcpTestData.ExecAsync(
+                s.Connection, ct,
+                "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, group_id) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)), secondary, "schema-secondary", "AGX", Db, hash.ToString("D"));
+
+            await SchemaCaptureStateStore.SaveAsync(s.Connection, new SchemaCaptureStateRow { ServerId = secondary, DatabaseName = string.Empty, LastSeenInScopeAt = s_t0 }, ct);
+            if (wasPrimary)
+            {
+                await SchemaCaptureStateStore.SaveAsync(
+                    s.Connection, new SchemaCaptureStateRow { ServerId = secondary, DatabaseName = Db, HistoryAgGroupId = hash, WasPrimary = true, LastSeenInScopeAt = s_t0 }, ct);
+            }
+
+            async Task<Guid?> GroupAsync() =>
+                Assert.Single((await SchemaHistoryKeyResolver.ResolveAsync(s.Connection, secondary, Db, DateTime.UtcNow, ct)).Keys).AgGroupId;
+
+            Task WriteAsync(Guid group) => SchemaVersionStore.ApplyAsync(
+                s.Connection, Write(new[] { Table(10, "Orders", new[] { "Id" }) }, s_t0, baseline: true, by: "baseline", key: new SchemaHistoryKey(null, group, "AGX")), ct);
+
+            await WriteAsync(hash);
+            Assert.Equal(hash, await GroupAsync());
+
+            foreach (var (id, hoursAgo) in new[] { (older, 30), (current, 1) })
+            {
+                await DarlingMcpTestData.ExecAsync(
+                    s.Connection, ct,
+                    "INSERT INTO collect.database_protection (collection_id, collection_time, server_id, server_name, database_name, group_database_id) VALUES ($1,$2,$3,$4,$5,$6)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(-hoursAgo)), secondary, "schema-secondary", Db, id);
+            }
+
+            Assert.Equal(hash, await GroupAsync());
+
+            await WriteAsync(current);
+            Assert.Equal(current, await GroupAsync());
+            var all = await SchemaHistoryKeyResolver.ResolveAsync(s.Connection, secondary, null, DateTime.UtcNow, ct);
+            Assert.Equal(new Guid?[] { null, current }, all.Keys.Select(k => k.AgGroupId));
+
+            /* A database with no history at all, such as an empty one, does not bring the group's id back. */
+            await DarlingMcpTestData.ExecAsync(s.Connection, ct, "UPDATE collect.schema_objects SET database_name = 'Another'");
+            Assert.Equal(current, await GroupAsync());
         });
     }
 
@@ -449,6 +576,35 @@ public sealed class DarlingMcpSchemaToolsLiveTests
 
             using var ambiguous = JsonDocument.Parse(await Definition(s, ct, "dbo.ORDERS"));
             Assert.Contains("more than one object", ambiguous.RootElement.ToString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13608: two databases that differ by case alone. The exact name wins, also when only the group's rows hold it, and a name that
+    /// matches neither exactly still finds the tracked one.</summary>
+    [Fact]
+    public async Task GetObjectDefinition_DatabasesDifferingOnlyByCase_PrefersTheExactName()
+    {
+        await WithStoreAsync(async (s, ct) =>
+        {
+            await SchemaCaptureStateStore.SaveAsync(s.Connection, new SchemaCaptureStateRow { ServerId = s_serverId, DatabaseName = "SALESDB", HistoryServerId = s_serverId, LastSeenInScopeAt = s_t0 }, ct);
+
+            var group = Guid.NewGuid();
+            await DarlingMcpTestData.ExecAsync(
+                s.Connection, ct,
+                "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, group_id) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)), s_serverId, ServerName, "SalesAg", "salesdb", group.ToString("D"));
+            await Baseline(s, ct, Table(10, "Orders", new[] { "Id" }));
+
+            async Task<(string? Database, Guid? Group)> ResolveAsync(string name)
+            {
+                var found = await SchemaHistoryKeyResolver.ResolveAsync(s.Connection, s_serverId, name, DateTime.UtcNow, ct);
+                return (found.Database, found.Keys[0].AgGroupId);
+            }
+
+            Assert.Equal((Db, null), await ResolveAsync(Db));
+            Assert.Equal(("SALESDB", null), await ResolveAsync("SALESDB"));
+            Assert.Equal(("salesdb", group), await ResolveAsync("salesdb"));
+            Assert.Null((await ResolveAsync("SalesDB")).Group);
         });
     }
 
@@ -858,7 +1014,7 @@ public sealed class DarlingMcpSchemaToolsLiveTests
     }
 
     [Fact]
-    public async Task OnAPostgreSqlTarget_EveryToolAnswersNotCollected_WithoutSendingAnyoneToEnableTheCollector()
+    public async Task OnAPostgreSqlTarget_TheDefinitionReadsAnswerNotCollected_WithoutSendingAnyoneToEnableTheCollector()
     {
         await WithStoreAsync(async (s, ct) =>
         {
@@ -866,7 +1022,6 @@ public sealed class DarlingMcpSchemaToolsLiveTests
             foreach (var json in new[]
             {
                 await Definition(s, ct, "dbo.Orders"),
-                await Changes(s, ct),
                 await Find(s, ct, prefix: "Ord"),
             })
             {
@@ -979,6 +1134,38 @@ public sealed class DarlingMcpSchemaToolsLiveTests
     /* #8798: column selectivity beside the definition, over rows the column_stats collector's own store writers produced. */
 
     private static readonly DateTime s_statsRead = DateTime.UtcNow.AddHours(-1);
+
+    /// <summary>#13139: the reads after the history read never wait for its connection. On a pool of one that wait would lose the schedule (the
+    /// collector then reads as a missing grant) and the column selectivity.</summary>
+    [Fact]
+    public async Task OnAPoolOfOneConnection_AMissSaysWhy_AndADefinitionKeepsItsSelectivity()
+    {
+        await WithStoreAsync(async (s, ct) =>
+        {
+            await Baseline(s, ct, Table(10, "Orders", new[] { "Id" }));
+            await EnableSelectivityAsync(s, ct);
+            await ColumnStatsStore.ReplaceStatisticsAsync(
+                s.Connection, s_serverId, K(s_key), Db, new[] { StatEntry(10, 1, "Orders", "PK_Orders", new[] { "Id" }, new[] { 0.001 }) }, s_statsRead, ct);
+            await SeedRunAsync(s, ct, s_key, null);
+            await ColumnStatsStore.SaveStateAsync(s.Connection, new ColumnStatsStateRow(s_serverId, Db, K(s_key), null, s_statsRead.AddMinutes(1), s_statsRead.AddMinutes(1)), ct);
+            await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(s.ConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 15 }.ConnectionString);
+            var one = s with { Source = source };
+
+            var definition = await Parse(Definition(one, ct, "dbo.Orders"));
+            Assert.Equal("current", definition.GetProperty("selectivity_status").GetString());
+
+            var listed = await Parse(Changes(one, ct, baseline: true));
+            Assert.Equal(1, listed.GetProperty("changes_returned").GetInt32());
+
+            await DarlingMcpTestData.ExecAsync(s.Connection, ct, "UPDATE config.config_collector_schedules SET enabled = false WHERE collector_name = 'schema_objects'");
+            await SchemaCaptureStateStore.SaveAsync(
+                s.Connection, new SchemaCaptureStateRow { ServerId = s_serverId, LastSeenInScopeAt = DateTime.UtcNow, SessionCreateTime = s_t0 }, ct);
+            await SchemaCaptureStateStore.ClearSessionAsync(s.Connection, s_serverId, DateTime.UtcNow, ct);
+
+            using var miss = JsonDocument.Parse(await Changes(one, ct));
+            Assert.Equal("not_collected", miss.RootElement.GetProperty("status").GetString());
+        });
+    }
 
     private static string K(SchemaHistoryKey key) => PerformanceMonitor.Darling.Service.DarlingSchemaCapture.KeyText(key);
 
@@ -1207,6 +1394,31 @@ public sealed class DarlingMcpSchemaToolsLiveTests
             Assert.Contains("GRANT SELECT", named.GetProperty("selectivity_note").GetString(), StringComparison.Ordinal);
             Assert.Contains("[SalesDb]", named.GetProperty("selectivity_note").GetString(), StringComparison.Ordinal);
             Assert.Contains("9485", named.GetProperty("selectivity_note").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13442: after a run that did not finish, the stored numbers stay, but they are not called current and the time is the last full read's.</summary>
+    [Fact]
+    public async Task AnUnfinishedRefresh_IsNotCurrent_AndGivesTheLastFullRead()
+    {
+        await WithStoreAsync(async (s, ct) =>
+        {
+            await Baseline(s, ct, Table(10, "Orders", new[] { "Id" }));
+            await EnableSelectivityAsync(s, ct);
+            await ColumnStatsStore.ReplaceStatisticsAsync(
+                s.Connection, s_serverId, K(s_key), Db, new[] { StatEntry(10, 1, "Orders", "PK_Orders", new[] { "Id" }, new[] { 0.001 }) }, s_statsRead, ct);
+            var fullRead = s_statsRead.AddMinutes(1);
+            await SeedRunAsync(s, ct, s_key, null);
+            await SeedRunAsync(s, ct, s_key, null, at: fullRead.AddHours(1));
+            await DarlingMcpTestData.ExecAsync(
+                s.Connection, ct, "UPDATE collect.column_stats_runs SET complete = false WHERE collection_time = $1", DarlingMcpTestData.Naive(fullRead.AddHours(1)));
+            await ColumnStatsStore.SaveStateAsync(s.Connection, new ColumnStatsStateRow(s_serverId, Db, K(s_key), null, fullRead.AddHours(1), fullRead), ct);
+
+            var answer = await Parse(Definition(s, ct, "dbo.Orders"));
+
+            Assert.Equal("unfinished", answer.GetProperty("selectivity_status").GetString());
+            Assert.Equal(fullRead, answer.GetProperty("selectivity_checked_at").GetDateTime().ToUniversalTime(), TimeSpan.FromMilliseconds(1));
+            Assert.Equal(JsonValueKind.Object, answer.GetProperty("columns")[0].GetProperty("selectivity").ValueKind);
         });
     }
 

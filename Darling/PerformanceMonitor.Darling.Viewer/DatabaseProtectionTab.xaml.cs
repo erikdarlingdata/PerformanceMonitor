@@ -28,6 +28,9 @@ public partial class DatabaseProtectionTab : UserControl
     private readonly ScopedLoadGenerations _loads = new();
     private bool _binding;
 
+    /// <summary>The server whose figures are on screen (#13501).</summary>
+    internal PerformanceMonitor.Ui.ShownServer Shown { get; } = new();
+
     /// <summary>Raised with a short status message on load outcomes so the shell can show it.</summary>
     public event Action<string>? StatusChanged;
 
@@ -93,6 +96,7 @@ public partial class DatabaseProtectionTab : UserControl
             if (_loads.Superseded(nameof(LoadAsync), gen)) return;
 
             Show(read);
+            Shown.Read(server.ServerId);
             LastRefreshedIndicator.Text = "Last refreshed " + ViewerTimeHelper.RefreshedStamp();
             StatusChanged?.Invoke($"database protection: refreshed {ViewerTimeHelper.RefreshedStamp()}");
         }
@@ -100,12 +104,28 @@ public partial class DatabaseProtectionTab : UserControl
         {
             if (_loads.Superseded(nameof(LoadAsync), gen)) return;
 
+            ShowFailedRead(server);
+
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
             StatusChanged?.Invoke(ViewerRefreshFailure.Report("Database Protection", timer, ex));
         }
     }
 
-    private void Show(ViewerDatabaseProtectionRead? read)
+    /// <summary>Another server's figures are emptied, this server's own stay with a note.</summary>
+    private void ShowFailedRead(DarlingServer server)
+    {
+        if (!Shown.MustEmpty(server.ServerId))
+        {
+            LastRefreshedIndicator.Text = PerformanceMonitor.Ui.ShownServer.WithKeptNote(LastRefreshedIndicator.Text);
+            return;
+        }
+
+        Show(null);
+        PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, PerformanceMonitor.Ui.ShownServer.EmptiedText, null);
+        LastRefreshedIndicator.Text = "";
+    }
+
+    internal void Show(ViewerDatabaseProtectionRead? read)
     {
         if (read is null)
         {
@@ -119,7 +139,12 @@ public partial class DatabaseProtectionTab : UserControl
             return;
         }
 
+        PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, "", null); // takes the last read's tooltip off
         StatusLine.Text = ViewerDatabaseProtectionText.StatusLine(read);
+        if ((read.ShortMessage ?? read.Message) is { } brief)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, brief, read.ShortMessage is null ? null : read.Message);
+        }
         var errorLogNote = read.HasCapture ? ViewerDatabaseProtectionText.ErrorLogNote(read) : null;
         ErrorLogLine.Text = errorLogNote is null ? "" : "Error log: " + errorLogNote;
         ErrorLogLine.Visibility = errorLogNote is null ? Visibility.Collapsed : Visibility.Visible;
@@ -127,7 +152,7 @@ public partial class DatabaseProtectionTab : UserControl
         DatabasesDataGrid.ItemsSource = rows;
         PlatformColumn.Visibility = ViewerDatabaseProtectionText.ShowsPlatformColumn(rows) ? Visibility.Visible : Visibility.Collapsed;
         CheckDbOptionsColumn.Visibility = rows.Any(r => r.CheckDbOptions.Length > 0) ? Visibility.Visible : Visibility.Collapsed;
-        EmptyMessage.Text = ViewerDatabaseProtectionText.EmptyText(read);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(EmptyMessage, ViewerDatabaseProtectionText.EmptyText(read));
         EmptyMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 

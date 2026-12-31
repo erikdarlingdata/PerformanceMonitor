@@ -25,7 +25,7 @@ namespace PerformanceMonitor.Collectors;
 /// DISTINCT, immediate), then attached partition index, constraint, replica identity, lowest name. <c>droppable</c> is false
 /// when a redundant index backs a constraint or a foreign key target, is the replica identity, or is unique while the keeper is
 /// not, differs in NULLS NOT DISTINCT or is only deferred.</para>
-/// <para>Partition FK clones (<c>conparentid</c>, PG11+) are left out. Only valid indexes count. Scan counts come from
+/// <para>Partition FK clones (<c>conparentid</c>, PG11+) and tables that an extension owns are left out. Only valid indexes count. Scan counts come from
 /// <c>pg_index_usage_stats</c> at read time.</para>
 /// </summary>
 public sealed class PgIndexGapsCollector : PostgresCollectorDefinitionBase<PgIndexGapsCollector.Row>
@@ -133,6 +133,7 @@ WITH idx AS
     AND   n.nspname NOT IN ('pg_catalog', 'information_schema')
     AND   n.nspname NOT LIKE 'pg\_toast%'
     AND   t.relpersistence <> 't'
+    {PgExtensionMembers.TableTIsNotOwned}
 ),
 ranked AS
 (
@@ -247,6 +248,7 @@ WHERE con.contype = 'f'
 AND   n.nspname NOT IN ('pg_catalog', 'information_schema')
 AND   n.nspname NOT LIKE 'pg\_toast%'
 AND   t.relpersistence <> 't'
+{PgExtensionMembers.TableTIsNotOwned}
 AND   NOT EXISTS
       (
           SELECT 1

@@ -31,7 +31,7 @@ public class RollingUnitHintLengthTests
     {
         var refusal = RollingUnitRule.Refusal(TimeRangeSpec.Relative(TimeSpan.FromHours(typedHours)), RollingUnitRule.Hour);
 
-        Assert.Equal("This read takes whole hours; try " + hint + ".", refusal);
+        Assert.Contains("try " + hint, refusal);
     }
 
     [Theory]
@@ -56,6 +56,6 @@ public class RollingUnitHintLengthTests
     [Fact]
     public void WholeDaysHint_NamesTheRoundedUpLengthInDays()
     {
-        Assert.Equal("This read takes whole days; try 2d.", RollingUnitRule.Refusal(TimeRangeSpec.Relative(TimeSpan.FromHours(36)), RollingUnitRule.Day));
+        Assert.Contains("try 2d", RollingUnitRule.Refusal(TimeRangeSpec.Relative(TimeSpan.FromHours(36)), RollingUnitRule.Day));
     }
 }

@@ -384,6 +384,18 @@ public sealed class PgTargetBlockingTests
     /* ───────────────────────── the advice ───────────────────────── */
 
     [Fact]
+    public void TheChainAdvice_ForAHeadWithPidZero_NamesThePreparedTransactionAndItsCommands()
+    {
+        var head = Chain(400_000, headIdle: false, headPid: 0);
+        new FactScorer().ScoreAll([head]);
+        var block = PgTargetAdvice.Compose(PgTargetFactKeys.BlockingChain, Lookup(head))!;
+
+        Assert.Contains("prepared transaction", block.Headline, StringComparison.Ordinal);
+        Assert.Contains("pg_prepared_xacts", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("ROLLBACK PREPARED", block.Remediation, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TheChainAdvice_NamesTheHeadByStateAndCount_StatesTheSampleCaveat_AndSwitchesTheRemedyOnTheHeadsState()
     {
         var idleHead = Chain(400_000, headIdle: true, headPid: 9000, headBlocked: 720, headCaptures: 240, recurringHeadCaptures: 240,
@@ -1373,6 +1385,8 @@ VALUES ($1, $2, $3, $4, $5, 'lock_wait', 'LOG', '00000', 'appdb', 'app', 'web',
                 read.Parameters.AddWithValue(ServerId);
                 read.Parameters.AddWithValue(start);
                 read.Parameters.AddWithValue(end);
+                read.Parameters.AddWithValue(PgTargetFactCollector.LostLogLinesPatterns);
+                read.Parameters.AddWithValue(PgTargetFactCollector.LogReadBehindPatterns);
                 using var reader = await read.ExecuteReaderAsync(ct);
                 Assert.True(await reader.ReadAsync(ct));
                 shapes.Add(new LockWaitShape(

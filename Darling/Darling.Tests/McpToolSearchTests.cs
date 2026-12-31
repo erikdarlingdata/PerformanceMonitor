@@ -138,6 +138,9 @@ public sealed class McpToolSearchTests
 
         using var exact = Answer(served, "probe", "names", 7);
         Assert.Equal(7, NamesOf(exact).Length);
+
+        /* #13734: any word matches, so more words can only find more tools. */
+        Assert.DoesNotContain(Notes(exact), n => n.Contains("Add words", StringComparison.Ordinal));
     }
 
     [Theory]

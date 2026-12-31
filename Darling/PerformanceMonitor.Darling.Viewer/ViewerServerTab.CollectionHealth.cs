@@ -31,6 +31,9 @@ public partial class ViewerServerTab
 {
     private ChartHoverHelper? _collectorDurationHover;
 
+    /// <summary>#13585: the rows the last load listed for collectors with a run time and no run in the window.</summary>
+    private List<CollectorHealthRow> _noRunRows = [];
+
     /// <summary>
     /// Applies the shared chrome to the Duration Trends chart and wires its hover, before its first load so it does not flash white.
     /// </summary>
@@ -44,7 +47,7 @@ public partial class ViewerServerTab
     /// <summary>
     /// Collection Health load: the 7-day health aggregate, the collection log and the Duration Trends buckets (#4966) read
     /// concurrently, each grid through its filter manager's UpdateData so column filters survive. The chart's read is wrapped
-    /// (<see cref="ReadOrEmptyAsync{T}"/>) so its failure blanks the chart only. What draws, and in which order, is
+    /// (<see cref="ReadOrNullAsync{T}"/>) so its failure costs the chart only, which then says so. What draws, and in which order, is
     /// <see cref="ShowCollectionHealthAsync"/>.
     /// </summary>
     private async Task LoadHealthAsync(ViewerLoadTimer? timer = null)
@@ -54,19 +57,20 @@ public partial class ViewerServerTab
            settable window EXACTLY — a preset or a custom From/To — via GetWindowUtc(), matching the Wait
            Stats / Blocking tabs (the old GetWindowHoursBack() rounded a custom range to a now-relative span). */
         var (startUtc, endUtc) = GetWindowUtc();
+        /* #13502: a finished collector run or purge reloads beside the tab's own refresh, so the older load stops after each read. */
+        var gen = _loads.Claim(nameof(LoadHealthAsync));
         using var readFanOut = ViewerReadFanOut.Of(6);
         var healthTask = _dataService.GetCollectionHealthAsync(_server.ServerId);
         var dataStartTask = _dataService.GetCollectionLogDataStartAsync(_server.ServerId, startUtc, endUtc);
         var logTask = _dataService.GetRecentCollectionLogAsync(_server.ServerId, startUtc, endUtc);
         /* The chart's own read (#4966): the grid's page ends at the 500th newest run, and this chart's axis spans the range. It has no
-           row cap, so over a wide range on a busy store it is the read likeliest to time out, and it feeds the chart alone: wrapped as
-           Lite wraps a read (SafeQueryAsync), its failure is logged and blanks the chart, where a bare one would fail the join below
-           and leave both grids, the note and the caveats undrawn. */
-        var durationTask = ReadOrEmptyAsync(() => _dataService.GetCollectorDurationTrendAsync(_server.ServerId, startUtc, endUtc), "Collection Health duration chart");
-        var caveatsTask = _dataService.GetCollectionCaveatsAsync(_server.ServerId);
+           row cap, so over a wide range on a busy store it is the read likeliest to time out. It feeds the chart alone, so its failure
+           is logged and said on the chart. */
+        var durationTask = ReadOrNullAsync(() => _dataService.GetCollectorDurationTrendAsync(_server.ServerId, startUtc, endUtc), "Collection Health duration chart");
+        var caveatsTask = ExplainOrAsync<List<CollectionCaveatRow>?>(_dataService.GetCollectionCaveatsAsync(_server.ServerId)!, null, "Collection Health analysis caveats");
         /* #8913: the extensions this Aurora engine does not offer ride the same width as the other reads, so the gate below never waits on a read of its own. Other engines have nothing to ask. */
         var notOfferedTask = MonitoredEngineKind.IsAurora(_server.EngineKind)
-            ? _dataService.GetExtensionsNotOfferedAsync(_server.ServerId)
+            ? ExplainOrAsync(_dataService.GetExtensionsNotOfferedAsync(_server.ServerId), _extensionsNotOffered, "Extensions not offered")
             : Task.FromResult<System.Collections.Generic.IReadOnlyCollection<string>?>(_extensionsNotOffered);
         /* #8549: each read is booked by name (Track hands the task back unchanged), so a slow Collection Health says which read it was. */
         _ = timer?.Track("health summary read", healthTask);
@@ -74,39 +78,101 @@ public partial class ViewerServerTab
         _ = timer?.Track("collection log read", logTask);
         _ = timer?.Track("duration trend read", durationTask);
         _ = timer?.Track("caveats read", caveatsTask);
-        await AwaitReadWatchingProbeAsync(Task.WhenAll(healthTask, logTask, durationTask, caveatsTask, notOfferedTask), dataStartTask, "Collection Log");
+        await LoadParts.SettleAsync(AwaitReadWatchingProbeAsync(Task.WhenAll(healthTask, logTask, durationTask, caveatsTask, notOfferedTask), dataStartTask, "Collection Log"));
 
         /* The reads are done: end the declared width here, before the data-start note below awaits its probe (#4966), so that
            await is not priced against contention that has already finished. */
         readFanOut.Release();
 
+        if (_loads.Superseded(nameof(LoadHealthAsync), gen))
+        {
+            return;
+        }
+
         _extensionsNotOffered = notOfferedTask.Result;
         /* #12027: a PostgreSQL target's stored role is one keyed row, read on its own after the width above ends, so it adds no lane to the reads priced there. */
-        var roleTask = ReadPostgresRoleAsync();
+        var roleTask = ReadPostgresGateFactsAsync();
         _ = timer?.Track("postgres role read", roleTask);
-        _postgresIsInRecovery = await roleTask;
+        var role = await roleTask;
+        if (_loads.Superseded(nameof(LoadHealthAsync), gen))
+        {
+            return;
+        }
 
-        ApplyEngineGate(
-            healthTask.Result, _server.DisplayName, _server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0,
-            _server.PostgresMajorVersion ?? 0, _postgresIsInRecovery);
+        (_postgresIsInRecovery, _collectorAddresses) = role;
+        var parts = new LoadParts(this, timer, "Collection Health");
+        var health = parts.Answered(healthTask, "health summary read", CollectionHealthGrid) ? healthTask.Result : null;
+        var log = parts.Answered(logTask, "collection log read", CollectionLogGrid, CollectionLogTruncationBanner) ? logTask.Result : null;
+        if (health is not null)
+        {
+            ApplyEngineGate(
+                health, _server.DisplayName, _server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0,
+                _server.PostgresMajorVersion ?? 0, _postgresIsInRecovery, _collectorAddresses);
+            /* #13585: the last load's rows with no run stay until the run time read below replaces them, so they do not blink. */
+            health.AddRange(_noRunRows.Where(r => health.All(h => h.CollectorName != r.CollectorName)).ToList());
+        }
+
+        /* ReadOrNullAsync lets a cancelled read through, and one of a load that still runs is a timeout: the chart says it failed. */
         await ShowCollectionHealthAsync(
-            healthTask.Result, logTask.Result, durationTask.Result, caveatsTask.Result, dataStartTask, startUtc, CollectionLogTruncationBanner,
-            _collectionHealthFilterMgr!.UpdateData, _collectionLogFilterMgr!.UpdateData, RenderCollectorDurationChart, ShowCollectionCaveats);
+            health, log, durationTask.IsCompletedSuccessfully ? durationTask.Result : null, caveatsTask.Result, dataStartTask, startUtc, CollectionLogTruncationBanner,
+            _collectionHealthFilterMgr!.UpdateData, _collectionLogFilterMgr!.UpdateData, RenderCollectorDurationChart, ShowCollectionCaveats,
+            superseded: () => _loads.Superseded(nameof(LoadHealthAsync), gen));
+        if (_loads.Superseded(nameof(LoadHealthAsync), gen))
+        {
+            return;
+        }
 
+        /* A failed health read knows no connection failures, so the earlier line goes. */
+        ShowConnectionFailures(health ?? []);
+        parts.Finish();
         ShowServerConnectionState();
-        ShowConnectionFailures(healthTask.Result);
+        AskAlertReadsOnce();
+        if (health is not null)
+        {
+            CollapseEmptyCollectorColumns(health, runTimesRead: false);
+            /* #12805: the columns the grid shows beside its first rows, read once those are drawn. A failed read leaves them blank. */
+            await Timed(timer, "collector cost read", _dataService.ApplyCollectorCostAsync(_server.ServerId, health));
+            await Timed(timer, "collector run time read", _dataService.ApplyCollectorRunTimesAsync(_server.ServerId, health));
+            if (_loads.Superseded(nameof(LoadHealthAsync), gen))
+            {
+                return;
+            }
+
+            _noRunRows = health.Where(r => r.NoRunInWindow).ToList();
+            _collectionHealthFilterMgr!.UpdateData(health);
+            CollapseEmptyCollectorColumns(health, runTimesRead: true);
+        }
+
         /* #8549: the two reads that follow the join are store reads too, so they are named rather than counted as client work. */
-        await Timed(timer, "skipped slots read", ShowSkippedCyclesAsync());
-        await Timed(timer, "sweep pressure read", ShowSweepPressureAsync());
+        await Timed(timer, "skipped slots read", ShowSkippedCyclesAsync(gen));
+        await Timed(timer, "sweep pressure read", ShowSweepPressureAsync(gen));
+    }
+
+    /// <summary>#12805: Run at, Next run, Run time, Recovered and Read source are hidden while no row fills them, as the web's <c>hideWhenEmpty</c> columns are.
+    /// Before the run times are read, their columns keep the last refresh's state, so they do not blink on every refresh.</summary>
+    private void CollapseEmptyCollectorColumns(IReadOnlyCollection<CollectorHealthRow> rows, bool runTimesRead)
+    {
+        if (runTimesRead)
+        {
+            CollectorRunAtColumn.Visibility = rows.Any(r => r.RunAt is not null) ? Visibility.Visible : Visibility.Collapsed;
+            CollectorNextRunColumn.Visibility = rows.Any(r => r.NextRunUtc is not null) ? Visibility.Visible : Visibility.Collapsed;
+            CollectorRunTimeNoteColumn.Visibility = rows.Any(r => r.SkippedDayNote is not null) ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        CollectorRecoveredColumn.Visibility = rows.Any(r => !string.IsNullOrEmpty(r.RecoveredNote)) ? Visibility.Visible : Visibility.Collapsed;
+        CollectorReadSourceColumn.Visibility = rows.Any(r => !string.IsNullOrEmpty(r.ReadSource)) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>The PostgreSQL role the store holds for this server (<c>servers.is_in_recovery</c>), read with each Collection Health load. Null until read, for a server no connect has reported a role for, and when the read fails, which makes no claim (#12027).</summary>
     private bool? _postgresIsInRecovery;
 
-    /// <summary>#12027: the stored role of a PostgreSQL target, which a failover changes. Null for any other engine, for a role no connect has reported, and when the read fails, so none of them makes a claim.</summary>
-    private Task<bool?> ReadPostgresRoleAsync() =>
-        PostgresRoleReadOverride is { } read ? read()
-        : _server.IsPostgres ? _dataService.GetPostgresIsInRecoveryAsync(_server.ServerId) : Task.FromResult<bool?>(null);
+    /// <summary>The optional addresses the store holds for this server (#12875), read with the role. Null until read and when the read fails, which makes no claim.</summary>
+    private CollectorAddresses? _collectorAddresses;
+
+    /// <summary>#12027: the stored role and addresses, which a failover or a settings edit changes. The role is null on SQL Server, for a role no connect has reported, and when the read fails, so none of them makes a claim.</summary>
+    private async Task<(bool? IsInRecovery, CollectorAddresses? Addresses)> ReadPostgresGateFactsAsync() =>
+        PostgresRoleReadOverride is { } read ? (await read(), null)
+        : await _dataService.GetPostgresGateFactsAsync(_server.ServerId);
 
     /// <summary>A test's stand-in for the stored role read, so a test sets the role a load sees; null in the product.</summary>
     internal Func<Task<bool?>>? PostgresRoleReadOverride { get; set; }
@@ -125,7 +191,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>The web's tooltip for "Run all collectors now" while the server is unreachable (collector-run.js OFFLINE_TIP).</summary>
-    internal const string OfflineRunTip = "This server is offline: the service has no connection to it, so a collector run would be skipped. Collection resumes on its own when the server is reachable again.";
+    internal const string OfflineRunTip = "This server is offline, so collector runs are skipped until it is reachable again.";
 
     /// <summary>
     /// #7590: while the service's connect to this server has failed, the tab says collection is waiting on the connection and
@@ -179,9 +245,10 @@ public partial class ViewerServerTab
     /// </summary>
     internal static void ApplyEngineGate(
         List<CollectorHealthRow> health, string serverName, int engineEdition, string? engineKind, AwsRdsKind awsRdsKind,
-        System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0, int postgresMajorVersion = 0, bool? postgresIsInRecovery = null)
+        System.Collections.Generic.IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0, int postgresMajorVersion = 0, bool? postgresIsInRecovery = null,
+        CollectorAddresses? addresses = null)
     {
-        var gated = FleetEngineGatedCollectors.For(engineEdition, engineKind, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
+        var gated = FleetEngineGatedCollectors.For(engineEdition, engineKind, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery, addresses);
         if (gated.Count == 0)
         {
             return;
@@ -192,7 +259,9 @@ public partial class ViewerServerTab
             if (gated.Contains(row.CollectorName))
             {
                 row.EngineGated = true;
-                row.EngineNotCollectedMessage = CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, row.CollectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
+                row.EngineNotCollectedMessage = GooglePostgresCloudGap.Message(serverName, engineKind, row.CollectorName)
+                    ?? CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, row.CollectorName, awsRdsKind, extensionsNotOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery)
+                    ?? CollectorAddresses.MissingMessage(serverName, engineKind, row.CollectorName, addresses);
             }
         }
     }
@@ -201,13 +270,14 @@ public partial class ViewerServerTab
     /// #6384: the Sweep Pressure and Heaviest Collectors panels. Its own read after the tab has drawn, so its failure costs
     /// these two panels alone (they say "could not be completed", not the all-clear). A cancellation still throws.
     /// </summary>
-    private async Task ShowSweepPressureAsync()
+    private async Task ShowSweepPressureAsync(int gen)
     {
         try
         {
             /* #6912: the same gate get_collection_health leaves the gated collectors' runs out with, so the panel and the tool name the same peak collector. */
-            var engineGated = FleetEngineGatedCollectors.For(_server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0, _server.PostgresMajorVersion ?? 0, _postgresIsInRecovery);
-            ShowSweepPressure(await _dataService.GetSweepPressureAsync(_server.ServerId, engineGated: engineGated));
+            var engineGated = FleetEngineGatedCollectors.For(_server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0, _server.PostgresMajorVersion ?? 0, _postgresIsInRecovery, _collectorAddresses);
+            var report = await _dataService.GetSweepPressureAsync(_server.ServerId, engineGated: engineGated);
+            if (!_loads.Superseded(nameof(LoadHealthAsync), gen)) ShowSweepPressure(report);
         }
         catch (OperationCanceledException)
         {
@@ -216,7 +286,7 @@ public partial class ViewerServerTab
         catch (Exception ex)
         {
             ViewerLogger.Warn("Collection Health", $"Sweep pressure read failed: {ex.Message}");
-            ShowSweepPressure(null, SweepPressurePanel.Unreadable);
+            if (!_loads.Superseded(nameof(LoadHealthAsync), gen)) ShowSweepPressure(null, SweepPressurePanel.Unreadable);
         }
     }
 
@@ -237,7 +307,7 @@ public partial class ViewerServerTab
         }
 
         SweepPressureStatsGrid.ItemsSource = SweepPressurePanel.StatRows(report.Pressure);
-        var rows = SweepPressurePanel.GridRows(report);
+        var rows = SweepPressurePanel.GridRows(report.Heaviest);
         HeaviestCollectorsGrid.ItemsSource = rows;
         SweepPressureNoDataMessage.Text = SweepPressurePanel.NoTimings;
         SweepPressureNoDataMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -247,11 +317,12 @@ public partial class ViewerServerTab
     /// #5735: the skipped-slot line above the sub-tabs. Its own read after the tab has drawn, so its failure costs the line alone
     /// ("could not be read", not the all-clear). A cancellation still throws.
     /// </summary>
-    private async Task ShowSkippedCyclesAsync()
+    private async Task ShowSkippedCyclesAsync(int gen)
     {
         try
         {
-            SkippedCyclesLine.Text = SkippedCycleLine.Format(await _dataService.GetSkippedCycleSummaryAsync(_server.ServerId));
+            var summary = await _dataService.GetSkippedCycleSummaryAsync(_server.ServerId);
+            if (!_loads.Superseded(nameof(LoadHealthAsync), gen)) SkippedCyclesLine.Text = SkippedCycleLine.Format(summary);
         }
         catch (OperationCanceledException)
         {
@@ -260,7 +331,7 @@ public partial class ViewerServerTab
         catch (Exception ex)
         {
             ViewerLogger.Warn("Collection Health", $"Skipped collection slots read failed: {ex.Message}");
-            SkippedCyclesLine.Text = SkippedCycleLine.Unreadable;
+            if (!_loads.Superseded(nameof(LoadHealthAsync), gen)) SkippedCyclesLine.Text = SkippedCycleLine.Unreadable;
         }
     }
 
@@ -268,10 +339,10 @@ public partial class ViewerServerTab
     /// Draws the reads (#4966): grids, chart and caveats, then the "Showing since" note LAST, since it awaits the data-start
     /// probe. The drawing is handed in so a test can drive the order.
     /// </summary>
-    /// <param name="health">The Health Summary rows.</param>
-    /// <param name="log">The Collection Log grid's page.</param>
-    /// <param name="trend">The Duration Trends buckets (empty when its read failed).</param>
-    /// <param name="caveats">The analysis caveats.</param>
+    /// <param name="health">The Health Summary rows (null when their read failed: the grid is not filled).</param>
+    /// <param name="log">The Collection Log grid's page (null when its read failed: neither the grid nor the banner is filled).</param>
+    /// <param name="trend">The Duration Trends buckets (null when its read failed).</param>
+    /// <param name="caveats">The analysis caveats, null when their read failed.</param>
     /// <param name="probe">The data-start probe.</param>
     /// <param name="startUtc">The start of the range the grid drew.</param>
     /// <param name="banner">The Collection Log grid's banner.</param>
@@ -280,36 +351,62 @@ public partial class ViewerServerTab
     /// <param name="drawChart">Draws the Duration Trends chart.</param>
     /// <param name="showCaveats">Shows the caveats section.</param>
     /// <param name="warn">Takes a failed probe's log source and message; <see cref="ViewerLogger.Warn"/> by default.</param>
+    /// <param name="superseded">True once a newer load began, whose banner then stays.</param>
     internal static async Task ShowCollectionHealthAsync(
-        List<CollectorHealthRow> health, List<CollectionLogRow> log, List<CollectorDurationBucket> trend, List<CollectionCaveatRow> caveats,
+        List<CollectorHealthRow>? health, List<CollectionLogRow>? log, List<CollectorDurationBucket>? trend, List<CollectionCaveatRow>? caveats,
         Task<DateTime?> probe, DateTime startUtc, TextBlock banner,
-        Action<List<CollectorHealthRow>> showHealth, Action<List<CollectionLogRow>> showLog, Action<List<CollectorDurationBucket>> drawChart,
-        Action<List<CollectionCaveatRow>> showCaveats, Action<string, string>? warn = null)
+        Action<List<CollectorHealthRow>> showHealth, Action<List<CollectionLogRow>> showLog, Action<List<CollectorDurationBucket>?> drawChart,
+        Action<List<CollectionCaveatRow>?> showCaveats, Action<string, string>? warn = null, Func<bool>? superseded = null)
     {
-        showHealth(health);
-        showLog(log);
+        if (health is not null)
+        {
+            showHealth(health);
+        }
+
+        if (log is not null)
+        {
+            showLog(log);
+        }
+
         drawChart(trend);
         showCaveats(caveats);
-        await ShowCollectionLogDataStartAsync(banner, probe, startUtc, log, warn);
+        if (log is not null)
+        {
+            await ShowCollectionLogDataStartAsync(banner, probe, startUtc, log, warn, superseded);
+        }
     }
 
     /// <summary>
     /// #3691 part a2: collapse the caveats section entirely when there is nothing to report — the common case
     /// (a healthy analysis pass, or a store below V141) — rather than showing an empty grid.
     /// </summary>
-    private void ShowCollectionCaveats(List<CollectionCaveatRow> caveats)
+    private void ShowCollectionCaveats(List<CollectionCaveatRow>? caveats) =>
+        ShowCaveats(CollectionCaveatsExpander, CollectionCaveatsGrid, caveats);
+
+    /// <summary>Fills one caveats section. A failed read (null) shows the section with no grid and says so (#13660).</summary>
+    internal static void ShowCaveats(System.Windows.Controls.Expander section, System.Windows.Controls.DataGrid grid, List<CollectionCaveatRow>? caveats)
     {
-        CollectionCaveatsGrid.ItemsSource = caveats;
-        CollectionCaveatsExpander.Visibility = caveats.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        grid.ItemsSource = caveats;
+        grid.Visibility = caveats is null ? Visibility.Collapsed : Visibility.Visible;
+        section.Header = caveats is null ? "Not known whether analysis missed any data: the read failed" : "Analysis could not read these data families";
+        section.Visibility = caveats is null || caveats.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    /// <summary>A started read that only explains the rows: its failure is logged and gives <paramref name="notKnown"/> (#13660).</summary>
+    internal static Task<T> ExplainOrAsync<T>(Task<T> read, T notKnown, string what, Action<string, string>? warn = null) =>
+        ExplainingRead.OrElseAsync(
+            _ => read, notKnown,
+            ex => (warn ?? ViewerLogger.Warn)("ViewerServerTab", $"{what}: the read failed, so it is shown as not known | {ex.GetType().Name}: {ex.Message}"),
+            ViewerReadScope.Current);
+
     /// <summary>
-    /// A failed read is logged and returns an empty list, so the reads beside it still draw. Cancellation still throws.
+    /// A failed read is logged and returns null, so the reads beside it still draw and its own surface can say that it failed (#13606).
+    /// Cancellation still throws.
     /// </summary>
     /// <param name="read">The read, started by the call.</param>
     /// <param name="surface">The part of the tab the read feeds, for the log line.</param>
     /// <param name="warn">Takes the log source and the message.</param>
-    internal static async Task<List<T>> ReadOrEmptyAsync<T>(Func<Task<List<T>>> read, string surface, Action<string, string>? warn = null)
+    internal static async Task<List<T>?> ReadOrNullAsync<T>(Func<Task<List<T>>> read, string surface, Action<string, string>? warn = null)
     {
         try
         {
@@ -319,8 +416,8 @@ public partial class ViewerServerTab
         {
             (warn ?? ViewerLogger.Warn)(
                 "ViewerServerTab",
-                $"{surface}: its read failed, so it is drawn empty and the rest of the tab is not affected | {ex.GetType().Name}: {ex.Message}");
-            return new List<T>();
+                $"{surface}: its read failed, so it says so and the rest of the tab is not affected | {ex.GetType().Name}: {ex.Message}");
+            return null;
         }
     }
 
@@ -334,8 +431,9 @@ public partial class ViewerServerTab
     /// <param name="startUtc">The start of the range the grid drew.</param>
     /// <param name="shown">The runs the read returned.</param>
     /// <param name="warn">Takes a failed probe's log source and message; <see cref="ViewerLogger.Warn"/> by default.</param>
-    internal static Task ShowCollectionLogDataStartAsync(
-        TextBlock banner, Task<DateTime?> probe, DateTime startUtc, IEnumerable<CollectionLogRow> shown, Action<string, string>? warn = null)
+    internal static async Task ShowCollectionLogDataStartAsync(
+        TextBlock banner, Task<DateTime?> probe, DateTime startUtc, IEnumerable<CollectionLogRow> shown, Action<string, string>? warn = null,
+        Func<bool>? superseded = null)
     {
         var shownTimes = shown.Select(r => (DateTime?)r.CollectionTime).ToList();
         if (ViewerEventDataStart.ReadHitCap(shownTimes.Count, ViewerDataService.CollectionLogRowCap))
@@ -344,7 +442,13 @@ public partial class ViewerServerTab
             probe = Task.FromResult<DateTime?>(null);
         }
 
-        return ShowEventDataStartAsync(banner, probe, "Collection Log", startUtc, shownTimes, ViewerDataService.CollectionLogRowCap);
+        await Task.WhenAny(probe);
+        if (superseded?.Invoke() == true)
+        {
+            return;
+        }
+
+        await ShowEventDataStartAsync(banner, probe, "Collection Log", startUtc, shownTimes, ViewerDataService.CollectionLogRowCap);
     }
 
     /// <summary>
@@ -358,19 +462,16 @@ public partial class ViewerServerTab
         if (_dataService.IsReadOnly)
         {
             MessageBox.Show(
-                "Purging asks the service to run the retention purge, which it does by running a command: a " +
-                "read-only viewer seat can't enqueue commands. The command is queued in the MONITORING STORE, " +
-                "and the purge only ever deletes from the store, never from a monitored server. Reconnect " +
-                "with a read-write store profile to purge.",
+                "This viewer is read-only, so it can't ask the service to purge. A purge deletes only from the monitoring store, "
+                + "never from a monitored server. Reconnect with a read-write store profile.",
                 "Read-Only Viewer", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
         var confirm = MessageBox.Show(
             "Run the retention purge now?\n\n" +
-            "This permanently deletes collected data older than the configured retention horizons across ALL " +
-            "monitored servers (the purge is fleet-wide over the shared store). It is exactly what the service " +
-            "does automatically once a day. Running it now just does it immediately. This cannot be undone.",
+            "This permanently deletes data older than the retention settings for ALL monitored servers, " +
+            "as the daily purge does. It cannot be undone.",
             "Purge Now", MessageBoxButton.YesNo, MessageBoxImage.Warning);
         if (confirm != MessageBoxResult.Yes)
         {
@@ -423,7 +524,7 @@ public partial class ViewerServerTab
 
     /* #4825: the watch on a purge the service started in the background (PurgeNowWatch). At most one runs at a
        time; the tab closing or unloading ends it. */
-    private CancellationTokenSource? _purgeWatchCts;
+    private BackgroundCancelSource? _purgeWatchCts;
 
     private const string PurgeStartedText =
         "Purge started. It runs in the background, paced; when it finishes, its totals are written to the collection log under (fleet)";
@@ -436,7 +537,7 @@ public partial class ViewerServerTab
     private void StartPurgeWatch(DateTime startedAtUtc)
     {
         _purgeWatchCts?.Cancel();
-        var cts = new CancellationTokenSource();
+        var cts = new BackgroundCancelSource();
         _purgeWatchCts = cts;
 
         Unloaded -= OnPurgeWatchTabUnloaded;
@@ -449,7 +550,7 @@ public partial class ViewerServerTab
     /// Runs <see cref="PurgeNowWatch.WatchAsync"/> against the real read, delay and clock, and owns <paramref name="cts"/>.
     /// The read's lower bound is the service's <paramref name="startedAtUtc"/>. Nothing awaits this task, so nothing may escape it.
     /// </summary>
-    private async Task RunPurgeWatchAsync(DateTime startedAtUtc, CancellationTokenSource cts)
+    private async Task RunPurgeWatchAsync(DateTime startedAtUtc, BackgroundCancelSource cts)
     {
         try
         {
@@ -641,8 +742,9 @@ public partial class ViewerServerTab
     /// One success-duration line per collector with at least two points, X in <see cref="ViewerTimeHelper.CurrentDisplayZone"/>.
     /// A point draws its bucket's MAXIMUM (#4966) so a slow run shows however wide the bucket is.
     /// </summary>
-    private void RenderCollectorDurationChart(List<CollectorDurationBucket> data)
+    private void RenderCollectorDurationChart(List<CollectorDurationBucket>? data)
     {
+        ChartPanel.ShowUnwatched(CollectorDurationChart, null);
         ClearChart(CollectorDurationChart);
         ApplyTheme(CollectorDurationChart);
 
@@ -657,12 +759,14 @@ public partial class ViewerServerTab
         var rangeStart = startUtc.ToOADate();
         var rangeEnd = endUtc.ToOADate();
 
-        if (data.Count == 0)
+        if (data is not { Count: > 0 })
         {
             CollectorDurationChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
             CollectorDurationChart.Plot.Axes.SetLimitsX(ChartXStart(CollectorDurationChart.Plot, rangeStart, rangeEnd), rangeEnd);
             ReapplyAxisColors(CollectorDurationChart);
             CollectorDurationChart.Refresh();
+            /* #13606: a failed read is no quiet range. */
+            ChartPanel.ShowUnwatched(CollectorDurationChart, data is null ? ViewerReadFailure.Text("the collector durations") : null);
             return;
         }
 
@@ -693,8 +797,7 @@ public partial class ViewerServerTab
         var outages = TimeSeriesGaps.OutagesAcross(series.Select(s => s.Times));
         foreach (var line in series)
         {
-            var (gapXs, gapYs) = TimeSeriesGaps.BreakAtGaps(line.Times, line.MaxMs, outages);
-            var scatter = chart.Plot.Add.Scatter(gapXs, gapYs);
+            var scatter = chart.Plot.Add.TimeSeries(line.Times, line.MaxMs, outages);
             scatter.LegendText = line.Collector;
             scatter.Color = ScottPlot.Color.FromHex(SeriesColors[colorIdx % SeriesColors.Length]);
             ChartStyle.StyleScatter(scatter);

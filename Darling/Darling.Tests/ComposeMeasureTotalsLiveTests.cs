@@ -64,6 +64,15 @@ public sealed class ComposeMeasureTotalsLiveTests
             "\"measure\":\"session_connection_count\",\"aggregate\":\"avg\",\"filters\":[{\"dimension\":\"program_name\",\"op\":\"neq\",\"value\":\"app_a\"}]",
             ("", 2, null));
 
+        /* #13897: a time series reply states its bucket, with Auto resolved, so a chart can size a bar. */
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var series = await DarlingWebEndpoints.RunComposedPanelAsync(
+            dataSource,
+            (JsonObject)JsonNode.Parse("{\"panel\":{\"source\":\"session_stats\",\"measure\":\"session_running_count\",\"aggregate\":\"max\",\"timeBucket\":\"auto\",\"viz\":\"stacked-bar\",\"groupBy\":[\"program_name\"]},\"hours\":72}")!,
+            ct, nowUtc: DateTime.SpecifyKind(WindowEnd, DateTimeKind.Utc));
+        Assert.True(series.Payload is not null, series.Error);
+        Assert.Equal(60, series.Payload!["bucket_minutes"]!.GetValue<int>());
+
         foreach (var (database, file, used, free) in new[] { ("db1", "f1", 60m, 1000m), ("db1", "f2", 30m, 1000m), ("db2", "f3", 5m, 500m) })
         {
             await InsertAsync(connection, "database_size_stats", C1, ("database_name", database), ("file_name", file), ("used_size_mb", used), ("volume_free_mb", free));
@@ -106,6 +115,30 @@ public sealed class ComposeMeasureTotalsLiveTests
         await AssertAsync(connection, "memory_clerks", "\"measure\":\"clerk_memory_mb\",\"aggregate\":\"avg\"", ("", 150, null));
         await AssertAsync(connection, "memory_clerks", "\"measure\":\"clerk_memory_mb\",\"aggregate\":\"avg\",\"groupBy\":[\"clerk_type\"]",
             ("clerk_a", 100, null), ("clerk_b", 50, null));
+    }
+
+    /// <summary>#13860: the availability group health check waits as long as the server runs, so its wait would hide every real one.</summary>
+    [Fact]
+    public async Task CurrentWaitDuration_LeavesOutTheHealthChecksWait()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #13860 current waits test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenAsync(scratch.ConnectionString);
+
+        foreach (var (waitType, duration) in new[]
+        {
+            ("PREEMPTIVE_SP_SERVER_DIAGNOSTICS", 900_000_000L), ("SP_SERVER_DIAGNOSTICS_SLEEP", 800_000_000L), ("LCK_M_X", 5000L), ("WRITELOG", 20L),
+        })
+        {
+            await InsertAsync(connection, "waiting_tasks", C1, ("session_id", 77), ("wait_type", waitType), ("wait_duration_ms", duration));
+        }
+
+        await AssertAsync(connection, "waiting_tasks", "\"measure\":\"waiting_task_duration_ms\",\"aggregate\":\"max\"", ("", 5000, null));
+        await AssertAsync(connection, "waiting_tasks", "\"measure\":\"waiting_task_duration_ms\",\"aggregate\":\"max\",\"groupBy\":[\"wait_type\"]",
+            ("LCK_M_X", 5000, null), ("WRITELOG", 20, null));
     }
 
     [Fact]

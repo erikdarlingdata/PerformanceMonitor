@@ -112,19 +112,19 @@ SELECT
     /// best-effort read of sys.dm_os_sys_info, so a login without VIEW DATABASE STATE still gets the inventory row with
     /// <see cref="ServerPropertyRow.HardwareUnavailableReason"/> set. Works from any database context.
     /// </summary>
-    public static async Task<ServerPropertyRow> GetServerPropertiesLiveAsync(string connectionString)
+    public static async Task<ServerPropertyRow> GetServerPropertiesLiveAsync(string connectionString, System.Threading.CancellationToken cancellationToken = default)
     {
         using var connection = new SqlConnection(connectionString);
-        await connection.OpenAsync();
+        await connection.OpenAsync(cancellationToken);
 
         ServerPropertyRow result;
 
         // Inventory read. Scoped closed in a using(...) block BEFORE the hardware read opens: the
         // connection has no MARS, so an overlapping second reader would throw (#1535/#1589).
         using (var command = new SqlCommand(InventoryQueryText, connection) { CommandTimeout = 30 })
-        using (var reader = await command.ExecuteReaderAsync())
+        using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
-            if (!await reader.ReadAsync())
+            if (!await reader.ReadAsync(cancellationToken))
                 return new ServerPropertyRow();
 
             var version = reader.IsDBNull(1) ? "" : reader.GetString(1);
@@ -159,8 +159,8 @@ SELECT
         try
         {
             using var hardwareCommand = new SqlCommand(HardwareQueryText, connection) { CommandTimeout = 30 };
-            using var hardwareReader = await hardwareCommand.ExecuteReaderAsync();
-            if (await hardwareReader.ReadAsync())
+            using var hardwareReader = await hardwareCommand.ExecuteReaderAsync(cancellationToken);
+            if (await hardwareReader.ReadAsync(cancellationToken))
             {
                 result.CpuCount = hardwareReader.IsDBNull(0) ? 0 : Convert.ToInt32(hardwareReader.GetValue(0));
                 result.PhysicalMemoryMb = hardwareReader.IsDBNull(1) ? 0L : Convert.ToInt64(hardwareReader.GetValue(1));
@@ -171,7 +171,7 @@ SELECT
                 result.SqlServerStartUtc = hardwareReader.IsDBNull(5) ? null : StartUtcFromUptimeSeconds(Convert.ToDouble(hardwareReader.GetValue(5)), DateTime.UtcNow);
             }
         }
-        catch (SqlException ex)
+        catch (SqlException ex) when (!cancellationToken.IsCancellationRequested)
         {
             result.HardwareUnavailableReason = HardwareUnavailableNote;
             AppLogger.Warn("FinOps", $"Hardware inventory unavailable for '{connection.DataSource}': {ex.Message}");
@@ -211,9 +211,80 @@ SELECT
             + " WHERE server_id IN (" + string.Join(", ", archiveOnly) + "))";
     }
 
+    /// <summary>The replica role of each server's newest Availability Group snapshot in <paramref name="agRelation"/> (#13616): a failover stores no
+    /// properties row, so a snapshot newer than that row decides the role. The primary of any group reads PRIMARY, RESOLVING and an unknown role
+    /// are neither. The caller joins it on <c>collection_time</c> at or after the properties row's.</summary>
+    private static string NewestAgRoleSql(string agRelation) => @"SELECT server_id, collection_time, MIN(role_desc) AS role
+    FROM " + agRelation + @"
+    WHERE is_local
+    AND   role_desc IN ('PRIMARY', 'SECONDARY')
+    GROUP BY server_id, collection_time
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY server_id ORDER BY collection_time DESC) = 1";
+
+    /// <summary>The servers whose newest link snapshot in <paramref name="linkRelation"/> has a local group as the secondary of a distributed group
+    /// (#13748, <see cref="DistributedGroupRole"/>), and when it was taken. <c>other_primary_at</c> is the time of the newest group snapshot in
+    /// <paramref name="agRelation"/> when a local primary group there is not such a secondary, which leaves the server a primary. A group snapshot
+    /// more than an hour older than the link snapshot does not count (#13879). A server with a local group that is only the primary in the link
+    /// snapshot itself is not in the result, nor is one whose later link run in <paramref name="logRelation"/> found no distributed group.</summary>
+    private static string ForwardersSql(string agRelation, string linkRelation, string logRelation) => @"SELECT f.server_id, f.collection_time, MAX(g.collection_time) AS other_primary_at
+    FROM (
+        SELECT server_id, collection_time, LIST(lower(member_ag_name)) FILTER (WHERE role_desc = 'SECONDARY') AS groups,
+            LIST(lower(member_ag_name)) FILTER (WHERE role_desc = 'PRIMARY') AS primary_groups
+        FROM " + linkRelation + @"
+        WHERE is_local
+        AND   role_desc IN ('PRIMARY', 'SECONDARY')
+        GROUP BY server_id, collection_time
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY server_id ORDER BY collection_time DESC) = 1
+    ) AS f
+    LEFT JOIN (
+        SELECT server_id, collection_time, role_desc, ag_name
+        FROM " + agRelation + @"
+        WHERE is_local
+        QUALIFY RANK() OVER (PARTITION BY server_id ORDER BY collection_time DESC) = 1
+    ) AS g
+      ON  g.server_id = f.server_id
+      AND g.collection_time >= f.collection_time - INTERVAL '1 hour'
+      AND g.role_desc = 'PRIMARY'
+      AND NOT list_contains(f.groups, lower(g.ag_name))
+    WHERE f.groups IS NOT NULL
+    AND   (f.primary_groups IS NULL OR list_has_all(f.groups, f.primary_groups))
+    AND   NOT EXISTS (
+        SELECT 1
+        FROM " + logRelation + @" AS g
+        WHERE g.server_id = f.server_id
+        AND   g.collection_time > f.collection_time
+        AND   g.collector_name = 'dag_link_states'
+        AND   " + DistributedGroupRole.EmptyRunSql + @")
+    GROUP BY f.server_id, f.collection_time";
+
+    /// <summary>#13748: whether a server whose own read says Primary gets its data through a distributed group. Asked for such a server only.</summary>
+    internal async Task<bool> IsDistributedForwarderAsync(int serverId)
+    {
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        const string Recent = " WHERE server_id = $1 AND collection_time >= $2)";
+        command.CommandText = "SELECT COUNT(*) FROM (" + ForwardersSql("(SELECT * FROM v_ag_replica_states" + Recent, "(SELECT * FROM v_dag_link_states" + Recent, "(SELECT * FROM v_collection_log" + Recent)
+            + ") AS f WHERE f.other_primary_at IS NULL";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddHours(-1) });
+        return Convert.ToInt64(await command.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture) > 0;
+    }
+
     /// <summary>One fleet server's overlay metrics — <see cref="GetServerMetricsAsync"/>'s per-server result.</summary>
     public readonly record struct ServerMetricsRow(
-        decimal? AvgCpuPct, decimal? StorageTotalGb, int? IdleDbCount, string? ProvisioningStatus, int? HealthScore = null);
+        decimal? AvgCpuPct, decimal? StorageTotalGb, int? IdleDbCount, string? ProvisioningStatus, int? HealthScore = null)
+    {
+        /// <summary>The role of the newest Availability Group snapshot since the properties row, in the live read's words, or null, and when it
+        /// was taken (UTC).</summary>
+        public (string? Role, DateTime AtUtc) AgRole { get; init; }
+
+        /// <summary>When the link snapshot was taken that makes this server, as the primary of its own group, a secondary through a distributed
+        /// group (UTC, #13748), or null. Set whatever the stored group role is, which can be older than a failover (#13879).</summary>
+        public DateTime? ForwarderAtUtc { get; init; }
+
+        /// <summary>The stored role that <see cref="ProvisioningStatus"/> goes by, or null when the store has none.</summary>
+        public string? VerdictRole { get; init; }
+    }
 
     /// <summary>
     /// Collected metrics for every server in the local DuckDB in one read (#4227). A server with a <c>server_properties</c> row and no
@@ -223,14 +294,17 @@ SELECT
     /// </summary>
     public async Task<Dictionary<int, ServerMetricsRow>> GetServerMetricsAsync()
     {
-        /* The servers that meet the idle-coverage rule, before this read's own connection opens (the statements take their own, in turn,
-           so no read lock is held while another is taken). A fleet with none gets an empty set, which no server is in. */
-        var idleCovered = await IdleCoveredServerIdsAsync(DateTime.UtcNow, serverId: null);
+        using var _profiler = Helpers.MethodProfiler.StartTiming("FinOps-ServerInventory-Store");
+
+        /* #14022: one connection for every statement of this read, so it waits for the store lock once. Nothing below may open another. */
+        using var connection = await OpenConnectionAsync(_profiler.Phases, System.Threading.CancellationToken.None);
+
+        /* The servers that meet the idle-coverage rule. A fleet with none gets an empty set, which no server is in. */
+        var idleCovered = await IdleCoveredServerIdsAsync(connection, DateTime.UtcNow, serverId: null);
         var idleCoverageSql = idleCovered.Count == 0
             ? "SELECT server_id FROM known_servers WHERE false"
             : "SELECT * FROM (VALUES " + string.Join(", ", idleCovered.Select(id => "(" + id + ")")) + ") AS c(server_id)";
 
-        using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
         var cpuCutoff = DateTime.UtcNow.AddHours(-24);
@@ -255,15 +329,27 @@ SELECT
 
         var knownServersSql = "SELECT * FROM (VALUES " + string.Join(", ", knownIds.Select(id => "(" + id + ")")) + ") AS k(server_id)";
         var memoryRelation = await HotFirstRelationAsync(connection, knownIds, "memory_stats", "v_memory_stats",
-            "server_id, collection_time, max_workers_count, current_workers_count, total_physical_memory_mb, buffer_pool_mb, total_server_memory_mb");
+            "server_id, collection_time, max_workers_count, current_workers_count, total_physical_memory_mb, buffer_pool_mb, total_server_memory_mb, target_server_memory_mb");
         var sizeRelation = await HotFirstRelationAsync(connection, knownIds, "database_size_stats", "v_database_size_stats",
             "server_id, collection_time, database_name, total_size_mb, used_size_mb");
         var propertiesRelation = await HotFirstRelationAsync(connection, knownIds, "server_properties", "v_server_properties",
             "server_id, collection_time, engine_edition, edition, ag_replica_role");
+        var agRelation = await HotFirstRelationAsync(connection, knownIds, "ag_replica_states", "v_ag_replica_states",
+            "server_id, collection_time, is_local, role_desc, ag_name");
+        var linkRelation = await HotFirstRelationAsync(connection, knownIds, "dag_link_states", "v_dag_link_states",
+            "server_id, collection_time, is_local, role_desc, member_ag_name");
+        var logRelation = await HotFirstRelationAsync(connection, knownIds, "collection_log", "v_collection_log",
+            "server_id, collection_time, collector_name, status, rows_collected");
 
         command.CommandText = @"
 WITH known_servers AS (
     " + knownServersSql + @"
+),
+ag_role AS (
+    " + NewestAgRoleSql(agRelation) + @"
+),
+forwarders AS (
+    " + ForwardersSql(agRelation, linkRelation, logRelation) + @"
 ),
 cpu_24h AS (
     SELECT
@@ -278,7 +364,8 @@ cpu_24h AS (
 ),
 /* The worker counts feed the verdict (memory_ratio used to feed this read's own CASE, and that CASE was the #2246 bug), and the
    physical memory and buffer pool of the same newest row feed the health score, exactly as the Utilization read takes them
-   (GetUtilizationEfficiencyAsync). mem_time is NULL for a server with no memory row, which has no Utilization card and so no score. */
+   (GetUtilizationEfficiencyAsync). mem_time is NULL for a server with no memory row in the 24 hours, so an old reading decides neither the
+   verdict nor the score (#13443). */
 mem_latest AS (
     SELECT
         s.server_id,
@@ -287,12 +374,14 @@ mem_latest AS (
         latest.total_physical_memory_mb,
         latest.buffer_pool_mb,
         latest.total_server_memory_mb,
+        latest.target_server_memory_mb,
         latest.collection_time AS mem_time
     FROM known_servers s
     LEFT JOIN LATERAL (
-        SELECT max_workers_count, current_workers_count, total_physical_memory_mb, buffer_pool_mb, total_server_memory_mb, collection_time
+        SELECT max_workers_count, current_workers_count, total_physical_memory_mb, buffer_pool_mb, total_server_memory_mb, target_server_memory_mb, collection_time
         FROM " + memoryRelation + @"
         WHERE server_id = s.server_id
+        AND   collection_time >= $1
         ORDER BY collection_time DESC
         LIMIT 1
     ) AS latest ON true
@@ -359,8 +448,8 @@ active_dbs AS (
 ),
 /* The recommendation row's coverage rule (IdleCoveredServerIdsAsync, shared with HasQueryStatsCoverageAsync): a database is called idle for 7
    days only when the oldest query-stats sample is at least 7 days old AND each of the 7 complete UTC days before today holds a sample; today
-   is not required. The servers that meet it are worked out before this statement, from a windowed read and a bounded probe instead of a
-   MIN over the whole archive (#7014). A server without that coverage has no idle_dbs row, so its count is NULL (a dash), never a count made
+   is not required. The servers that meet it are worked out before this statement, from a windowed scan and, where it cannot settle a
+   server, a bounded probe (#7014, #14013). A server without that coverage has no idle_dbs row, so its count is NULL (a dash), never a count made
    from a window nothing watched. Covered servers count 0 when nothing is idle. */
 idle_coverage AS (
     " + idleCoverageSql + @"
@@ -398,15 +487,24 @@ SELECT
     st.free_mb,
     c.cpu_samples,
     m.total_server_memory_mb,
-    props.ag_replica_role
+    CASE WHEN dag.server_id IS NOT NULL AND upper(COALESCE(ag_role.role, props.ag_replica_role)) = 'PRIMARY' THEN '" + DistributedGroupRole.SecondaryRole + @"' ELSE COALESCE(ag_role.role, props.ag_replica_role) END,
+    m.target_server_memory_mb,
+    ag_role.role,
+    ag_role.collection_time,
+    dag.collection_time
 FROM known_servers s
 LEFT JOIN LATERAL (
-    SELECT engine_edition, edition, ag_replica_role
+    SELECT collection_time, engine_edition, edition, ag_replica_role
     FROM " + propertiesRelation + @"
     WHERE server_id = s.server_id
     ORDER BY collection_time DESC
     LIMIT 1
 ) AS props ON true
+LEFT JOIN ag_role ON ag_role.server_id = s.server_id AND ag_role.collection_time >= props.collection_time
+LEFT JOIN forwarders dag
+  ON  dag.server_id = s.server_id
+  AND dag.collection_time >= COALESCE(ag_role.collection_time, props.collection_time) - INTERVAL '1 hour'
+  AND (dag.other_primary_at IS NULL OR dag.other_primary_at < props.collection_time - INTERVAL '1 hour')
 LEFT JOIN cpu_24h c ON c.server_id = s.server_id
 LEFT JOIN mem_latest m ON m.server_id = s.server_id
 LEFT JOIN storage_totals st ON st.server_id = s.server_id
@@ -432,7 +530,14 @@ LEFT JOIN grants g ON g.server_id = s.server_id";
                 reader.IsDBNull(2) ? null : Convert.ToDecimal(reader.GetValue(2)),
                 reader.IsDBNull(3) ? null : Convert.ToInt32(reader.GetValue(3)),
                 status,
-                FleetHealthScoreFor(reader));
+                FleetHealthScoreFor(reader))
+            {
+                AgRole = reader.IsDBNull(23)
+                    ? default
+                    : (reader.GetString(23) != "PRIMARY" ? "Secondary" : reader.IsDBNull(25) ? "Primary" : DistributedGroupRole.SecondaryRole, DateTime.SpecifyKind(reader.GetDateTime(24), DateTimeKind.Utc)),
+                ForwarderAtUtc = reader.IsDBNull(25) ? null : DateTime.SpecifyKind(reader.GetDateTime(25), DateTimeKind.Utc),
+                VerdictRole = reader.IsDBNull(21) ? null : reader.GetString(21),
+            };
         }
 
         return results;
@@ -478,8 +583,10 @@ LEFT JOIN grants g ON g.server_id = s.server_id";
             engineEdition: reader.IsDBNull(12) ? null : Convert.ToInt32(reader.GetValue(12)),
             edition: reader.IsDBNull(13) ? null : reader.GetString(13),
             cpuSamples: reader.IsDBNull(19) ? 0L : ToInt64(reader.GetValue(19)),
-            stolenMemoryPercent: ProvisioningVerdict.StolenMemoryPercent(
-                reader.IsDBNull(20) ? 0 : Convert.ToInt32(reader.GetValue(20)), reader.IsDBNull(15) ? 0 : Convert.ToInt32(reader.GetValue(15))),
+            stolenMemory: new StolenMemory(
+                reader.IsDBNull(20) ? 0 : Convert.ToInt32(reader.GetValue(20)),
+                reader.IsDBNull(22) ? 0 : Convert.ToInt32(reader.GetValue(22)),
+                reader.IsDBNull(15) ? 0 : Convert.ToInt32(reader.GetValue(15))),
             isAgSecondary: ProvisioningVerdict.IsSecondaryReplicaRole(reader.IsDBNull(21) ? null : reader.GetString(21)));
     }
 }

@@ -1559,39 +1559,44 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         CancellationToken cancellationToken,
         string reopenFailedTemplate = "The retired-baseline sweep's connection broke and could not be reopened, so the rest of the sweep is skipped until the next pass retries it: {Message}")
     {
-        if (connection.State == System.Data.ConnectionState.Open)
-        {
-            return true;
-        }
-
         try
         {
-            /* A Broken connection must be closed before it can open again; closing a Closed one is a no-op. */
-            await connection.CloseAsync();
-            await connection.OpenAsync(cancellationToken);
-
-            /* #11529: the reopen starts from the pool's name, so a connection that was named when it was leased is named again, or the
-               rest of the pass shows in pg_stat_activity under the service's default name. A failed naming is a failed reopen: the
-               connection is closed again so the caller's next check reopens and names it, instead of carrying on unnamed. */
-            if (StoreSessionNames.NameOf(connection) is { } applicationName)
-            {
-                try
-                {
-                    await StoreSessionNames.NameAsync(connection, applicationName, cancellationToken);
-                }
-                catch
-                {
-                    await connection.CloseAsync();
-                    throw;
-                }
-            }
-
+            await EnsureOpenAsync(connection, cancellationToken);
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger?.LogWarning(reopenFailedTemplate, ex.Message);
             return false;
+        }
+    }
+
+    /// <summary>The reopen behind <see cref="ReopenBrokenConnectionAsync"/>, for a caller that reports the failure itself: it throws the real fault.</summary>
+    internal static async Task EnsureOpenAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        if (connection.State == System.Data.ConnectionState.Open)
+        {
+            return;
+        }
+
+        /* A Broken connection must be closed before it can open again; closing a Closed one is a no-op. */
+        await connection.CloseAsync();
+        await connection.OpenAsync(cancellationToken);
+
+        /* #11529: the reopen starts from the pool's name, so a connection that was named when it was leased is named again, or the
+           rest of the pass shows in pg_stat_activity under the service's default name. A failed naming is a failed reopen: the
+           connection is closed again so the caller's next check reopens and names it, instead of carrying on unnamed. */
+        if (StoreSessionNames.NameOf(connection) is { } applicationName)
+        {
+            try
+            {
+                await StoreSessionNames.NameAsync(connection, applicationName, cancellationToken);
+            }
+            catch
+            {
+                await connection.CloseAsync();
+                throw;
+            }
         }
     }
 

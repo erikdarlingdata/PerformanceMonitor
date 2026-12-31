@@ -91,6 +91,17 @@ FROM config.investigation_reports
 WHERE request_id = $1
 ORDER BY submitted_at DESC";
 
+    /// <summary>The first store version whose reports table has <c>family_of</c> and <c>queries_run</c> (V193).</summary>
+    public const int ReportFieldsStoreSchemaVersion = 193;
+
+    /// <summary><see cref="InvestigationReportsSelectSql"/> with the two V193 columns (#12805).</summary>
+    public const string InvestigationReportsWithFieldsSelectSql = @"
+SELECT report_id, submitted_at, agent_id, report_format, verdict, root_cause, root_cause_found, summary, evidence::text,
+       family_of, queries_run::text
+FROM config.investigation_reports
+WHERE request_id = $1
+ORDER BY submitted_at DESC";
+
     /// <summary>One request's report links (#5914): its link_recorded journal rows, oldest first. The viewer re-checks each
     /// URL with <see cref="InvestigationReportLinks.UrlProblem"/> before it shows one as a link.</summary>
     public const string InvestigationLinksSelectSql = @"
@@ -164,7 +175,7 @@ VALUES ($1, $2, $3, $4, $5)";
             {
                 RequestId = reader.GetGuid(0),
                 ServerId = reader.GetInt32(1),
-                ServerName = reader.GetString(2),
+                ServerName = SharedNames.LabelOf(reader.GetInt32(1), reader.GetString(2)),
                 Family = reader.GetString(3),
                 FirstMetric = reader.GetString(4),
                 OpenedAtUtc = reader.GetDateTime(5),
@@ -213,7 +224,10 @@ VALUES ($1, $2, $3, $4, $5)";
             }
         }
 
-        await using (var reports = Command(connection, InvestigationReportsSelectSql, requestId))
+        /* A store below V193 has neither column; a probe that could not answer reads the older shape too. */
+        var storeVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
+        var withFields = storeVersion is int version && version >= ReportFieldsStoreSchemaVersion;
+        await using (var reports = Command(connection, withFields ? InvestigationReportsWithFieldsSelectSql : InvestigationReportsSelectSql, requestId))
         await using (var reader = await reports.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken)))
         {
             while (await reader.ReadAsync(cancellationToken))
@@ -229,6 +243,8 @@ VALUES ($1, $2, $3, $4, $5)";
                     RootCauseFound = reader.GetBoolean(6),
                     Summary = reader.IsDBNull(7) ? null : reader.GetString(7),
                     EvidenceJson = reader.GetString(8),
+                    FamilyOf = withFields && !reader.IsDBNull(9) ? reader.GetGuid(9) : null,
+                    QueriesRunJson = withFields && !reader.IsDBNull(10) ? reader.GetString(10) : null,
                 });
             }
         }
@@ -455,8 +471,15 @@ VALUES ($1, $2, $3, $4, $5)";
     {
         ValidateFeedbackDays(daysBack);
         var store = FeedbackStore();
-        return await SkewAsync(() => store.ListReportedAsync(
-            DateTime.UtcNow.AddDays(-daysBack), null, InvestigationFeedbackListLimit, cancellationToken));
+        return await SkewAsync(async () =>
+        {
+            var (rows, truncated) = await store.ListReportedAsync(
+                DateTime.UtcNow.AddDays(-daysBack), null, InvestigationFeedbackListLimit, cancellationToken);
+            IReadOnlyList<InvestigationFeedbackListRow> labelled = rows
+                .Select(r => r with { ServerName = SharedNames.LabelOf(r.ServerId, r.ServerName) })
+                .ToList();
+            return (labelled, truncated);
+        });
     }
 
     /// <summary>The false-positive counts per alert family over the same window as the feedback list (#5913); the window is
@@ -632,6 +655,12 @@ public sealed class InvestigationReportViewRow
     public bool RootCauseFound { get; init; }
     public string? Summary { get; init; }
     public string EvidenceJson { get; init; } = "[]";
+
+    /// <summary>The earlier request this report says is the same family; null when it named none, or on a store below V193.</summary>
+    public Guid? FamilyOf { get; init; }
+
+    /// <summary>The statements the report says it ran, the stored JSON array; null when it gave none, or on a store below V193.</summary>
+    public string? QueriesRunJson { get; init; }
 
     /// <summary>The links the report recorded (#5914), as stored: render each through
     /// <see cref="InvestigationReportLinks.IsSafeUrl"/>, never straight.</summary>

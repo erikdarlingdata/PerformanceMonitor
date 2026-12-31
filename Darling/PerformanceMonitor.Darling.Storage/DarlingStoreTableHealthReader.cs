@@ -32,6 +32,8 @@ public static class DarlingStoreTableHealthReader
     /// <summary>A plain or partitioned table, or a materialized view (<see cref="StoreTableHealthRow.Kind"/>).</summary>
     public const string KindTable = "table";
 
+    private static readonly string PlanContentTableName = PlanContentPartitions.ParentTable[(PlanContentPartitions.ParentTable.IndexOf('.') + 1)..];
+
     /// <summary>A declarative partitioned table (for example <c>collect.query_store_interval_wide</c>), its leaf
     /// partitions rolled up under the top parent. A leaf never appears as its own row.</summary>
     public const string KindPartitioned = "partitioned";
@@ -234,7 +236,8 @@ public static class DarlingStoreTableHealthReader
         bool Behind = false,
         DateTime? BehindSince = null,
         string? BehindSinceSource = null,
-        double? BehindHours = null)
+        double? BehindHours = null,
+        string? GrowthNote = null)
     {
         /// <summary>True when autovacuum on the object was cancelled more than once in the <see cref="CancelWindow"/>
         /// (<see cref="RepeatedCancelMinimum"/> or more). A table cancelled again and again never finishes a vacuum.</summary>
@@ -2006,6 +2009,14 @@ LEFT JOIN pg_catalog.pg_index AS x ON x.indexrelid = c.oid";
             rows.Add(withVacuum.PastRewriteFloors && tailRelations.Length > 0
                 ? await WithTailAsync(postgres, withVacuum, tailRelations, cancellationToken)
                 : withVacuum);
+        }
+
+        /* #13741: the size series keeps query_plan_dim and plan_content as one, so that row's growth is not its own. */
+        if (rows.Any(r => r.SchemaName == PgSchemaGenerator.CollectSchema && r.TableName == PlanContentTableName))
+        {
+            rows = rows.Select(r => r.SchemaName == PgSchemaGenerator.CollectSchema && r.TableName == PayloadDimensions.QueryPlanDimTable
+                ? r with { GrowthBytes7d = null, GrowthNote = StoreSelfMetrics.PlanDimGrowthNote }
+                : r).ToList();
         }
 
         return rows

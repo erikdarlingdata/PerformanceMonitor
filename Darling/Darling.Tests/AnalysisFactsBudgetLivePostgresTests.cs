@@ -68,7 +68,8 @@ public sealed class AnalysisFactsBudgetLivePostgresTests
             var scored = root.GetProperty("total_facts").GetInt32();
             Assert.True(returned < scored, "the budget cut something");
             Assert.True(root.GetProperty("budget_truncated").GetBoolean());
-            Assert.Contains("min_severity", root.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+            /* A severity floor only drops the milder facts left out. */
+            Assert.DoesNotContain("min_severity", root.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
             Assert.Equal(scored, root.GetProperty("shown").GetInt32());
 
             /* What was kept is the worst end of the list: severity never rises down the page. */

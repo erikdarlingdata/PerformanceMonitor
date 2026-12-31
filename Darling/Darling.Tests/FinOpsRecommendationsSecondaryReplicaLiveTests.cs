@@ -67,6 +67,28 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
         rows.FirstOrDefault(r => r.Finding.Contains(findingContains, StringComparison.Ordinal));
 
     [Fact]
+    public async Task ADeveloperEditionServer_GetsNoDevTestRow()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), BaseSkip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedStoreAsync(baseConnectionString!, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE server_properties SET edition = 'Developer Edition (64-bit)' WHERE server_id = $1", ServerId);
+        }
+
+        var rows = await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, ServerId, 1000m, TimeoutSeconds, cancellationToken: ct);
+
+        /* The dev/test row is the only one in this category. */
+        Assert.DoesNotContain(rows, r => r.Category == "Environment");
+        Assert.NotNull(Find(rows, "idle database"));
+    }
+
+    [Fact]
     public async Task ASecondaryCopy_IsDroppedFromIdleDevTestTdeAndCompression_ButKeptInLowIoLatency()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -77,11 +99,11 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
 
         var baseline = await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, ServerId, 1000m, TimeoutSeconds, cancellationToken: ct);
         Assert.NotNull(Find(baseline, "idle database"));
-        Assert.Contains("2 possible dev/test", Find(baseline, "possible dev/test")!.Finding, StringComparison.Ordinal);
+        Assert.Contains("2 databases have dev or test", Find(baseline, "dev or test name")!.Finding, StringComparison.Ordinal);
         Assert.Contains("SalesA", Find(baseline, "TDE in use")!.Detail, StringComparison.Ordinal);
         Assert.Contains("OrdersA", Find(baseline, "TDE in use")!.Detail, StringComparison.Ordinal);
         Assert.NotNull(Find(baseline, "uncompressed object"));
-        Assert.Contains("OrdersA", Find(baseline, "low IO latency")!.Detail, StringComparison.Ordinal);
+        Assert.Contains("OrdersA", Find(baseline, "low I/O latency")!.Detail, StringComparison.Ordinal);
 
         /* ArchiveA (idle), app_dev_a (dev/test) and SalesA (TDE and the 2 GB index) are secondary copies. Names are matched
            exactly (#5558 round 2): the set and the stored names both come from sys.databases.name, so the casing is shared. */
@@ -90,16 +112,16 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
             dataSource, ServerId, 1000m, TimeoutSeconds, secondaryDatabases: secondary, cancellationToken: ct);
 
         Assert.Null(Find(rows, "idle database"));
-        Assert.Contains("1 possible dev/test", Find(rows, "possible dev/test")!.Finding, StringComparison.Ordinal);
-        Assert.DoesNotContain("app_dev_a", Find(rows, "possible dev/test")!.Detail, StringComparison.Ordinal);
+        Assert.Contains("1 database has a dev or test", Find(rows, "dev or test name")!.Finding, StringComparison.Ordinal);
+        Assert.DoesNotContain("app_dev_a", Find(rows, "dev or test name")!.Detail, StringComparison.Ordinal);
         var tde = Find(rows, "TDE in use")!;
         Assert.Contains("OrdersA", tde.Detail, StringComparison.Ordinal);
         Assert.DoesNotContain("SalesA", tde.Detail, StringComparison.Ordinal);
         Assert.Null(Find(rows, "uncompressed object"));
         /* Low IO latency is unchanged, and so is every finding that is not about one database. */
-        Assert.Equal(Find(baseline, "low IO latency")!.Detail, Find(rows, "low IO latency")!.Detail);
+        Assert.Equal(Find(baseline, "low I/O latency")!.Detail, Find(rows, "low I/O latency")!.Detail);
         static bool PerDatabase(FinOpsRecommendation r) =>
-            r.Finding.Contains("idle database", StringComparison.Ordinal) || r.Finding.Contains("possible dev/test", StringComparison.Ordinal)
+            r.Finding.Contains("idle database", StringComparison.Ordinal) || r.Finding.Contains("dev or test name", StringComparison.Ordinal)
             || r.Finding.Contains("TDE in use", StringComparison.Ordinal) || r.Finding.Contains("uncompressed object", StringComparison.Ordinal);
         Assert.Equal(
             baseline.Where(r => !PerDatabase(r)).Select(r => (r.Finding, r.Detail)).ToArray(),
@@ -119,7 +141,7 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
             dataSource, ServerId, 1000m, TimeoutSeconds, secondaryDatabases: new[] { "SalesA", "OrdersA" }, cancellationToken: ct);
 
         Assert.DoesNotContain(rows, r => r.Category == "Licensing");
-        Assert.NotNull(Find(rows, "low IO latency"));
+        Assert.NotNull(Find(rows, "low I/O latency"));
     }
 
     [Fact]
@@ -138,6 +160,37 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
         Assert.Equal(baseline.Select(r => (r.Finding, r.Detail)).ToArray(), empty.Select(r => (r.Finding, r.Detail)).ToArray());
     }
 
+    /// <summary>#13501: a check whose table cannot be read is named, and the sub-tab never says there is nothing to recommend.</summary>
+    [Fact]
+    public async Task TheViewer_NamesTheChecksThatFailed_AndDoesNotSayThereIsNothing()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), BaseSkip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedStoreAsync(baseConnectionString!, ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        /* A server with no rows: every check answers "nothing" while its tables can be read. */
+        var server = new DarlingServer(-13501, "empty", "empty", true, null);
+
+        var whole = await viewer.GetRecommendationsViewAsync(server, ct);
+        Assert.Empty(whole.Rows);
+        Assert.Null(whole.Note);
+        Assert.NotNull(whole.EmptyText);
+
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER VIEW v_running_jobs RENAME TO v_running_jobs_away");
+        }
+
+        var part = await viewer.GetRecommendationsViewAsync(server, ct);
+        Assert.Empty(part.Rows);
+        Assert.Null(part.EmptyText);
+        Assert.True(part.ChecksFailed);
+        Assert.Contains("Maintenance window", part.Note, StringComparison.Ordinal);
+        Assert.DoesNotContain("Storage tier", part.Note, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task TheViewerAndTheMcpTool_ReadTheStoredSnapshots_AndFailOpenWhenTheyAreStaleOrTheNodeIsPrimary()
     {
@@ -149,20 +202,20 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
 
         /* No snapshots: no note, and the MCP payload carries the field as null. */
-        var (plainRows, plainNote) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
+        var (plainRows, plainNote, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
         Assert.Null(plainNote);
         var plainRead = await FinOpsAsync(dataSource, ct);
         Assert.Equal(System.Text.Json.JsonValueKind.Null, plainRead.GetProperty("secondary_replica_note").ValueKind);
 
-        /* A stale secondary snapshot (a collector that stopped hours ago) vouches for nothing. */
-        await SeedAgAsync(scratch.ConnectionString, "SECONDARY", TimeSpan.FromHours(6), ct, "ArchiveA");
-        var (staleRows, staleNote) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
+        /* A stale secondary snapshot vouches for nothing. It is older than the 24 hours whose roles decide the sizing advice. */
+        await SeedAgAsync(scratch.ConnectionString, "SECONDARY", TimeSpan.FromHours(30), ct, "ArchiveA");
+        var (staleRows, staleNote, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
         Assert.Null(staleNote);
         Assert.Equal(plainRows.Select(r => r.Finding).ToArray(), staleRows.Select(r => r.Finding).ToArray());
 
         /* A fresh secondary snapshot of ArchiveA drops its idle finding on both surfaces and writes the note. */
         await SeedAgAsync(scratch.ConnectionString, "SECONDARY", TimeSpan.FromMinutes(2), ct, "ArchiveA");
-        var (rows, note) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
+        var (rows, note, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
         Assert.Equal(AgReplicaScope.SkippedNote(1), note);
         Assert.DoesNotContain(rows, r => r.Finding.Contains("idle database", StringComparison.Ordinal));
         Assert.Contains(plainRows, r => r.Finding.Contains("idle database", StringComparison.Ordinal));
@@ -182,12 +235,53 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
         await using var scratch = await SeedStoreAsync(baseConnectionString!, ct);
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
 
-        var (plainRows, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
+        var (plainRows, _, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
         await SeedAgAsync(scratch.ConnectionString, "PRIMARY", TimeSpan.FromMinutes(2), ct, "ArchiveA", "app_dev_a", "SalesA");
-        var (rows, note) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
+        var (rows, note, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
 
         Assert.Null(note);
         Assert.Equal(plainRows.Select(r => (r.Finding, r.Detail)).ToArray(), rows.Select(r => (r.Finding, r.Detail)).ToArray());
+    }
+
+    /// <summary>#13748: the databases of a forwarder's group are read-only copies, though the group reads PRIMARY. Nothing about them or the size of the
+    /// server is advised, on both surfaces. Without the link row the same store gets that advice.</summary>
+    [Fact]
+    public async Task OnAForwarderOfADistributedGroup_NoAdviceChangesDataOrTakesCapacityAway()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), BaseSkip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedStoreAsync(baseConnectionString!, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        await SeedAgAsync(scratch.ConnectionString, "PRIMARY", TimeSpan.FromMinutes(2), ct, "ArchiveA", "app_dev_a", "qa1_a", "SalesA");
+        string[] advice = ["uncompressed object", "idle database", "dev or test name"];
+
+        var (before, _, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
+        Assert.All(advice, a => Assert.Contains(before, r => r.Finding.Contains(a, StringComparison.Ordinal)));
+
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local) VALUES ($1,$2,$3,$4,'DAG1','AG1','SECONDARY',TRUE)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow).AddMinutes(-1), ServerId, FinOpsRecommendationsGoldenLiveTests.ServerNameA);
+        }
+
+        var (rows, note, _) = await viewer.GetRecommendationsWithNoteAsync(ServerId, 1000m, ct);
+        var payload = await FinOpsAsync(dataSource, ct);
+        foreach (var findings in new[]
+                 {
+                     rows.Select(r => r.Finding).ToList(),
+                     payload.GetProperty("recommendations").EnumerateArray().Select(r => r.GetProperty("finding").GetString()!).ToList(),
+                 })
+        {
+            Assert.All(advice, a => Assert.DoesNotContain(findings, f => f.Contains(a, StringComparison.Ordinal)));
+            Assert.Contains(ProvisioningVerdict.NotJudgedSecondaryFinding, findings);
+            Assert.Contains("Enterprise Edition: Availability Group secondary replica", findings);
+        }
+        const string Expected = "4 databases skipped: this server holds a secondary copy of them in a distributed availability group. Check the global primary for their findings.";
+        Assert.Equal(Expected, note);
+        Assert.Equal(Expected, payload.GetProperty("secondary_replica_note").GetString());
     }
 
     private static async Task<JsonElement> FinOpsAsync(NpgsqlDataSource dataSource, CancellationToken ct)

@@ -48,7 +48,7 @@ const scenario = process.argv[3];
 
 const urls = [];
 let alertsReply = { alerts: [], truncated: false };
-const servers = { servers: [{ server_name: "srv-a", display_name: "Server A" }, { server_name: "srv-b" }] };
+let servers = { servers: [{ server_name: "srv-a", display_name: "Server A" }, { server_name: "srv-b" }] };
 const posts = [];
 let canEdit = true;
 let postReply = (req) => ({ status: 200, body: { requested: req.alerts.length, dismissed: req.alerts.length, already_dismissed: 0, unknown: 0 } });
@@ -56,6 +56,9 @@ const confirms = [];
 globalThis.confirm = (m) => { confirms.push(m); return true; };
 let readFails = false;
 let postGate = null;
+let fleetGate = null;
+let fleetReply = {};
+let requestsReply = {};
 globalThis.fetch = async (url, init) => {
   const u = String(url);
   if (init && init.method === "POST") {
@@ -70,6 +73,8 @@ globalThis.fetch = async (url, init) => {
   let body = {};
   if (u.startsWith("/api/session")) body = { can_edit: canEdit };
   else if (u.includes("/list_servers")) body = servers;
+  else if (u.startsWith("/api/fleet")) { await fleetGate; body = fleetReply; }
+  else if (u.includes("/list_investigation_requests")) body = requestsReply;
   else if (u.includes("/get_alert_history")) body = typeof alertsReply === "function" ? alertsReply(u) : alertsReply;
   return { status: 200, ok: true, text: async () => JSON.stringify(body) };
 };
@@ -295,7 +300,7 @@ try {
       const main = newMain(); await renderAlerts(main);
       const tr = bodyRows(main)[0];
       const tbody = main.all("table")[0].children[1];
-      tbody.fire("click", { target: { closest: () => tr.children[2] } });
+      tbody.fire("click", { target: tr.children[2] });
       button(main, "Copy all").fire("click"); await tick();
       button(main, "Copy row").fire("click"); await tick();
       out.copyAll = texts[0];
@@ -327,6 +332,42 @@ try {
       out.sent = posts.map((p) => p.req.alerts.map((a) => a.metric_name));
       out.label = button(main, "Dismiss Selected").textContent;
       out.checked = boxes(main).map((b) => b.checked);
+    },
+    /* Two servers with one display name, one with its own, and an alert of a server that is no longer in the list. The fleet cards land after the table is drawn. */
+    async sharedNames() {
+      canEdit = false;
+      const named = [[1, "sql-a.example.com", "Sales Reporting"], [2, "sql-b.example.com", "Sales Reporting"], [3, "sql-c.example.com", "Billing"]];
+      servers = { servers: named.map(([, server_name, display_name]) => ({ server_name, display_name })) };
+      fleetReply = { cards: named.map(([server_id, server_name, display_name]) => ({ server_id, server_name, display_name })) };
+      const of = (i, server_id, name) => row(i, { server_id, server_name: name, stored_server_name: name });
+      alertsReply = { alerts: [of(1, 1, "Sales Reporting"), of(2, 2, "Sales Reporting"), of(3, 3, "Billing"), of(4, 9, "Sales Reporting")], truncated: false };
+      requestsReply = { requests: named.map(([server_id, instance_name, display_name]) => ({ request_id: "r" + server_id, server_id, server_name: display_name, instance_name, state: "open" }))
+        .concat([{ request_id: "r9", server_id: 9, server_name: "Sales Reporting", state: "open" }]) };
+      let release;
+      fleetGate = new Promise((r) => { release = r; });
+      const main = newMain(); await renderAlerts(main);
+      const serverCells = () => bodyRows(main).map((tr) => tr.children[2].textContent);
+      out.rowsBeforeFleet = serverCells().length;
+      const filter = main.all("input").find((i) => i.className === "filter-box");
+      const type = async (text) => { filter.value = text; filter.fire("input"); await tick(); };
+      await type("sql-b");
+      out.typedBeforeFleet = bodyRows(main).length;
+      release(); await tick();
+      out.typedEarly = serverCells();
+      await type("");
+      out.servers = serverCells();
+      out.triage = bodyRows(main).map((tr) => new URLSearchParams(tr.all("a")[0].attrs.href.split("?")[1]).get("server"));
+      let file;
+      document.body = { appendChild: (a) => { a.click = () => {}; }, removeChild: () => {} };
+      URL.revokeObjectURL = () => {};
+      URL.createObjectURL = (blob) => { file = blob; return "blob:fake"; };
+      button(main, "Export CSV").fire("click"); await tick();
+      out.exported = (await file.text()).split(/\r?\n/).slice(1, 5).map((line) => line.split(",")[1]);
+      await type("sql-b");
+      out.filtered = serverCells();
+      const panel = main.all("details").find((d) => d.className.includes("investigations-panel"));
+      panel.open = true; panel.fire("toggle"); await tick();
+      out.requests = panel.all("table")[0].children[1].children.map((tr) => tr.children[1].textContent);
     },
     async counts() {
       alertsReply = { alerts: [row(1), row(2), row(3), row(4)], truncated: false };

@@ -19,6 +19,9 @@ namespace PerformanceMonitor.Darling.Service;
 /// </summary>
 public static class MonitoredServerConnection
 {
+    /// <summary>Test seam: the SQL Server connect timeout in seconds, for the current async flow. Production never sets it.</summary>
+    internal static readonly System.Threading.AsyncLocal<int?> SqlConnectTimeoutSeam = new();
+
     public static string BuildConnectionString(MonitoredServer server, string? resolvedPassword = null)
     {
         if (server is null)
@@ -37,7 +40,7 @@ public static class MonitoredServerConnection
             DataSource = PerformanceMonitor.Common.ServerHostSetting.TcpDataSource(server.Host),
             InitialCatalog = string.IsNullOrWhiteSpace(server.Database) ? "master" : server.Database,
             ApplicationName = PerformanceMonitor.Common.MonitorApplicationNames.Darling,
-            ConnectTimeout = 15,
+            ConnectTimeout = SqlConnectTimeoutSeam.Value ?? 15,
             CommandTimeout = 60,
             TrustServerCertificate = server.TrustServerCertificate,
             MultipleActiveResultSets = true,
@@ -227,9 +230,7 @@ public static class MonitoredServerConnection
                TLS. TrustServerCertificate maps to VerifyFull-vs-Require rather than to disabling TLS —
                Aurora presents an RDS CA that a stock trust store does not know, which is the case
                TrustServerCertificate exists to cover. */
-            SslMode = server.EncryptMode?.Trim().ToUpperInvariant() == "OPTIONAL"
-                ? SslMode.Prefer
-                : server.TrustServerCertificate ? SslMode.Require : SslMode.VerifyFull,
+            SslMode = PostgresSslMode(server.EncryptMode, server.TrustServerCertificate),
         };
 
         if (server.Port > 0)
@@ -245,6 +246,12 @@ public static class MonitoredServerConnection
 
         return builder.ConnectionString;
     }
+
+    /// <summary>The TLS rule of a PostgreSQL target, which the PgBouncer console sign-in (#12844) follows too.</summary>
+    internal static SslMode PostgresSslMode(string? encryptMode, bool trustServerCertificate) =>
+        encryptMode?.Trim().ToUpperInvariant() == "OPTIONAL"
+            ? SslMode.Prefer
+            : trustServerCertificate ? SslMode.Require : SslMode.VerifyFull;
 
     /// <summary>The startup option every monitoring connection to a PostgreSQL target carries (#6143).</summary>
     public const string PinnedSearchPathOption = "-c search_path=pg_catalog,pg_temp";

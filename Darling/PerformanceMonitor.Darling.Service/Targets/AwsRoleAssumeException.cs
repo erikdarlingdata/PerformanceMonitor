@@ -96,6 +96,9 @@ public sealed class AwsRoleAssumeException : Exception
     public bool IsConfiguration => Kind is AwsRoleAssumeKind.NotAllowed or AwsRoleAssumeKind.PartitionMismatch
         or AwsRoleAssumeKind.Denied or AwsRoleAssumeKind.RegionDisabled;
 
+    /// <summary>True when STS gave no answer at all: a timeout or no route, not an error or an empty answer from AWS (#13242).</summary>
+    public bool IsUnanswered => Kind == AwsRoleAssumeKind.Transient && SourceErrorCode is null && SourceExceptionType is not null;
+
     /// <summary>The first <see cref="AwsRoleAssumeException"/> in <paramref name="ex"/> or its inner exceptions, or null.</summary>
     public static AwsRoleAssumeException? Find(Exception? ex)
     {

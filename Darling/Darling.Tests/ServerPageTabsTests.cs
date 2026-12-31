@@ -68,10 +68,13 @@ public sealed class ServerPageTabsTests
     private static readonly Dictionary<string, string[]> AlsoReadBy = new(StringComparer.Ordinal)
     {
         ["get_pg_instance_events"] = ["pg_instance_metrics", "pg_instance_cluster"],
+        ["get_instance_events"] = ["instance_cloud_metrics", "instance_cloud_state"],
         /* #12055: Aurora waits by statement answer get_pg_wait_sampling when they hold rows in the window. */
         ["get_pg_wait_sampling"] = ["pg_wait_insights"],
         /* #12136: get_pg_write_stats lists the SLRU caches (pg_slru_stats) beside the checkpoint and WAL figures. */
         ["get_pg_write_stats"] = ["pg_slru_stats"],
+        ["get_pg_patroni"] = ["pg_patroni_history"],
+        ["get_pg_bouncer"] = ["pg_pgbouncer_stats", "pg_pgbouncer_clients"],
     };
 
     /// <summary>
@@ -99,6 +102,9 @@ public sealed class ServerPageTabsTests
         ["get_pg_sequence_capacity"] = "pg_sequence_capacity",
         ["get_pg_index_gaps"] = "pg_index_gaps",
         ["get_pg_top_functions"] = "pg_function_stats",
+        ["get_pg_security_checks"] = "pg_security_checks",
+        ["get_pg_patroni"] = "pg_patroni_cluster",
+        ["get_pg_bouncer"] = "pg_pgbouncer_pools",
         ["get_pg_index_candidates"] = "pg_index_gaps",
         ["get_pg_subscriptions"] = "pg_subscription_stats",
         ["get_pg_disk_usage"] = "pg_disk_usage",
@@ -123,7 +129,9 @@ public sealed class ServerPageTabsTests
         ["get_pg_checkpoint_trend"] = "pg_write_stats",
         ["get_pg_deadlock_detail"] = "pg_deadlocks",
         ["get_pg_log_events"] = "pg_log_events",
+        ["get_pg_log_summary"] = "pg_log_events",
         ["get_pg_instance_events"] = "pg_instance_events",
+        ["get_instance_events"] = "instance_cloud_events",
         ["get_pg_server_config_changes"] = "pg_server_config",
         ["get_pg_replication_stats"] = "pg_replication_stats",
         ["get_pg_standby_stats"] = "pg_standby_stats",
@@ -229,6 +237,8 @@ public sealed class ServerPageTabsTests
             .Where(n => n.StartsWith("get_pg", StringComparison.Ordinal))
             .SelectMany(n => (CollectorForRead.TryGetValue(n, out var c) ? new[] { c } : Array.Empty<string?>())
                 .Concat(AlsoReadBy.TryGetValue(n, out var extra) ? extra : []))
+            /* #12809: get_schema_changes serves the PostgreSQL change log, and is not a get_pg_* read. */
+            .Append("pg_schema_changes")
             .Where(c => c is not null)
             .ToHashSet(StringComparer.Ordinal)!;
 
@@ -697,7 +707,8 @@ public sealed class ServerPageTabsTests
         var onPg = ReadNamesIn(RegistryRegion(js, "POSTGRES_TABS"));
         /* The written-down decision this test asks for: a read that answers ONE queryid has no tab panel, because a tab holds no queryid to ask it
            with. get_pg_query_detail is reached from a query's own page, which takes the id from the grid that lists it (#12273 part 3). */
-        var needsAnId = new[] { "get_pg_query_detail" };
+        /* #12817: get_pg_log_summary is shown by the log page, which the Log Events panel links to. */
+        var needsAnId = new[] { "get_pg_query_detail", "get_pg_log_summary" };
         /* #12276 part 4: the server-wide and checkpoint trends are strips on the Timeline tab, so no read is left without a panel. */
         var missing = served.Where(n => !onPg.Contains(n) && !needsAnId.Contains(n, StringComparer.Ordinal)).ToArray();
         Assert.True(
@@ -714,21 +725,22 @@ public sealed class ServerPageTabsTests
             "these PostgreSQL reads are in the SQL Server registry, which is applied to every SQL Server in " +
             "the fleet — each would render permanently empty there: " + string.Join(", ", strays));
 
-        /* And the PostgreSQL registry borrows exactly five SQL-Server-named reads. Three read the
+        /* And the PostgreSQL registry borrows exactly six SQL-Server-named reads. Three read the
            collection log or the findings store rather than a SQL Server collector's output, audit_config
            (#7447) has a PostgreSQL arm that projects the CONFIG_PG_* facts, and get_alert_history (#12339, the
-           Timeline's alerts row) reads the central alert log, scoped to the server, so all five answer a
+           Timeline's alerts row) reads the central alert log, scoped to the server, and get_schema_changes (#12809) reads
+           the PostgreSQL change log on a PostgreSQL target, so all six answer a
            PostgreSQL target honestly; anything else added here would be a panel that cannot fill. Named
            explicitly, because the reads that LOOK engine-neutral and are not (get_server_summary,
            get_daily_summary) are the ones someone reaches for first. */
-        var neutral = new[] { "audit_config", "get_alert_history", "get_analysis_findings", "get_collection_health", "get_collection_log" };
+        var neutral = new[] { "audit_config", "get_alert_history", "get_analysis_findings", "get_collection_health", "get_collection_log", "get_schema_changes" };
         var unexpected = onPg
             .Where(n => !n.StartsWith("get_pg_", StringComparison.Ordinal) && !neutral.Contains(n, StringComparer.Ordinal))
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToArray();
         Assert.True(
             unexpected.Length == 0,
-            "the PostgreSQL registry names SQL Server reads beyond the five engine-neutral ones — each of " +
+            "the PostgreSQL registry names SQL Server reads beyond the six engine-neutral ones — each of " +
             "these answers a PostgreSQL target with a sentence about a collector that will never run: " +
             string.Join(", ", unexpected));
     }
@@ -807,9 +819,9 @@ public sealed class ServerPageTabsTests
 
         Assert.True(problems.Count == 0, string.Join("; ", problems));
 
-        /* And both tabs say it in the place the reader meets first — a `note`, rendered by tabNote above the
+        /* And the Waits tab says it in the place the reader meets first — a `note`, rendered by tabNote above the
            panels — rather than only in a comment nobody reading the screen can see. */
-        foreach (var tabId in new[] { "waits", "activity" })
+        foreach (var tabId in new[] { "waits" })
         {
             var at = region.IndexOf("    id: \"" + tabId + "\",", StringComparison.Ordinal);
             Assert.True(at > 0, "the PostgreSQL '" + tabId + "' tab is gone — remap this test");
@@ -880,8 +892,8 @@ public sealed class ServerPageTabsTests
     {
         var js = ServerTabsJs;
 
-        Assert.Contains("are in the desktop viewer, not on this page", js, StringComparison.Ordinal);
-        Assert.Contains("Plan analysis, cached-plan retrieval", js, StringComparison.Ordinal);
+        Assert.Contains("are in the desktop viewer.", js, StringComparison.Ordinal);
+        Assert.Contains("Fetching a plan from the server", js, StringComparison.Ordinal);
 
         /* The note renders — a `note` field with no renderer is the same silence in a different place. */
         Assert.Contains("const strip = captionStrip(note);", js, StringComparison.Ordinal);
@@ -936,17 +948,6 @@ public sealed class ServerPageTabsTests
         Assert.Contains("desc.emptyText || \"No rows in this window.\"", panels, StringComparison.Ordinal);
         Assert.Contains("if (!points.length && desc.emptyText) return dataClaimStrip(data, desc) || emptyStrip(desc.emptyText);", panels, StringComparison.Ordinal);
 
-        /* And vizStat's twin of that guard (#2530). Several PostgreSQL reads answer their HEALTHY case with a
-           data body carrying prose under `finding` and NONE of the summary keys — get_pg_xmin_horizon's
-           {status:"empty", finding} is the type. That is not the {status,message} envelope, so
-           classifyResponse calls it data, it reaches a viz, and a tile set over keys the body does not have
-           renders as a row of em-dashes that says nothing. All-null is the only state where the descriptor's
-           sentence beats the tiles, so that is exactly when it wins; a descriptor with no emptyText — every
-           stored view, and every SQL Server tile on this page — falls through unchanged. */
-        Assert.Contains(
-            "if (desc.emptyText && stats.every((s) => getPath(data, s.key) == null)) return dataClaimStrip(data, desc) || emptyStrip(desc.emptyText);",
-            panels,
-            StringComparison.Ordinal);
         Assert.Contains("function stat(title, read, params, stats, subtitle, span = 1, emptyText, extra = null) {", js, StringComparison.Ordinal);
     }
 

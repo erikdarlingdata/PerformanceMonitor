@@ -76,7 +76,7 @@ public sealed class AnalysisNotificationService : IDisposable
 
     /// <summary>
     /// Per-symptom notification state. A below-critical finding is keyed by incident (else StoryPathHash, so findings
-    /// without an incident id do not collapse). A critical one is keyed by its own StoryPathHash, so it escalates past
+    /// without an incident id do not collapse). A critical one has its own key (<see cref="CriticalBucketKey"/>), so it escalates past
     /// the incident dedup. Seeded lazily from the alert log, so suppression survives a restart.
     /// <para>#2054: a story re-notifies only if it worsens (<see cref="WorseningStep"/>) or resolves, meaning unseen for
     /// 2 x AnalysisNotifyCooldownMinutes. Pruning is by last seen, not last notified.</para>
@@ -335,8 +335,8 @@ public sealed class AnalysisNotificationService : IDisposable
             }
 
             /* Per-member re-notification bucket (escalate-on-CRITICAL): a CRITICAL-band member
-               (severity >= the shared >= 1.5 cutoff) gets its OWN per-finding bucket keyed on its
-               StoryPathHash, so a NEW critical symptom escalates past the incident dedup and e-mails
+               (severity >= the shared >= 1.5 cutoff) gets its OWN per-finding bucket
+               (CriticalBucketKey), so a NEW critical symptom escalates past the incident dedup and e-mails
                even when the incident already alerted on another member. A below-critical member stays
                on the shared per-incident bucket, so co-fired non-critical symptoms remain one-e-mail-
                per-incident.
@@ -350,7 +350,7 @@ public sealed class AnalysisNotificationService : IDisposable
             string BucketKey(AnalysisFinding f)
             {
                 var key = f.Severity >= CriticalSeverityCutoff
-                    ? $"{serverId}:{f.StoryPathHash}"
+                    ? CriticalBucketKey(serverId, f)
                     : $"{serverId}:{IncidentToken(f)}";
                 return route == FindingRoute.Digest ? DigestBucketPrefix + key : key;
             }
@@ -383,7 +383,10 @@ public sealed class AnalysisNotificationService : IDisposable
                     var seedKey = BucketKey(m);
                     if (_cooldowns.ContainsKey(seedKey))
                         continue;
-                    var lastPersisted = await _sender.GetLastDeliveredPageUtcAsync(serverId, FindingMessageFormatter.MetricName(m));
+                    var metricName = FindingMessageFormatter.MetricName(m);
+                    var lastPersisted = FindingMessageFormatter.IncidentKey(m) is { } incidentKey
+                        ? await _sender.GetLastIncidentPageUtcAsync(serverId, metricName, incidentKey)
+                        : await _sender.GetLastDeliveredPageUtcAsync(serverId, metricName);
                     /* #8012: the page bucket is keyed on the story's hash, and the hash is the path, so a story that
                        LOSES a leaf (a fact falling off the chain, or an upgrade that moved an edge's bar) has a hash
                        with no bucket and no page row and would page as new, though it is less evidence than the
@@ -526,7 +529,8 @@ public sealed class AnalysisNotificationService : IDisposable
                     /* #6596: the request is held back only when EVERY member of the incident (the lead included) has a story the pass
                        labelled recurring at this hour. One page goes out per incident, so an unlabelled co-fired member is a
                        new problem and still needs its investigation. */
-                    RecurringAtThisHour: members.All(m => RecurrenceLabeler.TryReadLabel(m.StoryText)?.RecurringAtThisHour == true));
+                    RecurringAtThisHour: members.All(m => RecurrenceLabeler.TryReadLabel(m.StoryText)?.RecurringAtThisHour == true),
+                    IncidentKey: FindingMessageFormatter.IncidentKey(lead));
 
                 /* #3916: the PAGE road queues. The page waits out the hold-back window with every other page
                    the fleet raises in it, and the flush decides — against the cap — whether it goes as its
@@ -849,6 +853,15 @@ public sealed class AnalysisNotificationService : IDisposable
         string.IsNullOrEmpty(f.IncidentId) ? f.StoryPathHash : f.IncidentId;
 
     /// <summary>
+    /// A critical finding's page bucket. A same-statement pile-up's hash names the statement but not the database, and the
+    /// queue keeps one page per key, so its key also holds the incident, which is one per statement and database (#13707).
+    /// </summary>
+    private static string CriticalBucketKey(string serverId, AnalysisFinding f) =>
+        f.RootFactKey == SameStatementPileupDetector.RootFactKey
+            ? $"{serverId}:{f.StoryPathHash}:{IncidentToken(f)}"
+            : $"{serverId}:{f.StoryPathHash}";
+
+    /// <summary>
     /// A finding's title for the co-fired cross-reference: its advice headline when the shared library has one,
     /// else its root fact key, finally its category. Matches the viewer and MCP co-fired surfaces.
     /// </summary>
@@ -1058,12 +1071,34 @@ internal static class FindingMessageFormatter
     }
 
     /// <summary>
+    /// The dedup key of a finding whose metric name does not name its incident, else null. Only a same-statement pile-up has one:
+    /// its metric name is the same for one statement in two databases (#13707, #13710).
+    /// </summary>
+    public static string? IncidentKey(AnalysisFinding finding) =>
+        finding.RootFactKey == SameStatementPileupDetector.RootFactKey ? PileupIncident(finding)?.DedupKey : null;
+
+    private static AlertIncident? PileupIncident(AnalysisFinding finding)
+    {
+        var database = finding.DatabaseName;
+        return AlertFingerprint.ForKey(finding.ServerName ?? string.Empty, FindingSummary.IncidentKind, finding.IncidentId ?? string.Empty,
+            string.IsNullOrEmpty(database) ? System.Array.Empty<string>() : new[] { database }, database: database);
+    }
+
+    /// <summary>
     /// #1140: dedup incidents from the drill-down, using the live builders' groupers and fingerprint so both paths produce
     /// the same key. Empty when nothing is fingerprintable.
     /// </summary>
     private static List<AlertIncident> BuildIncidents(AnalysisFinding finding)
     {
         var result = new List<AlertIncident>();
+
+        if (finding.RootFactKey == SameStatementPileupDetector.RootFactKey)
+        {
+            if (PileupIncident(finding) is { } pileup)
+                result.Add(pileup);
+            return result;
+        }
+
         if (finding.DrillDown is not { Count: > 0 })
             return result;
 

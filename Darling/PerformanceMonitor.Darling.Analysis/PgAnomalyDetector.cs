@@ -457,10 +457,16 @@ WHERE server_id = $1
 ORDER BY collection_time DESC
 LIMIT 1";
 
-    /* Top 6 wait-type contributors in the window (named in the metadata KEY). A wait stored with and without the
+    /* Top 6 wait-type contributors of the window, or of one local hour of it (named in the metadata KEY). A wait stored with and without the
        trailing space the collector trims from #4884 on is one contributor: the inner query sums per stored
        spelling, the outer query merges the spellings on rtrim(wait_type), once per group rather than per row. */
-    public const string WaitContribWindowSql = @"
+    public const string WaitContribWindowSql = WaitContribRowsSql + WaitContribTotalsSql;
+
+    /// <summary>#13567: <see cref="WaitContribWindowSql"/> for one local hour of the window ($7), on the tile read's clock ($4..$6).</summary>
+    public const string WaitContribTileSql = WaitContribRowsSql + @"
+    AND   " + WindowTiles.LocalHourSql + @" = $7" + WaitContribTotalsSql;
+
+    private const string WaitContribRowsSql = @"
 SELECT rtrim(wait_type) AS wait_type,
        SUM(spelling_ms)::BIGINT AS total_ms
 FROM (
@@ -468,7 +474,9 @@ FROM (
            SUM(delta_wait_time_ms) AS spelling_ms
     FROM v_wait_stats
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
-    AND   delta_wait_time_ms > 0
+    AND   delta_wait_time_ms > 0";
+
+    private const string WaitContribTotalsSql = @"
     GROUP BY wait_type
 ) AS per_spelling
 GROUP BY rtrim(wait_type)
@@ -1016,6 +1024,7 @@ ORDER BY ms_delta DESC LIMIT 1";
             double scoredAvgRate = avgRate;
             var scoredBaseline = baseline;
             Dictionary<string, double>? tileMetadata = null;
+            WindowTile? firedTile = null;
             double fireThreshold;
             if (baseline.IsTrustworthy && baseline.EffectiveRobustSigma > 0)
             {
@@ -1035,6 +1044,7 @@ ORDER BY ms_delta DESC LIMIT 1";
                     scoredBaseline = verdict.Bucket;
                     scoredPeakRate = verdict.Tile.Peak;
                     scoredAvgRate = verdict.Tile.Mean;
+                    firedTile = verdict.Tile;
                     tileMetadata = new Dictionary<string, double>();
                     WindowTiles.AddTileMetadata(tileMetadata, verdict, tiles, map.WindowClock);
                 }
@@ -1108,12 +1118,21 @@ ORDER BY ms_delta DESC LIMIT 1";
             }
 
             // Top 6 contributors — named in the metadata KEY (a Dictionary<string,double> can't hold
-            // the type name in the value), value = the type's total wait ms in the window.
-            using (var contribCmd = new NpgsqlCommand(WaitContribWindowSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds })
+            // the type name in the value), value = the type's total wait ms in the hour that fired (#13567), or in the
+            // whole window on the arms that score the whole window.
+            using (var contribCmd = new NpgsqlCommand(firedTile is null ? WaitContribWindowSql : WaitContribTileSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds })
             {
-                contribCmd.Parameters.AddWithValue(context.ServerId);
-                contribCmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
-                contribCmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+                if (firedTile is { } hour)
+                {
+                    BindTiledWindow(contribCmd, context, map);
+                    contribCmd.Parameters.AddWithValue(AsNaive(hour.LocalHour));
+                }
+                else
+                {
+                    contribCmd.Parameters.AddWithValue(context.ServerId);
+                    contribCmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+                    contribCmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+                }
 
                 using var contribReader = await contribCmd.ExecuteReaderAsync(context.CancellationToken);
                 while (await contribReader.ReadAsync(context.CancellationToken))

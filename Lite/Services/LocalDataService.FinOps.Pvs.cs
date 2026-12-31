@@ -88,28 +88,24 @@ ORDER BY
     /// <para>#5312: <paramref name="databaseNames"/> is the saved database filter (null or empty = all). The top 5 rank among the
     /// chosen.</para>
     /// </summary>
-    public async Task<List<PvsTrendPoint>> GetPvsTrendAsync(int serverId, DateTime sinceUtc, IReadOnlyList<string>? databaseNames = null)
+    public async Task<List<PvsTrendPoint>> GetPvsTrendAsync(int serverId, DateTime sinceUtc, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        /* $1 server, $2 since, so the optional database list starts at $3. */
-        var dbClause = BuildDbInClause(databaseNames, "database_name", 3, out var dbValues);
+        /* $1 server, $2 since, then the two as-of bounds when given, then the optional database list. */
+        var dbClause = BuildDbInClause(databaseNames, "database_name", asOfUtc is null ? 3 : 5, out var dbValues);
         /* #7216: the newest-row lookup below has no time bound, so through the v_ view it read every archived row of
            pvs_stats. The hot table holds the newest row of any server that is still being collected, so the view is read
            only for a server with no hot row (collection stopped and archival moved every row out), which still shows the
            last values it had (the same shape as #7000's memory and properties reads). */
-        var pvsRelation = await HotTableHasServerAsync(connection, "pvs_stats", serverId) ? "pvs_stats" : "v_pvs_stats";
+        var pvsRelation = asOfUtc is null && await HotTableHasServerAsync(connection, "pvs_stats", serverId) ? "pvs_stats" : "v_pvs_stats";
         /* The chart's own points stay on the view: they are bounded by the window ($2), so the archive is pruned. */
         command.CommandText = $@"
 WITH top_dbs AS (
     SELECT database_name
     FROM {pvsRelation}
     WHERE server_id = $1
-    AND   collection_time = (
-        SELECT MAX(collection_time)
-        FROM {pvsRelation}
-        WHERE server_id = $1
-    ){dbClause}
+    AND   {NewestSnapshotClause(pvsRelation, asOfUtc, 3)}{dbClause}
     ORDER BY persistent_version_store_size_mb DESC NULLS LAST, lower(database_name), database_name
     LIMIT 5
 )
@@ -123,10 +119,11 @@ SELECT
 FROM v_pvs_stats p
 JOIN top_dbs t ON t.database_name = p.database_name
 WHERE p.server_id = $1
-AND   p.collection_time >= $2
+AND   p.collection_time >= $2{(asOfUtc is null ? "" : " AND p.collection_time <= $4")}
 ORDER BY lower(p.database_name), p.database_name, p.collection_time";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(sinceUtc, DateTimeKind.Unspecified) });
+        AddAsOf(command, asOfUtc, PerformanceMonitor.Common.AsOfSnapshot.HourlyLookback);
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
 
@@ -171,9 +168,9 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
     /// <returns><c>UnfilteredRows</c> is the newest snapshot with every database, read only when a filter matched nothing in it
     /// (null otherwise).</returns>
     public async Task<PvsLatestRead> ReadPvsStatsLatestAsync(
-        int serverId, ServerManager serverManager, IReadOnlyList<string>? databaseNames = null)
+        int serverId, ServerManager serverManager, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
-        var rows = await GetPvsStatsLatestAsync(serverId, databaseNames);
+        var rows = await GetPvsStatsLatestAsync(serverId, databaseNames, asOfUtc);
 
         /* The anchor is the snapshot the rows came from. A filter that matched none of the newest snapshot has no row to read it from, so
            the unfiltered newest snapshot supplies it (and the tool's "other databases" probe reuses it). */
@@ -181,17 +178,106 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
         List<PvsStatsRow>? unfiltered = null;
         if (snapshot is null && databaseNames is { Count: > 0 })
         {
-            unfiltered = await GetPvsStatsLatestAsync(serverId);
+            unfiltered = await GetPvsStatsLatestAsync(serverId, asOfUtc: asOfUtc);
             if (unfiltered.Count > 0) snapshot = unfiltered[0].CollectionTime;
         }
 
         /* #7822: the note only for a server whose SQL Server version has a persistent version store. Before 2019 no database has a row and the
            primary has none either, so "check the primary replica" is wrong there. The gate lives here, where the note is built, so the MCP tool
            and the desktop grid both get it. The replica scope is not read for a server it does not apply to. */
-        if (!McpEngineCapability.PvsVersionHasStore(serverManager, serverId)) return new PvsLatestRead(rows, null, unfiltered);
+        if (!McpEngineCapability.PvsVersionHasStore(serverManager, serverId)) return new PvsLatestRead(rows, null, unfiltered, []);
 
-        var secondary = await SecondaryReplicaScope.ReadAsync(_duckDb, serverId, PvsSecondaryNote.ScopeTimeUtc(snapshot), System.Threading.CancellationToken.None);
-        return new PvsLatestRead(rows, PvsSecondaryNote.WithoutRow(secondary, rows.Select(r => r.DatabaseName), databaseNames), unfiltered);
+        /* #13738: a distributed availability group's forwarder reports PRIMARY, so its databases come from a read of their own. */
+        var at = PvsSecondaryNote.ScopeTimeUtc(snapshot);
+        var secondary = await SecondaryReplicaScope.ReadAsync(_duckDb, serverId, at, withForwarders: false, System.Threading.CancellationToken.None);
+        var forwarder = await GetPvsForwarderDatabasesAsync(serverId, at);
+        return new PvsLatestRead(
+            rows, PvsSecondaryNote.WithoutRow(secondary, rows.Select(r => r.DatabaseName), databaseNames, forwarderDatabases: forwarder), unfiltered,
+            secondary.Concat(forwarder).ToHashSet(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// #13738: the local databases of each group that is the SECONDARY member of a distributed availability group, from the newest snapshots at
+    /// or before <paramref name="asOfUtc"/>, unless a later link run found no distributed group.
+    /// Darling's twin is <c>PgPvsMissingRowReads.ForwarderDatabasesSql</c>. A failed read names none.
+    /// </summary>
+    private async Task<List<string>> GetPvsForwarderDatabasesAsync(int serverId, DateTime asOfUtc)
+    {
+        try
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = @"
+SELECT DISTINCT d.database_name
+FROM v_dag_link_states AS l
+JOIN v_ag_database_replica_states AS d
+  ON lower(d.ag_name) = lower(l.member_ag_name)
+WHERE l.server_id = $1
+AND   l.collection_time <= $2 AND l.collection_time >= $3
+AND   l.collection_time = (SELECT MAX(x.collection_time) FROM v_dag_link_states AS x WHERE x.server_id = $1 AND x.collection_time <= $2 AND x.collection_time >= $3)
+AND   l.is_local
+AND   upper(l.role_desc) = 'SECONDARY'
+AND   NOT EXISTS (
+    SELECT 1 FROM v_collection_log AS g
+    WHERE g.server_id = $1 AND g.collection_time > l.collection_time AND g.collection_time <= $2 AND g.collection_time >= $3
+    AND   g.collector_name = 'dag_link_states' AND " + DistributedGroupRole.EmptyRunSql + @")
+AND   d.server_id = $1
+AND   d.collection_time <= $2 AND d.collection_time >= $3
+AND   d.collection_time = (SELECT MAX(x.collection_time) FROM v_ag_database_replica_states AS x WHERE x.server_id = $1 AND x.collection_time <= $2 AND x.collection_time >= $3)
+AND   d.is_local
+AND   d.database_name IS NOT NULL";
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(asOfUtc - AgReplicaScope.SnapshotFreshness, DateTimeKind.Unspecified) });
+
+            var names = new List<string>();
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync()) names.Add(reader.GetString(0));
+            return names;
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Warn("LocalDataService", $"Distributed availability group lookup failed for server {serverId}; the version store note leaves its databases out: {ex.Message}");
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// #13738: the rows of <paramref name="names"/> on the server's newest list of databases, at or before <paramref name="asOfUtc"/> when given.
+    /// Darling's twin is <c>PgPvsMissingRowReads.ListedDatabasesSql</c>. A failed read lists none.
+    /// </summary>
+    internal async Task<IReadOnlyList<PvsListedDatabase>> GetPvsListedDatabasesAsync(int serverId, IReadOnlyList<string> names, DateTime? asOfUtc)
+    {
+        try
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+            var dbClause = BuildDbInClause(names, "database_name", asOfUtc is null ? 2 : 3, out var dbValues);
+            command.CommandText = $@"
+SELECT database_name, is_accelerated_database_recovery_on, state_desc, capture_time
+FROM v_database_config
+WHERE server_id = $1
+AND   capture_time = (SELECT MAX(x.capture_time) FROM v_database_config AS x WHERE x.server_id = $1{(asOfUtc is null ? "" : " AND x.capture_time <= $2")}){dbClause}";
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            if (asOfUtc is { } at) command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(at, DateTimeKind.Unspecified) });
+            foreach (var db in dbValues) command.Parameters.Add(new DuckDBParameter { Value = db });
+
+            var listed = new List<PvsListedDatabase>();
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                listed.Add(new PvsListedDatabase(
+                    reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetBoolean(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2), DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc)));
+            }
+
+            return listed;
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Warn("LocalDataService", $"Database list lookup failed for server {serverId}: {ex.Message}");
+            return [];
+        }
     }
 
     /// <summary>
@@ -200,16 +286,16 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
     /// <para>#5312: <paramref name="databaseNames"/> is the saved database filter (null or empty = all). It narrows the outer rows only,
     /// so the newest snapshot is still the server's.</para>
     /// </summary>
-    public async Task<List<PvsStatsRow>> GetPvsStatsLatestAsync(int serverId, IReadOnlyList<string>? databaseNames = null)
+    public async Task<List<PvsStatsRow>> GetPvsStatsLatestAsync(int serverId, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        var dbClause = BuildDbInClause(databaseNames, "database_name", 2, out var dbValues);
+        var dbClause = BuildDbInClause(databaseNames, "database_name", asOfUtc is null ? 2 : 4, out var dbValues);
         /* #7216: the newest-row lookups below have no time bound, so through the v_ view they read every archived row of
            pvs_stats. The hot table holds the newest row of any server that is still being collected, so the view is read
            only for a server with no hot row (collection stopped and archival moved every row out), which still shows the
            last values it had (the same shape as #7000's memory and properties reads). */
-        var pvsRelation = await HotTableHasServerAsync(connection, "pvs_stats", serverId) ? "pvs_stats" : "v_pvs_stats";
+        var pvsRelation = asOfUtc is null && await HotTableHasServerAsync(connection, "pvs_stats", serverId) ? "pvs_stats" : "v_pvs_stats";
         command.CommandText = $@"
 SELECT
     database_name,
@@ -230,14 +316,11 @@ SELECT
     collection_time
 FROM {pvsRelation}
 WHERE server_id = $1
-AND   collection_time = (
-    SELECT MAX(collection_time)
-    FROM {pvsRelation}
-    WHERE server_id = $1
-){dbClause}
+AND   {NewestSnapshotClause(pvsRelation, asOfUtc)}{dbClause}
 ORDER BY persistent_version_store_size_mb DESC NULLS LAST, lower(database_name), database_name";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        AddAsOf(command, asOfUtc, PerformanceMonitor.Common.AsOfSnapshot.HourlyLookback);
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
 
@@ -361,4 +444,4 @@ public class PvsStatsRow
 public sealed record PvsTrendPoint(string DatabaseName, DateTime CollectionTime, double? PvsSizeMb, double? PctOfDatabase);
 
 /// <summary>#7822: the latest PVS rows, the secondary replica note, and the server's unfiltered newest snapshot when a filter matched nothing in it (else null).</summary>
-public sealed record PvsLatestRead(List<PvsStatsRow> Rows, string? SecondaryNote, List<PvsStatsRow>? UnfilteredRows);
+public sealed record PvsLatestRead(List<PvsStatsRow> Rows, string? SecondaryNote, List<PvsStatsRow>? UnfilteredRows, IReadOnlyCollection<string> SecondaryCopies);

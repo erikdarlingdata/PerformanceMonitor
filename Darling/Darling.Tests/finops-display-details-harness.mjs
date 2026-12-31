@@ -125,6 +125,14 @@ try {
   ];
   const sizes = await build(dbSizes, "get_finops", { status: "ok", server: "srv-a", view: "database_sizes", rows: files });
   out.dbSizeHeaders = all(sizes).filter((n) => n.tag === "th").map((n) => n.textContent);
+  const driveCells = (root) => all(root).filter((n) => n.tag === "tr").map((tr) => tr.children.map((c) => c.textContent)).filter((t) => t[0] === "E:\\" || t[0] === "F:\\");
+  out.drivesHeadingWhenNone = all(sizes).some((n) => n.tag === "h3");
+  out.drives = driveCells(await build(dbSizes, "get_finops", {
+    status: "ok", server: "srv-a", view: "database_sizes", rows: files, fixed_drives_captured_at: "2026-05-01T00:00:00Z",
+    fixed_drives: [{ drive_path: "E:\\", free_mb: 0 }, { drive_path: "F:\\", free_mb: 2048 }], fixed_drives_note: "n",
+  }));
+  const failedDrives = await build(dbSizes, "get_finops", { status: "ok", server: "srv-a", view: "database_sizes", rows: files, fixed_drives_note: "Not read." });
+  out.failedDrives = [all(failedDrives).some((n) => n.textContent === "Sales.mdf"), failedDrives.textContent.includes("Not read.")];
   out.maxSizeCells = ["2.0 TB", "2.0 GB", "2,048.0 GB"].filter((t) => all(sizes).some((n) => n.textContent === t));
 
   const impact = await build(highImpact, "get_finops", {

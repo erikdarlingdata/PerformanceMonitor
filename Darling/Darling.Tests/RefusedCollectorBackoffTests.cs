@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Targets;
 using Xunit;
 
 namespace Darling.Tests;
@@ -322,6 +323,9 @@ public sealed class RefusedCollectorBackoffTests
         Assert.False(DarlingWorker.IsBackoffTimeout(
             LongQueryTraceReadOnlyIntentTests.SqlExceptionFactory.Create(1205, 13, "Chosen as the deadlock victim."), dropped: false));
         Assert.False(DarlingWorker.IsBackoffTimeout(new TimeoutException("Not a server command timeout."), dropped: false));
+
+        /* An Azure Monitor read that ran out of time does so on every run while the endpoint cannot be reached. */
+        Assert.True(DarlingWorker.IsBackoffTimeout(new AzureMonitorTimeoutException("Azure Monitor did not answer."), dropped: false));
     }
 
     [Fact]

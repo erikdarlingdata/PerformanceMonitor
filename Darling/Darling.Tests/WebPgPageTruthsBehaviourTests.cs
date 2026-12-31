@@ -75,7 +75,7 @@ public sealed class WebPgPageTruthsBehaviourTests
     [Fact]
     public void TheWaitsBanner_NoLongerSaysTheTabStaysEmpty_AndNamesTheTwoPanelsThatFill()
     {
-        var banner = Page.Value.GetProperty("wait").GetProperty("note").GetString()!;
+        var banner = Page.Value.GetProperty("wait").GetProperty("noteInfo").GetString()!;
 
         Assert.DoesNotContain("stays empty", banner);
         Assert.Contains("Sampled Waits", banner);
@@ -92,19 +92,10 @@ public sealed class WebPgPageTruthsBehaviourTests
         var info = Page.Value.GetProperty("wait").GetProperty("noteInfo").GetString()!;
 
         Assert.DoesNotContain("Wait Trend fill on any other", note, StringComparison.Ordinal);
-        Assert.Matches("Wait Trend fills[^.]*Aurora", note);
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, Page.Value.GetProperty("wait").GetProperty("auroraNote").ValueKind);
+        Assert.Matches("Wait Trend fills[^.]*Aurora", info);
         Assert.DoesNotContain("two sampled panels do not apply", info, StringComparison.Ordinal);
         Assert.Contains("Wait Trend", info, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheActivityBanner_SaysTopQueryShapesNeedsPgStatStatements_NotAurora()
-    {
-        var banner = Page.Value.GetProperty("activity").GetProperty("note").GetString()!;
-
-        Assert.DoesNotContain("stays empty", banner);
-        Assert.Contains("pg_stat_statements", banner);
-        Assert.False(banner.Contains("Top Query Shapes needs Amazon Aurora", StringComparison.Ordinal), banner);
     }
 
     [Fact]
@@ -140,6 +131,20 @@ public sealed class WebPgPageTruthsBehaviourTests
     {
         foreach (var tile in new[] { "Of captures (%)", "Worst chain victims", "Cycles" })
             Assert.Equal("—", Text("blockedUnavailable", tile));
+    }
+
+    [Fact]
+    public void TheBlockingChainsPanel_PointsToTheLockCycles_OnlyWhenACycleWasTheBlocking()
+    {
+        Assert.Contains("Lock Cycles", Page.Value.GetProperty("chainsByCycle").GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain("Lock Cycles", Page.Value.GetProperty("chainsNone").GetString()!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheBlockingCellOfANotebook_NamesTheLockCycle_OnlyWhenACycleWasTheBlocking()
+    {
+        Assert.Contains("lock cycle", Page.Value.GetProperty("cellByCycle").GetString()!, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("lock cycle", Page.Value.GetProperty("cellNone").GetString()!, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

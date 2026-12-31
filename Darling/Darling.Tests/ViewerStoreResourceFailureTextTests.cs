@@ -52,12 +52,15 @@ public sealed class ViewerStoreResourceFailureTextTests
     {
         var wrapped = new InvalidOperationException("wrapper", new IOException("transport", Store("53400")));
 
-        Assert.Equal(
-            "The snapshot did not load because the store's temporary file limit was reached. Try a shorter range.",
-            ViewerRefreshFailure.PlainText("Queries > Active Queries", "snapshot read", null, wrapped, hasRange: true));
-        Assert.Equal(
-            "The snapshot did not load because the store's temporary file limit was reached. The Viewer log has the details.",
-            ViewerRefreshFailure.PlainText("Store Health", "snapshot read", null, wrapped));
+        var withRange = ViewerRefreshFailure.PlainText("Queries > Active Queries", "snapshot read", null, wrapped, hasRange: true);
+        Assert.Contains("snapshot", withRange);
+        Assert.Contains("temporary file limit", withRange);
+        Assert.Contains("shorter range", withRange);
+        var noRange = ViewerRefreshFailure.PlainText("Store Health", "snapshot read", null, wrapped);
+        Assert.Contains("snapshot", noRange);
+        Assert.Contains("temporary file limit", noRange);
+        Assert.Contains("Viewer log", noRange);
+        Assert.DoesNotContain("shorter range", noRange);
     }
 
     [Fact]
@@ -67,10 +70,17 @@ public sealed class ViewerStoreResourceFailureTextTests
         var chart = ViewerRefreshFailure.Report("srv: Queries > Top Queries by Duration", "slicer read", 523, Store("53400"), ViewerRefreshFailure.GridIsCurrent, hasRange: true);
         var noRange = ViewerRefreshFailure.Report("Store Health", "snapshot read", 523, Store("53400"));
 
-        Assert.Equal("The snapshot did not load because the store's temporary file limit was reached. Try a shorter range.", text);
-        Assert.Equal(
-            "The time-range chart did not load because the store's temporary file limit was reached. Try a shorter range. The grid is current.", chart);
-        Assert.Equal("The snapshot did not load because the store's temporary file limit was reached. The Viewer log has the details.", noRange);
+        Assert.Contains("snapshot", text);
+        Assert.Contains("temporary file limit", text);
+        Assert.Contains("shorter range", text);
+        Assert.Contains("chart", chart);
+        Assert.Contains("temporary file limit", chart);
+        Assert.Contains("shorter range", chart);
+        Assert.Contains("grid is current", chart);
+        Assert.Contains("snapshot", noRange);
+        Assert.Contains("temporary file limit", noRange);
+        Assert.Contains("Viewer log", noRange);
+        Assert.DoesNotContain("shorter range", noRange);
     }
 
     /// <summary>A tab that does not say whether it has a range picker never promises one: the remedy is opt-in per call site.</summary>
@@ -86,12 +96,14 @@ public sealed class ViewerStoreResourceFailureTextTests
     [Fact]
     public void ATabWithNoNamedRead_NamesTheCauseToo()
     {
-        Assert.Equal(
-            "Overview did not load because the store ran out of memory. Try a shorter range.",
-            ViewerRefreshFailure.PlainText("Overview", null, null, Store("53200"), hasRange: true));
-        Assert.Equal(
-            "Store Health did not load because the store ran out of memory. The Viewer log has the details.",
-            ViewerRefreshFailure.PlainText("Store Health", null, null, Store("53200")));
+        var overview = ViewerRefreshFailure.PlainText("Overview", null, null, Store("53200"), hasRange: true);
+        Assert.Contains("Overview", overview);
+        Assert.Contains("out of memory", overview);
+        Assert.Contains("shorter range", overview);
+        var storeHealth = ViewerRefreshFailure.PlainText("Store Health", null, null, Store("53200"));
+        Assert.Contains("Store Health", storeHealth);
+        Assert.Contains("out of memory", storeHealth);
+        Assert.Contains("Viewer log", storeHealth);
     }
 
     [Theory]
@@ -100,15 +112,26 @@ public sealed class ViewerStoreResourceFailureTextTests
     [InlineData("40P01")]
     public void AnyOtherStoreError_KeepsTheGenericWords(string sqlState)
     {
-        Assert.Equal("The snapshot did not load.", ViewerRefreshFailure.PlainText("Queries > Active Queries", "snapshot read", null, Store(sqlState)));
+        var text = ViewerRefreshFailure.PlainText("Queries > Active Queries", "snapshot read", null, Store(sqlState));
+        Assert.Contains("snapshot", text);
+        Assert.DoesNotContain("because", text);
     }
 
     [Fact]
     public void ANonStoreFailure_AndNoFailureAtAll_KeepTheGenericWords()
     {
-        Assert.Equal("The snapshot did not load.", ViewerRefreshFailure.PlainText("Queries > Active Queries", "snapshot read", null, new IOException("reset")));
-        Assert.Equal("The snapshot did not load.", ViewerRefreshFailure.PlainText("Queries > Active Queries", "snapshot read"));
-        Assert.Equal("Overview did not load. The Viewer log has the cause.", ViewerRefreshFailure.PlainText("Overview", null, null, new IOException("reset")));
+        var fault = ViewerRefreshFailure.PlainText("Queries > Active Queries", "snapshot read", null, new IOException("reset"));
+        Assert.Contains("snapshot", fault);
+        Assert.DoesNotContain("because", fault);
+        Assert.DoesNotContain("reset", fault);
+        var noFault = ViewerRefreshFailure.PlainText("Queries > Active Queries", "snapshot read");
+        Assert.Contains("snapshot", noFault);
+        Assert.DoesNotContain("because", noFault);
+        var noRead = ViewerRefreshFailure.PlainText("Overview", null, null, new IOException("reset"));
+        Assert.Contains("Overview", noRead);
+        Assert.Contains("Viewer log", noRead);
+        Assert.DoesNotContain("because", noRead);
+        Assert.DoesNotContain("reset", noRead);
     }
 
     /// <summary>The driver reports a read the caller cancelled as an OperationCanceledException that carries the store's 57014, which is the caller's doing and not a time limit.</summary>

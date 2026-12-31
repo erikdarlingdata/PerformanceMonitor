@@ -60,6 +60,9 @@ public sealed class ActiveQueriesSnapshotPickerBehaviourTests
         }
     }
 
+    private static bool HasPlanColumn(JsonElement step) =>
+        step.GetProperty("headers").EnumerateArray().Any(h => h.GetString()!.StartsWith("Plan", StringComparison.Ordinal));
+
     private static string?[] Asks(JsonElement step, string key) =>
         step.GetProperty("asks").EnumerateArray().Select(a => a.GetProperty(key).GetString()).ToArray();
 
@@ -73,6 +76,38 @@ public sealed class ActiveQueriesSnapshotPickerBehaviourTests
         Assert.Equal(new string?[] { null, Newest }, Asks(first, "collection_time"));
         Assert.Equal("latest", first.GetProperty("selected").GetString());
         Assert.Contains("snapshot at", first.GetProperty("subtitle").GetString());
+        Assert.True(HasPlanColumn(first), "a row opens its stored plan");
+    }
+
+    /// <summary>#13855: a day count has its unit, and a request at the counter's largest value reads as longer than it, not as a dash.</summary>
+    [Fact]
+    public void TheElapsedCells_GiveDaysTheirUnit_AndSayOverAtTheLargestCount()
+    {
+        var cells = Run("default").GetProperty("first").GetProperty("elapsed").EnumerateArray().Select(c => c.GetString()).ToArray();
+        Assert.Equal(new[] { "1 d 02:03:04", "over 24 d 20:31:23", "00:05:12.345" }, cells);
+    }
+
+    /// <summary>#13703: what the newest snapshot did not read stands beside the picker, and what the drawn one did not read over its rows.</summary>
+    [Fact]
+    public void ASnapshotThatMissedADatabase_SaysSoAtThePickerAndOverTheRows()
+    {
+        var card = Run("incomplete").GetProperty("first").GetProperty("subtitle").GetString();
+        Assert.Contains("LIST-MISSED db9", card);
+        Assert.Contains("ROWS-MISSED db9", card);
+        Assert.DoesNotContain("MISSED", Run("default").GetProperty("first").GetProperty("subtitle").GetString());
+    }
+
+    /// <summary>#13720: the table over the whole window names the database its runs did not read, with rows and without, and once: an empty snapshot list
+    /// brings the same sentence.</summary>
+    [Theory]
+    [InlineData("rangeRows")]
+    [InlineData("rangeEmpty")]
+    [InlineData("rangeUnavailable")]
+    public void ARangeThatMissedADatabase_SaysSoInTheTable(string scenario)
+    {
+        var card = Run(scenario).GetProperty("first");
+        Assert.False(card.GetProperty("hasSelect").GetBoolean());
+        Assert.Equal(2, card.GetProperty("subtitle").GetString()!.Split("RANGE-MISSED db9").Length);
     }
 
     [Fact]
@@ -146,10 +181,32 @@ public sealed class ActiveQueriesSnapshotPickerBehaviourTests
     [Fact]
     public void AWaitFilter_NarrowsTheSnapshotListToo()
     {
-        var first = Run("wait").GetProperty("first");
+        var run = Run("wait");
+        var first = run.GetProperty("first");
 
         /* The time slicer's strip (#6301) charts the whole window's snapshots, so it asks for the list with no wait: it is the one ask without
            a wait_type, and the list and the grid are the two that carry it. */
         Assert.Equal(new string?[] { "PAGEIOLATCH_SH", "PAGEIOLATCH_SH" }, Asks(first, "wait_type").Where(w => w is not null).ToArray());
+
+        /* #12805: the drill-down opens on the whole window, and the latest snapshot can still be picked. */
+        Assert.Equal("all", first.GetProperty("selected").GetString());
+        Assert.True(HasPlanColumn(first), "a wait drill-down's rows open their stored plan");
+        Assert.All(Asks(first, "collection_time"), Assert.Null);
+        Assert.Equal("latest", run.GetProperty("latest").GetProperty("selected").GetString());
+        Assert.Equal(new string?[] { Newest }, Asks(run.GetProperty("latest"), "collection_time"));
+    }
+
+    [Fact]
+    public void AWaitDrillDown_OpensOnTheWholeWindow_WhenTheHeldPickIsNotInTheWaitsList()
+    {
+        var run = Run("waitHeldPick");
+
+        var unlisted = run.GetProperty("unlisted");
+        Assert.Equal("all", unlisted.GetProperty("selected").GetString());
+        Assert.All(Asks(unlisted, "collection_time"), Assert.Null);
+
+        var listed = run.GetProperty("listed");
+        Assert.Equal(Middle, listed.GetProperty("selected").GetString());
+        Assert.Contains(Middle, Asks(listed, "collection_time"));
     }
 }

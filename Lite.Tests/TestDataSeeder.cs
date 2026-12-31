@@ -1668,7 +1668,7 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9)";
             cmd.Parameters.Add(new DuckDBParameter { Value = TestServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = TestServerName });
             cmd.Parameters.Add(new DuckDBParameter { Value = $"0xHDOP{i:D4}" });
-            cmd.Parameters.Add(new DuckDBParameter { Value = 16 + (i % 16) }); // DOP > 8
+            cmd.Parameters.Add(new DuckDBParameter { Value = 9 + (i % 8) }); // DOP > 8, within the 16 CPUs the scenarios seed
             cmd.Parameters.Add(new DuckDBParameter { Value = execsPerQuery });
             cmd.Parameters.Add(new DuckDBParameter { Value = execsPerQuery * 200_000L });
             cmd.Parameters.Add(new DuckDBParameter { Value = execsPerQuery * 50_000L });
@@ -1901,8 +1901,8 @@ VALUES ($1, $2, $3, $4, $5, 'FULL', $6, $7, $8, true, true, $9, true)";
 INSERT INTO procedure_stats
     (collection_id, collection_time, server_id, server_name,
      database_name, schema_name, object_name,
-     delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads)
-VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $9, $10)";
+     delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, last_execution_time)
+VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $9, $10, $2)";
 
             cmd.Parameters.Add(new DuckDBParameter { Value = _nextId-- });
             cmd.Parameters.Add(new DuckDBParameter { Value = TestPeriodEnd.AddMinutes(-i) });
@@ -2927,7 +2927,7 @@ VALUES ($1, $2, $3, $4, $5, true, $6, 120, 100, 130, 200, false, 120.0)";
     /// Avg read latency 1ms, avg write latency 0.5ms — doesn't need premium storage.
     ///
     /// Expected recommendations:
-    ///   - Storage tier: databases with low IO latency, so standard storage may suffice
+    ///   - Storage tier: databases with low I/O latency, so standard storage may suffice
     /// </summary>
     public async Task SeedLowIoLatencyAsync()
     {

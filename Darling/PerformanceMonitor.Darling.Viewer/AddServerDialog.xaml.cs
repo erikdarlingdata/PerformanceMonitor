@@ -44,6 +44,9 @@ public partial class AddServerDialog : Window
 
     private bool _testInFlight;
 
+    /* True while the dialog, not the user, checked the Cloud SQL box, so a new server name clears it. */
+    private bool _cloudSqlSetByDialog;
+
     /// <summary>The display name of the server that was saved (for the caller's status message), or null when cancelled.</summary>
     public string? SavedDisplayName { get; private set; }
 
@@ -59,10 +62,15 @@ public partial class AddServerDialog : Window
         InitializeComponent();
         AwsRoleNote.Text = AwsRoleSaveNote;
         AzureResourceIdNote.Text = AzureResourceIdSaveNote;
+        GoogleResourceNameNote.Text = GoogleResourceNameSaveNote;
         _dataService = dataService;
         _serverStore = serverStore;
         _profileStore = profileStore;
         PopulateProfilePicker();
+        ReadOccupant = row => _dataService!.GetMonitoredServerByAddressAsync(row.Host, row.Database, row.ReadOnlyIntent, row.IsPostgres, row.Port);
+        WriteServer = WriteServerAsync;
+        Closing += (_, e) => e.Cancel |= _writing;
+        Closed += (_, _) => _closed = true;
 
         if (!string.IsNullOrWhiteSpace(seedServerName))
         {
@@ -100,14 +108,15 @@ public partial class AddServerDialog : Window
             PostgresEngineRadio.IsChecked = true;
             PortBox.Text = existing.Port > 0 ? existing.Port.ToString(CultureInfo.InvariantCulture) : "";
 
-            /* #5452: the stored role. The external ID is not read back: the box stays empty and the line under it says
-               whether one is set. */
-            AwsRoleBox.Text = existing.AwsRoleArn ?? "";
-            AwsExternalIdState.Text = existing.AwsExternalIdSet ? AwsExternalIdSetNote : AwsExternalIdNoneNote;
-
-            /* #12299: the stored Azure resource id. A blank box on save clears it. */
-            AzureResourceIdBox.Text = existing.AzureResourceId ?? "";
+            PatroniUrlsBox.Text = existing.PatroniUrls ?? "";
         }
+
+        /* #5452: the stored role, on either engine (#13242). The external ID is not read back: the box stays empty and the line under
+           it says whether one is set. */
+        AwsRoleBox.Text = existing.AwsRoleArn ?? "";
+        AwsExternalIdState.Text = existing.AwsExternalIdSet ? AwsExternalIdSetNote : AwsExternalIdNoneNote;
+        AzureResourceIdBox.Text = existing.AzureResourceId ?? "";
+        GoogleResourceNameBox.Text = existing.GoogleResourceName ?? "";
         SqlServerEngineRadio.IsEnabled = false;
         PostgresEngineRadio.IsEnabled = false;
         SqlServerEngineRadio.ToolTip = EngineLockedOnEditTooltip;
@@ -136,12 +145,7 @@ public partial class AddServerDialog : Window
             ?? CapturePlansBox.Items[0];
         FavoriteCheckBox.IsChecked = isFavorite;
 
-        EncryptModeComboBox.SelectedIndex = existing.EncryptMode switch
-        {
-            "Mandatory" => 1,
-            "Strict" => 2,
-            _ => 0
-        };
+        EncryptModeComboBox.SelectedIndex = EncryptBoxIndexFor(existing.EncryptMode);
 
         if (string.Equals(existing.Auth, ServerStoreCredential.Sql, StringComparison.OrdinalIgnoreCase))
         {
@@ -381,12 +385,30 @@ public partial class AddServerDialog : Window
         return (cost, null);
     }
 
-    private string GetSelectedEncryptMode() => EncryptModeComboBox.SelectedIndex switch
+    /// <summary>The Encryption box position of a stored mode, read as the service reads it: any case, and an unknown or blank word is Mandatory.</summary>
+    internal static int EncryptBoxIndexFor(string? encryptMode) => encryptMode?.Trim().ToUpperInvariant() switch
     {
-        1 => "Mandatory",
-        2 => "Strict",
-        _ => "Optional"
+        "OPTIONAL" => 0,
+        "STRICT" => 2,
+        _ => 1
     };
+
+    /// <summary>The mode to save. An edit that leaves the box where the stored word put it keeps that word (#13516).</summary>
+    private string GetSelectedEncryptMode()
+    {
+        var index = EncryptModeComboBox.SelectedIndex;
+        if (_existing is not null && index == EncryptBoxIndexFor(_existing.EncryptMode))
+        {
+            return _existing.EncryptMode;
+        }
+
+        return index switch
+        {
+            1 => "Mandatory",
+            2 => "Strict",
+            _ => "Optional"
+        };
+    }
 
     private static string KeepStoredSecretHint(string what) =>
         $"Leave the {what} blank to keep the stored one. If you change how the server is reached (address, database, login or encryption settings), enter it again.";
@@ -532,7 +554,7 @@ public partial class AddServerDialog : Window
             username = AzureClientIdBox.Text.Trim();
             if (string.IsNullOrEmpty(username))
             {
-                error = "The Application (client) ID is required for service-principal authentication.";
+                error = "Client (Application) ID is required for service principal authentication.";
                 return false;
             }
 
@@ -562,7 +584,7 @@ public partial class AddServerDialog : Window
                 return true;
             }
 
-            error = "The client secret is required for service-principal authentication.";
+            error = "Client secret is required for service principal authentication.";
             return false;
         }
 
@@ -612,6 +634,26 @@ public partial class AddServerDialog : Window
         var resourceId = AzureResourceSettings.Normalize(text);
         var error = AzureResourceSettings.Validate(resourceId, isPostgres, host);
         return error is null ? (resourceId, null) : (null, error);
+    }
+
+    /// <summary>What the dialog says about the Google resource name, beside its box (#13213). The longer text is the box's tooltip.</summary>
+    internal const string GoogleResourceNameSaveNote = "Used only if its project is listed in googleCloud.allowedProjects in darling.json.";
+
+    /// <summary>The Google resource name box as the value to store, or a sentence for the status line (#13213): blank is "not set".
+    /// The project list lives in darling.json, which this seat cannot read, so the service holds that check.</summary>
+    internal static (string? ResourceName, string? Error) ResolveGoogleResourceName(string? text, bool isPostgres)
+    {
+        var resourceName = GoogleResourceSettings.Normalize(text);
+        var error = GoogleResourceSettings.Validate(resourceName, isPostgres);
+        return error is null ? (resourceName, null) : (null, error);
+    }
+
+    /// <summary>The Patroni addresses box as the value to store, or a sentence for the status line (#12875): blank is "not set".</summary>
+    internal static (string? Urls, string? Error) ResolvePatroniUrls(string? text, bool isPostgres)
+    {
+        var urls = PatroniUrlsSetting.Normalize(text);
+        var error = PatroniUrlsSetting.Validate(urls, isPostgres);
+        return error is null ? (urls, null) : (null, error);
     }
 
     /// <summary>
@@ -717,37 +759,44 @@ public partial class AddServerDialog : Window
             return null;
         }
 
-        /* #5452: the AWS role belongs to a PostgreSQL target; a SQL Server row keeps whatever it already holds. */
-        var awsRole = _existing?.AwsRoleArn;
-        string? awsExternalId = null;
-        var awsExternalIdSent = false;
-        if (isPostgres)
+        /* #5452, #13242: the AWS role of a target on Amazon RDS or Aurora, of either engine. */
+        var (awsRole, awsExternalId, awsExternalIdSent, awsError) = ResolveAwsRole(
+            AwsRoleBox.Text, AwsExternalIdBox.Password, AwsClearExternalIdBox.IsChecked == true, _existing?.AwsRoleArn, _existing?.AwsExternalIdSet == true);
+        awsError ??= awsRole is null ? null : AwsRoleSettings.ValidateTarget(isPostgres, host,
+            /* What the last connect found holds for the same host only, and a stored role does not block another edit. */
+            string.Equals(host, _existing?.Host, StringComparison.OrdinalIgnoreCase) && awsRole != _existing?.AwsRoleArn ? _existing?.IsAwsRds : null);
+        if (awsError is not null)
         {
-            var (role, externalId, externalIdSent, awsError) = ResolveAwsRole(
-                AwsRoleBox.Text, AwsExternalIdBox.Password, AwsClearExternalIdBox.IsChecked == true, _existing?.AwsRoleArn, _existing?.AwsExternalIdSet == true);
-            if (awsError is not null)
-            {
-                error = awsError;
-                return null;
-            }
-
-            awsRole = role;
-            awsExternalId = externalId;
-            awsExternalIdSent = externalIdSent;
+            error = awsError;
+            return null;
         }
 
-        /* #12299: the Azure resource id belongs to a PostgreSQL target; a SQL Server row keeps whatever it already holds. */
-        var azureResourceId = _existing?.AzureResourceId;
+        var (azureResourceId, azureError) = ResolveAzureResourceId(AzureResourceIdBox.Text, isPostgres, host);
+        if (azureError is not null)
+        {
+            error = azureError;
+            return null;
+        }
+
+        var (googleResourceName, googleError) = ResolveGoogleResourceName(GoogleResourceNameBox.Text, isPostgres);
+        if (googleError is not null)
+        {
+            error = googleError;
+            return null;
+        }
+
+        /* #12875: PostgreSQL only; a SQL Server row keeps whatever it already holds. */
+        var patroniUrls = _existing?.PatroniUrls;
         if (isPostgres)
         {
-            var (resourceId, azureError) = ResolveAzureResourceId(AzureResourceIdBox.Text, isPostgres, host);
-            if (azureError is not null)
+            var (urls, patroniError) = ResolvePatroniUrls(PatroniUrlsBox.Text, isPostgres);
+            if (patroniError is not null)
             {
-                error = azureError;
+                error = patroniError;
                 return null;
             }
 
-            azureResourceId = resourceId;
+            patroniUrls = urls;
         }
 
         var displayName = DisplayNameBox.Text.Trim();
@@ -795,6 +844,8 @@ public partial class AddServerDialog : Window
             AwsExternalId = awsExternalId,
             AwsExternalIdSent = awsExternalIdSent,
             AzureResourceId = azureResourceId,
+            GoogleResourceName = googleResourceName,
+            PatroniUrls = patroniUrls,
             Auth = auth,
             Username = username,
             EncryptedPassword = encryptedPassword,
@@ -899,9 +950,43 @@ public partial class AddServerDialog : Window
         _ => "Not saved: nothing was written. Try again.",
     };
 
+    /* A window closed before the write saves nothing. */
+    private bool _closed;
+
+    /* A write in flight keeps the window open, so its answer has somewhere to show (#13503). */
+    private bool _writing;
+
+    /// <summary>The read of the server that already holds an address. Settable for tests.</summary>
+    internal Func<MonitoredServerRow, Task<MonitoredServerRow?>> ReadOccupant { get; set; }
+
+    /// <summary>The write behind Save, <see cref="WriteServerAsync"/>. Settable for tests.</summary>
+    internal Func<MonitoredServerRow, Task<string?>> WriteServer { get; set; }
+
+    /// <summary>Writes the row, and answers null when it saved and otherwise the text to show.</summary>
+    private async Task<string?> WriteServerAsync(MonitoredServerRow row)
+    {
+        if (_originalServerId is null)
+        {
+            /* An ADD (#4789) writes only into a free id. The id is a 32-bit hash of the identity, so a
+               DIFFERENT server can already hold the one this row derived, and the upsert below would
+               rewrite that server with this address: it stops being monitored and its collected history
+               shows under the new one. The insert leaves the holder alone, and what it finds there decides
+               the message — the same server is "already monitored", a different one is an id collision —
+               and neither saves anything. */
+            var addResult = await _dataService!.AddMonitoredServerAsync(row);
+            return addResult.Outcome == MonitoredServerAddOutcome.Added ? null : DescribeRefusedAdd(addResult);
+        }
+
+        /* One row, one identity, in place — no delete. The upsert's ON CONFLICT (server_id) arm rewrites
+           the address on the row that already owns this id, so the server's collected history stays
+           attached to it. */
+        await _dataService!.UpsertMonitoredServerAsync(row);
+        return null;
+    }
+
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_dataService is null)
+        if (_dataService is null || _writing)
         {
             return;
         }
@@ -912,6 +997,11 @@ public partial class AddServerDialog : Window
 
             /* Build (incl. sealing the password) inside the try so nothing escapes this async void. */
             var (row, error) = await BuildSealedRowFromFormAsync();
+            if (_closed)
+            {
+                return;
+            }
+
             if (row is null)
             {
                 StatusText.Text = error;
@@ -930,8 +1020,12 @@ public partial class AddServerDialog : Window
                renames or re-credentials the server. #3499 widened the address to the full #2218 identity
                (engine + port), so a PostgreSQL target no longer collides with a SQL Server registration that
                merely shares its host — the guard was comparing a narrower identity than the product keys on. */
-            var occupant = await _dataService.GetMonitoredServerByAddressAsync(
-                row.Host, row.Database, row.ReadOnlyIntent, row.IsPostgres, row.Port);
+            var occupant = await ReadOccupant(row);
+            if (_closed)
+            {
+                return;
+            }
+
             if (occupant is not null && occupant.ServerId != row.ServerId)
             {
                 StatusText.Text = AlreadyMonitoredMessage;
@@ -939,28 +1033,23 @@ public partial class AddServerDialog : Window
                 return;
             }
 
-            if (_originalServerId is null)
+            string? refusal;
+            StatusText.Text = "Saving…";
+            _writing = true;
+            try
             {
-                /* An ADD (#4789) writes only into a free id. The id is a 32-bit hash of the identity, so a
-                   DIFFERENT server can already hold the one this row derived, and the upsert below would
-                   rewrite that server with this address: it stops being monitored and its collected history
-                   shows under the new one. The insert leaves the holder alone, and what it finds there decides
-                   the message — the same server is "already monitored", a different one is an id collision —
-                   and neither saves anything. */
-                var addResult = await _dataService.AddMonitoredServerAsync(row);
-                if (addResult.Outcome != MonitoredServerAddOutcome.Added)
-                {
-                    StatusText.Text = DescribeRefusedAdd(addResult);
-                    SaveButton.IsEnabled = true;
-                    return;
-                }
+                refusal = await WriteServer(row);
             }
-            else
+            finally
             {
-                /* One row, one identity, in place — no delete. The upsert's ON CONFLICT (server_id) arm rewrites
-                   the address on the row that already owns this id, so the server's collected history stays
-                   attached to it. */
-                await _dataService.UpsertMonitoredServerAsync(row);
+                _writing = false;
+            }
+
+            if (refusal is not null)
+            {
+                StatusText.Text = refusal;
+                SaveButton.IsEnabled = true;
+                return;
             }
 
             /* Favorites are viewer-local (the service never reads them), filed under the server's id, which an
@@ -970,8 +1059,11 @@ public partial class AddServerDialog : Window
             _serverStore.SetFavorite(row.ServerId, FavoriteCheckBox.IsChecked == true, _existing?.Host, row.Host);
 
             SavedDisplayName = row.Name;
-            DialogResult = true;
-            Close();
+            if (!this.IsGone())
+            {
+                DialogResult = true;
+                Close();
+            }
         }
         catch (ViewerReadOnlyException ex)
         {
@@ -1027,7 +1119,8 @@ public partial class AddServerDialog : Window
 
     private async void TestConnectionButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_dataService is null || _testInFlight)
+        /* A test turns Save back on when it ends, so none starts while a save has it off. */
+        if (_dataService is null || _testInFlight || !SaveButton.IsEnabled)
         {
             return;
         }
@@ -1074,7 +1167,11 @@ public partial class AddServerDialog : Window
                 ViewerDataService.BuildTestConnectArgs(args),
                 requestedBy: "viewer");
 
-            StatusText.Text = DescribeTestResult(result);
+            StatusText.Text = DescribeTestResult(result, row.Database);
+            if (result?.Status == ViewerDataService.StatusSucceeded && string.Equals(ServerNameBox.Text.Trim(), row.Host, StringComparison.Ordinal))
+            {
+                ApplyProbedPlatform(result.ResultJson);
+            }
         }
         catch (ViewerReadOnlyException ex)
         {
@@ -1099,9 +1196,60 @@ public partial class AddServerDialog : Window
         }
     }
 
+    private void ServerNameBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (MonitoringGrantScript.IsCloudSqlHost(ServerNameBox.Text))
+        {
+            CheckCloudSql();
+        }
+        else if (_cloudSqlSetByDialog)
+        {
+            GrantScriptCloudSqlCheck.IsChecked = false;
+            _cloudSqlSetByDialog = false;
+        }
+    }
+
+    private void CheckCloudSql()
+    {
+        if (GrantScriptCloudSqlCheck.IsChecked != true)
+        {
+            GrantScriptCloudSqlCheck.IsChecked = true;
+            _cloudSqlSetByDialog = true;
+        }
+    }
+
+    /// <summary>#13192: checks the Cloud SQL box when a successful connection test found Google Cloud SQL.</summary>
+    internal void ApplyProbedPlatform(string? resultJson)
+    {
+        if (string.IsNullOrWhiteSpace(resultJson))
+        {
+            return;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(resultJson);
+            if (document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("isCloudSql", out var cloudSql)
+                && cloudSql.ValueKind == JsonValueKind.True)
+            {
+                CheckCloudSql();
+            }
+        }
+        catch (JsonException)
+        {
+        }
+    }
+
+    /// <summary>The platform the copied script is for: the Cloud SQL box, else what the host name says.</summary>
+    internal GrantPlatform GrantScriptPlatform() =>
+        GrantScriptCloudSqlCheck.IsChecked == true
+            ? GrantPlatform.CloudSql
+            : MonitoringGrantScript.IsAwsRdsHost(ServerNameBox.Text) ? GrantPlatform.AwsRds : GrantPlatform.SqlServer;
+
     /// <summary>Turns a polled <c>test_connect</c> result into a one-line status: the probed facts on success,
     /// the service's error on failure, or a still-running note on timeout.</summary>
-    private static string DescribeTestResult(CommandResult? result)
+    internal static string DescribeTestResult(CommandResult? result, string? databaseName)
     {
         if (result is null)
         {
@@ -1110,7 +1258,7 @@ public partial class AddServerDialog : Window
 
         if (result.Status == ViewerDataService.StatusSucceeded)
         {
-            return DescribeProbeFacts(result.ResultJson);
+            return DescribeProbeFacts(result.ResultJson, databaseName);
         }
 
         var error = TryReadJsonString(result.ResultJson, "error");
@@ -1119,7 +1267,7 @@ public partial class AddServerDialog : Window
             : $"Connection failed: {error}";
     }
 
-    private static string DescribeProbeFacts(string? resultJson)
+    private static string DescribeProbeFacts(string? resultJson, string? databaseName)
     {
         if (string.IsNullOrWhiteSpace(resultJson))
         {
@@ -1153,8 +1301,13 @@ public partial class AddServerDialog : Window
                 parts.Add("no msdb access (SQL Agent job data unavailable)");
             }
 
+            var masterNote = root.TryGetProperty("engineEdition", out var number) && number.ValueKind == JsonValueKind.Number
+                && AzureMasterFigures.AppliesTo(number.GetInt32(), databaseName)
+                    ? " " + AzureMasterFigures.Detail
+                    : "";
+
             /* #6254: the Query Store replica's own result, after the primary's. */
-            return string.Join(", ", parts) + "." + (ViewerDataService.ProbeReplicaNote(root) is { } replicaNote ? " " + replicaNote : "") + (ViewerDataService.ProbeMissingGrantsNote(root) is { } grantsNote ? " " + grantsNote : "");
+            return string.Join(", ", parts) + "." + masterNote + (ViewerDataService.ProbeReplicaNote(root) is { } replicaNote ? " " + replicaNote : "") + (ViewerDataService.ProbeMissingGrantsNote(root) is { } grantsNote ? " " + grantsNote : "");
         }
         catch (JsonException)
         {
@@ -1250,18 +1403,19 @@ public partial class AddServerDialog : Window
         var principal = MonitoringGrantScript.ChoosePrincipal(new GrantPrincipalInputs(
             auth, username, host, serviceAccount, Environment.MachineName, Environment.UserDomainName,
             ServiceNotOnThisMachine: serviceAccount is null));
-        /* #6889: an Amazon RDS host gets the RDS form (no sysadmin there, and a user in each database instead of CONNECT ANY DATABASE). */
         var isAzure = MonitoringGrantScript.IsAzureSqlDatabaseHost(host);
-        var isRds = !isAzure && MonitoringGrantScript.IsAwsRdsHost(host);
+        var platform = isAzure ? GrantPlatform.SqlServer : GrantScriptPlatform();
         var script = MonitoringGrantScript.Build(
-            principal, GrantScriptFinOpsCheck.IsChecked == true, isAzure, host, awsRds: isRds);
+            principal, GrantScriptFinOpsCheck.IsChecked == true, isAzure, host, platform: platform);
         /* The shared guard: another process can hold the clipboard, and the operator can click again. */
         StatusText.Text = !PerformanceMonitor.Ui.ClipboardText.TrySetText(script)
             ? "Could not reach the clipboard. Try again."
             : principal.IsPlaceholder
                 ? $"Copied the grant script with a placeholder account ({principal.Name}): the service is not on this machine, so its account is a guess. "
                     + "Replace it, or run PerformanceMonitor.Darling.Service.exe --grant-script --host <host> on the service's machine for the real one."
-                : isRds
+                : platform == GrantPlatform.CloudSql
+                    ? $"Copied the Cloud SQL grant script for {principal.Name}. Review it, then run it on {host} as the sqlserver login."
+                : platform == GrantPlatform.AwsRds
                     ? $"Copied the Amazon RDS grant script for {principal.Name}. Review it, then run it on {host} as the RDS master user."
                     : $"Copied the grant script for {principal.Name}. Review it, then run it on {host} as a sysadmin.";
     }

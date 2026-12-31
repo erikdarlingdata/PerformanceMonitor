@@ -96,8 +96,8 @@ public sealed class McpZeroIsAMeasurementTests
         Assert.Equal(60.0, threeDays.GrowthOverAvailableHistoryPct!.Value, 9);
         Assert.Equal(20.0, threeDays.DailyGrowthRateMb!.Value, 9);
         var note = DarlingMcpObjectStatsTools.GrowthNote(threeDays)!;
-        Assert.Contains("no snapshot 7+ days old exists", note, StringComparison.Ordinal);
-        Assert.Contains("no snapshot 30+ days old exists", note, StringComparison.Ordinal);
+        Assert.Contains("no snapshot is 7+ days older than the newest", note, StringComparison.Ordinal);
+        Assert.Contains("no snapshot is 30+ days older than the newest", note, StringComparison.Ordinal);
 
         /* The shipped chain would have said growth_30d = 60 (labelled 30d, measured over 3). Now the 30-day
            figure is null and the 3-day figure carries its own name and span. */
@@ -413,7 +413,7 @@ public sealed class McpZeroIsAMeasurementLivePostgresTests
             Assert.Equal(60.0, posts.GetProperty("growth_over_available_history_pct").GetDouble(), 6);
             Assert.Equal(3, posts.GetProperty("growth_window_days").GetInt32());
             Assert.Equal(20.0, posts.GetProperty("daily_growth_rate_mb").GetDouble(), 6);
-            Assert.Contains("no snapshot 30+ days old exists", posts.GetProperty("growth_note").GetString()!, StringComparison.Ordinal);
+            Assert.Contains("no snapshot is 30+ days older than the newest", posts.GetProperty("growth_note").GetString()!, StringComparison.Ordinal);
 
             /* And the shipped read said Comments grew 0 MB — for a table that is nothing but growth. */
             var comments = byTable["Comments"];

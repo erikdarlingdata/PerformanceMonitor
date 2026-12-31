@@ -30,11 +30,16 @@ public static class DarlingPgWaitReader
         string WaitEvent,
         long TotalWaits,
         double TotalWaitTimeMs,
-        double AvgWaitTimeMs);
+        double AvgWaitTimeMs)
+    {
+        /// <summary>The row keeps its figures and has no share: it is not in <c>WindowTotalWaitTimeMs</c>.</summary>
+        public bool IsIdleExtensionWait => PgIdleWaits.IsIdleExtensionWait(WaitType, WaitEvent);
+    }
 
     /// <summary>
     /// One page of wait events plus the denominator their shares are taken over (#3541 A7).
-    /// <para><c>WindowTotalWaitTimeMs</c> is the wait time of EVERY event in the window, not of the rows on the page. It is a window
+    /// <para><c>WindowTotalWaitTimeMs</c> is the wait time of EVERY event in the window but the idle Extension / Extension wait
+    /// (<see cref="PgIdleWaits"/>), not of the rows on the page. It is a window
     /// aggregate over the grouped result before <c>LIMIT</c>, and lives on the page because a per-row copy would invite a reader to
     /// sum it. Zero when the page is empty.</para>
     /// </summary>
@@ -47,7 +52,7 @@ public static class DarlingPgWaitReader
     /// and this arm has no backend type, so the cap cuts it before a real wait.</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap, a parameter so callers can ask for more than 50.</para>
     /// <para><c>window_total_wait_time_ms</c> (#3541) is a window aggregate over the grouped result, before <c>LIMIT</c>, so it
-    /// sums every event and not only those the cap admits.</para>
+    /// sums every event but the idle Extension wait, and not only those the cap admits.</para>
     /// </summary>
     public const string PgWaitStatsSql = """
         SELECT
@@ -61,7 +66,9 @@ public static class DarlingPgWaitReader
                 ELSE 0
             END AS avg_wait_time_ms,
             /* #3541 A7: the WINDOW's total, not the page's - see the remarks. Same on every row. */
-            SUM(SUM(delta_wait_time_us)) OVER () / 1000.0 AS window_total_wait_time_ms
+            SUM(SUM(delta_wait_time_us))
+                FILTER (WHERE NOT (COALESCE(wait_type, 'unknown_type_' || wait_type_id::text) = 'Extension'
+                                   AND COALESCE(wait_event, 'unknown_event_' || wait_event_id::text) = 'Extension')) OVER () / 1000.0 AS window_total_wait_time_ms
         FROM pg_wait_stats
         WHERE server_id = $1
         AND   collection_time > $2

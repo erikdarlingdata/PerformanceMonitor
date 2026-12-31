@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Amazon.RDS;
@@ -22,6 +23,7 @@ using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Service.Reports;
 using PerformanceMonitor.Darling.Service.Targets;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -53,12 +55,19 @@ public sealed class PgInstanceEventsLiveTests
 
         public Exception? Fault { get; set; }
 
+        /// <summary>Set: every page says that another one follows.</summary>
+        public string? Marker { get; set; }
+
         public int Calls { get; private set; }
+
+        /// <summary>The start of the last read's window.</summary>
+        public DateTime? AskedFrom { get; private set; }
 
         public override Task<DescribeEventsResponse> DescribeEventsAsync(
             DescribeEventsRequest request, CancellationToken cancellationToken = default)
         {
             Calls++;
+            AskedFrom = request.StartTime;
 
             if (Fault is not null)
             {
@@ -68,6 +77,7 @@ public sealed class PgInstanceEventsLiveTests
             return Task.FromResult(new DescribeEventsResponse
             {
                 Events = Events.Where(e => e.Date >= request.StartTime).ToList(),
+                Marker = Marker,
             });
         }
     }
@@ -161,6 +171,46 @@ public sealed class PgInstanceEventsLiveTests
             var (otherStatus, _) = await ReadRunAsync(connection, OtherCollector, ct);
             Assert.Equal("SUCCESS", otherStatus);
             Assert.Equal(0, await CountEventsAsync(connection, ct));
+        });
+    }
+
+    /// <summary>#13326: the note names the source, with and without a new event, and the run still counts as one that looked.</summary>
+    [Fact]
+    public async Task AReadThatThePageLimitCut_SaysSoInItsRunNote_AndStaysAGoodRun()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            var rds = new FakeRds { Events = [Ev(40, "DB instance restarted", "availability")], Marker = "more" };
+            var runner = NewRunner(postgres, rds);
+            var worker = NewWorker(postgres);
+
+            /* #13386: nothing stored after a cut read is no quiet answer, and rows keep a note of it. */
+            var empty = new FakeRds { Events = [], Marker = "more" };
+            await RunAsync(NewWorker(postgres), Runtime(), NewRunner(postgres, empty), Collector, ct);
+            async Task<System.Text.Json.Nodes.JsonNode> AskAsync() => System.Text.Json.Nodes.JsonNode.Parse(
+                await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, hours_back: 1, cancellationToken: ct))!;
+            var quiet = await AskAsync();
+            Assert.Equal("unavailable", (string?)(quiet["status"] ?? quiet["events_status"]));
+
+            foreach (var marker in new[] { "more", "more", null })
+            {
+                rds.Marker = marker;
+                await RunAsync(worker, Runtime(), runner, Collector, ct);
+                var (status, message) = await ReadRunAsync(connection, Collector, ct);
+                Assert.Equal("SUCCESS", status);
+                Assert.Equal(marker is not null, message.Contains("solo", StringComparison.Ordinal));
+            }
+
+            Assert.Equal(1, await CountEventsAsync(connection, ct));
+            Assert.NotNull((string?)(await AskAsync())["events_note"]);
+            using var good = new NpgsqlCommand(
+                $"SELECT count(*) FROM collect.collection_log WHERE server_id = $1 AND collector_name = $2 AND {CollectorWatchRules.GoodRunPredicateSql}", connection);
+            good.Parameters.AddWithValue(ServerId);
+            good.Parameters.AddWithValue(Collector);
+            Assert.Equal(4L, await good.ExecuteScalarAsync(ct));
         });
     }
 
@@ -273,6 +323,56 @@ public sealed class PgInstanceEventsLiveTests
         });
     }
 
+    /// <summary>#13314: AWS still holds the days that it refused to show, so the first good read stores them, and the page's start says so.</summary>
+    [Fact]
+    public async Task AfterARefusedWeek_TheFirstGoodReadStoresTheMissedDays_StartsThePanelThere_AndRaisesNothingForThem()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            const int Day = 24 * 60;
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres', created_date = $2 WHERE server_id = $1",
+                ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-7)));
+            var rds = new FakeRds
+            {
+                Events = [Ev(10 * Day, "Backup finished", "backup"), Ev(6 * Day, "DB instance restarted", "availability"), Ev(4 * Day, "Free storage is low", "low storage"), Ev(2 * Day, "Failover completed", "failover")],
+                Fault = new AmazonServiceException(
+                    "User is not authorized to perform: rds:DescribeEvents", (Exception?)null, ErrorType.Sender, "AccessDenied", "req-1", HttpStatusCode.Forbidden),
+            };
+            var runner = NewRunner(postgres, rds);
+            var runtime = Runtime();
+            var worker = NewWorker(postgres);
+
+            await RunAsync(worker, runtime, runner, Collector, ct);
+            Assert.Equal(0, await CountEventsAsync(connection, ct));
+
+            rds.Fault = null;
+            var granted = DateTime.UtcNow;
+            await RunAsync(worker, runtime, runner, Collector, ct);
+            Assert.Equal(4, await CountEventsAsync(connection, ct));
+            var firstAsked = rds.AskedFrom!.Value;
+
+            /* A window is a week at most, so the page is a week back to have the start of the read in it. */
+            var asOf = granted.AddDays(-8).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            var tool = await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, hours_back: 168, as_of: asOf, cancellationToken: ct);
+            using (var web = JsonDocument.Parse(await WebDataStartNote.AddAsync(postgres, "get_pg_instance_events", ServerName, 168, asOf, tool, null, ct)))
+            {
+                var start = web.RootElement.GetProperty("data_start_utc").GetDateTime().ToUniversalTime();
+                Assert.InRange((start - firstAsked).TotalMinutes, -5, 5);
+            }
+
+            /* The storage alert reads the metrics, and the daily report the events of its own day. */
+            Assert.Empty((await new DarlingPostgresAlertReadAdapter(postgres).GetStorageAsync(ServerId, ct)).Volumes);
+            Assert.Empty(await new DailyHealthReportBuilder(postgres).ReadInstanceEventsAsync([ServerId], granted.AddDays(-1), granted, ct));
+
+            await RunAsync(worker, runtime, runner, Collector, ct);
+            Assert.Equal(4, await CountEventsAsync(connection, ct));
+            Assert.Equal(rds.Events[^1].Date!.Value.AddDays(-1), rds.AskedFrom!.Value);
+        });
+    }
+
     [Fact]
     public async Task ARoleThatCannotBeRefreshedDuringTheEventsCall_ReachesTheWorkerAsTheRoleFault_NotAMissingGrant()
     {
@@ -338,7 +438,7 @@ public sealed class PgInstanceEventsLiveTests
     private static async Task<(string Status, string Message)> ReadRunAsync(NpgsqlConnection connection, string collector, CancellationToken ct)
     {
         using var command = new NpgsqlCommand(
-            "SELECT status, error_message FROM collection_log WHERE server_id = $1 AND collector_name = $2", connection);
+            "SELECT status, error_message FROM collection_log WHERE server_id = $1 AND collector_name = $2 ORDER BY collection_time DESC, log_id DESC LIMIT 1", connection);
         command.Parameters.AddWithValue(ServerId);
         command.Parameters.AddWithValue(collector);
         await using var reader = await command.ExecuteReaderAsync(ct);

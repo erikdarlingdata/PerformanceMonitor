@@ -108,6 +108,55 @@ public sealed class RdsDeadlockReportResumeTests
     }
 
     /// <summary>
+    /// #13404: two monitored servers whose instances share a name in two regions. Each continues from its own position, the second from the
+    /// one saved before the restart, and a report cut in one log is finished only by that log.
+    /// </summary>
+    [Fact]
+    public async Task TwoServersWithOneInstanceName_KeepTheirOwnPositionAndTheirOwnCutReport()
+    {
+        var east = new RdsRotationFakeRds(Newest) { Body = Header + DetailFirst };
+        var west = new RdsRotationFakeRds(Newest) { Body = DetailRest + Hint };
+        var state = new RdsFakeCollectorState();
+        state.Rows[(2, "pg_deadlocks")] = new() { ["log_resume"] = "rds|1|solo|W9|" + Newest };
+        var stored = new List<PgDeadlocksCollector.Row>();
+        var ingestor = new RdsDeadlockIngestor(
+            NpgsqlDataSource.Create(DeadStore),
+            new RdsLogSource(region => region == "us-west-2" ? west : east, lookups: new RdsLookupCache()),
+            resume: state.Store("pg_deadlocks"))
+        {
+            RowWriter = (rows, _) =>
+            {
+                stored.AddRange(rows);
+                return Task.FromResult(rows.Count);
+            },
+        };
+
+        Task East() => ingestor.IngestAsync(1, "east", Host, false, false, cancellationToken: CancellationToken.None);
+        Task West() => ingestor.IngestAsync(
+            2, "west", Host.Replace("us-east-1", "us-west-2", StringComparison.Ordinal), false, false, cancellationToken: CancellationToken.None);
+
+        await East();
+        await West();
+
+        Assert.Empty(stored);
+        Assert.Equal("W9", Assert.Single(west.Downloads).Marker);
+        Assert.Equal("rds|1|solo|M1|" + Newest, state.Value("pg_deadlocks", "log_resume", 2));
+
+        east.Body = DetailRest + Hint;
+        await East();
+
+        Assert.Equal(PgDeadlockLogParser.Extract(Whole).Single().DeadlockHash, Assert.Single(stored).DeadlockHash);
+        Assert.Equal("M1", east.Downloads[1].Marker);
+
+        var westReport = Whole.Replace("1549", "2549", StringComparison.Ordinal);
+        west.Body = westReport;
+        await West();
+
+        Assert.Equal(PgDeadlockLogParser.Extract(westReport).Single().DeadlockHash, stored[1].DeadlockHash);
+        Assert.Equal("M1", west.Downloads[1].Marker);
+    }
+
+    /// <summary>
     /// A restart while a report is held reads again from the position saved before the chunk that began the report, so
     /// the report is found whole in that read and stored, instead of the chunk after it starting mid-report and the
     /// deadlock never being stored.

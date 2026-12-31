@@ -1146,7 +1146,7 @@ AND   NOT (b::date = DATE '2026-10-14' AND extract(hour FROM b) BETWEEN 5 AND 7 
     {
         Assert.SkipWhen(string.IsNullOrEmpty(Env()), "Set DARLING_TEST_PG to run the #5450 live tests.");
         var ok = false;
-        var scratch = await ScratchPostgres.CreateAsync(Env()!, Ct, emptyStore: true);
+        var scratch = await ScratchPostgres.CreateAsync(Env()!, Ct);
         try
         {
             await using var connection = new NpgsqlConnection(scratch.ConnectionString);

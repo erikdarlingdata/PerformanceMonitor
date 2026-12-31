@@ -98,9 +98,14 @@ Darling/tools/pg-harnesses/
 # all stay there. A lane brief that names a bus path MUST use an absolute path -
 # a relative one resolves inside the code worktree, which is how this happened.
 design/
+!docs/design/
 inbox/
 outbox/
 
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Documentation site build
+site/
+.venv-docs/

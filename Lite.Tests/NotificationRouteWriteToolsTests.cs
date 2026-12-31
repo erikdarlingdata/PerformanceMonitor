@@ -47,7 +47,7 @@ public sealed class NotificationRouteWriteToolsTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "NotificationRouteWriteToolsTests_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _initializer = new DuckDbInitializer(Path.Combine(_tempDir, "lite.duckdb"));
-        _initializer.InitializeAsync().GetAwaiter().GetResult();
+        _initializer.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _data = new LocalDataService(_initializer);
         _servers = [new ServerConnection { ServerName = "SQLA", DisplayName = "Alpha" }];
         var ids = _servers.Select(s => RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(s))).ToArray();

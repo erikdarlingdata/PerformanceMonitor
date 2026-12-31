@@ -73,12 +73,12 @@ public sealed partial class ChangeWatchEvaluator
        stored interval on any row falls back to the gap since the previous collection. A row whose own interval began before the window's
        start counts only the part inside the window, and the collection's seconds are clipped to the time since the start, so a collection
        after a long gap, or a returning event whose interval reaches back past the start, does not carry pre-window waits into the window or
-       inflate its coverage. Columns: wait time in ms (positive deltas only), seconds covered, collections. */
-    private const string PgWaitStatsSql = @"
+       inflate its coverage. Columns: wait time in ms (positive deltas only, CPU time and the idle Extension wait left out), seconds covered, collections. */
+    private const string PgWaitStatsSql = $@"
 WITH c AS (
     SELECT collection_time,
-           sum(CASE WHEN delta_wait_time_us > 0 THEN delta_wait_time_us ELSE 0 END)::double precision / 1000.0 AS total_wait_ms,
-           sum(CASE WHEN delta_wait_time_us > 0 AND sample_interval_seconds > 0
+           sum(CASE WHEN delta_wait_time_us > 0 AND lower(wait_type) IS DISTINCT FROM 'cpu' AND {PgIdleWaits.EngineNotIdleSql} THEN delta_wait_time_us ELSE 0 END)::double precision / 1000.0 AS total_wait_ms,
+           sum(CASE WHEN delta_wait_time_us > 0 AND sample_interval_seconds > 0 AND lower(wait_type) IS DISTINCT FROM 'cpu' AND {PgIdleWaits.EngineNotIdleSql}
                     THEN delta_wait_time_us::double precision * least(1.0, extract(epoch FROM collection_time - $2)::double precision / NULLIF(sample_interval_seconds, 0))
                END) / 1000.0 AS clipped_wait_ms,
            min(sample_interval_seconds) FILTER (WHERE sample_interval_seconds > 0) AS cadence_seconds,
@@ -108,12 +108,15 @@ FROM e";
        value it held at the window's first collection, so the figure covers the span between the window's first and last collection. The time the
        profile was OBSERVED over that span is each later collection's sampled_ms (the service-sampled arm watches only part of each cycle), or the gap
        since the previous collection where sampled_ms is NULL (the extension arm samples in-engine the whole time, and any row before V133). Columns:
-       seconds observed, span seconds, collections. */
-    internal const string PgWaitSamplingCoverageSql = @"
-WITH c AS (
+       seconds observed, seconds covered, collections. The service sampler saw nothing in a gap of more than three collection intervals, so such a gap
+       is not covered (#13410). The span starts after the last switch of instrument, as the reader's does (#13412). */
+    internal static readonly string PgWaitSamplingCoverageSql = @"
+WITH " + DarlingPgWaitSamplingReader.FirstSnapshotCte + @",
+c AS (
     SELECT collection_time, max(sampled_ms) AS sampled_ms
     FROM pg_wait_sampling
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
+    AND   collection_time >= (SELECT first_at FROM first_snapshot)
     GROUP BY collection_time
 ), d AS (
     SELECT collection_time, sampled_ms,
@@ -121,7 +124,14 @@ WITH c AS (
     FROM c
 )
 SELECT coalesce(sum(coalesce(sampled_ms / 1000.0, gap_seconds)) FILTER (WHERE gap_seconds IS NOT NULL), 0)::double precision,
-       coalesce(extract(epoch FROM max(collection_time) - min(collection_time)), 0)::double precision,
+       coalesce(sum(gap_seconds) FILTER (WHERE sampled_ms IS NULL OR gap_seconds <= 3 * 60 * coalesce(
+           (SELECT s.frequency_minutes
+            FROM config.config_collector_schedules AS s
+            WHERE lower(s.collector_name) = 'pg_wait_sampling'
+            AND   (s.server_id = $1 OR s.server_id IS NULL)
+            AND   s.frequency_minutes > 0
+            ORDER BY s.server_id NULLS LAST
+            LIMIT 1), " + CollectorScheduleDefaults.All["pg_wait_sampling"].FrequencyMinutes.ToString(CultureInfo.InvariantCulture) + @")), 0)::double precision,
        count(*)::bigint
 FROM d";
 
@@ -152,7 +162,7 @@ FROM d";
     }
 
     /// <summary>Total wait time per second from the sampled profile (<c>pg_wait_sampling</c>), through the reader <c>get_pg_wait_sampling</c> uses.
-    /// Time on the CPU is not waiting, so the <c>CPU</c> event type is left out.</summary>
+    /// Time on the CPU is not waiting, so the <c>CPU</c> event type is left out, and so is the idle Extension wait.</summary>
     private async Task<RateSample> ReadPgWaitSamplingRateAsync(int serverId, DateTime start, DateTime end, CancellationToken cancellationToken)
     {
         var coverage = await ReadCoverageAsync(PgWaitSamplingCoverageSql, serverId, start, end, cancellationToken);
@@ -164,18 +174,14 @@ FROM d";
         /* The reader differences each series from the value it held at the window's first collection. The coverage above starts at the first
            collection after the window's start, so the reader is given the same instant and both figures cover the same span. */
         var page = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(_dataSource, serverId, Open(start), end, PostgresWaitSamplingRows, cancellationToken);
-        var waitedMs = page.Rows.Where(r => !string.Equals(r.EventType, "CPU", StringComparison.OrdinalIgnoreCase)).Sum(r => (double)r.EstimatedWaitMs);
+        var waitedMs = page.Rows.Where(r => !string.Equals(r.EventType, "CPU", StringComparison.OrdinalIgnoreCase) && !r.IsIdleExtensionWait).Sum(r => (double)r.EstimatedWaitMs);
         return new RateSample(coverage.First > 0 ? waitedMs / coverage.First : 0, coverage.Second, coverage.Rows);
     }
 
     private async Task<RateSample> ReadCpuAsync(int serverId, DateTime start, DateTime end, CancellationToken cancellationToken)
     {
-        /* The reader filters on collection_time, and a sample is collected after it was taken (the collector runs every few minutes, and a backlog
-           after a gap arrives later still), so the scan runs a day past the window's end, as the SQL Server read does, and the sample's own
-           instant decides below (#6234). */
-        var all = await DarlingPgCpuUtilizationReader.GetHistoryAsync(_dataSource, serverId, start, end.AddDays(1), cancellationToken);
-        /* A sample counts in the window its own instant falls in: a backlog ingested after a gap carries the later collection_time. */
-        var samples = all.Where(s => s.SampleTimeUtc > start && s.SampleTimeUtc <= end).ToList();
+        /* The reader windows on the sample's own instant, so a backlog ingested after a gap counts in the window it was taken in (#6234). */
+        var samples = await DarlingPgCpuUtilizationReader.GetHistoryAsync(_dataSource, serverId, start, end, cancellationToken);
         if (samples.Count == 0)
         {
             return default;

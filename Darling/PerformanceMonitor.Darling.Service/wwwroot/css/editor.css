@@ -173,7 +173,7 @@
 }
 
 .editor-field { display: flex; flex-direction: column; gap: 0.25rem; }
-.editor-field .field-label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); }
+.editor-field .field-label { font-size: 0.78rem; color: var(--muted); }
 
 .editor-input,
 .editor-select {
@@ -427,7 +427,7 @@
 
 /* The folded Advanced block (unit / per-panel time / percentile note). */
 .composed-advanced { margin-top: 0.85rem; }
-.composed-advanced > summary { cursor: pointer; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
+.composed-advanced > summary { list-style: none; cursor: pointer; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
 .composed-advanced > summary:hover { color: var(--fg); }
 .composed-advanced > summary::-webkit-details-marker { display: none; }
 .composed-advanced > summary::before { content: "▸ "; color: var(--muted); }
@@ -480,6 +480,8 @@
   gap: 0.15rem;
   text-align: left;
 }
+/* The buttons that follow the picked server lay out as direct items of the menu's column. */
+.template-dashboards { display: contents; }
 .template-item { display: flex; flex-direction: column; gap: 0.1rem; padding: 0.45rem 0.55rem; border-radius: var(--radius-sm); color: var(--fg); }
 .template-item:hover { background: var(--lighter); text-decoration: none; }
 .template-item .template-label { font-weight: 600; font-size: 0.85rem; }
@@ -496,7 +498,6 @@
 .cell-editor-head .cell-kind-tag {
   font-size: 0.64rem;
   font-weight: 700;
-  text-transform: uppercase;
   letter-spacing: 0.4px;
   color: var(--muted);
   background: var(--bg-dark);
@@ -512,7 +513,7 @@
 }
 .md-cell-body .md-edit-col,
 .md-cell-body .md-preview-col { min-width: 0; display: flex; flex-direction: column; gap: 0.4rem; }
-.md-cell-body .block-label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); }
+.md-cell-body .block-label { font-size: 0.78rem; color: var(--muted); }
 .md-textarea {
   width: 100%;
   min-height: 190px;
@@ -542,9 +543,7 @@
    items are <button>s rather than links (they POST a view instead of navigating) — which means undoing the
    browser's button chrome so they sit flush with the notebook links above them. */
 .template-group-label {
-  font-size: 0.68rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 0.74rem;
   color: var(--muted);
   padding: 0.45rem 0.55rem 0.2rem;
 }
@@ -601,7 +600,6 @@ button.template-item:focus-visible { outline: 2px solid var(--muted); outline-of
   font-size: 0.68rem;
   font-weight: 700;
   letter-spacing: 0.3px;
-  text-transform: uppercase;
   background: var(--lighter);
   color: var(--muted);
   border: 1px solid var(--border);
@@ -621,7 +619,7 @@ button.template-item:focus-visible { outline: 2px solid var(--muted); outline-of
 
 /* The alert editor's advanced (cadence) disclosure — the twin of the composer's Advanced. */
 .alert-advanced { margin: 0.85rem 0 1.25rem; }
-.alert-advanced > summary { cursor: pointer; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
+.alert-advanced > summary { list-style: none; cursor: pointer; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
 .alert-advanced > summary:hover { color: var(--fg); }
 .alert-advanced > summary::-webkit-details-marker { display: none; }
 .alert-advanced > summary::before { content: "▸ "; color: var(--muted); }

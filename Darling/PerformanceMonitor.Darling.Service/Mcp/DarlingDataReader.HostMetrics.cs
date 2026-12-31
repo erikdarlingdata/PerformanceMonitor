@@ -32,25 +32,11 @@ internal static partial class DarlingDataReader
     /* ─────────────────────────── CPU ─────────────────────────── */
 
     /// <summary>
-    /// Raw per-sample CPU (the viewer's <c>CpuUtilizationSql</c>) in naive UTC: <c>sample_time_utc</c> where present (V134, #3653),
-    /// else <c>sample_time</c> de-skewed by the batch UTC offset (#1262), which can place a DST-straddling pre-V134 batch an hour
-    /// wrong. Reads the base table because the de-skew needs both columns. $1 server_id, $2/$3 window (naive UTC).
+    /// Raw per-sample CPU in naive UTC, each sample in the window it was measured in (<see cref="CpuSampleTimeSql"/>, #13535).
+    /// $1 server_id, $2/$3 window (naive UTC).
     /// </summary>
-    public const string CpuUtilizationSql = """
-        SELECT
-            COALESCE(
-                sample_time_utc,
-                sample_time
-                    - INTERVAL '15 minutes'
-                      * ROUND(EXTRACT(EPOCH FROM (
-                            MAX(sample_time) OVER (PARTITION BY server_id, collection_time) - collection_time
-                        )) / 900.0)::double precision) AS sample_time,
-            sqlserver_cpu_utilization,
-            other_process_cpu_utilization
-        FROM cpu_utilization_stats
-        WHERE server_id = $1
-        AND   collection_time > $2
-        AND   collection_time <= $3
+    public static readonly string CpuUtilizationSql = $"""
+        {CpuSampleTimeSql.Samples("$2", "$3")}
         ORDER BY sample_time
         """;
 
@@ -81,7 +67,7 @@ internal static partial class DarlingDataReader
     /// CU1) is not 0: the other, total, idle and peak-total figures skip it, so a bucket with none returns NULL for all four. Each
     /// point is stamped at its bucket start, the first clamped to the window start (#11218). $1 server_id, $2/$3 window, $4 bucket minutes.
     /// </summary>
-    public const string CpuUtilizationBucketedSql = $"""
+    public static readonly string CpuUtilizationBucketedSql = $"""
         SELECT
             GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', sample_time, {TrendBucketSql.OriginSql}), $2) AS bucket_start,
             AVG(COALESCE(sqlserver_cpu_utilization, 0)) AS sql_server_cpu,
@@ -517,6 +503,38 @@ internal static partial class DarlingDataReader
         ORDER BY (delta_stall_read_ms + delta_stall_write_ms) DESC, database_name, file_name
         """;
 
+    /// <summary><see cref="LatestFileIoStatsSql"/> for the snapshot taken at $3 (#13582), a literal so the store reads its chunk only.</summary>
+    public const string FileIoStatsAtSql = """
+        SELECT
+            database_name,
+            file_name,
+            file_type,
+            physical_name,
+            CAST(size_mb AS double precision),
+            delta_reads,
+            delta_writes,
+            delta_read_bytes,
+            delta_write_bytes,
+            delta_stall_read_ms,
+            delta_stall_write_ms,
+            sample_interval_seconds,
+            collection_time
+        FROM v_file_io_stats
+        WHERE server_id = $1
+        AND   collection_time = $3
+        AND   ($2::text[] IS NULL OR database_name = ANY($2))
+        ORDER BY (delta_stall_read_ms + delta_stall_write_ms) DESC, database_name, file_name
+        """;
+
+    /// <summary>The newest file-I/O snapshot at or before a given time (#13582). $1 server_id, $2 search start, $3 the time.</summary>
+    public const string FileIoCaptureAsOfSql = """
+        SELECT MAX(collection_time)
+        FROM v_file_io_stats
+        WHERE server_id = $1
+        AND   collection_time >= $2
+        AND   collection_time <= $3
+        """;
+
     /// <summary>
     /// When the newest file-I/O snapshot was taken, whatever databases it holds (#5244). A filtered read with no row asks this to tell
     /// <c>empty</c> (chosen databases not in the newest capture) from <c>unavailable</c> (never collected). NULL when no row. $1 server_id.
@@ -525,10 +543,17 @@ internal static partial class DarlingDataReader
         SELECT MAX(collection_time) FROM v_file_io_stats WHERE server_id = $1
         """;
 
-    /// <summary>Runs <see cref="LatestFileIoCaptureSql"/>: the newest file-I/O capture's stamp, or null when none exists.</summary>
+    /// <summary>Runs <see cref="LatestFileIoCaptureSql"/>: the newest file-I/O capture's stamp (at or before
+    /// <paramref name="asOfUtc"/> when given), or null when none exists.</summary>
     public static async Task<DateTime?> GetLatestFileIoCaptureAsync(
-        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int serverId, DateTime? asOfUtc = null, CancellationToken cancellationToken = default)
     {
+        if (asOfUtc is DateTime at)
+        {
+            return await DarlingObjectStatsReader.ProbeSnapshotTimeAsOfAsync(
+                postgres, FileIoCaptureAsOfSql, serverId, at, AsOfSnapshot.FileIoLookback, cancellationToken);
+        }
+
         await using var command = postgres.CreateCommand(LatestFileIoCaptureSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         AddInt(command, serverId);
@@ -538,17 +563,32 @@ internal static partial class DarlingDataReader
 
     /// <summary>
     /// The newest file-I/O snapshot (#5244: <paramref name="databases"/> keeps the rows of the chosen databases). The capture is
-    /// the server's newest whatever the filter.
+    /// the server's newest (at or before <paramref name="asOfUtc"/> when given) whatever the filter.
     /// </summary>
     public static async Task<LatestSnapshot<FileIoRow>> GetLatestFileIoStatsAsync(
-        NpgsqlDataSource postgres, int serverId, DatabaseFilter databases = default, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int serverId, DatabaseFilter databases = default, DateTime? asOfUtc = null, CancellationToken cancellationToken = default)
     {
         var rows = new List<FileIoRow>();
         DateTime? capturedAt = null;
-        await using var command = postgres.CreateCommand(LatestFileIoStatsSql);
+        DateTime? snapshotAt = null;
+        if (asOfUtc is not null)
+        {
+            snapshotAt = await GetLatestFileIoCaptureAsync(postgres, serverId, asOfUtc, cancellationToken);
+            if (snapshotAt is null)
+            {
+                return new LatestSnapshot<FileIoRow>(null, rows);
+            }
+        }
+
+        await using var command = postgres.CreateCommand(snapshotAt is null ? LatestFileIoStatsSql : FileIoStatsAtSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         AddInt(command, serverId);
         command.Parameters.Add(databases.Parameter());
+        if (snapshotAt is DateTime snapshot)
+        {
+            AddTimestamp(command, snapshot);
+        }
+
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

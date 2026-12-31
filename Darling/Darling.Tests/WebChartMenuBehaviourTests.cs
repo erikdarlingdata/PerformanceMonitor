@@ -22,7 +22,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebChartMenuBehaviourTests
 {
-    private static JsonElement Run()
+    private static readonly System.Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-chart-menu-harness.mjs"));
@@ -78,6 +82,7 @@ public sealed class WebChartMenuBehaviourTests
         Assert.Equal(1 + 11 * 2, csv.Length);
         Assert.Equal("2026-01-01 00:03:00,Alpha,3", csv[7]);
         Assert.Equal("2026-01-01 00:03:00,\"Beta, two\",6", csv[8]);
+        Assert.Equal("2026-01-01 00:02:30,Alpha,3", Strings(Run().GetProperty("barsCsv"))[7]);
     }
 
     [Fact]

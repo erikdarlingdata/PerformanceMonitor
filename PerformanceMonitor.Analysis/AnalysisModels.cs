@@ -13,7 +13,18 @@ public sealed record RankedObject(
     string ObjectName,
     string? DatabaseName,
     double Value,
-    IReadOnlyDictionary<string, double>? Figures = null);
+    IReadOnlyDictionary<string, double>? Figures = null,
+    PgRelationName? Relation = null);
+
+/// <summary>
+/// The parts of a PostgreSQL relation's name as the store holds them, for a command. <c>ObjectName</c> is the joined text for prose,
+/// and a dot in a name makes it ambiguous (#13475). <paramref name="Columns"/> is a column list already quoted for a command.
+/// </summary>
+public sealed record PgRelationName(string? Schema, string Name, string? Columns = null)
+{
+    /// <summary>The parts of a stored row, null when it names no relation.</summary>
+    public static PgRelationName? From(string? schema, string? name) => string.IsNullOrEmpty(name) ? null : new PgRelationName(schema, name);
+}
 
 /// <summary>
 /// The cap on <see cref="Fact.Ranked"/>: a card is a summary, so more rows need a drill-down or a tool (#3761).
@@ -55,6 +66,12 @@ public class Fact
     /// </summary>
     public string? ObjectName { get; set; }
 
+    /// <summary>The parts of <see cref="ObjectName"/> when it names a PostgreSQL relation. Not persisted and in no payload.</summary>
+    public PgRelationName? Relation { get; set; }
+
+    /// <summary>The table that owns the TOAST table <see cref="ObjectName"/> names, when the read found it. Not persisted and in no payload.</summary>
+    public PgRelationName? ToastOwner { get; set; }
+
     /// <summary>
     /// The objects this fact ranks, worst first, entry [0] being the fact's own subject (see <see cref="RankedObject"/>).
     /// Payloads emit <c>ranked</c> only at two or more entries (#6640). Not persisted: <c>get_analysis_facts</c> recomputes it.
@@ -67,6 +84,10 @@ public class Fact
     /// as <c>query_id</c> text.
     /// </summary>
     public long? QueryId { get; set; }
+
+    /// <summary>The database of the query PLAN_REGRESSION's <c>largest_factor_query_id</c> names (#13742): a Query Store id is unique only within
+    /// its database. Not persisted and in no payload, the advice text carries it.</summary>
+    public string? LargestFactorDatabase { get; set; }
 
     /// <summary>
     /// Raw metric values for analysis and audit trail.

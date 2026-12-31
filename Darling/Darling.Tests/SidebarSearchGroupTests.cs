@@ -249,6 +249,36 @@ public sealed class SidebarSearchGroupTests
     }
 
     [Fact]
+    public void OpeningAServer_ScrollsItsRowIntoTheList_AndARepaintKeepsTheUsersScroll()
+    {
+        if (!TryRun("revealActive", out var r)) return;
+
+        Assert.Equal(0, r.GetProperty("fleetPage").GetInt32());
+        Assert.Equal(60, r.GetProperty("lastServer").GetInt32());
+        Assert.Equal(20, r.GetProperty("afterPoll").GetInt32());
+        Assert.Equal(20, r.GetProperty("visibleServer").GetInt32());
+        Assert.Equal(0, r.GetProperty("firstServer").GetInt32());
+    }
+
+    [Fact]
+    public void ServersWithOneDisplayName_ShowTheirAddress_AlsoWhenASearchLeavesOne()
+    {
+        if (!TryRun("sharedNames", out var r)) return;
+
+        var rows = r.GetProperty("rows").EnumerateArray().ToDictionary(x => x.GetProperty("key").GetString()!);
+        Assert.Equal(3, rows.Count);
+        Assert.Contains("sql-a.example.com", rows["sql-a.example.com"].GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.Contains("sql-b.example.com", rows["sql-b.example.com"].GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("sql-c.example.com", rows["sql-c.example.com"].GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.All(rows, row => Assert.Equal(row.Key, row.Value.GetProperty("title").GetString()));
+
+        var searched = Assert.Single(r.GetProperty("searched").EnumerateArray());
+        Assert.Contains("sql-b.example.com", searched.GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.Equal("sql-b.example.com", Assert.Single(r.GetProperty("byTitle").EnumerateArray()).GetString());
+        Assert.Equal("host-a", Assert.Single(r.GetProperty("byLongTitle").EnumerateArray()).GetString());
+    }
+
+    [Fact]
     public void TheFleetPage_AndTheSidebar_UseTheSharedHelpers_NeitherKeepsACopy()
     {
         var fleet = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "fleet.js");
@@ -261,7 +291,6 @@ public sealed class SidebarSearchGroupTests
         Assert.DoesNotContain("function cardMatches(", fleet, StringComparison.Ordinal);
         Assert.Contains("export function buildTagGroups(", shared, StringComparison.Ordinal);
         Assert.Contains("export function cardMatches(", shared, StringComparison.Ordinal);
-        Assert.Contains("cardMatches(c, fleetFilter, ancestors)", fleet, StringComparison.Ordinal);
 
         Assert.Contains("from \"./fleet-groups.js\"", sidebar, StringComparison.Ordinal);
         Assert.DoesNotContain("function cardMatches(", sidebar, StringComparison.Ordinal);

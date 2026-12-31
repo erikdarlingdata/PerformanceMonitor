@@ -16,6 +16,7 @@ using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Analysis;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -56,10 +57,12 @@ public static class DarlingObservability
        is_in_recovery (V366, #12021) is written on BOTH arms: the probed PostgreSQL role (pg_is_in_recovery()), a fact about the target that a failover changes, so each connect
        states it again. NULL off a SQL Server target and when the probe read no PostgreSQL version (the role is read in the same probe), and then the stored value of
        the same registration and engine stays, as machine_identity does: a failed probe must not blank a good value. NULL means no connect has reported it, and the
-       readiness read keeps the four writer-only collectors due until one has. */
+       readiness read keeps the four writer-only collectors due until one has.
+
+       is_cloud_sql (V411, #13192) is written on BOTH arms: a probed fact, NULL on a PostgreSQL target. */
     internal const string UpsertServerSql = @"
-INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_engine_edition, sql_major_version, engine_kind, created_date, modified_date, monthly_cost_usd, postgres_major_version, machine_identity, is_aws_rds, is_aws_rds_web_or_express, is_in_recovery)
-VALUES ($1, $2, $3, TRUE, $4, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13)
+INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_engine_edition, sql_major_version, engine_kind, created_date, modified_date, monthly_cost_usd, postgres_major_version, machine_identity, is_aws_rds, is_aws_rds_web_or_express, is_in_recovery, is_cloud_sql)
+VALUES ($1, $2, $3, TRUE, $4, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13, $14)
 ON CONFLICT (server_id) DO UPDATE SET
     server_name = EXCLUDED.server_name,
     display_name = EXCLUDED.display_name,
@@ -73,6 +76,7 @@ ON CONFLICT (server_id) DO UPDATE SET
                             THEN servers.machine_identity ELSE EXCLUDED.machine_identity END,
     is_aws_rds = EXCLUDED.is_aws_rds,
     is_aws_rds_web_or_express = EXCLUDED.is_aws_rds_web_or_express,
+    is_cloud_sql = EXCLUDED.is_cloud_sql,
     is_in_recovery = CASE WHEN EXCLUDED.is_in_recovery IS NULL AND servers.engine_kind = EXCLUDED.engine_kind
                           THEN servers.is_in_recovery ELSE EXCLUDED.is_in_recovery END,
     connect_down_since = NULL,
@@ -232,6 +236,20 @@ ON CONFLICT (server_id) DO UPDATE SET
     message = EXCLUDED.message,
     analysis_time = EXCLUDED.analysis_time;";
 
+    /* #13771: the state of a pass that saw nothing newer (nothing watched the window, or its end). Over a quiet pass's row it keeps that pass's time and
+       mark (QuietPass), so findings that pass had ended do not come back, and its note when this pass has none. Over any other row it writes like the statement above. */
+    internal const string WriteUnseenAnalysisStateSql = @"
+INSERT INTO analysis_state AS s (server_id, insufficient_data, message, analysis_time)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (server_id) DO UPDATE SET
+    insufficient_data = EXCLUDED.insufficient_data,
+    message = CASE
+        WHEN NOT s.insufficient_data AND (s.message = '' OR right(s.message, 1) = ' ') THEN COALESCE(EXCLUDED.message || ' ', s.message)
+        ELSE EXCLUDED.message END,
+    analysis_time = CASE
+        WHEN NOT s.insufficient_data AND (s.message = '' OR right(s.message, 1) = ' ') THEN s.analysis_time
+        ELSE EXCLUDED.analysis_time END;";
+
     /// <summary>
     /// Registers or refreshes a connected server in the registry. is_enabled is set on first insert only, so a
     /// control-plane disable mirrored by <see cref="SyncServerEnabledStatesAsync"/> is not undone on reconnect.
@@ -303,6 +321,8 @@ ON CONFLICT (server_id) DO UPDATE SET
                 server.Target.Engine == CollectorTargetEngine.PostgreSql && server.Target.PostgresMajorVersion > 0
                     ? server.Target.IsInRecovery
                     : (object)DBNull.Value);
+            command.Parameters.AddWithValue(
+                server.Target.Engine == CollectorTargetEngine.SqlServer ? server.Target.IsCloudSql : (object)DBNull.Value);
             await command.ExecuteNonQueryAsync(cancellationToken);
 
             /* #6351: a connect that reads an identity stores exactly that value (the upsert keeps the old one only when none was read),
@@ -369,9 +389,9 @@ ON CONFLICT (server_id) DO UPDATE SET
         }
     }
 
-    /// <summary>Records one collector run in collection_log. duration_ms is SQL fetch plus storage.</summary>
+    /// <summary>Records one collector run in collection_log and returns whether the row was written. duration_ms is SQL fetch plus storage.</summary>
     /// <param name="fanout">Per-database rollup of a fanned-out run, else null (#2472). Required so no success site omits it.</param>
-    public static Task LogCollectionAsync(
+    public static Task<bool> LogCollectionAsync(
         NpgsqlDataSource postgres,
         ServerRuntime server,
         string collectorName,
@@ -802,24 +822,30 @@ ON CONFLICT (server_id) DO UPDATE SET
     /// facts (#3524/#3551), written only for that shape. <c>false</c> and null for a pass on measured facts. The Viewer's
     /// Recommendations tab never calls the engine and reads this. One row per server. Failure-isolated.
     /// </summary>
+    /// <param name="quiet">#13771, for a pass with no finding: true when it saw the server's present state, which stores the message as a
+    /// <see cref="QuietPass"/>, false when it did not (<see cref="WriteUnseenAnalysisStateSql"/>). Null for every other pass.</param>
+    /// <param name="readUpToUtc">The row's time: the window's end of a quiet pass, so a finding stored while the pass ran stays. Null is now.</param>
     public static async Task WriteAnalysisStateAsync(
         NpgsqlDataSource postgres,
         int serverId,
         bool insufficientData,
         string? message,
+        bool? quiet,
+        DateTime? readUpToUtc,
         ILogger? logger,
         CancellationToken cancellationToken)
     {
         try
         {
+            message = quiet == true ? QuietPass.MessageFor(message) : message?.TrimEnd();
             await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.Observability, cancellationToken);
-            using var command = new NpgsqlCommand(WriteAnalysisStateSql, connection);
+            using var command = new NpgsqlCommand(quiet == false ? WriteUnseenAnalysisStateSql : WriteAnalysisStateSql, connection);
             command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
             command.Parameters.AddWithValue(serverId);
             command.Parameters.AddWithValue(insufficientData);
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)message ?? DBNull.Value });
             /* Naive-UTC storage: Npgsql 6+ rejects Kind=Utc against `timestamp` — see PgCollectorRowWriter. */
-            command.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(readUpToUtc ?? DateTime.UtcNow, DateTimeKind.Unspecified));
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

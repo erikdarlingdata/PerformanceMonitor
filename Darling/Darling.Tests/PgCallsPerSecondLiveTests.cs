@@ -37,6 +37,7 @@ public sealed class PgCallsPerSecondLiveTests
     private const string ServerName = "pg-calls-per-second-e2e";
     private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
     private const long QueryId = 7566;
+    private const long OtherQueryId = 7567;
     private static readonly DateTime T0 = new(2026, 3, 6, 10, 0, 0);
     private const string AsOfText = "2026-03-06T12:00:00Z";
 
@@ -63,6 +64,9 @@ public sealed class PgCallsPerSecondLiveTests
             {
                 await SeedRunAsync(connection, ct, t);
             }
+
+            // The server's rows cover the range from the first run on, so the idle runs before 10:00 are measured zeros (#13304).
+            await SeedStatementAsync(connection, ct, T0.AddMinutes(-10), deltaCalls: 1, deltaMs: 1.0, queryId: OtherQueryId);
 
             for (var t = T0; t < T0.AddMinutes(30); t = t.AddMinutes(5))
             {
@@ -239,6 +243,37 @@ public sealed class PgCallsPerSecondLiveTests
         });
     }
 
+    /// <summary>
+    /// #13304: the run log is kept longer than the statement rows. Runs every minute from 09:00 to 10:59. The server's rows
+    /// start at 10:00 with another statement's, and the followed statement has 29 calls at 10:20 and 10:25. The runs before
+    /// 10:00 have lost their rows and give no point, the idle runs from 10:00 on give zeros. The run at 10:00 is rated over
+    /// the minute since the run before it, so the first bucket still covers 600 s.
+    /// </summary>
+    [Fact]
+    public async Task ARunOlderThanTheServersOldestStoredRow_GivesNoPoint_AndAnIdleRunAfterItGivesZero()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            for (var t = T0.AddMinutes(-60); t < T0.AddMinutes(60); t = t.AddMinutes(1))
+            {
+                await SeedRunAsync(connection, ct, t);
+            }
+
+            await SeedStatementAsync(connection, ct, T0, deltaCalls: 1, deltaMs: 1.0, queryId: OtherQueryId);
+            await SeedStatementAsync(connection, ct, T0.AddMinutes(20), deltaCalls: 29, deltaMs: 290.0);
+            await SeedStatementAsync(connection, ct, T0.AddMinutes(25), deltaCalls: 29, deltaMs: 290.0);
+
+            var root = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgQueryDurationTrend(
+                postgres, ServerName, QueryId.ToString(CultureInfo.InvariantCulture), 4, AsOfText, 10, TrendBudget.Chart, cancellationToken: ct)).RootElement;
+            var points = root.GetProperty("points").EnumerateArray()
+                .Select(p => (Start: p.GetProperty("collection_time").GetDateTime().ToString("HH:mm", CultureInfo.InvariantCulture), Calls: p.GetProperty("calls").GetInt64()))
+                .ToArray();
+
+            Assert.Equal(new[] { ("10:00", 0L), ("10:10", 0L), ("10:20", 58L), ("10:30", 0L), ("10:40", 0L), ("10:50", 0L) }, points);
+            Assert.Equal(60, root.GetProperty("interval_count").GetInt64());
+        });
+    }
+
     private static async Task<(long Calls, double CallsPerSecond, long Intervals)> ReadBucketAsync(
         NpgsqlDataSource postgres, CancellationToken ct, string start)
     {
@@ -264,10 +299,10 @@ public sealed class PgCallsPerSecondLiveTests
             CollectionIdGenerator.Next(), ServerId, ServerName, start.AddSeconds(2));
 
     private static async Task SeedStatementAsync(
-        NpgsqlConnection connection, CancellationToken ct, DateTime t, long deltaCalls, double deltaMs, int intervalSeconds = 60) =>
+        NpgsqlConnection connection, CancellationToken ct, DateTime t, long deltaCalls, double deltaMs, int intervalSeconds = 60, long queryId = QueryId) =>
         await DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO pg_statement_stats (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel, calls, total_exec_time_ms, min_exec_time_ms, max_exec_time_ms, mean_exec_time_ms, rows_returned, shared_blks_hit, shared_blks_read, shared_blks_dirtied, shared_blks_written, temp_blks_read, temp_blks_written, blk_read_time_ms, blk_write_time_ms, wal_records, wal_fpi, wal_bytes, delta_calls, delta_total_exec_time_ms, delta_rows, sample_interval_seconds) VALUES ($1, $2, $3, $4, $5, 1, 1, TRUE, 10, 100.0, 1.0, 20.0, 10.0, 100, 100, 10, 0, 0, 0, 0, 1.0, 0.0, 0, 0, 0, $6, $7, 50, $8)",
-            CollectionIdGenerator.Next(), t, ServerId, ServerName, QueryId, deltaCalls, deltaMs, intervalSeconds);
+            CollectionIdGenerator.Next(), t, ServerId, ServerName, queryId, deltaCalls, deltaMs, intervalSeconds);
 
     private static async Task RunAsync(Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body)
     {

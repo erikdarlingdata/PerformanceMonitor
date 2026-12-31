@@ -54,7 +54,7 @@
         "PctOfTotal": 31.3,
         "TopWaitType": "CXPACKET",
         "TopWaitTimeMs": 1500,
-        "MonthlyCostShare": 0
+        "MonthlyCostShare": null
       },
       {
         "Category": "Storage",
@@ -63,7 +63,7 @@
         "PctOfTotal": 20.8,
         "TopWaitType": "PAGEIOLATCH_SH",
         "TopWaitTimeMs": 700,
-        "MonthlyCostShare": 0
+        "MonthlyCostShare": null
       },
       {
         "Category": "CPU",
@@ -72,7 +72,7 @@
         "PctOfTotal": 16.7,
         "TopWaitType": "SOS_SCHEDULER_YIELD",
         "TopWaitTimeMs": 800,
-        "MonthlyCostShare": 0
+        "MonthlyCostShare": null
       },
       {
         "Category": "Locks",
@@ -81,7 +81,7 @@
         "PctOfTotal": 14.6,
         "TopWaitType": "LCK_M_X",
         "TopWaitTimeMs": 700,
-        "MonthlyCostShare": 0
+        "MonthlyCostShare": null
       },
       {
         "Category": "Memory",
@@ -90,7 +90,7 @@
         "PctOfTotal": 14.6,
         "TopWaitType": "RESOURCE_SEMAPHORE",
         "TopWaitTimeMs": 700,
-        "MonthlyCostShare": 0
+        "MonthlyCostShare": null
       },
       {
         "Category": "Other",
@@ -99,7 +99,7 @@
         "PctOfTotal": 2.1,
         "TopWaitType": "BROKER_TASK_STOP",
         "TopWaitTimeMs": 100,
-        "MonthlyCostShare": 0
+        "MonthlyCostShare": null
       }
     ],
     "expensiveQueries": [
@@ -108,11 +108,12 @@
         "TotalCpuMs": 11500,
         "AvgCpuMsPerExec": 310.81,
         "TotalReads": 1400,
-        "AvgReadsPerExec": 38,
+        "AvgReadsPerExec": 37.83783783783784,
         "Executions": 37,
+        "QueryHash": "0xQ0xE1",
         "QueryPreview": "SELECT alpha",
         "FullQueryText": "SELECT alpha",
-        "MonthlyCostShare": 0,
+        "MonthlyCostShare": null,
         "QueryPlanXml": "<ShowPlanXML />"
       },
       {
@@ -120,11 +121,12 @@
         "TotalCpuMs": 4000,
         "AvgCpuMsPerExec": 500.00,
         "TotalReads": 300,
-        "AvgReadsPerExec": 38,
+        "AvgReadsPerExec": 37.5,
         "Executions": 8,
+        "QueryHash": "0xQ0xE2",
         "QueryPreview": "SELECT beta",
         "FullQueryText": "SELECT beta",
-        "MonthlyCostShare": 0,
+        "MonthlyCostShare": null,
         "QueryPlanXml": null
       },
       {
@@ -134,9 +136,10 @@
         "TotalReads": 200,
         "AvgReadsPerExec": 25,
         "Executions": 8,
+        "QueryHash": "0xQ0xE3",
         "QueryPreview": "SELECT gamma",
         "FullQueryText": "SELECT gamma",
-        "MonthlyCostShare": 0,
+        "MonthlyCostShare": null,
         "QueryPlanXml": null
       },
       {
@@ -144,11 +147,12 @@
         "TotalCpuMs": 3000,
         "AvgCpuMsPerExec": 1000.00,
         "TotalReads": 50,
-        "AvgReadsPerExec": 17,
+        "AvgReadsPerExec": 16.666666666666668,
         "Executions": 3,
+        "QueryHash": "0xQ0xE4",
         "QueryPreview": "SELECT ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
         "FullQueryText": "SELECT dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-        "MonthlyCostShare": 0,
+        "MonthlyCostShare": null,
         "QueryPlanXml": null
       }
     ]

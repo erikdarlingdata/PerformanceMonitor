@@ -160,17 +160,17 @@ public sealed class BlockedProcessThresholdOffTests
         var hints = new { window_start_utc = "2026-11-24T00:00:00Z", ring_buffer_loss = new { evicted_events = 12 } };
 
         /* Reports on: the very object the answer had, so the answer is what it was. */
-        Assert.Same(hints, BlockedProcessThresholdOffNote.WithHint(hints, reportsOff: false));
-        Assert.Null(BlockedProcessThresholdOffNote.WithHint(null, reportsOff: false));
+        Assert.Same(hints, BlockedProcessThresholdOffNote.WithHint(hints, reportsOff: false, DateTime.UtcNow));
+        Assert.Null(BlockedProcessThresholdOffNote.WithHint(null, reportsOff: false, DateTime.UtcNow));
 
-        var withHint = Assert.IsType<JsonObject>(BlockedProcessThresholdOffNote.WithHint(hints, reportsOff: true));
+        var withHint = Assert.IsType<JsonObject>(BlockedProcessThresholdOffNote.WithHint(hints, reportsOff: true, DateTime.UtcNow));
         var json = JsonDocument.Parse(withHint.ToJsonString()).RootElement;
         Assert.Equal("2026-11-24T00:00:00Z", json.GetProperty("window_start_utc").GetString());
         Assert.Equal(12, json.GetProperty("ring_buffer_loss").GetProperty("evicted_events").GetInt64());
         Assert.Equal(BlockedProcessThresholdOffNote.Hint, json.GetProperty(BlockedProcessThresholdOffNote.HintKey).GetString());
 
         /* No hints at all (a failed window probe): the sentence stands alone. */
-        var alone = Assert.IsType<JsonObject>(BlockedProcessThresholdOffNote.WithHint(null, reportsOff: true));
+        var alone = Assert.IsType<JsonObject>(BlockedProcessThresholdOffNote.WithHint(null, reportsOff: true, DateTime.UtcNow));
         Assert.Equal(BlockedProcessThresholdOffNote.Hint, Assert.Single(alone).Value!.GetValue<string>());
 
         /* What the sentence has to say: the setting by its sys.configurations name, that blocking is still answered, and both

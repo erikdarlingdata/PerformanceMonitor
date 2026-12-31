@@ -29,7 +29,7 @@ internal sealed class ChartHoverHelper
 
     private readonly ScottPlot.WPF.WpfPlot _chart;
     private readonly List<SeriesEntry> _series = new();
-    private readonly List<(ScottPlot.Plottables.BarPlot BarPlot, string Label)> _barPlots = new();
+    private readonly List<(ScottPlot.Plottables.BarPlot BarPlot, string Label, IReadOnlyDictionary<double, double>? Times)> _barPlots = new();
     private readonly Popup _popup;
     private readonly Border _frame;
     private readonly TextBlock _text;
@@ -162,6 +162,16 @@ internal sealed class ChartHoverHelper
         _needsReanchor = true;
     }
 
+    /// <summary>#13846: <see cref="Clear"/> for the helper that hovers <paramref name="chart"/>, if it has one.</summary>
+    public static void ClearFor(ScottPlot.WPF.WpfPlot chart)
+    {
+        if (_registry.TryGetValue(chart, out var hover))
+        {
+            hover.Clear();
+            hover._popup.IsOpen = false;
+        }
+    }
+
     public void Clear()
     {
         // A re-render resets isolate.
@@ -189,8 +199,13 @@ internal sealed class ChartHoverHelper
             scatter, label, scatter.MarkerStyle.FillColor,
             scatter.LineColor, scatter.LineWidth, scatter.MarkerSize, scatter.FillY, pointDetails));
 
-    public void Add(ScottPlot.Plottables.BarPlot barPlot, string label) =>
-        _barPlots.Add((barPlot, label));
+    /// <summary>Registers bars. <paramref name="times"/> gives, by a bar's position, the X the hover names for a bar drawn beside its own time (#13512).</summary>
+    public void Add(ScottPlot.Plottables.BarPlot barPlot, string label, IReadOnlyDictionary<double, double>? times = null) =>
+        _barPlots.Add((barPlot, label, times));
+
+    /// <summary>The times registered with these bars, or null.</summary>
+    internal IReadOnlyDictionary<double, double>? TimesFor(ScottPlot.Plottables.BarPlot barPlot) =>
+        _barPlots.FirstOrDefault(b => ReferenceEquals(b.BarPlot, barPlot)).Times;
 
     /// <summary>
     /// Returns the nearest series label and data-point time for the given mouse position,
@@ -229,7 +244,8 @@ internal sealed class ChartHoverHelper
                 }
             }
 
-            FindNearestBar(pixel, ref bestYDistance, ref bestPoint, ref bestLabel, ref found);
+            /* The time is where the bar is drawn: a drill-down reads a range around it, and an hour's start would leave out its end. */
+            FindNearestBar(pixel, ref bestYDistance, ref bestPoint, ref bestLabel, ref found, out _);
 
             if (found)
                 return (bestLabel, DateTime.FromOADate(bestPoint.X));
@@ -239,21 +255,27 @@ internal sealed class ChartHoverHelper
     }
 
     private void FindNearestBar(ScottPlot.Pixel pixel, ref double bestYDistance,
-        ref ScottPlot.DataPoint bestPoint, ref string bestLabel, ref bool found)
+        ref ScottPlot.DataPoint bestPoint, ref string bestLabel, ref bool found, out double? namedTime)
     {
-        foreach (var (barPlot, label) in _barPlots)
+        namedTime = null;
+        foreach (var (barPlot, label, times) in _barPlots)
         {
-            /* Bar width in pixels is the same for every bar on a linear axis, so compute it once
-               per plot (lazily on the first bar) instead of two GetPixel calls per bar. */
-            double? halfWidthPx = null;
+            /* Bars of one plot can differ in width (#13512). A width in pixels is asked again only when it changes. */
+            var size = double.NaN;
+            var halfWidthPx = 0.0;
             foreach (var bar in barPlot.Bars)
             {
-                halfWidthPx ??= Math.Abs(
-                    _chart.Plot.GetPixel(new ScottPlot.Coordinates(bar.Size / 2, 0)).X
-                    - _chart.Plot.GetPixel(new ScottPlot.Coordinates(0, 0)).X);
+                if (bar.Size != size)
+                {
+                    size = bar.Size;
+                    halfWidthPx = Math.Abs(
+                        _chart.Plot.GetPixel(new ScottPlot.Coordinates(size / 2, 0)).X
+                        - _chart.Plot.GetPixel(new ScottPlot.Coordinates(0, 0)).X);
+                }
+
                 var topPixel = _chart.Plot.GetPixel(new ScottPlot.Coordinates(bar.Position, bar.Value));
                 double dx = Math.Abs(topPixel.X - pixel.X);
-                if (dx > halfWidthPx.Value + 4) continue;
+                if (dx > halfWidthPx + 4) continue;
                 double dy = Math.Abs(topPixel.Y - pixel.Y);
 
                 /* #7571: in a stack, a cursor inside a segment belongs to that segment. Measured to the top alone, the
@@ -269,8 +291,9 @@ internal sealed class ChartHoverHelper
                 {
                     bestYDistance = dy;
                     // For stacked bars, report the segment height (Value - ValueBase), not the top coordinate
-                    double segmentHeight = bar.Value - bar.ValueBase;
+                    double segmentHeight = StackedBarTrend.PartOf(bar);
                     bestPoint = new ScottPlot.DataPoint(new ScottPlot.Coordinates(bar.Position, segmentHeight), 0);
+                    namedTime = times is not null && times.TryGetValue(bar.Position, out var named) ? named : bar.Position;
                     bestLabel = label;
                     found = true;
                 }
@@ -324,7 +347,7 @@ internal sealed class ChartHoverHelper
 
         /* A bar that beats the series' nearest point (it lowers the Y distance) carries no detail line. */
         var distanceBeforeBars = bestYDistance;
-        FindNearestBar(pixel, ref bestYDistance, ref bestPoint, ref bestLabel, ref found);
+        FindNearestBar(pixel, ref bestYDistance, ref bestPoint, ref bestLabel, ref found, out var namedTime);
         if (bestYDistance < distanceBeforeBars)
         {
             bestDetail = null;
@@ -332,7 +355,7 @@ internal sealed class ChartHoverHelper
 
         if (!found) return null;
 
-        var plottedX = DateTime.FromOADate(bestPoint.X);
+        var plottedX = DateTime.FromOADate(namedTime ?? bestPoint.X);
         var time = FormatHoverTime(plottedX, _displayZone, PlainTimeAt?.Invoke(plottedX) == true);
         return HoverText(bestLabel, FormatHoverValue(bestPoint.Y), _unit, time, bestDetail);
     }

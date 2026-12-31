@@ -156,7 +156,7 @@ public class LiteRecommendationsViewModelTests
             Item(LiteRecommendationSeverity.Warning, 1.0, title: "Plan regression", incidentId: "inc1"),
         });
 
-        Assert.Equal("SQL CPU pegged · 2 findings · CRITICAL", vm.Sections.Single().Header);
+        Assert.Equal("SQL CPU pegged, 2 findings, critical", vm.Sections.Single().Header);
     }
 
     /// <summary>#13056: findings about different queries share an advice headline, so the section header names the query.</summary>

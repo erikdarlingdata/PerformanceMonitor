@@ -45,7 +45,7 @@ internal static class HeadroomPlanRiskTestData
 
     /// <summary>Minute SQL Server CPU rows over the hour starting at <paramref name="hour"/> only, so the candidate read matches that
     /// hour.</summary>
-    private static Task CpuHourAsync(NpgsqlConnection c, CancellationToken ct, DateTime hour) => DarlingMcpTestData.ExecAsync(c, ct,
+    internal static Task CpuHourAsync(NpgsqlConnection c, CancellationToken ct, DateTime hour) => DarlingMcpTestData.ExecAsync(c, ct,
         @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
 SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + 7, t, $1, $2, t, 90, 5
 FROM generate_series($3::timestamp, $3::timestamp + interval '59 minutes', interval '1 minute') AS t",
@@ -56,7 +56,7 @@ FROM generate_series($3::timestamp, $3::timestamp + interval '59 minutes', inter
             postgres, serverId == 0 ? BoxId : serverId, server ?? BoxServer, "get_headroom_projection", AsOf, 21, seconds, null, ct)).Node);
 
     /// <summary>One query_stats row with every column the plan read and the spill read take.</summary>
-    private static Task FullRowAsync(
+    internal static Task FullRowAsync(
         NpgsqlConnection c, CancellationToken ct, long id, DateTime at, string hash, long cpuMicroseconds, string? planXml = null,
         long? planBytes = null, long maxGrantKb = 0, byte[]? digest = null, string? planHandle = null, long spills = 0) => DarlingMcpTestData.ExecAsync(c, ct,
         @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, plan_handle, statement_start_offset, statement_end_offset, delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds, query_plan_xml, query_plan_xml_bytes, max_grant_kb, query_plan_digest)

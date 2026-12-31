@@ -63,8 +63,8 @@ public sealed class McpMissMessageParityPinTests
         "This read returns the LATEST snapshot rather than a window, so an empty result is never a quiet period: a live SQL Server always has memory clerks.",
 
         /* get_mute_rules */
-        "No mute rules are configured for this store, so no alert is being suppressed anywhere: a quiet alert history is genuine rather than muted.",
-        "disabled or expired, so nothing is being suppressed. Pass enabled_only=false to list them: this is a lapsed mute, not an absent one.",
+        "No mute rules are configured for this store, so no mute rule holds back an alert. An alert type can still be switched off, which also leaves the alert history quiet: see get_alert_settings.",
+        "disabled or expired, so no mute rule holds back an alert now. An alert type can still be switched off: see get_alert_settings. Pass enabled_only=false to list them: this is a lapsed mute, not an absent one.",
 
         /* compare_analysis */
         "in EITHER window, so there is nothing to compare: this is NOT a report that nothing changed.",
@@ -174,7 +174,6 @@ public sealed class McpMissMessageParityPinTests
            to say WHICH kind of nothing came back, and a SKU that reworded one alone would send its callers to
            a different next step. The negative-span refusal is built by McpHelpers.ValidateUncappedWindow and
            is shared by construction; what lives twice is the call, pinned by McpPageContractTests. */
-        "): the per-signal tables the health band reads (deadlocks, blocking, CPU, memory, waits) have been purged for that day, so no health verdict is possible and the counts would be zeros by construction, not by measurement. Longer-lived sources may still record the day: collection_runs and alert_count below are real where non-zero.",
         ". The filter was applied in SQL over the whole window, so this is the window's answer rather than a page artefact: drop parallel_only / min_dop to see the unfiltered ranking", // #7522: Lite's closing step differs (Lite keeps no plans), so only the shared part is pinned
         ". The filters were applied in SQL over the whole window, so unfiltered snapshots may well exist: drop them to see what the window holds.",
 

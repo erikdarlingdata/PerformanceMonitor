@@ -49,8 +49,8 @@ internal sealed record SelectivityCombination(
 /// <summary>The selectivity of one table: single columns by name (case-insensitive) and the column combinations ordered by column list.</summary>
 internal sealed record ColumnSelectivityView(IReadOnlyDictionary<string, SelectivityItem> Columns, IReadOnlyList<SelectivityCombination> Combinations);
 
-/// <summary>The newest <c>column_stats_runs</c> row of the database: when it ran and why it was refused (<c>no_select</c>, <c>tf9485</c>), if it was.</summary>
-internal sealed record SelectivityRun(DateTime CollectionTime, string? Refused);
+/// <summary>The newest <c>column_stats_runs</c> row of the database: when it ran, why it was refused (<c>no_select</c>, <c>tf9485</c>), if it was, and whether it read everything it had to.</summary>
+internal sealed record SelectivityRun(DateTime CollectionTime, string? Refused, bool Complete = true);
 
 /// <summary>Everything <see cref="ColumnSelectivity.Decide"/> judges, read live from the store by history key (never from one run row).</summary>
 internal sealed record SelectivityFacts(
@@ -95,7 +95,7 @@ internal static class ColumnSelectivity
     private const string ExcludedSql = "SELECT excluded_databases FROM config.config_monitored_servers WHERE server_id = $1";
 
     private const string NewestRunSql = @"
-SELECT collection_time, refused
+SELECT collection_time, refused, complete
 FROM collect.column_stats_runs
 WHERE database_name = $1 AND history_key = ANY($2)
 ORDER BY collection_time DESC
@@ -190,7 +190,7 @@ LIMIT 1";
 
     /// <summary>
     /// The status. Every status after the switch and scope checks carries the database's newest run time (<c>selectivity_checked_at</c>), when a
-    /// run has reached it; <c>current</c> falls back to the newest stored read.
+    /// run has reached it; <c>current</c> falls back to the newest stored read, and <c>unfinished</c> carries the last full read (#13442).
     /// </summary>
     internal static SelectivityStatus Decide(SelectivityFacts facts, string database, DateTime? at)
     {
@@ -243,7 +243,7 @@ LIMIT 1";
         {
             return new SelectivityStatus(
                 "precondition",
-                $"column_stats names {database} in its own database list, but the monitoring login has no SELECT there. Run: {grant}{tfSentence}",
+                $"column_stats names {database} in its own database list, but the monitoring login has no SELECT there. To fix it: {grant}{tfSentence}",
                 checkedAt);
         }
 
@@ -271,16 +271,26 @@ LIMIT 1";
                 checkedAt);
         }
 
+        if (facts.NewestRun is { Complete: false } unfinished)
+        {
+            var lastFull = facts.LastFullReadAt is { } full ? $"The last full read was at {Utc(full)}." : "No read of the database has finished yet.";
+            return new SelectivityStatus(
+                "unfinished",
+                $"The last refresh of {database}, at {Utc(unfinished.CollectionTime)}, did not finish, so a number can be older than its statistic. {lastFull} The next run continues.",
+                facts.LastFullReadAt);
+        }
+
         return new SelectivityStatus("current", "Selectivity is read from the statistics density vectors and refreshed when a statistic is updated.", checkedAt ?? facts.NewestRead);
     }
 
     /// <summary>
-    /// The statements that let the monitoring login read statistics in one database: its user first when it has none there (a bare GRANT
-    /// fails with error 15151 then), then the grant. The grant script's --column-stats-databases option prints the same block.
+    /// What lets the monitoring login read statistics in one database: its user first when it has none there (a bare GRANT fails with
+    /// error 15151 then), then the grant. The user step is prose because the statement filter names user DDL (#13371). The grant script's
+    /// --column-stats-databases option prints the runnable block.
     /// </summary>
     internal static string GrantStatement(string database) =>
-        $"USE {QuoteName(database)}; IF DATABASE_PRINCIPAL_ID(N'<monitoring login>') IS NULL CREATE USER [<monitoring login>] FOR LOGIN [<monitoring login>]; GRANT SELECT TO [<monitoring login>]; "
-        + $"(or print the block with --grant-script <server> --column-stats-databases {QuoteArgument(database)})";
+        $"in {QuoteName(database)}, first add a database user for the monitoring login if it has none there, then run GRANT SELECT TO [<monitoring login>]; "
+        + $"(--grant-script <server> --column-stats-databases {QuoteArgument(database)} prints both statements)";
 
     private static string QuoteName(string name) => "[" + name.Replace("]", "]]", StringComparison.Ordinal) + "]";
 
@@ -296,7 +306,7 @@ LIMIT 1";
     /// name reads the primary's rows.
     /// </summary>
     internal static async Task<SelectivityResult> ReadAsync(
-        NpgsqlDataSource postgres, NpgsqlConnection connection, int serverId, string askedDatabase, string database, IReadOnlyList<SchemaHistoryKey> keys,
+        NpgsqlDataSource postgres, int serverId, string askedDatabase, string database, IReadOnlyList<SchemaHistoryKey> keys,
         SchemaObjectDefinition definition, DateTime? at, CancellationToken cancellationToken)
     {
         /* A database of an availability group is read by the server that wrote its rows, whichever replica the caller named: that server's
@@ -321,7 +331,13 @@ LIMIT 1";
         }
 
         var keyTexts = keys.Select(DarlingSchemaCapture.KeyText).Distinct(StringComparer.Ordinal).ToArray();
-        var stored = await ColumnStatsStore.ReadForObjectAsync(connection, keyTexts, database, definition.ObjectId, cancellationToken);
+        IReadOnlyList<StoredPrefix> stored;
+        /* #13139: given back before the reads below take one each. */
+        await using (var connection = await postgres.OpenConnectionAsync(cancellationToken))
+        {
+            stored = await ColumnStatsStore.ReadForObjectAsync(connection, keyTexts, database, definition.ObjectId, cancellationToken);
+        }
+
         var run = await ReadNewestRunAsync(postgres, keyTexts, database, cancellationToken);
         var noGrant = await ReadServerRunHadNoGrantAsync(postgres, serverId, cancellationToken);
         var fullRead = await ReadLastFullReadAsync(postgres, keyTexts, database, serverId, cancellationToken);
@@ -335,7 +351,7 @@ LIMIT 1";
         DateTime? newestRead = stored.Count == 0 ? null : stored.Max(p => p.ReadAt);
         var facts = new SelectivityFacts(true, true, true, inOwnList, run, noGrant, traceFlag, stored.Count, newestRead, fullRead);
         var status = Decide(facts, askedDatabase, at);
-        var showNumbers = status.Status == "current" || (stored.Count > 0 && status.Status is "precondition" or "not_read");
+        var showNumbers = status.Status is "current" or "unfinished" || (stored.Count > 0 && status.Status is "precondition" or "not_read");
         return new SelectivityResult(status, showNumbers ? Shape(definition, stored) : null);
     }
 
@@ -344,12 +360,12 @@ LIMIT 1";
     /// <c>unavailable</c> with the reason and no numbers, and the failure is logged. A cancellation is not swallowed.
     /// </summary>
     internal static async Task<SelectivityResult> ReadOrUnavailableAsync(
-        NpgsqlDataSource postgres, NpgsqlConnection connection, int serverId, string askedDatabase, string database, IReadOnlyList<SchemaHistoryKey> keys,
+        NpgsqlDataSource postgres, int serverId, string askedDatabase, string database, IReadOnlyList<SchemaHistoryKey> keys,
         SchemaObjectDefinition definition, DateTime? at, CancellationToken cancellationToken)
     {
         try
         {
-            return await ReadAsync(postgres, connection, serverId, askedDatabase, database, keys, definition, at, cancellationToken);
+            return await ReadAsync(postgres, serverId, askedDatabase, database, keys, definition, at, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -402,7 +418,7 @@ LIMIT 1";
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = database });
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = keyTexts });
         await using var reader = await cmd.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct) ? new SelectivityRun(reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetString(1)) : null;
+        return await reader.ReadAsync(ct) ? new SelectivityRun(reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) || reader.GetBoolean(2)) : null;
     }
 
     /// <summary>True when the server's newest run read nothing because every database it reached refused for no SELECT.</summary>

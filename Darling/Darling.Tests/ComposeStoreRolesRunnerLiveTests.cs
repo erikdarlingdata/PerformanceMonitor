@@ -35,16 +35,16 @@ namespace Darling.Tests;
 /// <see cref="ComposeStoreRolesLiveTests"/>, continued: the roles script guard against a runner that cannot change the roles, and the server log it leaves. Its helpers stay on that class.
 ///
 /// <para>#10584: these tests were one class with the rest of <see cref="ComposeStoreRolesLiveTests"/>, and a class runs
-/// whole on one CI test leg. Each test boots and migrates its own cluster (about 7 to 17 s), so the class outlasted a leg.
-/// Split by test, the packer spreads the parts over legs. Each test keeps its own cluster, since it changes roles,
-/// grants and server settings that the next test must not see.</para>
+/// whole on one CI test leg. Split by test, the packer spreads the parts over legs. Each test keeps its own cluster, since it
+/// changes roles, grants and server settings that the next test must not see. It starts from a copy of the class's
+/// <see cref="PreparedCluster"/>, which is initialized and migrated once.</para>
 ///
 /// <para><b>#1776 own-store</b>: each test boots its own cluster, so neither races the shared store. In the
 /// <c>darling-config-env</c> collection for the same reason as <see cref="ComposeStoreRolesLiveTests"/>: every test
 /// here publishes the process-wide compose-store verdict.</para>
 /// </summary>
 [Collection("darling-config-env")]
-public sealed class ComposeStoreRolesRunnerLiveTests
+public sealed class ComposeStoreRolesRunnerLiveTests(PreparedCluster prepared) : IClassFixture<PreparedCluster>
 {
     /// <summary>
     /// From PostgreSQL 16 a revoke removes only the membership row recorded with the grantor it names, and warns, without an
@@ -67,7 +67,7 @@ public sealed class ComposeStoreRolesRunnerLiveTests
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
             var ct = timeout.Token;
-            var owner = await BootMigratedAsync(cluster, ct);
+            var owner = await prepared.BootMigratedAsync(cluster, runtimeRoot, ct);
             Assert.SkipUnless(await OwnerScalarAsync<int>(owner, "SELECT current_setting('server_version_num')::int", ct) >= 160000,
                 "Before PostgreSQL 16 a revoke ignores the grantor, so a membership cannot outlast it.");
             const string HashSql = "SELECT coalesce(rolpassword, '') FROM pg_catalog.pg_authid WHERE rolname = 'viewer'";
@@ -138,7 +138,7 @@ public sealed class ComposeStoreRolesRunnerLiveTests
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
             var ct = timeout.Token;
-            var owner = await BootMigratedAsync(cluster, ct);
+            var owner = await prepared.BootMigratedAsync(cluster, runtimeRoot, ct);
             Assert.SkipUnless(await OwnerScalarAsync<int>(owner, "SELECT current_setting('server_version_num')::int", ct) >= 160000,
                 "The script's guard stops a membership the owner cannot revoke from PostgreSQL 16, where ADMIN OPTION decides it.");
             var database = new NpgsqlConnectionStringBuilder(owner).Database!;
@@ -276,7 +276,7 @@ public sealed class ComposeStoreRolesRunnerLiveTests
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
             var ct = timeout.Token;
-            var owner = await BootMigratedAsync(cluster, ct);
+            var owner = await prepared.BootMigratedAsync(cluster, runtimeRoot, ct);
             var version = await OwnerScalarAsync<int>(owner, "SELECT current_setting('server_version_num')::int", ct);
             await ExecAsync(owner, "ALTER SYSTEM SET log_min_error_statement = 'error'", ct);
             await ExecAsync(owner, "SELECT pg_reload_conf()", ct);
@@ -360,7 +360,7 @@ public sealed class ComposeStoreRolesRunnerLiveTests
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
             var ct = timeout.Token;
-            var owner = await BootMigratedAsync(cluster, ct);
+            var owner = await prepared.BootMigratedAsync(cluster, runtimeRoot, ct);
             var superuser = new NpgsqlConnectionStringBuilder(owner).Username!;
             var login = $"\"{superuser.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
 

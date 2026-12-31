@@ -184,7 +184,7 @@ public sealed class DarlingMcpPgStatementTools
                        mutable at runtime, so nothing decided at connect time could report it and then stop
                        reporting it when somebody acts on the advice. */
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_statement_stats", cancellationToken)
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_statement_stats", (windowStart, windowEnd), cancellationToken)
                     /* #12963: rows were stored in the window and purged. Asked before the two answers below, which read the runs as an idle
                        window or a setup fault. */
                     ?? await DarlingMcpWindowNotice.NotHeldStatusAsync(
@@ -197,6 +197,7 @@ public sealed class DarlingMcpPgStatementTools
                             "pg_statement_stats", hoursBack, "executed statements", DatabaseFilter.All, requireDeltaBaseline: true,
                             watched: await CollectorWatchReader.JudgeAsync(postgres, resolved.ServerId, null, "pg_statement_stats", windowStart, now, cancellationToken: cancellationToken))
                         : null)
+                    ?? await DarlingServerOfflineNote.AddedAfterRangeAsync(postgres, resolved.ServerId, windowStart, now, null, cancellationToken)
                     ?? await DarlingServerOfflineNote.UnavailableAsync(
                         postgres, resolved.ServerId, resolved.DisplayName,
                         "No PostgreSQL query statistics for this server and window. Check that "
@@ -224,9 +225,9 @@ public sealed class DarlingMcpPgStatementTools
             /* #12055: the newest Performance Insights run's setup state, read only when the window holds no Performance Insights rows (rows say it all). A failed read is null. */
             var insightsStatus = statementWaits.InsightsRows == true
                 ? null
-                : await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, "pg_wait_insights", cancellationToken);
+                : await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, "pg_wait_insights", (windowStart, windowEnd), cancellationToken);
             return Capped(
-                WithRange(BuildTopQueriesJson(resolved.DisplayName, hoursBack, page, limit, evictions, notice, full_text, statementWaits, insightsStatus), isRange, windowStart, windowEnd),
+                WithRange(BuildTopQueriesJson(resolved.DisplayName, hoursBack, page, limit, evictions, notice, full_text, statementWaits, insightsStatus, WatchedRange.IsPast((windowStart, windowEnd))), isRange, windowStart, windowEnd),
                 moreThanPage);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -312,7 +313,8 @@ public sealed class DarlingMcpPgStatementTools
         McpWindowNotice? windowNotice = null,
         bool fullText = false,
         StatementWaitsRead? statementWaits = null,
-        string? insightsLatestStatus = null)
+        string? insightsLatestStatus = null,
+        bool pastRange = false)
     {
         var notice = windowNotice ?? McpWindowNotice.Unavailable;
         var truncated = page.Rows.Count > limit;
@@ -353,7 +355,7 @@ public sealed class DarlingMcpPgStatementTools
                 database_name_known = r.DatabaseName is not null,
                 calls = r.Calls,
                 total_exec_time_ms = r.TotalExecTimeMs,
-                avg_exec_time_ms = r.Calls > 0 ? Math.Round((double)r.TotalExecTimeMs / r.Calls, 3) : 0,
+                avg_exec_time_ms = r.Calls > 0 ? TrendPayloads.RoundRate((double)r.TotalExecTimeMs / r.Calls, 3) : 0,
                 max_exec_time_ms = Math.Round(r.MaxExecTimeMs, 3),
                 rows_returned = r.RowsReturned,
                 /* Of the WINDOW's total, never of the page's — see the remarks. */
@@ -387,7 +389,7 @@ public sealed class DarlingMcpPgStatementTools
                     ? Math.Round(jitShare / (measuredMs + jitShare) * 100, 1)
                     : (double?)null,
                 stddev_exec_time_ms = r.StddevExecTimeMs is { } sd ? Math.Round(sd, 3) : (double?)null,
-                mean_exec_time_ms = r.MeanExecTimeMs is { } mean ? Math.Round(mean, 3) : (double?)null,
+                mean_exec_time_ms = TrendPayloads.RoundRate(r.MeanExecTimeMs, 3),
                 exec_time_spread = r.StddevExecTimeMs is { } sdev && r.MeanExecTimeMs is { } windowMean && windowMean > 0
                     ? Math.Round(sdev / windowMean, 2)
                     : (double?)null,
@@ -456,7 +458,7 @@ public sealed class DarlingMcpPgStatementTools
                 covered_from_utc = waitsRead.CoveredFromUtc,
                 /* #12055: the "same rows" claim is made only when the probe saw no Performance Insights rows: with rows, or a probe that failed, get_pg_wait_sampling may answer from Performance Insights. Always the sampler in this answer. Performance Insights is named only in performance_insights, and never added to these waits. */
                 source = "sampler",
-                performance_insights = ShapePerformanceInsights(waitsRead.InsightsRows, insightsLatestStatus),
+                performance_insights = ShapePerformanceInsights(waitsRead.InsightsRows, insightsLatestStatus, pastRange),
                 note = "waits per statement come from the session wait sampler" + (waitsRead.InsightsRows == false ? " (get_pg_wait_sampling reads the same rows)" : "") + ": sampled, so a floor that misses waits shorter than a sample. "
                      + "Shares are of the statement's own samples; a statement with no sample has waits null and waits_status no_samples. "
                      + "partial_window true means the sampler's first collection in the window came more than one collection interval after its start (covered_from_utc), so the shares cover only the window from there.",
@@ -470,7 +472,7 @@ public sealed class DarlingMcpPgStatementTools
     /// that it is on), and get_pg_wait_sampling carries each row's queryid (#12055). <c>permissions</c> and <c>off</c> are the newest Performance Insights run's setup
     /// state, worded by <see cref="DarlingMcpPgWaitSamplingTools.InsightsNote"/> as get_pg_wait_sampling words them.
     /// </summary>
-    internal static object? ShapePerformanceInsights(bool? insightsRows, string? latestStatus)
+    internal static object? ShapePerformanceInsights(bool? insightsRows, string? latestStatus, bool pastRange = false)
     {
         if (insightsRows == true)
         {
@@ -482,7 +484,7 @@ public sealed class DarlingMcpPgStatementTools
             };
         }
 
-        var note = DarlingMcpPgWaitSamplingTools.InsightsNote(latestStatus);
+        var note = DarlingMcpPgWaitSamplingTools.InsightsNote(latestStatus, pastRange);
         return note is null ? null : new { status = latestStatus == "PERMISSIONS" ? "permissions" : "off", note };
     }
 
@@ -535,13 +537,13 @@ public sealed class DarlingMcpPgStatementTools
             database_count = r.DatabaseCount,
             calls = r.Calls,
             total_exec_time_ms = r.TotalExecTimeMs,
-            avg_exec_time_ms = r.Calls > 0 ? Math.Round((double)r.TotalExecTimeMs / r.Calls, 3) : 0,
+            avg_exec_time_ms = r.Calls > 0 ? TrendPayloads.RoundRate((double)r.TotalExecTimeMs / r.Calls, 3) : 0,
             max_exec_time_ms = Math.Round(r.MaxExecTimeMs, 3),
             rows_returned = r.RowsReturned,
             pct_of_total_time = windowTotalMs > 0 ? Math.Round((double)r.TotalExecTimeMs / windowTotalMs * 100, 1) : 0,
             /* Over the databases with at least PgFingerprintSignal.MinCalls calls, null with fewer than two of them. */
-            fastest_database_mean_exec_time_ms = r.FastestMeanMs is double fast ? Math.Round(fast, 3) : (double?)null,
-            slowest_database_mean_exec_time_ms = r.SlowestMeanMs is double slow ? Math.Round(slow, 3) : (double?)null,
+            fastest_database_mean_exec_time_ms = TrendPayloads.RoundRate(r.FastestMeanMs, 3),
+            slowest_database_mean_exec_time_ms = TrendPayloads.RoundRate(r.SlowestMeanMs, 3),
             slowest_to_fastest_x = r.FastestMeanMs is > 0 && r.SlowestMeanMs is double slowest ? Math.Round(slowest / r.FastestMeanMs.Value, 1) : (double?)null,
             query_text = fullText ? r.QueryText : McpHelpers.TruncateStatement(r.QueryText, QueryTextPreviewLength),
             query_text_truncated = !fullText && r.QueryText != null && r.QueryText.Length > QueryTextPreviewLength,
@@ -578,6 +580,7 @@ public sealed class DarlingMcpPgStatementTools
     /// missing and a re-admitted one counts only from then. The count is eviction PASSES, not entries. Unknown is
     /// <c>known = false</c> with a null count, never 0: 0 means no pass happened. <c>aurora_without_extension</c> (#8075): the
     /// target is Aurora with pg_stat_statements created in no database, so the web can name that cause.
+    /// <c>collector_ran = false</c>: no statement collection run succeeded in the window, so nothing was read.
     /// </summary>
     internal static object BuildEvictions(DarlingPgStatementReader.PgEvictionInfo? info)
     {
@@ -590,6 +593,7 @@ public sealed class DarlingMcpPgStatementTools
                 eviction_passes_in_window = (long?)null,
                 max_entries = info?.MaxEntries,
                 aurora_without_extension = info is { AuroraWithoutExtension: true },
+                collector_ran = info?.CollectorRan ?? true,
                 note,
             };
         }
@@ -602,12 +606,13 @@ public sealed class DarlingMcpPgStatementTools
             eviction_passes_in_window = (long?)passes,
             max_entries = info.MaxEntries,
             aurora_without_extension = false,
+            collector_ran = true,
             note,
         };
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_query_detail"), Description("Gets everything stored about ONE PostgreSQL statement by queryid over the window ending at as_of (default 24h): its text, per-database totals, a time series of calls, execution time, rows, temp blocks and WAL, sampled waits, kernel CPU, captured plan shapes and their changes, the plan-flip regression, sampled predicates and its PG_BAD_ACTOR findings. queryid is a STRING (a 64-bit id, often negative). Every part carries its own status (ok, empty, not_collected, precondition, unavailable, unreadable), so one empty or failed source never blanks the rest. <<GUIDE>> database narrows databases, totals, kcache and predicates only: the series, waits, plans and findings are stored by queryid alone. waits.events are window totals per event, not a time series. insights_waits is the same question answered from AWS Performance Insights (session_seconds per event for this queryid), a separate source never added to waits: not_collected on a target with no Performance Insights collector, empty when the collector ran and stored no wait of this id. kcache needs pg_stat_kcache and is not_collected on Amazon RDS and Aurora. regression compares the mean execution time before the first plan change with the mean after the last, from the stored per-interval deltas. plan_changes lists each plan hash in the order it first appeared. findings holds only cards whose root or leaf fact is this statement's PG_BAD_ACTOR fact from the latest analysis pass. A top-level empty means no statistics row: query_text is still returned when the hourly capture stored it.")]
+    [McpServerTool(Name = "get_pg_query_detail"), Description("Gets everything stored about ONE PostgreSQL statement by queryid over the window ending at as_of (default 24h): its text, per-database totals, a time series of calls, execution time, rows, temp blocks and WAL, sampled waits, kernel CPU, captured plan shapes and their changes, the plan-flip regression, sampled predicates and its PG_BAD_ACTOR findings. queryid is a STRING (a 64-bit id, often negative). Every part carries its own status (ok, empty, not_collected, precondition, unavailable, unreadable), so one empty or failed source never blanks the rest. <<GUIDE>> database narrows databases, totals, kcache and predicates only: the series, waits, plans and findings are stored by queryid alone. wal_bytes in databases, totals and series is null where no statement of the window carries a WAL figure above zero, as on Aurora, or where this statement has no statistics row (not measured); on a server that does report WAL, a statement that wrote none reads 0. waits.events are window totals per event, not a time series. insights_waits is the same question answered from AWS Performance Insights (session_seconds per event for this queryid), a separate source never added to waits: not_collected on a target with no Performance Insights collector, empty when the collector ran and stored no wait of this id. kcache needs pg_stat_kcache and is not_collected on Amazon RDS and Aurora. regression compares the mean execution time before the first plan change with the mean after the last, from the stored per-interval deltas. plan_changes lists each plan hash in the order it first appeared. findings holds only cards whose root or leaf fact is this statement's PG_BAD_ACTOR fact from the latest analysis pass. A top-level empty means no statistics row: query_text is still returned when the hourly capture stored it.")]
     public static async Task<string> GetPgQueryDetail(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -690,7 +695,7 @@ public sealed class DarlingMcpPgStatementTools
             return (PgQueryDetailStatus.NotCollected, rdsOnly);
         }
 
-        if (await DarlingRuntimePrecondition.MessageAsync(postgres, serverId, serverName, collector, cancellationToken) is { } precondition)
+        if (await DarlingRuntimePrecondition.MessageAsync(postgres, serverId, serverName, collector, (start, end), cancellationToken) is { } precondition)
         {
             return (PgQueryDetailStatus.Precondition, precondition);
         }
@@ -743,14 +748,14 @@ public sealed class DarlingMcpPgStatementTools
 
         /* The duration and the resource buckets share one bucket grid; a bucket either read lacks still shows the other's figures. */
         var resourceAt = d.Series.Value.Resources.ToDictionary(r => r.BucketStartUtc);
-        List<(DateTime At, long? Calls, double? Ms, double? Mean, DarlingPgTrendReader.PgQueryResourceBucket? Res)> points = d.Series.Value.Duration.Select(p =>
+        List<(DateTime At, long? Calls, double? Ms, double? Mean, double? Peak, double? CallsPerSecond, DarlingPgTrendReader.PgQueryResourceBucket? Res)> points = d.Series.Value.Duration.Select(p =>
         {
             resourceAt.TryGetValue(p.CollectionTimeUtc, out var res);
-            return (At: p.CollectionTimeUtc, Calls: (long?)p.Calls, Ms: (double?)p.TotalExecMs, Mean: p.Calls > 0 ? (double?)p.MeanExecMs : null, Res: (DarlingPgTrendReader.PgQueryResourceBucket?)res);
+            return (At: p.CollectionTimeUtc, Calls: (long?)p.Calls, Ms: (double?)p.TotalExecMs, Mean: p.Calls > 0 ? (double?)p.MeanExecMs : null, Peak: p.PeakMeanExecMs, CallsPerSecond: (double?)p.CallsPerSecond, Res: (DarlingPgTrendReader.PgQueryResourceBucket?)res);
         }).ToList();
         var durationAt = d.Series.Value.Duration.Select(p => p.CollectionTimeUtc).ToHashSet();
         points.AddRange(d.Series.Value.Resources.Where(r => !durationAt.Contains(r.BucketStartUtc))
-            .Select(r => (At: r.BucketStartUtc, Calls: (long?)null, Ms: (double?)null, Mean: (double?)null, Res: (DarlingPgTrendReader.PgQueryResourceBucket?)r)));
+            .Select(r => (At: r.BucketStartUtc, Calls: (long?)null, Ms: (double?)null, Mean: (double?)null, Peak: (double?)null, CallsPerSecond: (double?)null, Res: (DarlingPgTrendReader.PgQueryResourceBucket?)r)));
 
         var kcache = d.Kcache.Value;
         var waits = d.Waits.Value;
@@ -788,6 +793,11 @@ public sealed class DarlingMcpPgStatementTools
                 mean_exec_time_ms = r.Calls > 0 ? Finite((double)r.TotalExecTimeMs / r.Calls) : null,
                 max_exec_time_ms = Finite(r.MaxExecTimeMs),
                 rows_returned = r.RowsReturned,
+                shared_blks_hit = r.SharedBlocksHit,
+                shared_blks_read = r.SharedBlocksRead,
+                temp_blks_read = r.TempBlocksRead,
+                temp_blks_written = r.TempBlocksWritten,
+                wal_bytes = r.WalBytes,
             }),
             totals = new
             {
@@ -814,6 +824,9 @@ public sealed class DarlingMcpPgStatementTools
                 temp_blks_read = p.Res?.TempBlksRead,
                 temp_blks_written = p.Res?.TempBlksWritten,
                 wal_bytes = p.Res?.WalBytes,
+                peak_mean_exec_ms = Finite(p.Peak),
+                calls_per_second = Finite(p.CallsPerSecond),
+                counter_resets = p.Res?.CounterResets,
             }),
             waits = new
             {

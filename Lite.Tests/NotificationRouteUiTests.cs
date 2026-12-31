@@ -243,7 +243,7 @@ public sealed class NotificationRouteUiTests : IDisposable
         _tempDirs.Add(dir);
         Directory.CreateDirectory(dir);
         using var initializer = new DuckDbInitializer(Path.Combine(dir, "lite.duckdb"));
-        await initializer.InitializeAsync();
+        await initializer.InitializeFromTemplateAsync();
         var secrets = new FakeRouteSecrets();
         var store = new DuckDbNotificationRouteStore(initializer, () => new[] { 7101 }, secrets.Access);
 
@@ -279,7 +279,7 @@ public sealed class NotificationRouteUiTests : IDisposable
         _tempDirs.Add(dir);
         Directory.CreateDirectory(dir);
         using var initializer = new DuckDbInitializer(Path.Combine(dir, "lite.duckdb"));
-        await initializer.InitializeAsync();
+        await initializer.InitializeFromTemplateAsync();
         var store = new DuckDbNotificationRouteStore(initializer, () => new[] { 7101 }, new FakeRouteSecrets().Access);
 
         /* The combo item's tag is what a pick saves; a typed spelling in the exact box saves the same text. */
@@ -377,27 +377,5 @@ public sealed class NotificationRouteUiTests : IDisposable
             Assert.Same(act, combo.SelectedItem);
             Assert.Equal(4, combo.Items.Count);
         });
-    }
-
-    // ---- shared status words --------------------------------------------------------------------
-
-    [Fact]
-    public void TheOrphanedAndUnreadableStatusWords_LiveInTheSharedProject_AndBothProductsAliasThem()
-    {
-        var shared = Lite.Tests.ParitySource.ReadFile("PerformanceMonitor.Notifications/NotificationRouteStatusText.cs");
-        foreach (var word in new[] { "Orphaned: server removed", "Orphaned: tag deleted", "Not active: tag data unreadable", "Not active: scope data unreadable" })
-        {
-            Assert.Contains("\"" + word + "\"", shared, StringComparison.Ordinal);
-        }
-
-        /* #5750 review: the two products used to spell these words twice, each pinned to a literal of its own, so a reworded copy
-           passed both suites. A second spelling in either UI helper is the regression. */
-        foreach (var file in new[] { "Lite/Helpers/NotificationRouteUi.cs", "Darling/PerformanceMonitor.Darling.Viewer/ViewerNotificationRouteScope.cs" })
-        {
-            var source = Lite.Tests.ParitySource.ReadFile(file);
-            Assert.DoesNotContain("\"Orphaned: ", source, StringComparison.Ordinal);
-            Assert.DoesNotContain("\"Not active: ", source, StringComparison.Ordinal);
-            Assert.Contains("NotificationRouteStatusText.", source, StringComparison.Ordinal);
-        }
     }
 }

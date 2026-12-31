@@ -83,9 +83,28 @@ try {
   const sameDay = new Date();
   sameDay.setHours(7, 0, 0, 0);
   const earlier = new Date(sameDay.getTime() - 3 * 86400000);
-  out.captionToday = serverTabs.queryStoreSeamCaption(sameDay);
-  out.captionEarlier = serverTabs.queryStoreSeamCaption(earlier);
+  /* #13189: a reply with one hourly point before the seam and one later point, which is an interval when it states its end. */
+  const reply = (seam, end) => ({
+    trend: [
+      { time: new Date(seam.getTime() - 3600000).toISOString(), value: 1 },
+      { time: seam.toISOString(), value: 2, interval_end: end ? new Date(seam.getTime() + 3600000).toISOString() : null },
+    ],
+  });
+  out.captionToday = serverTabs.queryStoreSeamCaption(sameDay, reply(sameDay, true));
+  out.captionEarlier = serverTabs.queryStoreSeamCaption(earlier, reply(earlier, true));
+  out.captionCollections = serverTabs.queryStoreSeamCaption(sameDay, reply(sameDay, false));
   out.captionNone = serverTabs.queryStoreSeamCaption(null);
+  out.captionNoHourly = serverTabs.queryStoreSeamCaption(sameDay, { trend: reply(sameDay, true).trend.slice(1) });
+  /* #13950: hours of one day, each marked partial or not, in an answer that carries the note's words and counts what ended by 09:30. */
+  const words = { one: "one point", many: "{count} points", ended_by: "2026-03-10T09:30:00.0000000Z" };
+  const hour = (h, partial, hours = 1) => ({ time: new Date(Date.UTC(2026, 2, 10, h)).toISOString(), value: 1, interval_end: new Date(Date.UTC(2026, 2, 10, h + hours)).toISOString(), ...(partial ? { partial: true } : {}) });
+  const partialCaption = (...trend) => serverTabs.queryStorePartialCaption({ partial_note: words, trend });
+  out.partialJustEnded = partialCaption(hour(8, false), hour(9, true), hour(10, true));
+  out.partialDayLong = partialCaption(hour(0, true, 24), hour(8, false), hour(9, false));
+  out.partialOne = partialCaption(hour(8, true), hour(9, false), hour(10, true));
+  out.partialTwo = partialCaption(hour(7, true), hour(8, true));
+  /* #13975: the same two points without a rate, so the line has no ring to explain. */
+  out.partialTwoUndrawn = partialCaption({ ...hour(7, true), value: null }, { ...hour(8, true), value: null }, hour(9, false));
   out.captionToday7 = sameDay.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   process.stdout.write(JSON.stringify(out));
 } finally {

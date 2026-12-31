@@ -35,7 +35,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpPgWaitSamplingTools
 {
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_wait_sampling"), Description("Gets sampled PostgreSQL wait events by query shape, the wait read for any PostgreSQL target. The finer, server-level get_pg_wait_stats is Aurora only. Two instruments feed this read: instrument says extension_sampled (10ms profile) or service_sampled (a FLOOR that undercounts sub-second waits). Results are SAMPLE COUNTS, not measured durations: estimated_wait_ms = samples x period. event_type CPU means running, not waiting. THE PAGE IS BOUNDED BY limit: waits_returned/truncated. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_samples divides by total_samples, not the page sum. <<GUIDE>> Gets sampled PostgreSQL wait events attributed to query shapes, for any PostgreSQL target. This is the stock-PostgreSQL counterpart of get_pg_wait_stats, which reads an Aurora-only source. On Aurora get_pg_wait_stats is server-level and carries no statement, so this read is the by-statement source there: the service sampler arm runs on Aurora and the answer's instrument is service_sampled. The two reads are separate sources and are never added together. PostgreSQL wait history comes from up to THREE instruments, chosen once per target when the service connects (Aurora native > pg_wait_sampling extension > service sampler). Aurora native is read by get_pg_wait_stats, so this read has two, and the answer's instrument field says which one fed these rows: extension_sampled means the pg_wait_sampling extension's in-engine 10 ms profiler; service_sampled means this service polled pg_stat_activity once a second for a 30-second window every five minutes because the extension is not installed - a FLOOR, not parity, that under-counts waits shorter than a second and cannot see between windows (instrument_note spells out the limit and the one-step upgrade). Either way a sampler periodically records what each backend is doing, so results are sample COUNTS, and estimated_wait_ms is samples multiplied by that instrument's own period rather than a measured duration - treat a rare event's estimate as approximate. Rows with event_type CPU mean the backend was running, not waiting, so the profile answers 'waiting or working' as well as 'waiting on what'. queryid joins get_pg_top_queries; queryid 0 is work belonging to no statement, such as a background worker. query_text is the statement behind each queryid (a 400-character preview, query_text_truncated says it was cut, full_text: true returns it whole), null until the hourly capture reaches that queryid and always null for queryid 0 and a null queryid. A null queryid means the server does not report one (the service's own sampler on PostgreSQL below 14), which is not the 0 of no statement. backends counts the distinct backends behind a row: on the pg_wait_sampling extension it is every backend the profile has recorded for that wait since the profile last started, a running total that only rises until a reset and is not how many waited at once, and on the service's own sampler it is the peak in one capture of the window. On the service sampler a row's capture_time is that of the series' newest row in the window, which can be earlier than the window's last capture. The profile is cluster-wide and carries no database attribution by design. THE PAGE IS BOUNDED BY limit: waits_returned is how many rows you got, truncated says the window held more, and the rows are the most-sampled so the ones past the cap are rarer. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_samples' denominator is total_samples, the WHOLE window's differenced sample count across every (event type, event, query) series, computed in the same statement as the rows - so a three-row page does not sum to 100%, and the gap between returned_samples (what the page adds up to) and total_samples is the activity the cap left out; returned_pct_of_total is that ratio stated once. A read of the window that does not finish within the 30-second limit answers status timed_out with no waits: hints carry hours_back, window_start and window_end (the window tried) and timeout_seconds, and a smaller hours_back reads less. On an Aurora target source says which source answered: performance_insights (waits by tokenized statement with session_seconds, from AWS Performance Insights, which samples every second and is never added to the sampler; each row carries queryid, joining get_pg_top_queries, and calls and total_exec_ms from the statement stats, all null for a synthetic pi- id and for a statement the statement stats did not hold in the window) or sampler, and performance_insights then says why Performance Insights was not read (a missing pi:DescribeDimensionKeys grant, or Performance Insights off).")]
+    [McpServerTool(Name = "get_pg_wait_sampling"), Description("Gets sampled PostgreSQL wait events by query shape, the wait read for any PostgreSQL target. The finer, server-level get_pg_wait_stats is Aurora only. Two instruments feed this read: instrument says extension_sampled (10ms profile) or service_sampled (a FLOOR that undercounts sub-second waits). Results are SAMPLE COUNTS, not measured durations: estimated_wait_ms = samples x period. event_type CPU means running, not waiting. THE PAGE IS BOUNDED BY limit: waits_returned/truncated. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_samples divides by total_samples, not the page sum. <<GUIDE>> Gets sampled PostgreSQL wait events attributed to query shapes, for any PostgreSQL target. This is the stock-PostgreSQL counterpart of get_pg_wait_stats, which reads an Aurora-only source. On Aurora get_pg_wait_stats is server-level and carries no statement, so this read is the by-statement source there: the service sampler arm runs on Aurora and the answer's instrument is service_sampled. The two reads are separate sources and are never added together. PostgreSQL wait history comes from up to THREE instruments, chosen once per target when the service connects (Aurora native > pg_wait_sampling extension > service sampler). Aurora native is read by get_pg_wait_stats, so this read has two, and the answer's instrument field says which one fed these rows: extension_sampled means the pg_wait_sampling extension's in-engine 10 ms profiler; service_sampled means this service polled pg_stat_activity once a second for a 30-second window every five minutes because the extension is not installed or not loaded at server start - a FLOOR, not parity, that under-counts waits shorter than a second and cannot see between windows (instrument_note spells out the limit and the one-step upgrade). Either way a sampler periodically records what each backend is doing, so results are sample COUNTS, and estimated_wait_ms is samples multiplied by that instrument's own period rather than a measured duration - treat a rare event's estimate as approximate. Rows with event_type CPU mean the backend was running, not waiting, so the profile answers 'waiting or working' as well as 'waiting on what'. queryid joins get_pg_top_queries; queryid 0 is work belonging to no statement, such as a background worker. query_text is the statement behind each queryid (a 400-character preview, query_text_truncated says it was cut, full_text: true returns it whole), null until the hourly capture reaches that queryid and always null for queryid 0 and a null queryid. A null queryid means the server does not report one (the service's own sampler on PostgreSQL below 14), which is not the 0 of no statement. backends counts the distinct backends behind a row: on the pg_wait_sampling extension it is every backend the profile has recorded for that wait since the profile last started, a running total that only rises until a reset and is not how many waited at once, and on the service's own sampler it is the peak in one capture of the window. On the service sampler a row's capture_time is that of the series' newest row in the window, which can be earlier than the window's last capture. The profile is cluster-wide and carries no database attribution by design. THE PAGE IS BOUNDED BY limit: waits_returned is how many rows you got, truncated says the window held more, and the rows are the most-sampled so the ones past the cap are rarer. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_samples' denominator is total_samples, the WHOLE window's differenced sample count across every (event type, event, query) series except the generic Extension / Extension wait (where background workers sleep, its share is null), computed in the same statement as the rows - so a three-row page does not sum to 100%, and the gap between returned_samples (what the page adds up to) and total_samples is the activity the cap left out; returned_pct_of_total is that ratio stated once. A read of the window that does not finish within the 30-second limit answers status timed_out with no waits: hints carry hours_back, window_start and window_end (the window tried) and timeout_seconds, and a smaller hours_back reads less. On an Aurora target source says which source answered: performance_insights (waits by tokenized statement with session_seconds, from AWS Performance Insights, which samples every second and is never added to the sampler; each row carries queryid, joining get_pg_top_queries, and calls and total_exec_ms from the statement stats, all null for a synthetic pi- id and for a statement the statement stats did not hold in the window) or sampler, and performance_insights then says why Performance Insights was not read (a missing pi:DescribeDimensionKeys grant, or Performance Insights off).")]
     public static async Task<string> GetPgWaitSampling(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -82,7 +82,8 @@ public sealed class DarlingMcpPgWaitSamplingTools
                 return BuildInsightsJson(resolved.DisplayName, hours_back, insightsPage, limit, full_text, insightsNotice);
             }
 
-            var insightsNote = InsightsNote(await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, "pg_wait_insights", cancellationToken));
+            var insightsNote = InsightsNote(await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, "pg_wait_insights", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken),
+                WatchedRange.IsPast((windowEnd.AddHours(-hours_back), windowEnd)));
 
             /* #3541 A7: the caller's limit + 1 as the fetch, the extra row as the observed truncation
                signal - and the window's sample count rides on the same statement, so the shares below
@@ -100,10 +101,10 @@ public sealed class DarlingMcpPgWaitSamplingTools
                 return TimedOutAnswer(resolved.DisplayName, hours_back, windowEnd);
             }
 
-            /* #3604: which arm fed these rows, off the collector's own state. Read on the empty path too, so
+            /* #3604, #13454: which arm fed these rows, off the window's own rows, and off the collector's state when it has none. Read on the empty path too, so
                a service-tier target that is genuinely idle is told it is being sampled at the floor grain
                rather than left to wonder whether the extension tier was ever in play. */
-            var instrument = await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, cancellationToken);
+            var instrument = await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, cancellationToken);
 
             if (page.Rows.Count == 0)
             {
@@ -115,7 +116,7 @@ public sealed class DarlingMcpPgWaitSamplingTools
                 var bare = await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_wait_sampling", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_wait_sampling", cancellationToken);
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_wait_sampling", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (bare is not null)
                 {
                     return bare;
@@ -183,10 +184,12 @@ public sealed class DarlingMcpPgWaitSamplingTools
 
     /// <summary>
     /// #12055: what the sampler's answer says about Performance Insights when that read has no rows: the setup state its newest run recorded, or null when it
-    /// recorded none (not an Aurora target, or no run yet), which claims nothing.
+    /// recorded none (not an Aurora target, or no run yet), which claims nothing. With <paramref name="pastRange"/> it is told in the past (#13447).
     /// </summary>
-    internal static string? InsightsNote(string? latestStatus) => latestStatus switch
+    internal static string? InsightsNote(string? latestStatus, bool pastRange = false) => latestStatus switch
     {
+        "PERMISSIONS" when pastRange => "Performance Insights waits by statement were not read in this range: the monitoring role lacked pi:DescribeDimensionKeys (a grant beside pi:GetResourceMetrics) then. These are the sampler's rows, one second in thirty.",
+        "EXTENSION_MISSING" when pastRange => "Performance Insights waits by statement were not read in this range: Performance Insights was off on this instance then. These are the sampler's rows, one second in thirty.",
         "PERMISSIONS" => "Performance Insights waits by statement are not read: the monitoring role lacks pi:DescribeDimensionKeys (a grant beside pi:GetResourceMetrics). These are the sampler's rows, one second in thirty.",
         "EXTENSION_MISSING" => "Performance Insights waits by statement are not read: Performance Insights is off on this instance. These are the sampler's rows, one second in thirty.",
         _ => null,
@@ -247,6 +250,13 @@ public sealed class DarlingMcpPgWaitSamplingTools
     internal static string InstrumentToken(DarlingPgWaitSamplingReader.WaitInstrumentState? instrument) =>
         instrument is not null && PgWaitInstrument.IsKnown(instrument.Instrument) ? instrument.Instrument : "unknown";
 
+    /// <summary>What an answer says when the instrument changed inside its window (#13412), empty when it did not.</summary>
+    internal static string DescribeSwitch(DarlingPgWaitSamplingReader.WaitInstrumentState? instrument) =>
+        instrument?.ChangedAtUtc is { } changedAt
+            ? $" The instrument changed inside this window: {InstrumentToken(instrument)} wrote its first capture at {McpHelpers.FormatUtcInstant(changedAt)}. "
+              + "The two count differently, so the figures start there and leave out the earlier captures."
+            : string.Empty;
+
     /// <summary>
     /// The sentence the empty arm appends about the instrument (#3604): the service tier's floor caveat, nothing for the extension, or "not yet recorded"
     /// when no cycle has stated an arm.
@@ -260,13 +270,13 @@ public sealed class DarlingMcpPgWaitSamplingTools
                  + "first answer here will also say whether it is the extension's profiler or the service sampler.";
         }
 
-        return string.Equals(instrument.Instrument, PgWaitInstrument.ServiceSampled, StringComparison.Ordinal)
-            ? " This server is on the service_sampled tier (the pg_wait_sampling extension is not installed), "
+        return DescribeSwitch(instrument) + (string.Equals(instrument.Instrument, PgWaitInstrument.ServiceSampled, StringComparison.Ordinal)
+            ? " This server is on the service_sampled tier (the pg_wait_sampling extension is not installed, or its library is not loaded at server start), "
               + (windowTruncated
                   ? "so an empty sample is measured over one-second polls in a 30-second window each cycle. "
                   : "so \"none to sample\" was measured over one-second polls in a 30-second window each cycle. ")
               + PgWaitInstrument.ServiceSampledCaveat
-            : string.Empty;
+            : string.Empty);
     }
 
     /// <summary>
@@ -294,7 +304,7 @@ public sealed class DarlingMcpPgWaitSamplingTools
         var rows = truncated ? page.Rows.Take(limit).ToList() : page.Rows;
 
         var windowTotalSamples = page.WindowTotalSamples;
-        var returnedSamples = rows.Sum(r => r.SampleCount);
+        var returnedSamples = rows.Where(r => !r.IsIdleExtensionWait).Sum(r => r.SampleCount);
         var resetInWindow = rows.Any(r => r.CounterReset);
 
         var waits = rows.Select(r => new
@@ -314,7 +324,7 @@ public sealed class DarlingMcpPgWaitSamplingTools
             estimated_wait_ms = r.EstimatedWaitMs,
             backends = r.BackendCount,
             /* Of the WINDOW's samples, never of the page's — see the remarks. */
-            pct_of_samples = windowTotalSamples > 0
+            pct_of_samples = r.IsIdleExtensionWait ? (double?)null : windowTotalSamples > 0
                 ? Math.Round((double)r.SampleCount / windowTotalSamples * 100, 1)
                 : 0,
             /* Per row, because a reset is per series: one query's profile can be reset while another
@@ -342,6 +352,7 @@ public sealed class DarlingMcpPgWaitSamplingTools
             performance_insights = insightsNote,
             instrument = instrumentToken,
             instrument_recorded_at = instrument?.RecordedAtUtc,
+            instrument_changed_at = instrument?.ChangedAtUtc,
             instrument_note = instrumentToken switch
             {
                 PgWaitInstrument.ExtensionSampled =>
@@ -355,7 +366,7 @@ public sealed class DarlingMcpPgWaitSamplingTools
                      + "recorded for each row (10 ms under the extension's default, 1,000 ms under the service "
                      + "sampler), and the rows do not carry the period itself.",
             },
-            /* The WINDOW's samples, across every series — the denominator of every pct_of_samples above.
+            /* The WINDOW's samples, across every series but the idle Extension wait — the denominator of every pct_of_samples above.
                NOT the sum of the rows; that is returned_samples. */
             total_samples = windowTotalSamples,
             returned_samples = returnedSamples,
@@ -368,7 +379,7 @@ public sealed class DarlingMcpPgWaitSamplingTools
                  + "total_samples is the WHOLE window's sample count across every series, computed in the "
                  + "same statement as the rows; each row's pct_of_samples divides by it, so the shares on a "
                  + "page do not sum to 100 unless the page is the whole window (truncated = false). "
-                 + "returned_samples is what the rows returned add up to. "
+                 + "returned_samples is what the rows returned add up to. The generic Extension / Extension wait, where background workers sleep, is in neither total and its share is null. "
                  + "queryid 0 is work belonging to no statement. A null queryid means the server does not "
                  + "report one (the service's own sampler on PostgreSQL below 14), which is not the 0 of no statement."
                  + (extensionTier
@@ -378,14 +389,15 @@ public sealed class DarlingMcpPgWaitSamplingTools
                      ? " backends on this tier is the peak in one capture of the window, not "
                        + "since the profile started. The tally behind these counts is kept in the monitoring "
                        + "store's own collector_state and reloaded every cycle, so it SURVIVES a service restart; "
-                       + "a series starts over only when the tally's 500-key cap evicted it as least-sampled and "
+                       + "a series starts over only when the tally's 500-key cap evicted it as the longest quiet and "
                        + "it was seen again, or when the target moved to the extension tier and back, and "
                        + "counter_reset reports either the same way it reports an extension reset."
                      : string.Empty)
                  + (resetInWindow
                      ? " At least one series was RESET inside this window, so its figures cover only "
                        + "the time since the reset."
-                     : string.Empty),
+                     : string.Empty)
+                 + DescribeSwitch(instrument),
             waits,
         }, McpHelpers.JsonOptions);
         return notice is null || notice.Value.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;

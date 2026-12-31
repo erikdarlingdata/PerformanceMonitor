@@ -11,6 +11,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -176,6 +177,26 @@ public sealed class ComposeDataFloorLiveTests
         Assert.Null(NoticeOf(await RunAsync(store.DataSource, FileReadsPanel, BaselineServerName, hours: 168, ct)));
     }
 
+    /// <summary>#13971: data that starts inside an hour makes the first point a partial one, though the window starts on a full hour.</summary>
+    [Theory]
+    [InlineData(20, true, false)]
+    [InlineData(0, false, false)]
+    [InlineData(20, true, true)]
+    public async Task ASeriesOfSums_SaysItsFirstPointIsPartial_WhenTheDataStartsInsideTheHour(int startMinute, bool partial, bool windowStartsInThatHour)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateBaselineFlooredAsync(ct, startMinute);
+        var day = store.BaselineFirstRow.Date;
+        var windowStart = windowStartsInThatHour ? day.AddHours(store.BaselineFirstRow.Hour) : day.AddDays(-3);
+
+        var outcome = await RunInWindowAsync(store.DataSource, BaselineServerName, windowStart, day.AddDays(3), ct, FileReadsPanel);
+
+        /* A start this close to the window's start is no partial window, so the point's own note is the only word on it. */
+        Assert.Equal(windowStartsInThatHour, NoticeOf(outcome) is null);
+        var note = (string?)outcome.Payload!["partial_bucket_note"];
+        Assert.Equal(partial, note?.Contains("first", StringComparison.OrdinalIgnoreCase) ?? false);
+    }
+
     /// <summary>A fleet-wide panel starts where its oldest server's data starts: the quiet server's row 8 days
     /// back covers a 7-day window, though the recent server's rows start a week back.</summary>
     [Fact]
@@ -226,6 +247,9 @@ public sealed class ComposeDataFloorLiveTests
         Assert.True(outcome.Payload!["data_start_utc"] is not null && outcome.Payload["window_start_utc"] is not null && outcome.Payload["window_end_utc"] is not null);
         Assert.Contains("UTC", outcome.Payload["notice"]!.GetValue<string>(), StringComparison.Ordinal);
 
+        const string partialBucket = "The first and last points count only part of an hour.";
+        scenario["answer"]!["partial_bucket_note"] = partialBucket;
+
         if (!TryRender(scenario, out var drawn, "Asia/Kolkata"))
         {
             Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
@@ -234,7 +258,8 @@ public sealed class ComposeDataFloorLiveTests
 
         Assert.Empty(drawn.GetProperty("errors").EnumerateArray());
         var shown = Assert.Single(drawn.GetProperty("notices").EnumerateArray()).GetString();
-        Assert.StartsWith("Partial window:", shown, StringComparison.Ordinal);
+        Assert.Contains(partialBucket, drawn.GetProperty("notes").EnumerateArray().Select(n => n.GetString()));
+        Assert.StartsWith("Data starts ", shown, StringComparison.Ordinal);
         Assert.DoesNotContain("UTC", shown, StringComparison.Ordinal);
         Assert.DoesNotContain(Minute(store.RecentFirstRow), shown, StringComparison.Ordinal);
     }
@@ -346,11 +371,12 @@ public sealed class ComposeDataFloorLiveTests
 
     /* A pinned Custom Views cell's run: the absolute window pair, as ISO-8601 UTC text, in place of the relative hours. */
     private static Task<ComposeRunOutcome> RunInWindowAsync(
-        NpgsqlDataSource dataSource, string server, DateTime windowStartUtc, DateTime windowEndUtc, CancellationToken ct)
+        NpgsqlDataSource dataSource, string server, DateTime windowStartUtc, DateTime windowEndUtc, CancellationToken ct,
+        string panel = WaitDurationPanel)
     {
         var body = new JsonObject
         {
-            ["panel"] = JsonNode.Parse(WaitDurationPanel),
+            ["panel"] = JsonNode.Parse(panel),
             ["server"] = server,
             ["windowStart"] = windowStartUtc.ToString("o", CultureInfo.InvariantCulture),
             ["windowEnd"] = windowEndUtc.ToString("o", CultureInfo.InvariantCulture),
@@ -579,9 +605,10 @@ public sealed class ComposeDataFloorLiveTests
 
         /// <summary>
         /// A store holding one server registered 100 days ago, whose file_io_stats rows run from 10 days back to now
-        /// (the collector writes one every 30 minutes; the purge has dropped everything older).
+        /// (the collector writes one every 30 minutes; the purge has dropped everything older). The first row sits at
+        /// <paramref name="startMinute"/> of its hour, or at the current minute.
         /// </summary>
-        public static async Task<SeededStore> CreateBaselineFlooredAsync(CancellationToken ct)
+        public static async Task<SeededStore> CreateBaselineFlooredAsync(CancellationToken ct, int? startMinute = null)
         {
             var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
             Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -596,7 +623,7 @@ public sealed class ComposeDataFloorLiveTests
 
                 var now = DateTime.UtcNow;
                 var end = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Utc);
-                var firstRow = end.AddDays(-10);
+                var firstRow = end.AddDays(-10).AddMinutes((startMinute ?? end.Minute) - end.Minute);
                 await DarlingMcpTestData.RegisterServerAsync(connection, BaselineServerId, BaselineServerName, ct);
                 await AddedAtAsync(connection, BaselineServerId, end.AddDays(-100), ct);
                 await LogRunsAsync(connection, BaselineServerId, BaselineServerName, "file_io_stats", end.AddDays(-100), end, ct);

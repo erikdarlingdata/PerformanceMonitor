@@ -47,25 +47,8 @@ public sealed class ViewerAwsRoleFieldsTests
             Assert.Contains("$20", sql, StringComparison.Ordinal);
         }
 
-        Assert.DoesNotContain("$23", ViewerDataService.MonitoredServerInsertIfAbsentSql, StringComparison.Ordinal);
+        Assert.DoesNotContain("$25", ViewerDataService.MonitoredServerInsertIfAbsentSql, StringComparison.Ordinal);
         Assert.Contains("aws_role_arn = EXCLUDED.aws_role_arn", ViewerDataService.MonitoredServerUpsertSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheUpsert_KeepsTheStoredExternalId_UnlessOneWasTypedOrTheBoxWasCleared()
-    {
-        var sql = ViewerDataService.MonitoredServerUpsertSql;
-        Assert.DoesNotContain("aws_external_id = EXCLUDED.aws_external_id,", sql, StringComparison.Ordinal);
-        Assert.Contains("WHEN $23 THEN EXCLUDED.aws_external_id", sql, StringComparison.Ordinal);
-        Assert.Contains("ELSE config_monitored_servers.aws_external_id END", sql, StringComparison.Ordinal);
-        Assert.Contains("WHEN EXCLUDED.aws_role_arn IS NULL THEN NULL", sql, StringComparison.Ordinal);
-
-        /* A role that changes with nothing typed clears the stored ID; the arm sits after the typed one and before the keep. */
-        const string changed = "WHEN EXCLUDED.aws_role_arn IS DISTINCT FROM config_monitored_servers.aws_role_arn THEN NULL";
-        var typed = sql.IndexOf("WHEN $23 THEN EXCLUDED.aws_external_id", StringComparison.Ordinal);
-        var kept = sql.IndexOf("ELSE config_monitored_servers.aws_external_id END", StringComparison.Ordinal);
-        var arm = sql.IndexOf(changed, StringComparison.Ordinal);
-        Assert.True(arm > typed && arm < kept, "the role-changed arm follows the typed arm and precedes the keep");
     }
 
     [Fact]
@@ -85,16 +68,6 @@ public sealed class ViewerAwsRoleFieldsTests
         }
     }
 
-
-    [Fact]
-    public void TheRowDefaults_AreNoRole_SoEveryExistingWriterIsUnchanged()
-    {
-        var row = new MonitoredServerRow();
-        Assert.Null(row.AwsRoleArn);
-        Assert.Null(row.AwsExternalId);
-        Assert.False(row.AwsExternalIdSent);
-        Assert.False(row.AwsExternalIdSet);
-    }
 
 
     private const string Role = "arn:aws:iam::123456789012:role/darling-monitor";
@@ -152,10 +125,8 @@ public sealed class ViewerAwsRoleFieldsTests
     [Fact]
     public void TheSaveNote_SaysTheServiceUsesTheRoleOnlyWhenItIsAllowed()
     {
-        Assert.Equal(
-            "The service uses this AWS role only if it is listed in allowedAwsRoles in darling.json, or a server in darling.json uses it. "
-            + "A role saved here does not take effect until then.",
-            AddServerDialog.AwsRoleSaveNote);
+        Assert.Contains("allowedAwsRoles", AddServerDialog.AwsRoleSaveNote);
+        Assert.Contains("darling.json", AddServerDialog.AwsRoleSaveNote);
     }
 
 

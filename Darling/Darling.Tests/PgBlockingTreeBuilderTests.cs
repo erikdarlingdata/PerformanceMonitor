@@ -79,4 +79,17 @@ public sealed class PgBlockingTreeBuilderTests
             depth++;
         Assert.Equal(DepthLimit, depth);
     }
+
+    [Fact]
+    public void ARootWithPidZero_IsAPreparedTransaction_AndAGoneSessionHasNoState()
+    {
+        var tree = Build(new[]
+        {
+            Pair(3, 0) with { BlockingBackendId = 0, BlockingState = null, BlockingQuery = null },
+            Pair(4, 9) with { BlockingBackendId = 0, BlockingState = null, BlockingQuery = null },
+        });
+
+        Assert.Equal("prepared transaction", tree.Roots.Single(r => r.Pid == 0).State);
+        Assert.Null(tree.Roots.Single(r => r.Pid == 9).State);
+    }
 }

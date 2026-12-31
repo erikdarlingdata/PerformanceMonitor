@@ -284,6 +284,7 @@ AND   e.extension_name = 'pg_buffercache'";
             /* The rows the collector kept (relations of 8+ buffers); at most pool_buffers_used. */
             relations_in_capture = summary.RelationsInCapture,
             buffers_listed = summary.BuffersListed,
+            listed_share_of_used = Round(PgTargetAdvice.ListedShareOfUsed(summary)),
             dirty_buffers_listed = summary.DirtyBuffersListed,
             dirty_share_of_pool = Round(summary.DirtyShareOfPool),
             /* Of buffers_listed; the four sum to 1 when the capture has rows. */

@@ -128,10 +128,10 @@ public partial class WebhookAlertService
         return channel switch
         {
             NotificationRouter.TeamsChannel => await TrySendTeamsAlertAsync(
-                delivery, destination, title, serverName, "resolved", "", context: null, triageUrl, detailText, now,
+                delivery, destination, title, serverName, facts.CurrentValue, "", context: null, triageUrl, detailText, now,
                 displayName: null, cancellationToken: cancellationToken),
             NotificationRouter.SlackChannel => await TrySendSlackAlertAsync(
-                delivery, destination, title, serverName, "resolved", "", context: null, triageUrl, detailText, now,
+                delivery, destination, title, serverName, facts.CurrentValue, "", context: null, triageUrl, detailText, now,
                 displayName: null, cancellationToken: cancellationToken),
             /* #5998: a resolution names its destination, not its route, so its keys are found by URL. A destination that
                matches no configured generic URL while a signing key would not open may be the one whose key failed: it is
@@ -687,7 +687,7 @@ public partial class WebhookAlertService
            key, byte-identical to the shipped behavior. IsPairedEdge covers the recovery's own name AND the
            firing's: the closing edge's TryGetValue binds its pair's firing, and the firing edge's name is
            recognized as the pair's incident directly — so both sides converge on it. The connection pair
-           needs no identity member (one connection state per server). The AG pair appends the "AG:replica"
+           needs no identity member (one connection state per server). The AG pair appends the per-replica
            identity its fire sites carry — one replica's reconnect must resolve only ITS incident. An AG edge
            with no identity cannot happen from the shipped fire sites, so it keeps the per-server key rather
            than failing the render. The AG firing literal is spelled here rather than read from

@@ -90,6 +90,11 @@ let fleetCards = [
   { server_id: 9, server_name: "srv-i", display_name: "" },
 ];
 let fleetDown = false;
+/* The registry (/api/admin/servers), which also holds a disabled server; null answers with an error. */
+let registry = [
+  { server_id: 7, server_name: "srv-g", display_name: "Server G" },
+  { server_id: 12, server_name: "srv-off", display_name: "Server Off" },
+];
 const ruleReads = [];
 let canEdit = true;
 let gate = null;
@@ -104,6 +109,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (url === "/api/session") return reply(200, { can_edit: canEdit });
   if (url === "/api/read/list_query_tags") return reply(200, { status: "ok", tag_count: tagList.length, tags: tagList, map, ...(listCut ? { truncated: true, assignments_returned: 2 } : {}) });
   if (url === "/api/fleet") return fleetDown ? reply(500, { error: "fleet down" }) : reply(200, { cards: fleetCards, tags: [] });
+  if (url === "/api/admin/servers") return registry ? reply(200, { servers: registry }) : reply(500, { error: "registry down" });
   if ((url === "/api/query-tag-rules" || url.startsWith("/api/query-tag-rules?")) && method === "GET") {
     ruleReads.push(url);
     const asked = url.includes("?server_id=") ? Number(url.split("?server_id=")[1]) : null;
@@ -127,6 +133,7 @@ try {
   const mountPage = async () => { await page.renderManageQueryTags(main); await settle(); };
   const paint = () => main.textContent;
   const pickServer = async (name, v) => { const f = field(main, name); f.value = v; await fire(f, "change"); };
+  const pickTag = () => pickServer("tag_id", "1");
   const items = (attr) => all(main, (n) => n.tag === "li" && n.attrs[attr] !== undefined);
 
   const scenarios = {
@@ -143,7 +150,7 @@ try {
     createTag: async () => {
       responder = () => ({ status: 201, body: { status: "created", tag: { tag_id: 9, name: "New" } } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "  New ");
       await clickText(main, "Save");
       return { calls, text: paint() };
@@ -151,7 +158,7 @@ try {
     invalid: async () => {
       responder = () => ({ status: 400, body: { status: "invalid", refusal: "invalid_name", message: "A tag name must not be blank." } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "X");
       await clickText(main, "Save");
       return { text: paint(), formOpen: buttons(main, "Save").length };
@@ -201,11 +208,9 @@ try {
     ruleCreate: async () => {
       responder = () => ({ status: 201, body: { status: "created", rule: { id: 8 } } });
       await mountPage();
-      await clickText(main, "New rule");
+      await clickText(main, "New Rule");
       await typeInto(main, "pattern", "rep*");
-      const tagSel = field(main, "tag_id");
-      tagSel.value = "1";
-      await fire(tagSel, "change");
+      await pickTag();
       await typeInto(main, "priority", "50");
       await clickText(main, "Save");
       return { calls, text: paint().slice(0, 400) };
@@ -218,16 +223,83 @@ try {
         return real(url, init);
       };
       await mountPage();
-      await clickText(main, "New rule");
+      await clickText(main, "New Rule");
       await typeInto(main, "pattern", "rep*");
       await clickText(main, "Test");
-      return { calls, text: paint() };
+      await clickText(main, "Save");
+      const withoutTag = { calls: calls.length, text: paint() };
+      await pickTag();
+      await clickText(main, "Test");
+      const text = paint();
+      await pickServer("tag_id", "");
+      await pickServer("field", "text_tag");
+      await clickText(main, "Test");
+      return { calls, withoutTag, text };
+    },
+    /* The form changes while a rule test runs, and again beside a drawn result. */
+    ruleTestChanged: async () => {
+      let release;
+      let held = new Promise((r) => { release = r; });
+      const real = globalThis.fetch;
+      globalThis.fetch = async (url, init = {}) => {
+        if (!String(url).startsWith("/api/query-tag-rules/test")) return real(url, init);
+        await held;
+        return reply(200, { status: "ok", message: "Nothing was written.", keys_examined: 12, keys_matched: 5, would_tag: 3, held_by_hand_assignment: 1, held_by_higher_rule: 1, samples: [] });
+      };
+      const result = () => all(main, (n) => /\brule-test\b/.test(n.className || n.attrs.class || ""))[0].textContent;
+      await mountPage();
+      await clickText(main, "New Rule");
+      await typeInto(main, "pattern", "rep*");
+      await pickTag();
+      const running = clickText(main, "Test");
+      await settle();
+      await typeInto(main, "pattern", "etl*");
+      release();
+      await running;
+      const late = result();
+      await clickText(main, "Test");
+      const current = result();
+      await typeInto(main, "priority", "50");
+      return { late, current, edited: result() };
+    },
+    /* A rule test answered for PostgreSQL servers: alone, beside the SQL Server part, or beside it and stopped by its time limit. */
+    ruleTestPostgres: async () => {
+      const pg = {
+        status: "ok", message: "PG part.", identities_examined: 9, identities_matched: 4, samples_matched: 40, would_tag_identities: 3, would_tag_samples: 30, held_by_higher_rule: 1,
+        samples: [{ server_id: 7, application_name: "billing-api", username: "app<b>", client_addr: null, database_name: "shop", comment_tags: { route: "/cart" }, active_session_samples: 11, outcome: "would_tag" }],
+      };
+      const sql = { status: "ok", message: "SQL part.", keys_examined: 12, keys_matched: 5, would_tag: 3, held_by_hand_assignment: 1, held_by_higher_rule: 1, samples: [] };
+      const answer = scenarioParam === "only" ? pg
+        : scenarioParam === "mixed" ? { ...sql, postgres: pg }
+        : { ...sql, status: "unavailable", keys_examined: 0, keys_matched: 0, would_tag: 0, postgres: { status: "not_tested", message: "PG timed out.", server_ids: [7] } };
+      responder = () => ({ status: 200, body: answer });
+      await mountPage();
+      await clickText(main, "New Rule");
+      await typeInto(main, "pattern", "billing*");
+      await pickTag();
+      await clickText(main, "Test");
+      return { text: all(main, (n) => /\brule-test\b/.test(n.className || n.attrs.class || ""))[0].textContent };
+    },
+    unassignMoved: async () => {
+      responder = () => ({ status: 409, body: { status: "conflict", refusal: "assignment_changed", message: "Moved meanwhile." } });
+      let listReads = 0;
+      const real = globalThis.fetch;
+      globalThis.fetch = async (url, init = {}) => {
+        if (url === "/api/read/list_query_tags") listReads++;
+        return real(url, init);
+      };
+      await mountPage();
+      await fire(nodeButton(main, 1), "click");
+      const before = listReads;
+      await fire(all(main, (n) => n.attrs["aria-label"] === "Remove assignment db<i>.dbo.proc1")[0], "click");
+      await settle();
+      return { calls, reloads: listReads - before, text: paint() };
     },
     rulePriority: async () => {
       responder = () => ({ status: 200, body: { status: "updated" } });
       await mountPage();
       const tries = [];
-      for (const open of ["Edit rule 6", "New rule"]) {
+      for (const open of ["Edit rule 6", "New Rule"]) {
         for (const typed of ["", "1.5"]) {
           await fire(all(main, (n) => n.tag === "button" && (n.attrs["aria-label"] === open || n.textContent === open))[0], "click");
           await typeInto(main, "priority", typed);
@@ -265,28 +337,46 @@ try {
       await pickServer("rule_server_filter", "");
       return { first, picked, tickRead, afterTick, back: { read: ruleReads[ruleReads.length - 1], rules: items("data-rule-id").map((n) => n.attrs["data-rule-id"]) } };
     },
+    /* #12805: rules on a server that is gone (99) and on a disabled one (12), first with the registry unread. */
+    serverRemoved: async () => {
+      const rule = (id, server_id) => ({ id, field: "host", pattern: "x*", priority: 20, enabled: true, tag_id: 1, tag: "Reports", server_id });
+      rulesList = [rule(7, 99), rule(8, 12)];
+      const names = () => items("data-rule-id").map((n) => n.textContent);
+      const known = registry;
+      registry = null;
+      await mountPage();
+      const unread = names();
+      registry = known;
+      await page.renderManageQueryTags(main);
+      await settle();
+      const read = names();
+      const edit = all(main, (n) => n.attrs["aria-label"] === "Edit rule 7")[0];
+      await fire(edit, "click");
+      return { unread, read, options: all(field(main, "server_id"), (n) => n.tag === "option").map((n) => n.textContent) };
+    },
     fleetDown: async () => {
       fleetDown = true;
       await mountPage();
       await fire(nodeButton(main, 1), "click");
-      await clickText(main, "New rule");
+      await clickText(main, "New Rule");
       const f = field(main, "server_id");
       return { rules: items("data-rule-id").map((n) => n.textContent), serverInput: f.tag, assignments: items("data-assignment-id").map((n) => n.textContent) };
     },
     ruleServerPick: async () => {
       responder = () => ({ status: 201, body: { status: "created", rule: { id: 8 } } });
       await mountPage();
-      await clickText(main, "New rule");
+      await clickText(main, "New Rule");
       const f = field(main, "server_id");
       const options = all(f, (n) => n.tag === "option").map((n) => n.textContent);
       await typeInto(main, "pattern", "rep*");
+      await pickTag();
       await pickServer("server_id", "8");
       await clickText(main, "Save");
       return { tag: f.tag, options, calls };
     },
     pollKeepsForm: async () => {
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "Half typed");
       const input = field(main, "name");
       tagList = [qtag(1, "Reports", null, [hashA], 1)];
@@ -299,7 +389,7 @@ try {
       gate = new Promise((r) => { release = r; });
       responder = () => ({ status: 201, body: { status: "created", tag: { tag_id: 9 } } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "Again");
       const save = buttons(main, "Save")[0];
       const first = fire(save, "click");
@@ -318,7 +408,7 @@ try {
       await mountPage();
       await fire(nodeButton(main, 1), "click");
       return {
-        writes: ["New root tag", "New rule", "New child tag", "Edit", "Delete", "Assign a query", "Edit rule", "Delete rule"].map((t) => all(main, (n) => n.tag === "button" && n.textContent.startsWith(t)).length),
+        writes: ["New Tag", "New Rule", "New Child Tag", "Edit", "Delete", "Assign a query", "Edit rule", "Delete rule"].map((t) => all(main, (n) => n.tag === "button" && n.textContent.startsWith(t)).length),
         tree: all(main, (n) => n.attrs["data-tag-id"] !== undefined).length,
         rules: items("data-rule-id").length,
       };

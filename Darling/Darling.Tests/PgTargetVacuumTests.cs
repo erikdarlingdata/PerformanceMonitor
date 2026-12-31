@@ -745,8 +745,8 @@ public sealed class PgTargetVacuumTests
         fact.ObjectName = "session:4242";
         new FactScorer().ScoreAll([fact]);
         var advice = FactAdvice.Compose(PgTargetFactKeys.XminHold, Lookup(fact))!;
-        Assert.Contains("a transient hold, not a pinned horizon", advice.Headline, StringComparison.Ordinal);
-        Assert.StartsWith("No action on this evidence alone", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("transient hold", advice.Headline, StringComparison.Ordinal);
+        Assert.Contains("No action", advice.Remediation, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -860,7 +860,7 @@ public sealed class PgTargetVacuumTests
     public void TheTurnAutovacuumBackOnAdvice_NamesTheProvidersParameterGroup_InAllThreePlaces()
     {
         const string fileClause = "autovacuum = on in postgresql.conf";
-        const string managedClause = "on a managed service, set it in your provider's parameter group or server parameters, which applies it";
+        const string managedClause = "on a managed service, set it " + PgTargetAdvice.ManagedSettings;
 
         var backlog = Backlog(5.0, 4, (PgTargetScorer.BacklogDeadTuplesKey, 5250));
         backlog.ObjectName = "public.hot";

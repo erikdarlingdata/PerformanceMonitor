@@ -172,10 +172,7 @@ ORDER BY c.bucket";
         var ct = TestContext.Current.CancellationToken;
         DateTime H(int n) => h0.AddHours(n);
 
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await using (var purge = new NpgsqlCommand(
             "DELETE FROM collect.query_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3", connection))

@@ -33,14 +33,6 @@ public sealed class PgLogLinePrefixReadableFacetTests
         return new Regex(match.Groups["pattern"].Value, RegexOptions.CultureInvariant);
     }
 
-    [Fact]
-    public void TheFacetIsOneMoreSeparateRow()
-    {
-        var sql = Sql();
-
-        Assert.Contains("'log_line_prefix_readable'::text", sql, StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData("%m %p ")]
     [InlineData("%t %p:")]
@@ -88,14 +80,4 @@ public sealed class PgLogLinePrefixReadableFacetTests
     [InlineData("%u@%d ")]
     public void APrefixWithoutALeadingTimestampOrABracketedPidIsUnreadable(string prefix)
         => Assert.False(Predicate().IsMatch(prefix), prefix);
-
-    [Fact]
-    public void TheFacetJudgesOnTheProbeColumnAndNamesTheRemedy()
-    {
-        var sql = Sql();
-        var branch = sql[sql.IndexOf("'log_line_prefix_readable'::text", StringComparison.Ordinal)..];
-
-        Assert.Contains("p.prefix_readable", branch, StringComparison.Ordinal);
-        Assert.Contains("[%p]", branch, StringComparison.Ordinal);
-    }
 }

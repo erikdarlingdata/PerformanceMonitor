@@ -11,6 +11,7 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -23,6 +24,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public sealed record ViewerAgentAlertsRead(string Status, string? Message, AgentAlertInstanceStatus? InstanceStatus, AgentAlertRead? Read)
 {
+    /// <summary>The one line the tab shows where <see cref="Message"/> is too long for it; the message is then the tooltip.</summary>
+    public string? ShortMessage { get; init; }
+
     public const string NotCollected = "not_collected";
     public const string Precondition = "precondition";
     public const string Unavailable = "unavailable";
@@ -51,8 +55,8 @@ public sealed partial class ViewerDataService
         if (read.HasCapture)
         {
             /* #11361: the same resolver as the service's surfaces, so a covered severity reads the same on every one. */
-            var covered = await SevereErrorCoverage.IsCoveredAsync(
-                _dataSource, server.ServerId, DateTime.UtcNow, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+            var covered = await SevereErrorCoverage.ReadAgentAlertCoverageForServerAsync(
+                _dataSource, server.ServerId, windowEndUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
             var status = AgentAlertStatus.Evaluate(read.Alerts, covered);
             return new ViewerAgentAlertsRead(status.Word, null, status, read);
         }
@@ -66,8 +70,8 @@ public sealed partial class ViewerDataService
         var (text, _) = await ViewerServerTab.ReadEngineGapStateAsync(
             (serverId, collector) => GetCollectorLastRunAsync(serverId, collector, cancellationToken), null,
             server.ServerId, server.DisplayName, server.EngineEdition, server.EngineKind, "agent_alerts", 0,
-            (serverId, collector) => GetLatestCollectorOutcomeAsync(serverId, collector, cancellationToken), server.AwsRdsKind,
-            () => GetServiceStartedAsync(cancellationToken));
+            (serverId, collector) => GetLatestCollectorOutcomeAsync(serverId, collector, (windowEndUtc.AddHours(-hoursBack), windowEndUtc), cancellationToken), server.AwsRdsKind,
+            () => GetServiceStartedAsync(cancellationToken), isCloudSql: server.IsCloudSql, pastRange: WatchedRange.EndsInThePast(windowEndUtc, DateTime.UtcNow));
         if (!string.IsNullOrEmpty(text))
         {
             /* #12900: a server with no collection at all stays unavailable, as on the web. */
@@ -79,6 +83,7 @@ public sealed partial class ViewerDataService
             ViewerAgentAlertsRead.Unavailable,
             string.Create(CultureInfo.InvariantCulture,
                 $"No SQL Server Agent alert capture in the {hoursBack}-hour window ending {DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Utc):o}. The agent_alerts collector has not run in it."),
-            null, read);
+            null, read)
+        { ShortMessage = "No SQL Server Agent alerts were collected in this window." };
     }
 }

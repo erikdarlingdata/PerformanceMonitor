@@ -33,36 +33,15 @@ public sealed record CpuUtilizationSample(DateTime SampleTime, double SqlServerC
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Raw CPU samples since <paramref name="sinceUtc"/>, bucketed to <see cref="TrendBuckets.AutoMinutes"/> (#4234).
-    /// $1 server_id, $2 window start (naive UTC), $3 bucket minutes. Filters on <c>collection_time</c>, the partition column.
-    /// <para>#1262: <c>sample_time</c> is the monitored server's LOCAL clock. #3653: <c>sample_time_utc</c> is preferred,
-    /// else the per-batch offset de-skews (a DST change inside a batch skews samples an hour). The alias stays
-    /// <c>sample_time</c> so <c>ORDER BY</c> sorts the UTC value.</para>
+    /// CPU samples of a window, bucketed to <see cref="TrendBuckets.AutoMinutes"/> (#4234), each at the time it was measured
+    /// (<see cref="CpuSampleTimeSql"/>, #13535). $1 server_id, $2 window start (naive UTC), $3 bucket minutes, $4 window end.
     /// <para>A NULL <c>other_process_cpu_utilization</c> (Linux, #1048) is not 0 (#7682): an all-NULL bucket returns null
     /// for other and total. <c>first_sample_time</c> and <c>sample_count</c> stamp a one-sample bucket at its raw time.</para>
     /// </summary>
     public static readonly string CpuUtilizationSql = $"""
         WITH raw AS
         (
-            SELECT
-                /* Prefer the stored UTC instant (V134, #3653 item 13); fall back to de-skewing sample_time (the
-                   monitored server's LOCAL wall clock) to naive UTC by subtracting the per-batch UTC offset =
-                   round(MAX(sample_time) over the batch - collection_time) to the nearest 15 minutes.
-                   collection_time (shared by every row of a collection) is the batch key; collection_id is
-                   assigned per row (a distinct value per sample). A UTC server yields offset 0. See the C#
-                   summary above for the full derivation (#1262) and for why the fallback stays. */
-                COALESCE(
-                    sample_time_utc,
-                    sample_time
-                        - INTERVAL '15 minutes'
-                          * ROUND(EXTRACT(EPOCH FROM (
-                                MAX(sample_time) OVER (PARTITION BY server_id, collection_time) - collection_time
-                            )) / 900.0)::double precision) AS sample_time,
-                sqlserver_cpu_utilization,
-                other_process_cpu_utilization
-            FROM cpu_utilization_stats
-            WHERE server_id = $1
-            AND   collection_time >= $2
+        {CpuSampleTimeSql.Samples("$2", "$4")}
         )
         SELECT
             GREATEST(date_bin(CAST($3 AS integer) * INTERVAL '1 minute', sample_time, {TrendBucketSql.OriginSql}), $2) AS bucket_start,
@@ -79,9 +58,9 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Bucketed CPU samples since <paramref name="sinceUtc"/>, time-ordered (#4234). <paramref name="endUtc"/> only sizes the bucket width: the SQL stays
-    /// start-only so a "now" window cannot clip the freshest sample. Points are stamped at the bucket start, or at their raw <c>first_sample_time</c>
-    /// when every bucket holds one sample, as <see cref="GetTotalWaitTrendAsync"/> does.
+    /// Bucketed CPU samples from <paramref name="sinceUtc"/> to <paramref name="endUtc"/> (now when null), time-ordered (#4234). Points are
+    /// stamped at the bucket start, or at their raw <c>first_sample_time</c> when every bucket holds one sample, as
+    /// <see cref="GetTotalWaitTrendAsync"/> does.
     /// </summary>
     public async Task<List<CpuUtilizationSample>> GetCpuUtilizationAsync(
         int serverId, DateTime sinceUtc, DateTime? endUtc = null, CancellationToken cancellationToken = default)
@@ -98,6 +77,10 @@ public sealed partial class ViewerDataService
             TypedValue = DateTime.SpecifyKind(sinceUtc, DateTimeKind.Unspecified),
         });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = bucketMinutes });
+        command.Parameters.Add(new NpgsqlParameter<DateTime>
+        {
+            TypedValue = DateTime.SpecifyKind(effectiveEnd, DateTimeKind.Unspecified),
+        });
 
         var rows = new List<(DateTime BucketStart, DateTime FirstSampleTime, double SqlCpu, double? OtherCpu, double? TotalCpu)>();
         var everyBucketSingleton = true;

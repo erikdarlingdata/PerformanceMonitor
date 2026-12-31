@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-/* Admin > Agent changes (#5917): what agents changed, what they were refused, and a one-click Undo, with the switch that turns
+/* Admin > Agent Changes (#5917): what agents changed, what they were refused, and a one-click Undo, with the switch that turns
    every agent change off.
      GET /api/agent-changes                       the calls, the refusals, the switch and can_decide
      PUT /api/agent-changes/{id}/undo             restore the before image, only when nobody changed it since. A plan force or unforce
@@ -18,6 +18,7 @@
 
 import { VIZ } from "../panels.js";
 import { el, mount, showRefusal, errorStrip, emptyStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
+import { serverNamesForRows } from "../server-names.js";
 
 export const AGENT_CHANGE_COLUMNS = [
   { key: "when", label: "When", format: "time" },
@@ -33,8 +34,7 @@ export const AGENT_CHANGE_COLUMNS = [
 
 const listOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "this page lists agent changes only", "To undo a change or switch agent changes off", adminWritesOff);
 const CAN_DECIDE =
-  "Agent changes, newest first. Undo restores what the setting was before the agent's change, but only if nobody has changed it since; " +
-  "otherwise it says so and leaves the setting alone. Undo works for 365 days. An evicted plan has no undo. The next run compiles a new plan. A killed session has no undo.";
+  "Undo restores the earlier setting unless it has changed since. It works for 365 days. Evicted plans and killed sessions have no undo.";
 
 /** The Kind column's words. The Level 2 kinds read as the journal names them; a plan force on a monitored server (#5632) says so in plain words. */
 export function agentKindText(kind) {
@@ -59,19 +59,20 @@ export function agentResultText(change) {
   return "result unknown";
 }
 
-/** The Server column (#6310): the registry's name the read sends, else the id marked removed, else empty. */
-export function agentServerText(row) {
-  if (row && typeof row.server_name === "string" && row.server_name) return row.server_name;
+/** The Server column (#6310): the registry's name the read sends, else the id marked removed, else empty.
+    `nameOf` gives the shown server name, see serverNamesForRows. */
+export function agentServerText(row, nameOf = (id, name) => name) {
+  if (row && typeof row.server_name === "string" && row.server_name) return nameOf(row.server_id, row.server_name);
   return row && Number.isInteger(row.server_id) ? "Server " + row.server_id + " (removed)" : "";
 }
 
 /** The rows of the changes grid from the list read's body. */
-export function agentChangeRows(data) {
+export function agentChangeRows(data, nameOf) {
   const changes = data && Array.isArray(data.changes) ? data.changes : [];
   return changes.map((c) => ({
     called_id: c.called_id,
     when: c.called_at_utc,
-    server: agentServerText(c),
+    server: agentServerText(c, nameOf),
     kind: agentKindText(c.kind),
     tool: c.tool || null,
     actor: c.actor,
@@ -85,9 +86,9 @@ export function agentChangeRows(data) {
 }
 
 /** The refusals as rows: what an agent asked for and the code it was told. */
-export function agentRefusalRows(data) {
+export function agentRefusalRows(data, nameOf) {
   const refusals = data && Array.isArray(data.refusals) ? data.refusals : [];
-  return refusals.map((r) => ({ when: r.at_utc, server: agentServerText(r), tool: r.tool || null, actor: r.actor, code: r.code || null }));
+  return refusals.map((r) => ({ when: r.at_utc, server: agentServerText(r, nameOf), tool: r.tool || null, actor: r.actor, code: r.code || null }));
 }
 
 /** An undo's answer in plain words: { message, isError, reread }. A refusal (409) keeps the store's own sentence. */
@@ -136,7 +137,7 @@ export function agentStateText(state) {
 
 /** Build the tab. `ctx` carries admin.js's own helpers: { getSession, failure, isCurrent(generation), repaint() }. */
 export async function buildAgentChanges(body, generation, ctx) {
-  const res = await apiGet("/api/agent-changes");
+  const [res, nameOf] = await Promise.all([apiGet("/api/agent-changes"), serverNamesForRows()]);
   if (!ctx.isCurrent(generation)) return;
   buttons.clear();
   const nodes = [];
@@ -157,7 +158,7 @@ export async function buildAgentChanges(body, generation, ctx) {
   nodes.push(captionStrip(notice));
   nodes.push(switchBar(data.enabled !== false, canDecide, ctx));
   if (pendingSwitch && canDecide) nodes.push(switchPanel(ctx));
-  const rows = agentChangeRows(data);
+  const rows = agentChangeRows(data, nameOf);
   const columns = AGENT_CHANGE_COLUMNS.concat(canDecide ? [{
     key: "undo", label: "Undo", csv: false, copy: false,
     render: (row) => (row && row.can_undo ? button({
@@ -170,7 +171,7 @@ export async function buildAgentChanges(body, generation, ctx) {
     }) : null),
   }] : []);
   nodes.push(VIZ.table({ changes: rows }, { rowsKey: "changes", columns, emptyText: "No agent has changed anything." }));
-  const refusals = agentRefusalRows(data);
+  const refusals = agentRefusalRows(data, nameOf);
   nodes.push(el("h3", { text: "Refusals" }));
   nodes.push(refusals.length === 0 ? emptyStrip("No agent change was refused.") : VIZ.table({ refusals }, {
     rowsKey: "refusals",
@@ -200,8 +201,8 @@ function switchBar(enabled, canDecide, ctx) {
 }
 
 const SWITCH_ON_WARNING =
-  "With agent changes on, an agent whose route is at Act (Level 2) or Act on servers (Level 3) can change settings and run server actions on " +
-  "every server its route covers, within the route's limits and approval and each server's action switches. Every change is journaled here and can be undone.";
+  "Agents at Act or Act on servers will change settings and run server actions on every server their route covers, " +
+  "within route limits, approval and server switches. Changes are journaled and can be undone where possible.";
 
 /** Turning the switch ON asks first (#7954): what it lets agents do across the fleet. The write goes only from the panel's button. */
 function askSwitch(ctx) {

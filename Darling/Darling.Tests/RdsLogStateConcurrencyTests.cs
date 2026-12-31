@@ -144,7 +144,7 @@ public class RdsLogStateConcurrencyTests
 
         for (var i = 0; i < IdleInstances; i++)
         {
-            Assert.True(source.RestorePosition(RdsLogSource.LogFileKind.Stderr, "idle-" + i, FileFor(0), "0"));
+            Assert.True(source.RestorePosition(0, RdsLogSource.LogFileKind.Stderr, "idle-" + i, FileFor(0), "0"));
         }
 
         var failed = 0;
@@ -176,13 +176,13 @@ public class RdsLogStateConcurrencyTests
         {
             var instance = "live-" + worker;
 
-            Assert.True(source.HasMarkerForKey(instance + "|" + FileFor(Rotations)), instance + " lost its last position.");
-            Assert.False(source.HasMarkerForKey(instance + "|" + FileFor(Rotations - 1)), instance + " kept a position for a file it had moved past.");
+            Assert.True(source.HasMarkerForKey(RdsLogSource.PositionKey(0, instance, FileFor(Rotations))), instance + " lost its last position.");
+            Assert.False(source.HasMarkerForKey(RdsLogSource.PositionKey(0, instance, FileFor(Rotations - 1))), instance + " kept a position for a file it had moved past.");
         }
 
         for (var i = 0; i < IdleInstances; i++)
         {
-            Assert.True(source.HasMarkerForKey("idle-" + i + "|" + FileFor(0)), "idle-" + i + " lost its position.");
+            Assert.True(source.HasMarkerForKey(RdsLogSource.PositionKey(0, "idle-" + i, FileFor(0))), "idle-" + i + " lost its position.");
         }
     }
 

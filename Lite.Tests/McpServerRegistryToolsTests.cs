@@ -138,6 +138,33 @@ public sealed class McpServerRegistryToolsTests : IDisposable
         Assert.Equal(("monitor", Secret), credential!.Value);
     }
 
+    /// <summary>#13667: only an Azure SQL Database entry without a database name says that its CPU, waits and memory are master's.</summary>
+    [Theory]
+    [InlineData(5, null, true)]
+    [InlineData(5, "Orders", false)]
+    [InlineData(3, null, false)]
+    [InlineData(0, null, false)]
+    public async Task AddServers_SaysWhoseFiguresAnAzureServerWithoutADatabaseShows(int edition, string? database, bool noted)
+    {
+        var manager = NewManager();
+        var entry = new Dictionary<string, object?>
+        {
+            ["host"] = "sql01", ["auth"] = "sql", ["username"] = "monitor", ["password"] = Secret, ["encrypt_mode"] = "Optional",
+        };
+        if (database is not null) entry["database"] = database;
+
+        var answer = await McpServerRegistryTools.AddServersCore(
+            manager, new Hooks().For(manager), JsonSerializer.Serialize(new[] { entry }),
+            (server, _, _, _) =>
+            {
+                server.TestedEngineEdition = edition;
+                return Task.FromResult<string?>(null);
+            });
+
+        var row = Assert.Single(Parse(answer).GetProperty("results").EnumerateArray().ToList());
+        Assert.Equal(noted, row.TryGetProperty("note", out var note) && note.GetString() == PerformanceMonitor.Common.AzureMasterFigures.Detail);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("  ")]
@@ -319,6 +346,12 @@ public sealed class McpServerRegistryToolsTests : IDisposable
         Assert.Equal("<password>", previous.GetProperty("password").GetString());
         Assert.DoesNotContain(Secret, root.GetProperty("undo").GetString()!, StringComparison.Ordinal);
         Assert.Contains("password", root.GetProperty("undo").GetString()!, StringComparison.Ordinal);
+
+        var literals = Parse(McpDataDetailMasker.ForAnswer(McpDataDetail.MaskLiterals).Answer(answer));
+        Assert.Equal(root.GetProperty("undo").GetString(), literals.GetProperty("undo").GetString());
+        var metadata = Parse(McpDataDetailMasker.ForAnswer(McpDataDetail.MetadataOnly).Answer(answer));
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, metadata.GetProperty("undo").ValueKind);
+        Assert.Equal(root.GetProperty("undo_note").GetString() + " " + McpDataDetailMasker.UndoLeftOut, metadata.GetProperty("undo_note").GetString());
     }
 
     [Theory]

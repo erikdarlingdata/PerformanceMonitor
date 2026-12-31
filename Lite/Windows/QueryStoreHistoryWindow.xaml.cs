@@ -29,6 +29,9 @@ public partial class QueryStoreHistoryWindow : Window
     private readonly long _queryId;
     private readonly long _planId;
     private readonly int _hoursBack;
+    /// <summary>The range the grid was read over when it is not hours back from now (naive UTC), else null.</summary>
+    private readonly DateTime? _fromUtc;
+    private readonly DateTime? _toUtc;
     private readonly string? _connectionString;
     private readonly string _queryText;
     /// <summary>The zone the tab shows times in: the tick labels and the hover read it each time they draw, and the summary reads it when the history loads.</summary>
@@ -41,7 +44,7 @@ public partial class QueryStoreHistoryWindow : Window
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
 
-    public QueryStoreHistoryWindow(LocalDataService dataService, int serverId, string serverName, string databaseName, long queryId, long planId, string queryText, int hoursBack, string? connectionString, Func<TimeZoneInfo> displayZone)
+    public QueryStoreHistoryWindow(LocalDataService dataService, int serverId, string serverName, string databaseName, long queryId, long planId, string queryText, int hoursBack, string? connectionString, Func<TimeZoneInfo> displayZone, DateTime? fromUtc = null, DateTime? toUtc = null)
     {
         InitializeComponent();
         /* Opens taller than a 768 screen's work area, so cap it to the work area of the monitor it is on the way the Add Server
@@ -54,6 +57,8 @@ public partial class QueryStoreHistoryWindow : Window
         _queryId = queryId;
         _planId = planId;
         _hoursBack = hoursBack;
+        _fromUtc = fromUtc;
+        _toUtc = toUtc;
         _connectionString = connectionString;
         _displayZone = displayZone;
         _queryText = queryText;
@@ -85,7 +90,7 @@ public partial class QueryStoreHistoryWindow : Window
         try
         {
             /* #5457: off the UI thread: the read takes the store read lock, which an archive or compaction pass can hold. */
-            _historyData = await System.Threading.Tasks.Task.Run(() => _dataService.GetQueryStoreHistoryAsync(_serverId, _databaseName, _queryId, _hoursBack));
+            _historyData = await System.Threading.Tasks.Task.Run(() => _dataService.GetQueryStoreHistoryAsync(_serverId, _databaseName, _queryId, _hoursBack, _fromUtc, _toUtc));
             /* #4766: the grid words each row's times in this window's own zone, as the chart and the summary below do,
                not in whichever server's tab is selected when the row is drawn (this window stays open after another
                tab is selected). Set before the rows reach the grid. */
@@ -95,6 +100,7 @@ public partial class QueryStoreHistoryWindow : Window
             }
 
             _filterManager!.UpdateData(_historyData);
+            ApplyDefaultDescendingByCollectionTime();
 
             if (_historyData.Count > 0)
             {
@@ -107,16 +113,16 @@ public partial class QueryStoreHistoryWindow : Window
                 var zone = _displayZone();
                 var first = ServerTimeHelper.FormatInstant(_historyData.First().CollectionTime, zone, "MM/dd HH:mm");
                 var last = ServerTimeHelper.FormatInstant(_historyData.Last().CollectionTime, zone, "MM/dd HH:mm");
-                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)} | " +
-                                   $"Total Executions: {totalExec:N0} | " +
+                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)}, " +
+                                   $"Total Executions: {totalExec:N0}, " +
                                    (planCount > 1 ? $"{planCount} different plans" : "Single plan");
             }
             else
             {
                 /* #13021: a range the collector did not watch says so. */
                 var emptyZone = _displayZone();
-                SummaryText.Text = await System.Threading.Tasks.Task.Run(() => _dataService.EmptyRangeClaimAsync(_serverId, "query_store", _hoursBack, null, null, emptyZone))
-                    ?? "No history data found for this query in the selected time range.";
+                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await System.Threading.Tasks.Task.Run(() => _dataService.EmptyRangeClaimAsync(_serverId, "query_store", _hoursBack, _fromUtc, _toUtc, emptyZone))
+                    ?? "No history data found for this query in this window.");
             }
 
             UpdateChart();
@@ -125,6 +131,19 @@ public partial class QueryStoreHistoryWindow : Window
         {
             SummaryText.Text = $"Error loading history: {DuckDbMemoryLimitSetting.Describe(ex)}";
         }
+    }
+
+    /// <summary>
+    /// #12805: the grid opens newest first, as the Viewer's does. Only the grid's view is reordered: the read stays ascending for
+    /// the chart and the summary. Skipped when a sort exists.
+    /// </summary>
+    private void ApplyDefaultDescendingByCollectionTime()
+    {
+        if (HistoryDataGrid.Items.SortDescriptions.Count != 0)
+            return;
+
+        HistoryDataGrid.Items.SortDescriptions.Add(new System.ComponentModel.SortDescription(
+            nameof(QueryStoreHistoryRow.CollectionTime), System.ComponentModel.ListSortDirection.Descending));
     }
 
     private void UpdateChart()
@@ -213,6 +232,9 @@ public partial class QueryStoreHistoryWindow : Window
         try
         {
             var plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryStorePlanAsync(_connectionString, _databaseName, rowPlanId));
+            /* A closed window shows no dialog (#13503, #13834). */
+            if (this.IsGone()) return;
+
             if (string.IsNullOrEmpty(plan))
             {
                 MessageBox.Show("No query plan found in Query Store for this plan ID.", "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -223,6 +245,8 @@ public partial class QueryStoreHistoryWindow : Window
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show($"Could not download the plan: {DuckDbMemoryLimitSetting.Describe(ex)}. If this repeats, check the Lite log.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally

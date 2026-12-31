@@ -28,7 +28,7 @@ public sealed class WebPlanViewerPageTests
     {
         var viewer = Js("pages", "plan-viewer.js");
         Assert.Contains("read: \"get_plan_xml\"", viewer, StringComparison.Ordinal);
-        Assert.Contains("readTool(spec.read, { server, ...spec.params(source) })", viewer, StringComparison.Ordinal);
+        Assert.Contains("readTool(spec.read, { server, ...spec.params(source), view: \"tree\" })", viewer, StringComparison.Ordinal);
         Assert.Contains("params: (s) => ({ query_hash: s.query_hash, database_name: s.database_name || null })", viewer, StringComparison.Ordinal);
 
         Assert.True(DarlingWebEndpoints.CatalogDescriptors.TryGetValue("get_plan_xml", out var d), "get_plan_xml is not on the read surface");
@@ -118,7 +118,6 @@ public sealed class WebPlanViewerPageTests
     }
 
     [Theory]
-    [InlineData("ACTIVE_COLUMNS", "[...ACTIVE_COLUMNS, ...activePlanColumns(server)]")]
     [InlineData("QUERY_STORE_COLUMNS", "[...QUERY_STORE_COLUMNS, queryStorePlanColumn(server), queryStoreHistoryColumn(server, w)]")]
     [InlineData("BLOCKING_COLUMNS", "[...BLOCKING_COLUMNS, ...blockingPlanColumns(server)")] // the #6292 chain column follows on the same list
     [InlineData("DEADLOCK_COLUMNS", "[...DEADLOCK_COLUMNS, deadlockPlanColumn(server)]")]

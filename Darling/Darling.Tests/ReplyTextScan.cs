@@ -33,6 +33,8 @@ internal static partial class ReplyTextScan
         /* PostgreSQL's own values, sent as text: setting values, an error code, a WAL file name, the ids in a deadlock report, and 64-bit sequence values. */
         "setting", "default_value", "old_value", "new_value", "sqlstate", "last_archived_wal", "last_failed_wal", "resources", "graph",
         "last_value", "max_value", "values_remaining",
+        /* A session identifier sent as text (a holder of the xmin horizon can be a pid), and a statement to run, where a thousands separator is a syntax error. */
+        "backend_id", "holder", "winning_holder", "peak_holder", "last_holder", "sql",
     };
 
     [GeneratedRegex(@"#\d+")]
@@ -80,7 +82,8 @@ internal static partial class ReplyTextScan
             case JsonValueKind.Object:
                 foreach (var property in element.EnumerateObject())
                 {
-                    if (DataProperties.Contains(property.Name))
+                    /* A log event's message is the monitored server's own line (get_pg_log_events). The reply's own message is still read. */
+                    if (DataProperties.Contains(property.Name) || (property.Name == "message" && path.Contains(".events[", StringComparison.Ordinal)))
                     {
                         continue;
                     }

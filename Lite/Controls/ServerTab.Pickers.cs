@@ -34,7 +34,7 @@ public partial class ServerTab : UserControl
     private static readonly string[] UsualSuspectWaits = { "SOS_SCHEDULER_YIELD", "CXPACKET", "CXCONSUMER", "PAGEIOLATCH_SH", "PAGEIOLATCH_EX", "WRITELOG" };
     private static readonly string[] UsualSuspectPrefixes = { "PAGELATCH_" };
 
-    private static HashSet<string> GetDefaultWaitTypes(List<string> availableWaitTypes)
+    internal static HashSet<string> GetDefaultWaitTypes(List<string> availableWaitTypes)
     {
         var defaults = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var w in PoisonWaits)
@@ -43,12 +43,12 @@ public partial class ServerTab : UserControl
             if (availableWaitTypes.Contains(w)) defaults.Add(w);
         foreach (var prefix in UsualSuspectPrefixes)
             foreach (var w in availableWaitTypes)
-                if (w.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                if (defaults.Count < PickerLimits.WaitTypes && w.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                     defaults.Add(w);
         int added = 0;
         foreach (var w in availableWaitTypes)
         {
-            if (defaults.Count >= 30) break;
+            if (defaults.Count >= PickerLimits.WaitTypes) break;
             if (added >= 10) break;
             if (defaults.Add(w)) { added++; }
         }
@@ -65,12 +65,13 @@ public partial class ServerTab : UserControl
         _waitTypeListLoaded = true; // #8647: from here on, nothing ticked means nothing picked, not "not read yet"
         var previouslySelected = new HashSet<string>(_waitTypeItems.Where(i => i.IsSelected).Select(i => i.DisplayName));
         var topWaits = previouslySelected.Count == 0 ? GetDefaultWaitTypes(waitTypes) : null;
+        _waitTypesByWaitTime = waitTypes;
         _waitTypeItems = waitTypes.Select(w => new SelectableItem
         {
             DisplayName = w,
             IsSelected = previouslySelected.Contains(w) || (topWaits != null && topWaits.Contains(w))
         }).ToList();
-        /* Sort checked items to top, then preserve original order (by total wait time desc) */
+        /* Checked items to the top, then by name */
         _waitTypeRefresh?.Invalidate();
         RefreshWaitTypeListOrder();
     }
@@ -90,8 +91,8 @@ public partial class ServerTab : UserControl
     {
         if (_waitTypeItems == null || WaitTypeCountText == null) return;
         int count = _waitTypeItems.Count(x => x.IsSelected);
-        WaitTypeCountText.Text = $"{count} / 30 selected";
-        WaitTypeCountText.Foreground = count >= 30
+        WaitTypeCountText.Text = PickerLimits.CountText(count, PickerLimits.WaitTypes);
+        WaitTypeCountText.Foreground = count >= PickerLimits.WaitTypes
             ? new SolidColorBrush((System.Windows.Media.Color)ColorConverter.ConvertFromString("#E57373")!)
             : (System.Windows.Media.Brush)FindResource("ForegroundBrush");
     }
@@ -111,7 +112,7 @@ public partial class ServerTab : UserControl
     private void WaitTypeSelectAll_Click(object sender, RoutedEventArgs e)
     {
         _isUpdatingWaitTypeSelection = true;
-        var topWaits = GetDefaultWaitTypes(_waitTypeItems.Select(x => x.DisplayName).ToList());
+        var topWaits = GetDefaultWaitTypes(_waitTypesByWaitTime);
         foreach (var item in _waitTypeItems)
         {
             item.IsSelected = topWaits.Contains(item.DisplayName);
@@ -148,6 +149,12 @@ public partial class ServerTab : UserControl
     private void WaitType_CheckChanged(object sender, RoutedEventArgs e)
     {
         if (_isUpdatingWaitTypeSelection) return;
+        if (sender is CheckBox { IsChecked: true, DataContext: SelectableItem ticked } box
+            && PickerLimits.Refuses(_waitTypeItems.Count(i => i.IsSelected && i != ticked), PickerLimits.WaitTypes))
+        {
+            box.IsChecked = false;
+            return;
+        }
         (_waitTypeRefresh ??= new PickerRefreshCoalescer(
             a => Dispatcher.BeginInvoke(a, System.Windows.Threading.DispatcherPriority.Background),
             () =>
@@ -162,7 +169,15 @@ public partial class ServerTab : UserControl
 
     private int _waitStatsPickerGen;
 
-    private async System.Threading.Tasks.Task UpdateWaitStatsChartFromPickerAsync()
+    /// <summary>Shows the ticked items with no line under their picker, all of them on hover, or hides the note (#13813).</summary>
+    private static void ShowNoLineNote(TextBlock note, string lead, List<string> names)
+    {
+        note.Text = PickerLimits.NoLineNote(lead, names);
+        note.ToolTip = names.Count > 0 ? string.Join("\n", names) : null;
+        note.Visibility = names.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async System.Threading.Tasks.Task DrawWaitStatsFromPickerAsync()
     {
         /* Bump a generation on entry; after each (now genuinely async) query, bail if a newer
            invocation has started — rapid checkbox toggling otherwise interleaves two runs and
@@ -170,11 +185,12 @@ public partial class ServerTab : UserControl
         var gen = ++_waitStatsPickerGen;
         try
         {
-            var selected = _waitTypeItems.Where(i => i.IsSelected).Take(20).ToList();
+            var selected = PickerLimits.Drawn(_waitTypeItems.Where(i => i.IsSelected), i => i.DisplayName, _waitTypesByWaitTime, PickerLimits.WaitTypes);
 
             ClearChart(WaitStatsChart);
             ApplyTheme(WaitStatsChart);
             _waitStatsHover?.Clear();
+            ShowNoLineNote(WaitTypeNoteText, PickerLimits.NoWaitIntervalLead, []);
 
             if (selected.Count == 0)
             {
@@ -197,6 +213,7 @@ public partial class ServerTab : UserControl
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
             double globalMax = 0;
             var drawn = 0;
+            var noLine = new List<string>();
 
             // Batched fetch: one query for all selected wait types (was an N+1 query-per-type loop).
             var trendsByType = await Task.Run(() => _dataService.GetWaitStatsTrendsByTypesAsync(_serverId, selected.Select(s => s.DisplayName).ToList(), hoursBack, fromDate, toDate));
@@ -204,7 +221,7 @@ public partial class ServerTab : UserControl
 
             for (int i = 0; i < selected.Count; i++)
             {
-                if (!trendsByType.TryGetValue(selected[i].DisplayName, out var trend) || trend.Count == 0) continue;
+                if (!trendsByType.TryGetValue(selected[i].DisplayName, out var trend) || trend.Count == 0) { noLine.Add(selected[i].DisplayName); continue; }
 
                 var times = trend.Select(t => t.CollectionTime.ToOADate()).ToArray();
                 var values = useAvgPerWait
@@ -215,11 +232,15 @@ public partial class ServerTab : UserControl
                 plot.LegendText = selected[i].DisplayName;
                 plot.Color = ScottPlot.Color.FromHex(SeriesColors[i % SeriesColors.Length]);
                 ChartStyle.StyleScatter(plot);
+                /* The colours repeat past the palette's end, so those lines are dashed */
+                if (i >= SeriesColors.Length) plot.LinePattern = ScottPlot.LinePattern.Dashed;
                 _waitStatsHover?.Add(plot, selected[i].DisplayName);
                 drawn++;
 
                 if (values.Length > 0) globalMax = Math.Max(globalMax, values.Max());
             }
+
+            ShowNoLineNote(WaitTypeNoteText, PickerLimits.NoWaitIntervalLead, noLine);
 
             /* #8644: types are ticked but none has a row in the window: the empty look, not the default axes with no legend. */
             if (drawn == 0)
@@ -251,15 +272,9 @@ public partial class ServerTab : UserControl
             ShowChartLegend(WaitStatsChart);
             WaitStatsChart.Refresh();
         }
-        catch (Exception ex) when (!ReadScope.IsCancelled)
+        catch (Exception) when (!ReadScope.IsCancelled && gen != _waitStatsPickerGen)
         {
-            /* The chart was cleared above, so a failed read reaches the status line; a superseded run says nothing. */
-            var status = PickerChartReadFailure.StatusText("wait-stats", ex, gen, _waitStatsPickerGen);
-            if (status is not null)
-            {
-                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(WaitStatsChart, null);
-                ConnectionStatusText.Text = status;
-            }
+            /* A superseded run says nothing. The newest run's failure goes to UpdateWaitStatsChartFromPickerAsync. */
         }
     }
 
@@ -279,6 +294,7 @@ public partial class ServerTab : UserControl
         _memoryClerkListLoaded = true; // #8647
         var previouslySelected = new HashSet<string>(_memoryClerkItems.Where(i => i.IsSelected).Select(i => i.DisplayName));
         var topClerks = previouslySelected.Count == 0 ? new HashSet<string>(clerkTypes.Take(5)) : null;
+        _memoryClerksBySize = clerkTypes;
         _memoryClerkItems = clerkTypes.Select(c => new SelectableItem
         {
             DisplayName = c,
@@ -303,7 +319,7 @@ public partial class ServerTab : UserControl
     {
         if (_memoryClerkItems == null || MemoryClerkCountText == null) return;
         int count = _memoryClerkItems.Count(x => x.IsSelected);
-        MemoryClerkCountText.Text = $"{count} selected";
+        MemoryClerkCountText.Text = PickerLimits.CountText(count, PickerLimits.MemoryClerks);
     }
 
     private void ApplyMemoryClerkFilter()
@@ -321,7 +337,7 @@ public partial class ServerTab : UserControl
     private void MemoryClerkSelectTop_Click(object sender, RoutedEventArgs e)
     {
         _isUpdatingMemoryClerkSelection = true;
-        var topClerks = new HashSet<string>(_memoryClerkItems.Take(5).Select(x => x.DisplayName));
+        var topClerks = new HashSet<string>(_memoryClerksBySize.Take(5));
         foreach (var item in _memoryClerkItems)
         {
             item.IsSelected = topClerks.Contains(item.DisplayName);
@@ -350,6 +366,12 @@ public partial class ServerTab : UserControl
     private void MemoryClerk_CheckChanged(object sender, RoutedEventArgs e)
     {
         if (_isUpdatingMemoryClerkSelection) return;
+        if (sender is CheckBox { IsChecked: true, DataContext: SelectableItem ticked } box
+            && PickerLimits.Refuses(_memoryClerkItems.Count(i => i.IsSelected && i != ticked), PickerLimits.MemoryClerks))
+        {
+            box.IsChecked = false;
+            return;
+        }
         (_memoryClerkRefresh ??= new PickerRefreshCoalescer(
             a => Dispatcher.BeginInvoke(a, System.Windows.Threading.DispatcherPriority.Background),
             () =>
@@ -364,12 +386,12 @@ public partial class ServerTab : UserControl
 
     private int _memoryClerksPickerGen;
 
-    private async System.Threading.Tasks.Task UpdateMemoryClerksChartFromPickerAsync()
+    private async System.Threading.Tasks.Task DrawMemoryClerksFromPickerAsync()
     {
         var gen = ++_memoryClerksPickerGen;
         try
         {
-            var selected = _memoryClerkItems.Where(i => i.IsSelected).Take(20).ToList();
+            var selected = PickerLimits.Drawn(_memoryClerkItems.Where(i => i.IsSelected), i => i.DisplayName, _memoryClerksBySize, PickerLimits.MemoryClerks);
 
             ClearChart(MemoryClerksChart);
             ApplyTheme(MemoryClerksChart);
@@ -458,12 +480,9 @@ public partial class ServerTab : UserControl
                 MemoryClerksTopText.Text = "--";
             }
         }
-        catch (Exception ex) when (!ReadScope.IsCancelled)
+        catch (Exception) when (!ReadScope.IsCancelled && gen != _memoryClerksPickerGen)
         {
-            /* The chart was cleared above, so a failed read reaches the status line; a superseded run says nothing. */
-            var status = PickerChartReadFailure.StatusText("memory-clerks", ex, gen, _memoryClerksPickerGen);
-            if (status is not null)
-                ConnectionStatusText.Text = status;
+            /* A superseded run says nothing. The newest run's failure goes to UpdateMemoryClerksChartFromPickerAsync. */
         }
     }
 
@@ -482,6 +501,7 @@ public partial class ServerTab : UserControl
 
         _perfmonCounterListLoaded = true; // #8647
         var previouslySelected = new HashSet<string>(_perfmonCounterItems.Where(i => i.IsSelected).Select(i => i.DisplayName));
+        if (!_perfmonCounterItems.Select(i => i.DisplayName).ToHashSet().SetEquals(counters)) _perfmonLeftOut = default;
         _perfmonCounterItems = counters.Select(c => new SelectableItem
         {
             DisplayName = c,
@@ -498,6 +518,7 @@ public partial class ServerTab : UserControl
         if (PerfmonPackCombo.SelectedItem is not string pack) return;
 
         _isUpdatingPerfmonSelection = true;
+        int notTicked = 0;
 
         /* Clear search so all counters are visible */
         if (PerfmonSearchBox != null)
@@ -522,18 +543,17 @@ public partial class ServerTab : UserControl
             int count = 0;
             foreach (var item in _perfmonCounterItems)
             {
-                if (count >= 12) break;
-                if (packSet.Contains(item.DisplayName))
-                {
-                    item.IsSelected = true;
-                    count++;
-                }
+                if (!packSet.Contains(item.DisplayName)) continue;
+                if (count >= PickerLimits.PerfmonCounters) { notTicked++; continue; }
+                item.IsSelected = true;
+                count++;
             }
         }
 
         _isUpdatingPerfmonSelection = false;
         _perfmonRefresh?.Invalidate();
         RefreshPerfmonListOrder();
+        SetPerfmonLeftOut(notTicked);
         _ = UpdatePerfmonChartFromPickerAsync();
     }
 
@@ -545,6 +565,27 @@ public partial class ServerTab : UserControl
             .ThenBy(x => _perfmonCounterItems.IndexOf(x))
             .ToList();
         ApplyPerfmonFilter();
+        UpdatePerfmonCount();
+    }
+
+    /* What the last pack or Select All left unticked, for the ticks it left. A re-order keeps it, a new counter list clears it. */
+    private (string Selection, int NotTicked) _perfmonLeftOut;
+
+    private string PerfmonSelection() => string.Join("\n",
+        _perfmonCounterItems.Where(x => x.IsSelected).Select(x => x.DisplayName).OrderBy(n => n, StringComparer.Ordinal));
+
+    /// <summary>A pack or Select All finished: its number replaces the last one, 0 included (#13813).</summary>
+    private void SetPerfmonLeftOut(int notTicked)
+    {
+        _perfmonLeftOut = (PerfmonSelection(), notTicked);
+        UpdatePerfmonCount();
+    }
+
+    private void UpdatePerfmonCount()
+    {
+        if (PerfmonCountText == null) return;
+        PerfmonCountText.Text = PickerLimits.CountText(_perfmonCounterItems.Count(x => x.IsSelected), PickerLimits.PerfmonCounters,
+            _perfmonLeftOut.Selection == PerfmonSelection() ? _perfmonLeftOut.NotTicked : 0);
     }
 
     private void ApplyPerfmonFilter()
@@ -563,18 +604,19 @@ public partial class ServerTab : UserControl
     {
         _isUpdatingPerfmonSelection = true;
         var visible = (PerfmonCountersList.ItemsSource as IEnumerable<SelectableItem>)?.ToList() ?? _perfmonCounterItems;
-        int count = visible.Count(i => i.IsSelected);
-        foreach (var item in visible)
+        /* Ticks hidden by the search count against the limit too */
+        int count = _perfmonCounterItems.Count(i => i.IsSelected);
+        int notTicked = 0;
+        foreach (var item in visible.Where(i => !i.IsSelected))
         {
-            if (!item.IsSelected && count < 12)
-            {
-                item.IsSelected = true;
-                count++;
-            }
+            if (count >= PickerLimits.PerfmonCounters) { notTicked++; continue; }
+            item.IsSelected = true;
+            count++;
         }
         _isUpdatingPerfmonSelection = false;
         _perfmonRefresh?.Invalidate();
         RefreshPerfmonListOrder();
+        SetPerfmonLeftOut(notTicked);
         _ = UpdatePerfmonChartFromPickerAsync();
     }
 
@@ -596,6 +638,12 @@ public partial class ServerTab : UserControl
     private void PerfmonCounter_CheckChanged(object sender, RoutedEventArgs e)
     {
         if (_isUpdatingPerfmonSelection) return;
+        if (sender is CheckBox { IsChecked: true, DataContext: SelectableItem ticked } box
+            && PickerLimits.Refuses(_perfmonCounterItems.Count(i => i.IsSelected && i != ticked), PickerLimits.PerfmonCounters))
+        {
+            box.IsChecked = false;
+            return;
+        }
         (_perfmonRefresh ??= new PickerRefreshCoalescer(
             a => Dispatcher.BeginInvoke(a, System.Windows.Threading.DispatcherPriority.Background),
             () =>
@@ -618,30 +666,37 @@ public partial class ServerTab : UserControl
     /// interval of 0 plots NaN on a delta series, so a restart draws as a gap. A level ignores the interval. The Y
     /// ceiling ignores NaNs.
     /// </summary>
-    private async System.Threading.Tasks.Task UpdatePerfmonChartFromPickerAsync()
+    private async System.Threading.Tasks.Task<string?> UpdatePerfmonChartFromPickerAsync()
     {
         var gen = ++_perfmonPickerGen;
         try
         {
-            var selected = _perfmonCounterItems.Where(i => i.IsSelected).Take(12).ToList();
+            /* Counters have no common unit to rank by, so a selection over the limit keeps list order */
+            var selected = _perfmonCounterItems.Where(i => i.IsSelected).Take(PickerLimits.PerfmonCounters).ToList();
 
             ClearChart(PerfmonChart);
+            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(PerfmonChart, null);
             _perfmonHover?.Clear();
             ApplyTheme(PerfmonChart);
+            ShowNoLineNote(PerfmonNoteText, PickerLimits.NoCounterValueLead, []);
 
-            if (selected.Count == 0) { _chartHelper.RefreshNothingToPlotChart(PerfmonChart, _perfmonCounterListLoaded, _perfmonCounterItems.Count, "Perfmon", "counters", ""); return; } // #8644, #8647
+            if (selected.Count == 0) { _perfmonReadFailure = null; SayPickOutcome(PerfmonTabIndex, null); _chartHelper.RefreshNothingToPlotChart(PerfmonChart, _perfmonCounterListLoaded, _perfmonCounterItems.Count, "Perfmon", "counters", ""); return null; } // #8644, #8647
 
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
             double globalMax = 0;
             var plottedBases = new List<DeltaBasis>();
+            var noLine = new List<string>();
+            var storedNoValue = false;
 
             // Batched fetch: one query for all selected counters (was an N+1 query-per-counter loop).
-            var trendsByCounter = await Task.Run(() => _dataService.GetPerfmonTrendsByCountersAsync(_serverId, selected.Select(s => s.DisplayName).ToList(), hoursBack, fromDate, toDate));
-            if (gen != _perfmonPickerGen) return;
+            var trendsByCounter = await StripReadAsync("PerfmonChart", fromDate, () => Task.Run(() => _dataService.GetPerfmonTrendsByCountersAsync(_serverId, selected.Select(s => s.DisplayName).ToList(), hoursBack, fromDate, toDate)));
+            if (gen != _perfmonPickerGen) return _perfmonReadFailure;
+            _perfmonReadFailure = null;
+            SayPickOutcome(PerfmonTabIndex, null);
 
             for (int i = 0; i < selected.Count; i++)
             {
-                if (!trendsByCounter.TryGetValue(selected[i].DisplayName, out var trend) || trend.Count == 0) continue;
+                if (!trendsByCounter.TryGetValue(selected[i].DisplayName, out var trend) || trend.Count == 0) { noLine.Add(selected[i].DisplayName); continue; }
 
                 var counterName = selected[i].DisplayName;
                 /* The series' type is any point's non-null type — a counter's type does not change, and the
@@ -653,6 +708,8 @@ public partial class ServerTab : UserControl
                 var values = DeltaSeriesShaping.Shape(
                     trend.Select(t => new DeltaSample(t.CollectionTime, t.DeltaValue, t.SampleIntervalSeconds, t.Value)).ToList(),
                     basis);
+                /* A rate seen once has a point and no rate: no line and no legend entry (#13813). */
+                if (!values.Any(double.IsFinite)) { noLine.Add(counterName); storedNoValue = true; continue; }
                 var label = DeltaSeriesShaping.LegendLabel(counterName, basis);
 
                 var plot = PerfmonChart.Plot.Add.TimeSeries(times, values);
@@ -665,9 +722,21 @@ public partial class ServerTab : UserControl
                 globalMax = Math.Max(globalMax, DeltaSeriesShaping.MaxFinite(values, 0));
             }
 
+            ShowNoLineNote(PerfmonNoteText, PickerLimits.NoCounterValueLead, noLine);
+
             /* #8644: counters are ticked but none has a row in the window, so nothing was drawn: the empty look, not the default
                -10 to 10 axes with no legend and no message. */
-            if (plottedBases.Count == 0) { RefreshEmptyChart(PerfmonChart, "Perfmon", ""); return; }
+            if (plottedBases.Count == 0)
+            {
+                /* Stored points with no rate or value are not an empty window (#13813). */
+                if (storedNoValue)
+                {
+                    _chartHelper.RefreshSentenceChart(PerfmonChart, PickerLimits.NoCounterLineText, "");
+                    MarkAllZero(PerfmonChart);
+                }
+                else RefreshEmptyChart(PerfmonChart, "Perfmon", "");
+                return null;
+            }
 
             PerfmonChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
             DateTime rangeStart, rangeEnd;
@@ -703,13 +772,15 @@ public partial class ServerTab : UserControl
             }
 
             PerfmonChart.Refresh();
+            return null;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            /* The chart was cleared above, so a failed read reaches the status line; a superseded run says nothing. */
-            var status = PickerChartReadFailure.StatusText("perfmon", ex, gen, _perfmonPickerGen);
-            if (status is not null)
-                ConnectionStatusText.Text = status;
+            /* A newer pick owns the chart and the status line. */
+            if (gen != _perfmonPickerGen) return _perfmonReadFailure;
+            var failure = FailPerfmonChart("the Perfmon counters", ex);
+            SayPickOutcome(PerfmonTabIndex, failure);
+            return failure;
         }
     }
 }

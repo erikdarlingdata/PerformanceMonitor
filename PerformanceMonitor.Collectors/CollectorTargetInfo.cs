@@ -48,6 +48,15 @@ public sealed class CollectorTargetInfo
     /// </summary>
     public bool IsAwsRdsWebOrExpress { get; init; }
 
+    /// <summary>
+    /// True on Google Cloud SQL for SQL Server (<c>DB_ID('gcloud_cloudsqladmin') IS NOT NULL</c>, #13192). Google refuses server
+    /// settings, some msdb rights and an Extended Events <c>max_memory</c> outside 4 MB to 8 MB there.
+    /// </summary>
+    public bool IsCloudSql { get; init; }
+
+    /// <summary>The service that refuses CONNECT ANY DATABASE here, so a user in each database is the only way in. Null elsewhere.</summary>
+    public static string? ServiceWithoutConnectAnyDatabase(CollectorTargetInfo target) => target.IsAwsRds ? "Amazon RDS" : target.IsCloudSql ? "Google Cloud SQL" : null;
+
     /// <summary>False on an Amazon RDS for SQL Server Web or Express instance, where no Extended Events session can be created (#6893).</summary>
     public static bool XeSessionSupported(CollectorTargetInfo target) => !(target.IsAwsRds && target.IsAwsRdsWebOrExpress);
 
@@ -111,18 +120,45 @@ public sealed class CollectorTargetInfo
 
     /// <summary>
     /// True when the target is Azure Database for PostgreSQL (flexible server), probed at connect from the <c>azure.extensions</c>
-    /// setting only Azure defines (#12297). Fixed by the engine kind <c>azure-postgres</c> like <see cref="IsAurora"/>. It gates the
-    /// three server-log readers off, because Azure keeps <c>logging_collector</c> off and owns <c>pg_read_file</c>, so the log is
-    /// reachable only through Azure's diagnostic settings or its server logs download.
+    /// setting only Azure defines (#12297). Fixed by the engine kind <c>azure-postgres</c> like <see cref="IsAurora"/>. Azure keeps
+    /// <c>logging_collector</c> off and owns <c>pg_read_file</c>, so the three server-log readers use the server log files that Azure
+    /// lists for <see cref="AzureResourceId"/> (#13238), and are off without them (<see cref="AzureLogText.HasLogFiles"/>).
     /// </summary>
     public bool IsAzurePostgres { get; init; }
 
+    /// <summary>True when the target is Google Cloud SQL for PostgreSQL, probed at connect (#13195). Fixed by the engine kind <c>cloudsql-postgres</c>.</summary>
+    public bool IsCloudSqlPostgres { get; init; }
+
+    /// <summary>True when the target is Google AlloyDB for PostgreSQL, probed at connect (#13195). Fixed by the engine kind <c>alloydb-postgres</c>.</summary>
+    public bool IsAlloyDb { get; init; }
+
+    /// <summary>True for an Azure SQL Database or an Azure SQL managed instance.</summary>
+    public bool IsAzureSql => IsAzureSqlDb || IsAzureManagedInstance;
+
+    /// <summary>True for either of Google's two managed PostgreSQL services (#13195).</summary>
+    public bool IsGooglePostgres => IsCloudSqlPostgres || IsAlloyDb;
+
     /// <summary>
-    /// The Azure resource id stored for a PostgreSQL flexible server (V390, #12299), or null. <c>pg_cpu_utilization</c> applies to an
+    /// The Azure resource id stored for a PostgreSQL flexible server (V390, #12299) or an Azure SQL target (#13243), or null. <c>pg_cpu_utilization</c> applies to an
     /// Azure server only when this is set, because Azure Monitor is read by that id. A gate that reads it is varied by
     /// <see cref="CollectorEngineCapability.TargetsWithEngineKind"/> on the Azure kind.
     /// </summary>
     public string? AzureResourceId { get; init; }
+
+    /// <summary>
+    /// The Google resource name stored for a Cloud SQL or AlloyDB server (#13213), or null. The CPU, instance metric and instance event
+    /// collectors apply to a Google server only when this is set. <see cref="CollectorEngineCapability.TargetsWithEngineKind"/> varies it.
+    /// </summary>
+    public string? GoogleResourceName { get; init; }
+
+    /// <summary>The PgBouncer addresses listed for a PostgreSQL target, as the entry's setting text, or null (#12844).</summary>
+    public string? PgBouncerAddresses { get; init; }
+
+    /// <summary>
+    /// The Patroni REST addresses of a self-hosted PostgreSQL server (#12875), or null. The Patroni collectors apply only when
+    /// this is set.
+    /// </summary>
+    public string? PatroniUrls { get; init; }
 
     /// <summary>
     /// True when the target is in recovery, a read replica (<c>pg_is_in_recovery()</c>). Not a routing hint: on Aurora every reader
@@ -132,7 +168,7 @@ public sealed class CollectorTargetInfo
     public bool IsInRecovery { get; init; }
 
     /// <summary>
-    /// True when <c>pg_wait_sampling</c> is created in the monitored database (probed at connect). It picks which stock wait
+    /// True when <c>pg_wait_sampling</c> is created in the monitored database and its library is loaded (probed at connect, #13230). It picks which stock wait
     /// instrument <see cref="PgWaitSamplingCollector"/> reads (#3604). On Aurora the sampler runs beside the native counters
     /// for the by-statement view (#12055). Installing it needs a <c>shared_preload_libraries</c> restart, so the tier moves at
     /// the next connect.

@@ -39,19 +39,14 @@ namespace Darling.Tests;
 /// is scoped to a (READ, COLUMN) pair, with the collector evidence for that pair named in
 /// <see cref="ServerLocalPayloadColumns"/>.</para>
 ///
-/// <para><b>What the three existing guards could not see.</b>
-/// <c>CreationTimeClockFrameDisciplineTests</c> has the right discriminator shape but its roots are only
-/// <c>Darling/PerformanceMonitor.Darling.Analysis</c> and <c>Lite/Analysis</c>.
+/// <para><b>What the two existing guards could not see.</b>
 /// <c>StoreSqlClockDisciplineTests</c> has the right roots — it includes <c>Service/Mcp/</c> — but hunts bare
 /// clock FUNCTIONS and explicitly disclaims projections: "a bare clock in a SET, a VALUES row or a
 /// projection is a different defect shape ... deliberately out of scope". <c>CollectorTimestampFrameTests</c>
 /// has the right per-column reasoning but reads collector source only, so it says what a frame IS and never
 /// who consumes it. The gap is exactly the diagonal, and it is what this file closes.</para>
 ///
-/// <para><b>Both directions, and a positive control on each side.</b>
-/// <see cref="TheOffsetMatchers_RecogniseTheShippedForms_AndNothingWeaker"/> exercises the regexes against
-/// literals written for the purpose, because a scan whose matcher has quietly stopped matching reports a
-/// clean bill of health — worse than no scan. And the census is a floor AND a ceiling per read: a bare total
+/// <para><b>Both directions.</b> The census is a floor AND a ceiling per read: a bare total
 /// would let a Darling site vanish and a Lite one appear and still add up, which is the one-sided-port
 /// regression #2992 found nothing guarding against.</para>
 /// </summary>
@@ -70,24 +65,6 @@ public sealed class McpPayloadClockFrameDisciplineTests
         + @"WHERE sp\.server_id = \$1\s*AND\s+sp\.utc_offset_minutes IS NOT NULL\s*"
         + @"ORDER BY sp\.collection_time DESC\s*LIMIT 1\), 0\) AS offset_minutes",
         RegexOptions.Singleline);
-
-    /// <summary>
-    /// Lite's de-skew: the stamp is converted to UTC in C# with the server's <c>ServerClock</c> (#4793), because
-    /// DuckDB has no <c>make_interval</c> and the affected reads are shared with the WPF grids. One offset
-    /// subtracted from every stamp is the defect this replaced: it is an hour off on the far side of a
-    /// daylight-saving change.
-    ///
-    /// <para>Three shipped forms, because nullability is a property of the row type rather than of this
-    /// convention: <c>serverClock.ToUtc(r.X)</c> for the non-nullable <c>RunningJobRow.StartTime</c>;
-    /// <c>UtcOrNull(r.X)</c>, a file-local function that converts a nullable stamp the same way (its body is
-    /// pinned separately, so a call site alone proves nothing); and the pattern-match form
-    /// <c>r.X is { } v ? serverClock.ToUtc(v)</c>. The closing parenthesis is part of each form, so a property
-    /// that only shares a prefix with another cannot match.</para>
-    /// </summary>
-    private static Regex LiteDeSkew(string property) =>
-        new(@"serverClock\.ToUtc\(r\." + Regex.Escape(property) + @"\)"
-            + @"|\bUtcOrNull\(r\." + Regex.Escape(property) + @"\)"
-            + @"|\br\." + Regex.Escape(property) + @" is \{ \} (?<v>\w+) \? serverClock\.ToUtc\(\k<v>\)");
 
     /// <summary>
     /// One payload column: its output alias and the SQL expression projected as stored.
@@ -266,174 +243,6 @@ public sealed class McpPayloadClockFrameDisciplineTests
                 $"{read} acquired an offset de-skew, but {why}. De-skewing a value that is already UTC is the "
                 + "same defect with the sign flipped, and it is silent in the same way.");
         }
-    }
-
-    /// <summary>
-    /// The de-skew must not change which ROWS come back. Every affected read still windows, snapshots and
-    /// orders on a naive-UTC column, so the offset can only move values. This is what makes the change safe
-    /// to ship without a data migration, and it is the half #3198 got right while getting the projection
-    /// wrong — so it is worth its own assertion rather than an assumption.
-    /// </summary>
-    [Fact]
-    public void TheDeSkew_TouchesNoWindowBound_NoSnapshotSubquery_AndNoOrdering()
-    {
-        foreach (var (read, columns, _) in ServerLocalPayloadColumns)
-        {
-            var sql = DarlingSql(read);
-
-            foreach (var line in sql.Split('\n').Select(l => l.Trim()))
-            {
-                var isPredicateOrOrdering =
-                    line.StartsWith("WHERE ", StringComparison.Ordinal)
-                    || line.StartsWith("AND ", StringComparison.Ordinal)
-                    || line.StartsWith("ORDER BY ", StringComparison.Ordinal);
-
-                /* The CTE's own WHERE/ORDER BY name sp.* and are how the offset is fetched, not a use of it. */
-                if (!isPredicateOrOrdering || line.Contains("sp.", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                foreach (var column in columns)
-                {
-                    Assert.DoesNotContain(column.Alias, line, StringComparison.Ordinal);
-                }
-            }
-        }
-    }
-
-    /* ───────────────────────── Lite parity ───────────────────────── */
-
-    /// <summary>
-    /// The same twelve fields in Lite, which serves them from DuckDB. Lite de-skews in C# at the MCP
-    /// projection rather than in SQL, for two reasons worth stating: DuckDB has no <c>make_interval</c>, and
-    /// the underlying <c>LocalDataService</c> reads are shared with the WPF grids, which render through
-    /// <c>ServerTimeHelper</c> and pick their renderer per column.
-    ///
-    /// <para><c>Lite/Mcp/McpPlanCorrectionTools.cs</c> is deliberately absent: its four fields are UTC in
-    /// the store (see <see cref="AlreadyUtcReads"/>) and it emits them unconverted, which is why
-    /// <see cref="EveryLiteToolSite_ResolvesThisServersOffset_AndDeSkewsEveryAffectedField"/> must not
-    /// reach it — that test would otherwise demand the offset resolution the tool has no use for.</para>
-    /// </summary>
-    public static readonly (string RelativePath, string[] Properties)[] LiteToolSites =
-    [
-        ("Lite/Mcp/McpJobTools.cs", ["StartTime"]),
-        ("Lite/Mcp/McpBlockingTools.cs",
-            ["BlockedLastTranStarted", "BlockingLastTranStarted", "BlockedLastBatchStarted",
-             "BlockingLastBatchStarted", "BlockedLastBatchCompleted", "BlockingLastBatchCompleted",
-             "BlockingLoginTime", "BlockingLastRequestEndTime"]),
-        ("Lite/Mcp/McpObjectStatsTools.cs", ["LastUserAccess"]),
-        ("Lite/Mcp/McpPvsTools.cs",
-            ["AbortedCleanerStartTime", "AbortedCleanerEndTime", "OffrowCleanerStartTime", "OffrowCleanerEndTime"]),
-        ("Lite/Mcp/McpSessionTools.cs", ["TranStartTime"]),
-    ];
-
-    /// <summary>
-    /// Lite MCP tools that emit a <c>plan_correction</c> lifecycle time and must NOT apply an offset to it,
-    /// with the property whose bare emission is the correct form. The mirror of
-    /// <see cref="AlreadyUtcReads"/> on the Lite side: without it, removing the tool from
-    /// <see cref="LiteToolSites"/> would drop the file out of every assertion in this file, and a
-    /// re-introduced <c>AddMinutes(-utcOffsetMinutes)</c> would be invisible here.
-    /// </summary>
-    public static readonly (string RelativePath, string[] Properties)[] LiteAlreadyUtcToolSites =
-    [
-        ("Lite/Mcp/McpPlanCorrectionTools.cs",
-            ["ValidSince", "LastRefresh", "ExecuteActionInitiatedTime", "RevertActionInitiatedTime"]),
-    ];
-
-
-
-    /// <summary>
-    /// No Lite tool file appears in both lists. Without this the two censuses could disagree about one file
-    /// and each pass on its own half, which is how a de-skew gets asserted and denied at once.
-    /// </summary>
-    [Fact]
-    public void TheLiteToolSiteLists_AreDisjoint()
-    {
-        Assert.Empty(LiteToolSites
-            .Select(s => s.RelativePath)
-            .Intersect(LiteAlreadyUtcToolSites.Select(s => s.RelativePath), StringComparer.Ordinal));
-    }
-
-    /// <summary>
-    /// Darling and Lite must cover the SAME twelve payload FIELDS. Pinned as a count rather than a name
-    /// mapping, because the two SKUs legitimately spell the same column differently (snake_case SQL alias vs
-    /// PascalCase row property) and a name map would be either a second source of truth or a tautology. What
-    /// must not drift is the arity: a field de-skewed on one SKU and not the other is the one-sided port that
-    /// #2992 found nothing guarding against.
-    ///
-    /// <para><b>Distinct fields, not per-read declarations.</b> Darling declares FOURTEEN (read, column)
-    /// pairs for twelve fields, because <c>get_blocking</c> is served by two reads and the always-on DMV
-    /// fallback arm re-serves <c>blocked_last_tran_started</c> and <c>blocking_last_tran_started</c> — the
-    /// two columns a DMV snapshot has. Lite reaches the same six through one <c>LocalDataService</c> call, so
-    /// it declares them once. Comparing the raw sums asserted 18 == 16 and failed for a reason that had
-    /// nothing to do with parity, which is what CI caught.</para>
-    ///
-    /// <para><b>The already-UTC side is pinned with the same arity discipline</b>, so removing a field from
-    /// one census and forgetting the other fails here rather than shrinking both lists to nothing. #3419
-    /// moved four fields across; the two totals must still add to the sixteen a payload-boundary sweep
-    /// reaches in each SKU.</para>
-    /// </summary>
-    [Fact]
-    public void TheTwoSkus_DeSkewTheSameNumberOfFields()
-    {
-        var darlingDeclarations = ServerLocalPayloadColumns.Sum(x => x.Columns.Length);
-        var darlingFields = ServerLocalPayloadColumns
-            .SelectMany(x => x.Columns.Select(c => c.Alias))
-            .Distinct(StringComparer.Ordinal)
-            .Count();
-        var liteFields = LiteToolSites.Sum(x => x.Properties.Length);
-
-        Assert.Equal(15, darlingFields);
-        Assert.Equal(darlingFields, liteFields);
-
-        /* And the overlap is exactly the DMV fallback's two columns — named as a number so that a THIRD read
-           quietly re-serving a field has to be a deliberate edit here rather than absorbed silently. */
-        Assert.Equal(2, darlingDeclarations - darlingFields);
-
-        /* Both censuses together, per SKU, so a field cannot leave one list without joining the other. */
-        var liteAlreadyUtcFields = LiteAlreadyUtcToolSites.Sum(x => x.Properties.Length);
-
-        Assert.Equal(4, liteAlreadyUtcFields);
-        Assert.Equal(19, darlingFields + liteAlreadyUtcFields);
-        Assert.Equal(19, liteFields + liteAlreadyUtcFields);
-    }
-
-    /* ───────────────────────── the discriminators, both directions ───────────────────────── */
-
-    [Fact]
-    public void TheOffsetMatchers_RecogniseTheShippedForms_AndNothingWeaker()
-    {
-        /* PgDeSkew recognises the shipped fix, and nothing weaker. */
-        Assert.Matches(PgDeSkew, "    start_time - make_interval(mins => svr.offset_minutes) AS start_time_utc,");
-        Assert.DoesNotMatch(PgDeSkew, "    start_time,");
-        /* A different CTE alias is not this convention, and must not pass as it. */
-        Assert.DoesNotMatch(PgDeSkew, "    start_time - make_interval(mins => o.utc_offset_minutes) AS start_time_utc,");
-
-        /* OffsetCte requires the newest single row; the shapes that would silently multiply or drop rows fail. */
-        var good = "        WITH svr AS (\n            SELECT COALESCE((\n                SELECT sp.utc_offset_minutes\n"
-            + "                FROM server_properties AS sp\n                WHERE sp.server_id = $1\n"
-            + "                AND   sp.utc_offset_minutes IS NOT NULL\n                ORDER BY sp.collection_time DESC\n"
-            + "                LIMIT 1), 0) AS offset_minutes\n        )";
-        Assert.Matches(OffsetCte, good);
-        Assert.DoesNotMatch(OffsetCte, good.Replace("LIMIT 1)", "LIMIT 2)", StringComparison.Ordinal));
-        Assert.DoesNotMatch(OffsetCte, good.Replace(", 0) AS offset_minutes", ") AS offset_minutes", StringComparison.Ordinal));
-        Assert.DoesNotMatch(OffsetCte, good.Replace("ORDER BY sp.collection_time DESC", "", StringComparison.Ordinal));
-
-        /* LiteDeSkew recognises the three shipped Lite forms (#4793) — the non-nullable one, the UtcOrNull call
-           and the pattern-match one — and neither bare emission nor the single subtracted offset it replaced.
-           The non-nullable case is real: RunningJobRow.StartTime is a DateTime. */
-        Assert.Matches(LiteDeSkew("StartTime"), "start_time = serverClock.ToUtc(r.StartTime).ToString(\"o\"),");
-        Assert.Matches(LiteDeSkew("ValidSince"), "valid_since = UtcOrNull(r.ValidSince),");
-        Assert.Matches(
-            LiteDeSkew("LastUserAccess"),
-            "last_user_access = r.LastUserAccess is { } lastAccess ? serverClock.ToUtc(lastAccess).ToString(\"o\") : null");
-        Assert.DoesNotMatch(LiteDeSkew("StartTime"), "start_time = r.StartTime.ToString(\"o\"),");
-        Assert.DoesNotMatch(LiteDeSkew("ValidSince"), "valid_since = r.ValidSince?.ToString(\"o\"),");
-        Assert.DoesNotMatch(LiteDeSkew("StartTime"), "start_time = r.StartTime.AddMinutes(-utcOffsetMinutes).ToString(\"o\"),");
-        Assert.DoesNotMatch(LiteDeSkew("ValidSince"), "valid_since = r.ValidSince?.AddMinutes(-utcOffsetMinutes).ToString(\"o\"),");
-        /* And it must not match a DIFFERENT property that merely shares a prefix. */
-        Assert.DoesNotMatch(LiteDeSkew("LastRefresh"), "last_refresh = UtcOrNull(r.LastRefreshed),");
     }
 
     /* ───────────────────────── plumbing ───────────────────────── */

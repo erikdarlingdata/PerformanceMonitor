@@ -25,7 +25,11 @@ public sealed class WebWindowNotHeldBehaviourTests
     private static readonly string[] AllClears =
         ["Nothing held the horizon.", "No holder to list.", "No session held one.", "No sessions to list.", "None reported"];
 
-    private static JsonElement Run()
+    private static readonly Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-window-not-held-harness.mjs"));
@@ -63,7 +67,7 @@ public sealed class WebWindowNotHeldBehaviourTests
             .Append(answer.GetProperty("tile").GetString()!).Append(answer.GetProperty("blockingRow").GetString()!).ToArray();
 
     [Theory]
-    [InlineData("pastWindow", "The store holds no data for this window")]
+    [InlineData("pastWindow", "This panel's data starts at ")]
     [InlineData("nothingKept", "Nothing was read for this window.")]
     [InlineData("nothingWatched", "Nothing was read for this window.")]
     public void AWindowThatIsNotHeld_SaysSo_AndDrawsNoAllClear(string shape, string sentence)
@@ -77,6 +81,7 @@ public sealed class WebWindowNotHeldBehaviourTests
         foreach (var first in new[] { answer.GetProperty("horizon")[0], answer.GetProperty("sessions")[0], answer.GetProperty("tile"), answer.GetProperty("blockingRow") })
         {
             Assert.StartsWith(sentence, first.GetString()!, StringComparison.Ordinal);
+            Assert.DoesNotContain(" UTC", first.GetString()!, StringComparison.Ordinal);
         }
     }
 
@@ -114,7 +119,7 @@ public sealed class WebWindowNotHeldBehaviourTests
     [InlineData("purged", "its rows are no longer stored.")]
     public void EveryPlace_SaysNothingHappened_OnlyForARangeWatchedToItsEnd(string state, string? sentence)
     {
-        string[] ownWords = ["ALLCLEAR", "No blocking or deadlocks in this window.", "No findings in this window.", "No writes in this window.", "No deadlocks in this window.", "No blocking in this window."];
+        string[] ownWords = ["ALLCLEAR", "No blocking or deadlocks in this window.", "No findings in this window.", "No writes in this window.", "No deadlocks in this window.", "No deadlock wait times in this window.", "No blocking in this window."];
         var places = Run().GetProperty("claims").GetProperty(state).EnumerateObject().ToArray();
         Assert.Equal(15, places.Length);
         foreach (var place in places)

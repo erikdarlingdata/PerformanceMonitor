@@ -31,21 +31,34 @@ public static class RingBufferLossAnswer
 
     /// <summary>
     /// The clause for <paramref name="loss"/>, which follows "but ". A window with only unknown runs counted no loss, so it says
-    /// what those runs know: they met what looks like another capture session than the last good read (#13034). The times are those runs' own.
+    /// what those runs know: they met what looks like another capture session than the last good read (#13034). A run that read a cut-off
+    /// ring buffer counted none either (#14176). The times are those runs' own.
+    /// <paramref name="formatTime"/> writes a UTC instant in a screen's display zone. Null writes UTC, as the MCP texts do.
     /// </summary>
-    public static string Claim(RingBufferLossNote.LossWindow loss)
+    public static string Claim(RingBufferLossNote.LossWindow loss, Func<DateTime, string>? formatTime = null)
     {
+        formatTime ??= Stamp;
         if (loss.Evicted > 0 || loss.Dropped > 0)
         {
             return LostEventsClaim;
         }
 
         const string causes = RingBufferLossNote.SessionChangeCauses + ", so events in between could not be counted and some may be missing";
-        var first = Stamp(loss.FirstLossUtc);
-        var last = Stamp(loss.LastLossUtc);
+        const string cutOff = "read a ring buffer that SQL Server cut off, so its newest events were hidden and some may be missing";
+        var first = formatTime(loss.FirstLossUtc);
+        var last = formatTime(loss.LastLossUtc);
+        var when = first == last ? "at " + first : "between " + first + " and " + last;
+        if (loss.TruncatedRuns > 0)
+        {
+            return loss.UnknownRuns > 0
+                ? CountText.Plural(loss.UnknownRuns + loss.TruncatedRuns, "collector run") + " " + when + " could not account for every event: "
+                    + CountText.Plural(loss.UnknownRuns, "run") + " found what looks like a different capture session than the good read before "
+                    + RingBufferLossNote.SessionChangeCauses + ", and " + CountText.Plural(loss.TruncatedRuns, "run") + " " + cutOff
+                : (loss.TruncatedRuns == 1 ? "the collector run " : CountText.Plural(loss.TruncatedRuns, "collector run") + " ") + when + " " + cutOff;
+        }
+
         if (loss.UnknownRuns > 1)
         {
-            var when = first == last ? "at " + first : "between " + first + " and " + last;
             return CountText.Plural(loss.UnknownRuns, "collector run") + " " + when + " each found what looks like a different capture session than the good read before " + causes;
         }
 
@@ -57,6 +70,10 @@ public static class RingBufferLossAnswer
 
     /* With seconds and " UTC", the web page shows the time in the reader's own zone. */
     private static string Stamp(DateTime utc) => utc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC";
+
+    /// <summary>An empty read's <paramref name="ownText"/> with the loss clause in place of its full stop (#13066).</summary>
+    public static string EmptyText(string ownText, RingBufferLossNote.LossWindow loss, Func<DateTime, string>? formatTime = null) =>
+        ownText.TrimEnd('.') + ", but " + Claim(loss, formatTime) + ".";
 
     /// <summary><see cref="Claim"/> as a sentence of its own.</summary>
     public static string ClaimSentence(RingBufferLossNote.LossWindow loss)
@@ -129,7 +146,10 @@ public static class RingBufferLossAnswer
             a.UnknownRuns + b.UnknownRuns,
             a.FirstLossUtc < b.FirstLossUtc ? a.FirstLossUtc : b.FirstLossUtc,
             newer.LastLossUtc,
-            newer.NewestNote);
+            newer.NewestNote)
+        {
+            TruncatedRuns = a.TruncatedRuns + b.TruncatedRuns,
+        };
     }
 
     /// <summary>
@@ -171,7 +191,7 @@ public static class RingBufferLossAnswer
         var node = JsonNode.Parse(attached)!.AsObject();
         var message = node["message"]?.GetValue<string>() ?? "";
         node["message"] = message == quiet
-            ? quiet.TrimEnd('.') + ", but " + Claim(window) + "."
+            ? EmptyText(quiet, window)
             : message + " Also, " + Claim(window) + ".";
         return node.ToJsonString(McpHelpers.JsonOptions);
     }

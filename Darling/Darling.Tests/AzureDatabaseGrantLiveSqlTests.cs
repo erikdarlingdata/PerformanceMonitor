@@ -242,6 +242,54 @@ INSERT dbo.grant_probe_t (v) VALUES (1), (2), (3);", ct);
         }
     }
 
+    /// <summary>
+    /// #13667: <c>sys.dm_exec_sessions</c> raises nothing for a user without the state grants and shows it only its own session.
+    /// The Azure session counts of such a user are refused, not stored without the other sessions.
+    /// </summary>
+    [Fact]
+    public async Task SessionCounts_OfAUserThatSeesOnlyItsOwnSession_AreRefused_AndAreWholeOnceGranted()
+    {
+        var master = AdminBuilder("master");
+        Assert.SkipWhen(master is null, SkipMessage);
+
+        const string OtherProgram = "pm-13667-other-session";
+        var ct = TestContext.Current.CancellationToken;
+        var (database, login) = NewNames();
+        try
+        {
+            var scratch = await CreateAsync(master!, database, login, ct);
+            await ExecuteAsync(scratch.Admin, $"REVOKE VIEW SERVER STATE FROM [{scratch.UserName}];", ct);
+            await ExecuteAsync(scratch.AdminInDatabase, $"REVOKE VIEW DATABASE STATE FROM [{scratch.UserName}];", ct);
+
+            await using var other = new SqlConnection(
+                new SqlConnectionStringBuilder(scratch.AdminInDatabase.ConnectionString) { ApplicationName = OtherProgram }.ConnectionString);
+            await other.OpenAsync(ct);
+
+            await using (var restricted = new SqlConnection(scratch.Restricted.ConnectionString))
+            {
+                await restricted.OpenAsync(ct);
+                await using var visible = new SqlCommand("SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE session_id <> @@SPID;", restricted) { CommandTimeout = 60 };
+                Assert.Equal(0, await visible.ExecuteScalarAsync(ct));
+            }
+
+            var programsRefused = await Assert.ThrowsAsync<SqlException>(() => RunAzureAsync(SessionStatsCollector.Instance, scratch, ct));
+            Assert.True(SqlServerPermissionErrors.IsPermissionDenied(programsRefused.Number), $"error {programsRefused.Number}");
+            var summaryRefused = await Assert.ThrowsAsync<SqlException>(() => RunAzureAsync(SessionSummaryStatsCollector.Instance, scratch, ct));
+            Assert.True(SqlServerPermissionErrors.IsPermissionDenied(summaryRefused.Number), $"error {summaryRefused.Number}");
+
+            await ExecuteAsync(scratch.Admin, $"GRANT VIEW SERVER STATE TO [{scratch.UserName}];", ct);
+            await ExecuteAsync(scratch.AdminInDatabase, $"GRANT VIEW DATABASE STATE TO [{scratch.UserName}];", ct);
+
+            Assert.Contains(await RunAzureAsync(SessionStatsCollector.Instance, scratch, ct), r => r.ProgramName == OtherProgram);
+            var summary = Assert.Single(await RunAzureAsync(SessionSummaryStatsCollector.Instance, scratch, ct));
+            Assert.Contains(summary.Programs, p => p.Name == OtherProgram);
+        }
+        finally
+        {
+            await DropAsync(master!, database, login);
+        }
+    }
+
     [Fact]
     public async Task OnPremIdentityCapacityBody_WithoutViewDefinition_ReturnsTheNoViewDefinitionSkipRow()
     {

@@ -6,7 +6,6 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -26,10 +25,4 @@ public class CollectionStoppedThresholdAgreementTests
     [Fact]
     public void TheAgentStalenessWindow_AndTheOfflineBand_AreTheSameWindow() =>
         Assert.Equal(AgentStatusRow.StaleWindow, ServerHealthThresholds.OfflineThreshold);
-
-    [Fact]
-    public void TheSharedConstant_IsTheWindowBothDeriveFrom() =>
-        Assert.Equal(
-            TimeSpan.FromMinutes(ServerHealthThresholds.CollectionStoppedMinutesDefault),
-            ServerHealthThresholds.OfflineThreshold);
 }

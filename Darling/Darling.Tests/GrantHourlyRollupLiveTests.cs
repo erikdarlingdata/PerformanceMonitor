@@ -231,7 +231,7 @@ public sealed class GrantHourlyRollupLiveTests
     public async Task AStoreWithTheExtensionAndAPlainQueryStats_ReadsV354AsDone_AndAHypertableWithoutTheAggregateDoesNot()
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         await c.OpenAsync(ct);
         var bodySucceeded = false;
@@ -246,7 +246,7 @@ public sealed class GrantHourlyRollupLiveTests
 
             /* A hypertable whose aggregate is missing is a store the rung has not run on: the sentinel reads not done. Chunks are what make a hypertable inherit, so one row. */
             await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
-            await DarlingMcpTestData.ExecAsync(c, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(c, ct);
             await DarlingMcpTestData.RegisterServerAsync(c, ServerA, "a11213-a", ct);
             await InsertSeedAsync(c, ct);
             Assert.Equal(1L, await ScalarAsync<long>(c, "SELECT (count(*) > 0)::int FROM pg_inherits WHERE inhparent = to_regclass('collect.query_stats')", ct));
@@ -275,7 +275,7 @@ public sealed class GrantHourlyRollupLiveTests
     private static async Task WithTimescaleStoreAsync(Func<NpgsqlConnection, CancellationToken, Task> body)
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         await c.OpenAsync(ct);
         var bodySucceeded = false;
@@ -284,9 +284,9 @@ public sealed class GrantHourlyRollupLiveTests
             await PgMigrations.MigrateAsync(c, ct);
             Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The V354 tests build a continuous aggregate, which needs TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
-            await DarlingMcpTestData.ExecAsync(c, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(c, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(c, null, ct);
-            await DarlingMcpTestData.ExecAsync(c, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(c, ct);
             Assert.NotNull(await ScalarAsync<string>(c, $"SELECT to_regclass('{View}')::text", ct));
             await body(c, ct);
             bodySucceeded = true;

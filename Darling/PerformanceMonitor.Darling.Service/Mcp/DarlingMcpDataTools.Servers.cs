@@ -119,7 +119,8 @@ public sealed partial class DarlingMcpDataTools
                Instance reads as that platform instead of "SQL Server 2014". Computed once because it rides
                under two keys below. */
             var engineVersion = MonitoredEngineVersion.DescribeEngineVersion(
-                s.EngineKind, s.SqlMajorVersion, s.PostgresMajorVersion, s.SqlEngineEdition);
+                s.EngineKind, s.SqlMajorVersion, s.PostgresMajorVersion, s.SqlEngineEdition,
+                AzureResourceSettings.IsHorizonDbServerName(s.ServerName));
 
             /* #7590: a collection newer than the first failure proves the connect works again, so the stored flag no longer counts. */
             var connectDownSince = ServerHealthClassifier.EffectiveConnectDownSince(s.LastCollection, s.ConnectDownSince);

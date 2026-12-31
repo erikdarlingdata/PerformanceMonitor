@@ -12,6 +12,7 @@ using System.ComponentModel;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -61,8 +62,22 @@ public sealed class DarlingServer : INotifyPropertyChanged
     public string DisplayName { get; }
 
     /// <summary>What a screen reader announces for a server in a list or drop-down box (the item's text is the item's name in UI
-    /// Automation): the display name, not the type name ("PerformanceMonitor.Darling.Viewer.DarlingServer").</summary>
-    public override string ToString() => DisplayName;
+    /// Automation): its name there, not the type name ("PerformanceMonitor.Darling.Viewer.DarlingServer").</summary>
+    public override string ToString() => PickerName;
+
+    /// <summary>The server's name in a server picker (#14110): its display name, with its address when another server in the list it was
+    /// read with has that name too (<see cref="NameApart"/>).</summary>
+    public string PickerName { get => field ?? DisplayName; private set; }
+
+    /// <summary>Sets every <see cref="PickerName"/> of one list.</summary>
+    internal static void NameApart(IReadOnlyList<DarlingServer> servers)
+    {
+        var labels = ServerPickerLabels.Of(servers.Select(s => (s.DisplayName, s.ServerName)).ToList());
+        for (var i = 0; i < servers.Count; i++)
+        {
+            servers[i].PickerName = labels[i];
+        }
+    }
 
     public bool IsEnabled { get; }
 
@@ -76,24 +91,46 @@ public sealed class DarlingServer : INotifyPropertyChanged
     /// whose Azure Monitor read has not landed from one with no resource id set.</summary>
     public bool HasAzureResourceId { get; set; }
 
-    /// <summary>True for an Azure Database for PostgreSQL flexible server (#12299).</summary>
+    /// <summary>True for an Azure SQL Database server registered without a database name, whose CPU, waits and memory are those of its
+    /// <c>master</c> database (#13667). Filled by <c>AttachMasterFiguresAsync</c>. A failed read leaves it false.</summary>
+    public bool ShowsMasterFigures { get; set; }
+
+    /// <summary>True when a Google resource name is stored for this server (#13213). Filled by <c>AttachGoogleResourceNameAsync</c>.</summary>
+    public bool HasGoogleResourceName { get; set; }
+
+    /// <summary>True for a Cloud SQL or AlloyDB PostgreSQL server.</summary>
+    public bool IsGooglePostgres => MonitoredEngineKind.IsGooglePostgres(EngineKind);
+
+    /// <summary>True for an Azure Database for PostgreSQL flexible server (#12299) or an Azure HorizonDB cluster.</summary>
     public bool IsAzurePostgres => MonitoredEngineKind.IsAzurePostgres(EngineKind);
+
+    /// <summary>True for an Azure HorizonDB cluster, which only the host tells from a flexible server.</summary>
+    public bool IsHorizonDb => IsAzurePostgres && AzureResourceSettings.IsHorizonDbServerName(ServerName);
 
     /// <summary>Amazon RDS and Web or Express edition, from <c>servers.is_aws_rds</c> (V225, #6894) and
     /// <c>servers.is_aws_rds_web_or_express</c> (V226, #6893). NULL, a store older than V225 and a failed read are all
     /// <see cref="AwsRdsKind.None"/>. Filled by a second read after the registry rows are built, like <see cref="SameMachineAs"/>.</summary>
     public AwsRdsKind AwsRdsKind { get; set; } = AwsRdsKind.None;
 
-    /// <summary>The sidebar's details line (#6351): the version label, then the same-machine flag when there is one. The flag is part of
-    /// the row's text rather than a tooltip alone, so it is on the screen without hovering.</summary>
-    public string SidebarDetail => SameMachineAs.Count == 0
-        ? VersionLabel
-        : (string.IsNullOrEmpty(VersionLabel) ? "" : VersionLabel + " | ") + "same machine as " + string.Join(", ", SameMachineAs);
+    /// <summary>Google Cloud SQL for SQL Server, from <c>servers.is_cloud_sql</c> (V411, #13192). NULL, an older store and a failed read are false.</summary>
+    public bool IsCloudSql { get; set; }
 
-    /// <summary>What the same-machine flag means, for the tooltip on the row's name; empty when there is no flag.</summary>
-    public string SameMachineTooltip => SameMachineAs.Count == 0
-        ? ""
-        : "This registration last reported the same machine as " + string.Join(", ", SameMachineAs)
+    /// <summary>An Azure SQL logical server or managed instance (#13243), known by its host. Its cloud data needs <see cref="HasAzureResourceId"/>.</summary>
+    public bool IsAzureSql => !IsPostgres && AzureResourceSettings.IsAzureSqlServerName(ServerName);
+
+    /// <summary>The sidebar's details line (#6351): the address when another server has this display name (#14148), the version label, then
+    /// the same-machine flag. Each is part of the row's text rather than a tooltip alone, so it is on the screen without hovering.</summary>
+    public string SidebarDetail => string.Join(" | ", new[]
+    {
+        PickerName == DisplayName ? "" : ServerName,
+        VersionLabel,
+        SameMachineAs.Count == 0 ? "" : "same machine as " + string.Join(", ", SameMachineAs),
+    }.Where(part => !string.IsNullOrEmpty(part)));
+
+    /// <summary>The sidebar row's tooltip: the address, then what the same-machine flag means on a second line when there is one.</summary>
+    public string SidebarTooltip => SameMachineAs.Count == 0
+        ? ServerName
+        : ServerName + "\nThis registration last reported the same machine as " + string.Join(", ", SameMachineAs)
           + ". An address can start reaching another machine (an availability group listener failing over, a DNS change). "
           + "An agent-scoped notification route on one registration does not cover the other.";
 
@@ -131,7 +168,7 @@ public sealed class DarlingServer : INotifyPropertyChanged
     public string? EngineDescription =>
         !MonitoredEngineKind.IsKnown(EngineKind)
             ? (string.IsNullOrWhiteSpace(EngineKind) ? null : EngineKind.Trim())
-            : MonitoredEngineKind.DescribeEngineKind(EngineKind);
+            : MonitoredEngineKind.DescribeEngineKind(EngineKind, IsHorizonDb);
 
     /// <summary><c>servers.postgres_major_version</c> (V100, #2653) — the probed PostgreSQL major, or null
     /// on a SQL Server target (where it is not a fact about the server) and on a PostgreSQL target that has
@@ -144,7 +181,7 @@ public sealed class DarlingServer : INotifyPropertyChanged
     /// major <c>12</c>, which the year table would call "SQL Server 2014", so editions 5 and 8 read by name.
     /// </summary>
     public string VersionLabel =>
-        MonitoredEngineVersion.DescribeEngineVersion(EngineKind, SqlMajorVersion, PostgresMajorVersion, EngineEdition);
+        MonitoredEngineVersion.DescribeEngineVersion(EngineKind, SqlMajorVersion, PostgresMajorVersion, EngineEdition, IsHorizonDb);
 
     /// <summary>
     /// <c>servers.created_date</c>: the first successful connect, or null (#3967). Tells a server whose history retention
@@ -638,10 +675,12 @@ public sealed partial class ViewerDataService : IAsyncDisposable
 
     /// <summary>
     /// True when <paramref name="ex"/> is a failure to reach Postgres rather than a server response. A response is a
-    /// <see cref="PostgresException"/> (it carries a SQLSTATE) (finding B3).
+    /// <see cref="PostgresException"/> (it carries a SQLSTATE) (finding B3). 57P03 counts as unreachable: PostgreSQL sends it
+    /// while it starts up, shuts down or recovers, and takes no connections until that ends.
     /// </summary>
     internal static bool IsConnectionFailure(Exception ex) =>
         (ex is NpgsqlException and not PostgresException)
+        || ex is PostgresException { SqlState: PostgresErrorCodes.CannotConnectNow }
         || ex is System.Net.Sockets.SocketException
         || ex is TimeoutException;
 

@@ -107,7 +107,7 @@ AND   relname = 'oversized_plan_backlog';";
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8789 sightings test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await MigrateAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(ReadConnectionString(scratch));
 
@@ -155,7 +155,7 @@ AND   relname = 'oversized_plan_backlog';";
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8789 sightings test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await MigrateAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(ReadConnectionString(scratch));
 
@@ -229,7 +229,7 @@ WHERE server_id = $1;");
         const int passes = 4;
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await MigrateAsync(scratch, ct);
 
         /* One connection for everything, so the table's tuple counts reach the statistics from the session that did the work. */
@@ -309,7 +309,7 @@ WHERE server_id = $1;");
         const int cycles = 3;
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await MigrateAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(ReadConnectionString(scratch));
 
@@ -380,7 +380,7 @@ WHERE server_id = $1;");
         const int leftOut = 50;
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await MigrateAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(ReadConnectionString(scratch));
 

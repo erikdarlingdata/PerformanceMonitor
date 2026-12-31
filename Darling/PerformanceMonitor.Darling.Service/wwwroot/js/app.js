@@ -16,6 +16,8 @@
  *   #/server/{name}     — one server's detail (Overview)
  *   #/server/{name}/{tab} — one server's detail, opened on a named sub-tab (pages/server-tabs.js)
  *   #/pg-query?server=<name>&queryid=<id>&database=<db> — one PostgreSQL statement: its series, waits, plans and findings (#12273)
+ *   #/pg-logs?server=<name>&range=<id>&...   — one PostgreSQL server's log: events over time, top lists, event lines (#12817)
+ *   #/pg-compare?server=<name>&end=<time>&hours=<1-24>&with=<previous|yesterday|lastweek> — two periods of one server (#12810)
  *   #/alerts            — fleet-wide Alert History
  *   #/investigations    — agent investigation requests, their reports and journal (#5904)
  *   #/proposals         — server actions an agent proposed, and the two presses that approve one (#7109)
@@ -52,6 +54,7 @@ import { renderStoreHealth } from "./pages/store-health.js";
 import { renderAdmin } from "./pages/admin.js";
 import { renderServer, holdsRenamedServerRoute } from "./pages/server.js";
 import { renderFinops } from "./pages/finops.js";
+import { renderPerfcast, perfcastPicks } from "./pages/perfcast.js";
 import { renderAlerts } from "./pages/alerts.js";
 import { renderInvestigations, requestIdFromQuery } from "./pages/investigations.js";
 import { renderProposals, proposalIdFromQuery } from "./pages/proposals.js";
@@ -62,6 +65,10 @@ import { buildPageRefreshControl } from "./refresh-control.js";
 import { renderTriage } from "./pages/triage.js";
 import { renderPgQuery } from "./pages/pg-query.js";
 import { pgQueryRoute } from "./pages/pg-query-link.js";
+import { renderPgLogs } from "./pages/pg-logs.js";
+import { pgLogsRoute } from "./pages/pg-logs-link.js";
+import { renderPgCompare } from "./pages/pg-compare.js";
+import { compareQueryRoute } from "./pages/pg-compare-model.js";
 import { renderEditor } from "./editor.js";
 import { renderNotebookEditor } from "./notebook.js";
 import { renderAlertEditor } from "./alert-editor.js";
@@ -76,7 +83,7 @@ import { renderJobHistory } from "./pages/job-history.js";
 import { renderMcpTokens } from "./pages/mcp-tokens.js";
 import { refreshAttention, clearViewGroups, onChange as onLocalChange } from "./viewer-local.js";
 import { initSidebarCollapse, initNavCollapse, initSeverityColorSettings } from "./viewer-local-ui.js";
-import { initSidebarSearch, paintServerList, paintStoreServerLists } from "./sidebar.js";
+import { initSidebarSearch, paintServerList, paintStoreServerLists, revealActiveServer } from "./sidebar.js";
 import { initNarrowNav } from "./narrow-nav.js";
 
 /* The shell (sidebar, view list, AG nav) refreshes every POLL_MS; the page re-renders on its own interval. */
@@ -102,6 +109,8 @@ export function currentRoute() {
   const h = routeHash() || "#/fleet";
   if (h.startsWith("#/server/")) return serverRoute(h.slice("#/server/".length));
   if (h === "#/finops" || h.startsWith("#/finops/")) return finopsRoute(h.slice("#/finops".length).replace(/^\//, ""));
+  /* #12805: #/perfcast/{server}?lookback=..., the server and picks ride in the hash. */
+  if (h === "#/perfcast" || h.startsWith("#/perfcast/") || h.startsWith("#/perfcast?")) return { name: "perfcast", rest: h.slice("#/perfcast".length).replace(/^\//, "") };
   if (h === "#/ag" || h === "#/ag/") return { name: "ag" };
   if (h === "#/sweeps" || h === "#/sweeps/") return { name: "sweeps" };
   /* #8787: the monitoring store's own table and index health. Fleet-wide, so not a scoped route. */
@@ -116,6 +125,10 @@ export function currentRoute() {
   /* #12273: one PostgreSQL statement. The query rides in the hash like the triage link's, and the queryid stays text. */
   const pgQuery = pgQueryRoute(h);
   if (pgQuery) return pgQuery;
+  const pgLogs = pgLogsRoute(h);
+  if (pgLogs) return pgLogs;
+  const pgCompare = compareQueryRoute(h);
+  if (pgCompare) return pgCompare;
   if (h.startsWith("#/alerts")) return { name: "alerts" };
   if (h === "#/investigations" || h === "#/investigations/") return { name: "investigations" };
   /* #/investigations?request=<id> (#6979) — the link a report notice carries: that one request, its report and its agent changes. */
@@ -176,7 +189,8 @@ const locatedStore = new Map();
 function routeServerName(r) {
   if (r.name === "server" && r.param) return r.param;
   if (r.name === "finops" && r.param) return r.param;
-  if (r.name === "pgQuery" && r.server) return r.server;
+  if (r.name === "perfcast") return perfcastPicks(r.rest).server || null;
+  if ((r.name === "pgQuery" || r.name === "pgLogs" || r.name === "pgCompare") && r.server) return r.server;
   return null;
 }
 
@@ -247,6 +261,8 @@ function applyLocatedStore(store, bare, opts) {
    carrying a RAW '/' in the name was already ambiguous before the tab segment existed. An unknown tab id is not
    an error — findServerTab falls back to Overview — so every pre-existing #/server/{name} link still works. */
 function serverRoute(rest) {
+  /* pages/server.js reads ?range= from the address itself. */
+  rest = rest.split("?")[0];
   const slash = rest.indexOf("/");
   if (slash < 0) return { name: "server", param: decodeURIComponent(rest) };
   return {
@@ -287,6 +303,7 @@ export const ROUTE_RENDERERS = {
   server: (m, r, o) => renderServer(m, r.param, r.tab, o),
   finops: (m, r, o) => renderFinops(m, r.param, r.tab, o),
   ag: (m, r, o) => renderAg(m, o),
+  perfcast: (m, r) => renderPerfcast(m, r.rest),
   sweeps: (m, r, o) => renderSweeps(m, o),
   storeHealth: (m) => renderStoreHealth(m),
   alerts: (m) => renderAlerts(m),
@@ -297,6 +314,8 @@ export const ROUTE_RENDERERS = {
   admin: (m, r, o) => renderAdmin(m, r.tab, o),
   triage: (m, r) => renderTriage(m, r.query),
   pgQuery: (m, r) => renderPgQuery(m, r),
+  pgLogs: (m, r) => renderPgLogs(m, r),
+  pgCompare: (m, r) => renderPgCompare(m, r),
   views: (m, r, o) => renderViewList(m, o),
   view: (m, r, o) => renderView(m, r.id, o),
   editor: (m, r) => renderEditor(m, r.id),
@@ -319,8 +338,8 @@ export const ROUTE_RENDERERS = {
  * that card's last-fetched payload instead of re-fetching (the profile it reports changes rarely — a hardware
  * or version change, never per-tick). Every other renderX() call below still ignores it.
  */
-const scopedRoutes = new Set(["fleet", "server", "alerts", "sweeps", "finops", "jobHistory", "investigations", "pgQuery"]);
-const scopedNav = new Set(["fleet", "alerts", "sweeps", "finops", "job-history", "investigations"]);
+const scopedRoutes = new Set(["fleet", "server", "alerts", "sweeps", "finops", "perfcast", "jobHistory", "investigations", "pgQuery", "pgLogs", "pgCompare"]);
+const scopedNav = new Set(["fleet", "alerts", "sweeps", "finops", "perfcast", "job-history", "investigations"]);
 
 /* The shell's scope verdict for one route. Only a session that says scoped gates anything: it hides every nav link outside
    scopedNav and blocks every route outside scopedRoutes. No session yet, or a failed probe, is an unknown seat: the page renders
@@ -393,11 +412,19 @@ function setActiveNav(r) {
   updateViewActive(r);
 }
 
+/* The server the sidebar marks for a route. #12817: a page about one server keeps that server marked. */
+function sidebarServerName(r) {
+  if (r.name === "server") return r.param;
+  return r.name === "pgLogs" || r.name === "pgQuery" || r.name === "pgCompare" ? r.server : null;
+}
+
 function updateServerActive(r) {
+  const name = sidebarServerName(r);
   serverList.querySelectorAll(".server-item").forEach((item) => {
-    const active = r.name === "server" && (item.dataset.server === r.param || item.dataset.display === r.param);
+    const active = !!name && (item.dataset.server === name || item.dataset.display === name);
     item.classList.toggle("active", active);
   });
+  revealActiveServer(serverList, name || null, frontDoor() ? currentStore() : undefined);
 }
 
 function updateViewActive(r) {
@@ -457,17 +484,16 @@ function paintSidebar() {
   if (isSessionExpired()) return;
   if (frontDoor()) {
     if (!lastStoreFleets) return;
-    paintStoreServerLists(serverList, lastStoreFleets, currentRoute().name === "server" ? currentRoute().param : null, currentStore());
+    paintStoreServerLists(serverList, lastStoreFleets, sidebarServerName(currentRoute()), currentStore());
     /* The extras (size, ping) were started with the refresh above, so a repaint does not ask for them again. */
     updateStatusBar(lastSidebarFleet ? lastSidebarFleet.data : null, false);
     return;
   }
   const res = lastSidebarFleet;
   if (!res) return;
-  const r = currentRoute();
   /* The search box, the group-by-tag view and the list rows live in sidebar.js; the term is its module state, so
      this repaint (the 60 s poll, a favourite, a route change) never resets it. */
-  paintServerList(serverList, res.data, r.name === "server" ? r.param : null);
+  paintServerList(serverList, res.data, sidebarServerName(currentRoute()));
   updateStatusBar(res.data);
 }
 
@@ -622,7 +648,7 @@ function renderStatusBar() {
   const d = statusFleet;
   if (!d) {
     const unavailable = el("span", { class: "sb-item muted", text: "Fleet unavailable" });
-    mount(statusbar, statusBuild ? [unavailable, el("span", { class: "sb-sep", text: "·" }), buildItem()] : unavailable);
+    mount(statusbar, statusBuild ? [unavailable, buildItem()] : unavailable);
     return;
   }
   let healthy = 0;
@@ -640,7 +666,7 @@ function renderStatusBar() {
   const servers = d.total_servers || 0;
   const items = [
     el("span", { class: "sb-item", text: servers + (servers === 1 ? " server" : " servers") }),
-    el("span", { class: "sb-item", text: healthy + " collectors healthy · " + (warning > 0 ? warning + " warning · " : "") + failing + " failing" + (notCollected > 0 ? " · " + notCollected + " not collected" : "") + (noPermission > 0 ? " · " + noPermission + " need setup" : "") }),
+    el("span", { class: "sb-item", text: healthy + " collectors healthy, " + (warning > 0 ? warning + " warning, " : "") + failing + " failing" + (notCollected > 0 ? ", " + notCollected + " not collected" : "") + (noPermission > 0 ? ", " + noPermission + " need setup" : "") }),
   ];
   if (storeSizeBytes != null) {
     items.push(el("span", { class: "sb-item sb-store-size" + (storeSizeStale ? " muted" : ""), text: "Database: " + formatStoreSize(storeSizeBytes) + (storeSizeStale ? " (stale)" : "") }));
@@ -665,12 +691,7 @@ function renderStatusBar() {
   items.push(el("span", { class: "sb-item", id: "refresh-hint" }));
   if (statusBuild) items.push(buildItem());
 
-  const children = [];
-  items.forEach((item, i) => {
-    if (i) children.push(el("span", { class: "sb-sep", text: "·" }));
-    children.push(item);
-  });
-  mount(statusbar, children);
+  mount(statusbar, items);
   updateRefreshHint();
 }
 
@@ -703,10 +724,12 @@ function updateStatusBar(d, withExtras = true) {
    Query Tag Usage (#6793): its figures are 24 hour totals and the fleet read can take minutes on a large store, so a 60 s
    re-read adds almost nothing and costs a lot. The page's own server picker and range picker still re-read it.
    Store Health (#8787): one read takes seconds of catalog work, and the page has its own Refresh button.
-   My MCP tokens (#8737): a re-draw would drop the token value shown once after a create, and the form's open input. */
+   My MCP tokens (#8737): a re-draw would drop the token value shown once after a create, and the form's open input.
+   Period comparison (#12810): one report is many reads over two fixed periods. */
 function isNoPollRoute(routeName) {
   return routeName === "editor" || routeName === "notebookEditor" || routeName === "alertEditor"
-    || routeName === "triage" || routeName === "queryTagUsage" || routeName === "storeHealth" || routeName === "mcpTokens";
+    || routeName === "triage" || routeName === "queryTagUsage" || routeName === "storeHealth" || routeName === "mcpTokens" || routeName === "perfcast"
+    || routeName === "pgCompare";
 }
 
 /* Per-page schedule (#4666). pageNextRefreshAt is when the page may re-render next (Infinity = never);

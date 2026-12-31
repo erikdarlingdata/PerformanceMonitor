@@ -66,6 +66,30 @@ public sealed class PgTargetSlruMissTests
 
     private static readonly int[] AllIds = [BusyId, IdleId, ResetId, ModernId, LiveId, MovedId, MovedReadId, SparseId, SparseFactId, OnChangeId, DenseId, RunnerId, ZeroRowId];
 
+    /* #13483: from stored wait rows to the raised finding. Each event waits a tenth of the window, so only the two of one cache together pass the 15 percent bar. */
+    [Theory]
+    [InlineData("SubtransBuffer", "SubtransSLRU", true)]
+    [InlineData("SubtransBuffer", "MultiXactOffsetSLRU", false)]
+    [InlineData("MultiXactOffsetBuffer", "MultiXactOffsetSLRU", false)]
+    public async Task StoredWaitsOnTheMissingCache_RaiseTheFinding_AndWaitsOnAnotherCacheDoNot(string first, string second, bool raised)
+    {
+        var facts = await CollectAsync(BusyId, BusyName, major: 16, [("Subtrans", 2000, 500, int.MaxValue, 0, 0)],
+            plantRows: (connection, start, _, ct) => DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_wait_stats
+    (collection_id, collection_time, server_id, server_name, wait_type_id, wait_event_id, wait_type, wait_event,
+     waits, wait_time_us, delta_waits, delta_wait_time_us, sample_interval_seconds)
+SELECT $1 + n * 10 + w.id, $2 + n * interval '5 minutes', $3, $4, 1, w.id, 'LWLock', w.event, 1000000, 1000000000000, 100, 30000000, 300
+FROM generate_series(0, 48) AS n CROSS JOIN (VALUES (1, $5::text), (2, $6::text)) AS w(id, event)",
+                CollectionIdGenerator.Next() + 9_000_000L, start, BusyId, BusyName, first, second));
+
+        new FactScorer().ScoreAll(facts);
+
+        var fact = Assert.Single(facts, f => f.Key == PgTargetFactKeys.SlruMiss);
+        Assert.Contains(facts, f => f.Key == PgTargetFactKeys.WaitKey("LWLock", null));
+        Assert.True(fact.BaseSeverity > 0);
+        Assert.Equal(raised, fact.Severity > fact.BaseSeverity);
+    }
+
     [Fact]
     public async Task HighSubtransReadShare_IsAFinding_WithTheSubtransactionCauseAndNoSettingBefore17()
     {
@@ -1024,6 +1048,7 @@ FROM pg_slru_stats WHERE server_id = $1 ORDER BY name, collection_time", connect
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM pg_database_stats WHERE server_id IN ({ids}); " +
             $"DELETE FROM pg_slru_stats WHERE server_id IN ({ids}); " +
+            $"DELETE FROM pg_wait_stats WHERE server_id IN ({ids}); " +
             $"DELETE FROM collector_state WHERE server_id IN ({ids}); " +
             $"DELETE FROM collection_log WHERE server_id IN ({ids}); " +
             $"DELETE FROM pg_write_stats WHERE server_id IN ({ids}); " +

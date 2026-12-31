@@ -105,6 +105,16 @@ runs AS (
     AND   collection_time >= $2 - $5 * INTERVAL '1 second'
     AND   collection_time <= $3 + $5 * INTERVAL '1 second'
 ),
+held AS (
+    /* #13304: collection_log outlives this table, so a run logged before the server's oldest stored row has lost its rows
+       and its seconds stay out of the rate, as in the trend read. */
+    SELECT collection_time AS oldest_row
+    FROM pg_statement_stats
+    WHERE server_id = $1
+    AND   collection_time <= $3
+    ORDER BY collection_time
+    LIMIT 1
+),
 snapshot_events AS (
     SELECT DISTINCT collection_time AS event_time, 0 AS is_run, CAST(NULL AS timestamp) AS logged_at
     FROM stmt_series
@@ -142,6 +152,7 @@ run_rates AS (
     FROM run_gaps
     WHERE point_time >= $2
     AND   point_time <= $3
+    AND   logged_at >= (SELECT oldest_row FROM held)
 ),
 run_total AS (
     SELECT COALESCE(SUM(run_seconds) FILTER (WHERE run_seconds > 0), 0) AS seconds

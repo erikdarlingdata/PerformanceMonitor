@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const [jsDir, scenarioArg] = process.argv.slice(-2);
 /* A scenario may carry one argument after a colon: "offeredRanges:168" is the offeredRanges scenario at 168 hours. */
@@ -179,6 +180,7 @@ try {
     views: alertNotebookScenario ? await load(path.join("pages", "views.js")) : null,
     timeRange: serverPageScenario ? await load("time-range.js") : null,
     pageRange: serverPageScenario ? await load("page-range.js") : null,
+    pgLogs: serverPageScenario ? await load(path.join("pages", "pg-logs-link.js")) : null,
   };
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
@@ -240,17 +242,19 @@ const queryStorePanel = {
 };
 
 /* A body for the reads whose rows start a second read (the wait, counter and query pickers), so the trend reads
-   behind them are fetched too. Every other read answers an empty object. */
+   behind them are fetched too, each with a measured value to draw. Every other read answers an empty object. */
 const PICKER_ROWS = {
   get_wait_stats: { waits: [{ wait_type: "LCK_M_X" }] },
+  get_wait_trend: { trend: [{ time: "2026-01-01T00:00:00", wait_time_ms_per_second: 1, signal_wait_time_ms_per_second: 0 }] },
   get_perfmon_stats: { counters: [{ counter_name: "Batch Requests/sec" }] },
+  get_perfmon_trend: { trend: [{ time: "2026-01-01T00:00:00", value: 100, per_second: 1 }] },
   get_top_queries_by_cpu: { queries: [{ query_hash: "0x1", database_name: "db1", query_text: "select 1" }] },
 };
 
-/* Let every read and every retry settle (each one is a few promise hops). A timer turn lasts about 15 ms on
-   Windows, so a scenario that settles once per tab turns the event loop with setImmediate instead. */
+/* Let every read and every retry settle (each one is a few promise hops). A scenario that settles once per
+   tab turns the event loop with setImmediate alone, which waits for no timer. */
 const settle = async () => {
-  for (let i = 0; i < 200; i++) await new Promise((r) => setTimeout(r, 0));
+  await turns(200);
 };
 const settleFast = async () => {
   for (let i = 0; i < 200; i++) await new Promise((r) => setImmediate(r));
@@ -403,7 +407,7 @@ const scenarios = {
     await settleFast();
     found = {
       order: card
-        .all((n) => n.tag === "table" || n.className === "strip notice")
+        .all((n) => n.tag === "table" || /^strip notice( plain-note)?$/.test(n.className || ""))
         .map((n) => (n.tag === "table" ? "table" : "notice: " + n.textContent)),
     };
     return [card];
@@ -595,6 +599,58 @@ Object.assign(scenarios, {
       future: r("2026-05-31T00:00:00.000Z", "2026-06-02T00:00:00.000Z"),
       tooWide: r("2025-12-01T00:00:00.000Z", "2026-01-02T00:00:00.000Z"),
       live: modules.server.resolveCustomRange(NOW - 5 * 3600000, NOW - 1000, NOW),
+    };
+    return [];
+  },
+  // #12805: the address's range is read, an unreadable one gives the default, and a picked one is written back.
+  customAddress: async () => {
+    answer = (url) => (url.pathname === "/api/fleet" ? data({ cards: [] }) : data({ samples: cpuRows }));
+    globalThis.location = { hash: "#/server/SRV1/cpu?range=fixed:2026-01-02T07:15:00Z/2026-01-02T10:30:00Z" };
+    globalThis.history = { replaceState: (state, title, url) => { globalThis.location.hash = url; } };
+    const holder = await customServerPage("SRV1");
+    const shown = () => ({ hours: modules.server.rangeContext(NOW).hours, hash: globalThis.location.hash });
+    const out = { linked: shown() };
+    globalThis.location.hash = "#/server/SRV1/cpu?range=nonsense";
+    await customServerPage("SRV1");
+    out.unreadable = shown();
+    modules.server.applyCustomRange("SRV1", Date.parse(T0), Date.parse(T1), NOW);
+    await settleFast();
+    out.picked = shown();
+    found = out;
+    return [holder];
+  },
+  // #13394: a visited tab at the default, a bare tab link, a wider pick there, another bare link, then Back to the first two.
+  customBack: async () => {
+    answer = (url) => (url.pathname === "/api/fleet" ? data({ cards: [] }) : data({ samples: cpuRows }));
+    globalThis.location = { hash: "#/server/SRV1/cpu" };
+    globalThis.history = { replaceState: (state, title, url) => { globalThis.location.hash = url; } };
+    const open = async (hash) => {
+      globalThis.location.hash = hash;
+      await customServerPage("SRV1");
+      return { hours: modules.server.rangeContext(NOW).hours, hash: globalThis.location.hash };
+    };
+    const first = await open("#/server/SRV1/cpu");
+    await open("#/server/SRV1/waits");
+    modules.server.holdSpec("SRV1", modules.timeRange.relativeSpec(168 * 3600000), Date.now());
+    const wide = await open("#/server/SRV1/waits");
+    found = { first, wide, bareLink: await open("#/server/SRV1/io"), back: await open(first.hash), forward: await open(wide.hash) };
+    return [];
+  },
+  // #13394: the Log Events card's link carries the server page's own range, and the log page reads that range.
+  customLogLink: async () => {
+    answer = (url) => (url.pathname === "/api/fleet" ? data({ cards: [] }) : data({ samples: cpuRows }));
+    globalThis.location = { hash: "#/server/SRV1/cpu" };
+    await customServerPage("SRV1");
+    const read = (spec) => {
+      modules.server.holdSpec("SRV1", spec, NOW);
+      const card = modules.pgLogs.withPgLogsLink(new FakeNode("section"), "SRV1", modules.server.rangeContext(NOW));
+      const link = card.children[card.children.length - 1];
+      return modules.pgLogs.pgLogsReadParams(modules.pgLogs.pgLogsRoute(link.href || link.attrs.href), NOW);
+    };
+    found = {
+      live: read(modules.timeRange.relativeSpec(30 * 60000)),
+      finished: read(modules.timeRange.fixedSpec(Date.parse("2026-01-02T10:00:00.000Z"), Date.parse(T1))),
+      preset: read(modules.timeRange.relativeSpec(4 * 3600000)),
     };
     return [];
   },
@@ -953,7 +1009,7 @@ const strips = (kind) => {
   const walk = (n, where) => {
     if (!n || typeof n !== "object") return;
     const here = n.where || where;
-    if (n.className === "strip " + kind) found.push(here ? here + ": " + n.textContent : n.textContent);
+    if (n.className === "strip " + kind || n.className === "strip " + kind + " plain-note") found.push(here ? here + ": " + n.textContent : n.textContent);
     n.children.forEach((child) => walk(child, here));
   };
   walk(root, null);

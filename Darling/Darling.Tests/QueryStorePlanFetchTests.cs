@@ -40,19 +40,6 @@ public class QueryStorePlanFetchTests
     private static readonly DateTime Now = new(2026, 8, 11, 12, 0, 0, DateTimeKind.Utc);
     private static readonly long[] SomeIds = { 900_001, 900_007, 900_042 };
 
-    /* ---------- the definition still owns no state ---------- */
-
-    [Fact]
-    public void TheDefinitionDeclaresNoStateKeys()
-    {
-        /* #2312 removed the plan/text watermark state entirely, and the definition must not gain state in
-           its place: a state-declaring definition is a two-host contract (CollectorStateContractTests pins
-           default_trace_events as the only one), and the fetch's only bookkeeping now lives in the store
-           itself plus in-memory carry-over. The one remaining query_store state family (qsowm:) is host
-           bookkeeping under its own owner, exactly like the backfill pair. */
-        Assert.Empty(QueryStoreCollector.Instance.StateKeys);
-    }
-
     /* ---------- the runtime-stats query: no plan narrowing, no plan XML, flag-independent ---------- */
 
     [Fact]

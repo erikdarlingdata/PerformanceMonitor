@@ -51,7 +51,7 @@ public partial class ServerTab : UserControl
     /// Max and Avg block duration (ms) per minute, the per-incident severity signal. Total duration is on its own chart
     /// (<see cref="UpdateBlockingTotalDurationChart"/>) because its magnitude dwarfs these.
     /// </summary>
-    internal void UpdateBlockingDurationChart(List<BlockingDurationStatsPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    internal void UpdateBlockingDurationChart(List<BlockingDurationStatsPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate, IReadOnlyList<(double From, double To)>? unwatched = null)
     {
         ClearChart(BlockingDurationChart);
         GivePlotBack(BlockingDurationChart, data.Count > 0);
@@ -60,6 +60,7 @@ public partial class ServerTab : UserControl
         var (rangeStart, rangeEnd) = StatsChartRange(hoursBack, fromDate, toDate);
 
         _blockingDurationHover?.Clear();
+        EmptyState.Show(BlockingDurationChart, data.Count == 0, "No blocking durations in this window.", clearOfBaseline: true);
         if (data.Count == 0)
         {
             var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(BlockingDurationChart.Plot.Add.Scatter(
@@ -79,24 +80,15 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        var ordered = data.OrderBy(d => d.Time).ToList();
-        var times = PadEnds(ordered.Select(d => d.Time.ToOADate()).ToArray(), rangeStart.ToOADate(), rangeEnd.ToOADate());
-        var maxValues = PadEnds(ordered.Select(d => (double)d.MaxDurationMs).ToArray(), 0, 0);
-        var avgValues = PadEnds(ordered.Select(d => d.AvgDurationMs).ToArray(), 0, 0);
-
-        var maxPlot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(BlockingDurationChart.Plot.Add.TimeSeries(times, maxValues), times[1]);
+        var maxPlot = PerformanceMonitor.Ui.EventSeries.Add(BlockingDurationChart.Plot, data.Select(d => (d.Time, (double)d.MaxDurationMs)), rangeStart, rangeEnd, unwatched, SeriesColors[0], dots: true);
         maxPlot.LegendText = "Max Block Duration";
-        maxPlot.Color = ScottPlot.Color.FromHex(SeriesColors[0]);
-        ChartStyle.StyleScatter(maxPlot);
         _blockingDurationHover?.Add(maxPlot, "Max Block Duration");
 
-        var avgPlot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(BlockingDurationChart.Plot.Add.TimeSeries(times, avgValues), times[1]);
+        var avgPlot = PerformanceMonitor.Ui.EventSeries.Add(BlockingDurationChart.Plot, data.Select(d => (d.Time, d.AvgDurationMs)), rangeStart, rangeEnd, unwatched, SeriesColors[1], dots: true);
         avgPlot.LegendText = "Avg Block Duration";
-        avgPlot.Color = ScottPlot.Color.FromHex(SeriesColors[1]);
-        ChartStyle.StyleScatter(avgPlot);
         _blockingDurationHover?.Add(avgPlot, "Avg Block Duration");
 
-        double globalMax = maxValues.Length > 0 ? maxValues.Max() : 0;
+        double globalMax = data.Max(d => d.MaxDurationMs);
 
         BlockingDurationChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
         BlockingDurationChart.Plot.Axes.SetLimitsX(ChartXStart(BlockingDurationChart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
@@ -112,7 +104,7 @@ public partial class ServerTab : UserControl
     /// Total block duration (ms) per minute, the sum of every block's wait time in the bucket. Its own chart and axis so its
     /// magnitude does not swamp the per-incident Max/Avg chart.
     /// </summary>
-    internal void UpdateBlockingTotalDurationChart(List<BlockingDurationStatsPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    internal void UpdateBlockingTotalDurationChart(List<BlockingDurationStatsPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate, IReadOnlyList<(double From, double To)>? unwatched = null)
     {
         ClearChart(BlockingTotalDurationChart);
         GivePlotBack(BlockingTotalDurationChart, data.Count > 0);
@@ -121,6 +113,7 @@ public partial class ServerTab : UserControl
         var (rangeStart, rangeEnd) = StatsChartRange(hoursBack, fromDate, toDate);
 
         _blockingTotalDurationHover?.Clear();
+        EmptyState.Show(BlockingTotalDurationChart, data.Count == 0, "No blocking durations in this window.", clearOfBaseline: true);
         if (data.Count == 0)
         {
             var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(BlockingTotalDurationChart.Plot.Add.Scatter(
@@ -140,17 +133,11 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        var ordered = data.OrderBy(d => d.Time).ToList();
-        var times = PadEnds(ordered.Select(d => d.Time.ToOADate()).ToArray(), rangeStart.ToOADate(), rangeEnd.ToOADate());
-        var totals = PadEnds(ordered.Select(d => (double)d.TotalDurationMs).ToArray(), 0, 0);
-
-        var plot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(BlockingTotalDurationChart.Plot.Add.TimeSeries(times, totals), times[1]);
+        var plot = PerformanceMonitor.Ui.EventSeries.Add(BlockingTotalDurationChart.Plot, data.Select(d => (d.Time, (double)d.TotalDurationMs)), rangeStart, rangeEnd, unwatched, ChartPalette.SeriesColor("Blocking"), dots: true);
         plot.LegendText = "Total Block Duration";
-        plot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("Blocking"));
-        ChartStyle.StyleScatter(plot);
         _blockingTotalDurationHover?.Add(plot, "Total Block Duration");
 
-        double globalMax = totals.Length > 0 ? totals.Max() : 0;
+        double globalMax = data.Max(d => d.TotalDurationMs);
 
         BlockingTotalDurationChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
         BlockingTotalDurationChart.Plot.Axes.SetLimitsX(ChartXStart(BlockingTotalDurationChart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
@@ -166,7 +153,7 @@ public partial class ServerTab : UserControl
     /// Max and Avg deadlock wait (ms) per minute, how long the deadlocked processes waited before the monitor broke the cycle.
     /// The deadlock analog of <see cref="UpdateBlockingDurationChart"/>. Total is on <see cref="UpdateDeadlockTotalWaitChart"/>.
     /// </summary>
-    private void UpdateDeadlockWaitChart(List<DeadlockSeverityStatsPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private void UpdateDeadlockWaitChart(List<DeadlockSeverityStatsPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate, IReadOnlyList<(double From, double To)>? unwatched = null)
     {
         ClearChart(DeadlockWaitChart);
         GivePlotBack(DeadlockWaitChart, data.Count > 0);
@@ -175,6 +162,7 @@ public partial class ServerTab : UserControl
         var (rangeStart, rangeEnd) = StatsChartRange(hoursBack, fromDate, toDate);
 
         _deadlockWaitHover?.Clear();
+        EmptyState.Show(DeadlockWaitChart, data.Count == 0, "No deadlock wait times in this window.", clearOfBaseline: true);
         if (data.Count == 0)
         {
             var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(DeadlockWaitChart.Plot.Add.Scatter(
@@ -193,24 +181,15 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        var ordered = data.OrderBy(d => d.Time).ToList();
-        var times = PadEnds(ordered.Select(d => d.Time.ToOADate()).ToArray(), rangeStart.ToOADate(), rangeEnd.ToOADate());
-        var maxValues = PadEnds(ordered.Select(d => (double)d.MaxWaitMs).ToArray(), 0, 0);
-        var avgValues = PadEnds(ordered.Select(d => d.AvgWaitMs).ToArray(), 0, 0);
-
-        var maxPlot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(DeadlockWaitChart.Plot.Add.TimeSeries(times, maxValues), times[1]);
+        var maxPlot = PerformanceMonitor.Ui.EventSeries.Add(DeadlockWaitChart.Plot, data.Select(d => (d.Time, (double)d.MaxWaitMs)), rangeStart, rangeEnd, unwatched, SeriesColors[0], dots: true);
         maxPlot.LegendText = "Max Deadlock Wait";
-        maxPlot.Color = ScottPlot.Color.FromHex(SeriesColors[0]);
-        ChartStyle.StyleScatter(maxPlot);
         _deadlockWaitHover?.Add(maxPlot, "Max Deadlock Wait");
 
-        var avgPlot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(DeadlockWaitChart.Plot.Add.TimeSeries(times, avgValues), times[1]);
+        var avgPlot = PerformanceMonitor.Ui.EventSeries.Add(DeadlockWaitChart.Plot, data.Select(d => (d.Time, d.AvgWaitMs)), rangeStart, rangeEnd, unwatched, SeriesColors[1], dots: true);
         avgPlot.LegendText = "Avg Deadlock Wait";
-        avgPlot.Color = ScottPlot.Color.FromHex(SeriesColors[1]);
-        ChartStyle.StyleScatter(avgPlot);
         _deadlockWaitHover?.Add(avgPlot, "Avg Deadlock Wait");
 
-        double globalMax = maxValues.Length > 0 ? maxValues.Max() : 0;
+        double globalMax = data.Max(d => d.MaxWaitMs);
 
         DeadlockWaitChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
         DeadlockWaitChart.Plot.Axes.SetLimitsX(ChartXStart(DeadlockWaitChart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
@@ -225,7 +204,7 @@ public partial class ServerTab : UserControl
     /// Total deadlock wait (ms) per minute, the sum of every deadlocked process's wait in the bucket. Its own chart so its
     /// magnitude does not swamp the Max/Avg chart. Analog of <see cref="UpdateBlockingTotalDurationChart"/>.
     /// </summary>
-    private void UpdateDeadlockTotalWaitChart(List<DeadlockSeverityStatsPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private void UpdateDeadlockTotalWaitChart(List<DeadlockSeverityStatsPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate, IReadOnlyList<(double From, double To)>? unwatched = null)
     {
         ClearChart(DeadlockTotalWaitChart);
         GivePlotBack(DeadlockTotalWaitChart, data.Count > 0);
@@ -234,6 +213,7 @@ public partial class ServerTab : UserControl
         var (rangeStart, rangeEnd) = StatsChartRange(hoursBack, fromDate, toDate);
 
         _deadlockTotalWaitHover?.Clear();
+        EmptyState.Show(DeadlockTotalWaitChart, data.Count == 0, "No deadlock wait times in this window.", clearOfBaseline: true);
         if (data.Count == 0)
         {
             var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(DeadlockTotalWaitChart.Plot.Add.Scatter(
@@ -252,17 +232,11 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        var ordered = data.OrderBy(d => d.Time).ToList();
-        var times = PadEnds(ordered.Select(d => d.Time.ToOADate()).ToArray(), rangeStart.ToOADate(), rangeEnd.ToOADate());
-        var totals = PadEnds(ordered.Select(d => (double)d.TotalWaitMs).ToArray(), 0, 0);
-
-        var plot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(DeadlockTotalWaitChart.Plot.Add.TimeSeries(times, totals), times[1]);
+        var plot = PerformanceMonitor.Ui.EventSeries.Add(DeadlockTotalWaitChart.Plot, data.Select(d => (d.Time, (double)d.TotalWaitMs)), rangeStart, rangeEnd, unwatched, ChartPalette.SeriesColor("Deadlocks"), dots: true);
         plot.LegendText = "Total Deadlock Wait";
-        plot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("Deadlocks"));
-        ChartStyle.StyleScatter(plot);
         _deadlockTotalWaitHover?.Add(plot, "Total Deadlock Wait");
 
-        double globalMax = totals.Length > 0 ? totals.Max() : 0;
+        double globalMax = data.Max(d => d.TotalWaitMs);
 
         DeadlockTotalWaitChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
         DeadlockTotalWaitChart.Plot.Axes.SetLimitsX(ChartXStart(DeadlockTotalWaitChart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
@@ -309,19 +283,6 @@ public partial class ServerTab : UserControl
             return (fromDate.Value, toDate.Value);
 
         return GetChartWindow(hoursBack, null, null);
-    }
-
-    /// <summary>
-    /// Prepends <paramref name="lead"/> and appends <paramref name="trail"/> so a sparse connected-scatter series spans the whole
-    /// window and all four Blocking Stats charts align. Pass rangeStart/rangeEnd for times and 0/0 for values.
-    /// </summary>
-    private static double[] PadEnds(double[] values, double lead, double trail)
-    {
-        var result = new double[values.Length + 2];
-        result[0] = lead;
-        Array.Copy(values, 0, result, 1, values.Length);
-        result[^1] = trail;
-        return result;
     }
 
     /// <summary>Lite's blocking wait-time rendering: &lt; 1000 ms as "N ms", else "N.N sec" (mirrors

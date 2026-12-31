@@ -20,8 +20,8 @@ public sealed partial class PgTargetFactCollector
 {
     /// <summary>
     /// Durability settings and <c>data_checksums</c> (#12130) from the latest <c>pg_server_config</c> snapshot, joined to the
-    /// registry for engine kind. <c>$1</c> server_id, <c>$2</c> lower bound from <see cref="ConfigSnapshotLowerBounds"/> (#3928).
-    /// A separate read from the config family so tuning cannot reach <c>pg_posture</c>. Latest snapshot, not the window: the
+    /// registry for engine kind. <c>$1</c> server_id, <c>$2</c> window end, <c>$3</c> lower bound from <see cref="ConfigSnapshotLowerBounds"/> (#3928).
+    /// A separate read from the config family so tuning cannot reach <c>pg_posture</c>. The latest snapshot at or before the window end: the
     /// collector is hourly. The age rides on the fact as <c>snapshot_age_minutes</c>. The <c>client</c>, <c>session</c>,
     /// <c>override</c> source exclusion drops the collector's own session settings.
     /// The registry join is the one non-collector table an analysis read may name (<c>PgTargetFactCollectorTests</c>). It is
@@ -41,12 +41,13 @@ public sealed partial class PgTargetFactCollector
         JOIN servers AS s
           ON s.server_id = c.server_id
         WHERE c.server_id = $1
-        AND   c.collection_time >= $2
+        AND   c.collection_time >= $3
         AND   c.collection_time = (
                   SELECT MAX(collection_time)
                   FROM pg_server_config
                   WHERE server_id = $1
-                  AND   collection_time >= $2)
+                  AND   collection_time >= $3
+                  AND   collection_time <= $2)
         AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
         /* V138 (#3691): server-wide rows only. pg_server_config now also holds the per-database and
            per-role overrides, which repeat a setting's NAME under a different scope, and a posture fact is
@@ -57,14 +58,16 @@ public sealed partial class PgTargetFactCollector
            to be overridable is a read nobody can check. The inner MAX(collection_time) is per SERVER. */
         AND   c.database_name IS NULL
         AND   c.role_name IS NULL
+        /* #12642: an older snapshot also holds ALTER ROLE ALL SET as a second server-wide row, source 'database' with no vartype. */
+        AND   NOT (coalesce(c.source, '') = 'database' AND c.vartype IS NULL)
         AND   c.name IN ('fsync', 'full_page_writes', 'synchronous_commit', 'data_checksums')
         """;
 
     /// <summary>
     /// Posture settings as <see cref="PgTargetSources.PostureSource"/> facts, one per setting, on or off, from
     /// <see cref="PgTargetPostureSql"/>. <c>Value</c> is 1 when <c>off</c> (only <c>off</c> gives up local durability for
-    /// <c>synchronous_commit</c>). <c>managed_by_platform</c> is 1 for <c>fsync</c> or <c>full_page_writes</c> on Aurora, and
-    /// the scorer grades it 0. <c>requires_restart</c> is context <c>postmaster</c>, <c>session_settable</c> is <c>user</c>,
+    /// <c>synchronous_commit</c>). <c>managed_by_platform</c> is 1 for every setting except <c>synchronous_commit</c> on
+    /// Aurora and AlloyDB, and the scorer grades it 0. <c>requires_restart</c> is context <c>postmaster</c>, <c>session_settable</c> is <c>user</c>,
     /// <c>superuser</c> or <c>backend</c>. <c>is_default</c> is <c>source = 'default'</c> (#7409). Age is against the window
     /// end. No row, no fact (#3541).
     /// </summary>
@@ -79,6 +82,7 @@ public sealed partial class PgTargetFactCollector
             {
                 using var cmd = new NpgsqlCommand(PgTargetPostureSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
                 cmd.Parameters.AddWithValue(context.ServerId);
+                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
                 cmd.Parameters.AddWithValue(lowerBound);
 
                 var found = false;
@@ -96,9 +100,15 @@ public sealed partial class PgTargetFactCollector
 
                     var key = PostureKeyFor(name);
                     if (key is null) continue;
+                    if (HiddenByLogin(context, name, source) is { } hiddenFact)
+                    {
+                        facts.Add(hiddenFact);
+                        continue;
+                    }
 
                     var isAurora = MonitoredEngineKind.IsAurora(engineKind);
-                    var managedByPlatform = isAurora && key != PgTargetFactKeys.PostureSynchronousCommit;
+                    var isAlloyDb = MonitoredEngineKind.IsAlloyDb(engineKind);
+                    var managedByPlatform = (isAurora || isAlloyDb) && key != PgTargetFactKeys.PostureSynchronousCommit;
 
                     facts.Add(new Fact
                     {
@@ -110,6 +120,7 @@ public sealed partial class PgTargetFactCollector
                         {
                             ["managed_by_platform"] = managedByPlatform ? 1 : 0,
                             ["is_aurora"] = isAurora ? 1 : 0,
+                            [PgTargetScorer.IsAlloyDbKey] = isAlloyDb ? 1 : 0,
                             ["requires_restart"] = string.Equals(settingContext, "postmaster", StringComparison.Ordinal) ? 1 : 0,
                             ["session_settable"] = settingContext is "user" or "superuser" or "backend" ? 1 : 0,
                             ["pending_restart"] = pendingRestart ? 1 : 0,

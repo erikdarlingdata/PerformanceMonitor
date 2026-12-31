@@ -27,6 +27,9 @@ public partial class ViewerServerTab
 
     private bool _pgCandidateCheckRunning;
 
+    /// <summary>Test seam: answers the check in place of the service.</summary>
+    internal Func<Task<CommandResult?>>? PgCandidateCheckOverride { get; set; }
+
     private void UpdatePgCandidateButton()
     {
         var reason = _pgCandidateSelection?.DisabledReason ?? PgIndexCandidateSelection.NothingCheckedText;
@@ -42,24 +45,37 @@ public partial class ViewerServerTab
             return;
         }
 
+        /* The range, not the list: every refresh makes a new list, and a check can outlast a refresh. */
+        var range = HeldRange;
         _pgCandidateCheckRunning = true;
         UpdatePgCandidateButton();
-        PgIndexCandidateResultsNote.Text = $"Checking {selection.Checked.Count} candidates. The service plans every statement twice, so this can take a minute or two.";
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexCandidateResultsNote, $"Checking {selection.Checked.Count} candidates. The service plans every statement twice, so this can take a minute or two.");
 
         try
         {
             Mouse.OverrideCursor = Cursors.Wait;
 
-            var result = await _dataService.RunCommandAsync(
+            var result = await (PgCandidateCheckOverride?.Invoke() ?? _dataService.RunCommandAsync(
                 "test_hypothetical_indexes", _server.ServerId, selection.BuildArgs(), requestedBy: Environment.UserName,
-                timeout: PgIndexCandidateSelection.CommandTimeout);
+                timeout: PgIndexCandidateSelection.CommandTimeout));
 
-            ShowPgCandidateResults(result);
+            if (HeldRange.Equals(range))
+            {
+                ShowPgCandidateResults(result);
+            }
+            else
+            {
+                ShowPgCandidateRangeChanged();
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !HeldRange.Equals(range))
+        {
+            ShowPgCandidateRangeChanged();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             PgIndexCandidateResultsGrid.ItemsSource = null;
-            PgIndexCandidateResultsNote.Text = $"The check could not be run: {ex.Message}";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexCandidateResultsNote, $"The check could not be run: {ex.Message}");
         }
         finally
         {
@@ -69,28 +85,34 @@ public partial class ViewerServerTab
         }
     }
 
+    private void ShowPgCandidateRangeChanged()
+    {
+        PgIndexCandidateResultsGrid.ItemsSource = null;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexCandidateResultsNote, "The range changed during the check. Check again.");
+    }
+
     private void ShowPgCandidateResults(CommandResult? result)
     {
         if (result is null)
         {
             PgIndexCandidateResultsGrid.ItemsSource = null;
-            PgIndexCandidateResultsNote.Text = "The service has started the check and has not answered in time. Nothing is left behind on the server: the session is reset even when the call is abandoned. Try again later.";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexCandidateResultsNote, "The service has started the check and has not answered in time. Nothing is left behind on the server: the session is reset even when the call is abandoned. Try again later.");
             return;
         }
 
         if (!string.Equals(result.Status, "succeeded", StringComparison.OrdinalIgnoreCase))
         {
             PgIndexCandidateResultsGrid.ItemsSource = null;
-            PgIndexCandidateResultsNote.Text = "The check did not run. " + (Explanation(result.ResultJson) ?? result.ResultStatus ?? "No reason was given.");
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexCandidateResultsNote, "The check did not run: " + (Explanation(result.ResultJson) ?? result.ResultStatus ?? "No reason was given."));
             return;
         }
 
         var rows = PgIndexCandidateResults.Parse(result.ResultJson);
         PgIndexCandidateResultsGrid.ItemsSource = rows;
-        PgIndexCandidateResultsNote.Text = rows.Count == 0
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgIndexCandidateResultsNote, rows.Count == 0
             ? "The check ran and returned no candidate."
             : string.Format(CultureInfo.CurrentCulture,
                 "{0} candidates, best saving first. A saving is the planner's estimated cost drop over the statements checked, not a measured time. Expand a row for its statements.",
-                rows.Count);
+                rows.Count));
     }
 }

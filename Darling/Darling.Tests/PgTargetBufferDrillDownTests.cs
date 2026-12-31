@@ -164,18 +164,16 @@ public sealed class PgTargetBufferDrillDownTests
 
     /* ───────────────────────── the sentence and the fold ───────────────────────── */
 
-    /// <summary>The captured arm, as one string — the same string the e2e below expects from the real pass.</summary>
-    internal const string ExpectedCapturedSentence =
-        "Composition: the pool is 94 % full (15,400 of 16,384 buffers, 128 MB); `orders_idx` (index, appdb) alone holds 30.5 %; " +
-        "of the resident buffers, indexes hold 37.6 %, heaps 48.9 %, TOAST 7.5 %, other databases and shared catalogs 6 %; " +
-        "10.1 % of the pool is dirty; 33.8 % of resident buffers sit in relations whose average usage count is at or below 1: the clock sweep evicts those first. " +
-        "Captured at 2026-09-19 10:30:00 UTC: a level, not the window's counters; pg_buffer_usage collects hourly. " +
-        "The drill-down carries the top 10 of 20 resident relations; get_pg_buffer_usage lists the rest.";
+    /// <summary>The captured arm's sentence for the fixture, which the card, the payload note and the real pass below carry alike.</summary>
+    internal static readonly string ExpectedCapturedSentence = PgTargetAdvice.BufferCompositionSentence(TwentyRelations());
 
     [Fact]
     public void TheSentence_WithACapture_StatesEveryNumber_FromTheSummaryAlone()
     {
-        Assert.Equal(ExpectedCapturedSentence, PgTargetAdvice.BufferCompositionSentence(TwentyRelations()));
+        foreach (var stated in new[] { "15,400 of 16,384", "`orders_idx`", "30.5 %", "37.6 %", "48.9 %", "7.5 %", "10.1 %", "33.8 %", "2026-09-19 10:30:00 UTC", "top 10 of 20" })
+            Assert.Contains(stated, ExpectedCapturedSentence, StringComparison.Ordinal);
+        /* #13480: the shares are of the listed relations, which hold 13,300 of the 15,400 used buffers. */
+        Assert.Contains("86.4 % of the used cache", ExpectedCapturedSentence, StringComparison.Ordinal);
 
         /* No "other" share → the clause is dropped; an unnameable top relation is described, never "" or "null". */
         var noOther = TwentyRelations() with { OtherShare = 0.0 };
@@ -226,6 +224,26 @@ public sealed class PgTargetBufferDrillDownTests
         }
     }
 
+    /// <summary>#13480: the card concludes on the size only when the unlisted part of the used cache cannot turn the reading.</summary>
+    [Theory]
+    [InlineData(12_320, 0.55, false, false)]
+    [InlineData(12_320, 0.40, false, false)]
+    [InlineData(5_000, 0.62, false, false)]
+    [InlineData(12_320, 0.70, true, false)]
+    [InlineData(10_000, 0.90, true, false)]
+    [InlineData(12_320, 0.30, false, true)]
+    public void TheSizingVerdict_IsGivenOnlyWhenTheUnlistedBuffersCannotTurnIt(int listed, double cold, bool saysLittleGain, bool saysPagesEarnTheirPlace)
+    {
+        var block = PgTargetAdvice.Compose(PgTargetFactKeys.BufferCachePressure,
+            new Dictionary<string, Fact>(StringComparer.Ordinal) { [PgTargetFactKeys.BufferCachePressure] = PressureFact(missShare: 0.5, aurora: false) })!;
+
+        var remediation = PgTargetAdvice.WithBufferComposition(block, TwentyRelations() with { BuffersListed = listed, ColdShare = cold }).Remediation;
+
+        Assert.Equal(saysLittleGain, remediation.Contains("buys little", StringComparison.Ordinal));
+        Assert.Equal(saysPagesEarnTheirPlace, remediation.Contains("earn their place", StringComparison.Ordinal));
+        Assert.Contains(cold.ToString("0 %", System.Globalization.CultureInfo.InvariantCulture), remediation, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheFold_AppendsTheSentence_ExtendsTheSizingSentenceWithoutRepeatingIt_OnceOnly_AndKeepsTheHeadline()
     {
@@ -242,7 +260,7 @@ public sealed class PgTargetBufferDrillDownTests
         Assert.StartsWith(block.Remediation, folded.Remediation, StringComparison.Ordinal);
         Assert.Contains("What the capture says about sizing:", folded.Remediation, StringComparison.Ordinal);
         /* 33.8 % cold, below the majority: the cache is being re-read. No dominant relation (30.5 % < 50 %), pool full, not Aurora. */
-        Assert.Contains("Only 33.8 % of resident buffers are cold", folded.Remediation, StringComparison.Ordinal);
+        Assert.Contains("Only 33.8 %", folded.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("holds 30.5 % of the pool on its own", folded.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("The pool is only", folded.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("On Aurora", folded.Remediation, StringComparison.Ordinal);
@@ -264,7 +282,7 @@ public sealed class PgTargetBufferDrillDownTests
         };
         var foldedDominant = PgTargetAdvice.WithBufferComposition(block, dominant);
         Assert.Contains("`orders_idx` (index, appdb) holds 54.9 % of the pool on its own, before the knob, look at what reads it (get_pg_top_queries", foldedDominant.Remediation, StringComparison.Ordinal);
-        Assert.Contains("62 % of resident buffers sit in relations whose average usage count is at or below 1", foldedDominant.Remediation, StringComparison.Ordinal);
+        Assert.Contains("62 %", foldedDominant.Remediation, StringComparison.Ordinal);
         Assert.Contains("raising it buys little here and still pays the counter-objective named above", foldedDominant.Remediation, StringComparison.Ordinal);
         Assert.Contains("The pool is only 75 % full: shared_buffers is not the constraint while it has room", foldedDominant.Remediation, StringComparison.Ordinal);
         Assert.Contains("On Aurora the hit ratio is stated but not graded", foldedDominant.Remediation, StringComparison.Ordinal);
@@ -432,7 +450,7 @@ public sealed class PgTargetBufferDrillDownTests
                 Assert.EndsWith(expected, investigation, StringComparison.Ordinal);
                 Assert.Equal(1, CountOf(investigation, "Composition: "));
                 var remediation = card.GetProperty("advice").GetProperty("remediation").GetString()!;
-                Assert.Contains("What the capture says about sizing: Only 33.8 % of resident buffers are cold", remediation, StringComparison.Ordinal);
+                Assert.Contains("What the capture says about sizing: Only 33.8 %", remediation, StringComparison.Ordinal);
                 Assert.Equal(1, CountOf(remediation, "Counter-objectives:"));
 
                 /* next_tools carries both reads. */

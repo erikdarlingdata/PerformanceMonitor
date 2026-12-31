@@ -25,6 +25,9 @@ public static partial class PgTargetScorer
     /// <c>InferenceEngine</c>'s advisory-root bypass shows it on a quiet server (D5).</summary>
     public const double ConfigAdvisoryBase = 0.4;
 
+    /// <summary>#12816: a pg_hba.conf rule that lets another machine in without a password, or with a clear-text one.</summary>
+    public const double SecurityHbaSeverity = 0.6;
+
     /// <summary>#12052: severity of a sequence at the warning band of <c>get_pg_sequence_capacity</c>. Past the 0.5 ordinary line,
     /// because the fact is measured evidence and not a convention check, so it is not an advisory root (the advisory base would root nothing).</summary>
     public const double SequenceHeadroomWarningSeverity = 0.6;
@@ -46,7 +49,7 @@ public static partial class PgTargetScorer
     /// measured evidence and not a convention check, so it is not an advisory root.</summary>
     public const double JitShareSeverity = 0.6;
 
-    /// <summary>#12101: severity of a logical replication subscription with no apply worker or with errors in the window. Past the 0.5 ordinary line, because the
+    /// <summary>#12101: severity of a logical replication subscription with no apply worker or with errors that continue. Past the 0.5 ordinary line, because the
     /// fact is measured evidence and not a convention check, so it is not an advisory root.</summary>
     public const double SubscriptionStalledSeverity = 0.6;
     /// <summary>#12097: severity of a WAL directory that grew past the <c>PG_WAL_DIRECTORY_GROWTH</c> bars. Past the 0.5 ordinary line, because the
@@ -151,10 +154,25 @@ public static partial class PgTargetScorer
     /// <summary>
     /// The evidence stamp the vacuum collector writes onto <c>CONFIG_PG_MAINT_WORK_MEM</c> when a backlog fact exists: the
     /// worst table's dead-or-insert tuples as a multiple of its OWN autovacuum trigger line (<see cref="BacklogRatioKey"/>).
-    /// The knob's base is graded from it, the D5 shape <c>work_mem</c> uses with <see cref="WorkMemSpillBytesPerSecKey"/>.
+    /// The knob's base is graded from it and the three stamps below, the D5 shape <c>work_mem</c> uses with <see cref="WorkMemSpillBytesPerSecKey"/>.
     /// Absent when no backlog fact was emitted, and then the knob scores 0 and is context.
     /// </summary>
     public const string MaintWorkMemBacklogRatioKey = "autovacuum_backlog_ratio";
+
+    /// <summary>The most dead tuples of any table in the backlog, stamped beside <see cref="MaintWorkMemBacklogRatioKey"/> (#13335).</summary>
+    public const string MaintWorkMemBacklogDeadTuplesKey = "backlog_dead_tuples";
+
+    /// <summary>The server's major version, stamped beside the backlog. Absent when the registry does not know it.</summary>
+    public const string MaintWorkMemServerMajorKey = "server_major_version";
+
+    /// <summary>The bytes one autovacuum worker may use: <c>autovacuum_work_mem</c>, or <c>maintenance_work_mem</c> when that is -1.</summary>
+    public const string MaintWorkMemAutovacuumBytesKey = "autovacuum_memory_bytes";
+
+    /* engine-defined: PostgreSQL 16 and earlier store a dead tuple as a 6-byte ItemPointerData in one array of at most 1 GB
+       (MaxAllocSize). PostgreSQL 17 stores them in a compact TID store. */
+    public const double DeadTupleIdBytes = 6;
+    public const double DeadTupleArrayMaxBytes = 1024.0 * 1024 * 1024;
+    public const int LastMajorWithDeadTupleArray = 16;
 
     /// <summary>
     /// <see cref="ConfigAdvisoryBase"/> when the setting is at or below its shipped default, else 0 (D5). Context keys score 0 and are
@@ -169,8 +187,8 @@ public static partial class PgTargetScorer
             /* ── owner: knobs (lane 2) ── */
 
             /* engine-defined: the initdb line, SharedBuffersInitdbDefaultMb. Value is megabytes. #8322: 0 when the
-               collector stamped not_applicable — on aurora-postgres the service sizes shared_buffers from the instance's
-               capacity and moves it as the capacity moves, so a value at the initdb figure is not "nobody sized this".
+               collector stamped not_applicable — on aurora-postgres the parameter group's formula or the Serverless
+               capacity sizes shared_buffers, so a value at the initdb figure is not "nobody sized this".
                Base 0 means no advisory roots and the co-fire amplifier never runs. */
             case PgTargetFactKeys.ConfigSharedBuffers:
                 if (fact.Metadata.GetValueOrDefault("not_applicable") > 0) return 0.0;
@@ -183,6 +201,7 @@ public static partial class PgTargetScorer
                never runs (FactScorer skips amplifiers at base 0) — the suppression is one flag read, here. */
             case PgTargetFactKeys.ConfigMaxWalSize:
                 if (fact.Metadata.GetValueOrDefault("not_applicable") > 0) return 0.0;
+                if (fact.Metadata.GetValueOrDefault("holds_measured_wal") > 0) return 0.0;
                 return fact.Value <= MaxWalSizeDefaultMb ? ConfigAdvisoryBase : 0.0;
 
             /* engine-defined: the compiled boot_val, EffectiveCacheSizeDefaultMb. Exactly AT the default —
@@ -223,6 +242,15 @@ public static partial class PgTargetScorer
             /* #12191, presence-based: the fact exists only when huge_pages_status is off and shared_buffers is at least HugePagesMinSharedBuffersMb. */
             case PgTargetFactKeys.ConfigHugePages:
                 return fact.Value >= HugePagesMinSharedBuffersMb ? ConfigAdvisoryBase : 0.0;
+
+            /* #12816, presence-based: the fact exists only while the check's state is warning. */
+            case PgTargetFactKeys.SecurityHbaNoPassword:
+            case PgTargetFactKeys.SecurityHbaClearPassword:
+                return fact.Value > 0 ? SecurityHbaSeverity : 0.0;
+            case PgTargetFactKeys.SecurityPasswordEncryption:
+            case PgTargetFactKeys.SecurityUnencryptedSessions:
+            case PgTargetFactKeys.SecurityPublicSchemaCreate:
+                return fact.Value > 0 ? ConfigAdvisoryBase : 0.0;
 
             /* #12054, presence-based: the fact exists only when a statement met both JitShareFinding bars. Measured evidence, so it scores past 0.5 and roots a card. */
             case PgTargetFactKeys.JitShare:
@@ -292,7 +320,8 @@ public static partial class PgTargetScorer
 
     /// <summary>
     /// D5 arm for <c>CONFIG_PG_MAINT_WORK_MEM</c>: 0 with no backlog stamp, the advisory base when the backlog is at or past the
-    /// table's own autovacuum trigger line. Alone it roots nothing. The backlog co-fire amplifier carries it past the incident line,
+    /// table's own autovacuum trigger line, the server is PostgreSQL 16 or earlier and the dead tuples need more memory than
+    /// autovacuum may use. An unknown version or limit scores 0. Alone it roots nothing. The backlog co-fire amplifier carries it past the incident line,
     /// which gives the <c>PG_AUTOVACUUM_BACKLOG → CONFIG_PG_MAINT_WORK_MEM</c> edge a destination.
     /// </summary>
     private static double ScoreConfigMaintWorkMem(Fact fact)
@@ -302,8 +331,13 @@ public static partial class PgTargetScorer
 
         /* engine-defined: 1.0 is the table's own autovacuum trigger line (autovacuum_vacuum_threshold +
            autovacuum_vacuum_scale_factor × reltuples, reloptions honoured), the same line the backlog fact's
-           concerning bar sits on — the knob has evidence exactly when autovacuum itself would have acted. */
-        return backlogRatio >= 1.0 ? ConfigAdvisoryBase : 0.0;
+           concerning bar sits on — the knob needs autovacuum itself to have had a reason to act. */
+        if (backlogRatio < 1.0
+            || !fact.Metadata.TryGetValue(MaintWorkMemServerMajorKey, out var major) || major > LastMajorWithDeadTupleArray
+            || !fact.Metadata.TryGetValue(MaintWorkMemAutovacuumBytesKey, out var limit) || limit >= DeadTupleArrayMaxBytes)
+            return 0.0;
+
+        return fact.Metadata.GetValueOrDefault(MaintWorkMemBacklogDeadTuplesKey) * DeadTupleIdBytes > limit ? ConfigAdvisoryBase : 0.0;
     }
 
     /// <summary>

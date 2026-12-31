@@ -312,7 +312,7 @@ public static class McpPlanAnalysisFormatter
                     serial_reason = s.NonParallelPlanReason,
                     compile_cpu_ms = s.CompileCPUMs,
                     compile_memory_kb = s.CompileMemoryKB,
-                    cardinality_model = s.CardinalityEstimationModelVersion,
+                    cardinality_model = s.CardinalityEstimationModelVersion > 0 ? s.CardinalityEstimationModelVersion : (int?)null,
                     query_hash = StatementQueryHash(s, queryHash),
                     query_plan_hash = s.QueryPlanHash,
                     has_actual_stats = hasActuals,
@@ -370,11 +370,13 @@ public static class McpPlanAnalysisFormatter
                     }),
                     memory_grant = s.MemoryGrant == null ? null : new
                     {
-                        requested_kb = s.MemoryGrant.RequestedMemoryKB,
-                        granted_kb = s.MemoryGrant.GrantedMemoryKB,
-                        max_used_kb = s.MemoryGrant.MaxUsedMemoryKB,
-                        desired_kb = s.MemoryGrant.DesiredMemoryKB,
-                        grant_wait_ms = s.MemoryGrant.GrantWaitTimeMs,
+                        requested_kb = GrantRunTimeFigure(s.MemoryGrant, s.MemoryGrant.RequestedMemoryKB),
+                        granted_kb = GrantRunTimeFigure(s.MemoryGrant, s.MemoryGrant.GrantedMemoryKB),
+                        max_used_kb = GrantRunTimeFigure(s.MemoryGrant, s.MemoryGrant.MaxUsedMemoryKB),
+                        desired_kb = s.MemoryGrant.HasDesiredMemory ? s.MemoryGrant.DesiredMemoryKB : (long?)null,
+                        serial_desired_kb = s.MemoryGrant.SerialDesiredMemoryKB,
+                        serial_required_kb = s.MemoryGrant.SerialRequiredMemoryKB,
+                        grant_wait_ms = GrantRunTimeFigure(s.MemoryGrant, s.MemoryGrant.GrantWaitTimeMs),
                         feedback = s.MemoryGrant.IsMemoryGrantFeedbackAdjusted
                     },
                     operators_ranked_by = hasActuals ? RankedBySelfElapsed : RankedByEstimatedCostPercent,
@@ -437,6 +439,10 @@ public static class McpPlanAnalysisFormatter
 
         return FitWarningsToBudget((JsonObject)OmitUnsetCostKeys(JsonSerializer.SerializeToNode(result, McpHelpers.JsonOptions)!), statementOffset: statementOffset);
     }
+
+    /// <summary>A grant's run-time figure, or null for a 0 on a plan that reported no use of memory (#13187).</summary>
+    private static long? GrantRunTimeFigure(MemoryGrantInfo grant, long value) =>
+        grant.HasMaxUsedMemory || value != 0 ? value : null;
 
     /// <summary>
     /// One group of copies of the same finding in a statement's warnings (#11486): the first copy, which supplies

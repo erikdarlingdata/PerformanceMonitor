@@ -620,6 +620,12 @@ public sealed partial class DarlingCollectorRunner
        begins at the first database, which only repeats the databases the pass before it already read. */
     private readonly ConcurrentDictionary<(int ServerId, string Collector), string> _passResumeAfter = new();
 
+    /* #13667: each database's last session rows, for a pass that did not read every database. */
+    private readonly PassRowMemory _passRowMemory = new();
+
+    /// <summary>The clock a pass budget is measured on. Null in production: the system clock.</summary>
+    internal TimeProvider? PassBudgetClockForTests { get; set; }
+
     /// <summary>The pass budget for one run of <paramref name="definition"/> on <paramref name="server"/>, and the databases in the order it
     /// reads them (#6875). A definition with no pass budget gets a null budget and the list as it came.</summary>
     internal (PassBudget? Budget, IReadOnlyList<string> Items) BeginPass(ICollectorSchemaInfo definition, int serverId, IReadOnlyList<string> items)
@@ -630,7 +636,7 @@ public sealed partial class DarlingCollectorRunner
         }
 
         _passResumeAfter.TryGetValue((serverId, definition.Name), out var resumeAfter);
-        return (new PassBudget(span), PassBudget.ResumeOrder(items, resumeAfter));
+        return (new PassBudget(span, PassBudgetClockForTests), PassBudget.ResumeOrder(items, resumeAfter));
     }
 
     /// <summary>Keeps (or clears) the resume point after a pass and returns the stop note, null when the pass covered every database (#6875).</summary>
@@ -1148,7 +1154,7 @@ public sealed partial class DarlingCollectorRunner
         }
 
         var (status, explanation) = DarlingWorker.PostgresFaultOutcome(
-            pg, collector, CollectorFaultDatabase.For(pg, server.ConnectedDatabase), server.PgStatStatementsExtension, server.Target.IsAurora, server.Target.IsAzurePostgres, server.Target.IsAwsRds);
+            pg, collector, CollectorFaultDatabase.For(pg, server.ConnectedDatabase), server.PgStatStatementsExtension, server.Target.IsAurora, server.Target.IsAzurePostgres, server.Target.IsAwsRds, server.Target.IsCloudSqlPostgres, server.Target.IsAlloyDb);
         return status is "ERROR" or "YIELDED" ? null : $"{status}|{pg.SqlState}|{explanation}";
     }
 

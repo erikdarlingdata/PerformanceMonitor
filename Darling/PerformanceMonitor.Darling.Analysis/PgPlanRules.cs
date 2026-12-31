@@ -190,7 +190,7 @@ internal static class PgPlanRules
         var candidates = nodes.Where(n => n.NodeType is "Sort" or "Incremental Sort" or "Hash").ToList();
         if (candidates.Count == 0)
             return;
-        if (!candidates.Any(n => n.SortSpaceType != null || n.HashBatches != null))
+        if (!candidates.Any(n => n.SortSpaceType != null || n.WorkerSortMeasured || n.HashBatches != null))
         {
             skipped.Add(new PgPlanRuleSkip(RuleSpill, "Sort Space Type and Hash Batches (auto_explain.log_analyze = on)"));
             return;
@@ -198,7 +198,9 @@ internal static class PgPlanRules
 
         foreach (var node in candidates)
         {
-            var sortSpill = node.NodeType != "Hash" && string.Equals(node.SortSpaceType, "Disk", StringComparison.OrdinalIgnoreCase);
+            var ownSortSpill = node.NodeType != "Hash" && string.Equals(node.SortSpaceType, "Disk", StringComparison.OrdinalIgnoreCase);
+            var workerSortSpill = node.NodeType != "Hash" && node.WorkerSortsOnDisk > 0;
+            var sortSpill = ownSortSpill || workerSortSpill;
             var hashSpill = node.NodeType == "Hash" && node.HashBatches is > 1;
             if (!sortSpill && !hashSpill)
                 continue;
@@ -207,13 +209,21 @@ internal static class PgPlanRules
             var severity = exclusive is { } e && e >= SpillCriticalExclusiveMs ? PlanWarningSeverity.Critical : PlanWarningSeverity.Warning;
             if (sortSpill)
             {
-                var used = node.SortSpaceUsedKb is { } kb
+                var used = ownSortSpill && node.SortSpaceUsedKb is { } kb
                     ? (node.NodeType == "Incremental Sort" ? $" and wrote up to {N(kb)} kB to temp files in one group" : $" and wrote {N(kb)} kB to temp files")
                     : "";
+                var workerCount = node.WorkerSortsOnDisk == 1 ? "1 parallel worker" : $"{node.WorkerSortsOnDisk} parallel workers";
+                var workerUsed = node.WorkerSortDiskKb is { } workerKb
+                    ? (node.NodeType == "Incremental Sort" ? $", which wrote up to {N(workerKb)} kB to temp files, counting one group for each worker" : $", which wrote {N(workerKb)} kB to temp files")
+                    : "";
+                var message = ownSortSpill
+                    ? $"{Label(node)} did not fit in work_mem{used} (sort method {node.SortMethod ?? "unknown"})."
+                        + (workerSortSpill ? $" It also spilled in {workerCount}{workerUsed}." : "")
+                    : $"{Label(node)} did not fit in work_mem in {workerCount}{workerUsed} (sort method {node.WorkerSortMethod ?? "unknown"}).";
                 findings.Add(Finding(
                     RuleSpill, severity, node,
-                    $"{Label(node)} did not fit in work_mem{used} (sort method {node.SortMethod ?? "unknown"}).{Ms(exclusive)}",
-                    "Give the statement more sort memory: SET work_mem = '<size>' for the session, or ALTER ROLE <role> SET work_mem = '<size>' for the role that runs it. "
+                    message + Ms(exclusive),
+                    "Give the statement more sort memory: SET work_mem = '<size>' for the session, or the same work_mem on the role that runs it (a role-level SET, used from its next session). "
                     + "work_mem applies per sort or hash node per backend, so a high global value multiplies across concurrent queries. Read the current value from pg_server_config first, "
                     + "and size it above the kB written. An index on the sort keys avoids the sort at the cost of a build and write overhead."));
             }
@@ -330,7 +340,7 @@ internal static class PgPlanRules
             RuleJitShare, share >= JitShareCritical ? PlanWarningSeverity.Critical : PlanWarningSeverity.Warning, plan.Root,
             $"JIT compilation took {N(jitMs)} ms of a {N(duration.Value)} ms statement ({(share * 100).ToString("N0", CultureInfo.InvariantCulture)} percent) for {N(plan.Jit.Functions ?? 0)} function(s).",
             "When the statement is not a long analytic scan, raise the JIT cost thresholds so it stops compiling: SET jit_above_cost = <higher>, and jit_inline_above_cost / jit_optimize_above_cost above it, "
-            + "per role with ALTER ROLE <role> SET ... or per database with ALTER DATABASE. SET jit = off turns it off outright and loses the speedup on the large queries it was built for. "
+            + "for one role or one database (a role-level or database-level SET). SET jit = off turns it off outright and loses the speedup on the large queries it was built for. "
             + "No restart is needed for either."));
     }
 

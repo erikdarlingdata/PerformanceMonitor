@@ -23,7 +23,7 @@ operator group, but only when the install made it. A group an administrator made
 
 .PARAMETER MsiUninstall
 For the MSI package's uninstall custom action only (#6480), which runs this before Windows Installer stops and removes the service.
-Stops the service (waiting up to 90 seconds for a clean stop), removes the scoped firewall rules and any account's direct grant on
+Stops the service (waiting up to 6 minutes for a clean stop), removes the scoped firewall rules and any account's direct grant on
 darling.json and the store, and leaves the rest to Windows Installer: the service is not deleted (the package's ServiceInstall row
 does that) and the Darling Viewer shortcuts are not touched (the package owns them). Never asks a question: without -PurgeData
 -ConfirmPurge the store is kept, as is darling.json. The package's folder and everything else this script leaves in place stay as
@@ -131,8 +131,8 @@ $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 if ($existing) {
     if ($existing.Status -ne 'Stopped') {
         Write-Host 'Stopping the service (a clean stop checkpoints the bundled store)...'
-        Stop-Service -Name $serviceName -Force
-        (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90))
+        Stop-Service -Name $serviceName -Force -NoWait
+        (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromMinutes(6))
     }
 
     if ($MsiUninstall) {
@@ -409,7 +409,13 @@ if ($PurgeData) {
     }
     # The operator group goes with a purge that went ahead (#6953), after the grants above are removed. A purge that was not
     # confirmed leaves the store, so it leaves the group too.
-    if ($purgeDone) { Remove-DarlingOperatorGroup $operatorGroupName }
+    if ($purgeDone) {
+        Remove-DarlingOperatorGroup $operatorGroupName
+        if (-not $MsiUninstall) {
+            Write-Host ''
+            Write-Host "Left in place: this program folder and its darling.json. Any password or token written in darling.json is still there. Delete the folder yourself if you no longer need it."
+        }
+    }
 }
 elseif ($MsiUninstall) {
     Write-Host ''

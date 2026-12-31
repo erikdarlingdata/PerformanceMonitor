@@ -57,8 +57,8 @@ public sealed class ViewerQueryStoreRow : QueryTagRowBase
     public string ExecutionTypeDesc { get; set; } = "";
     public DateTime? FirstExecutionTime { get; set; }
     public double AvgClrTimeMs { get; set; }
-    public double AvgTempdbSpaceUsed { get; set; }
-    public double AvgLogBytesUsed { get; set; }
+    public double? AvgTempdbSpaceUsed { get; set; }
+    public double? AvgLogBytesUsed { get; set; }
     public string PlanType { get; set; } = "";
     public long ForceFailureCount { get; set; }
     public string LastForceFailureReason { get; set; } = "";
@@ -77,16 +77,16 @@ public sealed class ViewerQueryStoreRow : QueryTagRowBase
     public double MaxClrTimeMs { get; set; }
     public double MinRowcount { get; set; }
     public double MaxRowcount { get; set; }
-    public double MinLogBytesUsed { get; set; }
-    public double MaxLogBytesUsed { get; set; }
-    public double MinTempdbSpaceUsed { get; set; }
-    public double MaxTempdbSpaceUsed { get; set; }
+    public double? MinLogBytesUsed { get; set; }
+    public double? MaxLogBytesUsed { get; set; }
+    public double? MinTempdbSpaceUsed { get; set; }
+    public double? MaxTempdbSpaceUsed { get; set; }
     public double AvgMemoryMb { get; set; }
     public double MinMemoryMb { get; set; }
     public double MaxMemoryMb { get; set; }
-    public double AvgNumPhysicalIoReads { get; set; }
-    public double MinNumPhysicalIoReads { get; set; }
-    public double MaxNumPhysicalIoReads { get; set; }
+    public double? AvgNumPhysicalIoReads { get; set; }
+    public double? MinNumPhysicalIoReads { get; set; }
+    public double? MaxNumPhysicalIoReads { get; set; }
     /// <summary>Query Store returns <c>datetimeoffset</c> and <c>QueryStoreCollector</c> normalises both execution stamps through
     /// <c>((DateTimeOffset)...).UtcDateTime</c>, so <c>first_execution_time</c> and <c>last_execution_time</c> are naive UTC, unlike the
     /// <c>sys.dm_exec_*</c> stamps. They convert through <see cref="ViewerDataService.FormatStoredUtc"/>, not the server-clock renderer.</summary>
@@ -575,8 +575,8 @@ public sealed partial class ViewerDataService
             p.execution_type_desc,
             p.first_execution_time,
             p.avg_clr_time_ms,
-            p.avg_tempdb_space_used,
-            p.avg_log_bytes_used,
+            {{QueryStoreVersionFigures.NullOn2016}}p.avg_tempdb_space_used{{QueryStoreVersionFigures.End}} AS avg_tempdb_space_used,
+            {{QueryStoreVersionFigures.NullOn2016}}p.avg_log_bytes_used{{QueryStoreVersionFigures.End}} AS avg_log_bytes_used,
             p.plan_type,
             p.force_failure_count,
             p.last_force_failure_reason,
@@ -595,16 +595,16 @@ public sealed partial class ViewerDataService
             p.max_clr_time_ms,
             p.min_rowcount,
             p.max_rowcount,
-            p.min_log_bytes_used,
-            p.max_log_bytes_used,
-            p.min_tempdb_space_used,
-            p.max_tempdb_space_used,
+            {{QueryStoreVersionFigures.NullOn2016}}p.min_log_bytes_used{{QueryStoreVersionFigures.End}} AS min_log_bytes_used,
+            {{QueryStoreVersionFigures.NullOn2016}}p.max_log_bytes_used{{QueryStoreVersionFigures.End}} AS max_log_bytes_used,
+            {{QueryStoreVersionFigures.NullOn2016}}p.min_tempdb_space_used{{QueryStoreVersionFigures.End}} AS min_tempdb_space_used,
+            {{QueryStoreVersionFigures.NullOn2016}}p.max_tempdb_space_used{{QueryStoreVersionFigures.End}} AS max_tempdb_space_used,
             p.avg_memory_mb,
             p.min_memory_mb,
             p.max_memory_mb,
-            p.avg_num_physical_io_reads,
-            p.min_num_physical_io_reads,
-            p.max_num_physical_io_reads,
+            {{QueryStoreVersionFigures.NullOn2016}}p.avg_num_physical_io_reads{{QueryStoreVersionFigures.End}} AS avg_num_physical_io_reads,
+            {{QueryStoreVersionFigures.NullOn2016}}p.min_num_physical_io_reads{{QueryStoreVersionFigures.End}} AS min_num_physical_io_reads,
+            {{QueryStoreVersionFigures.NullOn2016}}p.max_num_physical_io_reads{{QueryStoreVersionFigures.End}} AS max_num_physical_io_reads,
             p.replica_role,
             ROW_NUMBER() OVER (ORDER BY p.sort_cost DESC, p.database_name, p.query_id, p.plan_id, p.query_hash, p.execution_type_desc, p.replica_role) AS page_ord
         FROM (
@@ -637,7 +637,7 @@ public sealed partial class ViewerDataService
             /* #6665: the monitor's own statement is left out here too, before the LIMIT, by the shared read-side predicate
                (QueryStoreSelfStatement): on Darling its row is stored, because the collector's drop tests an inline text column
                that the separate text fetch leaves empty, and the marker is only in the text resolved above. */
-            WHERE (t.query_text IS NULL OR t.query_text NOT LIKE 'WAITFOR%')
+            WHERE (t.query_text IS NULL OR {{PerformanceMonitor.Common.WaitForText.Before}}t.query_text{{PerformanceMonitor.Common.WaitForText.After}})
             AND   {{QueryStoreSelfStatement.NotSelfOfLateralText}}
             ORDER BY r.sort_cost DESC, r.database_name, r.query_id, r.plan_id, r.query_hash, r.execution_type_desc, r.replica_role
             LIMIT $4
@@ -1190,7 +1190,7 @@ public sealed partial class ViewerDataService
             {
                 if (plan.DecisionError is { } decisionError)
                 {
-                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, transaction, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
                     LogTableReadFallback("Query Store grid", elapsed, "the source decision failed", null);
                 }
 
@@ -1412,8 +1412,8 @@ public sealed partial class ViewerDataService
         ExecutionTypeDesc = reader.IsDBNull(19) ? "" : reader.GetString(19),
         FirstExecutionTime = reader.IsDBNull(20) ? null : reader.GetDateTime(20),
         AvgClrTimeMs = reader.IsDBNull(21) ? 0 : Convert.ToDouble(reader.GetValue(21)),
-        AvgTempdbSpaceUsed = reader.IsDBNull(22) ? 0 : Convert.ToDouble(reader.GetValue(22)),
-        AvgLogBytesUsed = reader.IsDBNull(23) ? 0 : Convert.ToDouble(reader.GetValue(23)),
+        AvgTempdbSpaceUsed = reader.IsDBNull(22) ? null : Convert.ToDouble(reader.GetValue(22)),
+        AvgLogBytesUsed = reader.IsDBNull(23) ? null : Convert.ToDouble(reader.GetValue(23)),
         PlanType = reader.IsDBNull(24) ? "" : reader.GetString(24),
         ForceFailureCount = reader.IsDBNull(25) ? 0 : Convert.ToInt64(reader.GetValue(25)),
         LastForceFailureReason = reader.IsDBNull(26) ? "" : reader.GetString(26),
@@ -1432,16 +1432,16 @@ public sealed partial class ViewerDataService
         MaxClrTimeMs = reader.IsDBNull(39) ? 0 : Convert.ToDouble(reader.GetValue(39)),
         MinRowcount = reader.IsDBNull(40) ? 0 : Convert.ToDouble(reader.GetValue(40)),
         MaxRowcount = reader.IsDBNull(41) ? 0 : Convert.ToDouble(reader.GetValue(41)),
-        MinLogBytesUsed = reader.IsDBNull(42) ? 0 : Convert.ToDouble(reader.GetValue(42)),
-        MaxLogBytesUsed = reader.IsDBNull(43) ? 0 : Convert.ToDouble(reader.GetValue(43)),
-        MinTempdbSpaceUsed = reader.IsDBNull(44) ? 0 : Convert.ToDouble(reader.GetValue(44)),
-        MaxTempdbSpaceUsed = reader.IsDBNull(45) ? 0 : Convert.ToDouble(reader.GetValue(45)),
+        MinLogBytesUsed = reader.IsDBNull(42) ? null : Convert.ToDouble(reader.GetValue(42)),
+        MaxLogBytesUsed = reader.IsDBNull(43) ? null : Convert.ToDouble(reader.GetValue(43)),
+        MinTempdbSpaceUsed = reader.IsDBNull(44) ? null : Convert.ToDouble(reader.GetValue(44)),
+        MaxTempdbSpaceUsed = reader.IsDBNull(45) ? null : Convert.ToDouble(reader.GetValue(45)),
         AvgMemoryMb = reader.IsDBNull(46) ? 0 : Convert.ToDouble(reader.GetValue(46)),
         MinMemoryMb = reader.IsDBNull(47) ? 0 : Convert.ToDouble(reader.GetValue(47)),
         MaxMemoryMb = reader.IsDBNull(48) ? 0 : Convert.ToDouble(reader.GetValue(48)),
-        AvgNumPhysicalIoReads = reader.IsDBNull(49) ? 0 : Convert.ToDouble(reader.GetValue(49)),
-        MinNumPhysicalIoReads = reader.IsDBNull(50) ? 0 : Convert.ToDouble(reader.GetValue(50)),
-        MaxNumPhysicalIoReads = reader.IsDBNull(51) ? 0 : Convert.ToDouble(reader.GetValue(51)),
+        AvgNumPhysicalIoReads = reader.IsDBNull(49) ? null : Convert.ToDouble(reader.GetValue(49)),
+        MinNumPhysicalIoReads = reader.IsDBNull(50) ? null : Convert.ToDouble(reader.GetValue(50)),
+        MaxNumPhysicalIoReads = reader.IsDBNull(51) ? null : Convert.ToDouble(reader.GetValue(51)),
         ReplicaRole = reader.IsDBNull(52) ? null : reader.GetString(52),
     };
 
@@ -1451,6 +1451,11 @@ public sealed partial class ViewerDataService
     /// </summary>
     public Task<DateTime?> GetQueryStoreWindowFloorAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+        => GetQueryStoreWindowFloorAsync(held: null, serverId, startUtc, endUtc, cancellationToken);
+
+    /// <summary>The floor read on <paramref name="held"/>, the caller's open connection, or on one of its own when that is null (#13136).</summary>
+    private Task<DateTime?> GetQueryStoreWindowFloorAsync(
+        Npgsql.NpgsqlConnection? held, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
         /* #4966: a window no longer than the truncation slack can never get a coverage note, so the probe starts no query for it, as
            DataWindowFloor.GetForServerAsync's does not (GetQueryStatsWindowFloorAsync says why). The skip is here, in the viewer's
@@ -1460,8 +1465,11 @@ public sealed partial class ViewerDataService
             return Task.FromResult<DateTime?>(null);
         }
 
-        return RawWindowFloor.GetAsync(_dataSource, RawWindowFloor.Table.QueryStoreStats, serverId, startUtc, endUtc,
-            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        return held is null
+            ? RawWindowFloor.GetAsync(_dataSource, RawWindowFloor.Table.QueryStoreStats, serverId, startUtc, endUtc,
+                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken)
+            : RawWindowFloor.GetAsync(held, RawWindowFloor.Table.QueryStoreStats, serverId, startUtc, endUtc,
+                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
     }
 
     /// <summary>
@@ -1469,7 +1477,10 @@ public sealed partial class ViewerDataService
     /// reaches the window's start or holds none of it. A window that starts within raw's retention asks nothing. A failed probe is logged and
     /// answers null, because it only words a note about rows that raw can still answer.
     /// </summary>
-    private async Task<DateTime?> QueryStoreRawStartInsideAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    /// <param name="held">The connection the caller holds and reads on next, or null when it holds none (#13136). A probe that broke it opens it
+    /// again, and throws its own error when that fails.</param>
+    private async Task<DateTime?> QueryStoreRawStartInsideAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken, Npgsql.NpgsqlConnection? held = null)
     {
         if (!QueryStoreIntervalWide.StartIsOlderThanRaw(startUtc))
         {
@@ -1478,7 +1489,7 @@ public sealed partial class ViewerDataService
 
         try
         {
-            return await GetQueryStoreWindowFloorAsync(serverId, startUtc, endUtc, ViewerReadScope.Effective(cancellationToken)) is { } floor
+            return await GetQueryStoreWindowFloorAsync(held, serverId, startUtc, endUtc, ViewerReadScope.Effective(cancellationToken)) is { } floor
                 && RawWindowFloor.IsTruncated(floor, startUtc)
                     ? floor
                     : null;
@@ -1486,6 +1497,11 @@ public sealed partial class ViewerDataService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ViewerLogger.Warn("QueryStore", $"The probe for where raw Query Store rows start failed: {ex.Message}");
+            if (held is not null && !await TimescaleSupport.ReopenBrokenConnectionAsync(held, logger: null, ViewerReadScope.Effective(cancellationToken)))
+            {
+                throw;
+            }
+
             return null;
         }
     }
@@ -1493,7 +1509,7 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// Query-Store comparison, Lite's <c>GetQueryStoreComparisonAsync</c> ported to Postgres. The join pairs <c>COALESCE</c> with
     /// <c>IS NULL</c> so a NULL key and an empty-string key stay apart (#5420).
-    /// $1 server_id, $2/$3 current window, $4/$5 baseline window (naive UTC).
+    /// $1 server_id, $2/$3 current window, $4/$5 baseline window (naive UTC, half-open by interval start, #13342).
     /// </summary>
     public static readonly string QueryStoreComparisonSql = $$"""
         WITH deduped_current AS (
@@ -1526,7 +1542,11 @@ public sealed partial class ViewerDataService
                 ) AS rn
             FROM query_store_stats
             WHERE server_id = $1
-            AND   collection_time > $2 AND collection_time <= $3
+            /* #13342: intervals by their start, so each counts whole in one window. The collection bounds are chunk exclusion. */
+            AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} >= $2
+            AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} < $3
+            AND   collection_time >= $2 - {{QueryStoreClockAhead.CollectionFloorSql}}
+            AND   collection_time <= $3 + {{QueryStoreIntervalWide.FinishedCollectionCeilingSql}}
             AND   ($6::text[] IS NULL OR database_name = ANY($6))
             /*SELFKEY:stats*/
         ),
@@ -1549,7 +1569,11 @@ public sealed partial class ViewerDataService
                 ) AS rn
             FROM query_store_stats
             WHERE server_id = $1
-            AND   collection_time > $4 AND collection_time <= $5
+            /* #13342: intervals by their start, so each counts whole in one window. The collection bounds are chunk exclusion. */
+            AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} >= $4
+            AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} < $5
+            AND   collection_time >= $4 - {{QueryStoreClockAhead.CollectionFloorSql}}
+            AND   collection_time <= $5 + {{QueryStoreIntervalWide.FinishedCollectionCeilingSql}}
             AND   ($6::text[] IS NULL OR database_name = ANY($6))
             /*SELFKEY:stats*/
         ),
@@ -1575,6 +1599,7 @@ public sealed partial class ViewerDataService
             FROM deduped_current qs
             WHERE qs.rn = 1
             AND   qs.execution_count > 0
+            /*TAG:hash:qs.query_hash*/
             GROUP BY qs.database_name, qs.query_hash, qs.query_id
         ),
         baseline_ids AS (
@@ -1587,24 +1612,25 @@ public sealed partial class ViewerDataService
             FROM deduped_baseline qs
             WHERE qs.rn = 1
             AND   qs.execution_count > 0
+            /*TAG:hash:qs.query_hash*/
             GROUP BY qs.database_name, qs.query_hash, qs.query_id
         ),
         top_current AS (
             SELECT database_name, query_hash
             FROM current_ids
             GROUP BY database_name, query_hash
-            /* #11493: query_hash and database_name break a tie on the count, so two statements equal at the cut of 100 are kept in one order
+            /* #11493: query_hash and database_name break a tie on the count, so two statements equal at the cut are kept in one order
                on every read, and the table read and the raw read keep the same ones. */
-            ORDER BY SUM(exec_count) DESC, query_hash, database_name
+            ORDER BY SUM(exec_count) DESC, query_hash COLLATE "C" NULLS FIRST, database_name COLLATE "C" NULLS FIRST
             LIMIT 100
         ),
         top_baseline AS (
             SELECT database_name, query_hash
             FROM baseline_ids
             GROUP BY database_name, query_hash
-            /* #11493: query_hash and database_name break a tie on the count, so two statements equal at the cut of 100 are kept in one order
+            /* #11493: query_hash and database_name break a tie on the count, so two statements equal at the cut are kept in one order
                on every read, and the table read and the raw read keep the same ones. */
-            ORDER BY SUM(exec_count) DESC, query_hash, database_name
+            ORDER BY SUM(exec_count) DESC, query_hash COLLATE "C" NULLS FIRST, database_name COLLATE "C" NULLS FIRST
             LIMIT 100
         ),
         top_hashes AS (
@@ -1684,18 +1710,15 @@ public sealed partial class ViewerDataService
           AND COALESCE(c.query_hash, '') = COALESCE(b.query_hash, '')
           AND (c.database_name IS NULL) = (b.database_name IS NULL)
           AND (c.query_hash IS NULL) = (b.query_hash IS NULL)
-        /* #6665: the monitor's own statement is left out of the comparison by the shared read-side predicate. It is applied to the
-           text the comparison resolved, after the top-100 cut, so a statement that ranks in the top 100 costs the grid one row. */
-        WHERE {{QueryStoreSelfStatement.NotSelfOfText("COALESCE(c.query_text, b.query_text)")}}
         """;
 
     /// <summary>
-    /// #11493: <see cref="QueryStoreComparisonSql"/> with the named windows read from <c>query_store_interval_wide</c>. An interval
-    /// open at a window's end has a table row collected after it, so a second arm re-dedupes those from raw, within the edge margin
-    /// (<see cref="QueryStoreIntervalWide.EdgeMarginFor"/>). Where raw has aged out, a third arm keeps the table row (#11347).
+    /// #11493: <see cref="QueryStoreComparisonSql"/> with the named windows read from <c>query_store_interval_wide</c>, one row per interval. Both
+    /// statements count the intervals that start in a window with their last snapshot. The spans are <see cref="ComparisonWideWindowCte"/>'s.
     /// </summary>
     internal static string QueryStoreComparisonTableSql(
-        bool currentWide, TimeSpan currentEdgeMargin, bool baselineWide, TimeSpan baselineEdgeMargin)
+        bool currentWide, TimeSpan currentEdgeMargin, bool baselineWide, TimeSpan baselineEdgeMargin,
+        TimeSpan? currentSplitSpan = null, TimeSpan? baselineSplitSpan = null)
     {
         var dev = QueryStoreComparisonSql;
         var currentAt = dev.IndexOf("deduped_current AS (", StringComparison.Ordinal);
@@ -1709,97 +1732,136 @@ public sealed partial class ViewerDataService
         var rawCurrent = dev[currentAt..baselineAt].TrimEnd().TrimEnd(',');
         var rawBaseline = dev[baselineAt..topAt].TrimEnd().TrimEnd(',');
         return "WITH "
-            + (currentWide ? ComparisonWideWindowCte("deduped_current", "$2", "$3", currentEdgeMargin) : rawCurrent)
+            + (currentWide ? ComparisonWideWindowCte("deduped_current", "$2", "$3", currentEdgeMargin, currentSplitSpan) : rawCurrent)
             + ",\n        "
-            + (baselineWide ? ComparisonWideWindowCte("deduped_baseline", "$4", "$5", baselineEdgeMargin) : rawBaseline)
+            + (baselineWide ? ComparisonWideWindowCte("deduped_baseline", "$4", "$5", baselineEdgeMargin, baselineSplitSpan) : rawBaseline)
             + ",\n        "
             + dev[topAt..];
     }
 
-    private static string ComparisonWideWindowCte(string name, string lo, string hi, TimeSpan edgeMargin, IReadOnlyList<(string Time, string Start)>? firstArmTimes = null)
+    /// <summary>One window's rows from the interval table, whose row of a finished interval is its last snapshot. <paramref name="firstArmTimes"/>: the
+    /// collection ranges the hourly rollup leaves (<see cref="QueryStoreComparisonHourlySql"/>), null for the whole window. <paramref name="splitSpan"/>: the server's
+    /// longest interval, which reads the rows with an interval start apart with narrow bounds (#13853). Null reads all rows in one arm, for a store without
+    /// <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/>.</summary>
+    private static string ComparisonWideWindowCte(
+        string name, string lo, string hi, TimeSpan edgeMargin, TimeSpan? splitSpan = null, IReadOnlyList<(string Time, string Start, string? End)>? firstArmTimes = null)
     {
         var margin = QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin);
         var upperSlack = QueryStoreIntervalWide.FirstExecUpperSlackSql;
-        var probeSlack = QueryStoreIntervalWide.AsOfProbeClockSlackSql;
         const string select = "database_name, query_id, query_hash, query_text, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, 1 AS rn";
-        const string key = "query_id, plan_id, runtime_stats_interval_id, first_execution_time, database_name, execution_type_desc, replica_role";
 
         /* The table is aliased query_store_stats so the self-statement key test (QueryStoreSelfStatement.WithComparisonKeyTest), which names
            that relation, applies to this arm unchanged.
-           #11493: the window's raw reach is asked once (QueryStoreAsOfSplit.ReachesTheEnd, the as-of reads' own test, #11347). Raw holds a
-           snapshot of the server in the margin before the end: the second arm rebuilds the open interval from it, and the third arm stays
-           out. Raw holds none (raw has aged past the end, as a baseline of a week ago is on a store whose raw keeps four days): the second
-           arm has nothing to read, so the third keeps the table row of each interval open at the end, as QueryStoreAsOfSplit.LateCte does.
-           Without it the window loses its last interval while the current window, whose raw still reaches its end, keeps its own, and
-           every row's delta leans one way. The reach test gates both arms, so they never both answer for one interval. */
-        var reach = PerformanceMonitor.Darling.Analysis.QueryStoreAsOfSplit.ReachesTheEnd("query_store_stats", "$1", hi);
-
-        /* #11493: the first arm is one SELECT over (lo, hi] by collection_time, or, when the hourly rollup answers whole hours of the window
-           (QueryStoreComparisonHourlySql), one SELECT per range the rollup leaves. Every one keeps the window's upper first_execution_time
-           bound (hi + slack), the clock-ahead trade of QueryStoreIntervalWide.FirstExecUpperSlack, and takes its OWN start minus the margin as
-           the lower bound. No row has first_execution_time <= collection_time - margin (#11207, QueryStoreIntervalWide.PurgeEdgeMargin), and
-           every row of a range is collected after the range's start, so a range's own lower bound drops nothing the window's would keep, the
-           same argument the window's lo - margin rests on. A short edge range at the window's start or end then walks the btree for its own
-           hour, not for the window's whole first-execution span. The rollup admits rows with first_execution_time >= hour - PurgeEdgeMargin
-           (QueryStoreComposeStamp.BuildCmpHourSql), so a rollup hour and a range for the same hour answer for the same rows. */
-        string FirstArm(string time, string start) => $"""
+           #13342: the window is placed by the interval's start. No row has first_execution_time <= collection_time - margin (#11207), and a range's
+           rows are collected after the range's start, so a range's own start less the margin is its first-execution floor and drops nothing. A short
+           range then walks the btree for its own hours, not for the window's (#11493). */
+        string Rows(string? time, string placed, string lowest, string highest) => $"""
             SELECT {select}
                 FROM query_store_interval_wide AS query_store_stats
                 WHERE server_id = $1
-                AND   {time}
-                AND   first_execution_time >= {start} - {margin}
-                AND   first_execution_time <= {hi} + {upperSlack}
+                AND   {placed} >= {lo}
+                AND   {placed} < {hi}
+                AND   {time ?? "TRUE"}
+                AND   {lowest}
+                AND   first_execution_time <= {hi} + {highest}
                 AND   ($6::text[] IS NULL OR database_name = ANY($6))
                 /*SELFKEY:stats*/
             """;
-        var times = firstArmTimes ?? [($"collection_time > {lo} AND collection_time <= {hi}", lo)];
-        var firstArms = string.Join("\n                UNION ALL\n                (\n                    ", times.Select((t, i) => i == 0 ? FirstArm(t.Time, t.Start) : FirstArm(t.Time, t.Start) + "\n                )"));
+
+        string Arm(string? time, string start, string? end)
+        {
+            /* #13853: a range that ends before the window's end reads no row that ran later than its last collection, with the slack for a server
+               clock that runs ahead. The first range then does not walk the window. */
+            time = end is null ? time : $"{time} AND first_execution_time < {end} + {upperSlack}";
+            var floor = $"first_execution_time >= {start} - {margin}";
+            if (splitSpan is not { } span)
+            {
+                return Rows(time, QueryStoreIntervalWide.IntervalStartExpressionSql, floor, upperSlack);
+            }
+
+            /* #13853: a first execution is not before its interval's start, so the rows that have one need no margin for the collection time.
+               A row without a start is placed by its collection time and keeps both wide bounds. */
+            var started = $"interval_start_time_utc IS NOT NULL AND first_execution_time >= {lo} - {QueryStoreIntervalWide.IntervalStartSlackSql}";
+            return Rows(time, "interval_start_time_utc", start == lo ? started : $"{started} AND {floor}", QueryStoreIntervalWide.FinishedFirstExecMarginSql(span))
+                + "\n                UNION ALL\n                "
+                + Rows(time, "collection_time", $"interval_start_time_utc IS NULL AND {floor}", upperSlack);
+        }
+
+        var arms = firstArmTimes is null
+            ? Arm(null, lo, null)
+            : string.Join("\n                UNION ALL\n                (\n                    ", firstArmTimes.Select((t, i) => i == 0 ? Arm(t.Time, t.Start, t.End) : Arm(t.Time, t.Start, t.End) + "\n                )"));
         return $$"""
-            {{name}}_reach AS MATERIALIZED (SELECT {{reach}} AS ok),
             {{name}} AS (
-                {{firstArms}}
-                UNION ALL
-                (
-                    SELECT {{select}}
-                    FROM query_store_interval_wide AS query_store_stats
-                    WHERE server_id = $1
-                    AND   collection_time > {{hi}}
-                    AND   first_execution_time > {{hi}} - {{margin}}
-                    AND   first_execution_time <= {{hi}}
-                    AND   NOT (SELECT ok FROM {{name}}_reach)
-                    AND   ($6::text[] IS NULL OR database_name = ANY($6))
-                    /*SELFKEY:stats*/
-                )
-                UNION ALL
-                (
-                    SELECT DISTINCT ON ({{key}}) {{select}}
-                    FROM query_store_stats
-                    WHERE server_id = $1
-                    AND   collection_time > {{lo}} AND collection_time <= {{hi}}
-                    AND   collection_time > {{hi}} - {{margin}} - {{probeSlack}}
-                    AND   (SELECT ok FROM {{name}}_reach)
-                    AND   ($6::text[] IS NULL OR database_name = ANY($6))
-                    /*SELFKEY:stats*/
-                    AND   EXISTS
-                    (
-                        SELECT 1
-                        FROM query_store_interval_wide AS w
-                        WHERE w.server_id = $1
-                        AND   w.collection_time > {{hi}}
-                        AND   w.first_execution_time > {{hi}} - {{margin}}
-                        AND   w.first_execution_time <= {{hi}} + {{upperSlack}}
-                        AND   w.query_id = query_store_stats.query_id
-                        AND   w.plan_id = query_store_stats.plan_id
-                        AND   w.first_execution_time = query_store_stats.first_execution_time
-                        AND   w.database_name IS NOT DISTINCT FROM query_store_stats.database_name
-                        AND   w.execution_type_desc IS NOT DISTINCT FROM query_store_stats.execution_type_desc
-                        AND   w.replica_role IS NOT DISTINCT FROM query_store_stats.replica_role
-                        AND   w.runtime_stats_interval_id IS NOT DISTINCT FROM query_store_stats.runtime_stats_interval_id
-                    )
-                    ORDER BY {{key}}, collection_time DESC, execution_count DESC
-                )
+                {{arms}}
             )
             """;
+    }
+
+    /// <summary>The databases' place in the comparison statements: $6.</summary>
+    private const int ComparisonDatabasesParameter = 6;
+
+    /// <summary>#13342: the window of finished intervals a Query Store comparison of a picked range covers.</summary>
+    public Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> ResolveFinishedQueryStoreWindowAsync(
+        int serverId, DateTime start, DateTime end, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken = default)
+        => ResolveFinishedQueryStoreWindowAsync(serverId, start, end, shiftDays: 0, databaseNames, cancellationToken);
+
+    /// <summary>The same window for a comparison with the range <paramref name="shiftDays"/> days before it, whose interval length can be another one (#13437).</summary>
+    public async Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> ResolveFinishedQueryStoreWindowAsync(
+        int serverId, DateTime start, DateTime end, int shiftDays, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+        return await QueryStoreFinishedIntervalReader.ResolveAsync(
+            connection, serverId, start, end, shiftDays, databaseNames, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+    }
+
+    /// <summary>
+    /// #13437: the comparison over a window of finished intervals. The databases that are not compared leave before the rows are ranked, and each group of
+    /// <see cref="PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window.Late"/> is read over its own window. Every row carries the lengths of the windows it was read over.
+    /// </summary>
+    public async Task<List<QueryStatsComparisonItem>> GetFinishedQueryStoreComparisonAsync(
+        int serverId, PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window window, Func<DateTime, DateTime, (DateTime From, DateTime To)> baselineOf,
+        IReadOnlyList<string>? databaseNames, Action<DateTime>? rawStartsAt, CancellationToken cancellationToken, Action<Task<DateTime?>>? baselineDataStart = null,
+        QueryTagFilter? tags = null)
+    {
+        var items = new List<QueryStatsComparisonItem>();
+        async Task ReadAsync(DateTime start, DateTime end, DatabaseFilter databases)
+        {
+            var (from, to) = baselineOf(start, end);
+            var rows = await GetQueryStoreComparisonAsync(serverId, start, end, from, to, databases.Names, rawStartsAt, cancellationToken, baselineDataStart, databases.ExcludedNames, window, tags);
+            ComparisonItemBase.StampWindows(rows, start, end, from, to);
+            items.AddRange(rows);
+            /* The banner's notes are about the window most rows were read over. */
+            (rawStartsAt, baselineDataStart) = (null, null);
+        }
+
+        if (DatabaseFilter.Of(databaseNames).Without(window.Excluded) is { } compared)
+        {
+            await ReadAsync(window.Start, window.End, compared);
+        }
+
+        foreach (var group in window.Late)
+        {
+            await ReadAsync(group.Start, group.End, DatabaseFilter.Of(group.Databases));
+        }
+
+        return items;
+    }
+
+    /// <summary>#13437: where the intervals counted in a baseline start, for a baseline whose raw rows start inside it. A server that was collected before
+    /// the baseline keeps the start of its rows, and one too close to the baseline's start to report (<see cref="RawWindowFloor.IsTruncated"/>) is none.</summary>
+    private async Task<DateTime?> ReadCountedFromAsync(
+        int serverId, Task<DateTime?> floor, DateTime baselineStart, PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window? finished,
+        IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
+    {
+        if (await floor is not { } collected || collected <= baselineStart || finished is not { } window)
+        {
+            return await floor;
+        }
+
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+        var (began, first) = await QueryStoreFinishedIntervalReader.CountedFromAsync(
+            connection, serverId, collected, baselineStart, window, databaseNames, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        return began ? first : RawWindowFloor.IsTruncated(collected, baselineStart) ? collected : null;
     }
 
     /// <summary>The comparison for a caller that does not show where raw starts.</summary>
@@ -1812,44 +1874,70 @@ public sealed partial class ViewerDataService
         => GetQueryStoreComparisonAsync(serverId, currentStart, currentEnd, baselineStart, baselineEnd, databaseNames, rawStartsAt: null, cancellationToken);
 
     /// <summary>Query-Store current-vs-baseline comparison rows (shared .Ui item; delta % + NEW/GONE badges).
-    /// <paramref name="rawStartsAt"/> gets raw's start when raw answers windows it holds only part of (#13010).</summary>
+    /// <paramref name="rawStartsAt"/> gets raw's start when raw answers windows it holds only part of (#13010). <paramref name="baselineDataStart"/>
+    /// gets where the data of the source that answers the baseline starts (#13201). <paramref name="excludedDatabases"/> leave both windows before
+    /// the top 100 are picked (#13437), and <paramref name="finished"/> is the window when the comparison is over finished intervals. <paramref name="tags"/> cuts both windows before that pick too (#13522).</summary>
     public async Task<List<QueryStatsComparisonItem>> GetQueryStoreComparisonAsync(
         int serverId,
         DateTime currentStart, DateTime currentEnd,
         DateTime baselineStart, DateTime baselineEnd,
         IReadOnlyList<string>? databaseNames,
         Action<DateTime>? rawStartsAt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<Task<DateTime?>>? baselineDataStart = null,
+        IReadOnlyList<string>? excludedDatabases = null,
+        PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window? finished = null,
+        QueryTagFilter? tags = null)
     {
+        /* #13136: the table read below needs the version while this method holds its connection, and the lookup leases one of its own. */
+        _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
         await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
-        /* #7730: the key table's test ahead of each window's top-100 cut once its backfill has run; the tail's text test stays for the
-           marker texts of a store the backfill has not reached. */
+        /* #7730: the key table's test ahead of each window's top-100 cut once its backfill has run; ReadTopComparisonRowsAsync
+           leaves out the marker texts of a store the backfill has not reached. */
         var keyTestReady = await QueryStoreSelfKeys.ReadyAsync(connection, null, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
 
         /* #11493: the interval table first, for each window the gate lets it serve. Null is "read raw": the gate said no for both windows, or
            the table read failed. */
         var fromTable = await TryGetQueryStoreComparisonFromTableAsync(
-            connection, serverId, currentStart, currentEnd, baselineStart, baselineEnd, databaseNames, keyTestReady, cancellationToken);
+            connection, serverId, currentStart, currentEnd, baselineStart, baselineEnd, databaseNames, keyTestReady, cancellationToken, baselineDataStart, excludedDatabases, finished, tags);
         if (fromTable is not null)
         {
             return fromTable;
         }
 
-        if (rawStartsAt is not null
+        var firstStart = currentStart < baselineStart ? currentStart : baselineStart;
+        DateTime? rawStart = null;
+        if ((rawStartsAt is not null || baselineDataStart is not null)
             && await QueryStoreRawStartInsideAsync(
-                serverId, currentStart < baselineStart ? currentStart : baselineStart, currentEnd > baselineEnd ? currentEnd : baselineEnd, cancellationToken) is { } rawStart)
+                serverId, firstStart, currentEnd > baselineEnd ? currentEnd : baselineEnd, cancellationToken, connection) is { } insideStart)
         {
-            rawStartsAt(rawStart);
+            rawStart = insideStart;
+            rawStartsAt?.Invoke(insideStart);
+        }
+
+        /* #13201: the probe above asks nothing for a start within raw's retention, where a server added later still holds only a part. */
+        if (baselineDataStart is not null)
+        {
+            HandOver(baselineDataStart, ReadCountedFromAsync(serverId, QueryStoreIntervalWide.StartIsOlderThanRaw(firstStart)
+                ? Task.FromResult(rawStart)
+                : GetQueryStoreWindowFloorAsync(serverId, baselineStart, baselineEnd, ViewerReadScope.Effective(cancellationToken)), baselineStart, finished, databaseNames, ViewerReadScope.Effective(cancellationToken)));
         }
 
         var comparisonSql = keyTestReady
             ? QueryStoreSelfStatement.WithComparisonKeyTest(QueryStoreComparisonSql)
             : QueryStoreComparisonSql;
-        await using var command = new Npgsql.NpgsqlCommand(comparisonSql, connection);
+        var excluded = DatabaseFilter.Excluding(excludedDatabases);
+        comparisonSql = QueryTagReadJoin.Apply(excluded.Apply(comparisonSql, ComparisonDatabasesParameter), serverId, tags);
+        /* A server clock that runs ahead moves the statement's collection floor for this transaction (#10959). */
+        await using var transaction = await connection.BeginTransactionAsync(ViewerReadScope.Effective(cancellationToken));
+        await QueryStoreClockAhead.ApplyAsync(connection, transaction, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+        await using var command = new Npgsql.NpgsqlCommand(comparisonSql, connection, transaction);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddComparisonParameters(command, serverId, currentStart, currentEnd, baselineStart, baselineEnd);
-        command.Parameters.Add(DatabaseFilterParameter(databaseNames));
-        return await ReadComparisonRowsAsync(command, cancellationToken);
+        command.Parameters.Add(excluded.ExcludedNames.Count > 0 ? excluded.ExcludeParameter() : DatabaseFilterParameter(databaseNames));
+        var rows = await ReadTopComparisonRowsAsync(command, cancellationToken);
+        await transaction.CommitAsync(ViewerReadScope.Effective(cancellationToken));
+        return rows;
     }
 
     /// <summary>
@@ -1861,7 +1949,9 @@ public sealed partial class ViewerDataService
     internal async Task<List<QueryStatsComparisonItem>?> TryGetQueryStoreComparisonFromTableAsync(
         Npgsql.NpgsqlConnection connection, int serverId,
         DateTime currentStart, DateTime currentEnd, DateTime baselineStart, DateTime baselineEnd,
-        IReadOnlyList<string>? databaseNames, bool keyTestReady, CancellationToken cancellationToken)
+        IReadOnlyList<string>? databaseNames, bool keyTestReady, CancellationToken cancellationToken,
+        Action<Task<DateTime?>>? baselineDataStart = null, IReadOnlyList<string>? excludedDatabases = null,
+        PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window? finished = null, QueryTagFilter? tags = null)
     {
         LastComparisonTableReadFailure = null;
         try
@@ -1872,7 +1962,7 @@ public sealed partial class ViewerDataService
                 await readOnly.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            async Task<(bool Wide, DateTime ReadStart, TimeSpan Margin, string Why)> ResolveWindowAsync(DateTime start, DateTime end)
+            async Task<(bool Wide, DateTime ReadStart, TimeSpan Margin, TimeSpan Span, string Why)> ResolveWindowAsync(DateTime start, DateTime end)
             {
                 var plan = await QueryStoreIntervalWide.ResolveReadAsync(
                     connection, serverId, start, end, end, QueryStoreIntervalWide.GridWideMinWindow,
@@ -1880,17 +1970,18 @@ public sealed partial class ViewerDataService
                     cancellationToken, splitAtLiteralEnd: true, inTransaction: true);
                 if (!plan.UseTable)
                 {
+                    /* A failed decision leaves the transaction aborted, so the other window cannot be read in it: the catch below answers for both. */
                     if (plan.DecisionError is { } decisionError)
                     {
-                        await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _dataSource, [serverId], end, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(decisionError);
                     }
 
-                    return (false, start, TimeSpan.Zero, plan.DecisionFailed ? $"the source decision failed ({plan.DecisionFault})" : "the gate says raw");
+                    return (false, start, TimeSpan.Zero, TimeSpan.Zero, "the gate says raw");
                 }
 
-                var (margin, _) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
+                var (margin, span) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
                     connection, serverId, plan.ReadStart, end, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
-                return (true, plan.ReadStart, margin, "");
+                return (true, plan.ReadStart, margin, span, "");
             }
 
             var current = await ResolveWindowAsync(currentStart, currentEnd);
@@ -1901,6 +1992,17 @@ public sealed partial class ViewerDataService
                 LastComparisonTableReadFailure = $"read raw: current window: {current.Why}; baseline window: {baseline.Why}";
                 ViewerLogger.Debug("QueryStore", $"Query Store comparison: reading raw history (current window: {current.Why}; baseline window: {baseline.Why}) (#11493)");
                 return null;
+            }
+
+            /* #13201: the table's own read start is where its history of the server starts. A baseline raw answers beside it is asked on a
+               second connection, which nothing here waits for. */
+            if (baselineDataStart is not null)
+            {
+                HandOver(baselineDataStart, baseline.Wide
+                    ? Task.FromResult<DateTime?>(finished?.NextStart(baseline.ReadStart) ?? baseline.ReadStart)
+                    : ReadCountedFromAsync(
+                        serverId, GetQueryStoreWindowFloorAsync(serverId, baselineStart, baselineEnd, ViewerReadScope.Effective(cancellationToken)), baselineStart, finished, databaseNames,
+                        ViewerReadScope.Effective(cancellationToken)));
             }
 
             /* #11493: on a store with the V361 rollup, each wide window reads its whole valid hours from collect.query_store_comparison_hourly
@@ -1914,25 +2016,31 @@ public sealed partial class ViewerDataService
                 var useDaily = await ComparisonDailyTableAvailableAsync(cancellationToken);
                 if (current.Wide)
                 {
-                    currentHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, current.ReadStart, currentEnd, current.Margin, cancellationToken, useDaily);
+                    currentHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, current.ReadStart, currentEnd, current.Margin, cancellationToken, useDaily, current.Span);
                 }
 
                 if (baseline.Wide)
                 {
-                    baselineHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, baseline.ReadStart, baselineEnd, baseline.Margin, cancellationToken, useDaily);
+                    baselineHourly = await ReadComparisonHourlyPlanAsync(connection, transaction, serverId, baseline.ReadStart, baselineEnd, baseline.Margin, cancellationToken, useDaily, baseline.Span);
                 }
             }
+
+            /* #13853: without the index over the rows that have no interval start, the arm for them walks the server's whole range once more. */
+            var split = await QueryStoreBackgroundIndexes.IsBuiltAsync(
+                connection, transaction, QueryStoreBackgroundIndexes.WideNullStartFirstExec, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+            TimeSpan? currentSplit = split ? current.Span : null;
+            TimeSpan? baselineSplit = split ? baseline.Span : null;
 
             string sql;
             var hourlyParameters = new List<Npgsql.NpgsqlParameter>();
             if (currentHourly is null && baselineHourly is null)
             {
-                sql = QueryStoreComparisonTableSql(current.Wide, current.Margin, baseline.Wide, baseline.Margin);
+                sql = QueryStoreComparisonTableSql(current.Wide, current.Margin, baseline.Wide, baseline.Margin, currentSplit, baselineSplit);
             }
             else
             {
                 (sql, hourlyParameters) = QueryStoreComparisonHourlySql(
-                    current.Wide, current.Margin, currentHourly, baseline.Wide, baseline.Margin, baselineHourly);
+                    current.Wide, current.Margin, currentHourly, baseline.Wide, baseline.Margin, baselineHourly, currentSplit, baselineSplit);
             }
 
             if (keyTestReady)
@@ -1940,18 +2048,21 @@ public sealed partial class ViewerDataService
                 sql = QueryStoreSelfStatement.WithComparisonKeyTest(sql);
             }
 
+            var excluded = DatabaseFilter.Excluding(excludedDatabases);
+            sql = QueryTagReadJoin.Apply(excluded.Apply(sql, ComparisonDatabasesParameter), serverId, tags);
+
             await using var command = new Npgsql.NpgsqlCommand(sql, connection, transaction)
             {
                 CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
             };
             AddComparisonParameters(command, serverId, current.ReadStart, currentEnd, baseline.ReadStart, baselineEnd);
-            command.Parameters.Add(DatabaseFilterParameter(databaseNames));
+            command.Parameters.Add(excluded.ExcludedNames.Count > 0 ? excluded.ExcludeParameter() : DatabaseFilterParameter(databaseNames));
             foreach (var parameter in hourlyParameters)
             {
                 command.Parameters.Add(parameter);
             }
 
-            var items = await ReadComparisonRowsAsync(command, cancellationToken);
+            var items = await ReadTopComparisonRowsAsync(command, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return items;
         }
@@ -1961,9 +2072,10 @@ public sealed partial class ViewerDataService
                 ? $"{ex.GetType().Name}: {ex.Message} (SqlState {pg.SqlState})"
                 : $"{ex.GetType().Name}: {ex.Message}";
             LastComparisonTableReadFailure = failure;
-            /* #13010: the earlier end decides, because an empty side reads as queries that are new or gone. */
-            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(
-                ex, _dataSource, [serverId], currentEnd < baselineEnd ? currentEnd : baselineEnd, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+            /* #13010: the earlier end decides, because an empty side reads as queries that are new or gone. The transaction has
+               ended, and the caller still holds the connection (#13070). */
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(
+                ex, connection, aborted: null, [serverId], currentEnd < baselineEnd ? currentEnd : baselineEnd, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
             ViewerLogger.Debug("QueryStore", $"Query Store comparison: the interval-table read failed ({failure}); reading raw history (#11493)");
             return null;
         }
@@ -1974,6 +2086,17 @@ public sealed partial class ViewerDataService
     /// "read raw: ..." naming each window's reason. Null when that call read the table. Read by tests only.
     /// </summary>
     internal string? LastComparisonTableReadFailure { get; private set; }
+
+    /// <summary>#13812: the rows a comparison shows, WAITFOR shells and the monitor's own statement (#6665) left out (<see cref="ComparisonTop"/>). A second read runs in the command's own transaction.</summary>
+    private static Task<List<QueryStatsComparisonItem>> ReadTopComparisonRowsAsync(Npgsql.NpgsqlCommand command, CancellationToken cancellationToken)
+    {
+        var sql = command.CommandText;
+        return ComparisonTop.ReadAsync(candidates =>
+        {
+            command.CommandText = ComparisonTop.WithCandidates(sql, candidates);
+            return ReadComparisonRowsAsync(command, cancellationToken);
+        }, row => row.QueryText.Contains(QueryStoreSelfStatement.Marker, StringComparison.Ordinal));
+    }
 
     internal static async Task<List<QueryStatsComparisonItem>> ReadComparisonRowsAsync(Npgsql.NpgsqlCommand command, CancellationToken cancellationToken)
     {
@@ -2487,7 +2610,7 @@ public sealed partial class ViewerDataService
             {
                 if (plan.DecisionError is { } decisionError)
                 {
-                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, transaction, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
                     LogTableReadFallback("Query Store slicer", elapsed, "the source decision failed", null);
                 }
 

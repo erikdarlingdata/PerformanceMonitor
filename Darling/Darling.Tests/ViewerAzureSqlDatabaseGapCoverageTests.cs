@@ -77,6 +77,12 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
     private const string ResourceGovernorReason =
         "No viewer surface reads the Resource Governor counters, so an Azure SQL Database server has no empty grid or chart to explain.";
 
+    private const string AgentPermissionsReason =
+        "No Viewer tab reads the captures, so there is no empty grid or chart to explain.";
+
+    private const string FixedDrivesReason =
+        "The drives appear only as extra rows of a volume list, so an Azure SQL Database server has no empty grid or chart to explain.";
+
     private const string ReportServerReason =
         "No viewer surface reads the report server execution log (the Report Failure alert is its only reader), and a report server catalog never lives on an Azure SQL Database.";
 
@@ -103,6 +109,9 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
         ["dag_link_states"] = Needs(AvailabilityGroupsReason),
         ["dag_link_db_states"] = Needs(AvailabilityGroupsReason),
         ["resource_governor_stats"] = Needs(ResourceGovernorReason),
+        ["fixed_drive_stats"] = Needs(FixedDrivesReason),
+        ["agent_permission_snapshots"] = Needs(AgentPermissionsReason),
+        ["agent_activity"] = Needs(AgentPermissionsReason),
         ["ssrs_execution_log"] = Needs(ReportServerReason),
     };
 
@@ -284,7 +293,7 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
         Assert.Equal("n/a", ViewerServerTab.MemoryModelText("N/A"));
         Assert.Equal("CONVENTIONAL", ViewerServerTab.MemoryModelText("CONVENTIONAL"));
         Assert.Equal("LOCK_PAGES", ViewerServerTab.MemoryModelText("LOCK_PAGES"));
-        Assert.Equal("", ViewerServerTab.MemoryModelText(""));
+        Assert.Equal("--", ViewerServerTab.MemoryModelText(""));
     }
 
     private static string Squash(string sql) => Regex.Replace(sql, @"\s+", " ").Trim();

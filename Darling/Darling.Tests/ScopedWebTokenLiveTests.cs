@@ -464,6 +464,15 @@ public sealed class ScopedWebTokenLiveTests
         var (diskUsageDenied, _) = await Send(server, HttpMethods.Get,
             "/api/read/get_pg_disk_usage?server=operations-server", financeCookie);
         Assert.Equal(StatusCodes.Status403Forbidden, diskUsageDenied.Response.StatusCode);
+        /* #13425: the Activity tab's pg_cron Jobs panel. */
+        var (cronJobs, cronJobsBody) = await Send(server, HttpMethods.Get,
+            "/api/read/get_pg_cron_jobs?server=finance-server", financeCookie);
+        Assert.True(cronJobs.Response.StatusCode == StatusCodes.Status200OK, "get_pg_cron_jobs answered " + cronJobs.Response.StatusCode + ": " + cronJobsBody);
+        Assert.DoesNotContain("operations-server", cronJobsBody, StringComparison.Ordinal);
+        var (cronJobsDenied, cronJobsDeniedBody) = await Send(server, HttpMethods.Get,
+            "/api/read/get_pg_cron_jobs?server=operations-server", financeCookie);
+        Assert.Equal(StatusCodes.Status403Forbidden, cronJobsDenied.Response.StatusCode);
+        Assert.DoesNotContain("operations-server", cronJobsDeniedBody, StringComparison.Ordinal);
         /* #12273: the single-query read names a server and a queryid. A tag-scoped seat reads its own server's id and is refused another server's. */
         var (queryDetail, queryDetailBody) = await Send(server, HttpMethods.Get,
             "/api/read/get_pg_query_detail?server=finance-server&queryid=-4611686018427387905", financeCookie);

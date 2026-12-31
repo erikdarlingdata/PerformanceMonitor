@@ -80,6 +80,22 @@ public sealed class AdminServersRouteTests
         }
     }
 
+    [Theory]
+    [InlineData("sqlserver", "sql-01", "SQL Server")]
+    [InlineData("postgres", "pg-01", "PostgreSQL")]
+    [InlineData("aurora-postgres", "pg-01", "Aurora PostgreSQL")]
+    [InlineData("azure-postgres", "orders.postgres.database.azure.com", "Azure Database for PostgreSQL")]
+    [InlineData("azure-postgres", "orders.a1.b2.eastus.horizondb.azure.com", "Azure HorizonDB")]
+    [InlineData("cloudsql-postgres", "pg-01", "Google Cloud SQL for PostgreSQL")]
+    [InlineData("alloydb-postgres", "pg-01", "Google AlloyDB for PostgreSQL")]
+    [InlineData("something-new", "pg-01", "something-new")]
+    public void TheEngineName_NamesThePlatform_AndKeepsAnUnknownToken(string kind, string host, string expected)
+    {
+        var row = DarlingAdminServersReader.ToAdminServerRow(Config(1, "Alpha", host) with { EngineKind = kind }, Now);
+        Assert.Equal(expected, row.engine_name);
+        Assert.Equal(kind, row.engine);
+    }
+
     [Fact]
     public void TheRoutePayload_CarriesNoCredentialKey_AndTheSecretValuesNeverAppear()
     {
@@ -101,7 +117,7 @@ public sealed class AdminServersRouteTests
         /* server_id is the one key that is not a grid column (#5240): the web Edit action sends it to the by-id read and the
            edit route. It is a plain id, not a credential, and both routes check the seat before they use it. */
         Assert.Equal(
-            new[] { "added", "auth", "display_name", "engine", "freshness", "last_collected", "monthly_cost", "monthly_cost_usd", "read_only", "same_machine_as", "server_id", "server_name", "status", "version" },
+            new[] { "added", "auth", "display_name", "engine", "engine_name", "freshness", "last_collected", "monthly_cost", "monthly_cost_usd", "read_only", "same_machine_as", "server_id", "server_name", "status", "version" },
             keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
     }
 

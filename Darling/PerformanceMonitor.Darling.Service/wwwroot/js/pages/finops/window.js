@@ -25,13 +25,13 @@ const HOUR_MS = 3600000;
  * @param {string} [opts.view] the get_finops view whose own reach (catalog `view_max_hours`) is longer than the read's `max_hours`
  * @param {number} [opts.minSpanMs] a floor above one hour (a daily read)
  * @param {number} [opts.stepMs] the unit a length must be a whole number of (default one hour)
- * @param {string} [opts.label] the control's label (default "Window")
+ * @param {string} [opts.label] the control's label (default "Range")
  * @param {boolean} [opts.offerReach] add the view's reach as the longest quick choice when it is longer than the shared 30 days
  *   (Storage Growth's 90, which the page always offered as one click, #5562 review r2 L3)
  * @returns {{ node: HTMLElement, picker: object, hours: () => number }}
  */
 export function finopsWindowControl(opts) {
-  const label = opts.label || "Window";
+  const label = opts.label || "Range";
   const { picker } = pageRangePicker({
     read: "get_finops",
     spec: relativeSpec(opts.hours * HOUR_MS),

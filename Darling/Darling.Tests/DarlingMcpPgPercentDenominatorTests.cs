@@ -182,6 +182,29 @@ public sealed class DarlingMcpPgPercentDenominatorTests
         AssertShares(whole.GetProperty("waits"), "pct_of_samples", 60, 30, 10);
     }
 
+    /// <summary>#13286: the wait background workers sleep in keeps its counts, has a null share and is in no total.</summary>
+    [Fact]
+    public void TheIdleExtensionWait_HasNoShare_AndIsNotInTheReturnedTotals()
+    {
+        var idle = new DarlingPgWaitReader.PgWaitRow("Extension", "Extension", 5, 50_000, 10_000);
+        var stats = Parse(DarlingMcpPgWaitTools.BuildWaitStatsJson(
+            "srv", 24, new DarlingPgWaitReader.PgWaitStatsPage([Wait(0), Wait(1), Wait(2), idle], WindowTotal), limit: 4));
+        Assert.Equal(1_000, stats.GetProperty("returned_wait_time_ms").GetDouble());
+        Assert.Equal(100, stats.GetProperty("returned_pct_of_total").GetDouble());
+        Assert.Equal(60, stats.GetProperty("waits")[0].GetProperty("pct_of_total_wait").GetDouble());
+        Assert.Equal(JsonValueKind.Null, stats.GetProperty("waits")[3].GetProperty("pct_of_total_wait").ValueKind);
+        Assert.Equal(50_000, stats.GetProperty("waits")[3].GetProperty("total_wait_time_ms").GetDouble());
+
+        var idleSample = Sample(0) with { EventType = "Extension", Event = "Extension", SampleCount = 50_000 };
+        var sampled = Parse(DarlingMcpPgWaitSamplingTools.BuildWaitSamplingJson(
+            "srv", 24, new DarlingPgWaitSamplingReader.PgWaitSamplingPage([Sample(0), Sample(1), Sample(2), idleSample], WindowTotal), limit: 4));
+        Assert.Equal(1_000, sampled.GetProperty("returned_samples").GetInt64());
+        Assert.Equal(100, sampled.GetProperty("returned_pct_of_total").GetDouble());
+        Assert.Equal(60, sampled.GetProperty("waits")[0].GetProperty("pct_of_samples").GetDouble());
+        Assert.Equal(JsonValueKind.Null, sampled.GetProperty("waits")[3].GetProperty("pct_of_samples").ValueKind);
+        Assert.Equal(50_000, sampled.GetProperty("waits")[3].GetProperty("samples").GetInt64());
+    }
+
     /// <summary>
     /// The sentinel row must not decide anything the page reports: a reset flagged ONLY on the over-fetched
     /// row is not on the page and must not put the reset sentence in the page's note.

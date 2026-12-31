@@ -13,9 +13,11 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Darling.Tests;
+using Microsoft.AspNetCore.Http;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -137,6 +139,75 @@ public sealed class TopQueriesDetailLiveTests
         }
     }
 
+    /// <summary>#13457 and #13490: the CPU share is that of the rows the answer holds, over the time the list covers, and the web page
+    /// gets averages at full value.</summary>
+    [Fact]
+    public async Task CpuShare_CoversTheAnswersRowsAndTime_AndTheWebPageGetsFullAverages()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the live top-queries detail test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await CleanupAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        var succeeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var at = DarlingMcpTestData.Naive(DateTime.UtcNow).AddHours(-2);
+            for (var i = 0; i < 100; i++)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_text,
+                                               delta_execution_count, delta_worker_time, delta_elapsed_time, min_dop, max_dop, sample_interval_seconds)
+                      VALUES ($1,$2,$3,$4,'StackOverflow',$5,$6,1000000,$7,$7,1,2,60)",
+                    CollectionIdGenerator.Next(), at, ServerId, ServerName, "0xSHARE" + i.ToString("D3"), new string('q', 2000), (100 - i) * 4_000_000L);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name,
+                                                   object_type, sql_handle, plan_handle, delta_execution_count, delta_worker_time, delta_elapsed_time)
+                      VALUES ($1,$2,$3,$4,'StackOverflow','dbo',$5,'SQL_STORED_PROCEDURE',$6,$7,1000000,$8,$8)",
+                    CollectionIdGenerator.Next(), at, ServerId, ServerName, $"usp_{i:D3}_" + new string('n', 110), $"0xSQLH{i:D40}", $"0xPLANH{i:D40}",
+                    (100 - i) * 4_000_000L);
+            }
+
+            foreach (var (reply, key) in new[]
+            {
+                (await DarlingMcpDataTools.GetTopQueriesByCpu(postgres, ServerName, hours_back: 24, top: 100, parallel_only: true, full_text: true), "queries"),
+                (await DarlingMcpDataTools.GetTopProceduresByCpu(postgres, ServerName, hours_back: 24, top: 100), "procedures"),
+            })
+            {
+                using var answer = JsonDocument.Parse(reply);
+                var rows = answer.RootElement.GetProperty(key).EnumerateArray().ToList();
+                Assert.InRange(rows.Count, 1, 99);
+                var share = answer.RootElement.GetProperty("cpu_attribution");
+                Assert.Equal(rows.Sum(r => r.GetProperty("total_cpu_ms").GetDouble()) / 1000.0, share.GetProperty("ranked_cpu_seconds").GetDouble(), 0);
+                Assert.Contains(answer.RootElement.GetProperty("effective_start").GetString()!, share.GetProperty("note").GetString()!, StringComparison.Ordinal);
+            }
+
+            /* The lightest row: 4,000,000 us over 1,000,000 executions is 0.004 ms. */
+            foreach (var (read, key) in new[] { ("get_top_queries_by_cpu", "queries"), ("get_top_procedures_by_cpu", "procedures") })
+            {
+                var context = new DefaultHttpContext();
+                context.Request.QueryString = new QueryString($"?server={ServerName}&hours=24&top=100");
+                using var page = JsonDocument.Parse(await DarlingWebEndpoints.BuildReadDispatch()[read](context, postgres, null!));
+                var lightest = page.RootElement.GetProperty(key).EnumerateArray().Last();
+                Assert.Equal(0.004, lightest.GetProperty("avg_cpu_ms").GetDouble(), 9);
+                Assert.Equal(0.004, lightest.GetProperty("avg_elapsed_ms").GetDouble(), 9);
+            }
+
+            succeeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, succeeded, async (cleanup, cleanupCt) =>
+                await CleanupAsync(cleanup, cleanupCt));
+        }
+    }
+
     private static async Task PlantAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime at, string queryHash, long weight, bool full,
         DateTime? lastExec, DateTime? created, int minThreads, int maxThreads)
@@ -163,5 +234,5 @@ public sealed class TopQueriesDetailLiveTests
 
     private static async Task CleanupAsync(NpgsqlConnection connection, CancellationToken ct) =>
         await DarlingMcpTestData.ExecAsync(connection, ct,
-            $"DELETE FROM query_stats WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId}");
+            $"DELETE FROM query_stats WHERE server_id = {ServerId}; DELETE FROM procedure_stats WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId}");
 }

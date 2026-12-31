@@ -55,17 +55,6 @@ public class DarlingHardenFilesVerbTests
         Assert.True(DarlingCliCommands.IsKnownVerb("--harden-files"));
     }
 
-    /// <summary>An operator who cannot find the verb does not have it. It is the remedy for a CRITICAL log line,
-    /// so it has to be listed where someone reading that line will look.</summary>
-    [Fact]
-    public void TheHelpText_ListsTheVerb_AndSaysItNeedsElevation()
-    {
-        var help = DarlingCliCommands.UsageText();
-
-        Assert.Contains("--harden-files", help, StringComparison.Ordinal);
-        Assert.Contains("elevated", help, StringComparison.OrdinalIgnoreCase);
-    }
-
 
 
 

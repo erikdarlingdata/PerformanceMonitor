@@ -292,6 +292,40 @@ public sealed class FleetOverviewAzureMasterScopeLiveTests
     }
 
     /// <summary>
+    /// #13667: two waits known only from snapshots, with the same session ids, one in the separately monitored GP and one in a
+    /// database of the master's own. The master's card and its server summary count one, and the card's longest wait is that one's.
+    /// </summary>
+    [Fact]
+    public async Task ASnapshotWaitOfASeparatelyMonitoredDatabase_IsNotCountedForTheMaster()
+    {
+        var (card, summary, unscoped) = await RunAsync(async (postgres, registry, now, ct) =>
+        {
+            await using (var connection = await postgres.OpenConnectionAsync(ct))
+            {
+                await Exec(connection, "DELETE FROM blocked_process_reports WHERE server_id = $1", ct, MasterId);
+                foreach (var (db, waitMs) in new[] { ("GP", LargerWaitMs), ("Other", 5000L) })
+                {
+                    await Exec(connection,
+                        "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms) VALUES ($1, $2, $3, 's', $2, $4, 82, 90, $5)",
+                        ct, CollectionIdGenerator.Next(), now.AddMinutes(-10), MasterId, db, waitMs);
+                }
+            }
+
+            var fleet = await FleetAsync(postgres, registry, now, ct);
+            return (
+                fleet.Cards.Single(c => c.ServerId == MasterId),
+                await DarlingHealthReader.GetServerSummaryAsync(
+                    postgres, MasterId, (id, token) => DarlingWorker.AnalysisSeparatelyMonitoredDatabasesAsync(id, registry, postgres, token), null, ct),
+                await DarlingHealthReader.GetServerSummaryAsync(postgres, MasterId, null, null, ct));
+        });
+
+        Assert.Equal(2, unscoped.BlockingCount);
+        Assert.Equal(1, card.BlockingCount);
+        Assert.Equal(5000, card.MaxBlockingWaitMs);
+        Assert.Equal(1, summary.BlockingCount);
+    }
+
+    /// <summary>
     /// One engine-edition rule: a master is an Azure SQL Database only when <c>servers.sql_engine_edition</c> AND its
     /// newest <c>server_properties.engine_edition</c> are both 5. A pair that disagrees, either way round, reads the
     /// unscoped 6 / 2 through the service's own resolver, as the fleet card and the Viewer do.
@@ -466,6 +500,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = $3
         var ids = string.Join(", ", AllIds);
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM blocked_process_reports WHERE server_id IN ({ids}); " +
+            $"DELETE FROM dmv_blocking_snapshots WHERE server_id IN ({ids}); " +
             $"DELETE FROM deadlocks WHERE server_id IN ({ids}); " +
             $"DELETE FROM server_properties WHERE server_id IN ({ids}); " +
             $"DELETE FROM servers WHERE server_id IN ({ids});", connection);

@@ -1180,7 +1180,7 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
             var (says, never) = isScaled ? (scaled, hedge) : (hedge, scaled);
             if (ownPair)
             {
-                Assert.True(actual.Size.Contains("of its MaxSizeInBytes of 1,048,576 MB", StringComparison.Ordinal), $"{server} size: {actual.Size}");
+                Assert.True(actual.Size.Contains("of its own max size of 1,048,576 MB", StringComparison.Ordinal), $"{server} size: {actual.Size}");
                 Assert.False(actual.Size.Contains("scaled", StringComparison.Ordinal), $"{server} size: {actual.Size}");
             }
             else
@@ -1257,7 +1257,7 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
             }
             else
             {
-                Assert.True(ownPair == size.Sentence.Contains("MaxSizeInBytes", StringComparison.Ordinal), $"{server} size: {size.Sentence}");
+                Assert.True(ownPair == size.Sentence.Contains("own max size", StringComparison.Ordinal), $"{server} size: {size.Sentence}");
                 Assert.DoesNotContain(result.Assumptions, a => a.Key == "database_size_objective_unverified");
             }
         }
@@ -1293,7 +1293,7 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
 
         var pg = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(PostgresServerName), PostgresServerName, AsOf, HoursBack, cancellationToken: ct);
         Assert.Equal(DarlingSqlLimitsReader.StatusNotCollected, pg.Status);
-        Assert.StartsWith($"{PostgresServerName} runs {MonitoredEngineKind.DescribeEngineKind("postgres")}.", pg.Reason, StringComparison.Ordinal);
+        Assert.StartsWith($"{PostgresServerName} runs {MonitoredEngineKind.DescribeEngineKind("postgres")},", pg.Reason, StringComparison.Ordinal);
         Assert.Contains("permanent engine capability gap", pg.Reason, StringComparison.Ordinal);
         Assert.Null(pg.Edition);
         Assert.Null(pg.ToRequest(1.6, true, 30));

@@ -13,6 +13,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service;
@@ -27,23 +28,25 @@ public static partial class DarlingCliCommands
     /// one not yet added. Exactly one of the two is set.</summary>
     internal sealed record GrantScriptArgs(
         string? ServerName, string? Host, string? Auth, string? Username, string? ServiceAccount, bool FinOps, bool Azure, bool Rds, string? ConfigPath,
-        IReadOnlyList<string>? ColumnStatsDatabases = null);
+        IReadOnlyList<string>? ColumnStatsDatabases = null, bool CloudSql = false);
 
     /// <summary>The grammar <c>--grant-script</c> prints when its arguments are wrong. Pure ASCII.</summary>
     public static string GrantScriptUsageText() =>
         "Usage:" + Environment.NewLine +
-        "  --grant-script <server-name> [--finops] [--azure] [--rds] [--column-stats-databases <db>]... [--service-account <account>] [--config <path>]" + Environment.NewLine +
+        "  --grant-script <server-name> [--finops] [--azure] [--rds] [--cloudsql] [--column-stats-databases <db>]... [--service-account <account>] [--config <path>]" + Environment.NewLine +
         "      Print the T-SQL that creates the monitoring login and grants what Darling needs, for a server this install monitors." + Environment.NewLine +
         "      The principal follows the server entry: its SQL login, or for Windows authentication the account the service runs as." + Environment.NewLine +
-        "  --grant-script --host <host> [--auth sql|integrated|windows|serviceprincipal|managedidentity] [--username <login>] [--finops] [--azure] [--rds] [--service-account <account>]" + Environment.NewLine +
+        "  --grant-script --host <host> [--auth sql|integrated|windows|serviceprincipal|managedidentity] [--username <login>] [--finops] [--azure] [--rds] [--cloudsql] [--service-account <account>]" + Environment.NewLine +
         "      The same for a host not yet added. Connects to no monitored server. Without --auth the default is integrated on Windows or with --service-account, and sql otherwise on Linux and in a container." + Environment.NewLine +
         "  --column-stats-databases adds database-level SELECT, only in the databases you list, for the optional column_stats collector (column selectivity)." + Environment.NewLine +
         "      One database per option, repeated for each: the value is taken whole, so a name with a comma or a space works (quote it)." + Environment.NewLine +
         "  --finops adds the per-database grants the FinOps Index Analysis tab needs. --azure (implied by a *.database.windows.net host)" + Environment.NewLine +
         "  prints the Azure SQL Database form: a contained user and database-scoped grants." + Environment.NewLine +
         "  --rds (implied by a *.rds.amazonaws.com host) prints the Amazon RDS for SQL Server form: no CONNECT ANY DATABASE, ALTER SETTINGS or" + Environment.NewLine +
-        "  refused msdb grants, and a CREATE USER in each current user database. Run it as the RDS master user. --service-account names the account the service" + Environment.NewLine +
-        "  runs as when it is a domain account or a gMSA and this machine cannot tell. Run any other output as a sysadmin; it is safe to run twice." + Environment.NewLine +
+        "  refused msdb grants, and a CREATE USER in each current user database. Run it as the RDS master user." + Environment.NewLine +
+        "  --cloudsql (implied by a *.sql.goog host) prints the Google Cloud SQL for SQL Server form: the grants Cloud SQL allows, and a CREATE USER" + Environment.NewLine +
+        "  in each current user database. Give it when you connect by IP address. Run it as the sqlserver login." + Environment.NewLine +
+        "  --service-account names the account the service runs as when it is a domain account or a gMSA and this machine cannot tell. Run any other output as a sysadmin; it is safe to run twice." + Environment.NewLine +
         "The script never holds a password: a SQL login gets a placeholder to replace.";
 
     /// <summary>The <c>--auth</c> word as the registry stores it: lower case, with "windows" (the word <c>--add-server</c> takes) read as "integrated".</summary>
@@ -61,7 +64,7 @@ public static partial class DarlingCliCommands
         errorMessage = null;
         string? name = null, host = null, auth = null, username = null, serviceAccount = null, configPath = null;
         List<string>? columnStatsDatabases = null;
-        bool finOps = false, azure = false, rds = false;
+        bool finOps = false, azure = false, rds = false, cloudSql = false;
         for (var i = 0; i < rest.Length; i++)
         {
             var arg = rest[i];
@@ -75,6 +78,9 @@ public static partial class DarlingCliCommands
                     continue;
                 case "--rds":
                     rds = true;
+                    continue;
+                case "--cloudsql":
+                    cloudSql = true;
                     continue;
                 case "--host" or "--auth" or "--username" or "--service-account" or "--config" or "--column-stats-databases":
                     if (i + 1 >= rest.Length || rest[i + 1].StartsWith("--", StringComparison.Ordinal))
@@ -142,6 +148,12 @@ public static partial class DarlingCliCommands
             return false;
         }
 
+        if (cloudSql && (rds || azure))
+        {
+            errorMessage = "--cloudsql cannot be used with --rds or --azure.";
+            return false;
+        }
+
         if (auth is not null and not ("sql" or "integrated" or "serviceprincipal" or "managedidentity"))
         {
             errorMessage = $"--auth must be sql, integrated (or windows), serviceprincipal or managedidentity; got '{auth}'.";
@@ -154,7 +166,7 @@ public static partial class DarlingCliCommands
             return false;
         }
 
-        parsed = new GrantScriptArgs(name, host, auth, username, serviceAccount, finOps, azure, rds, configPath, columnStatsDatabases);
+        parsed = new GrantScriptArgs(name, host, auth, username, serviceAccount, finOps, azure, rds, configPath, columnStatsDatabases, cloudSql);
         return true;
     }
 
@@ -187,6 +199,7 @@ public static partial class DarlingCliCommands
 
         string host, label;
         string? auth, username;
+        var storedCloudSql = false;
         if (args!.ServerName is { } typed)
         {
             DarlingConfig config;
@@ -227,6 +240,8 @@ public static partial class DarlingCliCommands
             label = server.DisplayName;
             auth = server.Auth;
             username = server.Username;
+            storedCloudSql = !args.Rds && !args.Azure && !args.CloudSql
+                && await ReadStoredCloudSqlAsync(config, server.ServerId, cancellationToken);
         }
         else
         {
@@ -250,8 +265,36 @@ public static partial class DarlingCliCommands
             domainName ?? Environment.UserDomainName,
             ServiceNotOnThisMachine: serviceAccount is null);
         var azure = args.Azure || MonitoringGrantScript.IsAzureSqlDatabaseHost(host);
-        var rds = args.Rds || MonitoringGrantScript.IsAwsRdsHost(host);
-        output.Write(MonitoringGrantScript.Build(MonitoringGrantScript.ChoosePrincipal(inputs), args.FinOps, azure, label, awsRds: rds, columnStatsDatabases: args.ColumnStatsDatabases));
+        var platform = MonitoringGrantScript.PlatformFor(host, args.Rds, args.CloudSql || storedCloudSql);
+        output.Write(MonitoringGrantScript.Build(MonitoringGrantScript.ChoosePrincipal(inputs), args.FinOps, azure, label, platform: platform, columnStatsDatabases: args.ColumnStatsDatabases));
         return 0;
+    }
+
+    /// <summary>#13192: whether the service's last connect found this server to be Google Cloud SQL. False when the store cannot say
+    /// (no store, a server never connected, a store not yet upgraded): <c>--cloudsql</c> asks for that form.</summary>
+    private static async Task<bool> ReadStoredCloudSqlAsync(DarlingConfig config, int serverId, CancellationToken cancellationToken)
+    {
+        if (!TryBuildStoreConnectionString(config.Postgres, out var connectionString, out _) || string.IsNullOrWhiteSpace(connectionString))
+        {
+            return false;
+        }
+
+        try
+        {
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(
+                DarlingStoreConnection.PinSessionTimeZoneUtc(
+                    DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
+            await connection.OpenAsync(cancellationToken);
+            await using var command = new NpgsqlCommand("SELECT is_cloud_sql FROM servers WHERE server_id = $1", connection)
+            {
+                CommandTimeout = ServiceCommandDeadlines.CliStoreReadSeconds,
+            };
+            command.Parameters.AddWithValue(serverId);
+            return await command.ExecuteScalarAsync(cancellationToken) is true;
+        }
+        catch (NpgsqlException)
+        {
+            return false;
+        }
     }
 }

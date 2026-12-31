@@ -67,7 +67,7 @@ public partial class ServerTab : UserControl
         var union = new List<string>(names);
         foreach (var sel in _selectedDatabases)
         {
-            if (!union.Contains(sel, StringComparer.OrdinalIgnoreCase))
+            if (!union.Contains(sel, StringComparer.Ordinal))
             {
                 union.Add(sel);
             }
@@ -176,6 +176,7 @@ public partial class ServerTab : UserControl
         _server.ViewFilterDatabases = _selectedDatabases.ToList();
         PersistServerRequested?.Invoke(_server);
 
+        ShowPickedChoice();
         await RefreshAllDataAsync(Helpers.LoadStarter.Refresh);
     }
 }

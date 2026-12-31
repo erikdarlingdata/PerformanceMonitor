@@ -381,6 +381,7 @@ public sealed class DarlingMcpThresholdOverrideTools
             {
                 await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
                 var inputs = await StoreConfigProvider.ReadRouteScopeInputsAsync(connection, null, cancellationToken);
+                await connection.CloseAsync(); // #13139: the names read takes its own connection
                 var names = new System.Collections.Generic.Dictionary<int, string>();
                 await using (var command = postgres.CreateCommand("SELECT id, name FROM config.server_tags"))
                 {

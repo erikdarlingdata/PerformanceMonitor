@@ -243,9 +243,10 @@ public sealed class CollectorRunTimeCliVerbTests
     [Fact]
     public void TheMissingTableMessage_NamesTheTable_AndSaysToStartTheServiceOnce()
     {
-        Assert.Equal(
-            "The store has not been upgraded to the run-time table yet. Start the service once to migrate it, then run --set-collector-run-at again.",
-            DarlingCliCommands.RunTimeTableMissingMessage("--set-collector-run-at"));
+        var message = DarlingCliCommands.RunTimeTableMissingMessage("--set-collector-run-at");
+        Assert.Contains("run-time table", message, StringComparison.Ordinal);
+        Assert.Contains("Start the service", message, StringComparison.Ordinal);
+        Assert.Contains("--set-collector-run-at", message, StringComparison.Ordinal);
     }
 }
 

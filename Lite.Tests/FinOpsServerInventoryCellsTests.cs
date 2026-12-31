@@ -127,11 +127,11 @@ public sealed class FinOpsServerInventoryCellsTests : IDisposable
                 found.Add($"the sampled server's Status cell has the tooltip \"{sampledTip}\" beside a verdict");
             }
 
-            /* Idle DBs keeps its dash for a server with no query-stats coverage. */
+            /* Idle DBs keeps its dashes for a server with no query-stats coverage. */
             var idle = CellText(grid, unsampledRow, "Idle DBs");
-            if (idle != "-")
+            if (idle != "--")
             {
-                found.Add($"the unsampled server's Idle DBs cell reads \"{idle}\", not \"-\"");
+                found.Add($"the unsampled server's Idle DBs cell reads \"{idle}\", not \"--\"");
             }
 
             return found;

@@ -47,6 +47,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
            the viewport is shorter, instead of clipping the last lane under the window with no scrollbar. */
         LanesGrid.MinHeight = LanesGrid.RowDefinitions.Sum(r => r.MinHeight);
         BackCaptions();
+        ColorSeriesNames();
         /* No Unloaded → Dispose() handler: WPF fires Unloaded for transient
            reasons (tab virtualization, layout rebuilds) and Dispose() clears
            the crosshair manager's lane list, permanently breaking the crosshair
@@ -223,11 +224,16 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             var blockingBaselineTask = BandsFor(MetricNames.BlockingPerMinute);
 
             /* #11847: each lane is drawn when its own reads return (and its band's read, which it is drawn with), so the CPU lane no
-               longer waits for the total-waits lane. Lite's refresh takes no cancellation token yet (a second refresh is refused while
-               one runs), so nothing here can be superseded. */
-            var cancel = System.Threading.CancellationToken.None;
-            void LogFetchFailed(Exception ex) => AppLogger.Info("CorrelatedLanes", $"Data fetch failed: {ex.Message}");
-            void LogComparisonFailed(Exception ex) => AppLogger.Info("CorrelatedLanes", $"Comparison fetch failed: {ex.Message}");
+               longer waits for the total-waits lane. #13886: a read stopped by a newer request or a hidden tab is no failed lane, so it
+               draws nothing and logs nothing. */
+            var cancel = ReadScope.Current;
+            void LogFailed(string what, Exception ex)
+            {
+                if (!cancel.IsCancellationRequested) AppLogger.Info("CorrelatedLanes", $"{what} fetch failed: {ex.Message}");
+            }
+
+            void LogFetchFailed(Exception ex) => LogFailed("Data", ex);
+            void LogComparisonFailed(Exception ex) => LogFailed("Comparison", ex);
 
             /* #11847: a lane drawn before the final sync is held to its own axis window, with the data start (#7386) applied, so the lane
                does not sit on an autoscaled axis until the slowest lane returns. SyncXAxes below sets the one shared start. */
@@ -410,6 +416,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             }
 
             await Task.WhenAll(cpuPaint, waitPaint, blockingPaint, memoryPaint, fileIoPaint, ghostPaints);
+            if (cancel.IsCancellationRequested) return null;
             afterComparison?.Invoke();
 
             /* VLines must be re-attached before SyncXAxes so they're part of
@@ -500,8 +507,33 @@ public partial class CorrelatedTimelineLanesControl : UserControl
         var watched = await Task.Run(async () => collectorName is null
             ? await LiteBlockingLaneDataStart.JudgeAsync(_dataService!, _serverId, startUtc, endUtc, zone, overRows: false)
             : await _dataService!.JudgeWatchedRangeAsync(_serverId, collectorName, startUtc, endUtc, t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss")));
+        var sentence = watched?.Sentence;
+        if (sentence is null && collectorName is null && !cancel.IsCancellationRequested)
+            sentence = await BlockingLaneLossSentenceAsync(EmptySentence(chart), startUtc, endUtc, zone);
         if (!cancel.IsCancellationRequested)
-            ShowUnwatchedLane(chart, watched?.Sentence);
+            ShowUnwatchedLane(chart, sentence);
+    }
+
+    /// <summary>The empty blocking lane's sentence when either capture session it draws lost events, else null. A failed read is logged, and the other session's loss still shows (#14176).</summary>
+    private async Task<string?> BlockingLaneLossSentenceAsync(string ownText, DateTime startUtc, DateTime endUtc, TimeZoneInfo zone)
+    {
+        var loss = RingBufferLossAnswer.Combine(await ReadAsync("blocked_process_report"), await ReadAsync("deadlocks"));
+        return loss is { } window
+            ? RingBufferLossAnswer.EmptyText(ownText, window, t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"))
+            : null;
+
+        async Task<RingBufferLossNote.LossWindow?> ReadAsync(string collectorName)
+        {
+            try
+            {
+                return await Task.Run(() => _dataService!.GetLossRunsInWindowAsync(_serverId, collectorName, startUtc, endUtc));
+            }
+            catch (Exception ex) when (!ReadScope.IsCancelled)
+            {
+                AppLogger.Warn("CorrelatedLanes", $"The blocking lane's {collectorName} lost-events read failed: {ex.Message}");
+                return null;
+            }
+        }
     }
 
     internal void UpdateBlockingLane(List<(double Time, double Value)> blockingData,
@@ -888,7 +920,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     /// <summary>The sentence an empty lane shows, the one the other charts use.</summary>
     private string EmptySentence(ScottPlot.WPF.WpfPlot chart) => $"No {LaneName(chart)} data in this window";
 
-    /// <summary>The empty lanes whose range was not watched, with the whole sentence each one shows (#13021).</summary>
+    /// <summary>The empty lanes whose range was not watched or lost events, with the whole sentence each one shows (#13021).</summary>
     private readonly Dictionary<ScottPlot.WPF.WpfPlot, (ScottPlot.Plottables.Annotation Note, string Sentence)> _unwatchedLanes = [];
 
     /// <summary>Puts <paramref name="unwatched"/> in place of the lane's empty sentence. Null keeps the empty sentence (#13021).</summary>
@@ -898,7 +930,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             return;
 
         note.LabelFontSize = UnwatchedFontSize;
-        _unwatchedLanes[chart] = (note, unwatched);
+        _unwatchedLanes[chart] = (note, CollectorWords.InWords(unwatched));
         WrapUnwatchedLane(chart);
     }
 
@@ -964,6 +996,23 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             caption.Background = brush;
             caption.Padding = new Thickness(4, 0, 4, 0);
         }
+    }
+
+    /// <summary>#12805: a two-series lane has no legend, so each name in its caption takes its series' own color.</summary>
+    private void ColorSeriesNames()
+    {
+        CpuCaptionSql.Foreground = SeriesBrush("SqlCpu");
+        CpuCaptionTotal.Foreground = SeriesBrush("TotalCpu");
+        BlockingCaptionBlocking.Foreground = SeriesBrush("Blocking");
+        BlockingCaptionDeadlocks.Foreground = SeriesBrush("Deadlocks");
+    }
+
+    private static System.Windows.Media.SolidColorBrush SeriesBrush(string series)
+    {
+        var c = ScottPlot.Color.FromHex(ChartPalette.SeriesColor(series));
+        var brush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(c.R, c.G, c.B));
+        brush.Freeze();
+        return brush;
     }
 
     /// <summary>#8162: the height a lane that shows no X labels keeps under its plot: its tick marks.</summary>

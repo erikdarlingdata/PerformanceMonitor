@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const [jsDir, scenario] = process.argv.slice(-2);
 
@@ -33,6 +34,7 @@ class FakeNode {
   get parentNode() { return this.parent; }
   closest(tag) { for (let n = this; n; n = n.parent) if (n.tag === tag) return n; return null; }
   get firstChild() { return this.children[0] || null; }
+  get lastChild() { return this.children[this.children.length - 1] || null; }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
   set textContent(v) { this._text = String(v); this.children = []; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
@@ -41,6 +43,13 @@ class FakeNode {
     if (c.parent) c.parent.children = c.parent.children.filter((x) => x !== c);
     c.parent = this;
     this.children.push(c);
+    return c;
+  }
+  insertBefore(c, ref) {
+    if (c.parent) c.parent.children = c.parent.children.filter((x) => x !== c);
+    c.parent = this;
+    const i = ref ? this.children.indexOf(ref) : -1;
+    this.children.splice(i < 0 ? this.children.length : i, 0, c);
     return c;
   }
   removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parent = null; }
@@ -63,8 +72,14 @@ const SNAPSHOTS = [
   { collection_time: "2026-10-21T12:02:00.0000000", row_count: 2 },
   { collection_time: "2026-10-21T12:01:00.0000000", row_count: 1 },
 ];
+/* A request over a day old, one at the counter's largest value, and one under a day. */
+const ELAPSED = [
+  { elapsed_time_formatted: "01  02:03:04.005" },
+  { elapsed_time_formatted: null, elapsed_time_note: "a long sentence about the counter" },
+  { elapsed_time_formatted: "00:05:12.345" },
+];
 const rowsAt = (time, n) =>
-  Array.from({ length: n }, (_, i) => ({ collection_time: time, session_id: 50 + i, database_name: "db1", status: "running", query_text: "select " + i }));
+  Array.from({ length: n }, (_, i) => ({ collection_time: time, session_id: 50 + i, database_name: "db1", status: "running", query_text: "select " + i, has_query_plan: true, ...ELAPSED[i] }));
 
 const asks = [];
 const answerFor = (name, q) => {
@@ -76,14 +91,20 @@ const answerFor = (name, q) => {
     return { __status: 400, status: "invalid", message: "hours_back value '" + q.get("hours") + "' exceeds maximum of 168 hours (7 days). Use a smaller value." };
   }
   if (q.get("snapshots_only") === "true") {
+    if (scenario.startsWith("range")) return { status: "empty", message: "No snapshot to list.", hints: { snapshot_incomplete: "RANGE-MISSED db9" } };
     if (scenario === "listEmpty") return { status: "empty", message: "No active query snapshots found in the requested time range." };
-    return { server: "a", hours_back: 1, total_snapshot_times: 3, snapshot_times_returned: 3, truncated: false, snapshots: SNAPSHOTS };
+    return { server: "a", hours_back: 1, total_snapshot_times: 3, snapshot_times_returned: 3, truncated: false, snapshots: SNAPSHOTS, ...(scenario === "incomplete" ? { snapshot_incomplete: "LIST-MISSED db9" } : {}) };
   }
   const one = q.get("collection_time");
   if (one) {
     const hit = SNAPSHOTS.find((s) => s.collection_time === one);
-    return { server: "a", hours_back: 1, collection_time: one, queries: rowsAt(one, hit ? hit.row_count : 0) };
+    return { server: "a", hours_back: 1, collection_time: one, queries: rowsAt(one, hit ? hit.row_count : 0), ...(scenario === "incomplete" ? { snapshot_incomplete: "ROWS-MISSED db9" } : {}) };
   }
+  /* Longer than the page shows of a tool's own message, so the page words the answer itself. */
+  const long = "The tool's own long sentence. " + "It goes on. ".repeat(40);
+  if (scenario === "rangeUnavailable") return { status: "unavailable", message: long, hints: { snapshot_incomplete: "RANGE-MISSED db9" } };
+  if (scenario === "rangeEmpty") return { status: "empty", message: long, hints: { snapshot_incomplete: "RANGE-MISSED db9", window_truncated: false } };
+  if (scenario === "rangeRows") return { server: "a", hours_back: 1, queries: rowsAt(SNAPSHOTS[0].collection_time, 1), snapshot_incomplete: "RANGE-MISSED db9" };
   return { server: "a", hours_back: 1, queries: SNAPSHOTS.flatMap((s) => rowsAt(s.collection_time, s.row_count)) };
 };
 globalThis.fetch = async (url) => {
@@ -111,7 +132,7 @@ try {
 }
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
-const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0)); };
+const flush = async () => { await turns(25); };
 const draw = async () => {
   const tab = modules.tabs.SERVER_TABS.find((t) => t.id === "queries");
   const root = new FakeNode("main");
@@ -122,6 +143,10 @@ const draw = async () => {
 const cardOf = (root) =>
   all(root).find((n) => n.className && /\bpanel\b/.test(n.className) && all(n).some((c) => c.tag === "h3" && c.textContent.startsWith("Active Queries"))) || null;
 const selectOf = (root) => all(root).find((n) => n.tag === "select" && n.attrs["aria-label"] === "Snapshot") || null;
+const cellsUnder = (card, label) => {
+  const at = all(card).filter((n) => n.tag === "th").findIndex((n) => n.textContent.startsWith(label));
+  return all(card).filter((n) => n.tag === "tr" && n.children[0]?.tag === "td").map((tr) => tr.children[at].textContent);
+};
 const report = (root) => {
   const select = selectOf(root);
   const card = cardOf(root);
@@ -131,6 +156,8 @@ const report = (root) => {
     options: select ? all(select).filter((n) => n.tag === "option").map((o) => ({ value: o.attrs.value, label: o.textContent })) : [],
     selected: select ? select.value : null,
     subtitle: card ? card.textContent : "",
+    headers: card ? all(card).filter((n) => n.tag === "th").map((n) => n.textContent) : [],
+    elapsed: card ? cellsUnder(card, "Elapsed") : [],
     asks: asks.splice(0),
   };
 };
@@ -142,7 +169,7 @@ const choose = async (root, value) => {
 };
 
 const out = {};
-if (scenario === "default" || scenario === "listEmpty" || scenario === "kept") {
+if (scenario === "default" || scenario === "incomplete" || scenario === "listEmpty" || scenario.startsWith("range") || scenario === "kept") {
   out.first = report(await draw());
 } else if (scenario === "pick") {
   const root = await draw();
@@ -162,6 +189,16 @@ if (scenario === "default" || scenario === "listEmpty" || scenario === "kept") {
   out.again = report(await draw());
 } else if (scenario === "wait") {
   modules.util.setQueryWaitFilter("a", "PAGEIOLATCH_SH");
-  out.first = report(await draw());
+  const root = await draw();
+  out.first = report(root);
+  await choose(root, "latest");
+  out.latest = report(root);
+} else if (scenario === "waitHeldPick") {
+  /* #13394: the wait's link names no time, so the snapshot picked before the click is still held. */
+  modules.util.setQueryWaitFilter("a", "PAGEIOLATCH_SH");
+  modules.snap.setSnapshotPick("a", "2026-10-21T11:30:00.0000000");
+  out.unlisted = report(await draw());
+  modules.snap.setSnapshotPick("a", SNAPSHOTS[1].collection_time);
+  out.listed = report(await draw());
 }
 console.log(JSON.stringify(out));

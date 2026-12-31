@@ -43,7 +43,10 @@ public partial class QueryStoreHistoryWindow : Window
     private readonly DataGridFilterManager<ViewerQueryStoreHistoryRow> _filterManager;
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
-    private System.Threading.CancellationTokenSource? _actualPlanCts;
+    private BackgroundCancelSource? _actualPlanCts;
+
+    /// <summary>View Plan's read of one stored plan, the store's unless a test sets it.</summary>
+    internal Func<long, Task<string?>> ReadPlanText { get; set; }
 
     public QueryStoreHistoryWindow(
         ViewerDataService dataService, int serverId, string serverName, string databaseName, long queryId, long planId,
@@ -59,6 +62,7 @@ public partial class QueryStoreHistoryWindow : Window
         _serverName = serverName;
         _databaseName = databaseName;
         _queryId = queryId;
+        ReadPlanText = id => _dataService.GetQueryStorePlanTextAsync(_serverId, _databaseName, _queryId, id);
         _planId = planId;
         _queryText = queryText;
         _startUtc = startUtc;
@@ -95,15 +99,15 @@ public partial class QueryStoreHistoryWindow : Window
                 var planCount = _historyData.Select(r => r.PlanId).Distinct().Count();
                 var first = ViewerTimeHelper.FormatForDisplay(_historyData.First().CollectionTime, "MM/dd HH:mm");
                 var last = ViewerTimeHelper.FormatForDisplay(_historyData.Last().CollectionTime, "MM/dd HH:mm");
-                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)} | " +
-                                   $"Total Executions: {totalExec:N0} | " +
+                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)}, " +
+                                   $"Total Executions: {totalExec:N0}, " +
                                    (planCount > 1 ? $"{planCount} different plans" : "Single plan");
             }
             else
             {
                 /* #13021: a range the collector did not watch says so. A start older than raw can read the interval table. */
-                SummaryText.Text = await _dataService.EmptyRangeClaimAsync(_serverId, "query_store", _startUtc, _endUtc, readRaw: !QueryStoreIntervalWide.StartIsOlderThanRaw(_startUtc))
-                    ?? "No history data found for this query in the selected time range.";
+                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await _dataService.EmptyRangeClaimAsync(_serverId, "query_store", _startUtc, _endUtc, readRaw: !QueryStoreIntervalWide.StartIsOlderThanRaw(_startUtc))
+                    ?? "No history data found for this query in this window.");
             }
 
             /* #13010: raw answered a range it holds only part of. */
@@ -230,9 +234,12 @@ public partial class QueryStoreHistoryWindow : Window
         try
         {
             var plan = await _dataService.GetQueryStorePlanTextAsync(_serverId, _databaseName, _queryId, rowPlanId);
+            /* A closed window shows no dialog (#13503, #13834). */
+            if (this.IsGone()) return;
+
             if (string.IsNullOrEmpty(plan))
             {
-                MessageBox.Show(this, "No Query Store plan was captured in the collected data for this plan ID.",
+                MessageBox.Show(this, "No plan stored for this plan ID.",
                     "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
@@ -242,6 +249,8 @@ public partial class QueryStoreHistoryWindow : Window
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show(this, $"Could not read this Query Store plan from the store: {ex.Message}. If this repeats, check the Viewer log (sidebar: View Log).", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -263,18 +272,25 @@ public partial class QueryStoreHistoryWindow : Window
         string? planXml;
         try
         {
-            planXml = await _dataService.GetQueryStorePlanTextAsync(_serverId, _databaseName, _queryId, planId);
+            planXml = await ReadPlanText(planId);
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show(this, $"Could not read this Query Store plan from the store: {ex.Message}. If this repeats, check the Viewer log (sidebar: View Log).", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        if (this.IsGone())
+        {
             return;
         }
 
         if (string.IsNullOrEmpty(planXml))
         {
             InAppMessage.Show(this, "No Plan Available",
-                "No Query Store plan was captured in the collected data for this plan ID.");
+                "No plan stored for this plan ID.");
             return;
         }
 
@@ -289,12 +305,18 @@ public partial class QueryStoreHistoryWindow : Window
         catch (Exception ex)
         {
             viewer.Cleanup();
+            if (this.IsGone()) return;
             MessageBox.Show(this, $"Failed to load the execution plan:\n\n{ex.Message}",
                 "Plan Load Error", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
-        var window = GraphViewerWindow.ShowGraph(this, viewer, label);
+        if (GraphViewerWindow.ShowGraph(this, viewer, label) is not { } window)
+        {
+            viewer.Cleanup();
+            return;
+        }
+
         window.Closed += (_, _) => viewer.Cleanup();
     }
 
@@ -311,7 +333,7 @@ public partial class QueryStoreHistoryWindow : Window
         var label = $"Actual Plan - QS {_queryId}/{planId}";
 
         _actualPlanCts?.Dispose();
-        _actualPlanCts = new System.Threading.CancellationTokenSource();
+        _actualPlanCts = new BackgroundCancelSource();
 
         var capture = await ViewerActualPlanFlow.RequestActualPlanAsync(
             this, _dataService, _serverId, _serverName, _databaseName, _queryText,

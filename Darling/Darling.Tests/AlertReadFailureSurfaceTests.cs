@@ -984,6 +984,7 @@ public sealed class AlertReadFailureSurfaceTests
         ["Could not save the High CPU incident's opening instant"] = "a write (#7085): the opened-at instant a restart bounds its seed with; a failed save costs the restart bound (the seed then reads unbounded, as for a legacy incident) and never the opening page",
         ["The tempdb file read for the TempDB Space context failed for {Server}: {Message}"] = "#8882: a footnote read that runs only when the TempDB Space alert is about to fire, after the condition was read and counted; a failure leaves the alert context as it was",
         ["Could not save what the {Metric} alert fired for"] = "a write (#8884): the newest restart or dump instant the Instance Restarted and Memory Dumps alerts fired for; the record was read and counted before the alert was judged, and a dropped save costs only a repeat page for that one event after a restart, never a missed one",
+        ["The Agent Alert Fired mark could not be deleted"] = "a write (#14043): deletes the stored mark while the alert is off, and the next pass tries again",
         ["Report Failure could not read its last fire for server {Key}; starting from the lookback"] = "bookkeeping about an alert (the Report Failure seed read from the alert history); a failure falls back to the lookback window and costs at most one repeat announcement after a restart, never a missed one",
         ["Alert resolution callback failed"] = "the delivery path",
         ["Connection-change self-alert delivery failed"] = "the delivery path",
@@ -2050,8 +2051,7 @@ public sealed class AlertReadFailureSurfaceTests
     [Fact]
     public void EveryAlertEvaluationPass_RecordsItselfInTheDenominator()
     {
-        /* (file, the member that IS the pass). Named rather than derived, like AlertPassCommandTimeoutTests'
-           own entry points: "is a pass" is a claim about dispatch that no pattern over source expresses. The
+        /* (file, the member that IS the pass). Named rather than derived: "is a pass" is a claim about dispatch that no pattern over source expresses. The
            count assertion below is what makes the list safe. */
         var passEntryPoints = new[]
         {
@@ -2359,7 +2359,7 @@ public sealed class AlertReadFailureSurfaceTests
         }
 
         /* Plus the two composed values, which are not on the record. */
-        Assert.Contains("finding = alertReadFinding", block, StringComparison.Ordinal);
+        Assert.Contains("finding = AlertReadFailureCounter.FormatFinding(alertReads)", block, StringComparison.Ordinal);
         Assert.Contains("note = AlertReadFailureCounter.WindowNote", block, StringComparison.Ordinal);
     }
 
@@ -2632,7 +2632,7 @@ public sealed class AlertReadFailureSurfaceTests
     private static string ExtractAlertReadBlock(string source)
     {
         var stripped = CSharpSourceWalker.StripCommentsAndStrings(source);
-        var at = stripped.IndexOf("alert_read_health = new", StringComparison.Ordinal);
+        var at = stripped.IndexOf("AlertReadHealthBlock(AlertReadFailureCounter.Reading", StringComparison.Ordinal);
         Assert.True(at > 0, "the tool no longer builds an alert_read_health block");
 
         var open = stripped.IndexOf('{', at);

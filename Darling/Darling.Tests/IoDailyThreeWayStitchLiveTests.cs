@@ -41,7 +41,7 @@ public sealed class IoDailyThreeWayStitchLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the #10226 three-way stitch test.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
@@ -52,7 +52,7 @@ public sealed class IoDailyThreeWayStitchLiveTests
             Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "The #10226 three-way stitch test needs TimescaleDB on DARLING_TEST_PG.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
@@ -105,7 +105,7 @@ public sealed class IoDailyThreeWayStitchLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the #11787 io tier floor test.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
@@ -116,7 +116,7 @@ public sealed class IoDailyThreeWayStitchLiveTests
             Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "The #11787 io tier floor test needs TimescaleDB on DARLING_TEST_PG.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
@@ -337,7 +337,7 @@ VALUES ($1, $2, $3, $4, 'db', $5, $6, 1000, 1000, 10, 3600)", connection);
         Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "The #11247 daily count tests need TimescaleDB on DARLING_TEST_PG.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
@@ -457,11 +457,5 @@ VALUES ($1, $2, $3, $4, 'db', $5, $6, 1000, 1000, 10, 3600)", connection);
     {
         await using var command = new NpgsqlCommand(sql, connection);
         return Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
-    }
-
-    private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(ct);
     }
 }

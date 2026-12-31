@@ -15,7 +15,8 @@ namespace PerformanceMonitor.Analysis;
 /// <summary>
 /// <c>pg_write</c>: checkpoint / WAL pressure. <c>PG_CHECKPOINT_PRESSURE</c> grades the requested-vs-timed checkpoint ratio, as a rate.
 ///
-/// <para>A requested checkpoint means WAL reached <c>max_wal_size</c> first, but the finding share is not an engine line, so the fact
+/// <para>WAL that reaches <c>max_wal_size</c>, a <c>CHECKPOINT</c> statement and a base backup each request a
+/// checkpoint, and the counters do not say which. The finding share is not an engine line, so the fact
 /// carries <c>threshold_lineage = 0</c>. One-minute counters cannot resolve the <c>checkpoint_warning</c> spacing, so it is not a
 /// bar.</para>
 ///
@@ -152,7 +153,7 @@ public static partial class PgTargetScorer
                 [
                     new AmplifierDefinition
                     {
-                        Description = "PG_CHECKPOINT_PRESSURE co-fires, requested checkpoints dominate: WAL is reaching max_wal_size before checkpoint_timeout",
+                        Description = "PG_CHECKPOINT_PRESSURE co-fires: requested checkpoints dominate",
                         /* unmeasured: KnobCoFireBoost (see the constant) — 0.4 × 1.25 = 0.5, the D5 line. */
                         Boost = KnobCoFireBoost,
                         Predicate = facts => facts.TryGetValue(PgTargetFactKeys.CheckpointPressure, out var pressure) && pressure.BaseSeverity > 0,
@@ -164,7 +165,7 @@ public static partial class PgTargetScorer
                 [
                     new AmplifierDefinition
                     {
-                        Description = "max_wal_size at the shipped default: the checkpoint ceiling was never sized for this WAL rate",
+                        Description = "max_wal_size is at the shipped default",
                         /* unmeasured: CheckpointCauseBoost (see the constant). */
                         Boost = CheckpointCauseBoost,
                         Predicate = facts => facts.TryGetValue(PgTargetFactKeys.ConfigMaxWalSize, out var knob) && knob.BaseSeverity > 0,
@@ -183,17 +184,58 @@ public static partial class PgTargetScorer
                 [
                     new AmplifierDefinition
                     {
-                        Description = "The LWLock waits on the same SLRU (Subtrans or MultiXact) fired in the wait samples: the cache misses are costing sessions time, not only reads",
+                        Description = "The LWLock waits on the same SLRU (Subtrans or MultiXact) are heavy in the window: the cache misses are costing sessions time, not only reads",
                         /* unmeasured: SlruWaitBoost (see the constant). */
                         Boost = SlruWaitBoost,
-                        Predicate = facts => facts.Any(kv => kv.Key.StartsWith(PgTargetFactKeys.WaitKeyPrefix, StringComparison.Ordinal)
-                            && kv.Value.BaseSeverity > 0
-                            && (kv.Key.Contains("SUBTRANS", StringComparison.Ordinal) || kv.Key.Contains("MULTIXACT", StringComparison.Ordinal))),
+                        Predicate = SlruWaitFired,
                     },
                 ];
 
             default:
                 return [];
         }
+    }
+
+    /// <summary>The watched SLRUs with an LWLock wait of their own: the metadata prefix of the miss fact, and the start of the wait event's
+    /// name without underscores (SubtransBuffer, SubtransSLRU, SubtransControlLock, multixact_offset).</summary>
+    private static readonly (string Prefix, string Event)[] s_slruWaits =
+    [
+        ("subtrans", "subtrans"),
+        ("multixact_member", "multixactmember"),
+        ("multixact_offset", "multixactoffset"),
+    ];
+
+    /// <summary>The cache an LWLock wait event is on, as the miss fact's metadata prefix, or null for any other event.</summary>
+    public static string? SlruWaitCache(string? waitEvent)
+    {
+        if (waitEvent is null) return null;
+        var name = waitEvent.Replace("_", "", StringComparison.Ordinal);
+        foreach (var (prefix, start) in s_slruWaits)
+            if (name.StartsWith(start, StringComparison.OrdinalIgnoreCase)) return prefix;
+        return null;
+    }
+
+    /// <summary>Metadata key on the LWLock rollup: the fraction of observed time sessions waited on one SLRU's locks (#13483).</summary>
+    public static string SlruWaitFractionKey(string prefix) => "slru_" + prefix + "_wait_fraction";
+
+    /// <summary>Metadata key on the LWLock rollup: the waits (samples, on a sampled profile) behind <see cref="SlruWaitFractionKey"/>.</summary>
+    public static string SlruWaitCountKey(string prefix) => "slru_" + prefix + "_wait_count";
+
+    /// <summary>True when a cache over the miss bar also has LWLock waits over the bar of a single named wait event.</summary>
+    internal static bool SlruWaitFired(IReadOnlyDictionary<string, Fact> facts)
+    {
+        if (!facts.TryGetValue(PgTargetFactKeys.SlruMiss, out var miss)
+            || !facts.TryGetValue(PgTargetFactKeys.WaitKey("LWLock", null), out var waits))
+            return false;
+
+        var minimumCount = waits.Metadata.GetValueOrDefault(WaitIsSampledKey) > 0 ? WaitSampledMinimumSamples : 0;
+        foreach (var (prefix, _) in s_slruWaits)
+        {
+            if (miss.Metadata.GetValueOrDefault(prefix + "_read_pct") >= SlruMissPercentConcerning
+                && waits.Metadata.GetValueOrDefault(SlruWaitFractionKey(prefix)) >= WaitStandoutConcerning
+                && waits.Metadata.GetValueOrDefault(SlruWaitCountKey(prefix)) >= minimumCount)
+                return true;
+        }
+        return false;
     }
 }

@@ -56,7 +56,7 @@ public sealed class FinOpsStorageGrowthViewTests
     {
         var tail = McpToolGuideTests.Served("get_finops").Tail;
         Assert.NotNull(tail);
-        foreach (var fact in new[] { "24 (the default) means 30 days", "from 7 to 90", "at most 12 objects", "is refused above 20", "up to 50 rows", "up to 30 rows", "[mb, band]", "log1p(mb)", "not UTC", "object_name without database_name", "limit below 20, or a window over 30 days (at most 12 objects)", "understated when the store holds less history than the window" })
+        foreach (var fact in new[] { "24 (the default) means 30 days", "from 7 to 90", "at most 12 objects", "is refused above 20", "up to 50 rows", "up to 30 rows", "[mb, band]", "log1p(mb)", "not UTC", "object_name without database_name", "limit below 20, or a window over 30 days (at most 12 objects)", "divided by the days between the two" })
             Assert.Contains(fact, tail, StringComparison.Ordinal);
     }
 
@@ -125,11 +125,11 @@ public sealed class FinOpsStorageGrowthViewTests
     }
 
     [Fact]
-    public void OrderDatabases_NullsLast_InBothGrowthKeys_ThenName_FromAReversedInput()
+    public void OrderDatabases_NullsLast_InBothGrowthKeys_ThenSize_ThenName_FromAReversedInput()
     {
-        var input = new[] { Db("z", null, null), Db("a", 5m, 1m), Db("b", 5m, 1m), Db("c", 5m, null), Db("d", 5m, 9m), Db("e", -3m, 0m), Db("y", null, 4m) };
+        var input = new[] { Db("z", null, null), Db("a", 5m, 1m), Db("b", 5m, 1m), Db("c", 5m, null), Db("d", 5m, 9m), Db("e", -3m, 0m), Db("y", null, 4m), Db("big", 5m, 1m) with { CurrentSizeMb = 1_000_000m } };
         var ordered = DarlingMcpFinOpsTools.OrderStorageGrowthDatabases(input.Reverse()).Select(r => r.DatabaseName).ToArray();
-        Assert.Equal(new[] { "d", "a", "b", "c", "e", "y", "z" }, ordered);
+        Assert.Equal(new[] { "d", "big", "a", "b", "c", "e", "y", "z" }, ordered);
     }
 
     [Fact]
@@ -149,11 +149,11 @@ public sealed class FinOpsStorageGrowthViewTests
     }
 
     [Fact]
-    public void RankObjects_CountsNullGrowthAsZero_ThenKeyOrdinal_AndCutsAtLimit()
+    public void RankObjects_CountsNullGrowthAsZero_ThenTheReadsOrder_AndCutsAtLimit()
     {
         ObjectSizeGrowthDto O(string t, decimal? g) => new("dbo", t, 1m, 1m, 1, 1, g, null, null);
-        var (ranked, truncated) = DarlingMcpFinOpsTools.RankStorageGrowthObjects(new[] { O("d", -2m), O("c", null), O("b", 0m), O("a", 7m) }.Reverse().ToList(), 3);
-        Assert.Equal(new[] { "a", "b", "c" }, ranked.Select(o => o.TableName).ToArray());
+        var (ranked, truncated) = DarlingMcpFinOpsTools.RankStorageGrowthObjects(new[] { O("d", -2m), O("c", null), O("b", 0m), O("a", 7m) }, 3);
+        Assert.Equal(new[] { "a", "c", "b" }, ranked.Select(o => o.TableName).ToArray());
         Assert.True(truncated);
     }
 
@@ -208,6 +208,18 @@ public sealed class FinOpsStorageGrowthViewTests
         Assert.Equal(0, FinOpsHeatmapBuilder.MatrixLogBands(Matrix(3, 99), 8)[0, 0]);
     }
 
+    /// <summary>#13906, #13954: the count says when the read left tables out, and the sentence names both snapshots or is not there.</summary>
+    [Fact]
+    public void ObjectLevelWords_SayTheCapAndTheSnapshotsCompared()
+    {
+        Assert.Equal(["", "1 object", "20 objects", "Top 20 of 21 objects by growth"], new[] { (0, 0), (1, 1), (20, 20), (20, 21) }.Select(n => ObjectGrowthText.Count(n.Item1, n.Item2)).ToArray());
+
+        var (from, to) = (new DateTime(2026, 9, 1, 6, 0, 0), new DateTime(2026, 9, 30, 6, 0, 0));
+        static string Day(DateTime at) => at.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal("Growth is measured from 2026-09-01 to 2026-09-30.", ObjectGrowthText.Span(from, to, Day));
+        Assert.Equal("", ObjectGrowthText.Span(null, to, Day));
+    }
+
     [Fact]
     public void WorstCase_EveryLevelSerialisesUnder32768Bytes()
     {
@@ -217,7 +229,7 @@ public sealed class FinOpsStorageGrowthViewTests
 
         var objs = Enumerable.Range(0, 20).Select(i => new ObjectSizeGrowthDto(name, name + i.ToString("D2"), 99999999.9m, 99999999.9m, 9_999_999_999L, 99, 99999999.9m, 99999.99m, 9999.9m)).ToList();
         var samples = objs.SelectMany(o => Enumerable.Range(0, 30).Select(d => new FinOpsObjectDaySample($"{o.SchemaName}.{o.TableName}", new DateTime(2026, 9, 1).AddDays(d), 12345678.9 + d))).ToList();
-        var objectsBytes = Encoding.UTF8.GetByteCount(DarlingMcpFinOpsTools.BuildStorageGrowthObjectsPayload(new string('s', 128), 24, DarlingMcpFinOpsTools.StorageGrowthDatabaseSection(dbs, dbs[0].DatabaseName, null), objs, 21, samples, null));
+        var objectsBytes = Encoding.UTF8.GetByteCount(DarlingMcpFinOpsTools.BuildStorageGrowthObjectsPayload(new string('s', 128), 24, DarlingMcpFinOpsTools.StorageGrowthDatabaseSection(dbs, dbs[0].DatabaseName, null), objs, 21, samples, null, growthFrom: new DateTime(2026, 9, 1, 6, 5, 4), growthTo: new DateTime(2026, 9, 30, 6, 5, 4)));
 
         var ixs = Enumerable.Range(0, 60).Select(i => new IndexUsageDto(name, name, name, name + i, "NONCLUSTERED COLUMNSTORE", i, 99999999.9m, 9_999_999_999L, 9_999_999_999L, 9_999_999_999L, 9_999_999_999L, 9_999_999_999L, 9_999_999_999L, new DateTime(2026, 9, 1, 1, 2, 3), "Write-only", new DateTime(2026, 9, 1, 4, 5, 6, DateTimeKind.Utc))).ToList();
         var indexesBytes = Encoding.UTF8.GetByteCount(DarlingMcpFinOpsTools.BuildStorageGrowthIndexesPayload(new string('s', 128), 24, DarlingMcpFinOpsTools.StorageGrowthDatabaseSection(dbs, dbs[0].DatabaseName, null), ixs, null));
@@ -235,7 +247,7 @@ public sealed class FinOpsStorageGrowthViewTests
         var dbs = new List<StorageGrowthDto> { new(name, 99999999.99m, 99999999.99m, 99999999.99m, 99999999.99m, 99999999.99m, 99999999.99m, 9999.9m, true, true) };
         var objs = Enumerable.Range(0, objectCount).Select(i => new ObjectSizeGrowthDto(name, name + i.ToString("D2"), 99999999.9m, 99999999.9m, 9_999_999_999L, 99, 99999999.9m, 99999.99m, 9999.9m)).ToList();
         var samples = objs.SelectMany(o => Enumerable.Range(0, days).Select(d => new FinOpsObjectDaySample($"{o.SchemaName}.{o.TableName}", new DateTime(2026, 6, 1).AddDays(d), 12345678.9 + d))).ToList();
-        return Encoding.UTF8.GetByteCount(DarlingMcpFinOpsTools.BuildStorageGrowthObjectsPayload(new string('s', 128), 2160, DarlingMcpFinOpsTools.StorageGrowthDatabaseSection(dbs, name, null), objs, objectCount + 1, samples, null, days));
+        return Encoding.UTF8.GetByteCount(DarlingMcpFinOpsTools.BuildStorageGrowthObjectsPayload(new string('s', 128), 2160, DarlingMcpFinOpsTools.StorageGrowthDatabaseSection(dbs, name, null), objs, objectCount + 1, samples, null, days, growthFrom: new DateTime(2026, 9, 1, 6, 5, 4), growthTo: new DateTime(2026, 9, 30, 6, 5, 4)));
     }
 
     [Fact]

@@ -196,6 +196,7 @@ public sealed class ChartAxisStartSyntheticLiteTests
             default:
                 chartName = "BlockingDurationChart";
                 tab.UpdateBlockingDurationChart(times.Select(x => new BlockingDurationStatsPoint(x, 1, 1000, 1000, 500)).ToList(), 24, null, null);
+                AssertEventsStandAlone(tab.BlockingDurationChart, times.Count);
                 break;
         }
 
@@ -223,5 +224,21 @@ public sealed class ChartAxisStartSyntheticLiteTests
         var oldest = DateTime.UtcNow.AddHours(-10);
 
         Assert.True(BlockingChartLeft(chart, oldest) <= oldest.ToOADate());
+    }
+
+    /// <summary>#13798: the line is at 0 close beside each event, so no value stands between two of them.</summary>
+    private static void AssertEventsStandAlone(ScottPlot.WPF.WpfPlot chart, int events)
+    {
+        foreach (var line in chart.Plot.GetPlottables().OfType<ScottPlot.Plottables.Scatter>())
+        {
+            var points = line.Data.GetScatterPoints();
+            var peaks = Enumerable.Range(0, points.Count).Where(i => points[i].Y > 0).ToList();
+            Assert.Equal(events, peaks.Count);
+            Assert.All(peaks, i =>
+            {
+                Assert.Equal((0.0, 0.0), (points[i - 1].Y, points[i + 1].Y));
+                Assert.True(points[i + 1].X - points[i - 1].X < TimeSpan.FromMinutes(1).TotalDays);
+            });
+        }
     }
 }

@@ -60,6 +60,13 @@ public readonly record struct EnumeratedRunResult(
     public string? PartialFailureNote =>
         EnumeratedCollectorDriver.BuildPartialFailureNote(
             Failed, Attempted, FailedItems ?? Array.Empty<string>(), FirstError?.Message);
+
+    /// <summary>The items of <paramref name="items"/>, the loop's own list, that were read and stored (#13785).</summary>
+    public IReadOnlyList<string> ItemsRead(IReadOnlyList<string> items)
+    {
+        var failed = new HashSet<string>(FailedItems ?? [], StringComparer.Ordinal);
+        return items.Take(Attempted).Where(item => !failed.Contains(item)).ToList();
+    }
 }
 
 /// <summary>
@@ -134,12 +141,12 @@ public sealed record ProbeFailureOutcome(
 public sealed class CycleProbeFailures
 {
     private readonly List<EnumerationProbeFailure> _failures = new();
-    private readonly bool _awsRds;
+    private readonly string? _refusingService;
 
-    /// <param name="awsRds">True for an Amazon RDS target, so a no-access sentence names the CREATE USER that fixes it (#6889).</param>
-    public CycleProbeFailures(bool awsRds = false)
+    /// <param name="refusingService">The service that refuses CONNECT ANY DATABASE, so a no-access sentence gives the fix (#6889).</param>
+    public CycleProbeFailures(string? refusingService = null)
     {
-        _awsRds = awsRds;
+        _refusingService = refusingService;
     }
 
     /// <summary>Every failure this cycle's databases reported, in the order they were read.</summary>
@@ -149,7 +156,7 @@ public sealed class CycleProbeFailures
     /// The ONE note for the whole cycle, composed through <see cref="EnumeratedCollectorDriver.BuildNote"/> like the other channels.
     /// Null when nothing failed.
     /// </summary>
-    public string? Note => EnumeratedCollectorDriver.BuildNote(enumerationWasEmpty: false, _failures, _awsRds);
+    public string? Note => EnumeratedCollectorDriver.BuildNote(enumerationWasEmpty: false, _failures, _refusingService);
 
     /// <summary>
     /// Folds one database's read into the cycle. The outcome's own note is discarded on purpose (see the
@@ -347,7 +354,7 @@ public static class EnumeratedCollectorDriver
     /// Failures cannot ride the first set because it is the database list itself.
     /// </summary>
     /// <param name="reader">An open reader positioned on the enumeration's first result set.</param>
-    public static async Task<EnumerationOutcome> ReadEnumerationAsync(DbDataReader reader, CancellationToken cancellationToken, bool awsRds = false)
+    public static async Task<EnumerationOutcome> ReadEnumerationAsync(DbDataReader reader, CancellationToken cancellationToken, string? refusingService = null)
     {
         ArgumentNullException.ThrowIfNull(reader);
 
@@ -358,7 +365,7 @@ public static class EnumeratedCollectorDriver
         }
 
         var probeFailures = await ReadProbeFailuresAsync(reader, cancellationToken);
-        return new EnumerationOutcome(items, probeFailures, BuildNote(items.Count == 0, probeFailures, awsRds));
+        return new EnumerationOutcome(items, probeFailures, BuildNote(items.Count == 0, probeFailures, refusingService));
     }
 
     /// <summary>
@@ -371,7 +378,7 @@ public static class EnumeratedCollectorDriver
     public static async Task<ProbeFailureOutcome> ReadPayloadProbeFailuresAsync(
         DbDataReader reader,
         CancellationToken cancellationToken,
-        bool awsRds = false)
+        string? refusingService = null)
     {
         ArgumentNullException.ThrowIfNull(reader);
 
@@ -396,14 +403,14 @@ public static class EnumeratedCollectorDriver
 
         /* enumerationWasEmpty: false — a payload collector has no enumeration whose emptiness could be
            reported, and its own empty-payload case is already visible as rows_collected = 0. */
-        return new ProbeFailureOutcome(failures, BuildNote(enumerationWasEmpty: false, failures, awsRds));
+        return new ProbeFailureOutcome(failures, BuildNote(enumerationWasEmpty: false, failures, refusingService));
     }
 
     /// <summary>
     /// Composes the collection-log note for one enumeration: the empty-enumeration breadcrumb, the probe-failure summary, both, or null
     /// for the ordinary path. The single place either note text is built, so the two hosts write the same string.
     /// </summary>
-    public static string? BuildNote(bool enumerationWasEmpty, IReadOnlyList<EnumerationProbeFailure> probeFailures, bool awsRds = false)
+    public static string? BuildNote(bool enumerationWasEmpty, IReadOnlyList<EnumerationProbeFailure> probeFailures, string? refusingService = null)
     {
         ArgumentNullException.ThrowIfNull(probeFailures);
 
@@ -411,10 +418,10 @@ public static class EnumeratedCollectorDriver
            own sentence, naming the databases, and the generic count covers only the rest. */
         var (noAccess, _) = NoDatabaseAccessNote.Partition(probeFailures);
         var generic = BuildNote(enumerationWasEmpty, probeFailures.Count - noAccess.Count);
-        return MergeNotes(generic, NoDatabaseAccessNote.Sentence(noAccess, awsRds));
+        return MergeNotes(generic, NoDatabaseAccessNote.Sentence(noAccess, refusingService));
     }
 
-    /// <summary>The count-only form of <see cref="BuildNote(bool, IReadOnlyList{EnumerationProbeFailure}, bool)"/>.</summary>
+    /// <summary>The count-only form of <see cref="BuildNote(bool, IReadOnlyList{EnumerationProbeFailure}, string?)"/>.</summary>
     public static string? BuildNote(bool enumerationWasEmpty, int probeFailureCount)
     {
         var probeNote = probeFailureCount > 0
@@ -431,12 +438,13 @@ public static class EnumeratedCollectorDriver
 
     /// <summary>
     /// Composes <see cref="PartialDatabaseFailureNoteFormat"/>. Null when nothing or everything failed, since the
-    /// all-failed case rethrows and is classified as an error.
+    /// all-failed case rethrows and is classified as an error. A pass its budget stopped (<paramref name="passStopped"/>) does not
+    /// rethrow, so its failures are named even when nothing else was asked (#13661).
     /// </summary>
     public static string? BuildPartialFailureNote(
-        int failed, int attempted, IReadOnlyList<string> failedDatabases, string? firstError)
+        int failed, int attempted, IReadOnlyList<string> failedDatabases, string? firstError, bool passStopped = false)
     {
-        if (failed <= 0 || attempted <= 0 || failed >= attempted)
+        if (failed <= 0 || attempted <= 0 || (failed >= attempted && !passStopped))
         {
             return null;
         }

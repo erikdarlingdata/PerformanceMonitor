@@ -286,6 +286,10 @@ public partial class ServerTab : UserControl
             /* Manual refresh loads all sub-tabs of the visible tab, not all 13 tabs */
             await RecollectAlongsideAsync(recollect is null ? null : () => recollect.Invoke(), () => RefreshAllDataAsync(), TabReadsRecollected());
         }
+        catch (OperationCanceledException)
+        {
+            /* #14064: the app is closing and stopped the re-collection, so there is nothing to read again. */
+        }
         finally
         {
             RefreshDataButton.IsEnabled = true;
@@ -357,11 +361,20 @@ public partial class ServerTab : UserControl
     /// </summary>
     private async void RangePicker_RangeChanged(object? sender, TimeRangeChangedEventArgs e)
     {
-        if (!IsLoaded || _suppressRangeRefresh) return;
+        if (_suppressRangeRefresh) return;
 
         _chartHelper.ForgetUserViews(); // #10090: a new range is not a refresh of the view the user zoomed
+        if (!IsLoaded)
+        {
+            /* #13796: "Apply to All" on a server tab that is not selected. The tab reads the range when it is shown. */
+            ShowPickedChoice();
+            Refresher.OweTabRead();
+            return;
+        }
+
         PersistSelectedTimeRange(e.Spec);
 
+        ShowPickedChoice();
         await RefreshAllDataAsync(LoadStarter.RangePick);
     }
 

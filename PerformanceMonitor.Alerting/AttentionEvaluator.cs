@@ -388,6 +388,17 @@ public static class AttentionEvaluator
         return (Boundary(runs, runs.Count - 2), runs[0].AddSeconds(RowSkewSeconds));
     }
 
+    /// <summary>The sample groups of the span <see cref="Read"/> judges that hold an event the built-in filters keep (#13784).</summary>
+    public static IEnumerable<AttentionSampleGroup> JudgedSamples(AttentionWindow window, AttentionReading reading)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        ArgumentNullException.ThrowIfNull(reading);
+        var boundary = SpanBoundary(window.RunTimes);
+        return window.SampleGroups.Where(g => g.CollectionTime > boundary && g.CollectionTime <= reading.NewestRunTime.AddSeconds(RowSkewSeconds)
+            && !IsExcludedApp(g.ClientAppName)
+            && g.Samples > g.ShortSamples + g.AzdataMetadataSamples + g.DbatoolsMetadataSamples);
+    }
+
     private static AttentionReading Take(AttentionWindow window, List<DateTime> runs, int oldestTaken)
     {
         var newest = runs[0];

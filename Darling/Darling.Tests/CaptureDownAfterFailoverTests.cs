@@ -129,6 +129,7 @@ public sealed class CaptureDownAfterFailoverLiveTests
     private const int EnsureServerId = -852801;
     private const int EnsuredServerId = -852802;
     private const int MarkServerId = -852803;
+    private const int LostRowServerId = -852804;
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -241,6 +242,54 @@ public sealed class CaptureDownAfterFailoverLiveTests
         }
     }
 
+    [Fact]
+    public async Task ARunWhoseRowCouldNotBeWritten_KeepsTheHoldUntilALaterRunWritesOne()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live capture run-order test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, LostRowServerId, "failover-lost-row", ct);
+            await using var postgres = NpgsqlDataSource.Create(cs!);
+            await using var unreachable = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=none;Database=none;Timeout=5");
+            var fixture = Fixture.Build(postgres, LostRowServerId, "failover-lost-row");
+            fixture.Server.XeSessionsEnsuredAtUtc = DateTime.UtcNow;
+            CaptureDownSeams.MarkRestarted(fixture.Server, "deadlocks");
+
+            /* The session is read, but the store refuses the row: the newest stored row is still the SESSION_MISSING from before the start. */
+            fixture.Worker.StoreForTests = unreachable;
+            await fixture.Worker.RunOnLoadAsync(fixture.Server, fixture.Runner, "deadlocks", LostRowServerId, fixture.Effective("deadlocks"), ct);
+            Assert.Equal(new[] { "read" }, fixture.Order);
+            Assert.Empty(await ReadRowsAsync(connection, LostRowServerId, "deadlocks", ct));
+
+            var lost = new DarlingSelfAlertTests.Harness();
+            await CaptureDownSeams.ApplyAsync(lost.Build(), LostRowServerId, "failover-lost-row", new[] { "Deadlock" }, CaptureDownSeams.ReportOf(fixture.Server), ct);
+            Assert.Empty(lost.Deliverer.Outcomes);
+
+            /* The next run's row is written, so the newest stored row is judged as it stands. */
+            fixture.Worker.StoreForTests = postgres;
+            await fixture.Worker.RunOnLoadAsync(fixture.Server, fixture.Runner, "deadlocks", LostRowServerId, fixture.Effective("deadlocks"), ct);
+            Assert.Single(await ReadRowsAsync(connection, LostRowServerId, "deadlocks", ct));
+
+            var written = new DarlingSelfAlertTests.Harness();
+            await CaptureDownSeams.ApplyAsync(written.Build(), LostRowServerId, "failover-lost-row", new[] { "Deadlock" }, CaptureDownSeams.ReportOf(fixture.Server), ct);
+            Assert.Single(written.Deliverer.Outcomes);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, DeleteRowsAsync);
+        }
+    }
+
     private sealed class Fixture
     {
         public required DarlingWorker Worker { get; init; }
@@ -316,7 +365,7 @@ public sealed class CaptureDownAfterFailoverLiveTests
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        foreach (var id in new[] { EnsureServerId, EnsuredServerId, MarkServerId })
+        foreach (var id in new[] { EnsureServerId, EnsuredServerId, MarkServerId, LostRowServerId })
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", id);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", id);

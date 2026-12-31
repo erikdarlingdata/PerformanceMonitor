@@ -120,6 +120,34 @@ public sealed partial class DarlingCollectorRunner
             return 0;
         }
 
+        /* #14039: only the identities whose grant set changed, or whose newest capture is a day old, are stored. Their change rows
+           join the COPY's transaction. */
+        if ((object)rows is List<AgentPermissionSnapshotsCollector.Row> grantRows)
+        {
+            var batch = await AgentPermissionGate.PrepareAsync(
+                pgConnection, server.ServerId, server.StorageName, grantRows, collectionTime, CommandTimeoutSeconds, cancellationToken);
+            if (batch.Rows.Count == 0)
+            {
+                return 0;
+            }
+
+            rows = (List<TRow>)(object)batch.Rows;
+            context.StoreTransactionWrite = batch.WriteChangesAsync;
+        }
+
+        /* #14086: a mark that moves between two registrations of one instance leaves both with unread events of it. */
+        using var activityWrite = (object)rows is List<AgentActivityCollector.Row> ? await EnterAgentActivityWriteAsync(context, cancellationToken) : null;
+        if ((object)rows is List<AgentActivityCollector.Row> activityRows)
+        {
+            activityRows = await DropAgentActivityOfSiblingsAsync(pgConnection, activityRows, server.ServerId, context, cancellationToken);
+            if (activityRows.Count == 0)
+            {
+                return 0;
+            }
+
+            rows = (List<TRow>)(object)activityRows;
+        }
+
         /* #12116: the pg_cron job list is stored, with one marker row that says a list was taken, when it differs from the newest
            stored list or that list is an hour old or more. Run rows always pass. An empty read reaches here too, so a list that
            became empty stores its marker alone. Before the #3099 retry loop, so a re-attempt reuses the decision. */
@@ -169,7 +197,7 @@ public sealed partial class DarlingCollectorRunner
            a fan-out's batches (#2819), and a transport fault breaks it, so later batches would throw faults that carry no phase
            stamp and decline. Deciding on the connection's state keeps them out of that question. plan_correction matters here: it
            enumerates on every non-Azure target and declares no WatermarkColumn, so it fans out and cannot re-read a lost sample.
-           A faulted cycle's remaining batches hold two store connections at a time on that server. */
+           The server holds two store connections only while the caller's is still open, which a timed out command can leave it. */
         StoreWriteOutcome outcome;
         /* #9549: a store write that stalls is harm the Store Checkpointer Pressure self-alert looks for inside a checkpoint
            sync. Two shapes: one that ends in a transport fault (the store did not answer it), whether or not the
@@ -225,7 +253,7 @@ public sealed partial class DarlingCollectorRunner
         /* #3392: record the over-cap plans this batch saw. AFTER the rows are stored, deliberately — a write
            that threw never reaches here, so the backlog cannot end up claiming a sighting for a cycle whose
            rows were lost. */
-        await RecordOversizedPlanSightingsAsync(definition, rows, server, collectionTime, cancellationToken);
+        await RecordOversizedPlanSightingsAsync(pgConnection, definition, rows, server, collectionTime, cancellationToken);
 
         /* #5985: the query keys and callers this batch saw, for the tag map. Same placement and reason as above. */
         await RecordQueryTagSightingsAsync(definition, rows, server, cancellationToken);
@@ -385,6 +413,7 @@ public sealed partial class DarlingCollectorRunner
     /// is failure-isolated in <see cref="OversizedPlanBacklog.RecordSightingsAsync"/>, so it never fails a cycle.
     /// </summary>
     private async Task RecordOversizedPlanSightingsAsync<TRow>(
+        NpgsqlConnection pgConnection,
         ICollectorDefinition<TRow> definition,
         List<TRow> rows,
         ServerRuntime server,
@@ -407,7 +436,7 @@ public sealed partial class DarlingCollectorRunner
         }
 
         await OversizedPlanBacklogIntake.RecordAsync(
-            _postgres, server.ServerId, definition.Name, observations, collectionTime, _logger, cancellationToken);
+            _postgres, server.ServerId, definition.Name, observations, collectionTime, _logger, cancellationToken, pgConnection);
     }
 
     /// <summary>
@@ -621,7 +650,7 @@ public sealed partial class DarlingCollectorRunner
                text and plans, so the ledger term adds no transaction, but it keeps the ledger upsert from being left without the
                transaction its atomicity with the COPY needs. server_properties diverts nothing, so its term opens one for the stamp,
                which runs behind its own savepoint and never fails the batch. */
-            await using var transaction = diversionPlan.Count > 0 || queryStoreDatabases is not null || ledgerBatch || totalsBatch || watermarkBatch || hostFactsBatch || sizeObjectiveBatch
+            await using var transaction = diversionPlan.Count > 0 || queryStoreDatabases is not null || ledgerBatch || totalsBatch || watermarkBatch || hostFactsBatch || sizeObjectiveBatch || context.StoreTransactionWrite is not null
                 ? await pgConnection.BeginTransactionAsync(cancellationToken)
                 : null;
 
@@ -1002,15 +1031,52 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
+    /// The live running requests of one server (the <c>fetch_active_queries</c> command). On Azure SQL Database every database the
+    /// scheduled run would ask is read, inside <paramref name="timeLimit"/> (#13661). The note names the databases not read.
+    /// </summary>
+    public async Task<AzureLiveRead.Answer<QuerySnapshotsCollector.Row>> FetchActiveQueriesAsync(
+        ServerRuntime server, TimeSpan timeLimit, CancellationToken cancellationToken)
+    {
+        var definition = QuerySnapshotsCollector.Instance;
+        var seconds = (int)timeLimit.TotalSeconds;
+        if (!definition.RunsPerDatabase(server.Target))
+        {
+            return new(await FetchRowsAsync(definition, server, seconds, cancellationToken), null);
+        }
+
+        var answer = await AzureLiveRead.ReadAsync(
+            token => AzureDatabaseListOverrideForTests is { } listOverride
+                ? listOverride(server, token)
+                : GetAzureDatabaseListAsync(server, DatabaseScopeFor(definition.Name, server.ServerId), token),
+            (database, token) => FetchRowsAsync(definition, server, seconds, database, token),
+            timeLimit,
+            PassBudgetClockForTests,
+            cancellationToken);
+        answer.Rows.Sort((a, b) => b.CpuTimeMs.CompareTo(a.CpuTimeMs));
+        AzureLiveRead.LimitPlans(
+            answer.Rows, row => row.QueryPlan?.Length ?? 0, row => row.QueryPlan = null, QuerySnapshotsCollector.MaxPlanCharsPerPass);
+        return answer;
+    }
+
+    /// <summary>
     /// The read-only "fetch phase only" twin of <see cref="RunAsync"/>: runs the definition's single query and shredder against
     /// one server's live connection and returns the rows without storing them (the <c>fetch_active_queries</c> command). Only
     /// the single-statement path is supported, since it exists for <see cref="QuerySnapshotsCollector"/>. A collector that does
     /// not apply to the target yields an empty list. A <c>SqlException</c> propagates to the caller.
     /// </summary>
-    public async Task<List<TRow>> FetchRowsAsync<TRow>(
+    public Task<List<TRow>> FetchRowsAsync<TRow>(
         ICollectorDefinition<TRow> definition,
         ServerRuntime server,
         int commandTimeoutSeconds,
+        CancellationToken cancellationToken) =>
+        FetchRowsAsync(definition, server, commandTimeoutSeconds, databaseName: null, cancellationToken);
+
+    /// <summary>The same read over a connection to <paramref name="databaseName"/>, null for the registration's own.</summary>
+    private async Task<List<TRow>> FetchRowsAsync<TRow>(
+        ICollectorDefinition<TRow> definition,
+        ServerRuntime server,
+        int commandTimeoutSeconds,
+        string? databaseName,
         CancellationToken cancellationToken)
     {
         if (!CollectorCatalog.AppliesTo(definition, server.Target))
@@ -1046,9 +1112,15 @@ public sealed partial class DarlingCollectorRunner
 
         /* Engine-neutral: a Postgres target gets an NpgsqlConnection here and the definition's
            ReadAsync never knows the difference — it reads a DbDataReader either way. */
-        var provider = TargetProviders.For(server.Target);
-        using var connection = provider.CreateConnection(server.ConnectionString);
-        await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
+        var provider = TargetProviderOverrideForTests?.Invoke(server.Target) ?? TargetProviders.For(server.Target);
+        context.CurrentDatabaseName = databaseName;
+        using var connection = databaseName is null
+            ? provider.CreateConnection(server.ConnectionString)
+            : await OpenDatabaseConnectionAsync(provider, server, databaseName, cancellationToken);
+        if (databaseName is null)
+        {
+            await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
+        }
 
         /* #6143: built after the open, so the query names each extension by the schema read on this connection. */
         await ResolvePgExtensionSchemasAsync(context, definition, connection, _logger, cancellationToken);
@@ -1354,29 +1426,37 @@ public sealed partial class DarlingCollectorRunner
     public async Task<Dictionary<string, string>> GetCollectorStateAsync(
         int serverId, string collectorName, CancellationToken cancellationToken)
     {
-        var state = new Dictionary<string, string>(StringComparer.Ordinal);
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.ForCollector(collectorName), cancellationToken);
-            using var command = new NpgsqlCommand(
-                "SELECT state_key, state_value FROM collector_state WHERE server_id = $1 AND collector_name = $2", connection);
-            command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(collectorName);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                if (!reader.IsDBNull(1))
-                {
-                    state[reader.GetString(0)] = reader.GetString(1);
-                }
-            }
+            return await ReadCollectorStateAsync(serverId, collectorName, cancellationToken);
         }
         catch (Exception ex)
         {
             /* Fail toward "no state" — the definition's conservative path, never a wrong-but-plausible one. */
             _logger?.LogDebug(ex, "Reading collector state for {Collector} failed; using the no-state path", collectorName);
+            return new Dictionary<string, string>(StringComparer.Ordinal);
         }
+    }
+
+    /// <summary>The same state, for a caller that must not take a store error for "no state" (#14134). It throws instead.</summary>
+    internal async Task<Dictionary<string, string>> ReadCollectorStateAsync(int serverId, string collectorName, CancellationToken cancellationToken)
+    {
+        var state = new Dictionary<string, string>(StringComparer.Ordinal);
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.ForCollector(collectorName), cancellationToken);
+        using var command = new NpgsqlCommand(
+            "SELECT state_key, state_value FROM collector_state WHERE server_id = $1 AND collector_name = $2", connection);
+        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(collectorName);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (!reader.IsDBNull(1))
+            {
+                state[reader.GetString(0)] = reader.GetString(1);
+            }
+        }
+
         return state;
     }
 }

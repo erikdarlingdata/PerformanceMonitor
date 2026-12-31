@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -41,16 +42,47 @@ public partial class FinOpsTab
         FinOpsIndexAnalysisDetailTitle.Visibility = visibility;
     }
 
-    private async Task LoadFinOpsIndexAnalysisAsync() => await LoadFinOpsIndexAnalysisAsync(null);
+    private async Task<bool> LoadFinOpsIndexAnalysisAsync() => await LoadFinOpsIndexAnalysisAsync(null);
 
     /// <summary>#8549: the read is booked on the load's clock by name, and the projection of its rows and the grid and banner binds as a client step.</summary>
-    private async Task LoadFinOpsIndexAnalysisAsync(ViewerLoadTimer? timer)
+    private async Task<bool> LoadFinOpsIndexAnalysisAsync(ViewerLoadTimer? timer)
     {
-        var read = await ViewerServerTab.Timed(timer, "index analysis read", _dataService.GetIndexAnalysisWithSnapshotTimesAsync(_server.ServerId));
-        ViewerServerTab.ClientStep(timer, "index analysis bind", () => BindIndexAnalysis(read));
+        var server = _server;
+        return await _finopsIndexAnalysisLoads.RunAsync(
+            () => ViewerServerTab.Timed(timer, "index analysis read", _dataService.GetIndexAnalysisWithSnapshotTimesAsync(server.ServerId, cancellationToken: ViewerReadScope.Current)),
+            read => ViewerServerTab.ClientStep(timer, "index analysis bind", () =>
+            {
+                BindIndexAnalysis(read);
+                MarkShown(FinOpsIndexAnalysisDetailGrid, server);
+            }),
+            () => IsPicked(server), () => ShowFailedRead(server, FinOpsIndexAnalysisDetailGrid));
     }
 
-    private void BindIndexAnalysis(PerformanceMonitor.Darling.Storage.FinOps.IndexAnalysisWithSnapshotTimes read)
+    private readonly FinOpsLoadSequence _finopsIndexAnalysisLoads = new();
+
+    private const string AllDatabasesChoice = "All Databases";
+
+    /* #12805: the last read's rows, so a database choice filters them with no new store read. */
+    private List<IndexCleanupRecommendationRow> _indexAnalysisRecs = new();
+    private List<IndexCleanupRollupRow> _indexAnalysisRollups = new();
+    private bool _fillingIndexDatabases;
+
+    private void EmptyIndexAnalysis()
+    {
+        _indexAnalysisRecs = new();
+        _indexAnalysisRollups = new();
+        FillIndexDatabaseBox();
+        PerformanceMonitor.Ui.EmptyState.SetText(FinOpsIndexAnalysisDetailGrid, "");
+        _finopsIndexAnalysisRollupFilterMgr!.UpdateData(new List<IndexCleanupRollupRow>());
+        _finopsIndexAnalysisFilterMgr!.UpdateData(new List<IndexCleanupRecommendationRow>());
+        IndexAnalysisGridsHoldRows(false);
+        FinOpsIndexAnalysisBannerPanel.Children.Clear();
+        FinOpsIndexAnalysisBannerScroller.Visibility = Visibility.Collapsed;
+        FinOpsIndexAnalysisNoDataMessage.Visibility = Visibility.Visible;
+        FinOpsIndexAnalysisCountIndicator.Text = "";
+    }
+
+    internal void BindIndexAnalysis(PerformanceMonitor.Darling.Storage.FinOps.IndexAnalysisWithSnapshotTimes read)
     {
         var result = read.Result;
 
@@ -58,35 +90,74 @@ public partial class FinOpsTab
 
         if (nothingCollected)
         {
-            _finopsIndexAnalysisRollupFilterMgr!.UpdateData(new List<IndexCleanupRollupRow>());
-            _finopsIndexAnalysisFilterMgr!.UpdateData(new List<IndexCleanupRecommendationRow>());
-            IndexAnalysisGridsHoldRows(false);
-            FinOpsIndexAnalysisBannerPanel.Children.Clear();
-            FinOpsIndexAnalysisBannerScroller.Visibility = Visibility.Collapsed;
-            FinOpsIndexAnalysisNoDataMessage.Visibility = Visibility.Visible;
-            FinOpsIndexAnalysisCountIndicator.Text = "";
+            EmptyIndexAnalysis();
             return;
         }
 
         var recs = ViewerDataService.ProjectRecommendations(result, read.SnapshotTimes, read.LeftOverDatabaseIds);
         var rollups = ViewerDataService.ProjectRollups(result, read.SnapshotTimes, read.LeftOverDatabaseIds);
 
-        _finopsIndexAnalysisRollupFilterMgr!.UpdateData(rollups);
-        _finopsIndexAnalysisFilterMgr!.UpdateData(recs);
+        _indexAnalysisRecs = recs;
+        _indexAnalysisRollups = rollups;
+        FillIndexDatabaseBox();
+        ShowIndexAnalysisRows();
         IndexAnalysisGridsHoldRows(rollups.Count > 0 || recs.Count > 0);
 
         BuildIndexAnalysisBanners(result);
 
         FinOpsIndexAnalysisNoDataMessage.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>The databases of the last read. The choice stays while its database is still among them.</summary>
+    private void FillIndexDatabaseBox()
+    {
+        var chosen = ChosenIndexDatabase();
+        var names = new List<string> { AllDatabasesChoice };
+        /* The first rollup row is the overall one. */
+        names.AddRange(_indexAnalysisRollups.Skip(1).Select(r => r.Scope).Distinct().OrderBy(n => n, StringComparer.OrdinalIgnoreCase));
+
+        _fillingIndexDatabases = true;
+        FinOpsIndexAnalysisDatabaseBox.ItemsSource = names;
+        FinOpsIndexAnalysisDatabaseBox.SelectedIndex = chosen is null ? 0 : Math.Max(0, names.IndexOf(chosen));
+        _fillingIndexDatabases = false;
+    }
+
+    private string? ChosenIndexDatabase() =>
+        FinOpsIndexAnalysisDatabaseBox.SelectedIndex > 0 ? (string)FinOpsIndexAnalysisDatabaseBox.SelectedItem : null;
+
+    /// <summary>Both grids and the count text, for the chosen database or all of them.</summary>
+    private void ShowIndexAnalysisRows()
+    {
+        var database = ChosenIndexDatabase();
+        var recs = database is null ? _indexAnalysisRecs : _indexAnalysisRecs.Where(r => r.DatabaseName == database).ToList();
+        var rollups = database is null ? _indexAnalysisRollups : _indexAnalysisRollups.Skip(1).Where(r => r.Scope == database).ToList();
+
+        PerformanceMonitor.Ui.EmptyState.SetText(FinOpsIndexAnalysisDetailGrid,
+            database is null ? "No cleanup recommendations, indexes look clean." : "No cleanup recommendations for this database.");
+        _finopsIndexAnalysisRollupFilterMgr!.UpdateData(rollups);
+        _finopsIndexAnalysisFilterMgr!.UpdateData(recs);
         FinOpsIndexAnalysisCountIndicator.Text = recs.Count > 0
             ? PerformanceMonitor.Common.CountText.Plural(recs.Count, "recommendation")
-            : "no cleanup recommendations: indexes look clean";
+            : database is null ? "no cleanup recommendations: indexes look clean" : "no cleanup recommendations";
+    }
+
+    private void FinOpsIndexAnalysisDatabaseBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_fillingIndexDatabases)
+        {
+            ShowIndexAnalysisRows();
+        }
     }
 
     /// <summary>Rebuilds the banner strip: the &lt;14-day uptime caveat, the dedupe-only notice, and every analyzer Note (its stated limitations).</summary>
     private void BuildIndexAnalysisBanners(IndexCleanupAnalysisResult result)
     {
         FinOpsIndexAnalysisBannerPanel.Children.Clear();
+
+        if (result.ReadableSecondaryNote is { } secondaryNote)
+        {
+            AddIndexAnalysisBanner(secondaryNote, "#F39C12", "#33290F");
+        }
 
         /* #6653: dedupe-only mode flags no unused index, so the uptime caveat about them is left out beside its notice. */
         if (result.ShowUptimeCaveat)

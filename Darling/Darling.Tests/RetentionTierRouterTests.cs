@@ -245,7 +245,7 @@ public sealed class RetentionTierRouterTests
         Assert.Equal(2, queriesCte.Split("UNION ALL").Length - 1);
 
         /* The untouched sources still read raw. */
-        foreach (var untouched in new[] { "FROM v_wait_stats", "FROM v_deadlocks", "FROM v_cpu_utilization_stats", "FROM v_collection_log", "FROM v_memory_pressure_events" })
+        foreach (var untouched in new[] { "FROM v_wait_stats", "FROM v_deadlocks", "FROM cpu_utilization_stats", "FROM v_collection_log", "FROM v_memory_pressure_events" })
         {
             Assert.Contains(untouched, sql, StringComparison.Ordinal);
         }

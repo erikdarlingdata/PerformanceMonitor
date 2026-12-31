@@ -36,7 +36,8 @@ WITH db_differenced AS (
         collection_time,
         blks_read - LAG(blks_read) OVER series AS raw_blks_read,
         blks_hit  - LAG(blks_hit)  OVER series AS raw_blks_hit,
-        extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS interval_sec,
+        CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @"
+             THEN extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) END AS interval_sec,
         (ROW_NUMBER() OVER series > 1
          AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here
     FROM pg_database_stats
@@ -69,7 +70,8 @@ io_differenced AS (
     SELECT
         collection_time,
         evictions - LAG(evictions) OVER series AS raw_evictions,
-        extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS interval_sec,
+        CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @"
+             THEN extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) END AS interval_sec,
         (ROW_NUMBER() OVER series > 1
          AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here,
         (evictions IS NOT NULL) AS evictions_tracked
@@ -105,7 +107,8 @@ bg_differenced AS (
         buffers_clean    - LAG(buffers_clean)    OVER series AS raw_buffers_clean,
         maxwritten_clean - LAG(maxwritten_clean) OVER series AS raw_maxwritten_clean,
         buffers_alloc    - LAG(buffers_alloc)    OVER series AS raw_buffers_alloc,
-        extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS interval_sec,
+        CASE WHEN NOT " + PostmasterRestart.OtherNodeBgwriterSql + @"
+             THEN extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) END AS interval_sec,
         (ROW_NUMBER() OVER series > 1
          AND bgwriter_stats_reset IS DISTINCT FROM LAG(bgwriter_stats_reset) OVER series) AS reset_here,
         (maxwritten_clean IS NOT NULL) AS bgwriter_tracked

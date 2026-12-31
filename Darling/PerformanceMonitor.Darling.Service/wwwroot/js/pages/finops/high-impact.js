@@ -12,7 +12,7 @@
 
 import { VIZ } from "../../panels.js";
 import { planColumn } from "../plan-viewer.js";
-import { el, mount, loadingStrip, captionStrip, readErrorStrip, errorStrip, readTool } from "../../util.js";
+import { clampText, el, mount, loadingStrip, captionStrip, readErrorStrip, errorStrip, readTool, textNotStored } from "../../util.js";
 import { gatedEmptyStrip } from "./gate.js";
 import { finopsWindowControl } from "./window.js";
 
@@ -36,11 +36,11 @@ function databaseCell(row) {
   /* #7725: "(dropped)" after a database the server no longer lists, as the shared table cell does for every other grid. */
   const name = (row.database_name == null ? "" : String(row.database_name)) + (row.database_dropped === true ? " (dropped)" : "");
   const n = Number(row.database_count);
-  if (!(n > 1)) return el("span", { text: name });
-  return el("span", {
-    text: name + " + " + (n - 1) + " more",
-    title: "The figures are summed across " + n + " databases. The name is the database with the most CPU.",
-  });
+  if (!(n > 1)) return clampText(name, { expandable: false });
+  const text = name + " + " + (n - 1) + " more";
+  const node = clampText(text, { expandable: false });
+  node.setAttribute("title", text + "\nThe figures are summed across " + n + " databases. The name is the database with the most CPU.");
+  return node;
 }
 
 const COLUMNS = [
@@ -50,7 +50,7 @@ const COLUMNS = [
   /* #7729: the column that stays at the left edge when the grid scrolls sideways. */
   { key: "database_name", label: "Database", render: databaseCell, cellClass: () => "name-cell", pin: true },
   { key: "query_hash", label: "Query hash", mono: true },
-  { key: "sample_query_text", label: "Query preview", clamp: true, valueList: false },
+  { key: "sample_query_text", label: "Query preview", clamp: true, valueList: false, blankNote: textNotStored },
   { key: "total_executions", label: "Executions", format: "int" },
   { key: "total_cpu_ms", label: "CPU", format: "ms" },
   { key: "cpu_share_pct", label: "CPU %", format: "num1" },
@@ -70,7 +70,9 @@ const COLUMNS = [
 function noticeText(data) {
   const n = (data.rows || []).length;
   const lead = n === 1 ? "1 query in the top " : n + " queries in the top ";
-  return lead + LIMIT + " on CPU, duration, reads, writes, memory or executions, ranked by impact score, last " + (data.hours_back ?? HOURS) + " hours.";
+  const hours = data.hours_back ?? HOURS;
+  const grants = hours > 24 ? " Memory % is of the grants read, mostly from the newest 24 hours." : "";
+  return lead + LIMIT + " on CPU, duration, reads, writes, memory or executions, ranked by impact score, last " + hours + (hours === 1 ? " hour" : " hours") + ". Each % is a share of all queries collected in the window. WAITFOR statements found for this list are left out." + grants;
 }
 
 export const tab = {
@@ -92,7 +94,7 @@ export const tab = {
         const data = res.data || {};
         mount(body, [
           captionStrip(noticeText(data)),
-          VIZ.table(withBandSev(data), { rowsKey: "rows", columns: [...COLUMNS, planColumn(server)], emptyText: "No queries were ranked for this server." }),
+          VIZ.table(withBandSev(data), { rowsKey: "rows", columns: [...COLUMNS, planColumn(server)], emptyText: "No high-impact queries found for this time range." }),
         ]);
       } catch (e) {
         if (mine === seq && e?.name !== "AbortError") mount(body, errorStrip("Could not render this tab: " + (e && e.message ? e.message : String(e))));
@@ -100,7 +102,7 @@ export const tab = {
     };
     const start = chosenHours.get(server) ?? HOURS;
     const win = finopsWindowControl({ hours: start, onChange: (hours) => load(hours) });
-    const root = el("div", {}, [win.node, body]);
+    const root = el("div", {}, [el("h3", { text: "High Impact Queries" }), win.node, body]);
     load(start);
     return root;
   },

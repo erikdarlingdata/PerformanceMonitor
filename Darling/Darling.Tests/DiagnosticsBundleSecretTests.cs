@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json.Nodes;
@@ -238,6 +239,66 @@ public sealed class DiagnosticsBundleSecretTests
         Assert.Equal("secret", Assert.Single(leaks).Class);
     }
 
+    /* A run error names a resource by its short form, or quotes AWS's own words with an ARN that no setting holds. */
+    [Theory]
+    [InlineData("google", "projects/acme-data-1/instances/ledger-pg", "The project has no Cloud SQL instance named ledger-pg.", "ledger-pg")]
+    [InlineData("google", "projects/acme-data-1/locations/us-east4/clusters/ledger-cl/instances/ledger-pr", "ledger-pr of ledger-cl in acme-data-1", "ledger-pr,ledger-cl,acme-data-1")]
+    [InlineData("google", "projects/acme.example:data-one/instances/ledger-pg", "data-one of acme.example", "data-one,acme.example")]
+    [InlineData("azure", "/subscriptions/00000000-1111-2222-3333-444444444444/resourceGroups/ledger-rg/providers/Microsoft.Sql/servers/ledger-sql", "ledger-sql in ledger-rg", "ledger-sql,ledger-rg")]
+    [InlineData("aws", "arn:aws:iam::123456789012:role/team/ledger-reader", "ledger-reader could not be used", "ledger-reader")]
+    [InlineData("aws", null, "User: arn:aws:sts::210987654321:assumed-role/ledger-host/i-0abc12 is not authorized to perform: rds:DescribeDBInstances on resource: arn:aws:rds:us-east-1:210987654321:db:ledger-pg-2. Instance ledger-pg-2 was not read.", "210987654321,ledger-host,i-0abc12,ledger-pg-2")]
+    public void ACloudResourcesShortNames_AreReplacedInARunError(string cloud, string? resource, string error, string names)
+    {
+        var server = new MonitoredServer { Name = "alpha-01", Host = "203.0.113.7" };
+        switch (cloud)
+        {
+            case "google": server.GoogleResourceName = resource; break;
+            case "azure": server.AzureResourceId = resource; break;
+            default: server.AwsRoleArn = resource; break;
+        }
+
+        var a = new BundleAliaser();
+        DiagnosticsBundle.SeedFromConfig(a, new DarlingConfig { Servers = { server } }, storeConnectionString: null);
+        var (text, leaks, _) = DiagnosticsBundle.Assemble(
+            new List<BundleSection> { new("collection", new JsonObject { ["last_error"] = error }, false) }, a, new JsonObject());
+        Assert.Empty(leaks);
+        foreach (var name in names.Split(','))
+        {
+            Assert.DoesNotContain(name, text, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public void AnArnsLogGroupWords_StayReadable()
+    {
+        var text = new BundleAliaser().Alias("arn:aws:logs:us-east-1:210987654321:log-group:/aws/rds/instance/ledger-pg/agent:* was refused, the agent log of ledger-pg");
+        Assert.Contains("the agent log of", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("ledger-pg", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AGoogleResourceNameAndEveryProject_AreRemoved_AndTheShapeCarriesOnlyCounts()
+    {
+        const string name = "projects/file-project-1/instances/orders-pg";
+        var config = new DarlingConfig
+        {
+            Servers = { new MonitoredServer { Name = "alpha-pg-01", Engine = "postgresql", GoogleResourceName = name } },
+            GoogleCloud = new GoogleCloudConfig { CredentialFile = "/keys/listed-key.json", AllowedProjects = { "listed-project-2" } },
+        };
+        var a = new BundleAliaser();
+        DiagnosticsBundle.SeedFromConfig(a, config, storeConnectionString: null);
+        DiagnosticsBundle.SeedGoogleResourceName(a, "projects/stored-project-3/instances/pg3");
+        var text = a.Alias("read " + name + " in file-project-1, listed-project-2 and stored-project-3");
+        Assert.DoesNotContain("-project-", text, StringComparison.Ordinal);
+
+        var shape = DiagnosticsBundle.BuildConfigShape(config);
+        Assert.True((bool)shape["google_credential_file_set"]!);
+        Assert.Equal(1, (int)shape["google_allowed_project_count"]!);
+        Assert.Equal(1, (int)shape["google_resource_name_server_count"]!);
+        Assert.DoesNotContain("-project-", shape.ToJsonString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("listed-key", shape.ToJsonString(), StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("aws_external_id")]
     [InlineData("awsExternalId")]
@@ -295,4 +356,30 @@ public sealed class DiagnosticsBundleSecretTests
     [InlineData("mytoken=5")]
     [InlineData("the password was wrong for user 'bob'")]
     public void TextWithNoSecretPair_ComesBackUnchanged(string text) => Assert.Equal(text, SecretTextGuard.RedactText(text));
+
+    [Fact]
+    public void ThePgBouncerAddressesAndLogin_AreAliased_AndTheShapeHoldsNeitherThemNorTheReference()
+    {
+        var config = new DarlingConfig
+        {
+            Servers =
+            [
+                new MonitoredServer
+                {
+                    Name = "alpha", Host = "alpha.example.test", Engine = "postgresql",
+                    PgBouncer = "pgb-host-12844.example.test:6000", PgBouncerUsername = "pgb_login_12844",
+                    PgBouncerEncryptedPassword = "env:PGB_REFERENCE_12844",
+                },
+            ],
+        };
+        var aliaser = new BundleAliaser();
+        DiagnosticsBundle.SeedFromConfig(aliaser, config, null);
+
+        var text = aliaser.Alias("pgb_login_12844 failed at pgb-host-12844.example.test");
+        var shape = DiagnosticsBundle.BuildConfigShape(config).ToJsonString();
+
+        Assert.DoesNotContain("pgb-host-12844", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("pgb_login_12844", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("12844", shape, StringComparison.Ordinal);
+    }
 }

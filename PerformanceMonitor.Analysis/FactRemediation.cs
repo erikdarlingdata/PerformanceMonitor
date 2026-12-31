@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis;
 
@@ -119,46 +120,62 @@ public static class FactRemediation
     public const long MaxdopCap = 8;
 
     /// <summary>
-    /// The recommended MAXDOP from CPU topology, not edition. Guidance is the processors in one NUMA node, capped at 8
-    /// (larger multi-NUMA hardware goes higher, which needs NUMA topology that is not collected). Cores-per-socket is the
-    /// proxy for NUMA-node size, so MAXDOP = min(cores-per-socket, 8). With cores unknown (0) the cap of 8 stands.
+    /// The recommended MAXDOP: 8, or null (no advice, whatever the setting) on a server known to have fewer than 8 processors.
+    /// An unknown count (0) gets 8. The NUMA layout is not collected, so the texts state that limit in words.
     /// </summary>
-    public static long RecommendedMaxdop(int coresPerSocket)
-    {
-        if (coresPerSocket <= 0)
-            return MaxdopCap;
-        return Math.Min(coresPerSocket, MaxdopCap);
-    }
+    public static long? RecommendedMaxdop(int processors) =>
+        processors > 0 && processors < MaxdopCap ? null : MaxdopCap;
+
+    /// <summary>Why a server gets no MAXDOP suggestion, for the audit row and the card.</summary>
+    public static string NoMaxdopAdviceReason(MaxdopBasis basis) =>
+        $"No suggestion: this {(basis.FromVcores ? "database" : "server")} has {basis.Count}, and MAXDOP advice starts at {MaxdopCap}.";
+
+    /// <summary>What a server with small NUMA nodes does instead, for every text that recommends a MAXDOP off an Azure SQL Database.</summary>
+    public const string SmallNumaNodeNote =
+        "If the server has small NUMA nodes (fewer than 8 logical processors in each), use the count of one node.";
 
     /// <summary>
-    /// The core count the recommended MAXDOP is taken from, and what to call it. Normally the SERVER_HARDWARE fact's
-    /// <c>cores_per_socket</c>, the per-NUMA-node proxy. On an Azure SQL Database the stored <c>cores_per_socket</c> is
-    /// the machine's, so the proxy is the fact's <c>vcore_count</c> and every sentence says "vCores". <see cref="Cores"/>
-    /// is 0 when the fact carries neither (no fact, a DTU objective or an elastic pool), which leaves the cap of 8.
+    /// The processor count the recommended MAXDOP is taken from, and what to call it: the logical processors SQL Server sees, or an
+    /// Azure SQL Database's vCores. <see cref="Cores"/> is 0 when there is no SERVER_HARDWARE fact, which leaves the cap of 8.
     /// </summary>
     public readonly record struct MaxdopBasis(int Cores, bool FromVcores)
     {
-        /// <summary>The parenthetical that states the figure, such as "(cores per socket 4)" or "(4 vCores)"; empty when unknown.</summary>
-        public string Note => Cores <= 0 ? string.Empty : FromVcores ? $"({Cores} vCores)" : $"(cores per socket {Cores})";
+        /// <summary>The parenthetical that states the figure, such as "(16 logical processors)" or "(4 vCores)"; empty when unknown.</summary>
+        public string Note => Cores <= 0 ? string.Empty : $"({Count})";
 
-        /// <summary>What the recommended MAXDOP is capped from, as a noun phrase: "this server's cores-per-socket" or "this database's vCores". The cores-per-socket figure stands in for the per-NUMA-node processor count.</summary>
-        public string Source => FromVcores ? "this database's vCores" : "this server's cores-per-socket";
+        /// <summary>The count with its unit: "16 logical processors" or "1 vCore".</summary>
+        public string Count => $"{Cores} {(FromVcores ? "vCore" : "logical processor")}{(Cores == 1 ? "" : "s")}";
 
-        /// <summary>The same figure named without "this server's" / "this database's": "the cores-per-socket" or "the database's vCores".</summary>
-        public string Bare => FromVcores ? "the database's vCores" : "the cores-per-socket";
+        /// <summary>What the recommended MAXDOP is capped from, as a noun phrase: "this server's logical processors" or "this database's vCores".</summary>
+        public string Source => FromVcores ? "this database's vCores" : "this server's logical processors";
+
+        /// <summary>The same figure named without "this": "the server's logical processors" or "the database's vCores".</summary>
+        public string Bare => FromVcores ? "the database's vCores" : "the server's logical processors";
     }
 
-    /// <summary>Reads the <see cref="MaxdopBasis"/> off the SERVER_HARDWARE fact; <c>cores_per_socket</c> when it carries one, else <c>vcore_count</c>.</summary>
+    /// <summary>
+    /// Reads the <see cref="MaxdopBasis"/> off the SERVER_HARDWARE fact: <c>vcore_count</c>, which only an Azure SQL Database carries,
+    /// else <c>cpu_count</c>. Sockets are not used: on most virtual machines a socket is not a NUMA node, and
+    /// <c>cores_per_socket</c> counts physical cores.
+    /// </summary>
     public static MaxdopBasis MaxdopBasisFrom(IReadOnlyDictionary<string, Fact> facts)
     {
         if (!facts.TryGetValue("SERVER_HARDWARE", out var hardware))
             return default;
-        if (hardware.Metadata.TryGetValue("cores_per_socket", out var perSocket))
-            return new MaxdopBasis((int)perSocket, FromVcores: false);
-        return hardware.Metadata.TryGetValue("vcore_count", out var vcores)
-            ? new MaxdopBasis((int)vcores, FromVcores: true)
+        if (hardware.Metadata.TryGetValue("vcore_count", out var vcores))
+            return new MaxdopBasis((int)vcores, FromVcores: true);
+        return hardware.Metadata.TryGetValue("cpu_count", out var processors)
+            ? new MaxdopBasis((int)processors, FromVcores: false)
             : default;
     }
+
+    /// <summary>
+    /// True for an Azure SQL Database, which has no cost threshold for parallelism. The engine edition covers a DTU or elastic
+    /// pool database, which has no vCore count and so no SERVER_HARDWARE fact.
+    /// </summary>
+    public static bool IsAzureSqlDatabase(IReadOnlyDictionary<string, Fact> facts) =>
+        MaxdopBasisFrom(facts).FromVcores ||
+        (facts.TryGetValue("SERVER_EDITION", out var edition) && (int)edition.Value == ServerHardwareScope.AzureSqlDatabaseEngineEdition);
 
     /// <summary>
     /// The fraction of max server memory at or above which min server memory is "pinned near max" (min &gt;= 80% of max),

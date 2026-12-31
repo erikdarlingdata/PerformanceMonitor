@@ -30,15 +30,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Full history: the diff needs the merge base of the PR head and its base.
+      # The merge commit and its two parents. Its first parent is the base branch, so the diff between them is the PR's own
+      # and needs no older history, whose fetch took minutes.
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: 2
 
       - name: Count test methods added
         env:
           # The body is read through the environment only, never inside the script text.
           PR_BODY: ${{ github.event.pull_request.body }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 .github/scripts/test-count-check.py "$BASE_SHA" "$HEAD_SHA"
+        run: python3 .github/scripts/test-count-check.py HEAD^1 HEAD

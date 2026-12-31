@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -58,7 +59,16 @@ public sealed class QueryStoreShortOldWindowLiveTests
     internal const string BrokenRead = "ALTER TABLE collect.query_store_interval_wide RENAME COLUMN avg_duration_us TO avg_duration_us_gone";
 
     /// <summary>#13010: the gate cannot decide.</summary>
-    internal const string BrokenDecision = "ALTER TABLE collect.query_store_interval_wide_coverage RENAME TO query_store_interval_wide_coverage_gone";
+    internal const string BrokenDecision = "ALTER TABLE collect.query_store_interval_wide_pending RENAME TO query_store_interval_wide_pending_gone";
+
+    /// <summary>#13070: the gate cannot decide, and the failure ends its connection.</summary>
+    internal const string BrokenConnection = BrokenDecision + @";
+CREATE VIEW collect.query_store_interval_wide_pending AS
+SELECT CASE WHEN pg_terminate_backend(pg_backend_pid()) AND pg_sleep(1)::text = '' THEN 0 END AS server_id";
+
+    /// <summary>#13070: a pool of one connection, so a read that asks for a second while it holds the first fails.</summary>
+    internal static string OneConnection(Rig rig) =>
+        new NpgsqlConnectionStringBuilder(rig.Scratch.ConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 15 }.ConnectionString;
 
     /// <summary>Each read's answer over the range that ends at <paramref name="end"/>, or the name of what it threw.</summary>
     internal static async Task<Dictionary<string, string>> AnswersAsync(Dictionary<string, Func<DateTime, Task<string>>> reads, DateTime end)
@@ -72,12 +82,17 @@ public sealed class QueryStoreShortOldWindowLiveTests
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                answers[name] = ex.GetType().Name;
+                TestContext.Current.TestOutputHelper?.WriteLine($"{name}: {ex}");
+                answers[name] = IsLostConnection(ex) ? nameof(PostgresException) : ex.GetType().Name;
             }
         }
 
         return answers;
     }
+
+    /// <summary>A backend that ends itself can close the socket before the client has read its last message, and the client then has an I/O error in
+    /// place of the server's own. A pool with no connection left has a <see cref="TimeoutException"/> inside and stays apart (#13070).</summary>
+    private static bool IsLostConnection(Exception ex) => ex is NpgsqlException { InnerException: IOException };
 
     internal static string Ids(IEnumerable<long> queryIds) => string.Join(',', queryIds.Order());
 
@@ -230,7 +245,7 @@ public sealed class QueryStoreShortOldWindowLiveTests
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(ct);
         async Task<JsonElement> ReadAsync() => JsonDocument.Parse(
-            await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(rig.Postgres, "qsA", 1, ServerName, 6, AsOf(OldEnd), ct)).RootElement;
+            await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(rig.Postgres, "qsA", 1, ServerName, 6, AsOf(OldEnd), cancellationToken: ct)).RootElement;
 
         var before = await ReadAsync();
         Assert.Equal(1, before.GetProperty("points").GetArrayLength());
@@ -244,6 +259,7 @@ public sealed class QueryStoreShortOldWindowLiveTests
     [Theory]
     [InlineData(BrokenRead)]
     [InlineData(BrokenDecision)]
+    [InlineData(BrokenConnection)]
     public async Task AFailedTableRead_ReachesTheCaller_OnlyWhereRawHoldsNoneOfTheRange(string fault)
     {
         var ct = TestContext.Current.CancellationToken;
@@ -252,27 +268,37 @@ public sealed class QueryStoreShortOldWindowLiveTests
         await WriteAsync(rig, 6, S.AddDays(-2), ct, executions: 1000);
         await WriteAsync(rig, 6, S.AddHours(3), ct, executions: 1000, avgCpuUs: 4000, intervalId: 601);
         await ExecAsync(rig, fault, null, ct);
+        await using var store = NpgsqlDataSource.Create(OneConnection(rig));
 
         /* The history read hands its caller null to read raw. */
         var reads = new Dictionary<string, Func<DateTime, Task<string>>>
         {
-            ["top"] = async end => Ids((await DarlingDataReader.GetQueryStoreTopWithReachAsync(rig.Postgres, ServerId, S, end, 50, (string?)null, null, null, ct)).Rows.Select(r => r.QueryId)),
+            ["top"] = async end => Ids((await DarlingDataReader.GetQueryStoreTopWithReachAsync(store, ServerId, S, end, 50, (string?)null, null, null, ct)).Rows.Select(r => r.QueryId)),
             ["regressions"] = async end => Ids((await DarlingQueryStoreRegressionReader.ReadQueryStoreRegressionsAsync(
-                rig.Postgres, ServerId, S, end, DatabaseFilter.All, 50, S.AddDays(-7), ct)).Rows.Select(r => r.QueryId)),
-            ["history"] = async end => await DarlingMcpQueryStoreHistoryTools.TryReadFromTableAsync(rig.Postgres, ServerId, "qsA", 1, S, end, ct) is null ? "raw" : "table",
+                store, ServerId, S, end, DatabaseFilter.All, 50, S.AddDays(-7), ct)).Rows.Select(r => r.QueryId)),
+            ["history"] = async end => await DarlingMcpQueryStoreHistoryTools.TryReadFromTableAsync(store, ServerId, "qsA", 1, S, end, ct) is null ? "raw" : "table",
         };
         /* These two read nothing that BrokenRead takes away. */
+        if (fault != BrokenRead)
+        {
+            reads["window probe"] = async end => (await DarlingDataReader.QueryStoreWindowHasRowsAsync(store, ServerId, S, end, DatabaseFilter.All, ct)).ToString();
+            reads["custom view panel"] = async end => (await ComposePanelRunner.ResolveQueryStoreWideEligibleAsync(store, null, S, end, end, ct)).Eligible ? "table" : "raw";
+        }
+
+        /* This one goes on in the transaction of its decision, so it has no answer once the connection is gone. */
         if (fault == BrokenDecision)
         {
-            reads["window probe"] = async end => (await DarlingDataReader.QueryStoreWindowHasRowsAsync(rig.Postgres, ServerId, S, end, DatabaseFilter.All, ct)).ToString();
-            reads["custom view panel"] = async end => (await ComposePanelRunner.ResolveQueryStoreWideEligibleAsync(rig.Postgres, null, S, end, end, ct)).Eligible ? "table" : "raw";
+            reads["recent plans"] = async end => Ids((await DarlingStoredPlanReader.ReadRecentQueryStorePlansAsync(store, ServerId, [("qsA", 1)], S, end, ct)).Keys.Select(k => k.QueryId));
         }
 
         var held = await AnswersAsync(reads, OldEnd);
-        Assert.Equal("1,2,6", held["top"]);
-        Assert.Equal("True", held.GetValueOrDefault("window probe", "True"));
-        Assert.Equal("2,6", held["regressions"]);
-        Assert.Equal("raw", held["history"]);
+        Assert.Multiple(
+            () => Assert.Equal("1,2,6", held["top"]),
+            () => Assert.Equal("True", held.GetValueOrDefault("window probe", "True")),
+            () => Assert.Equal("raw", held.GetValueOrDefault("custom view panel", "raw")),
+            () => Assert.Equal("1", held.GetValueOrDefault("recent plans", "1")),
+            () => Assert.Equal("2,6", held["regressions"]),
+            () => Assert.Equal("raw", held["history"]));
 
         await DropDaySFromRawAsync(rig, ct);
         Assert.All(await AnswersAsync(reads, OldEnd), answer => Assert.Equal((answer.Key, nameof(PostgresException)), (answer.Key, answer.Value)));
@@ -299,17 +325,22 @@ public sealed class QueryStoreShortOldWindowLiveTests
         Assert.Equal("1,2", Ids(read.Rows.Select(r => r.QueryId)));
     }
 
-    /// <summary>#13010: a plan regression pass over an old range that cannot decide its source says so where raw holds none of the range. Where raw holds it, raw answers.</summary>
-    [Fact]
-    public async Task AFailedPlanRegressionDecision_IsRecorded_OnlyWhereRawHoldsNoneOfTheRange()
+    /// <summary>#13010: a plan regression pass over an old range that cannot decide its source says so where raw holds none of the range. Where raw holds it, raw answers.
+    /// The cost read decides on the latest table, the read of failed runs on the wide one. #13070: a recent range is raw's, also when the failure ended the connection.</summary>
+    [Theory]
+    [InlineData("ALTER TABLE collect.query_store_interval_latest_coverage RENAME TO query_store_interval_latest_coverage_gone", false)]
+    [InlineData("ALTER TABLE collect.query_store_interval_wide_coverage RENAME TO query_store_interval_wide_coverage_gone", false)]
+    [InlineData(BrokenConnection, true)]
+    public async Task AFailedPlanRegressionDecision_IsRecorded_OnlyWhereRawHoldsNoneOfTheRange(string fault, bool recent)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(ct);
-        await ExecAsync(rig, "ALTER TABLE collect.query_store_interval_latest_coverage RENAME TO query_store_interval_latest_coverage_gone", null, ct);
+        await ExecAsync(rig, fault, null, ct);
+        await using var store = NpgsqlDataSource.Create(OneConnection(rig));
 
         async Task<int> UnreadAsync()
         {
-            var end = DateTime.SpecifyKind(OldEnd, DateTimeKind.Utc);
+            var end = DateTime.SpecifyKind(recent ? S.AddDays(5).AddHours(6) : OldEnd, DateTimeKind.Utc);
             var pass = new AnalysisContext
             {
                 ServerId = ServerId,
@@ -319,31 +350,47 @@ public sealed class QueryStoreShortOldWindowLiveTests
                 ServerUtcOffset = TimeSpan.Zero,
                 AsOfUtc = end,
             };
-            await new PgFactCollector(rig.Postgres).CollectFactsAsync(pass);
+            await new PgFactCollector(store).CollectFactsAsync(pass);
             return pass.CollectionFailures.Count(f => f.IsUnread && f.Read == "CollectPlanRegressionFactsAsync");
         }
 
         Assert.Equal(0, await UnreadAsync());
 
         await DropDaySFromRawAsync(rig, ct);
-        Assert.Equal(1, await UnreadAsync());
+        Assert.Equal(recent ? 0 : 1, await UnreadAsync());
     }
 
     /* ---- the store ---------------------------------------------------------------------------------------- */
+
+    /// <summary>The hypertables, no aggregates, and the collection log the gate's cadence check reads around the table's oldest interval.</summary>
+    private static readonly PreparedStore HypertablesStore = new(parent: null, async (connection, _, ct) =>
+    {
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await SeedCollectionLogAsync(connection, ct);
+    });
+
+    private static async Task SeedCollectionLogAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var seed = new NpgsqlCommand(@"
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
+SELECT row_number() OVER (ORDER BY t), @server_id, 'qs-short-old-window', 'query_store', t, 'SUCCESS'
+FROM generate_series(@at - INTERVAL '60 days', @at + INTERVAL '4 days', INTERVAL '5 minutes') AS t", connection);
+        seed.Parameters.AddWithValue("server_id", ServerId);
+        seed.Parameters.AddWithValue("at", S);
+        await seed.ExecuteNonQueryAsync(ct);
+    }
 
     internal static async Task<Rig> StartAsync(CancellationToken ct, int? cadenceMinutes = null, bool timescale = true)
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #12998 live tests.");
 
-        var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        var scratch = timescale ? await HypertablesStore.CloneAsync(baseCs!, ct) : await ScratchPostgres.CreateAsync(baseCs!, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-        if (timescale)
+        if (!timescale)
         {
-            Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "TimescaleDB must be enabled on the test cluster");
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+            await SeedCollectionLogAsync(connection, ct);
         }
 
         var rig = new Rig { Scratch = scratch, Connection = connection, Postgres = NpgsqlDataSource.Create(scratch.ConnectionString), Timescale = timescale };
@@ -354,11 +401,6 @@ public sealed class QueryStoreShortOldWindowLiveTests
         await WriteAsync(rig, 2, S.AddHours(2), ct, "Aborted");
         await WriteAsync(rig, 3, S.AddHours(25), ct);
 
-        /* The gate's cadence check reads the collection log around the table's oldest interval. */
-        await ExecAsync(rig, @"
-INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
-SELECT row_number() OVER (ORDER BY t), @server_id, 'qs-short-old-window', 'query_store', t, 'SUCCESS'
-FROM generate_series(@at - INTERVAL '60 days', @at + INTERVAL '4 days', INTERVAL '5 minutes') AS t", S, ct);
         await ExecAsync(rig, @"
 INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
 VALUES (@server_id, 'qs-short-old-window', 'qs-short-old-window', TRUE, 16, now(), now())

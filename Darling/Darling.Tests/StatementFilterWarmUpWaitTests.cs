@@ -365,6 +365,8 @@ public sealed class StatementFilterWarmUpWaitTests
     [Fact]
     public async Task TheSweep_OfALargeResult_WaitsForARunningWarmUp_AndASmallOneDoesNot()
     {
+        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212). */
+        using var still = SensitiveStatements.UseReadClock(static () => TimeSpan.Zero);
         await StatementFilterWarmUp.EnsureAsync();
         using var staged = new StagedWarmUp(TimeSpan.Zero);
 

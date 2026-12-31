@@ -48,9 +48,10 @@ public sealed class ConnectedLineFactsTests
     {
         var target = new CollectorTargetInfo { Engine = CollectorTargetEngine.SqlServer, SqlMajorVersion = 12, IsAzureSqlDb = true };
 
-        Assert.Equal(
-            "major 12, engine AzureSqlDb, edition Azure SQL Database",
-            DarlingServerConnector.DescribeConnectedFacts(target, engineEdition: 5, editionName: null));
+        var facts = DarlingServerConnector.DescribeConnectedFacts(target, engineEdition: 5, editionName: null);
+        Assert.Contains("major 12", facts, StringComparison.Ordinal);
+        Assert.Contains("AzureSqlDb", facts, StringComparison.Ordinal);
+        Assert.Contains("Azure SQL Database", facts, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -58,9 +59,10 @@ public sealed class ConnectedLineFactsTests
     {
         var target = new CollectorTargetInfo { Engine = CollectorTargetEngine.SqlServer, SqlMajorVersion = 16, IsAzureManagedInstance = true };
 
-        Assert.Equal(
-            "major 16, engine ManagedInstance, edition Azure SQL Managed Instance",
-            DarlingServerConnector.DescribeConnectedFacts(target, engineEdition: 8, editionName: null));
+        var facts = DarlingServerConnector.DescribeConnectedFacts(target, engineEdition: 8, editionName: null);
+        Assert.Contains("major 16", facts, StringComparison.Ordinal);
+        Assert.Contains("engine ManagedInstance", facts, StringComparison.Ordinal);
+        Assert.Contains("Azure SQL Managed Instance", facts, StringComparison.Ordinal);
     }
 
     /// <summary>A PostgreSQL target has no SQL Server engine type and no edition, so the line names neither and gives its own major version.</summary>

@@ -68,22 +68,66 @@ FROM sys.dm_exec_text_query_plan(CONVERT(varbinary(64), @plan_handle, 1), @state
 
     private readonly Func<int, string?> _connectionStringResolver;
     private readonly ILogger? _logger;
+    private readonly Func<int, CancellationToken, Task<bool>>? _isAzureSqlDatabase;
 
-    public PgPlanFetcher(Func<int, string?> connectionStringResolver, ILogger? logger = null)
+    /// <param name="connectionStringResolver">The registration's connection string of a server id, or null.</param>
+    /// <param name="isAzureSqlDatabase">Whether a server id is an Azure SQL Database (#13652). With null, every plan is read on the
+    /// registration's connection.</param>
+    /// <param name="logger">Where a failed fetch is logged.</param>
+    public PgPlanFetcher(
+        Func<int, string?> connectionStringResolver, Func<int, CancellationToken, Task<bool>>? isAzureSqlDatabase,
+        ILogger? logger = null)
     {
         _connectionStringResolver = connectionStringResolver ?? throw new ArgumentNullException(nameof(connectionStringResolver));
         _logger = logger;
+        _isAzureSqlDatabase = isAzureSqlDatabase;
     }
 
     public Task<string?> FetchPlanXmlAsync(int serverId, string planHandle, CancellationToken cancellationToken) =>
-        FetchAsync(serverId, planHandle, null, cancellationToken);
+        FetchAsync(serverId, null, planHandle, null, cancellationToken);
 
     public Task<string?> FetchStatementPlanXmlAsync(
         int serverId, string planHandle, int statementStartOffset, int statementEndOffset, CancellationToken cancellationToken) =>
-        FetchAsync(serverId, planHandle, (statementStartOffset, statementEndOffset), cancellationToken);
+        FetchAsync(serverId, null, planHandle, (statementStartOffset, statementEndOffset), cancellationToken);
+
+    public Task<string?> FetchPlanXmlAsync(int serverId, string? databaseName, string planHandle, CancellationToken cancellationToken) =>
+        FetchAsync(serverId, databaseName, planHandle, null, cancellationToken);
+
+    public Task<string?> FetchStatementPlanXmlAsync(
+        int serverId, string? databaseName, string planHandle, int statementStartOffset, int statementEndOffset, CancellationToken cancellationToken) =>
+        FetchAsync(serverId, databaseName, planHandle, (statementStartOffset, statementEndOffset), cancellationToken);
+
+    /// <summary>
+    /// The connection string a plan of <paramref name="databaseName"/> is read on (#13652), Lite's <c>GetLivePlanConnectionString</c>: an Azure
+    /// SQL Database shows only the connected database's plans and refuses a call into another one, so there it targets that database. Any other
+    /// or unknown edition, and an unknown database, keep the registration's. Null for an unknown or disconnected server.
+    /// </summary>
+    internal async Task<string?> LivePlanConnectionStringAsync(int serverId, string? databaseName, CancellationToken cancellationToken)
+    {
+        var connectionString = _connectionStringResolver(serverId);
+        if (string.IsNullOrEmpty(connectionString) || string.IsNullOrWhiteSpace(databaseName) || _isAzureSqlDatabase is null)
+        {
+            return connectionString;
+        }
+
+        bool isAzureSqlDatabase;
+        try
+        {
+            isAzureSqlDatabase = await _isAzureSqlDatabase(serverId, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger?.LogDebug("[PgPlanFetcher] The engine edition of server {ServerId} is not known: {Message}", serverId, ex.Message);
+            return connectionString;
+        }
+
+        return isAzureSqlDatabase
+            ? new SqlConnectionStringBuilder(connectionString) { InitialCatalog = databaseName }.ConnectionString
+            : connectionString;
+    }
 
     private async Task<string?> FetchAsync(
-        int serverId, string planHandle, (int Start, int End)? statement, CancellationToken cancellationToken)
+        int serverId, string? databaseName, string planHandle, (int Start, int End)? statement, CancellationToken cancellationToken)
     {
         if (string.IsNullOrEmpty(planHandle))
         {
@@ -92,7 +136,7 @@ FROM sys.dm_exec_text_query_plan(CONVERT(varbinary(64), @plan_handle, 1), @state
 
         try
         {
-            var connectionString = _connectionStringResolver(serverId);
+            var connectionString = await LivePlanConnectionStringAsync(serverId, databaseName, cancellationToken);
             if (string.IsNullOrEmpty(connectionString))
             {
                 /* Unknown or not-currently-connected server — degrade like Lite's lookup miss. */
@@ -155,8 +199,8 @@ OPTION(RECOMPILE);";
 
     /// <summary>
     /// Fetches a cached plan BY SQL_HANDLE + statement offsets, for deadlock-graph and blocked-process-report XE payloads that carry only
-    /// a sql_handle. Same degrade semantics as <see cref="FetchPlanXmlAsync"/> for <paramref name="serverId"/>. Validates the database
-    /// name to QUOTENAME (falls back to <c>[master]</c>) and never throws.
+    /// a sql_handle. Same degrade semantics as the plan_handle fetch for <paramref name="serverId"/>. Validates the database
+    /// name to QUOTENAME (without a known one it runs in the connected database) and never throws.
     /// </summary>
     public async Task<string?> FetchPlanBySqlHandleAsync(
         int serverId, string? databaseName, string sqlHandleHex,
@@ -175,7 +219,7 @@ OPTION(RECOMPILE);";
 
         try
         {
-            var connectionString = _connectionStringResolver(serverId);
+            var connectionString = await LivePlanConnectionStringAsync(serverId, databaseName, cancellationToken);
             if (string.IsNullOrEmpty(connectionString))
             {
                 return null;
@@ -190,13 +234,7 @@ OPTION(RECOMPILE);";
             await using var connection = new SqlConnection(builder.ConnectionString);
             await connection.OpenAsync(cancellationToken);
 
-            var quotedDbName = await GetValidatedDatabaseNameAsync(connection, databaseName, cancellationToken) ?? "[master]";
-
-            var query = $@"
-EXECUTE {quotedDbName}.sys.sp_executesql
-    N'{SqlHandlePlanInnerSql}',
-    N'@h varbinary(64), @stmt_start integer, @stmt_end integer',
-    @h, @stmt_start, @stmt_end;";
+            var query = PlanBySqlHandleStatement(await GetValidatedDatabaseNameAsync(connection, databaseName, cancellationToken));
 
             await using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
             command.Parameters.Add(new SqlParameter("@h", SqlDbType.VarBinary, 64) { Value = handleBytes });
@@ -213,8 +251,22 @@ EXECUTE {quotedDbName}.sys.sp_executesql
         }
     }
 
+    /// <summary>
+    /// The by-sql_handle read for an already quoted database name. Without a known database it runs in the connected one: an Azure SQL
+    /// Database refuses a call into any other, <c>master</c> included (#13652).
+    /// </summary>
+    internal static string PlanBySqlHandleStatement(string? quotedDbName)
+    {
+        var prefix = quotedDbName is null ? "" : quotedDbName + ".";
+        return $@"
+EXECUTE {prefix}sys.sp_executesql
+    N'{SqlHandlePlanInnerSql}',
+    N'@h varbinary(64), @stmt_start integer, @stmt_end integer',
+    @h, @stmt_start, @stmt_end;";
+    }
+
     /// <summary>Resolves a database name to its QUOTENAME'd form (null when unknown) — the injection guard for
-    /// the three-part <c>sp_executesql</c>. A null/blank name short-circuits to null (caller uses <c>[master]</c>).</summary>
+    /// the three-part <c>sp_executesql</c>. A null/blank name short-circuits to null (the read runs in the connected database).</summary>
     private static async Task<string?> GetValidatedDatabaseNameAsync(
         SqlConnection connection, string? databaseName, CancellationToken cancellationToken)
     {

@@ -39,6 +39,9 @@ public class RdsCloudWatchReaderTests
 
         public Exception? Throw { get; set; }
 
+        /// <summary>True to answer only with the points inside the asked window, as CloudWatch does.</summary>
+        public bool KeepsToTheWindow { get; set; }
+
         public List<GetMetricDataRequest> Requests { get; } = [];
 
         public override Task<GetMetricDataResponse> GetMetricDataAsync(GetMetricDataRequest request, CancellationToken cancellationToken = default)
@@ -58,6 +61,11 @@ public class RdsCloudWatchReaderTests
                 {
                     results.Add(new MetricDataResult { Id = query.Id, Label = query.Label });
                     continue;
+                }
+
+                if (KeepsToTheWindow)
+                {
+                    points = points.Where(p => p.At >= request.StartTime && p.At < request.EndTime).ToList();
                 }
 
                 results.Add(new MetricDataResult
@@ -223,6 +231,20 @@ public class RdsCloudWatchReaderTests
         await RdsCloudWatchReader.ReadNewestAsync(cloudWatch, isCluster: false, "solo", Now, CancellationToken.None, ["other"]);
 
         Assert.All(cloudWatch.Requests.Single().MetricDataQueries, q => Assert.Equal(["DBInstanceIdentifier=solo"], Dimensions(q)));
+    }
+
+    [Fact]
+    public async Task AReadersConnections_AreTheMaximumOfItsNewestCompletePeriod()
+    {
+        var cloudWatch = new FakeCloudWatch();
+        cloudWatch.Series["DatabaseConnections"] = [(Now.AddMinutes(-2), 1), (Now.AddMinutes(-7), 40), (Now.AddMinutes(-12), 3)];
+
+        var points = await RdsCloudWatchReader.ReadNewestAsync(
+            cloudWatch, isCluster: true, "pg-cluster", Now, CancellationToken.None, ["reader-1"], ["reader-1"]);
+
+        var point = Assert.Single(points);
+        Assert.Equal((Now.AddMinutes(-7), 40.0), (point.TimestampUtc, point.Value));
+        Assert.Equal("Maximum", Query(cloudWatch.Requests.Single().MetricDataQueries, "DatabaseConnections").MetricStat.Stat);
     }
 
     private static MetricDataQuery Query(IEnumerable<MetricDataQuery> queries, string metric) =>

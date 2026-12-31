@@ -107,9 +107,10 @@ VALUES ($1, $2, 'srv', 'collector_a', now(), 'PERMISSIONS')";
     /// changed in between — proof the second call served from the memo rather than re-querying DuckDB. Pin
     /// fails on the pre-fix body: reverting the memo makes the second call see the newly-inserted row.</summary>
     [Fact]
-    public async Task SecondCallWithinTtl_ServesTheMemoizedCount_NotAFreshScan()
+    public async Task SecondCallWithinTtl_ServesTheMemoizedCount_AndALaterOneReadsAgain()
     {
-        var service = new LocalDataService(_duckDb);
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var service = new LocalDataService(_duckDb) { PermissionDeniedMemoUtcNow = () => now };
 
         var before = await service.GetPermissionDeniedCollectorCountAsync(ServerId);
         Assert.Equal(0, before);
@@ -118,6 +119,9 @@ VALUES ($1, $2, 'srv', 'collector_a', now(), 'PERMISSIONS')";
 
         var after = await service.GetPermissionDeniedCollectorCountAsync(ServerId);
         Assert.Equal(0, after); // still memoized — a fresh scan would see 1
+
+        now = now.AddMinutes(5);
+        Assert.Equal(1, await service.GetPermissionDeniedCollectorCountAsync(ServerId)); // older than the lifetime, so read again
     }
 
     /// <summary>A DIFFERENT server_id is never served from another server's memo entry: seeded for server+1

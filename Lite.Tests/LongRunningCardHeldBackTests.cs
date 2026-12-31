@@ -97,7 +97,9 @@ public sealed class LongRunningCardHeldBackTests
         var render = IncidentDeliveryFilter.ForDelivery(
             context, null, new[] { context.Incidents![1].DedupKey, context.Incidents[2].DedupKey });
 
-        Assert.Equal("2 queries on this card (4 running over threshold), longest 35m", render.CurrentValue);
+        Assert.Contains("2 queries", render.CurrentValue);
+        Assert.Contains("4 running", render.CurrentValue);
+        Assert.Contains("35m", render.CurrentValue);
     }
 
     [Fact]

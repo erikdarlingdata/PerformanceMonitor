@@ -9,10 +9,12 @@
 using System;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -63,10 +65,7 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
 
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
@@ -111,9 +110,7 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
             var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
             var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
             Assert.Equal(H2, coverage.HourlyEndCeiling(TimescaleSupport.QueryStatsIoHourlyView, H0));
-            var ceilingText = "materialized only to " + DateTime.SpecifyKind(H2, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
-            var floorText = "served from " + DateTime.SpecifyKind(H0, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
-
+            var builtTo = H2;
             /* ── io relation: the window starts AT the io view's first bucket, so the start edge did not move. ── */
             await using (var viewer = new ViewerDataService(scratch.ConnectionString))
             {
@@ -121,8 +118,7 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
                 Assert.Equal("hourly", queries.Tier);
                 Assert.Equal(11L, queries.Rows.Sum(r => r.TotalExecutions));
                 Assert.Equal(1_100L, queries.Rows.Sum(r => r.TotalLogicalReads));
-                Assert.Contains(ceilingText, queries.HourlyEdgesNote, StringComparison.Ordinal);
-                Assert.Contains("nothing after it was read", queries.HourlyEdgesNote, StringComparison.Ordinal);
+                Assert.Equal(builtTo, queries.HourlyEdges?.MaterializedTo);
                 /* The banner's inputs: the io route (reads and writes are filled) and this server's first bucket. */
                 Assert.True(queries.IoRoute);
                 Assert.Equal(H0, queries.HourlyFirstBucket);
@@ -131,7 +127,7 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
                 Assert.Equal("hourly", procedures.Tier);
                 Assert.Equal(11L, procedures.Rows.Sum(r => r.TotalExecutions));
                 Assert.Equal(1_100L, procedures.Rows.Sum(r => r.TotalLogicalReads));
-                Assert.Contains(ceilingText, procedures.HourlyEdgesNote, StringComparison.Ordinal);
+                Assert.Equal(builtTo, procedures.HourlyEdges?.MaterializedTo);
                 Assert.True(procedures.IoRoute);
                 Assert.Equal(H0, procedures.HourlyFirstBucket);
             }
@@ -144,8 +140,8 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
                 Assert.Equal("hourly", queries.Tier);
                 Assert.Null(queries.Rows.Single().TotalLogicalReads);
                 Assert.Equal(11L, queries.Rows.Sum(r => r.TotalExecutions));
-                Assert.Contains(ceilingText, queries.HourlyEdgesNote, StringComparison.Ordinal);
-                Assert.Contains(floorText, queries.HourlyEdgesNote, StringComparison.Ordinal);
+                Assert.Equal(builtTo, queries.HourlyEdges?.MaterializedTo);
+                Assert.Equal(H0, queries.HourlyEdges?.ServedStart);
                 Assert.False(queries.IoRoute);
                 Assert.Equal(H0, queries.HourlyFirstBucket);
 
@@ -153,8 +149,8 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
                 Assert.Equal("hourly", procedures.Tier);
                 Assert.Null(procedures.Rows.Single().TotalLogicalReads);
                 Assert.Equal(11L, procedures.Rows.Sum(r => r.TotalExecutions));
-                Assert.Contains(ceilingText, procedures.HourlyEdgesNote, StringComparison.Ordinal);
-                Assert.Contains(floorText, procedures.HourlyEdgesNote, StringComparison.Ordinal);
+                Assert.Equal(builtTo, procedures.HourlyEdges?.MaterializedTo);
+                Assert.Equal(H0, procedures.HourlyEdges?.ServedStart);
                 Assert.False(procedures.IoRoute);
                 Assert.Equal(H0, procedures.HourlyFirstBucket);
             }
@@ -186,18 +182,25 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
                 Assert.Equal("hourly", later.Tier);
                 Assert.Equal(4L, later.Rows.Sum(r => r.TotalExecutions));
                 Assert.Equal(H1, later.HourlyFirstBucket);
-                Assert.Contains("served from " + DateTime.SpecifyKind(H1, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture),
-                    later.HourlyEdgesNote, StringComparison.Ordinal);
+                Assert.Equal(H1, later.HourlyEdges?.ServedStart);
 
                 var laterProcedures = await viewer.GetTopProceduresByCpuRoutedAsync(OtherServerId, WindowStart, end, cancellationToken: ct);
                 Assert.Equal(4L, laterProcedures.Rows.Sum(r => r.TotalExecutions));
                 Assert.Equal(H1, laterProcedures.HourlyFirstBucket);
-                Assert.Contains("served from " + DateTime.SpecifyKind(H1, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture),
-                    laterProcedures.HourlyEdgesNote, StringComparison.Ordinal);
+                Assert.Equal(H1, laterProcedures.HourlyEdges?.ServedStart);
 
                 /* Server A, in the same store and the same viewer, still starts at its own first bucket. */
                 var first = await viewer.GetTopQueriesByCpuRoutedAsync(ServerId, WindowStart, end, cancellationToken: ct);
                 Assert.Equal(H0, first.HourlyFirstBucket);
+
+                /* #13851: a range from H1 that finds its first bucket hours later is a quiet start for server A, which has a bucket before H1, and
+                   a cut one for server B, which has none. A first bucket at the start asks nothing. */
+                foreach (var view in new[] { TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.ProcedureStatsHourlyView })
+                {
+                    Assert.True(await viewer.RollupReachesBackAsync(coverage, view, ServerId, H1, H1.AddHours(3), ct));
+                    Assert.False(await viewer.RollupReachesBackAsync(coverage, view, OtherServerId, H1, H1.AddHours(3), ct));
+                    Assert.False(await viewer.RollupReachesBackAsync(coverage, view, ServerId, H1, H1, ct));
+                }
 
                 /* The probe's window end is exclusive, as the grids' is: server B's ONLY bucket is H1, so a window that ENDS at H1
                    reads nothing, and its note and banner must not name a start for that empty grid. */
@@ -205,7 +208,7 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
                 Assert.Equal("hourly", emptyEnd.Tier);
                 Assert.Empty(emptyEnd.Rows);
                 Assert.Null(emptyEnd.HourlyFirstBucket);
-                Assert.DoesNotContain("served from", emptyEnd.HourlyEdgesNote ?? string.Empty, StringComparison.Ordinal);
+                Assert.Equal(WindowStart, emptyEnd.HourlyEdges?.ServedStart ?? WindowStart);
 
                 var emptyEndProcedures = await viewer.GetTopProceduresByCpuRoutedAsync(OtherServerId, WindowStart, H1, cancellationToken: ct);
                 Assert.Empty(emptyEndProcedures.Rows);
@@ -240,10 +243,10 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
 
                 var queries = await viewer.GetTopQueriesByCpuRoutedAsync(ServerId, H0, end, cancellationToken: ct);
                 Assert.Equal(11L, queries.Rows.Sum(r => r.TotalExecutions));
-                Assert.Contains(ceilingText, queries.HourlyEdgesNote, StringComparison.Ordinal);
+                Assert.Equal(builtTo, queries.HourlyEdges?.MaterializedTo);
                 var procedures = await viewer.GetTopProceduresByCpuRoutedAsync(ServerId, H0, end, cancellationToken: ct);
                 Assert.Equal(11L, procedures.Rows.Sum(r => r.TotalExecutions));
-                Assert.Contains(ceilingText, procedures.HourlyEdgesNote, StringComparison.Ordinal);
+                Assert.Equal(builtTo, procedures.HourlyEdges?.MaterializedTo);
             }
 
             bodySucceeded = true;
@@ -261,23 +264,146 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
         }
     }
 
+    /// <summary>#13865: server A has hours before the range and none in its first seven, server B is first collected inside it. Only B's
+    /// range is cut.</summary>
+    [Fact]
+    public async Task AQuietStart_IsNotACutRange_WhenTheRollupHoldsHoursFromBeforeIt()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG (with TimescaleDB installed) to run the live quiet-start test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = await OpenHourlyStoreAsync(scratch.ConnectionString, ct);
+        const int LaterId = ServerId - 1;
+        const string LaterName = ServerName + "-later";
+        await DarlingMcpTestData.RegisterServerAsync(connection, LaterId, LaterName, ct);
+
+        var late = H0.AddHours(8);
+        await PlantQueryAsync(connection, H0.AddMinutes(10), 1, ct);
+        await PlantProcedureAsync(connection, H0.AddMinutes(10), 1, ct);
+        await PlantQueryAsync(connection, late.AddMinutes(10), 2, ct);
+        await PlantProcedureAsync(connection, late.AddMinutes(10), 2, ct);
+        await PlantQueryAsync(connection, late.AddMinutes(10), 4, ct, LaterId, LaterName);
+        await PlantProcedureAsync(connection, late.AddMinutes(10), 4, ct, LaterId, LaterName);
+        await RefreshAllAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var asOf = DateTime.SpecifyKind(H1.AddHours(9), DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
+        foreach (var (name, truncated) in new[] { (ServerName, false), (LaterName, true) })
+        {
+            using var queries = JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(dataSource, name, hours_back: 9, as_of: asOf, cancellationToken: ct));
+            Assert.Equal("hourly", queries.RootElement.GetProperty("tier_used").GetString());
+            Assert.Equal(truncated, queries.RootElement.GetProperty("window_truncated").GetBoolean());
+            Assert.Equal(DateTime.SpecifyKind(truncated ? late : H1, DateTimeKind.Utc), queries.RootElement.GetProperty("effective_start").GetDateTime());
+            using var procedures = JsonDocument.Parse(await DarlingMcpDataTools.GetTopProceduresByCpu(dataSource, name, hours_back: 9, as_of: asOf, cancellationToken: ct));
+            Assert.Equal(truncated, procedures.RootElement.GetProperty("window_truncated").GetBoolean());
+            Assert.Equal(DateTime.SpecifyKind(truncated ? late : H1, DateTimeKind.Utc), procedures.RootElement.GetProperty("effective_start").GetDateTime());
+        }
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var quiet = await viewer.GetTopQueriesByCpuRoutedAsync(ServerId, H1, H1.AddHours(9), cancellationToken: ct);
+        Assert.Equal(late, quiet.HourlyFirstBucket);
+        Assert.True(await quiet.RollupReachesBack());
+        Assert.Equal(H1, quiet.AsQuietStart().HourlyFirstBucket);
+        var cut = await viewer.GetTopQueriesByCpuRoutedAsync(LaterId, H1, H1.AddHours(9), cancellationToken: ct);
+        Assert.False(await cut.RollupReachesBack());
+    }
+
+    /// <summary>#13865: two statements with a zero hash are one row, and it shows the text of neither.</summary>
+    [Fact]
+    public async Task StatementsWithoutAQueryHash_ShowNoStatementsText()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG (with TimescaleDB installed) to run the live hashless-row test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = await OpenHourlyStoreAsync(scratch.ConnectionString, ct);
+
+        const string Zero = "0x0000000000000000";
+        await PlantQueryAsync(connection, H0.AddMinutes(10), 1, ct, hash: Zero, text: "SELECT first_statement");
+        await PlantQueryAsync(connection, H0.AddMinutes(20), 2, ct, hash: Zero, text: "SELECT second_statement");
+        await RefreshAllAsync(connection, ct);
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var grid = await viewer.GetTopQueriesByCpuRoutedAsync(ServerId, H0, H1, cancellationToken: ct);
+        Assert.Equal("hourly", grid.Tier);
+        var row = Assert.Single(grid.Rows);
+        Assert.Equal(SharedSentence, row.QueryText);
+        Assert.False(row.CanGetActualPlan);
+
+        var compared = await viewer.GetQueryStatsComparisonAsync(ServerId, H0, H1, H0.AddDays(-1), H0, cancellationToken: ct);
+        Assert.Equal(SharedSentence, Assert.Single(compared).QueryText);
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var asOf = DateTime.SpecifyKind(H1, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
+        foreach (var groupBy in new[] { "query_hash", "host_object" })
+        {
+            using var tool = JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(dataSource, ServerName, hours_back: 1, group_by: groupBy, as_of: asOf, cancellationToken: ct));
+            var toolRow = Assert.Single(tool.RootElement.GetProperty("queries").EnumerateArray());
+            Assert.Equal(SharedSentence, toolRow.GetProperty("query_text").GetString());
+            Assert.Equal(JsonValueKind.Null, toolRow.GetProperty("sql_handle").ValueKind);
+            Assert.Equal(JsonValueKind.Null, toolRow.GetProperty("text_note").ValueKind);
+        }
+
+        foreach (var refused in new[]
+        {
+            await DarlingMcpPlanTools.AnalyzeQueryPlan(dataSource, Zero, ServerName, cancellationToken: ct),
+            await DarlingMcpPlanTools.GetPlanXml(dataSource, Zero, ServerName, cancellationToken: ct),
+            await DarlingMcpPlanTools.GetQueryReproScript(dataSource, "query_hash", ServerName, query_hash: Zero, cancellationToken: ct),
+        })
+        {
+            Assert.Contains("share this hash", refused, StringComparison.Ordinal);
+        }
+    }
+
+    private const string SharedSentence = "-- no text: statements without a query hash of their own share this one";
+
+    private static async Task<NpgsqlConnection> OpenHourlyStoreAsync(string connectionString, CancellationToken ct)
+    {
+        var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
+        Assert.SkipWhen(!timescaleEnabled, "The test needs TimescaleDB.");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
+
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+        return connection;
+    }
+
+    private static async Task RefreshAllAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        foreach (var view in new[]
+        {
+            TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView,
+            TimescaleSupport.ProcedureStatsHourlyView, TimescaleSupport.ProcedureStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView,
+        })
+        {
+            await RefreshAsync(connection, view, WindowStart, WindowStart.AddDays(1), ct);
+        }
+    }
+
     /// <summary>One query_stats row: per execution 1,000 us CPU, 900 us elapsed, 100 reads, 10 writes, 1 physical read.</summary>
     private static async Task PlantQueryAsync(
-        NpgsqlConnection connection, DateTime at, long executions, CancellationToken ct, int serverId = ServerId, string serverName = ServerName)
+        NpgsqlConnection connection, DateTime at, long executions, CancellationToken ct, int serverId = ServerId, string serverName = ServerName,
+        string hash = QueryHash, string? text = null)
     {
         await using var insert = new NpgsqlCommand(@"
 INSERT INTO collect.query_stats
     (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
      delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds,
      delta_logical_reads, delta_logical_writes, delta_physical_reads, delta_rows, delta_spills,
-     min_worker_time, max_worker_time, min_elapsed_time, max_elapsed_time)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)", connection);
+     min_worker_time, max_worker_time, min_elapsed_time, max_elapsed_time, query_text)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)", connection);
         insert.Parameters.AddWithValue(CollectionIdGenerator.Next());
         insert.Parameters.AddWithValue(DarlingMcpTestData.TruncateToSeconds(at));
         insert.Parameters.AddWithValue(serverId);
         insert.Parameters.AddWithValue(serverName);
         insert.Parameters.AddWithValue(Db);
-        insert.Parameters.AddWithValue(QueryHash);
+        insert.Parameters.AddWithValue(hash);
         insert.Parameters.AddWithValue("0xHEQ1H");
         insert.Parameters.AddWithValue(executions * 1_000L);
         insert.Parameters.AddWithValue(executions * 900L);
@@ -289,6 +415,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         insert.Parameters.AddWithValue(executions * 3L);
         insert.Parameters.AddWithValue(executions * 2L);
         AddPerExecutionExtremes(insert);
+        insert.Parameters.Add(new NpgsqlParameter { Value = (object?)text ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         await insert.ExecuteNonQueryAsync(ct);
     }
 

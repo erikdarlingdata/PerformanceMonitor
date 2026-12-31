@@ -134,7 +134,7 @@ public partial class ViewerServerTab
                      (ContentionEventsNoDataMessage, ContentionEventsCharts),
                  })
         {
-            message.Text = note ?? "";
+            EmptyState.SetMessage(message, note ?? "");
             message.Visibility = note is null ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
             charts.Visibility = note is null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
         }

@@ -17,7 +17,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// The Query Store Clutter sub-tab (#3797), the desktop view of <c>get_query_store_clutter</c>. Grid, recommendation
 /// pane and overhead block come from one <see cref="ViewerDataService.GetQueryStoreClutterAsync"/> call, shared with the
 /// MCP tool and web panel. No slicer or comparison: the verdict is over the whole window.
-/// <para>Clutter is per DATABASE (the grid), overhead (<c>QDS_*</c> waits, memory clerk) is per SERVER. An excluded
+/// <para>Clutter is per DATABASE (the grid), overhead (<c>QDS_*</c> waits, memory clerks) is per SERVER. An excluded
 /// replica still gets a row with its reason, so "not cluttered" differs from "not shown".</para>
 /// </summary>
 public partial class ViewerServerTab
@@ -44,7 +44,19 @@ public partial class ViewerServerTab
 
         /* A read that throws skips the banner step below, so the probe would go unawaited: the helper watches it then, and a probe that
            fails later is a warning and not an unobserved-exception Error. */
-        await AwaitReadWatchingProbeAsync(readTask, dataStartTask, "Query Store Clutter");
+        try
+        {
+            await AwaitReadWatchingProbeAsync(readTask, dataStartTask, "Query Store Clutter");
+        }
+        catch (Exception) when (!ViewerReadScope.Current.IsCancellationRequested)
+        {
+            /* #13846: the grids are emptied with the page. These two texts stand outside them. */
+            PerformanceMonitor.Ui.EmptyState.SetMessage(QueryStoreOverheadNote, null);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(QueryStoreClutterServerNote, null);
+            QueryStoreClutterServerNote.Visibility = Visibility.Collapsed;
+            throw;
+        }
+
         var result = readTask.Result;
 
         /* The read is done: end the declared width here, before the banner step below awaits the probe. */
@@ -60,15 +72,12 @@ public partial class ViewerServerTab
            arrival order IS the ranking, and it is left alone until the user sorts a column themselves. */
 
         QueryStoreOverheadGrid.ItemsSource = result.Overhead.Waits;
-        QueryStoreOverheadNote.Text =
-            (result.Overhead.WaitsNote is { } waitsNote ? waitsNote + " " : "")
-            + result.Overhead.MemoryClerk
-            + " Sleep waits excluded at collection: "
-            + result.Overhead.ExcludedWaitTypes
-            + ". The proxy is the non-sleep QDS_* waits plus the clerk, and it is a proxy, not the whole of Query Store's cost.";
+        /* No filter manager shows this grid's empty text. A range the collector did not watch says so in its place (#13036). */
+        PerformanceMonitor.Ui.EmptyState.Show(QueryStoreOverheadGrid, result.Overhead.Waits.Count == 0, result.Overhead.WaitsNote);
+        ShowQueryStoreOverheadNote(QueryStoreOverheadNote, result.Overhead);
 
         var serverNote = result.Overhead.ServerNote;
-        QueryStoreClutterServerNote.Text = serverNote ?? string.Empty;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(QueryStoreClutterServerNote, serverNote ?? string.Empty);
         QueryStoreClutterServerNote.Visibility = serverNote is null ? Visibility.Collapsed : Visibility.Visible;
 
         /* A reload keeps whichever row is still selected explained, and clears the pane when the selection
@@ -76,6 +85,16 @@ public partial class ViewerServerTab
         ShowSelectedQueryStoreClutterRecommendation();
         await ShowQueryStoreClutterDataStartAsync(QueryStoreClutterTruncationBanner, dataStartTask, startUtc);
     }
+
+    /// <summary>The memory line, with the clerks and how the overhead is measured in its tooltip (#12805).</summary>
+    internal static void ShowQueryStoreOverheadNote(System.Windows.Controls.TextBlock note, ViewerDataService.QueryStoreOverheadSummary overhead)
+        => PerformanceMonitor.Ui.EmptyState.SetShortened(
+            note,
+            overhead.MemoryClerkShort,
+            overhead.MemoryClerk
+            + " Sleep waits excluded at collection: "
+            + overhead.ExcludedWaitTypes
+            + ". The proxy is the non-sleep QDS_* waits plus those clerks, and it is a proxy, not the whole of Query Store's cost.");
 
     /// <summary>
     /// Raises or hides the panel's "Showing since" banner (#4966). The probe

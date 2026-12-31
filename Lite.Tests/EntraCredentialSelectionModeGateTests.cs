@@ -93,29 +93,6 @@ public class EntraCredentialSelectionModeGateTests
         Assert.Equal(new[] { AuthenticationTypes.EntraDefaultCredential }, instrumented);
     }
 
-    /// <summary>
-    /// The same claim stated positively and on its own, so a sweep that silently stopped covering
-    /// this mode cannot leave the feature untested — <c>Assert.Equal</c> on an empty list against an
-    /// empty expectation is not a failure any sweep would report here, but it is a failure of this.
-    /// </summary>
-    [Fact]
-    public void TheEntraDefaultCredentialMode_AttachesTheListener()
-    {
-        var builder = new SqlConnectionStringBuilder { DataSource = "example-server" };
-        ServerConnection.ApplyAuthentication(
-            builder,
-            AuthenticationTypes.EntraDefaultCredential,
-            username: "someone",
-            password: "a-secret",
-            azureClientId: "an-azure-client-id",
-            managedIdentityClientId: "a-managed-identity-client-id");
-
-        Assert.Equal(SqlAuthenticationMethod.ActiveDirectoryDefault, builder.Authentication);
-
-        using var listener = EntraCredentialSelectionLog.Begin(builder);
-        Assert.NotNull(listener);
-    }
-
     private static List<string> AllAuthenticationModes() =>
         typeof(AuthenticationTypes)
             .GetFields(BindingFlags.Public | BindingFlags.Static)

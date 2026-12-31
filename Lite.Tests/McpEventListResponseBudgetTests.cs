@@ -67,6 +67,27 @@ public sealed class McpEventListResponseBudgetTests : IDisposable
     private static DateTime ParseUtc(string text) =>
         DateTime.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
 
+    /// <summary>#13456: the note's as_of keeps the fraction of the oldest event's time, so the next page starts at that event.</summary>
+    [Fact]
+    public async Task MemoryPressureEvents_TimesWithAFraction_TheNotesAsOfStartsAtTheOldestEventShown()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await _seed.ExecuteAsync(@"
+INSERT INTO memory_pressure_events (collection_id, collection_time, server_id, server_name, sample_time, memory_notification, memory_indicators_process, memory_indicators_system, memory_node_id)
+SELECT $1 + g, $2, $3, $4, $2 - (g * INTERVAL 60250 MILLISECOND), 'RESOURCE_MEMPHYSICAL_LOW', 3, 2, 64
+FROM generate_series(1, 250) AS s(g)",
+            1L, Naive(Anchor), _serverId, ServerName);
+        _seed.Flush();
+
+        async Task<JsonElement> Read(string asOf) =>
+            JsonDocument.Parse(await McpMemoryTools.GetMemoryPressureEvents(new LocalDataService(_duckDb), _serverManager, ServerName, 168, as_of: asOf)).RootElement;
+
+        var first = await Read(AsOf);
+        var printed = System.Text.RegularExpressions.Regex.Match(first.GetProperty("budget_note").GetString()!, @"as_of to (\d[^\s,]*Z)");
+        var next = await Read(printed.Groups[1].Value);
+        Assert.Equal(first.GetProperty("oldest_returned_at").GetString(), next.GetProperty("newest_returned_at").GetString());
+    }
+
     [Fact]
     public async Task MemoryPressureEvents_AWeekAtTheDefaultLimit_StaysInTheBudget_KeepsTheNewestEvents_AndSaysSo()
     {

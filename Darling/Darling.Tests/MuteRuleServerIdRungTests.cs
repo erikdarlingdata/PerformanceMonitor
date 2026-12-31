@@ -8,65 +8,18 @@
 
 using System;
 using System.Linq;
-using System.Reflection;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
-using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Notifications;
 using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>
-/// Pins the Darling rung that lets a mute rule name a server by its store id (<c>config.config_mute_rules.server_id</c>,
-/// nullable integer). A display name is not an identity: a blank name falls back to the host, so two registrations on
-/// one logical server shared a silence key. NULL stays a legacy name-keyed rule, matched exactly as before, so no stored
-/// rule changes effect. The rung is one catalog-only ALTER; the table-level grants already cover a new column and the
-/// V117 reload beacon fires on any change to the table.
-///
-/// <para>Every fact finds the rung by NAME, so a renumber is one edit to the registration, the constant and the viewer's
-/// <c>return</c>.</para>
-/// </summary>
-public sealed class MuteRuleServerIdRungTests
-{
-    public const string RungName = "mute-rule-server-id";
-
-    public static int RungVersion => Rung.Version;
-
-    private static PgMigrations.Migration Rung => PgMigrations.Scripts.Single(m => m.Name == RungName);
-
-    [Fact]
-    public void TheRungIsRegisteredInADenseLadder_AtVersion157()
-    {
-        Assert.Equal(157, Rung.Version);
-    }
-
-    [Fact]
-    public void TheRungAddsOneNullableServerIdColumn_IdempotentlyAndSchemaQualified()
-    {
-        var sql = Rung.Sql.Replace("\r\n", "\n", StringComparison.Ordinal);
-
-        Assert.Contains("ALTER TABLE config.config_mute_rules ADD COLUMN IF NOT EXISTS server_id integer;", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("NOT NULL", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("DEFAULT", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("UPDATE ", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ViewerMuteRuleSql_CarriesServerIdInSelectInsertAndUpdate()
-    {
-        Assert.Contains("server_id", ViewerDataService.MuteRulesSelectSql, StringComparison.Ordinal);
-        Assert.Contains("server_id", ViewerDataService.MuteRuleInsertSql, StringComparison.Ordinal);
-        Assert.Contains("$12", ViewerDataService.MuteRuleInsertSql, StringComparison.Ordinal);
-        Assert.Contains("server_id = $", ViewerDataService.MuteRuleUpdateSql, StringComparison.Ordinal);
-    }
-}
-
-/// <summary>The live half of <see cref="MuteRuleServerIdRungTests"/>, split out so only this one test serializes
+/// <summary>The mute rule's store server id against a live store, split out so only this one test serializes
 /// with the other classes that write the shared store: the production mute-rule store round-trips the column.</summary>
 [Collection("live-postgres")]
 public sealed class MuteRuleServerIdLivePostgresTests

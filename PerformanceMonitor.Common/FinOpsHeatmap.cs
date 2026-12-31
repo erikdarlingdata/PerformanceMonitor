@@ -39,7 +39,20 @@ namespace PerformanceMonitor.Common
     public static class FinOpsHeatmapBuilder
     {
         /// <summary>
-        /// Ranks objects by growth descending and returns the top-N keys. Ties break on the key (ordinal) for a deterministic result.
+        /// The key and label of a table: <c>schema.table</c>. A name that holds a dot or a bracket stands in brackets, so two
+        /// different pairs never give one key (#13856).
+        /// </summary>
+        public static string ObjectKey(string schemaName, string tableName)
+        {
+            return Part(schemaName) + "." + Part(tableName);
+
+            static string Part(string name) =>
+                name.AsSpan().IndexOfAny('.', '[', ']') < 0 ? name : "[" + name.Replace("]", "]]") + "]";
+        }
+
+        /// <summary>
+        /// Ranks objects by growth descending and returns the top-N keys. Objects of equal growth keep the order they came in: the
+        /// reads return them by current reserved size, largest first, then by schema and name (#13831).
         /// The heatmap reverses it for bottom-to-top row order.
         /// </summary>
         public static List<string> RankTopGrowers(IEnumerable<(string Key, double Growth)> growthByKey, int topN)
@@ -49,7 +62,6 @@ namespace PerformanceMonitor.Common
 
             return growthByKey
                 .OrderByDescending(x => x.Growth)
-                .ThenBy(x => x.Key, StringComparer.Ordinal)
                 .Take(topN)
                 .Select(x => x.Key)
                 .ToList();

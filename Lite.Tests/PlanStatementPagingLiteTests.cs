@@ -24,6 +24,8 @@ public sealed class PlanStatementPagingLiteTests
     [Fact]
     public void FollowingNextStatementOffset_ReturnsEveryStatementOnce_WithItsWarnings_AndWholePlanTotals()
     {
+        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212). */
+        using var still = SensitiveStatements.UseReadClock(static () => TimeSpan.Zero);
         var longText = new string('x', 2400);
         var plan = Plans.Plan(Enumerable.Range(1, 40)
             .Select(i => Plans.Statement(i, $"SELECT {i} {longText}", i % 3 == 0 ? Plans.ComputeScalar(0, new[] { "fn_price" }, Plans.ConstantScan(1)) : Plans.ConstantScan(0)))
@@ -64,6 +66,8 @@ public sealed class PlanStatementPagingLiteTests
     [Fact]
     public void TwoStatementsOverTheBudgetTogether_ReturnEveryWarningGroupOnce_ByFollowingTheOffsets()
     {
+        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212). */
+        using var still = SensitiveStatements.UseReadClock(static () => TimeSpan.Zero);
         /* Each statement has more than half the budget in warnings, and fits it alone. */
         var plan = Plans.Plan(Enumerable.Range(1, 2)
             .Select(i => Plans.Statement(i, $"SELECT {i}", Plans.ComputeScalar(0, Enumerable.Range(0, 45).Select(f => $"fn_{i}_{f:00}"), Plans.ConstantScan(1))))

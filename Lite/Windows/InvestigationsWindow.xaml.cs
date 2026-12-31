@@ -19,7 +19,7 @@ namespace PerformanceMonitorLite.Windows;
 
 /// <summary>
 /// The investigations panel (#5904): requests newest first, with the reports and journal of the picked one. Read only,
-/// through <see cref="InvestigationPanelReader"/> at full detail (mcp_data_detail masks agents over MCP only).
+/// through <see cref="InvestigationPanelReader"/> at full detail (mcp_data_detail masks agents over MCP only). The Agent Identities tab (#14085) can also mark and unmark.
 /// </summary>
 public partial class InvestigationsWindow : Window
 {
@@ -35,7 +35,7 @@ public partial class InvestigationsWindow : Window
     {
         new("", "All families"), new("blocking", "Blocking"), new("query_performance", "Query performance"),
         new("resources", "Resources"), new("availability", "Availability"), new("jobs", "Jobs"),
-        new("self_monitor", "Self monitor"), new("other", "Other"),
+        new("self_monitor", "Self monitor"), new("security", "Security"), new("other", "Other"),
     };
 
     private readonly InvestigationPanelReader _reader;
@@ -43,9 +43,18 @@ public partial class InvestigationsWindow : Window
     private int _detailSeq;
     private bool _ready;
 
-    internal InvestigationsWindow(InvestigationPanelReader reader)
+    internal InvestigationsWindow(InvestigationPanelReader reader, AgentIdentitiesViewModel? agentIdentities = null)
     {
         InitializeComponent();
+        if (agentIdentities is null)
+        {
+            AgentIdentitiesItem.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            AgentIdentities.Initialize(agentIdentities);
+        }
+
         /* Opens taller than a 768 screen's work area, so cap it to the work area of the monitor it is on the way the Add Server
            dialog does, once there is an HWND to ask which monitor, and again when the window is dragged to another. */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
@@ -129,14 +138,14 @@ public partial class InvestigationsWindow : Window
     private void ShowDetail(InvestigationPanelDetail detail)
     {
         var r = detail.Request;
-        var facts = string.Join(" | ", new[]
+        var facts = string.Join(", ", new[]
         {
             "State " + r.State,
             r.ClaimedBy is null ? "no agent" : "agent " + r.ClaimedBy,
             detail.Claimed.Length > 0 ? "claimed " + detail.Claimed : "never claimed",
             r.ReportedAtUtc is null ? "not reported" : "reported " + InvestigationPanelReader.LocalText(r.ReportedAtUtc),
         });
-        DetailHead.Text = "Request on " + r.ServerName + " (" + r.Family + "): " + facts;
+        DetailHead.Text = "Request on " + detail.ServerName + " (" + r.Family + "): " + facts;
         ReportsList.ItemsSource = detail.Reports;
         NoReportsText.Visibility = detail.Reports.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         var hasBrief = detail.Brief is not null;

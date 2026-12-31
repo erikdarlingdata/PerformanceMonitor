@@ -14,9 +14,10 @@
  * the note that says where to read it instead.
  */
 
-import { el, mount, apiGet, apiWrite, listOnlyNote, noticeStrip } from "../util.js";
+import { el, mount, apiGet, apiWrite, listOnlyNote, noticeStrip, noticeStripWithDetail, getActiveDatabaseFilter, localTime } from "../util.js";
 import { getSession } from "../views-api.js";
 import { VIZ, getPanelSignal } from "../panels.js";
+import { canReachPage } from "../refresh-in-place.js";
 
 const POLL_MS = 1000;
 /* The desktop viewer waits 60 s for the service (which caps the SQL read at about 30 s); a little more here for the first poll. */
@@ -46,6 +47,27 @@ export function liveRows(result, includeMonitor = false) {
     for (const [key, value] of Object.entries(row || {})) out[snakeKey(key)] = value;
     return out;
   });
+}
+
+/** The rows and the status line for one finished read, under the database filter of now (#13644). Names match exactly, as the stored
+ *  grid's read matches them (#13444). */
+function liveView({ result, includeMonitor, server }) {
+  const filter = getActiveDatabaseFilter();
+  const picked = filter && filter.server === server ? filter.databases : null;
+  const kept = liveRows(result, includeMonitor);
+  const rows = picked ? kept.filter((row) => picked.includes(row.database_name)) : kept;
+  const hidden = rows.length < kept.length;
+  /* #13661: the databases of an Azure SQL Database server the read has no rows of. */
+  const notRead = result && result.note ? " " + result.note : "";
+  const text = rows.length
+    ? rows.length + (rows.length === 1 ? " running request" : " running requests") + " read live, kept for about an hour."
+    : (hidden ? "No user requests running in the picked databases" : notRead ? "Nothing is running in the databases that were read" : "Nothing is running on this server")
+      /* A refresh or a new filter draws a kept read again, so an empty list names the time of the read. */
+      + (result && result.fetchedAtUtc ? " as of " + localTime(result.fetchedAtUtc) : "") + ".";
+  return {
+    rows,
+    text: text + notRead + (hidden ? " Requests in other databases are left out." : "") + (rows.length === 0 && !includeMonitor ? " The monitor's own statements are left out." : ""),
+  };
 }
 
 function refusalText(res) {
@@ -80,12 +102,14 @@ export async function runLiveActiveQueries(server) {
   return { ok: false, message: "The service did not return the live active queries in time. It may still be reading: try again." };
 }
 
+export const LIVE_UNAVAILABLE_SHORT = "Run live now is not available.";
+
 /** The note for a store login that cannot queue the read. A managed store always can; a store brought along may need its roles script run again. */
 export function liveUnavailableNote(managedStore) {
   return managedStore === true
     ? listOnlyNote(true, "the live read cannot be queued from this page", "To read the active queries live")
-    : "Run live now is not available. This seat can edit, but the store login this dashboard connects with (postgres.webConnectionString) is not allowed to queue a live read: the store's roles script has not been run since the service was upgraded. " +
-      "To fix it, run provision-roles.sql (from the Darling/tools folder of the project's GitHub repository) against the store as its owner, then reload this page. Or use the Viewer's Current Active Queries.";
+    : LIVE_UNAVAILABLE_SHORT + " The store login in postgres.webConnectionString cannot queue a live read. " +
+      "Run provision-roles.sql (from Darling/tools in the project's GitHub repository) against the store as its owner, then reload, or use the Viewer's Current Active Queries.";
 }
 
 /** The note a read-only seat sees where the Run live now button would be: the same sentence every list-only page gives that seat
@@ -99,41 +123,40 @@ export function liveReadOnlyNote(session) {
    read's last words and its lock must outlive the bar that started it: collector-run.js keeps the same state for the same reason. */
 /* Servers with a read in flight, so a rebuilt bar comes up with its button off instead of queueing a second read (the store refuses it with DL409). */
 const running = new Set();
-/* The Run-live-now buttons on the page for each server; a button the rebuild dropped is forgotten the next time something changes. */
-const buttons = new Map();
-/* The status line, result slot and grid columns of the bar that is on the page now, for each server. */
-const bars = new Map();
+/* The bars of every server. Each is held weakly by its slot, and its parts through the slot, so a bar the page drops is freed (#13107). */
+const barSlots = new Set();
+const barOf = new WeakMap();
 /* The status text and the finished rows for each server. */
 const shown = new Map();
 
-function notify(server) {
-  const set = buttons.get(server);
-  if (!set) return;
-  for (const button of [...set]) {
-    if (!button.isConnected) set.delete(button);
-    else button.disabled = running.has(server);
+/* The server's bars a read still reports to: the one on the page, and one a refresh has waiting to go on it (#13128). */
+function reachableBars(server) {
+  const reachable = [];
+  for (const ref of [...barSlots]) {
+    const slot = ref.deref();
+    const bar = slot && barOf.get(slot);
+    if (!bar || !canReachPage(slot, bar.built)) barSlots.delete(ref);
+    else if (bar.server === server) reachable.push(bar);
   }
+  return reachable;
 }
 
-function track(server, button) {
-  const set = buttons.get(server) || new Set();
-  set.add(button);
-  buttons.set(server, set);
-  button.disabled = running.has(server);
+function notify(server) {
+  for (const bar of reachableBars(server)) bar.button.disabled = running.has(server);
 }
 
-/* Draw what is known for the server into the bar that is on the page now. */
-function paint(server) {
-  const bar = bars.get(server);
-  if (!bar) return;
-  const state = shown.get(server) || { text: "", rows: [] };
+/* Draw what is known for the server into one bar. */
+function drawBar(bar) {
+  const known = shown.get(bar.server) || { text: "", rows: [] };
+  const state = known.read ? liveView(known.read) : known;
+  bar.button.disabled = running.has(bar.server);
   bar.status.textContent = state.text;
   mount(bar.output, state.rows.length ? [VIZ.table({ rows: state.rows }, { rowsKey: "rows", columns: bar.columns })] : []);
 }
 
-function say(server, text, rows) {
-  shown.set(server, { text, rows: rows || [] });
-  paint(server);
+function say(server, text, read) {
+  shown.set(server, { text, rows: [], read });
+  reachableBars(server).forEach(drawBar);
 }
 
 /**
@@ -157,7 +180,7 @@ export function activeQueriesLiveBar(server, columns, includeMonitor = false) {
     const avail = await apiGet("/api/active-queries/live/available", signal);
     if (avail.kind !== "data" || !avail.data) return;
     if (avail.data.can_queue !== true) {
-      mount(slot, [noticeStrip(liveUnavailableNote(avail.data.managed_store === true))]);
+      mount(slot, [noticeStripWithDetail(LIVE_UNAVAILABLE_SHORT, liveUnavailableNote(avail.data.managed_store === true))]);
       slot.dataset.status = "unavailable";
       return;
     }
@@ -168,7 +191,7 @@ export function activeQueriesLiveBar(server, columns, includeMonitor = false) {
       {
         type: "button",
         class: "btn",
-        title: "Reads the requests running on this server right now, through the service. The stored snapshots below are not changed.",
+        title: "Queries the requests running on this server now.",
       },
       ["Run live now"]
     );
@@ -176,21 +199,14 @@ export function activeQueriesLiveBar(server, columns, includeMonitor = false) {
       if (running.has(server)) return;
       running.add(server);
       notify(server);
-      say(server, "Reading the running requests now...", []);
+      say(server, "Reading the running requests now...");
       try {
         const outcome = await runLiveActiveQueries(server);
         if (!outcome.ok) {
-          say(server, "Not read: " + outcome.message, []);
+          say(server, "Not read: " + outcome.message);
           return;
         }
-        const rows = liveRows(outcome.result, includeMonitor);
-        say(
-          server,
-          rows.length === 0
-            ? "Nothing is running on this server right now." + (includeMonitor ? "" : " The monitor's own statements are left out.")
-            : rows.length + (rows.length === 1 ? " running request" : " running requests") + " read live, kept on the store for about an hour.",
-          rows
-        );
+        say(server, "", { result: outcome.result, includeMonitor, server });
       } finally {
         running.delete(server);
         notify(server);
@@ -199,13 +215,16 @@ export function activeQueriesLiveBar(server, columns, includeMonitor = false) {
     /* #7416: the sentence says what the button does, then how long
        the result stays: until a live read made more than an hour later replaces it, or retention removes it first. */
     const note = el("p", { class: "muted" }, [
-      "Reads the running requests from the monitored server once, now. The result is shown here and kept on the store. A newer live read more than an hour later replaces it, and without one retention removes it.",
+      "Queries the monitored server once. The result is kept for about an hour.",
     ]);
     mount(slot, [el("div", { class: "run-row" }, [button, note]), status, output]);
     slot.dataset.status = "ready";
-    track(server, button);
-    bars.set(server, { status, output, columns });
-    paint(server);
+    const bar = { server, built: signal, button, status, output, columns };
+    barOf.set(slot, bar);
+    reachableBars(server);
+    barSlots.add(new WeakRef(slot));
+    /* Only the new bar: a new grid in the bar on the page would lose the reader's scroll position. */
+    drawBar(bar);
   })();
   return slot;
 }

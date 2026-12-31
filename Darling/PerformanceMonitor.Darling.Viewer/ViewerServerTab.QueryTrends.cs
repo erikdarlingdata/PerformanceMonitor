@@ -76,17 +76,18 @@ public partial class ViewerServerTab
         _ = timer?.Track("procedure duration trend read", procDurationTask);
         _ = timer?.Track("Query Store duration trend read", queryStoreDurationTask);
 
-        /* #13010: the Query Store read alone reports a fault over an old range, and the other charts have their answers then. */
-        await Task.WhenAll(queryTrendsTask, procDurationTask, ViewerDataService.ObserveAsync(queryStoreDurationTask));
-        if (queryStoreDurationTask.IsCanceled)
-        {
-            await queryStoreDurationTask;
-        }
+        await LoadParts.SettleAsync(Task.WhenAll(queryTrendsTask, procDurationTask, queryStoreDurationTask));
 
         /* The three are joined; the marker read below runs alone and must not be priced against a contention
            count that is over — release the declared width here rather than at the closing brace, as the
            Memory and PostgreSQL tabs do (ViewerCommandTimeoutTests.NoFanOutScope_OutlivesItsJoin pins it). */
         readFanOut.Release();
+
+        var parts = new LoadParts(this, timer, "Queries > Performance Trends");
+        var queryTrends = parts.Answered(queryTrendsTask, "query duration and execution count trend read", QueryDurationTrendChart, ExecutionCountTrendChart)
+            ? queryTrendsTask.Result : ((QueryTrendSeries Duration, QueryTrendSeries Executions)?)null;
+        var procedures = parts.Answered(procDurationTask, "procedure duration trend read", ProcDurationTrendChart) ? procDurationTask.Result : null;
+        var queryStore = parts.Answered(queryStoreDurationTask, "Query Store duration trend read", QueryStoreDurationTrendChart) ? queryStoreDurationTask.Result : null;
 
         /* #3653 A5: one read for the four charts, after the fan-out (the fan-out is sized at three), and
            never fatal to the tab — a store that cannot answer this read still draws its series, unmarked,
@@ -102,53 +103,62 @@ public partial class ViewerServerTab
             discontinuities = Array.Empty<BaselineDiscontinuity>();
         }
 
-        var (duration, executions) = (queryTrendsTask.Result.Duration, queryTrendsTask.Result.Executions);
-        var (procedures, queryStore) = (procDurationTask.Result, queryStoreDurationTask.IsCompletedSuccessfully ? queryStoreDurationTask.Result : null);
-
         /* #13021: judged before the draw, so a refresh never flashes the plain empty sentence over a range nobody watched. */
-        var queriesUnwatched = duration.Points.Count > 0 && executions.Points.Count > 0 ? null
-            : await Timed(timer, "query trends watched range read", TrendUnwatchedAsync("query_stats", startUtc, endUtc, duration.Tier == PerformanceMonitor.Darling.Storage.RetentionTier.Raw));
-        var proceduresUnwatched = procedures.Points.Count > 0 ? null
-            : await Timed(timer, "procedure trend watched range read", TrendUnwatchedAsync("procedure_stats", startUtc, endUtc, procedures.Tier == PerformanceMonitor.Darling.Storage.RetentionTier.Raw));
-        var queryStoreUnwatched = queryStore is null ? GridNotLoadedText : queryStore.Points.Count > 0 ? null
-            : await Timed(timer, "Query Store trend watched range read", TrendUnwatchedAsync("query_store", startUtc, endUtc, !queryStore.Route.UseRollup));
+        string? queriesUnwatched = null, proceduresUnwatched = null, queryStoreUnwatched = null;
+        var (askQueries, askProcedures, askQueryStore) = (queryTrends is { } answered && (answered.Duration.Points.Count == 0 || answered.Executions.Points.Count == 0), procedures is { Points.Count: 0 }, queryStore is { Points.Count: 0 });
+        var asked = (askQueries ? 1 : 0) + (askProcedures ? 1 : 0) + (askQueryStore ? 1 : 0);
+        if (asked > 0)
+        {
+            /* #13050: the needed reads run side by side, at their own width. */
+            using var unwatchedFanOut = ViewerReadFanOut.Of(asked);
+            var nothingAsked = Task.FromResult<string?>(null);
+            var queriesTask = askQueries ? Timed(timer, "query trends watched range read", TrendUnwatchedAsync("query_stats", startUtc, endUtc, queryTrends!.Value.Duration.Tier == PerformanceMonitor.Darling.Storage.RetentionTier.Raw)) : nothingAsked;
+            var proceduresTask = askProcedures ? Timed(timer, "procedure trend watched range read", TrendUnwatchedAsync("procedure_stats", startUtc, endUtc, procedures!.Tier == PerformanceMonitor.Darling.Storage.RetentionTier.Raw)) : nothingAsked;
+            var queryStoreTask = askQueryStore ? Timed(timer, "Query Store trend watched range read", TrendUnwatchedAsync("query_store", startUtc, endUtc, !queryStore!.Route.UseRollup)) : nothingAsked;
+            await Task.WhenAll(queriesTask, proceduresTask, queryStoreTask);
+            unwatchedFanOut.Release();
+            (queriesUnwatched, proceduresUnwatched, queryStoreUnwatched) = (queriesTask.Result, proceduresTask.Result, queryStoreTask.Result);
+        }
 
-        ClientStep(timer, "query duration chart draw", () =>
+        if (queryTrends is var (duration, executions))
         {
-            UpdateQueryDurationTrendChart(duration, startUtc, endUtc, discontinuities);
-            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryDurationTrendChart, duration.Points.Count > 0 ? null : queriesUnwatched);
-        });
-        ClientStep(timer, "procedure duration chart draw", () =>
-        {
-            UpdateProcDurationTrendChart(procedures, startUtc, endUtc, discontinuities);
-            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(ProcDurationTrendChart, proceduresUnwatched);
-        });
-        ClientStep(timer, "Query Store duration chart draw", () =>
-        {
-            if (queryStore is null)
+            ClientStep(timer, "query duration chart draw", () =>
             {
-                _queryStoreDurationTrendHover?.Clear();
-            }
-            else
+                UpdateQueryDurationTrendChart(duration, startUtc, endUtc, discontinuities);
+                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryDurationTrendChart, duration.Points.Count > 0 ? null : queriesUnwatched);
+            });
+            ClientStep(timer, "execution count chart draw", () =>
+            {
+                UpdateExecutionCountTrendChart(executions, startUtc, endUtc, discontinuities);
+                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(ExecutionCountTrendChart, executions.Points.Count > 0 ? null : queriesUnwatched);
+            });
+        }
+
+        if (procedures is not null)
+        {
+            ClientStep(timer, "procedure duration chart draw", () =>
+            {
+                UpdateProcDurationTrendChart(procedures, startUtc, endUtc, discontinuities);
+                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(ProcDurationTrendChart, proceduresUnwatched);
+            });
+        }
+
+        if (queryStore is not null)
+        {
+            ClientStep(timer, "Query Store duration chart draw", () =>
             {
                 UpdateQueryStoreDurationTrendChart(queryStore, startUtc, endUtc, discontinuities);
-            }
+                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryStoreDurationTrendChart, queryStoreUnwatched);
+            });
+        }
 
-            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryStoreDurationTrendChart, queryStoreUnwatched);
-        });
-        ClientStep(timer, "execution count chart draw", () =>
-        {
-            UpdateExecutionCountTrendChart(executions, startUtc, endUtc, discontinuities);
-            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(ExecutionCountTrendChart, executions.Points.Count > 0 ? null : queriesUnwatched);
-        });
-        /* A failed Query Store read reaches the status bar once the other charts are drawn. */
-        await queryStoreDurationTask;
+        parts.Finish();
     }
 
     /// <summary>Why an empty trend chart is not an all-clear, or null (#13021): the engine gap or named skip first, then the watched range.</summary>
     private async Task<string?> TrendUnwatchedAsync(string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw)
     {
-        var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
+        var (text, visibility) = await EngineGapStateAsync(collectorName, 0, (startUtc, endUtc));
         return visibility == System.Windows.Visibility.Visible
             ? text
             : await _dataService.EmptyRangeClaimAsync(_server.ServerId, collectorName, startUtc, endUtc, readRaw, ViewerReadScope.Current);
@@ -176,7 +186,7 @@ public partial class ViewerServerTab
     /// <summary>
     /// The chart title saying what a routed trend served (#3653), the chart form of the MCP <c>source</c> / <c>effective_start</c> /
     /// <c>window_truncated</c> triple. It always names the tier, because an hourly-rollup series is a different measurement (bucket
-    /// denominator, up to three hours behind). It names the first served point only when truncated (#1661). A raw series whose
+    /// denominator). It names the first served point only when truncated (#1661). A raw series whose
     /// buckets merged collections names its width (#4234).
     /// </summary>
     internal static string DescribeTrendCoverage(QueryTrendSeries series)
@@ -185,9 +195,14 @@ public partial class ViewerServerTab
                 ? series.BucketMinutes > 0
                     ? $"{series.Source} (one point per {DescribeBucketWidth(series.BucketMinutes)})"
                     : $"{series.Source} (one point per collection)"
-                : $"{series.Source} rollup (one point per hour)",
+                : $"{series.Source} rollup (one point per hour){(series.NewestHoursFromRaw ? ", then the newest hours from raw collections" : string.Empty)}",
             series.Truncated ? series.EffectiveStartUtc : null,
-            DescribeUnservedHead(series));
+            DescribeUnservedHead(series))
+            + (series.NewestHoursCanBeMissing ? " " + NewestHoursMissingText : string.Empty);
+
+    /// <summary>The web page's sentence for the same fact (util.js HOURLY_TRAIL_TEXT, #13401).</summary>
+    private const string NewestHoursMissingText =
+        "The newest two or three hours are not in this chart yet: an hour's totals are added one to two hours after it ends.";
 
     /// <summary>
     /// Why a raw or hourly trend chart's head was not served (#7416 item 21). A late first point alone proves nothing aged out, so
@@ -209,17 +224,33 @@ public partial class ViewerServerTab
     /// The Query Store duration chart's coverage title (#3653). It says what a point is on each route, because the grain changes
     /// mid-series (#2736): per hour before the raw start, per Query Store interval from it. "Data begins" appears on
     /// <see cref="QueryStoreTrendSeries.HeadUnserved"/>: the rollup has not MATERIALIZED the head, so the remedy is named (#3666). It also
-    /// appears where raw answered and starts inside the window (#13010).
+    /// appears where raw or the interval table answered and starts inside the window (#13010). A drawn rollup hour adds
+    /// <see cref="StraddlingIntervalNote"/>, and points read only in part add <see cref="QueryStorePartialPoints.Note"/> (#13950).
     /// </summary>
     internal static string DescribeQueryStoreTrendCoverage(QueryStoreTrendSeries series)
-        => ComposeTrendCoverage(
+        => WithQueryStoreNotes(series, QueryStorePartialPoints.Note(series.PartialPoints, series.HasMarkedPoint), ComposeTrendCoverage(
             series.Route.UseRollup
                 ? $"{series.Source} (one point per hour before {ViewerTimeHelper.FormatForDisplay(series.Route.RawStartUtc, "yyyy-MM-dd HH:mm")}, one per Query Store interval from it)"
                 : $"{series.Source} (one point per Query Store interval)",
             series.HeadUnserved ? series.EffectiveStartUtc : series.RawStartUtc,
             series.HeadUnserved
                 ? "the corrected Query Store rollup has not materialized the rest of this window (--backfill-rollups reaches it)"
-                : "the store holds nothing earlier in this window at this tier");
+                : "the store holds nothing earlier in this window that this chart can show exactly"));
+
+    /// <summary>The coverage words, each note of the series after them as a sentence of its own.</summary>
+    private static string WithQueryStoreNotes(QueryStoreTrendSeries series, string partialNote, string words)
+    {
+        foreach (var note in new[] { series.CountsStraddlingIntervalsTwice ? StraddlingIntervalNote : string.Empty, partialNote })
+        {
+            words = note.Length == 0 ? words : words.TrimEnd('.') + ". " + note;
+        }
+
+        return words;
+    }
+
+    /// <summary>#13062: what a drawn rollup hour can get wrong, on the Query Store chart's title and in its tooltip.</summary>
+    internal const string StraddlingIntervalNote =
+        "A Query Store interval that was collected in more than one hour counts in each of them, so the hourly points can be too high.";
 
     /// <summary>
     /// The one composition every trend title goes through (#3653): <c>Source: {what served}</c>, and only when the head was not
@@ -239,12 +270,56 @@ public partial class ViewerServerTab
 
     /// <summary>Puts <see cref="DescribeTrendCoverage"/> on a chart as its title, coloured like its tick
     /// labels (the heatmap's title idiom) so it reads as chart chrome rather than as a series.</summary>
-    private static void ShowTrendCoverage(ScottPlot.WPF.WpfPlot chart, QueryTrendSeries series)
-        => ShowTrendCoverageTitle(chart, DescribeTrendCoverage(series));
+    private void ShowTrendCoverage(ScottPlot.WPF.WpfPlot chart, QueryTrendSeries series)
+        => ShowTrendCoverageTitle(chart, ShortTrendCoverage(series, RangePicker.DataStartUtc), DescribeTrendCoverage(series));
 
     /// <summary>The Query Store chart's arm of <see cref="ShowTrendCoverage(ScottPlot.WPF.WpfPlot, QueryTrendSeries)"/> (#3653).</summary>
-    private static void ShowTrendCoverage(ScottPlot.WPF.WpfPlot chart, QueryStoreTrendSeries series)
-        => ShowTrendCoverageTitle(chart, DescribeQueryStoreTrendCoverage(series));
+    private void ShowTrendCoverage(ScottPlot.WPF.WpfPlot chart, QueryStoreTrendSeries series)
+        => ShowTrendCoverageTitle(chart, ShortTrendCoverage(series, RangePicker.DataStartUtc), DescribeQueryStoreTrendCoverage(series));
+
+    /// <summary>
+    /// The chart title's short form (#12805): what a point is, and "Data begins" only when the picker's "Data starts" note does
+    /// not already show that instant. <see cref="DescribeTrendCoverage"/> is the tooltip.
+    /// </summary>
+    internal static string ShortTrendCoverage(QueryTrendSeries series, DateTime? serverDataStartUtc)
+        => ComposeShortTrendCoverage(
+            series.Tier != PerformanceMonitor.Darling.Storage.RetentionTier.Raw
+                ? series.NewestHoursCanBeMissing ? "Hourly averages, the newest hours can be missing" : "Hourly averages"
+                : series.BucketMinutes > 0 ? $"One point per {DescribeBucketWidth(series.BucketMinutes)}"
+                : "One point per collection",
+            series.Truncated && (series.StartOlderThanTier || !NoteShows(serverDataStartUtc, series.EffectiveStartUtc))
+                ? series.EffectiveStartUtc : null);
+
+    internal static string ShortTrendCoverage(QueryStoreTrendSeries series, DateTime? serverDataStartUtc)
+        => WithQueryStoreNotes(series, QueryStorePartialPoints.ShortNote(series.PartialPoints, series.HasMarkedPoint), ComposeShortTrendCoverage(
+            series.Route.UseRollup ? "Hourly averages, then one point per Query Store interval" : "One point per Query Store interval",
+            series.HeadUnserved && !NoteShows(serverDataStartUtc, series.EffectiveStartUtc) ? series.EffectiveStartUtc : null));
+
+    /// <summary>The note names the server's data start, so it shows a series head within an hour of it.</summary>
+    private static bool NoteShows(DateTime? serverDataStartUtc, DateTime? head)
+        => serverDataStartUtc is DateTime start && head is DateTime first && (first - start).Duration() <= TimeSpan.FromHours(1);
+
+    private static string ComposeShortTrendCoverage(string words, DateTime? dataBeginsUtc)
+        => dataBeginsUtc is DateTime head
+            ? $"{words}. Data begins {ViewerTimeHelper.FormatForDisplay(head, "yyyy-MM-dd HH:mm")}."
+            : words;
+
+    /// <summary>The short title on the chart and the whole text in its tooltip.</summary>
+    internal static void ShowTrendCoverageTitle(ScottPlot.WPF.WpfPlot chart, string shortText, string fullText)
+    {
+        ShowTrendCoverageTitle(chart, shortText);
+        chart.ToolTip = new System.Windows.Controls.TextBlock { Text = fullText, TextWrapping = System.Windows.TextWrapping.Wrap, MaxWidth = 480 };
+        System.Windows.Controls.ToolTipService.SetInitialShowDelay(chart, 1500);
+        System.Windows.Automation.AutomationProperties.SetHelpText(chart, fullText);
+    }
+
+    /// <summary>An emptied trend chart, without the coverage tooltip its last series left on it.</summary>
+    private void RefreshEmptyTrendChart(ScottPlot.WPF.WpfPlot chart, string legendText, string yAxisLabel)
+    {
+        chart.ClearValue(System.Windows.FrameworkElement.ToolTipProperty);
+        chart.ClearValue(System.Windows.Automation.AutomationProperties.HelpTextProperty);
+        RefreshEmptyChart(chart, legendText, yAxisLabel);
+    }
 
     /// <summary>The width a chart is taken to have before it is laid out (half of 1366 less the tab's margins, the four trend charts sit two across), so a caption set on a tab that was never shown still wraps.</summary>
     private const double UnlaidChartWidth = 650;
@@ -265,7 +340,7 @@ public partial class ViewerServerTab
         ClearChart(QueryDurationTrendChart);
         ApplyTheme(QueryDurationTrendChart);
 
-        if (data.Count == 0) { RefreshEmptyChart(QueryDurationTrendChart, "Query Duration", "ms/sec"); return; }
+        if (data.Count == 0) { RefreshEmptyTrendChart(QueryDurationTrendChart, "Query Duration", "ms/sec"); return; }
         ShowTrendCoverage(QueryDurationTrendChart, series);
 
         var rangeStart = startUtc.ToOADate();
@@ -296,7 +371,7 @@ public partial class ViewerServerTab
         ClearChart(ProcDurationTrendChart);
         ApplyTheme(ProcDurationTrendChart);
 
-        if (data.Count == 0) { RefreshEmptyChart(ProcDurationTrendChart, "Procedure Duration", "ms/sec"); return; }
+        if (data.Count == 0) { RefreshEmptyTrendChart(ProcDurationTrendChart, "Procedure Duration", "ms/sec"); return; }
         ShowTrendCoverage(ProcDurationTrendChart, series);
 
         var rangeStart = startUtc.ToOADate();
@@ -327,7 +402,21 @@ public partial class ViewerServerTab
         ClearChart(QueryStoreDurationTrendChart);
         ApplyTheme(QueryStoreDurationTrendChart);
 
-        if (data.Count == 0) { RefreshEmptyChart(QueryStoreDurationTrendChart, "Query Store Duration", "ms/sec"); return; }
+        if (data.Count == 0)
+        {
+            if (series.PartialPoints > 0)
+            {
+                /* #13950: rows were read, but too little of each interval for a rate. No coverage words: with nothing drawn, where the data begins is not known. */
+                _chartHelper.RefreshSentenceChart(QueryStoreDurationTrendChart, QueryStorePartialPoints.NoRateText, "ms/sec");
+                ShowTrendCoverageTitle(QueryStoreDurationTrendChart, QueryStorePartialPoints.ShortNote(series.PartialPoints), QueryStorePartialPoints.Note(series.PartialPoints));
+                QueryStoreDurationTrendChart.Refresh();
+                return;
+            }
+
+            RefreshEmptyTrendChart(QueryStoreDurationTrendChart, "Query Store Duration", "ms/sec");
+            return;
+        }
+
         ShowTrendCoverage(QueryStoreDurationTrendChart, series);
 
         var rangeStart = startUtc.ToOADate();
@@ -336,13 +425,15 @@ public partial class ViewerServerTab
         var values = data.Select(d => d.Value).ToArray();
 
         _queryStoreDurationTrendHover?.Clear();
+        var marked = Enumerable.Range(0, data.Count).Where(i => data[i].Partial).ToList();
         /* #7508: a rollup+raw series is one point per hour before the raw start and one per interval from it, so the gap rule judges each side by its own spacing. */
         var seamX = series.Route.UseRollup ? series.Route.RawStartUtc.ToOADate() : (double?)null;
         var plot = QueryStoreDurationTrendChart.Plot.Add.TimeSeries(times, values, seamX);
         plot.LegendText = "Query Store Duration";
         plot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("QueryStoreDuration"));
         ChartStyle.StyleScatter(plot);
-        _queryStoreDurationTrendHover?.Add(plot, "Query Store Duration");
+        _queryStoreDurationTrendHover?.Add(plot, "Query Store Duration", PartialPointMarks.Details(times, marked));
+        PartialPointMarks.Add(QueryStoreDurationTrendChart.Plot, times, values, marked, ChartPalette.SeriesColor("QueryStoreDuration"));
         MarkDiscontinuities(QueryStoreDurationTrendChart, discontinuities);
 
         QueryStoreDurationTrendChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
@@ -360,7 +451,7 @@ public partial class ViewerServerTab
         ClearChart(ExecutionCountTrendChart);
         ApplyTheme(ExecutionCountTrendChart);
 
-        if (data.Count == 0) { RefreshEmptyChart(ExecutionCountTrendChart, "Executions", "exec/sec"); return; }
+        if (data.Count == 0) { RefreshEmptyTrendChart(ExecutionCountTrendChart, "Executions", "exec/sec"); return; }
         ShowTrendCoverage(ExecutionCountTrendChart, series);
 
         var rangeStart = startUtc.ToOADate();

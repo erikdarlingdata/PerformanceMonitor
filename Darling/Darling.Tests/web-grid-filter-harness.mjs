@@ -2,6 +2,7 @@
    and prints what a scenario did as one line of JSON. GridFilterBehaviourTests starts it as
        node web-grid-filter-harness.mjs <path to the js folder> <scenario> */
 import { pathToFileURL } from "node:url";
+import { letLongTimersGo } from "./harness-wait.mjs";
 
 class FakeNode {
   constructor(tag) { this.style = {}; this.classList = { add: (c) => { this.className = (this.className + " " + c).trim(); }, remove: (c) => { this.className = this.className.split(" ").filter((x) => x !== c).join(" "); } }; this.tag = tag; this.children = []; this.attrs = {}; this.listeners = {}; this.parent = null; this._text = ""; this.className = ""; this.value = ""; }
@@ -29,6 +30,7 @@ globalThis.document = { activeElement: null, body, createElement: (t) => new Fak
 const origCreate = URL.createObjectURL;
 URL.createObjectURL = (blob) => { downloads.push({ blob }); return "blob:fake"; };
 URL.revokeObjectURL = () => {};
+letLongTimersGo();
 const origAppend = body.appendChild.bind(body);
 body.appendChild = (a) => { if (a.tag === "a") a.click = () => { downloads[downloads.length - 1].name = a.download; }; return origAppend(a); };
 const setNav = (v) => Object.defineProperty(globalThis, "navigator", { value: v, configurable: true, writable: true });
@@ -255,6 +257,34 @@ const scenarios = {
     const w3 = g(); pick(w3, 1, "isEmpty");
     out.emptyChip = chips(w3);
     out.emptyBoxHidden = all(w3).find((x) => x.className === "grid-filter-input").style.display;
+  },
+  async statements() {
+    /* #13252: a statement cell is matched on its whole text, once. */
+    const { codeDisclosure } = await import(pathToFileURL(process.argv[2] + "/pages/server-tabs/shared.js").href);
+    const long = "SELECT a.id,\n       a.name\nFROM dbo.t AS a\nWHERE a.note = N'" + "x".repeat(120) + "'\nORDER BY a.tail";
+    const srows = [{ name: "long", q: long }, { name: "short", q: "SELECT 1" }, { name: "other", q: "SELECT 2" }];
+    const scols = [{ key: "name", label: "Name" }, { key: "q", label: "Query", valueList: false, render: (r) => codeDisclosure(r.q) }];
+    let n = 0;
+    const run = (op, text) => {
+      globalThis.location = { hash: "#/server/a/statements" + n++ };
+      const w = build({ columns: scols, groups: undefined, defaultGroups: undefined }, srows);
+      open(w, 1);
+      const sel = all(w).find((x) => x.className === "grid-filter-op");
+      sel.value = op;
+      sel.fire("change");
+      type(w, text);
+      return shown(w);
+    };
+    out.eqShort = run("equals", "select 1");
+    out.eqLong = run("equals", long);
+    out.eqLongOneLine = run("equals", long.replace(/\n/g, " ")); // as a browser pastes it into a one-line box
+    out.eqList = run("equals", "SELECT 1, SELECT 2");
+    out.neShort = run("notEquals", "SELECT 1");
+    out.neLong = run("notEquals", long);
+    out.tail = run("contains", "a.tail");
+    out.acrossLines = run("contains", "a.name FROM dbo.t");
+    out.acrossJoin = run("contains", "1SELECT");
+    out.endsShort = run("endsWith", "select 1");
   },
   plain() {
     globalThis.location = { hash: "#/server/a/plain" };

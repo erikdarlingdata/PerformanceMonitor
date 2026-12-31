@@ -148,7 +148,9 @@ VALUES ($1, $2, $3, 'linux-volume-7704', $4, $5, 'ROWS', $6, $7, 100, false, 0, 
             await using (var growth = new NpgsqlCommand(DarlingAlertReadAdapter.DatabaseFileGrowthSql, connection))
             {
                 growth.Parameters.AddWithValue(LinuxServer);
+                growth.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DarlingMcpTestData.Naive(now.AddHours(-3)) });
                 growth.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DarlingMcpTestData.Naive(now.AddHours(-1)) });
+                growth.Parameters.AddWithValue(60);
                 await using var reader = await growth.ExecuteReaderAsync(ct);
                 var names = new List<string?>();
                 while (await reader.ReadAsync(ct)) names.Add(reader.IsDBNull(7) ? null : reader.GetString(7));

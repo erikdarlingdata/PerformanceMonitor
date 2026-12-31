@@ -330,7 +330,7 @@ WHERE NOT {(collectionGap ? "TRUE" : "FALSE")} OR t < now() - INTERVAL '10 days'
         await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection, "UPDATE servers SET created_date = now() - INTERVAL '30 days' WHERE server_id = @server_id", null, ct);
         var registeredAfter = JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(rig.Postgres, ServerName, 24, as_of: ReplayAsOf(80))).RootElement;
         var after = registeredAfter.GetProperty("message").GetString()!;
-        Assert.Contains("which starts", after, StringComparison.Ordinal);
+        Assert.Equal("not_watched", registeredAfter.GetProperty("hints").GetProperty("window_state").GetString());
         Assert.DoesNotContain("dropped by retention", after, StringComparison.Ordinal);
         Assert.DoesNotContain("no Query Store sample has been stored yet", after, StringComparison.Ordinal);
     }

@@ -67,6 +67,9 @@
 # line whose class name matches it, as "  [class-counts] <line>", so a caller whose log folder is on another machine can show its
 # own classes were selected and ran. A regex that matches no line prints "  [class-counts] not selected: <regex>": information,
 # not a RED. With the variable unset the output is unchanged (#11349).
+# A diff that adds a line with [McpServerTool(Name = under Lite/ or Darling/ (test projects aside) also runs that suite's classes with
+# the trait Covers=AllMcpTools, which go through every registered tool (#14113). They run on a GATE STOP and after a red Guard stage too, outside the stop subset's
+# cap, and a failure or a run of no test is a GATE RED. PRE_PUSH_SKIP_CLASSES applies. One "all-tools classes:" line per suite.
 # Live classes in the selection skip without a rig; the Skipped count is printed so you see it.
 set -uo pipefail
 DRY=0; BUILD=1; MAP=1; CAP=${PRE_PUSH_CAP:-250}; MAXC=${PRE_PUSH_MAX_CLASSES:-400}; BUDGET=${PRE_PUSH_ARG_BUDGET:-30000}
@@ -211,11 +214,25 @@ STOP='public|private|protected|internal|static|const|readonly|override|virtual|a
 # public or internal member still selects the classes that use it. Product files keep every modifier.
 MOD='public|private|protected|internal|static|const|readonly|override|virtual|abstract|sealed|async|partial|record|class|enum|interface|struct|event|delegate|function|export'
 diff_lines() { grep -E '^[+-][^+-]' "$1" | sed 's/^[+-]//'; grep -E '^@@' "$1" | sed -E 's/^@@[^@]*@@ ?//'; }
+# #14051: a call after `=>` or `=`, or a word of a SQL text, declares nothing, so neither gives a name. A one-line `{ }` body is still read.
+# After the first single `=` two things still declare a name: a further declarator (`const int Low = 1, High = 9;`) and a record's
+# further property (`record Range(int Low = 1, int High = 9)`). A method's later parameter does not: no test class is found by it.
+declared_part() {
+  sed -E 's/^[[:space:]]*(\[[^]]*\][[:space:]]*)*//; s/"([^"\\]|\\.)*"//g; s/".*$//; s/=>.*$/=>/' | awk '
+    !match($0, /[^=!<>]=([^=>]|$)/) { print; next }
+    { kept = substr($0, 1, RSTART + 1); rest = substr($0, RSTART + 2)
+      later = (kept ~ /(^|[ \t])record[ \t]/ ? ",[^,=]*[^A-Za-z0-9_,=]" : ",[ \t]*") "[A-Za-z_][A-Za-z0-9_]*[ \t]*=([^=>]|$)"
+      while (match(rest, later)) {
+        part = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
+        match(part, /[A-Za-z_][A-Za-z0-9_]*[ \t]*=/); kept = kept " " substr(part, RSTART, RLENGTH)
+      }
+      print kept }'
+}
 git diff --no-renames -U0 "$base" HEAD -- '*.cs' '*.js' '*.xaml' ':!Darling/Darling.Tests' ':!Lite.Tests' > "$SCRATCH/diff.txt"
 git diff --no-renames -U0 "$base" HEAD -- 'Darling/Darling.Tests/*.cs' 'Lite.Tests/*.cs' > "$SCRATCH/diff-tests.txt"
 { diff_lines "$SCRATCH/diff.txt"; diff_lines "$SCRATCH/diff-tests.txt" | grep -vE "^\s*(\[[^]]*\]\s*)*(($MOD)\s+)*private\b"; } \
   | grep -vE '^\s*(//|\*|/\*)' \
-  | grep -E "^\s*(\[[^]]*\]\s*)*($MOD)\b" \
+  | grep -E "^\s*(\[[^]]*\]\s*)*($MOD)\b" | declared_part \
   | grep -oE '\b[A-Za-z_][A-Za-z0-9_]*\s*(\(|\{|=|;|=>|<[A-Za-z0-9_, ]*>\s*\()' | sed -E 's/\s*(\(|\{|=|;|=>|<.*)$//' \
   | grep -vE "^($STOP)$" | grep -E '^.{4,}$' > "$SCRATCH/names.txt"
 git diff --no-renames --name-only --diff-filter=A "$base" HEAD -- '*.cs' | sed -E 's#.*/##; s/\.xaml\.cs$//; s/\.cs$//' >> "$SCRATCH/names.txt"
@@ -457,6 +474,32 @@ if [ $stop -eq 1 ] && [ "$SUBCAP" -gt 0 ]; then
   fi
 fi
 
+# #14113: a diff that adds an MCP tool runs the suite's Covers=AllMcpTools classes, whatever the selection is. They leave the
+# selection, so none runs twice.
+tool_suites=()
+adds_tool() { git diff --no-renames -U0 "$base" HEAD -- "$@" | grep -E '^\+' | grep -F '[McpServerTool(Name =' > /dev/null; }
+adds_tool 'Darling/*.cs' ':!Darling/Darling.Tests' && tool_suites+=(darling)
+adds_tool 'Lite/*.cs' && tool_suites+=(lite)
+for suite in ${tool_suites[@]+"${tool_suites[@]}"}; do
+  if [ $suite = darling ]; then proj=$DARLING; else proj=$LITE; fi
+  if ! list_classes "$proj" "$SCRATCH/alltools-$suite.txt" -trait Covers=AllMcpTools; then
+    rm -f "$SCRATCH/alltools-$suite.txt"
+    if [ $DRY -eq 0 ]; then
+      echo "  [alltools-$suite] no class of $proj was listed for Covers=AllMcpTools (log $SCRATCH/alltools-$suite.txt.raw)"
+      red+=("alltools-$suite class listing failed (log $SCRATCH/alltools-$suite.txt.raw)")
+    fi
+    continue
+  fi
+  grep -vxFf "$SCRATCH/alltools-$suite.txt" "$SCRATCH/selected-$suite.txt" > "$SCRATCH/selected-$suite.rest" || true
+  mv "$SCRATCH/selected-$suite.rest" "$SCRATCH/selected-$suite.txt"
+  skip_gone "$SCRATCH/alltools-$suite.txt" "$SCRATCH/skiptools-$suite.txt"
+  if [ -s "$SCRATCH/skiptools-$suite.txt" ]; then
+    grep -vxFf "$SCRATCH/skiptools-$suite.txt" "$SCRATCH/alltools-$suite.txt" > "$SCRATCH/alltools-$suite.kept" || true
+    mv "$SCRATCH/alltools-$suite.kept" "$SCRATCH/alltools-$suite.txt"
+    skip_say "$SCRATCH/skiptools-$suite.txt"
+  fi
+done
+
 # #11409: the classes this machine cannot pass are dropped from the final selection (the symbol and map selection above, or the stop
 # subset that replaced it), matched on the simple name, so what the batches below run and class-counts.txt reports leave them out
 if [ -s "$SCRATCH/skip.txt" ]; then
@@ -471,6 +514,8 @@ if [ -s "$SCRATCH/skip.txt" ]; then
 fi
 if [ $skip_total -gt 0 ]; then
   echo "PRE_PUSH_SKIP_CLASSES: $skip_total listed class(es) not run here (run them on a desktop or in CI)"
+fi
+if [ $skip_total -gt 0 ] || [ ${#tool_suites[@]} -gt 0 ]; then
   # every count the gate prints below is the classes that ran: recount the kept selection (the stop subset's, or the whole one's)
   for suite in darling lite; do
     kept=$(wc -l < "$SCRATCH/selected-$suite.txt" | tr -d ' ')
@@ -504,6 +549,23 @@ run_batches() { # run_batches <suite> <project>: every batch of the suite, even 
       x="$SCRATCH/results-classes-$suite-$i.xml"; result_pairs+=("$f" "$x")
       run_suite "classes-$suite-$i" "batch $i of $nb (${#names[@]} classes)" "$proj" "${args[@]}" -result-xml "$x"
     fi
+  done
+}
+
+run_all_tools() { # run_all_tools: the Covers=AllMcpTools classes of each suite whose app got a tool (#14113)
+  local suite proj f x n was started c; local -a names args
+  for suite in ${tool_suites[@]+"${tool_suites[@]}"}; do
+    if [ $suite = darling ]; then proj=$DARLING; else proj=$LITE; fi
+    f="$SCRATCH/alltools-$suite.txt"; n=its; [ -f "$f" ] && n=$(wc -l < "$f" | tr -d ' ')
+    if [ $DRY -eq 1 ]; then
+      echo "all-tools classes: $suite would run $n Covers=AllMcpTools classes (the diff adds an MCP tool)"; continue
+    fi
+    [ -f "$f" ] || continue # its listing failed, which is already RED
+    if [ "$n" -eq 0 ]; then echo "all-tools classes: $suite 0 run, all listed in PRE_PUSH_SKIP_CLASSES"; continue; fi
+    mapfile -t names < "$f"; args=(); for c in "${names[@]}"; do args+=(-class "$c"); done
+    x="$SCRATCH/results-alltools-$suite.xml"; result_pairs+=("$f" "$x"); was=${#red[@]}; started=$SECONDS
+    run_suite "alltools-$suite" "Covers=AllMcpTools ($n classes)" "$proj" "${args[@]}" -result-xml "$x"
+    echo "all-tools classes: $suite $n $([ ${#red[@]} -eq $was ] && echo passed || echo FAILED) in $((SECONDS - started)) s (the diff adds an MCP tool)"
   done
 }
 
@@ -578,7 +640,7 @@ nomap_line="GATE STOP: no test map, so callers of the changed files and file-set
 if [ $DRY -eq 1 ]; then
   sed 's/^/  darling: /' "$SCRATCH/selected-darling.txt"
   sed 's/^/  lite: /' "$SCRATCH/selected-lite.txt"
-  run_batches darling "$DARLING"; run_batches lite "$LITE"
+  run_batches darling "$DARLING"; run_batches lite "$LITE"; run_all_tools
   if [ $stop -eq 1 ]; then echo "$stopline ($stop_why; dry run, nothing built or run)"; exit 3; fi
   if [ $nomap_stop -eq 1 ]; then echo "$nomap_line (dry run, nothing built or run)"; exit 3; fi
   echo "GATE DRY-RUN: nothing built or run"; exit 0
@@ -586,8 +648,10 @@ fi
 # a red Guard stage or listing already decides the gate; a STOP runs no selected class but its stop subset (#11389)
 if [ ${#red[@]} -eq 0 ] && { [ $stop -eq 0 ] || [ $subset_on -eq 1 ]; }; then
   run_batches darling "$DARLING"; run_batches lite "$LITE"
-  [ ${#result_pairs[@]} -gt 0 ] && class_report
 fi
+# #14113: these run after a red as well, so one run names every place a new tool still needs an entry
+run_all_tools
+[ ${#result_pairs[@]} -gt 0 ] && class_report
 
 if [ ${#red[@]} -gt 0 ]; then echo "GATE RED: ${red[*]}"; exit 1; fi
 if [ $stop -eq 1 ]; then

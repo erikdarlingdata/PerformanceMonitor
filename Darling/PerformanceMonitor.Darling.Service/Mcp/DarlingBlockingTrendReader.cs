@@ -30,8 +30,8 @@ internal static class DarlingBlockingTrendReader
 
     /// <summary>
     /// Blocking incidents per minute. $1 server_id, $2/$3 window (naive UTC), $4 <see cref="EventWindowFloor"/>, $5 database
-    /// filter (<c>text[]</c>, NULL = all; #5244). XE reports bucket on <c>event_time</c>. The DMV snapshot is added only when
-    /// the filtered XE source has no rows, so the two never double count. <c>source</c> names the arm (#5244).
+    /// filter (<c>text[]</c>, NULL = all; #5244). XE reports bucket on <c>event_time</c>. DMV snapshot rows count only
+    /// for a scope (<see cref="SnapshotSessionScope"/>) with no row in the filtered XE source (#13667). <c>source</c> names the arms (#5244).
     /// <para>Both hypertables partition on <c>collection_time</c> (#4229), so the floor gives chunk exclusion without dropping
     /// a row, since an event is collected after it happens.</para>
     /// <para>A parallel query waiting on itself is not blocking (#6645, #6705): both arms carry
@@ -40,26 +40,35 @@ internal static class DarlingBlockingTrendReader
     /// </summary>
     public static readonly string BlockingTrendSql = $$"""
         WITH bpr AS (
-            SELECT DATE_TRUNC('minute', event_time) AS bucket, COUNT(*) AS incident_count, 'blocked-process-report' AS source
+            SELECT DATE_TRUNC('minute', event_time) AS bucket, {{SnapshotSessionScope.OfRowUnqualified}} AS session_scope, COUNT(*) AS incident_count, '{{BlockingWaits.ReportSource}}' AS source
             FROM v_blocked_process_reports
             WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
             AND   collection_time >= $4
             {{DatabaseFilter.All.Clause("database_name", 5)}}
             AND   {{BlockingWaits.NotSelfWaitSql}}
-            GROUP BY DATE_TRUNC('minute', event_time)
+            GROUP BY 1, 2
         ),
         dmv AS (
-            SELECT DATE_TRUNC('minute', event_time) AS bucket, COUNT(*) AS incident_count, 'DMV snapshot' AS source
+            SELECT DATE_TRUNC('minute', event_time) AS bucket, {{SnapshotSessionScope.OfRowUnqualified}} AS session_scope, COUNT(*) AS incident_count, '{{BlockingWaits.SnapshotSource}}' AS source
             FROM v_dmv_blocking_snapshots
             WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
             AND   collection_time >= $4
             {{DatabaseFilter.All.Clause("database_name", 5)}}
             AND   {{BlockingWaits.NotSelfWaitSql}}
-            GROUP BY DATE_TRUNC('minute', event_time)
+            AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {{SnapshotSessionScope.IsPerDatabaseServer}})
+            GROUP BY 1, 2
         )
-        SELECT bucket, incident_count, source FROM bpr
-        UNION ALL
-        SELECT bucket, incident_count, source FROM dmv WHERE NOT EXISTS (SELECT 1 FROM bpr)
+        SELECT
+            bucket,
+            CAST(SUM(incident_count) AS bigint) AS incident_count,
+            {{BlockingWaits.CombinedSourceSql}} AS source
+        FROM (
+            SELECT bucket, incident_count, source FROM bpr
+            UNION ALL
+            SELECT bucket, incident_count, source FROM dmv
+            WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
+        ) AS arms
+        GROUP BY bucket
         ORDER BY bucket
         """;
 
@@ -258,47 +267,11 @@ internal static class DarlingBlockingTrendReader
         return items;
     }
 
-    /* ───────────────── the time a trend's runs covered (#7850) ───────────────── */
-
-    /// <summary>One stretch of time the collector's successful runs read, naive UTC, clipped to the window.</summary>
+    /// <summary>One stretch of time a collector watched, naive UTC, clipped to the window (<see cref="DarlingWatchedRunReader"/>).</summary>
     public sealed record CoveredRange(DateTime Start, DateTime End);
 
     /// <summary>
-    /// The longest spacing between successful runs that still counts as read time, in minutes (#7850).
-    /// <para>Both trends read an Extended Events ring buffer that drops its oldest events when full and is emptied by a restart,
-    /// and a run finding no stored event reads back only <c>CollectorContext.EventFallbackWindow</c>. A longer gap cannot be
-    /// called event-free. It matches <c>ObservedQuietGaps.GapFloorMinutes</c>. A collector scheduled less often is never
-    /// covered, which leaves its trend unfilled, never a false 0.</para>
-    /// </summary>
-    public const int CoveredGapCapMinutes = (int)ObservedQuietGaps.GapFloorMinutes;
-
-    /// <summary>
-    /// Consecutive SUCCESS runs of one collector no further apart than <see cref="CoveredGapCapMinutes"/> that overlap the
-    /// window. The one-cap lookback and look-ahead keep pairs crossing an edge, which <see cref="MergeCovered"/> clips.
-    /// $1 server_id, $2/$3 window (naive UTC), $4 collector name, $5 cap minutes. A failed run read nothing.
-    /// </summary>
-    public const string CoveredRunPairsSql = """
-        SELECT prev_time, run_time
-        FROM (
-            SELECT collection_time AS run_time,
-                   LAG(collection_time) OVER (ORDER BY collection_time) AS prev_time
-            FROM v_collection_log
-            WHERE server_id = $1
-            AND   collector_name = $4
-            AND   status = 'SUCCESS'
-            AND   collection_time >= $2 - ($5 * INTERVAL '1 minute')
-            AND   collection_time <= $3 + ($5 * INTERVAL '1 minute')
-        ) runs
-        WHERE prev_time IS NOT NULL
-        AND   run_time >= $2
-        AND   prev_time <= $3
-        AND   run_time - prev_time <= $5 * INTERVAL '1 minute'
-        ORDER BY run_time
-        """;
-
-    /// <summary>
-    /// Merges the run pairs into ranges and clips them to the window. Pairs that touch or overlap become one range, so a collector
-    /// that ran without a break gives one. Input must be ordered by its end time, as <see cref="CoveredRunPairsSql"/> returns it.
+    /// Merges stretches that touch or overlap and clips them to the window. Input must be ordered by its start time.
     /// </summary>
     public static List<CoveredRange> MergeCovered(IEnumerable<(DateTime From, DateTime To)> pairs, DateTime startUtc, DateTime endUtc)
     {
@@ -326,61 +299,6 @@ internal static class DarlingBlockingTrendReader
         }
 
         return merged;
-    }
-
-    /// <summary>
-    /// The time <paramref name="collectorName"/>'s successful runs read inside the window (#7850), as merged ranges: empty when no
-    /// two runs within <see cref="CoveredGapCapMinutes"/> of each other fall in it.
-    /// </summary>
-    public static async Task<List<CoveredRange>> GetCoveredRangesAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, string collectorName, CancellationToken cancellationToken = default)
-    {
-        var pairs = new List<(DateTime, DateTime)>();
-        await using var command = postgres.CreateCommand(CoveredRunPairsSql);
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-        DarlingMcpReadParameters.AddWindow(command, serverId, startUtc, endUtc);
-        DarlingMcpReadParameters.AddText(command, collectorName);
-        DarlingMcpReadParameters.AddInt(command, CoveredGapCapMinutes);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            pairs.Add((reader.GetDateTime(0), reader.GetDateTime(1)));
-        }
-
-        return MergeCovered(pairs, startUtc, endUtc);
-    }
-
-    /// <summary>A test's stand-in for the covered read, per async flow (null: the store is asked).</summary>
-    private static readonly System.Threading.AsyncLocal<Func<Task<List<CoveredRange>>>?> s_testOnlyCoveredRead = new();
-
-    /// <summary>Test seam: while set, <see cref="TryGetCoveredRangesAsync"/> runs this instead of the store read.</summary>
-    internal static Func<Task<List<CoveredRange>>>? TestOnlyCoveredRead
-    {
-        get => s_testOnlyCoveredRead.Value;
-        set => s_testOnlyCoveredRead.Value = value;
-    }
-
-    /// <summary>
-    /// <see cref="GetCoveredRangesAsync"/> for a trend reply (#7850): a covered read that fails (a statement timeout, an exhausted
-    /// read budget) returns null and logs once, and the caller leaves the <c>covered</c> field out, so the page keeps its
-    /// whole-window fill. The caller's own cancellation is not swallowed.
-    /// </summary>
-    internal static async Task<List<CoveredRange>?> TryGetCoveredRangesAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, DateTime startUtc, DateTime endUtc, string collectorName,
-        ILogger? logger, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var testOnly = TestOnlyCoveredRead;
-            return testOnly != null
-                ? await testOnly()
-                : await GetCoveredRangesAsync(postgres, serverId, startUtc, endUtc, collectorName, cancellationToken);
-        }
-        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
-        {
-            logger?.LogWarning(ex, "The covered-time read of {Collector} for {Server} failed; the trend goes without its covered list.", collectorName, serverName);
-            return null;
-        }
     }
 
     /* ───────────────── the denominator an empty trend needs ───────────────── */

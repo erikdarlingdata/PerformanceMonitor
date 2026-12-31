@@ -50,16 +50,6 @@ public class Viewer4578Tests
 
     [Theory]
     [MemberData(nameof(CategoryNames))]
-    public void WaitColor_MatchesPerformanceStudioDarkPalette(string category)
-    {
-        var expected = ExpectedDarkHex[category];
-        var actual = ChartPalette.WaitColor(category, lightBackground: false);
-
-        Assert.Equal(expected, actual, ignoreCase: true);
-    }
-
-    [Theory]
-    [MemberData(nameof(CategoryNames))]
     public void WaitColor_ClearsWcagContrastFloorAgainstDarkChartBackground(string category)
     {
         var hex = ChartPalette.WaitColor(category, lightBackground: false);

@@ -21,8 +21,8 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ViewerAlertActionFailureTests
 {
-    /// <summary>A data service on a port nothing listens on: it builds without connecting, and every read or write fails with the driver's text.</summary>
-    private const string DeadStore = "Host=127.0.0.1;Port=1;Username=x;Password=x;Database=x;Timeout=2";
+    /// <summary>A data service on a store that closes every connection: it builds without connecting, and every read or write fails with the driver's text.</summary>
+    private static readonly string DeadStore = FastFailingStore.Endpoint + ";Username=x;Password=x;Database=x;Timeout=2";
 
     private static ViewerAlertRow Row() => new()
     {

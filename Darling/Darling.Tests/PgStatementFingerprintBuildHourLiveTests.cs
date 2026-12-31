@@ -86,7 +86,7 @@ VALUES ({Interlocked.Increment(ref _collectionId)}, '{at:yyyy-MM-dd HH:mm:ss}', 
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var store = await OpenStoreAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 

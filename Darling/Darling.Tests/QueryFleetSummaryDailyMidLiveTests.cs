@@ -89,23 +89,16 @@ public sealed class QueryFleetSummaryDailyMidLiveTests
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
-        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         try
         {
             await connection.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(connection, ct);
-            var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-            Assert.SkipWhen(!timescaleEnabled, "The live #8570 tests need TimescaleDB.");
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-            await Exec(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
             foreach (var (id, name) in Servers)
             {
                 await DarlingMcpTestData.RegisterServerAsync(connection, id, name, ct);
             }
 
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             return new Store(scratch, connection);
         }
         catch
@@ -620,7 +613,7 @@ public sealed class QueryFleetSummaryDailyMidLiveTests
             /* The daily policy ends a day behind. */
             await Refresh(c, TimescaleSupport.QueryStatsIntervalDailyView, from.Date.AddDays(1), t.DEnd.AddDays(-1), ct);
             await Exec(c, "VACUUM (ANALYZE) collect.query_stats", ct);
-            await Exec(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(c, ct);
             await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
 
             var (plan, hourlyRelation, rawFrom, _) = await PlanAsync(pg, t, ct);

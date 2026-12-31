@@ -110,6 +110,11 @@ public static class AlertFamily
         ["Severe Error"] = Performance,
         /* #1119: a report server execution that failed is for whoever owns the reports, on a channel of its own if the consumer routes on the metric. */
         ["Report Failure"] = Performance,
+        /* #14039: what an agent's login can do on a monitored server is for that server's owner. */
+        ["Agent Permission Escalation"] = Performance,
+        ["Agent Administrative Grant"] = Performance,
+        ["Agent Identity Changed"] = Performance,
+        ["Agent Activity Capture Stopped"] = Performance,
 
         /* ---- performance: the PostgreSQL-only alerts ---- */
         ["PostgreSQL Wraparound Risk"] = Performance,
@@ -122,6 +127,11 @@ public static class AlertFamily
         ["PostgreSQL Idle In Transaction"] = Performance,
         /* #12274: a standby that is behind or gone is the replication slot alert's neighbour, the same room. */
         ["PostgreSQL Replication Lag"] = Performance,
+        /* #12875: a Patroni cluster's leader and members, the replication lag alert's room. */
+        ["PostgreSQL Cluster No Leader"] = Performance,
+        ["PostgreSQL Cluster Member Down"] = Performance,
+        /* #12844: clients queued at PgBouncer, the connection saturation alert's room. */
+        ["PgBouncer Clients Waiting"] = Performance,
         /* #12274: a PostgreSQL volume low on free space is the PostgreSQL twin of "Volume Free Space", the same room. */
         ["PostgreSQL Low Storage"] = Performance,
 
@@ -150,6 +160,7 @@ public static class AlertFamily
         ["Long-Running Job"] = AgentJobs,
         ["Agent Not Running"] = AgentJobs,
         ["Agent Alert Gaps"] = AgentJobs,
+        ["Agent Alert Fired"] = AgentJobs,
 
         /* ---- self-monitor: the monitor's own health (DarlingSelfAlertEvaluator) ---- */
         ["Collection Stopped"] = SelfMonitor,

@@ -292,7 +292,7 @@ public static class DarlingPgBlockingReader
     /// <summary>
     /// #2714: <see cref="PgBlockingChainsSql"/>'s candidates deduped to each root's worst sample BEFORE the row limit, so
     /// one persistent blocker cannot fill the LIMIT and push another root out of the alert. Identity matches
-    /// <c>DarlingWorker.WorstPgBlockingChainPerRoot</c>. A separate query: the MCP tool and grid want repeated samples.
+    /// <c>DarlingWorker.WorstPgBlockingChainPerRoot</c>. A separate query: the grid, and the MCP tool without one_per_root, want repeated samples.
     /// </summary>
     public const string PgBlockingChainsDedupedByRootSql =
         "WITH candidates AS (\n" +
@@ -397,7 +397,7 @@ public static class DarlingPgBlockingReader
             reader.IsDBNull(3) ? Array.Empty<string>() : reader.GetFieldValue<string[]>(3),
             reader.IsDBNull(4) ? null : reader.GetString(4),
             reader.IsDBNull(5) ? null : reader.GetString(5),
-            reader.IsDBNull(6) ? null : reader.GetString(6),
+            PgBlockingTreeBuilder.BlockerState(reader.IsDBNull(2) ? -1 : reader.GetInt32(2), reader.IsDBNull(6) ? null : reader.GetString(6)),
             reader.IsDBNull(7) ? null : reader.GetString(7),
             !reader.IsDBNull(8) && reader.GetBoolean(8),
             reader.IsDBNull(9) ? -1 : reader.GetInt64(9),

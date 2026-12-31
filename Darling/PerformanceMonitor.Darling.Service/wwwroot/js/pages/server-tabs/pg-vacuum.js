@@ -7,7 +7,7 @@
  */
 
 import { fmtMs } from "../../util.js";
-import { codeDisclosure, pgQueryIdText, pgSeverityWord } from "./shared.js";
+import { codeDisclosure, PG_XMIN_SOURCES, pgQueryIdText, pgSeverityWord } from "./shared.js";
 
 /**
  * A cell over a column whose store writes -1 for "there was none of this".
@@ -20,7 +20,11 @@ function sentinelCell(value, formatter) {
   return document.createTextNode(value == null || Number(value) < 0 ? "—" : formatter(value));
 }
 
-/* PostgreSQL's own thresholds, shipped by the read as constants. They are here because a percentage with no
+/* The house class of a read's severity token. The reason after the level (`critical_far_past_threshold`) does not change the colour. */
+const PG_SEVERITY_CLASSES = { ok: "sev-Healthy", warning: "sev-Warning", critical: "sev-Critical" };
+export const pgSeverityClass = (token) => PG_SEVERITY_CLASSES[String(token ?? "").split("_")[0]] || null;
+
+/* PostgreSQL's own thresholds, shipped by the read. The point where the server warns depends on its version. They are here because a percentage with no
    scale is not a measurement: 74.5% sounds comfortable and is where the failsafe engages. */
 export const PG_WRAPAROUND_THRESHOLD_STATS = [
   { key: "thresholds.failsafe_engages_around_pct", label: "Failsafe engages (%)", format: "num1" },
@@ -55,7 +59,7 @@ export const PG_AUTOVACUUM_COLUMNS = [
   { key: "database_name", label: "Database" },
   { key: "table_name", label: "Table" },
   /* #7655: the read's token, printed as the word the Severity tile over this grid prints for it (pgSeverityWord). */
-  { key: "severity", label: "Severity", display: (r) => pgSeverityWord(r.severity) },
+  { key: "severity", label: "Severity", display: (r) => pgSeverityWord(r.severity), cellClass: (r) => pgSeverityClass(r.severity) },
   { key: "dead_tuples", label: "Dead Tuples", format: "int" },
   { key: "vacuum_threshold", label: "Vacuum At", format: "int" },
   /* The headline number: 1.0 means autovacuum should be triggering right now. Null where the table has never
@@ -67,6 +71,7 @@ export const PG_AUTOVACUUM_COLUMNS = [
   { key: "mods_since_analyze", label: "Mods Since Analyze", format: "int" },
   { key: "analyze_threshold_ratio", label: "× Analyze Threshold", format: "num2" },
   { key: "inserts_since_vacuum", label: "Inserts Since Vacuum", format: "int" },
+  { key: "insert_threshold_ratio", label: "× Insert Threshold", format: "num2" },
   { key: "autovacuum_disabled", label: "AV Disabled", format: "bool" },
   { key: "never_autovacuumed", label: "Never AV'd", format: "bool" },
   { key: "total_gb", label: "Size (GB)", format: "num2" },
@@ -74,12 +79,14 @@ export const PG_AUTOVACUUM_COLUMNS = [
   { key: "last_autoanalyze", label: "Last Autoanalyze", format: "time" },
 ];
 
+const adviceTargetText = (r) => (r.target == null || r.target === "" ? (r.scope === "server" ? "whole server" : "—") : r.target);
+
 /* #12362 part C: the advice get_pg_autovacuum_health carries under `recommendations`, one row per item. The SQL is for a DBA to review and apply
    (advice only, nothing here runs it): a null sql is advice a managed engine takes through its parameter group, and prints as the dash. The grid's
    own Copy cell takes the statement. */
 export const PG_VACUUM_ADVICE_COLUMNS = [
   { key: "scope", label: "Scope" },
-  { key: "target", label: "Table or setting", display: (r) => (r.target == null || r.target === "" ? (r.scope === "server" ? "whole server" : "—") : r.target) },
+  { key: "target", label: "Table or setting", display: adviceTargetText, copyValue: adviceTargetText },
   { key: "database_name", label: "Database" },
   { key: "summary", label: "Advice", wrap: true, plain: true },
   { key: "sql", label: "SQL", mono: true, wrap: true, display: (r) => (r.sql == null || r.sql === "" ? "—" : r.sql) },
@@ -110,7 +117,7 @@ export function pgVacuumAdviceBelow(data) {
 export const PG_WRAPAROUND_COLUMNS = [
   { key: "database_name", label: "Database" },
   /* #7655: the same word the Freeze Headroom tile prints for the token. */
-  { key: "severity", label: "Severity", display: (r) => pgSeverityWord(r.severity) },
+  { key: "severity", label: "Severity", display: (r) => pgSeverityWord(r.severity), cellClass: (r) => pgSeverityClass(r.severity) },
   { key: "frozen_xid_age", label: "Frozen XID Age", format: "int" },
   { key: "xids_remaining", label: "XIDs Left", format: "int" },
   { key: "pct_toward_wraparound", label: "% to Wraparound", format: "num2" },
@@ -136,7 +143,7 @@ export const PG_WRAPAROUND_TABLE_COLUMNS = [
   { key: "kind", label: "Kind" },
   { key: "owner_table", label: "TOAST Of" },
   { key: "worst_age", label: "Worst Age", format: "int" },
-  { key: "counter", label: "Counter" },
+  { key: "counter", label: "Counter", display: (r) => ({ xid: "XID", multixact: "MultiXact" })[r.counter] || r.counter },
   { key: "pct_toward_wraparound", label: "% to Wraparound", format: "num2" },
   { key: "xid_age", label: "XID Age", format: "int" },
   { key: "multixid_age", label: "MultiXact Age", format: "int" },
@@ -148,11 +155,12 @@ export const PG_WRAPAROUND_TABLE_COLUMNS = [
    reclaims nothing", each with a different fix, so `source` and `remedy` are the columns that matter and
    `xmin_age` on its own is the one that leaves the reader where they started. */
 export const PG_XMIN_COLUMNS = [
-  { key: "source", label: "Source" },
+  { key: "source", label: "Source", display: (r) => PG_XMIN_SOURCES[r.source] || r.source },
   { key: "is_currently_winning", label: "Winning", format: "bool" },
   { key: "xmin_age", label: "xmin Age", format: "int" },
   { key: "peak_xmin_age", label: "Peak Age", format: "int" },
   { key: "holder", label: "Holder", wrap: true },
+  { key: "peak_holder", label: "Peak Holder", wrap: true, hint: "Who held the horizon when Peak Age was measured. It can be another holder than the current one." },
   { key: "detail", label: "Detail", wrap: true },
   { key: "samples_as_winner", label: "Samples Winning", format: "int" },
   /* #7926: the read names this captures_recording_this_source: the captures in which THIS source recorded a holder, its own
@@ -184,7 +192,7 @@ export const PG_SESSION_STATE_COLUMNS = [
      attached sev-critical / sev-info / sev-none - classes that match no rule, so the badge would have
      rendered UNSTYLED rather than failing. That is the kind of defect that ships, so the fix went into
      the read rather than being worked around here. */
-  { key: "severity", label: "Severity", sevKey: "severity" },
+  { key: "severity", label: "Severity", format: "status", sevKey: "severity" },
   { key: "database", label: "Database" },
   { key: "username", label: "User" },
   { key: "application_name", label: "App" },
@@ -213,15 +221,26 @@ export const PG_SESSION_STATE_COLUMNS = [
   /* PEAKS, not averages - averaging a hundred samples of a transaction that grew monotonically reports
      about half of what happened.
 
-     The read's own pre-formatted strings are used for the two it ships, rather than `format: "ms"` over the
-     raw milliseconds: those columns carry the -1 sentinel, and the read already renders it as "not
-     measured". The third has no string twin, so it goes through sentinelCell for the same reason. */
-  { key: "peak_xact_duration", label: "Peak Xact" },
-  { key: "peak_state_duration", label: "Peak State" },
+     Every duration is drawn from its milliseconds, so one row has one spelling and sorts by the number.
+     sentinelCell draws an unmeasured one (null or -1) as a dash. */
+  {
+    key: "peak_xact_duration_ms",
+    label: "Peak Xact",
+    render: (row) => sentinelCell(row.peak_xact_duration_ms, fmtMs),
+  },
+  {
+    key: "peak_state_duration_ms",
+    label: "Peak State",
+    render: (row) => sentinelCell(row.peak_state_duration_ms, fmtMs),
+  },
   /* Backend age against transaction age: a connection created ten minutes ago that has been idle in
      transaction for all ten is a pool handing out a session nobody finished with, while a three-day-old
      worker holding one for ten minutes is a code path that forgot to commit. Same duration, different bug. */
-  { key: "backend_age", label: "Backend Age" },
+  {
+    key: "backend_age_ms",
+    label: "Backend Age",
+    render: (row) => sentinelCell(row.backend_age_ms, fmtMs),
+  },
   {
     key: "peak_query_duration_ms",
     label: "Peak Query",

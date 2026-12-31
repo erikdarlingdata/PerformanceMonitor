@@ -46,7 +46,7 @@ internal static class PageLayoutProbe
         try
         {
             using var duckDb = new DuckDbInitializer(Path.Combine(dir, "test.duckdb"));
-            duckDb.InitializeAsync().GetAwaiter().GetResult();
+            duckDb.InitializeFromTemplateAsync().GetAwaiter().GetResult();
             return StaTestThread.Run(() => WithTheme(theme, () =>
             {
                 var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "page-layout-test", DisplayName = "page-layout-test", IsEnabled = true };

@@ -30,6 +30,9 @@ internal sealed class ViewerRefreshLanes
     private readonly Lane _fleet = new();
     private readonly Lane _server = new();
 
+    /// <summary>A trigger asked for one more pass of the fleet lane while this one runs.</summary>
+    internal bool FleetPassRequested => _fleet._requested;
+
     /// <summary>
     /// Runs <paramref name="load"/> for the tab on screen unless a load is already running in the same lane, in which case
     /// the running loop goes round again and this returns at once. <paramref name="serverTabSelected"/> is read at the start

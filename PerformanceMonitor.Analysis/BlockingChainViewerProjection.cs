@@ -21,22 +21,23 @@ public static class BlockingChainViewerProjection
 {
     /// <summary>What the Block Chain window shows when no reconstructed chain holds the clicked session.</summary>
     public const string EmptyStateDetail =
-        "No blocking was captured for this session in the selected time range, from either the " +
+        "No blocking was captured for this session in this window, from either the " +
         "blocked-process-report Extended Event or the always-on DMV blocking snapshot. Its wait may not " +
         "have overlapped a collection in this window.";
 
     /// <summary>
     /// Builds the model for the one chain that contains the clicked session (apex, mid-level blocker or leaf victim), rooted
-    /// at its apex. Null when the session is in no reconstructed chain. Internal because
-    /// <see cref="BlockingReconstruction"/> is.
+    /// at its apex. Null when the session is in no reconstructed chain. <paramref name="scope"/> is the clicked row's
+    /// <see cref="BlockingChainReconstructor.ScopeOf"/>. Internal because <see cref="BlockingReconstruction"/> is.
     /// </summary>
     internal static BlockingChainModel? BuildModelForSession(
         BlockingReconstruction reconstruction,
         int? monitorLoop, int spid, int ecid,
-        Func<DateTime, DateTime>? tranStampForDisplay = null)
+        Func<DateTime, DateTime>? tranStampForDisplay = null,
+        string? scope = null)
     {
         var chain = BlockingChainReconstructor.FindChainForSession(
-            reconstruction, monitorLoop, spid, ecid);
+            reconstruction, monitorLoop, spid, ecid, scope);
         if (chain == null)
             return null;
 

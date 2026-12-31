@@ -81,7 +81,7 @@ public sealed class LiteTextDimensionHotReadTests : IDisposable
     /// <summary>Three statements collected at four instants, so each has a delta in both of the comparison's windows.</summary>
     private async Task SeedQueryStatsAsync()
     {
-        await _store.InitializeAsync();
+        await _store.InitializeFromTemplateAsync();
         var deltas = new DeltaCalculator();
         var rounds = new[] { (Minutes: -50, Executions: 100L), (Minutes: -40, Executions: 200L), (Minutes: -20, Executions: 300L), (Minutes: -10, Executions: 400L) };
         foreach (var (minutes, executions) in rounds)
@@ -142,7 +142,7 @@ public sealed class LiteTextDimensionHotReadTests : IDisposable
     [Fact]
     public async Task ForcePlanFailures_OverAHotOnlyWindow_ReadsTheRowsWrittenThroughTheDimension()
     {
-        await _store.InitializeAsync();
+        await _store.InitializeFromTemplateAsync();
         var deltas = new DeltaCalculator();
         foreach (var (minutes, failures) in new[] { (-50, 1L), (-20, 4L) })
         {

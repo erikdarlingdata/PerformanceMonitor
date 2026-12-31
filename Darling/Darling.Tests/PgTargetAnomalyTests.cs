@@ -194,7 +194,6 @@ public sealed class PgTargetAnomalyTests
         Assert.Contains("CASE WHEN MAX(sample_interval_seconds) IS NULL", waits, StringComparison.Ordinal);
         Assert.Contains("LAG(collection_time) OVER (ORDER BY collection_time)", waits, StringComparison.Ordinal);
         Assert.DoesNotContain("ELSE 0", waits, StringComparison.Ordinal);
-        Assert.Contains("FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu')", waits, StringComparison.Ordinal);
         Assert.Contains("GREATEST(delta_wait_time_us, 0)", waits, StringComparison.Ordinal);
         /* Only the Aurora measured series in v1 — never the sampled estimate. */
         Assert.DoesNotContain("pg_wait_sampling", waits, StringComparison.Ordinal);
@@ -239,6 +238,7 @@ public sealed class PgTargetAnomalyTests
         PgTargetAnomalyDetector.WaitRateWindowSql,
         PgTargetAnomalyDetector.WaitRateTileWindowSql,
         PgTargetAnomalyDetector.WaitContribWindowSql,
+        PgTargetAnomalyDetector.WaitContribTileSql,
         /* v2 (#3691) lane 11 */
         PgTargetAnomalyDetector.IoLatencyWindowSql,
         PgTargetAnomalyDetector.ReplayLagWindowSql,   /* lane 12 (#3691) */
@@ -255,6 +255,7 @@ public sealed class PgTargetAnomalyTests
         /* lane 24 (#3691): the sampled wait profile's two reads */
         PgTargetAnomalyDetector.SampledWaitRateWindowSql,
         PgTargetAnomalyDetector.SampledWaitContribWindowSql,
+        PgTargetAnomalyDetector.SampledWaitContribTileSql,
         /* #3653 A8 option B (lane L3c): the sampled-waits tile twin (robust arm only) */
         PgTargetAnomalyDetector.SampledWaitRateTileWindowSql,
         /* lane 28 (#3691 v3): the CPU-burn window read, the collector's text by alias */

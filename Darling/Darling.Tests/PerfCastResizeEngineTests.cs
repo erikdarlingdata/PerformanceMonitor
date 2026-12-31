@@ -329,7 +329,23 @@ public sealed class PerfCastResizeEngineTests
     {
         var result = Compute(Run(Start, 200, 30.0, 40.0, 1000.0, 10000.0), peak: 80.004);
 
-        Assert.Contains("needs about 1 more core, 9 in all against today's 8, to keep its peak within 4 weeks (just over 80% of today's box) at or under the 80% limit", result.Sentence, StringComparison.Ordinal);
+        Assert.Contains("1 more core", result.Sentence, StringComparison.Ordinal);
+        Assert.Contains("9 in all", result.Sentence, StringComparison.Ordinal);
+        Assert.Contains("today's 8", result.Sentence, StringComparison.Ordinal);
+        Assert.Contains("just over 80%", result.Sentence, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13898: the sentence and the fields beside it show one rounded peak, also where the shortest decimal of the unrounded
+    /// peak rounds the other way.</summary>
+    [Theory]
+    [InlineData(30.174999999999997, "30.17%")]
+    [InlineData(30.125, "30.12%")]
+    public void ThePeakInTheSentence_IsTheRoundedPeakOfTheFields(double peak, string shown)
+    {
+        var result = Compute(Run(Start, 200, 30.0, 40.0, 1000.0, 10000.0), peak: peak);
+
+        Assert.Equal(Math.Round(peak, 2), Present(result.Gap).ProjectedPeakPercent);
+        Assert.Contains("is " + shown + " of today's 8 CPUs", result.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]

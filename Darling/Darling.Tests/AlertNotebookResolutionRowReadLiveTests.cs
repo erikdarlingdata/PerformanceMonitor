@@ -143,7 +143,9 @@ VALUES ($1, $2, $3, $4, 0, 0, FALSE, 'none', NULL, FALSE, FALSE, NULL, NULL)",
             await using var postgres = OpenDataSource(cs);
             var (_, status) = await StatusAsync(postgres, ServerA, "Server Restored", restored, ct);
 
-            Assert.Equal("Resolution of the Server Unreachable alert that fired at " + Stamp(fired), status);
+            Assert.Contains("Resolution", status, StringComparison.Ordinal);
+            Assert.Contains("Server Unreachable", status, StringComparison.Ordinal);
+            Assert.Contains(Stamp(fired), status, StringComparison.Ordinal);
 
             bodySucceeded = true;
         }

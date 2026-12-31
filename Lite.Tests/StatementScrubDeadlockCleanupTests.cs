@@ -51,7 +51,7 @@ public class StatementScrubDeadlockCleanupTests : IDisposable
     {
         using (var initializer = new DuckDbInitializer(_dbPath))
         {
-            await initializer.InitializeAsync();
+            await initializer.InitializeFromTemplateAsync();
         }
 
         using var connection = new DuckDBConnection($"Data Source={_dbPath}");

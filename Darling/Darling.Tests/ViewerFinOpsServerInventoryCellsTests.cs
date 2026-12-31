@@ -91,7 +91,7 @@ public sealed class ViewerFinOpsServerInventoryCellsTests
 
                 var healthColumn = grid.Columns.First(c => HeaderText(c) == "Health");
                 var cpuOnlyNote = healthColumn.GetCellContent(cpuOnly) is TextBlock cpuOnlyCell ? cpuOnlyCell.ToolTip as string : null;
-                if (cpuOnlyNote != "No health score: no memory sample has been collected")
+                if (cpuOnlyNote != "No health score: the last 24 hours hold no memory sample")
                 {
                     found.Add($"that Health cell has the tooltip \"{cpuOnlyNote}\"");
                 }

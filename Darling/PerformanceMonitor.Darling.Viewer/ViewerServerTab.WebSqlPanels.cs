@@ -133,29 +133,47 @@ public partial class ViewerServerTab
         /* #9112: both reads are named on the load's clock (Memory's, which calls this), the grid builds are named client steps. */
         var windowTask = Timed(timer, "Resource Semaphore window read", reads.SemaphoreWindow(startUtc, endUtc));
         var latestTask = Timed(timer, "Resource Semaphore snapshot read", reads.SemaphoreLatest(startUtc, endUtc));
-        await Task.WhenAll(windowTask, latestTask);
+        await LoadParts.SettleAsync(Task.WhenAll(windowTask, latestTask));
 
         /* The two reads are done: release so the engine-gap probes below, a store read each, are not priced at this width. */
         readFanOut.Release();
 
-        var window = windowTask.Result.ConvertAll(ResourceSemaphorePressureGridRow.From);
-        var latest = latestTask.Result;
+        var parts = new LoadParts(this, timer, "Resource Semaphore");
+        var window = parts.Answered(windowTask, "Resource Semaphore window read", ResourceSemaphorePressureGrid)
+            ? windowTask.Result.ConvertAll(ResourceSemaphorePressureGridRow.From) : null;
+        var latest = parts.Answered(latestTask, "Resource Semaphore snapshot read", ResourceSemaphoreGrid) ? latestTask.Result : null;
         ClientStep(timer, "Resource Semaphore grid build", () =>
         {
-            ResourceSemaphorePressureGrid.ItemsSource = window;
-            ResourceSemaphoreGrid.ItemsSource = latest.ConvertAll(r => new ResourceSemaphoreSnapshotGridRow(r));
-            ResourceSemaphoreCollectedText.Text = HistoryTime.SnapshotCollected(latest.Count > 0 ? latest[0].CollectionTime : null, "--");
-        });
+            if (window is not null)
+            {
+                ResourceSemaphorePressureGrid.ItemsSource = window;
+            }
 
-        await Timed(timer, "Resource Semaphore engine gap read", ShowEngineGapAsync(ResourceSemaphorePressureNoDataMessage, "memory_grant_stats", window.Count, keepsOwnEmptyText: true));
-        await Timed(timer, "Resource Semaphore snapshot engine gap read", ShowEngineGapAsync(ResourceSemaphoreNoDataMessage, "memory_grant_stats", latest.Count, keepsOwnEmptyText: true));
+            if (latest is not null)
+            {
+                ResourceSemaphoreGrid.ItemsSource = latest.ConvertAll(r => new ResourceSemaphoreSnapshotGridRow(r));
+            }
+
+            ResourceSemaphoreCollectedText.Text = HistoryTime.SnapshotCollected(latest is { Count: > 0 } ? latest[0].CollectionTime : null, "--");
+        });
+        parts.Finish();
+
+        if (window is not null)
+        {
+            await Timed(timer, "Resource Semaphore engine gap read", ShowEngineGapAsync(ResourceSemaphorePressureNoDataMessage, "memory_grant_stats", window.Count, keepsOwnEmptyText: true, (startUtc, endUtc)));
+        }
+
+        if (latest is not null)
+        {
+            await Timed(timer, "Resource Semaphore snapshot engine gap read", ShowEngineGapAsync(ResourceSemaphoreNoDataMessage, "memory_grant_stats", latest.Count, keepsOwnEmptyText: true, (startUtc, endUtc)));
+        }
     }
 
     /// <summary>Fills the Plan Cache by Type grid from the newest snapshot in the window.</summary>
-    private async Task RenderPlanCacheByTypeAsync(List<PlanCacheGroupRow> rows, ViewerLoadTimer? timer = null)
+    private async Task RenderPlanCacheByTypeAsync(List<PlanCacheGroupRow> rows, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         ClientStep(timer, "Plan Cache by type grid build", () => PlanCacheByTypeGrid.ItemsSource = rows);
-        await Timed(timer, "Plan Cache by type engine gap read", ShowEngineGapAsync(PlanCacheByTypeNoDataMessage, "plan_cache_stats", rows.Count, keepsOwnEmptyText: true));
+        await Timed(timer, "Plan Cache by type engine gap read", ShowEngineGapAsync(PlanCacheByTypeNoDataMessage, "plan_cache_stats", rows.Count, keepsOwnEmptyText: true, (startUtc, endUtc)));
     }
 
     /// <summary>Fills the Sessions by Application grid from the newest per-application snapshot.</summary>

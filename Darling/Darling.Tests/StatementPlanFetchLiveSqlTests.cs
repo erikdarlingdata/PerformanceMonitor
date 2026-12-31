@@ -132,7 +132,7 @@ ORDER BY
         Assert.SkipWhen(connectionString is null, SkipReason);
         var ct = TestContext.Current.CancellationToken;
         var (handle, offsets) = await RunBatchAsync(connectionString!, FourStatementBatch, Markers.Length);
-        var fetcher = new PgPlanFetcher(_ => connectionString);
+        var fetcher = new PgPlanFetcher(_ => connectionString, isAzureSqlDatabase: null);
 
         var second = await fetcher.FetchStatementPlanXmlAsync(ServerId, handle, offsets[1].Start, offsets[1].End, ct);
         var batch = await fetcher.FetchPlanXmlAsync(ServerId, handle, ct);
@@ -154,7 +154,7 @@ ORDER BY
         Assert.SkipWhen(connectionString is null, SkipReason);
         var (handle, offsets) = await RunBatchAsync(connectionString!, FourStatementBatch, Markers.Length);
 
-        var last = await new PgPlanFetcher(_ => connectionString)
+        var last = await new PgPlanFetcher(_ => connectionString, isAzureSqlDatabase: null)
             .FetchStatementPlanXmlAsync(ServerId, handle, offsets[^1].Start, offsets[^1].End, TestContext.Current.CancellationToken);
 
         Assert.NotNull(last);
@@ -168,7 +168,7 @@ ORDER BY
         Assert.SkipWhen(connectionString is null, SkipReason);
         var (handle, _) = await RunBatchAsync(connectionString!, FourStatementBatch, Markers.Length);
 
-        var plan = await new PgPlanFetcher(_ => connectionString)
+        var plan = await new PgPlanFetcher(_ => connectionString, isAzureSqlDatabase: null)
             .FetchStatementPlanXmlAsync(ServerId, handle, 0, -1, TestContext.Current.CancellationToken);
 
         Assert.NotNull(plan);
@@ -185,7 +185,7 @@ ORDER BY
         Assert.SkipWhen(connectionString is null, SkipReason);
         var ct = TestContext.Current.CancellationToken;
         var gone = "0x" + new string('0', 100);
-        var fetcher = new PgPlanFetcher(_ => connectionString);
+        var fetcher = new PgPlanFetcher(_ => connectionString, isAzureSqlDatabase: null);
 
         Assert.Null(await fetcher.FetchStatementPlanXmlAsync(ServerId, gone, 0, -1, ct));
         Assert.Null(await fetcher.FetchPlanXmlAsync(ServerId, gone, ct));

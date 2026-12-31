@@ -81,8 +81,8 @@ public sealed class CollectorContext
     public long RingBufferMaxEvents { get; init; } = RingBufferTarget.DefaultMaxEvents;
 
     /// <summary>
-    /// True when this server's registration is an Azure SQL Database logical server, where the deadlock session is
-    /// per-database and loss accounting does not apply (#8146).
+    /// True when this server's registration is an Azure SQL Database logical server. The deadlock session is per-database there, so
+    /// loss accounting does not apply (#8146), and the session counts cover every database (#13667). Set for those two collectors only.
     /// </summary>
     public bool AzureRegistrationIsLogicalServer { get; init; }
 
@@ -465,6 +465,27 @@ public sealed class CollectorContext
     /// <summary>Wait types excluded from collection (Lite: ignored_wait_types.json — #1240).</summary>
     public IReadOnlySet<string> IgnoredWaitTypes { get; init; } = s_emptySet;
 
+    /// <summary>The agent identities marked for this server (#14039). Only agent_permission_snapshots reads it.</summary>
+    public IReadOnlyList<AgentIdentity> AgentIdentities { get; set; } = System.Array.Empty<AgentIdentity>();
+
+    /// <summary>The marked logins under their names on this server (#14086). Only agent_activity reads it.</summary>
+    public IReadOnlyList<AgentLogin> AgentLogins { get; set; } = System.Array.Empty<AgentLogin>();
+
+    /// <summary>The other registrations of the same start of this instance (#14086). Only agent_activity reads it.</summary>
+    public IReadOnlyList<int> AgentActivitySiblings { get; set; } = System.Array.Empty<int>();
+
+    /// <summary>The login periods that each other registration reading this instance has for it (#14144). Only agent_activity reads it.</summary>
+    public IReadOnlyList<IReadOnlyList<AgentLoginPeriod>> AgentActivityOtherPeriods { get; set; } = [];
+
+    /// <summary>The other registrations that read this start of the instance, which can store what this one leaves (#14164). Only agent_activity reads it.</summary>
+    public IReadOnlyList<int> AgentActivityReaders { get; set; } = [];
+
+    /// <summary>The instance this run reached, null while no login is marked (#14144). Only agent_activity reads it.</summary>
+    public ServerEpoch.Stamp? AgentActivityStamp { get; set; }
+
+    /// <summary>The instances this registration's runs reached, this run's first (#14144). Only agent_activity reads it.</summary>
+    public AgentActivityReplicas AgentActivityReplicas { get; set; } = AgentActivityReplicas.None;
+
     /// <summary>Per-server excluded database names (spliced via <see cref="DatabaseExclusionFilter"/>).</summary>
     public IReadOnlyList<string> ExcludedDatabases { get; init; } = System.Array.Empty<string>();
 
@@ -692,6 +713,12 @@ public sealed class CollectorContext
     /// Null when no cache was supplied.
     /// </summary>
     public IReadOnlyDictionary<string, string>? SnapshotKnownPlans { get; set; }
+
+    /// <summary>
+    /// #13661: characters of estimated plans the databases read so far in this pass put on their rows. The rows of a pass are held until its last database,
+    /// so <c>query_snapshots</c> keeps no more plans once this passes its limit.
+    /// </summary>
+    public long SnapshotPlanCharsHeld { get; set; }
 
     /// <summary>
     /// Milliseconds <c>ExecuteReaderAsync</c> took to return for the item just read (#2164), set by the host around the open. For a multi-statement batch such as query_store's staged shape,
@@ -924,7 +951,7 @@ public sealed class CollectorContext
 
     /// <summary>
     /// #9359: a write the Darling store runs on the batch's own connection and transaction, after the rows and every side write and just before the commit,
-    /// so a slice's state commits with its rows and a fault rolls the rows back. Set by the Query Store backfill, null elsewhere. Typed on the provider-neutral base classes so this project does not reference the store driver.
+    /// so a slice's state commits with its rows and a fault rolls the rows back. Null for a run with nothing to add. Typed on the provider-neutral base classes so this project does not reference the store driver.
     /// </summary>
     public Func<DbConnection, DbTransaction, System.Threading.CancellationToken, System.Threading.Tasks.Task>? StoreTransactionWrite { get; set; }
 

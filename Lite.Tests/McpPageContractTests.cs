@@ -158,6 +158,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     [Fact]
     public async Task GetDeadlockDetail_Default_StaysUnderResponseBudget_WithFiveWideGraphs()
     {
+        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212). */
+        using var still = SensitiveStatements.UseReadClock(static () => TimeSpan.Zero);
         var now = WholeSecondsNow();
         var graphXml = BuildWideDeadlockGraphXml(approxLength: 42_000);
         for (var i = 0; i < 5; i++)
@@ -188,6 +190,38 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
             Assert.False(d.GetProperty("deadlock_graph_xml_truncated").GetBoolean());
             Assert.Equal(graphXml, d.GetProperty("deadlock_graph_xml").GetString());
         });
+    }
+
+    /// <summary>
+    /// A graph the filter had no time to read comes back as the withheld text, whole, and is not marked as truncated
+    /// (#13212). Every look at this clock is a minute after the last, so the limit is past after the first value.
+    /// </summary>
+    [Fact]
+    public async Task GetDeadlockDetail_PastTheFiltersTimeLimit_WithholdsTheGraph_AndDoesNotCallItTruncated()
+    {
+        var now = WholeSecondsNow();
+        var graphXml = BuildWideDeadlockGraphXml(approxLength: 42_000).Replace("WHERE Id = ", "WHERE Id &gt; ", StringComparison.Ordinal);
+        await ExecAsync(@"
+INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, victim_process_id, victim_sql_text, deadlock_graph_xml)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            _nextId--, Naive(now), _serverId, ServerName, Naive(now), "process0", "DELETE FROM Posts", graphXml);
+
+        async Task<System.Text.Json.JsonElement> ReadOnClockAsync(Func<TimeSpan> clock)
+        {
+            using var scope = SensitiveStatements.UseReadClock(clock);
+            return Assert.Single(Parse(await McpBlockingTools.GetDeadlockDetail(_dataService, _serverManager, ServerName))
+                .GetProperty("deadlocks").EnumerateArray());
+        }
+
+        var minutes = 0;
+        var late = await ReadOnClockAsync(() => TimeSpan.FromMinutes(minutes++));
+        Assert.Equal(SensitiveStatements.PlaceholderText, late.GetProperty("deadlock_graph_xml").GetString());
+        Assert.False(late.GetProperty("deadlock_graph_xml_truncated").GetBoolean());
+
+        /* The same graph in time is a preview: only the clock withheld it. */
+        var inTime = await ReadOnClockAsync(static () => TimeSpan.Zero);
+        Assert.NotEqual(SensitiveStatements.PlaceholderText, inTime.GetProperty("deadlock_graph_xml").GetString());
+        Assert.True(inTime.GetProperty("deadlock_graph_xml_truncated").GetBoolean());
     }
 
     /// <summary>Builds an XML string near <paramref name="approxLength"/> characters, ASCII only so its
@@ -537,6 +571,40 @@ VALUES ($1, $2, $3, $4, $5, 'attention', 'Db', '0', NULL)",
         var row = root.GetProperty("completions")[0];
         Assert.Equal(System.Text.Json.JsonValueKind.Null, row.GetProperty("query_hash").ValueKind);
         Assert.Equal(System.Text.Json.JsonValueKind.Null, row.GetProperty("query_identity").ValueKind);
+    }
+
+    /// <summary>The <c>as_of</c> a cut answer's note sends the reader to: the instant it prints, else the oldest time returned.</summary>
+    private static string NextAsOf(JsonElement root, string oldestField)
+    {
+        Assert.True(root.GetProperty("budget_truncated").GetBoolean());
+        var printed = System.Text.RegularExpressions.Regex.Match(root.GetProperty("budget_note").GetString()!, @"as_of (\d\S*Z)");
+        return printed.Success ? printed.Groups[1].Value : root.GetProperty(oldestField).GetString()!;
+    }
+
+    /// <summary>#13456: one blocking or active-query snapshot fills the answer, and the note's as_of still reaches the one before it.</summary>
+    [Fact]
+    public async Task OneSnapshotFillsTheAnswer_TheNotesAsOfReachesTheOlderOne()
+    {
+        var newest = WholeSecondsNow().AddMinutes(-10);
+        for (var i = 0; i < 81; i++)
+        {
+            var at = i == 80 ? newest.AddMinutes(-20) : newest;
+            await SeedDmvBlockingSnapshotAsync(at, blockedSpid: 100 + i);
+            await SeedSnapshotAsync(at, 100 + i, "Db", "SELECT " + new string('x', 400), blockingSessionId: 0, cpuMs: 100);
+        }
+
+        var blocking = Parse(await McpBlockingTools.GetBlockedProcessReports(_dataService, _serverManager, ServerName, 24, 100));
+        var older = Parse(await McpBlockingTools.GetBlockedProcessReports(
+            _dataService, _serverManager, ServerName, 24, 100, as_of: NextAsOf(blocking, "oldest_returned_event_time")));
+        Assert.Equal([180], older.GetProperty("reports").EnumerateArray().Select(r => r.GetProperty("blocked_spid").GetInt32()));
+
+        /* Every row is in one database, so database_name returns the same page and the note does not name it. */
+        Assert.DoesNotContain("database_name", blocking.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+
+        var active = Parse(await McpSessionTools.GetActiveQueries(_dataService, _serverManager, ServerName, 1, limit: 100));
+        var olderActive = Parse(await McpSessionTools.GetActiveQueries(
+            _dataService, _serverManager, ServerName, 1, limit: 100, as_of: NextAsOf(active, "oldest_returned_collection_time")));
+        Assert.Equal([180], olderActive.GetProperty("queries").EnumerateArray().Select(r => r.GetProperty("session_id").GetInt32()));
     }
 
     [Fact]

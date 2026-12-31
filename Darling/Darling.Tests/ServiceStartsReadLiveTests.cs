@@ -55,6 +55,38 @@ public sealed class ServiceStartsReadLiveTests
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement.Clone();
 
+    /// <summary>#13456: the note names service_host when that lists other starts, and not when every start is one host's.</summary>
+    [Fact]
+    public async Task ManyStarts_TheNoteNamesServiceHost_OnlyWhenItListsOtherStarts()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, source) = await StartAsync(ct);
+        await using var _ = scratch;
+        await using var __ = source;
+        async Task SeedAsync(string host, double hoursAgo)
+        {
+            for (var i = 0; i < 60; i++)
+            {
+                await ServiceStartHistory.UpsertStartAsync(source, Start(Guid.NewGuid(), host, "3.17.0", hoursAgo + i * 0.1, errors: 1, firstErrors: [new string('e', 900)]), ct);
+            }
+        }
+
+        async Task<JsonElement> Read(string? host = null) => Parse(await DarlingMcpServiceStartTools.GetServiceStarts(source, limit: 100, service_host: host, cancellationToken: ct));
+
+        await SeedAsync("svc-a", 1);
+        foreach (var one in new[] { await Read(), await Read("svc-a") })
+        {
+            Assert.True(one.GetProperty("budget_truncated").GetBoolean());
+            Assert.DoesNotContain("service_host", one.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+        }
+
+        await SeedAsync("svc-b", 20);
+        var both = await Read();
+        Assert.Contains("service_host", both.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+        Assert.All(both.GetProperty("starts").EnumerateArray(), s => Assert.Equal("svc-a", s.GetProperty("service_host").GetString()));
+        Assert.All((await Read("svc-b")).GetProperty("starts").EnumerateArray(), s => Assert.Equal("svc-b", s.GetProperty("service_host").GetString()));
+    }
+
     [Fact]
     public async Task TwoStarts_ReadNewestFirst_WithBuild_SchemaChange_Rungs_AndTheCurrentFlag()
     {
@@ -166,6 +198,10 @@ public sealed class ServiceStartsReadLiveTests
             Assert.Equal(12, wide.GetProperty("starts_returned").GetInt32());
             Assert.False(wide.GetProperty("truncated").GetBoolean());
 
+            var past = Parse(await DarlingMcpServiceStartTools.GetServiceStarts(source, offset: 12, cancellationToken: ct));
+            Assert.Equal("empty", past.GetProperty("status").GetString());
+            Assert.Equal("invalid", Parse(await DarlingMcpServiceStartTools.GetServiceStarts(source, offset: -1, cancellationToken: ct)).GetProperty("status").GetString());
+
             foreach (var bad in new[] { 0, DarlingMcpServiceStartTools.MaxLimit + 1 })
             {
                 Assert.Equal("invalid", Parse(await DarlingMcpServiceStartTools.GetServiceStarts(source, limit: bad, cancellationToken: ct)).GetProperty("status").GetString());
@@ -212,6 +248,18 @@ public sealed class ServiceStartsReadLiveTests
             /* Newest first: the starts kept are the newest, and the oldest are the ones left off. */
             var builds = reply.GetProperty("starts").EnumerateArray().Select(s => s.GetProperty("build").GetString()).ToArray();
             Assert.Equal(Enumerable.Range(0, returned).Select(k => $"3.14.{11 - k}"), builds);
+
+            /* #13646: each reply names the offset of the next one, and together they list every start once. */
+            Assert.Contains($"offset {returned}", reply.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+            var walked = new List<string?>(builds);
+            for (var next = reply.GetProperty("next_offset"); next.ValueKind == JsonValueKind.Number;)
+            {
+                var page = Parse(await DarlingMcpServiceStartTools.GetServiceStarts(source, offset: next.GetInt32(), cancellationToken: ct));
+                walked.AddRange(page.GetProperty("starts").EnumerateArray().Select(s => s.GetProperty("build").GetString()));
+                next = page.GetProperty("next_offset");
+            }
+
+            Assert.Equal(Enumerable.Range(0, 12).Select(k => $"3.14.{11 - k}"), walked);
 
             var first = reply.GetProperty("starts")[0];
             Assert.True(first.GetProperty("log_lines_truncated").GetBoolean());

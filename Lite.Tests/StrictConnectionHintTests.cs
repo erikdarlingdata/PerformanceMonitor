@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -48,10 +50,14 @@ public sealed class StrictConnectionHintTests
         TrustServerCertificate = true,
     };
 
+    /* SqlClient retries a closed port until Lite's 10 s connect timeout, so each mode is dialed once for the class, all at the same time. */
+    private static readonly Lazy<Dictionary<string, Task<string?>>> Failures = new(() => new[] { "Strict", "strict", "Mandatory", "Optional" }
+        .ToDictionary(mode => mode, mode => ServerEntryRules.TestConnectionAsync(Entry(mode), "monitor", "Synth-Pw-1", CancellationToken.None)));
+
     [Fact]
     public async Task TestConnection_StrictEntryOnAClosedPort_FailsWithTheLine()
     {
-        var failure = await ServerEntryRules.TestConnectionAsync(Entry("Strict"), "monitor", "Synth-Pw-1", CancellationToken.None);
+        var failure = await Failures.Value["Strict"];
 
         Assert.NotNull(failure);
         Assert.EndsWith(StrictEncryptionHint.Text, failure, StringComparison.Ordinal);
@@ -62,7 +68,7 @@ public sealed class StrictConnectionHintTests
     [InlineData("Optional")]
     public async Task TestConnection_OtherModesOnAClosedPort_FailWithoutTheLine(string mode)
     {
-        var failure = await ServerEntryRules.TestConnectionAsync(Entry(mode), "monitor", "Synth-Pw-1", CancellationToken.None);
+        var failure = await Failures.Value[mode];
 
         Assert.NotNull(failure);
         Assert.DoesNotContain(StrictEncryptionHint.Text, failure, StringComparison.Ordinal);
@@ -97,7 +103,7 @@ public sealed class StrictConnectionHintTests
     [InlineData("Mandatory", false)]
     public async Task FailureText_TheLineFollowsTheModeLiteConnectsWith(string mode, bool expectLine)
     {
-        var failure = await ServerEntryRules.TestConnectionAsync(Entry(mode), "monitor", "Synth-Pw-1", CancellationToken.None);
+        var failure = await Failures.Value[mode];
 
         Assert.NotNull(failure);
         Assert.Equal(expectLine, failure.Contains(StrictEncryptionHint.Text, StringComparison.Ordinal));

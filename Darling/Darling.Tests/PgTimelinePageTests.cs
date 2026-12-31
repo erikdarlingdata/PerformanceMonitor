@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -22,7 +23,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class PgTimelinePageTests
 {
-    private static JsonElement Run()
+    private static readonly Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "pg-timeline-harness.mjs"));
@@ -41,10 +46,11 @@ public sealed class PgTimelinePageTests
 
         using (proc)
         {
-            var error = proc.StandardError.ReadToEnd();
+            /* Both pipes are read at once: node waits when one is full, and a Windows pipe holds 4 KB (#13223). */
+            var error = proc.StandardError.ReadToEndAsync();
             var output = proc.StandardOutput.ReadToEnd().Trim();
             Assert.True(proc.WaitForExit(30000), "the timeline harness did not finish in 30 s");
-            Assert.True(proc.ExitCode == 0, "the timeline harness failed: " + error);
+            Assert.True(proc.ExitCode == 0, "the timeline harness failed: " + error.GetAwaiter().GetResult());
             return JsonDocument.Parse(output.Split('\n')[0]).RootElement.Clone();
         }
     }
@@ -57,7 +63,7 @@ public sealed class PgTimelinePageTests
         var r = Run();
 
         Assert.Equal(new[] { "waits", "cpu", "tps", "temp", "checkpoints" }, Strings(r.GetProperty("stripKeys")));
-        Assert.Equal(new[] { "blocking", "deadlocks", "config", "restarts", "logs", "autovacuum", "events", "alerts" }, Strings(r.GetProperty("rowKeys")));
+        Assert.Equal(new[] { "blocking", "deadlocks", "config", "schema", "restarts", "logs", "autovacuum", "events", "alerts" }, Strings(r.GetProperty("rowKeys")));
 
         /* The wait load is one line per class, the busiest first, from the one read's classes array. */
         Assert.Equal(new[] { "IO", "Lock" }, Strings(r.GetProperty("wait").GetProperty("labels")));
@@ -76,17 +82,84 @@ public sealed class PgTimelinePageTests
 
         /* Restarts come from both trends' flags, each named for what it says. */
         Assert.Equal(new[] { "Postmaster restart", "Stats reset or crash restart" }, Strings(r.GetProperty("restarts")));
-        Assert.Equal(new[] { "Root PID 77, 3 blocked" }, Strings(r.GetProperty("blocking")));
+        Assert.Equal(new[] { "Root PID 77, 3 blocked", "Prepared transaction, 1 blocked" }, Strings(r.GetProperty("blocking")));
         /* #12904: the runs come from the log events, oldest first, and a cut page says so. */
         Assert.Equal(new[] { "app.public.orders", "Autovacuum run", "app.public.items (analyze)" }, Strings(r.GetProperty("autovacuum")));
         Assert.Equal("newest 100 shown", r.GetProperty("autovacuumCapNote").GetString());
         Assert.Contains("logged", r.GetProperty("autovacuumNone").GetString(), System.StringComparison.Ordinal);
+        /* #12809: oldest first, and a size jump and a cut list are drawn too. */
+        Assert.Equal(new[] { "Size jump index public.orders_pkey on public.orders", "Altered table public.orders", "Not all listed" }, Strings(r.GetProperty("schema")));
         Assert.Equal(1, r.GetProperty("logs").GetProperty("n").GetInt32());
 
         /* An answered true negative says none; a failed read and an unavailable collector each say their own thing, never an empty row. */
         Assert.Equal("None in this window.", r.GetProperty("deadlocks").GetProperty("note").GetString());
         Assert.Equal("configuration changes could not be read: boom", r.GetProperty("config").GetProperty("note").GetString());
         Assert.Equal("The collector for instance events did not run in this window.", r.GetProperty("events").GetProperty("note").GetString());
+        /* #13135: an answer with the signals beside an empty event list says why the list is empty. */
+        Assert.Equal("The collector did not run in this range.", r.GetProperty("eventsUnwatched").GetString());
+        Assert.Equal("None reported in this window.", r.GetProperty("eventsQuiet").GetString());
+        Assert.All(Strings(r.GetProperty("eventsFailed")), note => Assert.Contains("failed", note, System.StringComparison.Ordinal));
+        Assert.DoesNotContain("failed", r.GetProperty("eventsFailedPart").GetString(), System.StringComparison.Ordinal);
+    }
+
+    /// <summary>#13957: only a sampler's answer is called sampled. Measured, failed and unread are not.</summary>
+    [Fact]
+    public void TheWaitStrip_IsCalledSampled_OnlyWhenASamplerAnswered()
+    {
+        Assert.Equal(new[] { "Sampled wait load by class", "Wait load by class", "Wait load by class", "Wait load by class" },
+            Strings(Run().GetProperty("waitTitles")));
+    }
+
+    /// <summary>#13553: the wait load starts where the sampler changed inside the window, and the strip names that time.</summary>
+    [Fact]
+    public void TheWaitStrip_NamesWhereTheSamplerChanged_AndSaysNothingWithoutAChange()
+    {
+        var switched = Run().GetProperty("switched");
+
+        Assert.Contains(switched.GetProperty("time").GetString()!, switched.GetProperty("note").GetString(), System.StringComparison.Ordinal);
+        Assert.Equal(JsonValueKind.Null, switched.GetProperty("none").ValueKind);
+    }
+
+    /// <summary>#13296: a class with no wait in a watched bucket reads 0 there, and only a server that made restart points gets a line for them.</summary>
+    [Fact]
+    public void AQuietBucketReadsZero_AndAStandbyGetsItsRestartPoints()
+    {
+        var r = Run();
+        double[] Values(string list, string label) => r.GetProperty(list).EnumerateArray().Single(s => s.GetProperty("label").GetString() == label)
+            .GetProperty("values").EnumerateArray().Select(v => v.GetDouble()).ToArray();
+
+        Assert.Equal(new[] { 1.0, 3.0, 0.0 }, Values("sparseWaits", "Lock"));
+        Assert.Equal(new[] { 4.0, 6.0, 4.0 }, Values("sparseWaits", "IO"));
+        Assert.Equal(new[] { 0.0, 2.0 }, Values("standby", "Restart points"));
+        Assert.Equal(2, r.GetProperty("primary").GetArrayLength());
+    }
+
+    /// <summary>#13525: a cut list of blocking, deadlocks or configuration changes says how many rows it holds, and a whole one says nothing.</summary>
+    [Fact]
+    public void ACutListOfBlockingDeadlocksOrChanges_NamesTheLimitThePageAskedFor()
+    {
+        var capped = Run().GetProperty("cappedLists");
+        var cut = capped.GetProperty("cut").EnumerateArray().ToArray();
+        var limits = capped.GetProperty("limits").EnumerateArray().ToArray();
+
+        Assert.Equal(3, cut.Length);
+        for (var i = 0; i < cut.Length; i++)
+        {
+            Assert.Equal(JsonValueKind.Number, limits[i].ValueKind);
+            Assert.Contains(limits[i].GetRawText(), cut[i].GetString() ?? "", System.StringComparison.Ordinal);
+        }
+
+        Assert.All(capped.GetProperty("whole").EnumerateArray(), note => Assert.Equal(JsonValueKind.Null, note.ValueKind));
+    }
+
+    /// <summary>#13525: the page asks for one chain per root and marks each root of the reply at its worst sample.</summary>
+    [Fact]
+    public void ABlockingRootIsMarkedOnce_AtItsWorstSample()
+    {
+        Assert.True(Run().GetProperty("asksOnePerRoot").GetBoolean());
+        Assert.Equal(
+            new[] { "4: Root PID 77, 3 blocked", "6: Prepared transaction, 2 blocked", "7: Root PID 88, 1 blocked", "9: Root PID 77, 5 blocked" },
+            Strings(Run().GetProperty("sampledRoots")));
     }
 
     [Fact]
@@ -125,7 +198,9 @@ public sealed class PgTimelinePageTests
     [Fact]
     public void AnAlertsReadThatAnswersANonOkStatus_ShowsItsSentence_InPlaceOfMarks()
     {
-        Assert.Equal("The collector for alerts did not run in this window.", Run().GetProperty("alertsUnavailable").GetString());
+        var text = Run().GetProperty("alertsUnavailable").GetString();
+        Assert.Contains("alerts", text, StringComparison.Ordinal);
+        Assert.Contains("did not run", text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -162,5 +237,16 @@ public sealed class PgTimelinePageTests
         Assert.Equal("2026-12-20T10:00:00Z", brush.GetProperty("clamped").GetProperty("window_start").GetString());
         Assert.Equal("2026-12-20T11:00:00Z", brush.GetProperty("clamped").GetProperty("window_end").GetString());
         Assert.Equal(JsonValueKind.Null, brush.GetProperty("outside").ValueKind);
+    }
+
+    /// <summary>#13399: "none" needs a read that can see a clean restart, and a cloud restart or failover is a mark.</summary>
+    [Fact]
+    public void Restarts_ClaimNoneOnlyFromAReadThatSeesThem_AndMarkTheCloudOnes()
+    {
+        var r = Run();
+        Assert.Equal("Checkpoints were not read.", r.GetProperty("restartsUnmeasured").GetString());
+        Assert.Equal("Checkpoints were not read.", r.GetProperty("restartsQuiet").GetString());
+        Assert.Equal("Checkpoints were not read.", r.GetProperty("restartsOtherEvent").GetString());
+        Assert.Equal(new[] { 120000, 240000 }, r.GetProperty("restartsCloud").EnumerateArray().Select(e => e.GetInt32()).ToArray());
     }
 }

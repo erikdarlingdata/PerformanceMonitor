@@ -895,6 +895,32 @@ BEGIN
 GRANT SELECT (azure_resource_id) ON config.config_monitored_servers TO viewer;
 $v390a$;
    END IF;
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'google_resource_name' AND NOT attisdropped) THEN
+      EXECUTE $v413a$
+GRANT SELECT (google_resource_name) ON config.config_monitored_servers TO viewer;
+$v413a$;
+   END IF;
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'patroni_urls' AND NOT attisdropped) THEN
+      EXECUTE $v409a$
+GRANT SELECT (patroni_urls) ON config.config_monitored_servers TO viewer;
+$v409a$;
+   END IF;
+END $$;
+
+-- V407 (#12844): the PgBouncer addresses, login name and encrypt mode. The password column is deliberately NOT granted.
+DO $$
+BEGIN
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'pgbouncer_addresses' AND NOT attisdropped) THEN
+      EXECUTE $v407$
+GRANT SELECT (pgbouncer_addresses, pgbouncer_username, pgbouncer_encrypt_mode) ON config.config_monitored_servers TO viewer;
+$v407$;
+   END IF;
 END $$;
 
 -- 2b-2. The SAME carve for web: it reads exactly what viewer reads (the web host connects as it, not as viewer), so the column
@@ -1082,6 +1108,32 @@ BEGIN
 GRANT SELECT (azure_resource_id) ON config.config_monitored_servers TO web;
 $v390a$;
    END IF;
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'google_resource_name' AND NOT attisdropped) THEN
+      EXECUTE $v413a$
+GRANT SELECT (google_resource_name) ON config.config_monitored_servers TO web;
+$v413a$;
+   END IF;
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'patroni_urls' AND NOT attisdropped) THEN
+      EXECUTE $v409a$
+GRANT SELECT (patroni_urls) ON config.config_monitored_servers TO web;
+$v409a$;
+   END IF;
+END $$;
+
+-- V407 (#12844): the PgBouncer addresses, login name and encrypt mode. The password column is deliberately NOT granted.
+DO $$
+BEGIN
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'pgbouncer_addresses' AND NOT attisdropped) THEN
+      EXECUTE $v407$
+GRANT SELECT (pgbouncer_addresses, pgbouncer_username, pgbouncer_encrypt_mode) ON config.config_monitored_servers TO web;
+$v407$;
+   END IF;
 END $$;
 
 -- 2c. The SAME carve for mcp (#3914): it reads exactly what viewer reads, so it is denied exactly the same
@@ -1256,6 +1308,32 @@ BEGIN
       EXECUTE $v390a$
 GRANT SELECT (azure_resource_id) ON config.config_monitored_servers TO mcp;
 $v390a$;
+   END IF;
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'google_resource_name' AND NOT attisdropped) THEN
+      EXECUTE $v413a$
+GRANT SELECT (google_resource_name) ON config.config_monitored_servers TO mcp;
+$v413a$;
+   END IF;
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'patroni_urls' AND NOT attisdropped) THEN
+      EXECUTE $v409a$
+GRANT SELECT (patroni_urls) ON config.config_monitored_servers TO mcp;
+$v409a$;
+   END IF;
+END $$;
+
+-- V407 (#12844): the PgBouncer addresses, login name and encrypt mode. The password column is deliberately NOT granted.
+DO $$
+BEGIN
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'pgbouncer_addresses' AND NOT attisdropped) THEN
+      EXECUTE $v407$
+GRANT SELECT (pgbouncer_addresses, pgbouncer_username, pgbouncer_encrypt_mode) ON config.config_monitored_servers TO mcp;
+$v407$;
    END IF;
 END $$;
 -- The collector run times (V160, #4938): get_collection_health reads them as mcp. The blanket config SELECT above
@@ -1516,6 +1594,8 @@ DECLARE
    v_secret_set boolean;
    v_secret text;
    v_remediation_held boolean;
+   v_pgbouncer_held boolean;
+   v_pgbouncer_mode_blank boolean;
    v_connection_changed boolean;
    v_old_role text;
    v_old_ext text;
@@ -1527,10 +1607,13 @@ BEGIN
    SELECT s.modified_at, s.host, s.port, s.auth, s.database, s.read_only_intent, s.username, s.encrypt_mode,
           s.trust_server_certificate, s.multi_subnet_failover,
           (COALESCE(s.remediation_encrypted_password, '') <> '' OR COALESCE((to_jsonb(s) ->> 'hypothetical_index_encrypted_password'), '') <> ''),
-          s.aws_role_arn, s.aws_external_id, NULLIF(btrim(to_jsonb(s) ->> 'query_store_replica'), '')
+          s.aws_role_arn, s.aws_external_id, NULLIF(btrim(to_jsonb(s) ->> 'query_store_replica'), ''),
+          COALESCE(to_jsonb(s) ->> 'pgbouncer_encrypted_password', '') <> '',
+          COALESCE(btrim(to_jsonb(s) ->> 'pgbouncer_encrypt_mode'), '') = ''
    INTO v_old_modified_at, v_old_host, v_old_port, v_old_auth, v_old_database, v_old_read_only_intent,
         v_old_username, v_old_encrypt_mode, v_old_trust_server_certificate, v_old_multi_subnet_failover,
-        v_remediation_held, v_old_role, v_old_ext, v_old_query_store_replica
+        v_remediation_held, v_old_role, v_old_ext, v_old_query_store_replica,
+        v_pgbouncer_held, v_pgbouncer_mode_blank
    FROM config.config_monitored_servers AS s
    WHERE s.server_id = p_server_id
    FOR UPDATE OF s;
@@ -1616,6 +1699,15 @@ BEGIN
    -- whatever else the call sends: that secret is set and changed on the service host, and a new main password
    -- does not replace it.
    IF v_connection_changed AND v_remediation_held THEN
+      RETURN QUERY SELECT 'remediation_kept'::text, NULL::timestamp;
+      RETURN;
+   END IF;
+
+   -- A kept PgBouncer password (#12844) is not sent over weaker TLS from here: certificate trust, and the entry's mode when
+   -- PgBouncer's own is blank. The trigger does not hold the owner, which this function runs as.
+   IF v_pgbouncer_held
+      AND (v_trust_server_certificate IS DISTINCT FROM v_old_trust_server_certificate
+        OR (v_pgbouncer_mode_blank AND lower(v_encrypt_mode) IS DISTINCT FROM lower(v_old_encrypt_mode))) THEN
       RETURN QUERY SELECT 'remediation_kept'::text, NULL::timestamp;
       RETURN;
    END IF;
@@ -1805,6 +1897,50 @@ $fn$;
 REVOKE ALL ON FUNCTION config.set_monitored_server_azure_resource_id(integer, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION config.set_monitored_server_azure_resource_id(integer, text) FROM viewer;
 GRANT EXECUTE ON FUNCTION config.set_monitored_server_azure_resource_id(integer, text) TO web, mcp;
+-- #13213: a server's Google resource name is written the same way: the column decides which project the service reads.
+CREATE OR REPLACE FUNCTION config.set_monitored_server_google_resource_name(
+   p_server_id integer,
+   p_google_resource_name text)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+   UPDATE config.config_monitored_servers AS s
+      SET google_resource_name = NULLIF(btrim(p_google_resource_name), '')
+    WHERE s.server_id = p_server_id;
+   RETURN 'saved';
+EXCEPTION WHEN integrity_constraint_violation THEN
+   -- The table's own error text is not passed on: its DETAIL names the whole row, built with the owner's rights (#12315).
+   RETURN 'invalid_value';
+END;
+$fn$;
+REVOKE ALL ON FUNCTION config.set_monitored_server_google_resource_name(integer, text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION config.set_monitored_server_google_resource_name(integer, text) FROM viewer;
+GRANT EXECUTE ON FUNCTION config.set_monitored_server_google_resource_name(integer, text) TO web, mcp;
+-- #12875: a server's Patroni addresses are written the same way: the column decides which hosts the service calls.
+CREATE OR REPLACE FUNCTION config.set_monitored_server_patroni_urls(
+   p_server_id integer,
+   p_patroni_urls text)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+   UPDATE config.config_monitored_servers AS s
+      SET patroni_urls = NULLIF(btrim(p_patroni_urls), '')
+    WHERE s.server_id = p_server_id;
+   RETURN 'saved';
+EXCEPTION WHEN integrity_constraint_violation THEN
+   -- The table's own error text is not passed on: its DETAIL names the whole row, built with the owner's rights (#12315).
+   RETURN 'invalid_value';
+END;
+$fn$;
+REVOKE ALL ON FUNCTION config.set_monitored_server_patroni_urls(integer, text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION config.set_monitored_server_patroni_urls(integer, text) FROM viewer;
+GRANT EXECUTE ON FUNCTION config.set_monitored_server_patroni_urls(integer, text) TO web, mcp;
 
 -- #6334: the known-pattern entries' writes. The web editor (web) and the Viewer (admin) write config.config_known_patterns only
 --     through these three functions, and the MCP create_known_pattern / update_known_pattern / delete_known_pattern tools (#6398) call the same
@@ -3014,6 +3150,7 @@ DECLARE
    v_reference_main boolean;
    v_reference_remediation boolean;
    v_reference_hypothetical boolean;
+   v_reference_pgbouncer boolean;
    v_held boolean;
    v_moved boolean;
 BEGIN
@@ -3031,11 +3168,14 @@ BEGIN
    -- yet (a script run before the service migrated it): the value is then NULL and these checks do nothing.
    v_reference_hypothetical := COALESCE(left((to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password'), 4) = 'env:' OR left((to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password'), 5) = 'file:', false);
 
+   -- #12844: the PgBouncer password, read through to_jsonb for the same reason.
+   v_reference_pgbouncer := COALESCE(left((to_jsonb(NEW) ->> 'pgbouncer_encrypted_password'), 4) = 'env:' OR left((to_jsonb(NEW) ->> 'pgbouncer_encrypted_password'), 5) = 'file:', false);
+
    IF TG_OP = 'INSERT' THEN
       -- A new row never holds a reference. The one pass: an upsert's proposed row for a server whose stored value is
       -- already that exact reference (the row is locked, so it cannot go away before the write), which then meets the
       -- UPDATE rules below. A role that cannot read or lock the row (viewer, mcp) gets the refusal.
-      IF v_reference_main OR v_reference_remediation OR v_reference_hypothetical THEN
+      IF v_reference_main OR v_reference_remediation OR v_reference_hypothetical OR v_reference_pgbouncer THEN
          v_held := false;
          BEGIN
             PERFORM 1
@@ -3044,6 +3184,7 @@ BEGIN
               AND (NOT v_reference_main OR s.encrypted_password = NEW.encrypted_password)
               AND (NOT v_reference_remediation OR s.remediation_encrypted_password = NEW.remediation_encrypted_password)
               AND (NOT v_reference_hypothetical OR (to_jsonb(s) ->> 'hypothetical_index_encrypted_password') = (to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password'))
+              AND (NOT v_reference_pgbouncer OR (to_jsonb(s) ->> 'pgbouncer_encrypted_password') = (to_jsonb(NEW) ->> 'pgbouncer_encrypted_password'))
             FOR UPDATE OF s;
             v_held := FOUND;
          EXCEPTION WHEN insufficient_privilege THEN
@@ -3061,7 +3202,8 @@ BEGIN
    -- An update never sets a reference.
    IF (v_reference_main AND NEW.encrypted_password IS DISTINCT FROM OLD.encrypted_password)
       OR (v_reference_remediation AND NEW.remediation_encrypted_password IS DISTINCT FROM OLD.remediation_encrypted_password)
-      OR (v_reference_hypothetical AND (to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password') IS DISTINCT FROM (to_jsonb(OLD) ->> 'hypothetical_index_encrypted_password')) THEN
+      OR (v_reference_hypothetical AND (to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password') IS DISTINCT FROM (to_jsonb(OLD) ->> 'hypothetical_index_encrypted_password'))
+      OR (v_reference_pgbouncer AND (to_jsonb(NEW) ->> 'pgbouncer_encrypted_password') IS DISTINCT FROM (to_jsonb(OLD) ->> 'pgbouncer_encrypted_password')) THEN
       RAISE EXCEPTION '%', 'Enter the password itself. References (env: or file:) can only be set in the configuration file.' USING ERRCODE = 'PW001';
    END IF;
 
@@ -3091,7 +3233,19 @@ BEGIN
       OR (COALESCE((to_jsonb(OLD) ->> 'hypothetical_index_encrypted_password'), '') <> ''
        AND (to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password') IS NOT DISTINCT FROM (to_jsonb(OLD) ->> 'hypothetical_index_encrypted_password')
        AND (v_moved OR (to_jsonb(NEW) ->> 'hypothetical_index_username') IS DISTINCT FROM (to_jsonb(OLD) ->> 'hypothetical_index_username'))) THEN
-      RAISE EXCEPTION '%', 'This server has a remediation or hypothetical-index login stored. Change how it is reached on the service host, in the configuration file or with --add-server.' USING ERRCODE = 'PW003';
+      RAISE EXCEPTION '%', 'This server has a remediation, hypothetical-index or PgBouncer login stored. Change how it is reached on the service host, in the configuration file or with --add-server.' USING ERRCODE = 'PW003';
+   END IF;
+
+   -- A kept PgBouncer password (#12844) goes only where it was saved for: the addresses, the login, the TLS mode (the entry's
+   -- when PgBouncer's is blank) and the certificate trust. The main host is not one of them.
+   IF COALESCE((to_jsonb(OLD) ->> 'pgbouncer_encrypted_password'), '') <> ''
+      AND (to_jsonb(NEW) ->> 'pgbouncer_encrypted_password') IS NOT DISTINCT FROM (to_jsonb(OLD) ->> 'pgbouncer_encrypted_password')
+      AND ((to_jsonb(NEW) ->> 'pgbouncer_addresses') IS DISTINCT FROM (to_jsonb(OLD) ->> 'pgbouncer_addresses')
+        OR (to_jsonb(NEW) ->> 'pgbouncer_username') IS DISTINCT FROM (to_jsonb(OLD) ->> 'pgbouncer_username')
+        OR lower(to_jsonb(NEW) ->> 'pgbouncer_encrypt_mode') IS DISTINCT FROM lower(to_jsonb(OLD) ->> 'pgbouncer_encrypt_mode')
+        OR (COALESCE(btrim(to_jsonb(NEW) ->> 'pgbouncer_encrypt_mode'), '') = '' AND lower(NEW.encrypt_mode) IS DISTINCT FROM lower(OLD.encrypt_mode))
+        OR NEW.trust_server_certificate IS DISTINCT FROM OLD.trust_server_certificate) THEN
+      RAISE EXCEPTION '%', 'This server has a remediation, hypothetical-index or PgBouncer login stored. Change how it is reached on the service host, in the configuration file or with --add-server.' USING ERRCODE = 'PW003';
    END IF;
 
    IF v_moved
@@ -4350,6 +4504,8 @@ BEGIN
    'config.edit_monitored_server(integer, timestamp, text[], text, text, integer, text, boolean, text, text, text, text, boolean, boolean, numeric, text, text)',
    'config.edit_monitored_server(integer, timestamp, text[], text, text, integer, text, boolean, text, text, text, text, boolean, boolean, numeric)',
    'config.set_monitored_server_azure_resource_id(integer, text)',
+   'config.set_monitored_server_google_resource_name(integer, text)',
+   'config.set_monitored_server_patroni_urls(integer, text)',
    'config.insert_known_pattern(integer, text, time, text, integer, text, text, timestamp)',
    'config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text)',
    'config.delete_known_pattern(bigint)',

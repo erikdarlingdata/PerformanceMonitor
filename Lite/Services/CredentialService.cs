@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Common;
@@ -136,11 +135,4 @@ public class CredentialService
             }
         };
     }
-
-    /// <summary>
-    /// Lists the keys of the stored credentials that start with <paramref name="keyPrefix"/>, without the
-    /// <c>PerformanceMonitorLite_</c> prefix (#5775). Empty when nothing matches or the list cannot be read.
-    /// </summary>
-    public IReadOnlyList<string> ListKeys(string keyPrefix)
-        => _store.ListKeys(keyPrefix);
 }

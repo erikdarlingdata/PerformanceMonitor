@@ -171,8 +171,46 @@ public sealed class PlanCorrectionCollapseLiveTests
         }
     }
 
+    /* #13821: PostgreSQL sorts NULL first in a descending order, and the cap would keep the row without a score. */
+    [Fact]
+    public async Task ARecommendationWithoutAScore_DoesNotTakeTheCappedPlaceOfAScoredOne()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live collapse test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            var at = DateTime.SpecifyKind(
+                new DateTime(DateTime.UtcNow.AddMinutes(-5).Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond), DateTimeKind.Unspecified);
+            await PlantRawAsync(connection, 1, at, "PR_scored", 1, "Active", 10, ct);
+            await PlantRawAsync(connection, 2, at, "PR_unscored", 2, "Active", null, ct);
+
+            var perCapture = await DarlingPlanCorrectionReader.GetPlanCorrectionsAsync(
+                postgres, ServerId, at.AddHours(-1), at.AddHours(1), cap: 1, cancellationToken: ct);
+            var collapsed = await DarlingPlanCorrectionReader.GetCollapsedPlanCorrectionsAsync(
+                postgres, ServerId, at.AddHours(-1), at.AddHours(1), cap: 1, cancellationToken: ct);
+
+            Assert.Equal(10, Assert.Single(perCapture).Score);
+            Assert.Equal(10, Assert.Single(collapsed).Score);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     private static async Task PlantRawAsync(
-        NpgsqlConnection connection, long collectionId, DateTime collectionTime, string recommendationName, long queryId, string state, int score, CancellationToken ct)
+        NpgsqlConnection connection, long collectionId, DateTime collectionTime, string recommendationName, long queryId, string state, int? score, CancellationToken ct)
     {
         using var command = new NpgsqlCommand(
             """
@@ -189,7 +227,7 @@ public sealed class PlanCorrectionCollapseLiveTests
         command.Parameters.AddWithValue(recommendationName);
         command.Parameters.AddWithValue(state);
         command.Parameters.AddWithValue(queryId);
-        command.Parameters.AddWithValue(score);
+        command.Parameters.AddWithValue((object?)score ?? DBNull.Value);
         await command.ExecuteNonQueryAsync(ct);
     }
 

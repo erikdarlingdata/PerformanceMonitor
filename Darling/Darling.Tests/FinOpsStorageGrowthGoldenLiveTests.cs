@@ -38,7 +38,7 @@ namespace Darling.Tests;
 /// several days, two snapshots on the latest day, a tie on growth, a table that exists only on the latest day and
 /// more tables than the top-N) and the index detail for tables with two indexes, a heap and NULL usage columns.
 /// Server B: one snapshot, five days old, so the latest probe takes the fallback. Server C: a latest snapshot ten
-/// days old and one forty days old, so both at-or-before probes take the fallback. Server D has no rows.</para>
+/// days old and one thirty days before it, so the 30-day figures stand on a stale server and the 7-day ones do not. Server D has no rows.</para>
 /// </summary>
 public sealed class FinOpsStorageGrowthGoldenLiveTests
 {
@@ -86,7 +86,7 @@ public sealed class FinOpsStorageGrowthGoldenLiveTests
                 var heat = await DarlingFinOpsStorageGrowthReader.GetObjectGrowthHeatmapDataAsync(dataSource, id, HeatDb, windowStart, 30, 4, 30, ct);
                 map[key] = new Dictionary<string, object?>
                 {
-                    ["storageGrowth"] = (await DarlingFinOpsStorageGrowthReader.GetStorageGrowthAsync(dataSource, id, DateTime.UtcNow, 30, ct)).ConvertAll(StorageGrowthRow.From),
+                    ["storageGrowth"] = (await DarlingFinOpsStorageGrowthReader.GetStorageGrowthAsync(dataSource, id, 30, ct)).ConvertAll(StorageGrowthRow.From),
                     ["heatmapObjects"] = heat.Objects.ConvertAll(o => ObjectSizeGrowthRow.From(o, HeatDb)),
                     ["heatmapSamples"] = heat.Samples,
                     ["indexDetailOrders"] = (await DarlingFinOpsStorageGrowthReader.GetObjectIndexDetailAsync(dataSource, id, HeatDb, "dbo", "Orders", 30, ct)).ConvertAll(IndexUsageRow.From),
@@ -123,11 +123,16 @@ public sealed class FinOpsStorageGrowthGoldenLiveTests
         await DarlingMcpTestData.RegisterServerAsync(c, ServerIdC, ServerNameC, ct);
         await DarlingMcpTestData.RegisterServerAsync(c, ServerIdD, ServerNameD, ct);
 
-        /* Server A, latest snapshot at today's midnight. A baseline is the snapshot NEAREST its mark (now-7d, now-30d) and within a day
-           of it. The marks sit at anchor-7d and anchor-30d plus the time of day, so anchor-7d and anchor-30d are the only offsets within
-           that day at every hour (the live Storage Growth view tests seed 7.5 and 30.5 days back relative to the real clock and assert
-           the exact rate over the real span). The decoys, anchor-5d and anchor-27d, are more than a day from either mark at every hour
-           and must be ignored. */
+        /* Collected every two days on every server, so today's midnight is a current snapshot at any hour of the day. */
+        await using (var schedule = new NpgsqlCommand(
+            "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes) VALUES (NULL, 'database_size_stats', 2880)", c))
+        {
+            await schedule.ExecuteNonQueryAsync(ct);
+        }
+
+        /* Server A, latest snapshot at today's midnight. A baseline is the snapshot NEAREST its mark (7 and 30 days before
+           the latest) and within a day of it: anchor-7d and anchor-30d. The decoys, anchor-5d and anchor-27d, are more than a day from
+           either mark and must be ignored. */
         var latest = anchor;
         var p7 = anchor.AddDays(-7);
         var p30 = anchor.AddDays(-30);
@@ -170,8 +175,8 @@ public sealed class FinOpsStorageGrowthGoldenLiveTests
         /* Server B: one snapshot, so the latest probe's two-day window is empty and the fallback finds it. */
         await Size(c, ct, ServerIdB, ServerNameB, anchor.AddDays(-5), "OnlyBeta", 1, 123.75m);
 
-        /* Server C: a baseline is the sample nearest each mark within one day, and neither snapshot (-10d, -40d) is within a day of
-           the 7-day or the 30-day mark, so both growth figures are null. */
+        /* Server C: the marks count back from its latest snapshot (-10d), so -40d is the 30-day baseline and nothing is near the
+           7-day mark. */
         await Size(c, ct, ServerIdC, ServerNameC, anchor.AddDays(-10), "StaleGamma", 1, 600m);
         await Size(c, ct, ServerIdC, ServerNameC, anchor.AddDays(-40), "StaleGamma", 1, 450m);
 

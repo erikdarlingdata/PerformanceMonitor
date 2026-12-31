@@ -21,7 +21,8 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// </summary>
 public static class RdsEndpoint
 {
-    /// <param name="Identifier">The instance or cluster id, depending on <paramref name="Kind"/>.</param>
+    /// <param name="Identifier">The instance or cluster id, depending on <paramref name="Kind"/>. Lower case, as RDS stores it:
+    /// CloudWatch compares dimension values with case.</param>
     /// <param name="Region">From the hostname, so it always matches the endpoint actually connected to.</param>
     public readonly record struct Parsed(string Identifier, string Region, RdsEndpointKind Kind);
 
@@ -82,7 +83,7 @@ public static class RdsEndpoint
                     : RdsEndpointKind.Instance;
 
         return new Parsed(
-            Identifier: match.Groups["name"].Value,
+            Identifier: match.Groups["name"].Value.ToLowerInvariant(),
             Region: match.Groups["region"].Value.ToLowerInvariant(),
             Kind: kind);
     }

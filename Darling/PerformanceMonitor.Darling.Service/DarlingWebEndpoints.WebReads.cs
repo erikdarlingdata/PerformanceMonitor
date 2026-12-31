@@ -30,6 +30,7 @@ using PerformanceMonitor.Darling.Service.Hosting;
 using PerformanceMonitor.Darling.Service.Investigations;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.PlanAnalysis;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -37,6 +38,16 @@ public static partial class DarlingWebEndpoints
 {
     /// <summary>The signature every read endpoint's handler shares: bind the query string, call the tool.</summary>
     internal delegate Task<string> ReadToolHandler(HttpContext context, NpgsqlDataSource postgres, DarlingAnalysisService analysis);
+
+    /// <summary>The <c>get_query_store_top</c> read of a request, over the window that ends at <paramref name="asOf"/>.</summary>
+    private static Task<string> QueryStoreTopRead(HttpContext c, NpgsqlDataSource pg, DatabaseFilter databases, TopKeyFilter? keys, string? asOf, int? hours = null, bool listWhenEmpty = false) =>
+        DarlingMcpDataTools.GetQueryStoreTop(pg, Server(c), hours ?? Hours(c, 24), Rows(c, "top", 20), databases, as_of: asOf, execution_type: Str(c, "execution_type"), module_name: Str(c, "module_name"), full_text: QueryBool(c, "full_text", false), previewLength: 2000, cancellationToken: c.RequestAborted, tag: Str(c, "tag"), responseByteBudget: null, roundAverages: false, byQuery: QueryBool(c, "by_query", false), keys: keys, withWindowEnd: QueryBool(c, "with_window_end", false), listWhenEmpty: listWhenEmpty);
+
+    /// <summary>#13633: a list read of the Compare grid (with_window_end, without keys) also says how much of its window was collected.</summary>
+    private static Task<string> CompareHalf(HttpContext c, NpgsqlDataSource pg, string collector, DatabaseFilter databases, TopKeyFilter? keys, Task<string> answer) =>
+        keys is null && QueryBool(c, "with_window_end", false)
+            ? DarlingMcpDataTools.WithCompareWatchAsync(answer, pg, Server(c), collector, Hours(c, 24), databases, c.RequestAborted)
+            : answer;
 
     /// <summary>
     /// The endpoint-name to tool-call table for <c>/api/read/*</c> (no reflection). The parity test asserts the keys equal the
@@ -62,7 +73,7 @@ public static partial class DarlingWebEndpoints
 
             /* ── sessions ── */
             ["get_active_queries"] = (c, pg, an) => DatabaseNames(c) is { } databases
-                ? DarlingMcpSessionTools.GetActiveQueries(pg, Server(c), Hours(c, 1), databases, QueryBool(c, "blocking_only", false), Str(c, "wait_type"), Rows(c, "limit", 50), 2000, AsOf(c), logger, c.RequestAborted, tag: Str(c, "tag"), collectionTime: Str(c, "collection_time"), snapshotsOnly: QueryBool(c, "snapshots_only", false), includeMonitor: QueryBool(c, "include_monitor", false), responseByteBudget: null)
+                ? DarlingMcpSessionTools.GetActiveQueries(pg, Server(c), Hours(c, 1), databases, QueryBool(c, "blocking_only", false), Str(c, "wait_type"), Rows(c, "limit", 50), 2000, AsOf(c), logger, c.RequestAborted, tag: Str(c, "tag"), collectionTime: Str(c, "collection_time"), snapshotsOnly: QueryBool(c, "snapshots_only", false), includeMonitor: QueryBool(c, "include_monitor", false), responseByteBudget: null, related: QueryBool(c, "related", false))
                 : DatabaseNamesRefusal(c),
             ["get_session_stats"] = (c, pg, an) => DarlingMcpSessionTools.GetSessionStats(pg, Server(c), c.RequestAborted),
             ["get_waiting_tasks"] = (c, pg, an) => DatabaseNames(c) is { } databases
@@ -83,8 +94,8 @@ public static partial class DarlingWebEndpoints
             ["get_daily_health_report"] = (c, pg, an) => DarlingMcpDailyReportTools.GetDailyHealthReportWithin(pg, Str(c, "date"), null, c.RequestAborted),
             ["get_mute_rules"] = (c, pg, an) => DarlingMcpAlertTools.GetMuteRules(pg, QueryBool(c, "enabled_only", true), c.RequestAborted),
             ["get_notification_routes"] = (c, pg, an) => DarlingMcpAlertTools.GetNotificationRoutes(pg, c.RequestAborted),
-            ["list_investigation_requests"] = (c, pg, an) => DarlingMcpInvestigationTools.ListInvestigationRequests(pg, Str(c, "state"), Server(c), Str(c, "family"), QueryInt(c, "limit", null, 20), Str(c, "held"), c.RequestAborted),
-            ["get_investigation_reports"] = (c, pg, an) => DarlingMcpInvestigationTools.ReportsAsync(pg, McpDataDetail.Full, Server(c), Str(c, "request_id"), Hours(c, 24), c.RequestAborted),
+            ["list_investigation_requests"] = (c, pg, an) => DarlingMcpInvestigationTools.WebListAsync(pg, Str(c, "state"), Server(c), Str(c, "family"), QueryInt(c, "limit", null, 20), Str(c, "held"), c.RequestAborted),
+            ["get_investigation_reports"] = (c, pg, an) => DarlingMcpInvestigationTools.WebReportsAsync(pg, Server(c), Str(c, "request_id"), Hours(c, 24), c.RequestAborted),
 
             /* ── fleet sweep reports (#3466 lane 4) ── the tool mirror beside the dedicated /api/sweeps
                routes, the /api/fleet + /api/read/get_fleet_overview coexistence: the page reads its own
@@ -119,17 +130,17 @@ public static partial class DarlingWebEndpoints
                 : !OptionalInt(c, "blocked_spid", out var chainSpid) ? UnparseableParam("blocked_spid")
                 : chainSpid is null ? MissingParam("blocked_spid")
                 : !OptionalInt(c, "blocked_ecid", out var chainEcid) ? UnparseableParam("blocked_ecid")
-                : DarlingWebBlockChain.GetBlockChain(pg, Server(c), chainEventTime, chainSpid.Value, chainEcid ?? 0, c.RequestAborted),
+                : DarlingWebBlockChain.GetBlockChain(pg, Server(c), chainEventTime, chainSpid.Value, chainEcid ?? 0, Str(c, "database"), c.RequestAborted),
             ["get_blocking_trend"] = (c, pg, an) => DatabaseNames(c) is { } databases
-                ? DarlingMcpBlockingTools.GetBlockingTrend(pg, Server(c), Hours(c, 24), AsOf(c), databases, cancellationToken: c.RequestAborted)
+                ? DarlingMcpBlockingTools.GetBlockingTrend(pg, Server(c), Hours(c, 24), AsOf(c), databases, registryState, cancellationToken: c.RequestAborted)
                 : DatabaseNamesRefusal(c),
             /* #4254: full_graph defaults false on the MCP signature (a preview keeps a busy production
                store's tools/list-driven call under the shared response budget), but the web viewer has
                always shown the whole graph. The row pins its OWN default to true so #4198's MCP-side
                budget cut does not silently shrink what the viewer renders. */
             /* #5246: the drawn graph is added here for the web only, so the MCP tool's payload, response budget and Lite parity do not change. */
-            ["get_deadlock_detail"] = async (c, pg, an) => DarlingWebDeadlockGraph.AddGraphs(await DarlingMcpBlockingTools.GetDeadlockDetailPage(pg, Server(c), Hours(c, 24), Rows(c, "limit", 5), full_graph: QueryBool(c, "full_graph", true), as_of: AsOf(c), logger: logger, cancellationToken: c.RequestAborted)),
-            ["get_deadlock_trend"] = (c, pg, an) => DarlingMcpBlockingTools.GetDeadlockTrend(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),
+            ["get_deadlock_detail"] = async (c, pg, an) => DarlingWebDeadlockGraph.AddGraphs(await DarlingMcpBlockingTools.GetDeadlockDetailPage(pg, Server(c), Hours(c, 24), Rows(c, "limit", 5), full_graph: QueryBool(c, "full_graph", true), as_of: AsOf(c), logger: logger, cancellationToken: c.RequestAborted), logger),
+            ["get_deadlock_trend"] = (c, pg, an) => DarlingMcpBlockingTools.GetDeadlockTrend(pg, Server(c), Hours(c, 24), as_of: AsOf(c), registryState: registryState, cancellationToken: c.RequestAborted),
             ["get_deadlocks"] = (c, pg, an) => DarlingMcpBlockingTools.GetDeadlocks(pg, Server(c), Hours(c, 24), Rows(c, "limit", 20), null, AsOf(c), registryState, logger, c.RequestAborted, responseByteBudget: null),
             ["get_lock_wait_trend"] = (c, pg, an) => OptionalInt(c, "bucket_minutes", out var bucketMinutes)
                 ? DarlingMcpBlockingTools.GetLockWaitTrend(pg, Server(c), Hours(c, 24), AsOf(c), bucketMinutes, ChartBudget(c), cancellationToken: c.RequestAborted)
@@ -174,7 +185,7 @@ public static partial class DarlingWebEndpoints
             /* #4198: full_detail=true keeps the web viewer's payload exactly what it was before the default
                cut — every field on every collector row, never the compact shape a boring-healthy row gets
                by default. */
-            ["get_collection_health"] = (c, pg, an) => DarlingMcpDataTools.GetCollectionHealth(pg, Server(c), full_detail: true, logger: null, collector_name: Str(c, "collector_name"), hours_back: Hours(c, 24), responseByteBudget: null, c.RequestAborted),
+            ["get_collection_health"] = (c, pg, an) => DarlingMcpDataTools.GetCollectionHealth(pg, Server(c), full_detail: true, logger: logger, collector_name: Str(c, "collector_name"), hours_back: Hours(c, 24), responseByteBudget: null, c.RequestAborted),
             /* #4198: full_text: true, because error_message carried no preview cap before this PR — the
                web viewer keeps that behavior (an operator reading the Collection Log grid gets the whole
                error, the same way get_deadlock_detail's row passes TrendBudget.Chart-style overrides to
@@ -191,7 +202,7 @@ public static partial class DarlingWebEndpoints
                 : UnparseableParam("bucket_minutes"),
             ["get_client_timeouts"] = (c, pg, an) => DarlingMcpClientTimeoutTools.GetClientTimeouts(pg, Server(c), Hours(c, 1), Rows(c, "limit", 20), AsOf(c), logger, c.RequestAborted),
             ["get_blocking_stats"] = (c, pg, an) => DatabaseNames(c) is { } databases
-                ? DarlingMcpDataTools.GetBlockingStats(pg, Server(c), Hours(c, 24), databases, AsOf(c), logger, c.RequestAborted)
+                ? DarlingMcpDataTools.GetBlockingStats(pg, Server(c), Hours(c, 24), databases, AsOf(c), registryState, logger, c.RequestAborted)
                 : DatabaseNamesRefusal(c),
             /* #3960: the core trends a page charts take the CHART budget and bind bucket_minutes, as the trends
                below do (#3897). */
@@ -199,7 +210,7 @@ public static partial class DarlingWebEndpoints
                 ? DarlingMcpDataTools.GetCpuUtilization(pg, Server(c), Hours(c, 4), AsOf(c), bucketMinutes, ChartBudget(c), cancellationToken: c.RequestAborted)
                 : UnparseableParam("bucket_minutes"),
             ["get_file_io_stats"] = (c, pg, an) => DatabaseNames(c) is { } databases
-                ? DarlingMcpDataTools.GetFileIoStats(pg, Server(c), databases, c.RequestAborted)
+                ? DarlingMcpDataTools.GetFileIoStats(pg, Server(c), databases, AsOf(c), c.RequestAborted)
                 : DatabaseNamesRefusal(c),
             ["get_memory_clerks"] = (c, pg, an) => DarlingMcpDataTools.GetMemoryClerks(pg, Server(c), c.RequestAborted),
             ["get_memory_stats"] = (c, pg, an) => DarlingMcpDataTools.GetMemoryStats(pg, Server(c), c.RequestAborted),
@@ -229,7 +240,9 @@ public static partial class DarlingWebEndpoints
                 ? MissingParam("database_name")
                 : !OptionalLong(c, "query_id", out var qshQueryId) ? UnparseableParam("query_id")
                 : qshQueryId is null ? MissingParam("query_id")
-                : DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(pg, qshDatabase, qshQueryId.Value, Server(c), Hours(c, 24), AsOf(c), c.RequestAborted),
+                /* #12805: detail=snapshots is the history grid. No response budget on the web page, at most 1,000 rows. */
+                : DarlingMcpQueryStoreHistoryTools.ReadHistoryAsync(pg, qshDatabase, qshQueryId.Value, Server(c), Hours(c, 24), AsOf(c),
+                    Str(c, "detail"), Rows(c, "limit", McpHelpers.MaxTop), QueryInt(c, "offset", null, 0), responseByteBudget: null, c.RequestAborted),
             ["get_forced_plans"] = (c, pg, an) => DatabaseNames(c) is { } fpDatabases
                 ? DarlingMcpForcedPlanTools.GetForcedPlans(pg, Server(c), Hours(c, 24), AsOf(c), fpDatabases, c.RequestAborted)
                 : DatabaseNamesRefusal(c),
@@ -245,12 +258,18 @@ public static partial class DarlingWebEndpoints
                 : !OptionalLong(c, "compare_plan_id", out var pfCompareId) ? UnparseableParam("compare_plan_id")
                 : DarlingMcpPlanForcePrecheckTools.GetPlanForcePrecheck(pg, pfDatabase, pfQueryId.Value, pfPlanId.Value, Server(c), pfCompareId, Hours(c, 24), AsOf(c), logger, c.RequestAborted),
             ["get_query_store_aborts"] = (c, pg, an) => DarlingMcpQueryStoreAbortsTools.GetQueryStoreAborts(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), DatabaseFilter.One(Str(c, "database_name")), AsOf(c), QueryBool(c, "full_text", false), 2000, c.RequestAborted),
-            ["get_cpu_by_database"] = (c, pg, an) => DarlingMcpWhoDroveItTools.GetCpuByDatabaseCore(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), AsOf(c), c.RequestAborted),
+            ["get_cpu_by_database"] = (c, pg, an) => DarlingMcpWhoDroveItTools.GetCpuByDatabaseCore(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), AsOf(c), c.RequestAborted, logger),
             ["get_load_by_caller"] = (c, pg, an) => DarlingMcpWhoDroveItTools.GetLoadByCallerCore(pg, Server(c), Hours(c, 1), Rows(c, "top", 20), Rows(c, "statements", 3), AsOf(c), c.RequestAborted),
             ["get_query_pileups"] = (c, pg, an) => DarlingMcpWhoDroveItTools.GetQueryPileupsCore(pg, Server(c), Hours(c, 24), Rows(c, "min_sessions", 5), Rows(c, "top", 10), AsOf(c), c.RequestAborted),
-            ["get_query_store_top"] = (c, pg, an) => DatabaseNames(c) is { } databases
-                ? DarlingMcpDataTools.GetQueryStoreTop(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), databases, as_of: AsOf(c), execution_type: Str(c, "execution_type"), module_name: Str(c, "module_name"), full_text: QueryBool(c, "full_text", false), previewLength: 2000, cancellationToken: c.RequestAborted, tag: Str(c, "tag"), responseByteBudget: null, roundAverages: false)
-                : DatabaseNamesRefusal(c),
+            /* #13200: by_query is the Compare grid's: one row per database and query hash, ranked and cut as whole queries.
+               #13236: so are keys (the rows of those keys only) and with_window_end, here and on the two reads by CPU below. */
+            ["get_query_store_top"] = (c, pg, an) => DatabaseNames(c) is not { } databases ? DatabaseNamesRefusal(c)
+                : !TopKeyFilter.TryBind(c.Request.Query[TopKeyFilter.QueryKey], out var keys, out var keysRefusal) ? Task.FromResult(keysRefusal!)
+                : CompareHalf(c, pg, "query_store", databases, keys, QueryNullableInt(c, "finished_shift_days") is { } shiftDays
+                    /* #13342: one half of a Compare, over finished intervals only, this many days before the current half. */
+                    ? DarlingMcpDataTools.GetQueryStoreTopOfFinishedIntervals(pg, Server(c), Hours(c, 24), databases, AsOf(c), shiftDays, QueryNullableInt(c, "compare_shift_days") ?? shiftDays, (compared, hours, end) => QueryStoreTopRead(c, pg, compared, keys, end, hours),
+                        (compared, hours, end) => QueryStoreTopRead(c, pg, compared, keys, end, hours, listWhenEmpty: true), keys is null ? Rows(c, "top", 20) : null, c.RequestAborted)
+                    : QueryStoreTopRead(c, pg, databases, keys, AsOf(c))),
             ["get_long_query_completions"] = (c, pg, an) => DatabaseNames(c) is { } databases
                 ? DarlingMcpLongQueryTools.GetLongQueryCompletions(pg, Server(c), Hours(c, 24), Rows(c, "limit", 30), AsOf(c), databases, logger, c.RequestAborted, tag: Str(c, "tag"), include_monitor: QueryBool(c, "include_monitor", false), responseByteBudget: null)
                 : DatabaseNamesRefusal(c),
@@ -258,12 +277,12 @@ public static partial class DarlingWebEndpoints
             ["get_tempdb_trend"] = (c, pg, an) => OptionalInt(c, "bucket_minutes", out var bucketMinutes)
                 ? DarlingMcpDataTools.GetTempDbTrend(pg, Server(c), Hours(c, 24), AsOf(c), bucketMinutes, ChartBudget(c), cancellationToken: c.RequestAborted)
                 : UnparseableParam("bucket_minutes"),
-            ["get_top_procedures_by_cpu"] = (c, pg, an) => DatabaseNames(c) is { } databases
-                ? DarlingMcpDataTools.GetTopProceduresRanked(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), databases, as_of: AsOf(c), detail: Str(c, "detail") ?? "summary", order_by: Str(c, "order_by"), cancellationToken: c.RequestAborted, logger: logger, tag: Str(c, "tag"))
-                : DatabaseNamesRefusal(c),
-            ["get_top_queries_by_cpu"] = (c, pg, an) => DatabaseNames(c) is { } databases
-                ? DarlingMcpDataTools.GetTopQueriesRanked(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), databases, QueryBool(c, "parallel_only", false), QueryInt(c, "min_dop", null, 0), group_by: "query_hash", as_of: AsOf(c), detail: Str(c, "detail") ?? "summary", order_by: Str(c, "order_by"), cancellationToken: c.RequestAborted, tag: Str(c, "tag"), logger: logger)
-                : DatabaseNamesRefusal(c),
+            ["get_top_procedures_by_cpu"] = (c, pg, an) => DatabaseNames(c) is not { } databases ? DatabaseNamesRefusal(c)
+                : !TopKeyFilter.TryBind(c.Request.Query[TopKeyFilter.QueryKey], out var keys, out var keysRefusal) ? Task.FromResult(keysRefusal!)
+                : CompareHalf(c, pg, "procedure_stats", databases, keys, DarlingMcpDataTools.GetTopProceduresRanked(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), databases, as_of: AsOf(c), detail: Str(c, "detail") ?? "summary", order_by: Str(c, "order_by"), cancellationToken: c.RequestAborted, logger: logger, tag: Str(c, "tag"), keys: keys, withWindowEnd: QueryBool(c, "with_window_end", false), roundAverages: false)),
+            ["get_top_queries_by_cpu"] = (c, pg, an) => DatabaseNames(c) is not { } databases ? DatabaseNamesRefusal(c)
+                : !TopKeyFilter.TryBind(c.Request.Query[TopKeyFilter.QueryKey], out var keys, out var keysRefusal) ? Task.FromResult(keysRefusal!)
+                : CompareHalf(c, pg, "query_stats", databases, keys, DarlingMcpDataTools.GetTopQueriesRanked(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), databases, QueryBool(c, "parallel_only", false), QueryInt(c, "min_dop", null, 0), group_by: "query_hash", as_of: AsOf(c), detail: Str(c, "detail") ?? "summary", order_by: Str(c, "order_by"), cancellationToken: c.RequestAborted, tag: Str(c, "tag"), logger: logger, byQuery: QueryBool(c, "by_query", false), keys: keys, withWindowEnd: QueryBool(c, "with_window_end", false), roundAverages: false)),
             ["get_pg_top_queries"] = (c, pg, an) => DarlingMcpPgStatementTools.GetPgTopQueriesPage(pg, Server(c), QueryNullableInt(c, "hours") ?? QueryNullableInt(c, "hours_back"), Rows(c, "limit", 20), full_text: QueryBool(c, "full_text", true), as_of: AsOf(c), group_by: Str(c, "group_by") ?? "query_id", window_start: Str(c, "window_start"), window_end: Str(c, "window_end"), cancellationToken: c.RequestAborted),
             ["get_pg_query_detail"] = (c, pg, an) => DarlingMcpPgStatementTools.GetPgQueryDetail(pg, Server(c), Str(c, "queryid"), Str(c, "database"), Hours(c, 24), AsOf(c), cancellationToken: c.RequestAborted),
             /* query_id arrives as TEXT and is passed through as text (#2548): a queryid that made a
@@ -276,7 +295,7 @@ public static partial class DarlingWebEndpoints
             ["get_pg_xmin_horizon"] = (c, pg, an) => DarlingMcpPgXminTools.GetPgXminHorizon(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_replication_slots"] = (c, pg, an) => DarlingMcpPgSlotTools.GetPgReplicationSlots(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_autovacuum_health"] = (c, pg, an) => DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(pg, Server(c), Hours(c, 24), Rows(c, "limit", 20), as_of: AsOf(c), cancellationToken: c.RequestAborted),
-            ["get_pg_io_stats"] = (c, pg, an) => DarlingMcpPgIoTools.GetPgIoStats(pg, Server(c), Hours(c, 24), Rows(c, "limit", 20), as_of: AsOf(c), cancellationToken: c.RequestAborted),
+            ["get_pg_io_stats"] = (c, pg, an) => DarlingMcpPgIoTools.GetPgIoStats(pg, Server(c), Hours(c, 24), Rows(c, "limit", 20), as_of: AsOf(c), logger: logger, cancellationToken: c.RequestAborted),
             ["get_pg_wait_stats"] = (c, pg, an) => DarlingMcpPgWaitTools.GetPgWaitStats(pg, Server(c), Hours(c, 24), Rows(c, "limit", 20), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_cpu_utilization"] = (c, pg, an) => OptionalInt(c, "bucket_minutes", out var bucketMinutes)
                 ? DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(pg, Server(c), Hours(c, 4), AsOf(c), bucketMinutes, ChartBudget(c), cancellationToken: c.RequestAborted)
@@ -288,6 +307,9 @@ public static partial class DarlingWebEndpoints
             ["get_pg_cron_jobs"] = (c, pg, an) => DarlingMcpPgCronTools.GetPgCronJobs(pg, Server(c), Hours(c, 24), QueryBool(c, "failed_only", false), Rows(c, "limit", 100), AsOf(c), c.RequestAborted),
             ["get_pg_index_gaps"] = (c, pg, an) => DarlingMcpPgIndexGapsTools.GetPgIndexGaps(pg, Server(c), Hours(c, 48), Str(c, "database_name"), Str(c, "kind"), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_top_functions"] = (c, pg, an) => DarlingMcpPgFunctionTools.GetPgTopFunctions(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), Str(c, "order"), Str(c, "database_name"), as_of: AsOf(c), cancellationToken: c.RequestAborted),
+            ["get_pg_patroni"] = (c, pg, an) => DarlingMcpPgPatroniTools.GetPgPatroni(pg, Server(c), Rows(c, "limit", 20), as_of: AsOf(c), logger: logger, cancellationToken: c.RequestAborted),
+            ["get_pg_bouncer"] = (c, pg, an) => DarlingMcpPgBouncerTools.GetPgBouncer(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), as_of: AsOf(c), logger: logger, cancellationToken: c.RequestAborted),
+            ["get_pg_security_checks"] = (c, pg, an) => DarlingMcpPgSecurityTools.GetPgSecurityChecks(pg, Server(c), c.RequestAborted),
             ["get_pg_index_candidates"] = (c, pg, an) => DarlingMcpPgIndexCandidateTools.GetPgIndexCandidatesCore(pg, Server(c), Hours(c, DarlingMcpPgIndexCandidateTools.DefaultHoursBack), Str(c, "database_name"), Rows(c, "limit", DarlingMcpPgIndexCandidateTools.DefaultListed), AsOf(c), DarlingPgIndexCandidateReader.MaxPredicates, c.RequestAborted),
             ["get_pg_subscriptions"] = (c, pg, an) => DarlingMcpPgSubscriptionTools.GetPgSubscriptions(pg, Server(c), Hours(c, 24), Str(c, "subscription_name"), Rows(c, "limit", 200), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_wraparound_tables"] = (c, pg, an) => DarlingMcpPgWraparoundTablesTools.GetPgWraparoundTables(pg, Server(c), Hours(c, 24), Str(c, "database_name"), Rows(c, "limit", 20), as_of: AsOf(c), cancellationToken: c.RequestAborted),
@@ -308,10 +330,13 @@ public static partial class DarlingWebEndpoints
             ["get_pg_write_stats"] = (c, pg, an) => DarlingMcpPgServerStateTools.GetPgWriteStats(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_server_config"] = (c, pg, an) => DarlingMcpPgServerStateTools.GetPgServerConfig(pg, Server(c), Rows(c, "limit", 100), QueryBool(c, "include_defaults", false), offset: 0, responseByteBudget: null, cancellationToken: c.RequestAborted),
             ["get_pg_server_config_changes"] = (c, pg, an) => DarlingMcpPgServerStateTools.GetPgServerConfigChanges(pg, Server(c), Hours(c, 168), Rows(c, "limit", 100), as_of: AsOf(c), cancellationToken: c.RequestAborted),
+            ["get_schema_changes"] = (c, pg, an) => DarlingMcpSchemaTools.GetSchemaChanges(pg, Server(c), Str(c, "database_name"), Str(c, "object_name"), Hours(c, 24), AsOf(c), QueryBool(c, "include_baseline", false), Rows(c, "limit", 50), QueryInt(c, "offset", null, 0), cancellationToken: c.RequestAborted),
             ["get_pg_deadlocks"] = (c, pg, an) => DarlingMcpPgDeadlockTools.GetPgDeadlocks(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
-            ["get_pg_deadlock_detail"] = (c, pg, an) => DarlingMcpPgDeadlockTools.GetPgDeadlockDetail(pg, Server(c), Str(c, "deadlock_hash"), Rows(c, "limit", 5), cancellationToken: c.RequestAborted),
+            ["get_pg_deadlock_detail"] = (c, pg, an) => DarlingMcpPgDeadlockTools.GetPgDeadlockDetail(pg, Server(c), Str(c, "deadlock_hash"), Rows(c, "limit", 5), as_of: AsOf(c), hours_back: QueryNullableInt(c, "hours") ?? QueryNullableInt(c, "hours_back"), cancellationToken: c.RequestAborted),
             ["get_pg_instance_events"] = (c, pg, an) => DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(pg, Server(c), Hours(c, 24), Str(c, "event_kind"), Rows(c, "limit", 50), as_of: AsOf(c), logger: null, responseByteBudget: null, c.RequestAborted),
-            ["get_pg_log_events"] = (c, pg, an) => DarlingMcpPgLogEventTools.GetPgLogEventsUncapped(pg, Server(c), Hours(c, 24), Str(c, "family"), Str(c, "min_severity"), Rows(c, "limit", 50), AsOf(c), c.RequestAborted),
+            ["get_instance_events"] = (c, pg, an) => DarlingMcpInstanceEventsTools.GetInstanceEvents(pg, Server(c), Hours(c, 24), Str(c, "event_kind"), Rows(c, "limit", 50), as_of: AsOf(c), logger: null, responseByteBudget: null, c.RequestAborted),
+            ["get_pg_log_events"] = (c, pg, an) => DarlingMcpPgLogEventTools.GetPgLogEventsUncapped(pg, Server(c), Hours(c, 24), Str(c, "family"), Str(c, "min_severity"), Rows(c, "limit", 50), AsOf(c), Str(c, "sqlstate"), Str(c, "application"), Str(c, "user"), Str(c, "database"), Str(c, "from"), Str(c, "client"), c.RequestAborted),
+            ["get_pg_log_summary"] = (c, pg, an) => DarlingMcpPgLogEventTools.GetPgLogSummary(pg, Server(c), Hours(c, 24), AsOf(c), Str(c, "database"), Str(c, "application"), Str(c, "user"), Str(c, "sqlstate"), Rows(c, "top", 10), Str(c, "family"), Str(c, "from"), Str(c, "client"), cancellationToken: c.RequestAborted),
             ["get_pg_wait_trend"] = (c, pg, an) => OptionalInt(c, "bucket_minutes", out var bucketMinutes)
                 ? DarlingMcpPgTrendTools.GetPgWaitTrend(pg, Server(c), Str(c, "wait_event"), Hours(c, 24), AsOf(c), bucketMinutes, ChartBudget(c), cancellationToken: c.RequestAborted)
                 : UnparseableParam("bucket_minutes"),
@@ -322,7 +347,7 @@ public static partial class DarlingWebEndpoints
                 ? DarlingMcpPgTrendTools.GetPgQueryDurationTrend(pg, Server(c), Str(c, "queryid"), Hours(c, 24), AsOf(c), bucketMinutes, ChartBudget(c), cancellationToken: c.RequestAborted)
                 : UnparseableParam("bucket_minutes"),
             ["get_pg_io_trend"] = (c, pg, an) => OptionalInt(c, "bucket_minutes", out var bucketMinutes)
-                ? DarlingMcpPgTrendTools.GetPgIoTrend(pg, Server(c), Str(c, "backend_type"), Str(c, "context"), Hours(c, 24), AsOf(c), bucketMinutes, ChartBudget(c), cancellationToken: c.RequestAborted)
+                ? DarlingMcpPgTrendTools.GetPgIoTrend(pg, Server(c), Str(c, "backend_type"), Str(c, "context"), Hours(c, 24), AsOf(c), bucketMinutes, ChartBudget(c), logger: logger, cancellationToken: c.RequestAborted)
                 : UnparseableParam("bucket_minutes"),
             ["get_pg_database_trend"] = (c, pg, an) => OptionalInt(c, "bucket_minutes", out var bucketMinutes)
                 ? DarlingMcpPgTrendTools.GetPgDatabaseTrend(pg, Server(c), Str(c, "database"), Hours(c, 24), AsOf(c), bucketMinutes, ChartBudget(c), cancellationToken: c.RequestAborted)
@@ -335,7 +360,7 @@ public static partial class DarlingWebEndpoints
                 : UnparseableParam("bucket_minutes"),
             ["get_pg_standby_stats"] = (c, pg, an) => DarlingMcpPgStandbyStatsTools.GetPgStandbyStats(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_replication_stats"] = (c, pg, an) => DarlingMcpPgReplicationStatsTools.GetPgReplicationStats(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
-            ["get_pg_blocking"] = (c, pg, an) => DarlingMcpPgBlockingTools.GetPgBlocking(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), as_of: AsOf(c), cancellationToken: c.RequestAborted),
+            ["get_pg_blocking"] = (c, pg, an) => DarlingMcpPgBlockingTools.GetPgBlocking(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), QueryBool(c, "one_per_root", false), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             /* #12276: the web-only PostgreSQL blocking tree of one capture. A captured_at that is missing or unreadable is refused, never defaulted. */
             ["get_pg_blocking_tree"] = (c, pg, an) => !RequireText(c, "captured_at", out var pgTreeCapturedAt)
                 ? MissingParam("captured_at")
@@ -404,7 +429,7 @@ public static partial class DarlingWebEndpoints
                 : MissingParam("query_hash"),
 
             /* ── health / overview ── */
-            ["get_server_summary"] = (c, pg, an) => DarlingMcpHealthTools.GetServerSummary(pg, Server(c), registryState, logger, c.RequestAborted),
+            ["get_server_summary"] = (c, pg, an) => DarlingMcpHealthTools.GetServerSummary(pg, Server(c), AsOf(c), registryState, logger, c.RequestAborted),
             /* #6291: the web-only Overview baselines read. A key that is present but unreadable is refused, never defaulted. */
             ["get_overview_baselines"] = (c, pg, an) => !RequireText(c, "window_start", out var baselineWindowStart)
                 ? MissingParam("window_start")
@@ -412,7 +437,7 @@ public static partial class DarlingWebEndpoints
             ["get_daily_summary"] = (c, pg, an) => DarlingMcpHealthTools.GetDailySummary(pg, Server(c), Str(c, "summary_date"), registryState, logger, c.RequestAborted),
             ["get_daily_summary_range"] = (c, pg, an) => DarlingMcpHealthTools.GetDailySummaryRange(pg, Server(c), QueryInt(c, "days_back", null, 30), AsOf(c), registryState, logger, responseByteBudget: null, c.RequestAborted),
             ["get_fleet_overview"] = (c, pg, an) => DarlingMcpFleetTools.GetFleetOverview(pg, Hours(c, DefaultFleetHours), Str(c, "detail") ?? "summary", QueryBool(c, "worst_only", false), card_offset: 0, responseByteBudget: null, Str(c, "band"), registryState: registryState, logger: logger, cancellationToken: c.RequestAborted),
-            ["get_ag_health"] = (c, pg, an) => DarlingMcpAgTools.GetAgHealth(pg, Server(c), Rows(c, "limit", DarlingMcpAgTools.DefaultGroupLimit), c.RequestAborted),
+            ["get_ag_health"] = (c, pg, an) => DarlingMcpAgTools.GetAgHealth(pg, Server(c), Rows(c, "limit", DarlingMcpAgTools.DefaultGroupLimit), AsOf(c), c.RequestAborted),
             /* #9446: as_of anchors the table_activity answer only, and the MCP read refuses it otherwise. The triage page adds as_of to every section of a store alert opened after the firing, and its two store sections (size and jobs) are not table_activity, so as_of is forwarded only with table_activity. The size and job answers ignore it, as they did before #9446. */
             ["get_store_metrics"] = (c, pg, an) => DarlingMcpStoreMetricsTools.GetStoreMetrics(pg, QueryInt(c, "days_back", null, 30), Str(c, "object_kind"), Str(c, "object_name"), Rows(c, "limit", DarlingMcpStoreMetricsTools.DefaultLimit), QueryInt(c, "wal_hours_back", null, DarlingStoreWalReader.DefaultHoursBack), QueryBool(c, "table_activity", false), Hours(c, DarlingStoreTableActivityRead.DefaultHours), Str(c, "rank_by"), QueryBool(c, "table_activity", false) ? AsOf(c) : null, summary_section: null, responseByteBudget: null, c.RequestAborted),
             ["get_store_table_health"] = (c, pg, an) => DarlingMcpStoreTableHealthTools.GetStoreTableHealth(pg, Rows(c, "top", DarlingMcpStoreTableHealthTools.DefaultTop), QueryBool(c, "candidates_only", false), First(c, "section"), offset: 0, responseByteBudget: null, c.RequestAborted),
@@ -420,7 +445,7 @@ public static partial class DarlingWebEndpoints
             ["get_store_log"] = (c, pg, an) => DarlingMcpStoreLogTools.GetStoreLog(pg, Hours(c, 24), Rows(c, "limit", DarlingMcpStoreLogTools.DefaultRetainedLimit), AsOf(c), full_text: true, offset: 0, query_id: Str(c, "query_id"), responseByteBudget: null, c.RequestAborted),
             ["get_service_starts"] = (c, pg, an) => !OptionalInt(c, "rung", out var startsRung) ? UnparseableParam("rung")
                 : !OptionalInt(c, "hours_back", out var startsHours) ? UnparseableParam("hours_back")
-                : DarlingMcpServiceStartTools.GetServiceStarts(pg, Rows(c, "limit", DarlingMcpServiceStartTools.DefaultLimit), Str(c, "service_host"), startsRung, startsHours, responseByteBudget: null, c.RequestAborted),
+                : DarlingMcpServiceStartTools.GetServiceStarts(pg, Rows(c, "limit", DarlingMcpServiceStartTools.DefaultLimit), Str(c, "service_host"), startsRung, startsHours, offset: 0, responseByteBudget: null, c.RequestAborted),
             ["get_store_checkpoints"] = (c, pg, an) => DarlingMcpStoreCheckpointTools.GetStoreCheckpoints(pg, Hours(c, 24), Rows(c, "limit", DarlingMcpStoreCheckpointTools.DefaultLimit), AsOf(c), offset: 0, responseByteBudget: null, c.RequestAborted),
             ["get_store_pass_steps"] = (c, pg, an) => DarlingMcpStorePassStepsTools.GetStorePassSteps(pg, Hours(c, 24), Str(c, "pass"), Str(c, "step"), Rows(c, "limit", DarlingMcpStorePassStepsTools.DefaultLimit), AsOf(c), responseByteBudget: null, c.RequestAborted),
             ["get_store_query_history"] = (c, pg, an) => DarlingMcpStoreQueryHistoryTools.GetStoreQueryHistoryUnbudgeted(pg, Str(c, "query_id"), Str(c, "role"), Hours(c, DarlingMcpStoreQueryHistoryTools.DefaultHours), Rows(c, "top", DarlingMcpStoreQueryHistoryTools.DefaultTop), Str(c, "order_by"), logger, c.RequestAborted),
@@ -448,15 +473,22 @@ public static partial class DarlingWebEndpoints
             ["get_memory_pressure_events"] = (c, pg, an) => DarlingMcpMemoryGrantTools.GetMemoryPressureEventsUncapped(pg, Server(c), Hours(c, 24), AsOf(c), logger: null, cancellationToken: c.RequestAborted),
             ["get_resource_semaphore"] = (c, pg, an) => DarlingMcpMemoryGrantTools.GetResourceSemaphore(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),
 
+            /* #12805: PerfCast's projection, every number computed by the tool. */
+            ["get_headroom_projection"] = (c, pg, an) => !OptionalDouble(c, "queries_multiplier", out var queries) ? UnparseableParam("queries_multiplier")
+                : DarlingMcpHeadroomTools.ProjectForPageAsync(pg, Server(c), lookback_days: QueryInt(c, "lookback_days", null, DarlingMcpHeadroomTools.MaxLookbackDays),
+                    lookahead_days: QueryInt(c, "lookahead_days", null, DarlingMcpHeadroomTools.MaxLookaheadDays), queries_multiplier: queries ?? 1.0,
+                    level_shift: Str(c, "level_shift"), include_hours: QueryBool(c, "include_hours", false), as_of: AsOf(c), offset: QueryInt(c, "offset", null, 0),
+                    guardrailSetting: c.RequestServices?.GetService(typeof(PerfCastGuardrailSetting)) as PerfCastGuardrailSetting, cancellationToken: c.RequestAborted),
+
             /* ── object / index stats ── */
             ["get_database_sizes"] = (c, pg, an) => DatabaseNames(c) is { } databases
-                ? DarlingMcpObjectStatsTools.GetDatabaseSizes(pg, Server(c), databases, c.RequestAborted)
+                ? DarlingMcpObjectStatsTools.GetDatabaseSizes(pg, Server(c), databases, AsOf(c), c.RequestAborted)
                 : DatabaseNamesRefusal(c),
             ["get_pvs_stats"] = (c, pg, an) => DatabaseNames(c) is { } databases
-                ? DarlingMcpPvsTools.GetPvsStats(pg, Server(c), QueryInt(c, "trend_hours_back", null, 0), databases, c.RequestAborted)
+                ? DarlingMcpPvsTools.GetPvsStats(pg, Server(c), QueryInt(c, "trend_hours_back", null, 0), databases, AsOf(c), c.RequestAborted)
                 : DatabaseNamesRefusal(c),
             ["get_index_usage"] = (c, pg, an) => DatabaseNames(c) is { } databases
-                ? DarlingMcpObjectStatsTools.GetIndexUsage(pg, Server(c), databases, Rows(c, "limit", 200), c.RequestAborted)
+                ? DarlingMcpObjectStatsTools.GetIndexUsage(pg, Server(c), databases, Rows(c, "limit", 200), logger, c.RequestAborted)
                 : DatabaseNamesRefusal(c),
             /* #4258: limit defaults to 75 on the MCP signature now (was an uncapped-looking 200-row hard
                fetch with no parameter at all), sized under the shared response budget. The web viewer has
@@ -483,7 +515,7 @@ public static partial class DarlingWebEndpoints
             ["get_plan_cache_bloat"] = (c, pg, an) => DarlingMcpPlanCacheSchedulerTools.GetPlanCacheBloat(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),
 
             /* ── jobs ── */
-            ["get_running_jobs"] = (c, pg, an) => DarlingMcpJobTools.GetRunningJobs(pg, Server(c), c.RequestAborted),
+            ["get_running_jobs"] = (c, pg, an) => DarlingMcpJobTools.GetRunningJobs(pg, Server(c), AsOf(c), c.RequestAborted),
             ["get_agent_alerts"] = (c, pg, an) => DarlingMcpAgentAlertTools.GetAgentAlerts(pg, Server(c), Hours(c, 24), AsOf(c), c.RequestAborted),
             ["get_job_history"] = (c, pg, an) => OptionalInt(c, "min_duration_seconds", out var minDurationSeconds)
                 ? DarlingMcpJobTools.GetJobHistoryPage(pg, Server(c), Hours(c, 24), Str(c, "job_name"), Str(c, "status"), Str(c, "category"), Rows(c, "limit", 100), as_of: AsOf(c), min_duration_seconds: minDurationSeconds, cancellationToken: c.RequestAborted)
@@ -491,7 +523,7 @@ public static partial class DarlingWebEndpoints
 
             /* ── stored plan XML (READ; the analyze_*_plan compute family stays excluded) ── */
             ["get_plan_xml"] = (c, pg, an) => RequireText(c, "query_hash", out var queryHash)
-                ? WrapPlanXmlAsync(DarlingMcpPlanTools.GetPlanXml(pg, queryHash, Server(c), Str(c, "database_name"), c.RequestAborted), queryHash, Str(c, "database_name"))
+                ? PlanAnswerAsync(c, () => DarlingMcpPlanTools.GetPlanXml(pg, queryHash, Server(c), Str(c, "database_name"), c.RequestAborted), PlanIdentity(("query_hash", queryHash), ("database_name", Str(c, "database_name"))))
                 : MissingParam("query_hash"),
 
             /* #5228: the grid-row plan reads. A key that is present but unreadable is REFUSED, never defaulted — a
@@ -501,12 +533,12 @@ public static partial class DarlingWebEndpoints
                 : !OptionalLong(c, "query_id", out var qsQueryId) ? UnparseableParam("query_id")
                 : qsQueryId is null ? MissingParam("query_id")
                 : !OptionalLong(c, "plan_id", out var qsPlanId) ? UnparseableParam("plan_id")
-                : WrapPlanXmlAsync(DarlingMcpPlanTools.GetQueryStorePlanXml(pg, qsDatabase, qsQueryId.Value, Server(c), qsPlanId, c.RequestAborted),
+                : PlanAnswerAsync(c, () => DarlingMcpPlanTools.GetQueryStorePlanXml(pg, qsDatabase, qsQueryId.Value, Server(c), qsPlanId, c.RequestAborted),
                     PlanIdentity(("database_name", qsDatabase), ("query_id", qsQueryId), ("plan_id", qsPlanId))),
             ["get_procedure_plan_xml"] = (c, pg, an) => !RequireText(c, "sql_handle", out var procSqlHandle)
                 ? MissingParam("sql_handle")
                 : !DarlingMcpPlanTools.IsSqlHandle(procSqlHandle) ? UnparseableParam("sql_handle", "Expected a hex sql_handle such as 0x0300...")
-                : WrapPlanXmlAsync(DarlingMcpPlanTools.GetProcedurePlanXml(pg, procSqlHandle, Server(c), c.RequestAborted),
+                : PlanAnswerAsync(c, () => DarlingMcpPlanTools.GetProcedurePlanXml(pg, procSqlHandle, Server(c), c.RequestAborted),
                     PlanIdentity(("sql_handle", procSqlHandle))),
             ["get_active_query_plan_xml"] = (c, pg, an) => !RequireText(c, "collection_time", out var snapTime)
                 ? MissingParam("collection_time")
@@ -515,8 +547,8 @@ public static partial class DarlingWebEndpoints
                 : !OptionalInt(c, "request_id", out var snapRequest) ? UnparseableParam("request_id")
                 : !DarlingMcpPlanTools.TryParseCollectionTime(snapTime, out _) ? UnparseableParam("collection_time", "Expected the collection_time exactly as get_active_queries returned it (ISO 8601).")
                 : First(c, "live") is { } liveText && !bool.TryParse(liveText, out _) ? UnparseableParam("live", "Expected true or false.")
-                : WrapPlanXmlAsync(DarlingMcpPlanTools.GetActiveQueryPlanXml(pg, snapTime, snapSession.Value, Server(c), snapRequest ?? 0, QueryBool(c, "live", false), c.RequestAborted),
-                    PlanIdentity(("collection_time", snapTime), ("session_id", snapSession), ("request_id", snapRequest ?? 0), ("live", QueryBool(c, "live", false)))),
+                : PlanAnswerAsync(c, () => DarlingMcpPlanTools.GetActiveQueryPlanXml(pg, snapTime, snapSession.Value, Server(c), snapRequest ?? 0, QueryBool(c, "live", false), Str(c, "database_name"), c.RequestAborted),
+                    PlanIdentity(("collection_time", snapTime), ("session_id", snapSession), ("request_id", snapRequest ?? 0), ("live", QueryBool(c, "live", false)), ("database_name", Str(c, "database_name")))),
             /* #5233: the repro script. A key that is present but unreadable is refused, never defaulted. The JSON passes
                through unwrapped. */
             ["get_query_repro_script"] = (c, pg, an) => !RequireText(c, "kind", out var reproKind)
@@ -544,7 +576,7 @@ public static partial class DarlingWebEndpoints
                 : !OptionalInt(c, "blocked_ecid", out var blockedEcid) ? UnparseableParam("blocked_ecid")
                 : !OptionalInt(c, "blocking_ecid", out var blockingEcid) ? UnparseableParam("blocking_ecid")
                 : !DarlingMcpPlanTools.TryParseCollectionTime(blockEventTime, out _) ? UnparseableParam("event_time", "Expected the event_time exactly as get_blocking returned it (ISO 8601).")
-                : WrapPlanXmlAsync(DarlingMcpPlanTools.GetBlockingPlanXml(pg, blockEventTime, blockedSpid.Value, blockingSpid.Value, Server(c), blockedEcid ?? 0, blockingEcid ?? 0, Str(c, "side"), Str(c, "database_name"), c.RequestAborted),
+                : PlanAnswerAsync(c, () => DarlingMcpPlanTools.GetBlockingPlanXml(pg, blockEventTime, blockedSpid.Value, blockingSpid.Value, Server(c), blockedEcid ?? 0, blockingEcid ?? 0, Str(c, "side"), Str(c, "database_name"), c.RequestAborted),
                     PlanIdentity(("event_time", blockEventTime), ("blocked_spid", blockedSpid), ("blocked_ecid", blockedEcid ?? 0), ("blocking_spid", blockingSpid), ("blocking_ecid", blockingEcid ?? 0),
                         ("side", string.Equals(Str(c, "side"), "blocking", StringComparison.OrdinalIgnoreCase) ? "blocking" : "blocked"), ("database_name", Str(c, "database_name")))),
             ["get_deadlock_plan_xml"] = (c, pg, an) => !RequireText(c, "collection_time", out var deadlockCollection)
@@ -552,7 +584,7 @@ public static partial class DarlingWebEndpoints
                 : !RequireText(c, "deadlock_time", out var deadlockTime) ? MissingParam("deadlock_time")
                 : !DarlingMcpPlanTools.TryParseCollectionTime(deadlockCollection, out _) ? UnparseableParam("collection_time", "Expected the collection_time exactly as get_deadlocks returned it (ISO 8601).")
                 : !DarlingMcpPlanTools.TryParseCollectionTime(deadlockTime, out _) ? UnparseableParam("deadlock_time", "Expected the deadlock_time exactly as get_deadlocks returned it (ISO 8601).")
-                : WrapPlanXmlAsync(DarlingMcpPlanTools.GetDeadlockPlanXml(pg, deadlockCollection, deadlockTime, Server(c), Str(c, "victim_process_id"), Str(c, "database_name"), c.RequestAborted),
+                : PlanAnswerAsync(c, () => DarlingMcpPlanTools.GetDeadlockPlanXml(pg, deadlockCollection, deadlockTime, Server(c), Str(c, "victim_process_id"), Str(c, "database_name"), c.RequestAborted),
                     PlanIdentity(("collection_time", deadlockCollection), ("deadlock_time", deadlockTime), ("victim_process_id", Str(c, "victim_process_id")), ("database_name", Str(c, "database_name")))),
 
             /* ── default trace ── */
@@ -931,11 +963,35 @@ public static partial class DarlingWebEndpoints
     /// a missing <c>wait_type</c> answers with the same shape and the same 400 a tool's own refusal does.</summary>
     private const string PlanTruncatedMarker = "... (truncated)";
 
-    private static async Task<string> WrapPlanXmlAsync(Task<string> read, string queryHash, string? databaseName)
-        => WrapPlanXml(await read, queryHash, databaseName);
+    /// <summary>A plan route's answer. <c>view=tree</c> (web only, #12805) adds <c>tree</c>, built from the whole stored plan.</summary>
+    private static async Task<string> PlanAnswerAsync(HttpContext context, Func<Task<string>> read, IReadOnlyDictionary<string, object?> identity)
+    {
+        if (First(context, "view") != "tree") return WrapPlanXml(await read(), identity);
 
-    private static async Task<string> WrapPlanXmlAsync(Task<string> read, IReadOnlyDictionary<string, object?> identity)
-        => WrapPlanXml(await read, identity);
+        var whole = await DarlingMcpPlanTools.ReadWholePlanAsync(read);
+        var config = context.RequestServices?.GetService(typeof(AnalyzerConfig)) as AnalyzerConfig;
+        return WrapPlanTree(whole, identity, config, context.RequestAborted);
+    }
+
+    /// <summary><see cref="WrapPlanXml(string, IReadOnlyDictionary{string, object?})"/> with the XML cut as the tool cuts it, plus
+    /// <c>tree</c> (null when the parser cannot read the plan). An envelope or a withheld plan passes through without one.</summary>
+    internal static string WrapPlanTree(string whole, IReadOnlyDictionary<string, object?> identity, AnalyzerConfig? config = null, CancellationToken cancellationToken = default)
+    {
+        if (!whole.AsSpan().TrimStart().StartsWith("<", StringComparison.Ordinal)) return whole;
+
+        System.Text.Json.Nodes.JsonObject? tree = null;
+        try
+        {
+            tree = PlanTreeView.Build(whole, config, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* The XML still answers; the page says the plan could not be drawn. */
+        }
+
+        var withTree = new Dictionary<string, object?>(identity, StringComparer.Ordinal) { ["tree"] = tree };
+        return WrapPlanXml(McpHelpers.Truncate(whole, DarlingMcpPlanTools.PlanXmlOutputChars)!, withTree);
+    }
 
     /// <summary>The identity a plan answer echoes back: the key the caller read by, in the order given.</summary>
     private static Dictionary<string, object?> PlanIdentity(params (string Key, object? Value)[] pairs)
@@ -1065,7 +1121,7 @@ public static partial class DarlingWebEndpoints
     [
         "hours", "hours_back", "days_back", "trend_hours_back", "baseline_hours_back", "limit", "top",
         "bucket_minutes", "min_dop", "worst_count", "statements", "min_sessions", "offset", "wal_hours_back",
-        "session_id", "pad_minutes", "data_pressure_free_pct", "log_pressure_free_pct", "applied_offset"
+        "session_id", "pad_minutes", "lookback_days", "lookahead_days", "data_pressure_free_pct", "log_pressure_free_pct", "applied_offset"
     ];
 
     /// <summary>

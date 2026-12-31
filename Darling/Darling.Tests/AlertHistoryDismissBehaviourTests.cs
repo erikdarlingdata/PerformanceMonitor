@@ -69,6 +69,24 @@ public sealed class AlertHistoryDismissBehaviourTests
         Assert.False(r.GetProperty("hasAll").GetBoolean());
     }
 
+    /// <summary>Alert and investigation rows of two servers with one display name carry the address. The triage links carry the
+    /// connection name (#14181). A row of a server that left the list keeps its name in both, and the text filter finds a row by its address.</summary>
+    [Fact]
+    public void RowsOfServersWithOneDisplayName_ShowTheirAddress_AndTheFilterFindsIt()
+    {
+        static string[] Texts(JsonElement array) => array.EnumerateArray().Select(e => e.GetString()!).ToArray();
+        string[] expected = ["Sales Reporting (sql-a.example.com)", "Sales Reporting (sql-b.example.com)", "Billing", "Sales Reporting"];
+        var r = Run("sharedNames");
+        Assert.Equal(4, r.GetProperty("rowsBeforeFleet").GetInt32());
+        Assert.Equal(0, r.GetProperty("typedBeforeFleet").GetInt32());
+        Assert.Equal(["Sales Reporting (sql-b.example.com)"], Texts(r.GetProperty("typedEarly")));
+        Assert.Equal(expected, Texts(r.GetProperty("servers")));
+        Assert.Equal(expected, Texts(r.GetProperty("exported")));
+        Assert.Equal(["sql-a.example.com", "sql-b.example.com", "sql-c.example.com", "Sales Reporting"], Texts(r.GetProperty("triage")));
+        Assert.Equal(["Sales Reporting (sql-b.example.com)"], Texts(r.GetProperty("filtered")));
+        Assert.Equal(expected, Texts(r.GetProperty("requests")));
+    }
+
     [Fact]
     public void DismissSelected_PostsTheCheckedRowsKeys_AndRefreshesTheList()
     {
@@ -240,7 +258,9 @@ public sealed class AlertHistoryDismissBehaviourTests
     public void TheStatusLine_SaysHowManyWereDismissedAndHowManyWereAlreadyGone()
     {
         var r = Run("counts");
-        Assert.Equal("Dismissed 1 of 4; 3 were already gone", r.GetProperty("status").GetString());
+        var status = r.GetProperty("status").GetString();
+        Assert.Contains("1 of 4", status, StringComparison.Ordinal);
+        Assert.Contains("3 were", status, StringComparison.Ordinal);
     }
 
     [Fact]

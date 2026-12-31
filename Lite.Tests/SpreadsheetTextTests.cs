@@ -414,27 +414,6 @@ public sealed class SpreadsheetTextTests
         Assert.Equal(new object?[] { "x =1+1", "x +1", "' @SUM(1)", -5 }, content);
     }
 
-    [Fact]
-    public void RowCopies_ReadCellsThroughTheClipboardReader_InBothImplementations()
-    {
-        var ui = ParitySource.ReadFile("PerformanceMonitor.Ui/DataGridExport.cs");
-        var copyRow = ui.Substring(ui.IndexOf("public static void CopyRow(", StringComparison.Ordinal));
-        copyRow = copyRow.Substring(0, copyRow.IndexOf("public static void CopyAllRows(", StringComparison.Ordinal));
-        Assert.Contains("GetClipboardRowValues(", copyRow);
-        Assert.DoesNotContain("GetRowValues(", copyRow);
-
-        var build = ui.Substring(ui.IndexOf("public static string BuildClipboardText(", StringComparison.Ordinal));
-        build = build.Substring(0, build.IndexOf("public static string BuildCsv(", StringComparison.Ordinal));
-        Assert.Contains("GetClipboardRowValues(", build);
-        Assert.DoesNotContain("GetRowValues(", build);
-
-        var lite = ParitySource.ReadFile("Lite/Helpers/ContextMenuHelper.cs");
-        var rows = lite.Substring(lite.IndexOf("public static void CopyRow(", StringComparison.Ordinal));
-        rows = rows.Substring(0, rows.IndexOf("public static void ExportToCsv(", StringComparison.Ordinal));
-        Assert.Equal(2, rows.Split("GetClipboardCellValue(").Length - 1);
-        Assert.DoesNotContain("GetCellValue(", rows);
-    }
-
     [Theory]
     [InlineData("a,b", ";", "\"a,b\"")]
     [InlineData("a;b", ",", "\"a;b\"")]

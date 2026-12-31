@@ -441,7 +441,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// Current schema version. Increment this when schema changes require table rebuilds.
     /// </summary>
-    internal const int CurrentSchemaVersion = 95;
+    internal const int CurrentSchemaVersion = 99;
 
     /* #9425: what this instance's start did to the schema, for the build history row. The version stamp the file carried before
        the first open (0 for a fresh file), the stamp after the last one, and the milliseconds the migration steps took. A start
@@ -730,9 +730,9 @@ public partial class DuckDbInitializer : IDisposable
                copy the startup cleanup keeps (StoredEventCopies.Deadlocks). */
         };
 
-    /* Tables whose dedup keeps the EARLIEST collected copy instead of the newest (the default). No table needs it
-       now that deadlocks are hidden per read, but the rule stays for a table that does. */
-    private static readonly HashSet<string> ArchiveViewDedupKeepsEarliest = new(StringComparer.Ordinal);
+    /* Tables whose dedup keeps the EARLIEST collected copy instead of the newest (the default). The Severe Error alert knows a new
+       default trace error by its first collection time (#14009). The copies are alike in every other column but the local id. */
+    private static readonly HashSet<string> ArchiveViewDedupKeepsEarliest = new(StringComparer.Ordinal) { "default_trace_events" };
 
     /// <summary>
     /// <c>checkpoint_threshold=1GB</c> disables automatic WAL checkpoints, which stall collector writes (a manual CHECKPOINT runs
@@ -911,6 +911,12 @@ public partial class DuckDbInitializer : IDisposable
                 var migrationClock = System.Diagnostics.Stopwatch.StartNew();
                 await RunMigrationsAsync(connection, existingVersion);
                 _startupMigrationMs += migrationClock.ElapsedMilliseconds;
+            }
+            else if (existingVersion == 0)
+            {
+                /* An existing file also reads as 0 when its version row is missing or unreadable, and CREATE IF NOT EXISTS keeps its old CHECK (#14048). */
+                await AcceptSecurityFamilyAsync(connection);
+                await AddObjectUsageTextHashesAsync(connection);
             }
 
             /* #9994 part 2: the newest-row tables are created after the columns below are healed, not here: their statements copy the column
@@ -2748,6 +2754,116 @@ public partial class DuckDbInitializer : IDisposable
                 _logger?.LogWarning("Migration to v95 encountered an error (non-fatal): {Error}", ex.Message);
             }
         }
+
+        if (fromVersion < 96)
+        {
+            await AcceptSecurityFamilyAsync(connection);
+        }
+
+        if (fromVersion < 97)
+        {
+            /* v97 (#14085, twinning Darling's V419): the agent identity marks, permission changes and alert marks. New tables, so a failed
+               CREATE is retried by the table statements that follow, which also create the generated agent_permission_snapshots. */
+            _logger?.LogInformation("Running migration to v97: adding the agent identity tables");
+            try
+            {
+                foreach (var statement in Schema.AgentIdentityTableStatements())
+                {
+                    await ExecuteNonQueryAsync(connection, statement);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning("Migration to v97 encountered an error (non-fatal): {Error}", ex.Message);
+            }
+        }
+
+        if (fromVersion < 98)
+        {
+            /* v98 (#14137, Lite only): the names of route keys that may be left over in Credential Manager. A new empty table, so a failed
+               CREATE is retried by the table statements that follow. Leftovers from before v98 have no name here and stay. */
+            _logger?.LogInformation("Running migration to v98: adding notification_route_key_leftovers");
+            try
+            {
+                await ExecuteNonQueryAsync(connection, Schema.CreateNotificationRouteKeyLeftoversTable);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning("Migration to v98 encountered an error (non-fatal): {Error}", ex.Message);
+            }
+        }
+
+        if (fromVersion < 99)
+        {
+            await AddObjectUsageTextHashesAsync(connection);
+        }
+    }
+
+    /// <summary>
+    /// v99 (#14155, Lite only): object_usage_day_statements gains text_hash, so a reused query id keeps each statement's own executions.
+    /// The sums are derived from the snapshots, so a failure drops them, the table statements create them empty and the passes build them again.
+    /// </summary>
+    private async Task AddObjectUsageTextHashesAsync(DuckDBConnection connection)
+    {
+        try
+        {
+            if (!await TableExistsAsync(connection, ObjectUsageDaySums.StatementsTable))
+            {
+                return;
+            }
+
+            _logger?.LogInformation("Running migration to v99: adding object_usage_day_statements.text_hash");
+            /* A file that holds only some of the sums tables gets the others empty. */
+            foreach (var statement in ObjectUsageDaySums.TableStatements())
+            {
+                await ExecuteNonQueryAsync(connection, statement);
+            }
+
+            ObjectUsageDaySums.AddTextHashes(connection, UtcNow());
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning("Migration to v99 encountered an error (non-fatal; the object usage day sums are built again): {Error}", ex.Message);
+            foreach (var table in ObjectUsageDaySums.AllTables)
+            {
+                await ExecuteNonQueryAsync(connection, $"DROP TABLE IF EXISTS {table}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// v96 (#14048, twinning Darling's V420): the family CHECK of investigation_requests accepts security. DuckDB cannot alter a CHECK,
+    /// so an existing table is rebuilt. A failure holds the stamp at v95 at most, so the next start retries it.
+    /// </summary>
+    private async Task AcceptSecurityFamilyAsync(DuckDBConnection connection)
+    {
+        try
+        {
+            if (!await TableExistsAsync(connection, "investigation_requests"))
+            {
+                return;
+            }
+
+            _logger?.LogInformation("Running migration to v96: rebuilding investigation_requests to accept the security family");
+            await RebuildInvestigationRequestsAsync(connection);
+        }
+        catch (Exception ex)
+        {
+            _versionHeldBackAt = Math.Min(_versionHeldBackAt ?? 95, 95);
+            _logger?.LogWarning("Migration to v96 encountered an error (non-fatal; the version stays below v96 and the step retries at the next start): {Error}", ex.Message);
+        }
+    }
+
+    /// <summary>Recreates investigation_requests from its current statement and copies every row by column name, all or nothing.</summary>
+    private async Task RebuildInvestigationRequestsAsync(DuckDBConnection connection)
+    {
+        using var transaction = connection.BeginTransaction();
+        await ExecuteNonQueryAsync(connection, "CREATE TEMP TABLE investigation_requests_copy AS SELECT * FROM investigation_requests");
+        await ExecuteNonQueryAsync(connection, "DROP TABLE investigation_requests");
+        await ExecuteNonQueryAsync(connection, Schema.CreateInvestigationRequestsTable);
+        await ExecuteNonQueryAsync(connection, "INSERT INTO investigation_requests BY NAME SELECT * FROM investigation_requests_copy");
+        await ExecuteNonQueryAsync(connection, "DROP TABLE investigation_requests_copy");
+        transaction.Commit();
     }
 
     /// <summary>
@@ -2782,7 +2898,7 @@ public partial class DuckDbInitializer : IDisposable
     private int? _versionHeldBackAt;
 
     /// <summary>True while the v71 sightings migration is held back: the table still has the old six-part key.</summary>
-    internal bool QueryTagSchemaHeldBack => _versionHeldBackAt is not null;
+    internal bool QueryTagSchemaHeldBack => _versionHeldBackAt < 71;
 
     /* #9994 part 2: set by the v89 step when the file holds no query_store_stats, so the start marks the new tables ready once it has created them. */
     private bool _newestTablesReadyAfterCreate;
@@ -3049,7 +3165,10 @@ public partial class DuckDbInitializer : IDisposable
 
     /// <summary>
     /// Runs <paramref name="sql"/> (the prefetch SET) on a just-opened connection. It only speeds Parquet reads, so a DuckDB
-    /// error logs one Warning and the open carries on (#9553). Other exceptions, cancellation included, propagate.
+    /// error logs one Warning and the open carries on (#9553). An invalidated database is reported instead (#14161), so the
+    /// reopen starts whoever opens the connection. Other exceptions, cancellation included, propagate.
+    /// <para>Only the initializer that holds the store open reports: a second one on the same file (a dialog's) cannot close the
+    /// first one's sentinel, so its reopen would fail. The first start has no sentinel yet and reports its own failure.</para>
     /// </summary>
     internal void ApplyPrefetchSetting(DuckDBConnection connection, string sql = PrefetchParquetFilesSql)
     {
@@ -3058,6 +3177,13 @@ public partial class DuckDbInitializer : IDisposable
             using var command = connection.CreateCommand();
             command.CommandText = sql;
             command.ExecuteNonQuery();
+        }
+        catch (DuckDBException ex) when (IsDatabaseInvalidated(ex))
+        {
+            if (Volatile.Read(ref _sentinel) is not null || _sentinelLeftClosed)
+            {
+                ReportFailure(ex);
+            }
         }
         catch (DuckDBException ex)
         {

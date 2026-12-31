@@ -68,18 +68,21 @@ public sealed class DataStartBannerQueriesTabTests : IDisposable
 
     private static DateTime Naive(DateTime instant) => DateTime.SpecifyKind(instant, DateTimeKind.Unspecified);
 
-    private async Task SeedPlanCorrectionAsync(DateTime at)
+    private async Task SeedPlanCorrectionAsync(DateTime at, long? queryId = null, string state = "Active", int? score = 50)
     {
         var connection = await _seed.ConnectionAsync();
         using var readLock = _duckDb.AcquireReadLock();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = @"
-INSERT INTO plan_correction (collection_id, collection_time, server_id, server_name, database_name, recommendation_name, recommendation_state, score)
-VALUES ($1, $2, $3, $4, 'Db', 'PR_1', 'Active', 50)";
+INSERT INTO plan_correction (collection_id, collection_time, server_id, server_name, database_name, recommendation_name, recommendation_state, score, query_id)
+VALUES ($1, $2, $3, $4, 'Db', 'PR_1', $5, $7, $6)";
         cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
         cmd.Parameters.Add(new DuckDBParameter { Value = Naive(at) });
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        cmd.Parameters.Add(new DuckDBParameter { Value = state });
+        cmd.Parameters.Add(new DuckDBParameter { Value = (object?)queryId ?? DBNull.Value });
+        cmd.Parameters.Add(new DuckDBParameter { Value = (object?)score ?? DBNull.Value });
         await cmd.ExecuteNonQueryAsync();
     }
 
@@ -224,34 +227,47 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
     }
 
     /// <summary>
-    /// The grid, read at its cap (<see cref="LocalDataService.PlanCorrectionGridCap"/>), then the capped-grid banner
-    /// step itself (<see cref="ServerTab.CappedGridBannerAsync{T}"/>, the decision inside the tab's
-    /// <c>RefreshCappedGridBannerAsync</c>): (visible, text, oldest row the grid returned, rows it returned, whether
-    /// the step handed the banner to the probing step). The probing step stands in for the shared
-    /// <c>RefreshWindowTruncatedBannerAsync</c>: it words the banner from the real probe's answer, which is awaited
-    /// BEFORE the STA block, because a continuation after an await runs on another thread and a WPF banner can only be
+    /// #13802: a recommendation captured on every run is one row of the grid, at its newest state. The engine can reuse a name for
+    /// another query, which stays its own row, and a row without a query id is found too. In one capture a row without a score is last.
+    /// </summary>
+    [Fact]
+    public async Task PlanCorrections_ARecommendationCapturedOnEveryRun_IsOneRowAtItsNewestState()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var end = DateTime.UtcNow;
+        await SeedPlanCorrectionAsync(end.AddMinutes(-10), 33, "Active", score: null);
+        await SeedPlanCorrectionAsync(end.AddMinutes(-20), 11, "Verifying");
+        await SeedPlanCorrectionAsync(end.AddMinutes(-10), 11, "Success");
+        await SeedPlanCorrectionAsync(end.AddMinutes(-15), 11, "Verifying");
+        await SeedPlanCorrectionAsync(end.AddMinutes(-20), 22, "Active");
+        await SeedPlanCorrectionAsync(end.AddMinutes(-15), 22, "Expired");
+        await SeedPlanCorrectionAsync(end.AddMinutes(-18), null, "Active");
+
+        var rows = await Service().GetPlanCorrectionsAsync(ServerId, fromDate: end.AddHours(-1), toDate: end);
+
+        Assert.Equal(new[] { (11L, "Success"), (33L, "Active"), (22L, "Expired"), (0L, "Active") }, rows.Select(r => (r.QueryId ?? 0, r.RecommendationState)).ToArray());
+    }
+
+    /// <summary>
+    /// The grid's read, then the two steps of the tab's <c>RefreshPlanCorrectionsBannerAsync</c>, the data start and the limit of
+    /// <see cref="LocalDataService.PlanCorrectionGridCap"/>: (visible, text, oldest row the grid returned, rows it returned).
+    /// The data start is worded from the real probe's answer, which is awaited BEFORE the STA block, because a continuation after an await runs on another thread and a WPF banner can only be
     /// written by the thread that made it.
     /// </summary>
-    private async Task<(bool Visible, string Text, DateTime Oldest, int Rows, bool Probed)> CappedPlanCorrectionBannerAsync(DateTime startUtc, DateTime endUtc)
+    private async Task<(bool Visible, string Text, DateTime Oldest, int Rows)> CappedPlanCorrectionBannerAsync(DateTime startUtc, DateTime endUtc)
     {
         var service = Service();
         var rows = await service.GetPlanCorrectionsAsync(ServerId, fromDate: startUtc, toDate: endUtc);
-        var probedFloor = await service.GetQueryWindowFloorAsync(QueryWindowRelation.PlanCorrection, ServerId, startUtc, endUtc);
-        var (visible, text, probed) = StaTestThread.Run(() =>
+        var probedFloor = await ServerTab.ProbeWindowFloorOrNullAsync(
+            () => service.GetQueryWindowFloorAsync(QueryWindowRelation.PlanCorrection, ServerId, startUtc, endUtc), "Plan Corrections", startUtc, endUtc);
+        var (visible, text) = StaTestThread.Run(() =>
         {
             var banner = new System.Windows.Controls.TextBlock();
-            var probeStepRan = false;
-            ServerTab.CappedGridBannerAsync(rows, LocalDataService.PlanCorrectionGridCap, row => row.CollectionTime,
-                oldestRowShown => ServerTab.ApplyCappedWindowFloorToBanner(banner, oldestRowShown, startUtc, TimeZoneInfo.Utc),
-                () =>
-                {
-                    probeStepRan = true;
-                    ServerTab.ApplyWindowFloorToBanner(banner, probedFloor, startUtc, TimeZoneInfo.Utc);
-                    return Task.CompletedTask;
-                }).GetAwaiter().GetResult();
-            return (banner.Visibility == System.Windows.Visibility.Visible, banner.Text, probeStepRan);
+            ServerTab.ApplyWindowFloorToBanner(banner, ServerTab.EarlierOfFloorAndRowShown(probedFloor, ServerTab.EarliestRowShown(rows, row => row.CollectionTime)), startUtc, TimeZoneInfo.Utc);
+            PerformanceMonitor.Ui.PlanCorrectionGridLimit.Show(banner, rows.Count, LocalDataService.PlanCorrectionGridCap);
+            return (banner.Visibility == System.Windows.Visibility.Visible, banner.Text);
         });
-        return (visible, text, rows.Min(row => row.CollectionTime), rows.Count, probed);
+        return (visible, text, rows.Min(row => row.CollectionTime), rows.Count);
     }
 
     /// <summary>
@@ -317,12 +333,11 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
         "Showing since " + PerformanceMonitor.Ui.DisplayZone.Format(Naive(instant), TimeZoneInfo.Utc, "yyyy-MM-dd HH:mm:ss");
 
     /// <summary>
-    /// A server added 48 hours ago, one recommendation row every 5 minutes, a 7-day range. The grid reads the newest
-    /// 200 rows, which reach back about 16.6 hours, and the banner said 48 hours (where the store starts). It says
-    /// where the GRID starts: the oldest row it returned.
+    /// A server added 48 hours ago, a new recommendation every 5 minutes, a 7-day range. The banner says where the data starts and
+    /// that the grid lists the 200 seen last (#13802).
     /// </summary>
     [Fact]
-    public async Task PlanCorrections_ServerAddedTwoDaysAgo_WhoseGridHitsItsCap_SaysSinceTheOldestRowTheGridShows()
+    public async Task PlanCorrections_ServerAddedTwoDaysAgo_WhoseGridHitsItsCap_NamesTheLimit()
     {
         await _duckDb.InitializeFromTemplateAsync();
         var end = DateTime.UtcNow;
@@ -330,14 +345,13 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
         await SeedLogRunsAsync("plan_correction", added, end, 5);
         await SeedPlanCorrectionEveryAsync(added, end, 5);
 
-        var (visible, text, oldest, rows, probed) = await CappedPlanCorrectionBannerAsync(end.AddDays(-7), end);
+        var (visible, text, oldest, rows) = await CappedPlanCorrectionBannerAsync(end.AddDays(-7), end);
 
         Assert.Equal(LocalDataService.PlanCorrectionGridCap, rows);
         Assert.InRange((end - oldest).TotalHours, 16, 17);
         Assert.True(visible);
-        Assert.Equal(Since(oldest), text);
-        Assert.NotEqual(Since(added), text);
-        Assert.False(probed);
+        Assert.StartsWith(Since(added), text, StringComparison.Ordinal);
+        Assert.EndsWith(PerformanceMonitor.Ui.PlanCorrectionGridLimit.Text(rows), text, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -346,7 +360,7 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
     /// range, because the grid does not.
     /// </summary>
     [Fact]
-    public async Task PlanCorrections_StoreCoversTheRange_ButTheGridHitsItsCap_StillSaysWhereTheGridStarts()
+    public async Task PlanCorrections_StoreCoversTheRange_ButTheGridHitsItsCap_NamesTheLimit()
     {
         await _duckDb.InitializeFromTemplateAsync();
         var end = DateTime.UtcNow;
@@ -356,12 +370,11 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
 
         Assert.False((await BannerForAsync(QueryWindowRelation.PlanCorrection, end.AddDays(-7), end)).Visible);
 
-        var (visible, text, oldest, rows, probed) = await CappedPlanCorrectionBannerAsync(end.AddDays(-7), end);
+        var (visible, text, oldest, rows) = await CappedPlanCorrectionBannerAsync(end.AddDays(-7), end);
 
         Assert.Equal(LocalDataService.PlanCorrectionGridCap, rows);
         Assert.True(visible);
-        Assert.Equal(Since(oldest), text);
-        Assert.False(probed);
+        Assert.Equal(PerformanceMonitor.Ui.PlanCorrectionGridLimit.Text(rows), text);
     }
 
     /// <summary>A read that came back under its cap holds everything the store has in the range, so the store's own floor is the answer, as before.</summary>
@@ -374,10 +387,9 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
         await SeedLogRunsAsync("plan_correction", added, end, 5);
         await SeedPlanCorrectionEveryAsync(end.AddMinutes(-5 * 149), end, 5);
 
-        var (visible, text, _, rows, probed) = await CappedPlanCorrectionBannerAsync(end.AddDays(-7), end);
+        var (visible, text, _, rows) = await CappedPlanCorrectionBannerAsync(end.AddDays(-7), end);
 
         Assert.Equal(150, rows);
-        Assert.True(probed);
         Assert.True(visible);
         Assert.Equal(Since(added), text);
     }
@@ -458,22 +470,21 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
     /// <summary>
     /// #4966: the same on the real read. A server whose plan corrections arrive every 10 seconds fills the grid's
     /// 200-row cap in about 33 minutes, so the grid of a one-hour range starts about 27 minutes after the range does:
-    /// the banner shows, worded at the oldest row the grid returned, and the probe is not asked.
+    /// the banner shows and names the limit alone, because a range inside the slack has no data-start notice.
     /// </summary>
     [Fact]
-    public async Task PlanCorrections_AOneHourRange_WhoseGridHitsItsCap_ShowsTheBannerAtItsOldestRow()
+    public async Task PlanCorrections_AOneHourRange_WhoseGridHitsItsCap_NamesTheLimit()
     {
         await _duckDb.InitializeFromTemplateAsync();
         var end = DateTime.UtcNow;
         await SeedPlanCorrectionEverySecondsAsync(end.AddMinutes(-40), end, 10);
 
-        var (visible, text, oldest, rows, probed) = await CappedPlanCorrectionBannerAsync(end.AddHours(-1), end);
+        var (visible, text, oldest, rows) = await CappedPlanCorrectionBannerAsync(end.AddHours(-1), end);
 
         Assert.Equal(LocalDataService.PlanCorrectionGridCap, rows);
         Assert.InRange((end - oldest).TotalMinutes, 32, 34);
         Assert.True(visible);
-        Assert.Equal(Since(oldest), text);
-        Assert.False(probed);
+        Assert.Equal(PerformanceMonitor.Ui.PlanCorrectionGridLimit.Text(rows), text);
     }
 
     /// <summary>
@@ -574,11 +585,11 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
         Assert.Equal(1L, Assert.Single(cells).QueryCount);
     }
 
-    /// <summary>A recommendation re-captured every <paramref name="everyMinutes"/> minutes, from <paramref name="firstUtc"/> to <paramref name="lastUtc"/>.</summary>
+    /// <summary>A new recommendation every <paramref name="everyMinutes"/> minutes, from <paramref name="firstUtc"/> to <paramref name="lastUtc"/>.</summary>
     private Task SeedPlanCorrectionEveryAsync(DateTime firstUtc, DateTime lastUtc, int everyMinutes) =>
         SeedPlanCorrectionEverySecondsAsync(firstUtc, lastUtc, everyMinutes * 60);
 
-    /// <summary>A recommendation re-captured every <paramref name="everySeconds"/> seconds, from <paramref name="firstUtc"/> to <paramref name="lastUtc"/>: enough rows for a one-hour range to fill the grid's cap.</summary>
+    /// <summary>A new recommendation every <paramref name="everySeconds"/> seconds, from <paramref name="firstUtc"/> to <paramref name="lastUtc"/>: enough rows for a one-hour range to fill the grid's cap.</summary>
     private async Task SeedPlanCorrectionEverySecondsAsync(DateTime firstUtc, DateTime lastUtc, int everySeconds)
     {
         var connection = await _seed.ConnectionAsync();
@@ -586,7 +597,7 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
         using var cmd = connection.CreateCommand();
         cmd.CommandText = $@"
 INSERT INTO plan_correction (collection_id, collection_time, server_id, server_name, database_name, recommendation_name, recommendation_state, score)
-SELECT $1 + row_number() OVER (), g.t, $2, $3, 'Db', 'PR_1', 'Active', 50
+SELECT $1 + row_number() OVER (), g.t, $2, $3, 'Db', 'PR_' || row_number() OVER (), 'Active', 50
 FROM generate_series($4::TIMESTAMP, $5::TIMESTAMP, INTERVAL {everySeconds} SECOND) AS g(t)";
         cmd.Parameters.Add(new DuckDBParameter { Value = _nextId });
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });

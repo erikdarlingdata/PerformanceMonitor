@@ -13,15 +13,20 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// How far a growth window's baseline snapshot may sit from the span its name promises. get_table_index_sizes takes each
-/// baseline as the index snapshot nearest the cutoff within <see cref="Tolerance"/> either side, the get_storage_growth
-/// rule, so a daily collector that missed a run resolves a day inside. A wider gap on both sides means no baseline.
+/// baseline as the index snapshot nearest 7 or 30 days before the latest one,
+/// within <see cref="SearchTolerance"/> either side, the Storage Growth rule, so a daily collector that missed a run resolves a day inside. A wider gap on both sides means no baseline.
 /// A figure stands only when baseline-to-latest, rounded to whole days (so run drift cannot flip it), is within the
-/// tolerance of the window, which refuses a stale latest snapshot. Both products judge baselines here.
+/// tolerance of the window. Both products judge baselines here.
 /// </summary>
 public static class GrowthBaselineReach
 {
-    /// <summary>How far from its cutoff a baseline snapshot may sit: one day either side, the storage-growth reader's rule.</summary>
+    /// <summary>How far a measured span, in whole days, may be from its window: one day either side. The search for a baseline looks
+    /// <see cref="SearchTolerance"/> from the mark.</summary>
     public static readonly TimeSpan Tolerance = TimeSpan.FromDays(1);
+
+    /// <summary>How far from its mark the search looks. After a missed daily run the snapshots on both sides are a day from the mark, give or take the
+    /// drift of the runs, so the search reaches an hour further.</summary>
+    public static readonly TimeSpan SearchTolerance = Tolerance + TimeSpan.FromHours(1);
 
     /// <summary>The shorter nominal window, in days.</summary>
     public const int ShortWindowDays = 7;
@@ -48,7 +53,7 @@ public static class GrowthBaselineReach
 
     /// <summary>
     /// True when the store's span (whole calendar days between its earliest and latest snapshots) is too short to hold any
-    /// snapshot within the tolerance of the window's cutoff: nothing is that old, which is not a gap.
+    /// snapshot within the tolerance of the window's mark: nothing is that old, which is not a gap.
     /// </summary>
     public static bool StoreYoungerThan(int daysOfData, int windowDays) => daysOfData < ShortestSpan(windowDays).TotalDays;
 
@@ -61,11 +66,17 @@ public static class GrowthBaselineReach
         Tolerance == TimeSpan.FromDays(1) ? "a day" : string.Create(CultureInfo.InvariantCulture, $"{Tolerance.TotalDays:0.#} days");
 
     /// <summary>
-    /// Why a store old enough to hold a baseline has none for the window: no snapshot lies within the tolerance of the cutoff
-    /// on either side (a gap in the snapshots). "no snapshot lies within a day of 7 days ago".
+    /// Why a store younger than the window has no baseline: "no snapshot is 7+ days older than the newest".
+    /// </summary>
+    public static string NoneThatOldClause(int windowDays) =>
+        string.Create(CultureInfo.InvariantCulture, $"no snapshot is {windowDays}+ days older than the newest");
+
+    /// <summary>
+    /// Why a store old enough to hold a baseline has none for the window: no snapshot lies within the tolerance of the mark
+    /// on either side (a gap in the snapshots). "no snapshot lies within a day of 7 days before the newest".
     /// </summary>
     public static string NoneWithinToleranceClause(int windowDays) =>
-        string.Create(CultureInfo.InvariantCulture, $"no snapshot lies within {ToleranceWords} of {windowDays} days ago");
+        string.Create(CultureInfo.InvariantCulture, $"no snapshot lies within {ToleranceWords} of {windowDays} days before the newest");
 
     /// <summary>
     /// Why an existing baseline snapshot is out of reach of its window, for the history note: the snapshot, how far it sits from the
@@ -76,6 +87,6 @@ public static class GrowthBaselineReach
         if (baselineSnapshot is not { } baseline || Covers(baseline, latestSnapshot, windowDays)) return null;
         var spanDays = (latestSnapshot - baseline).TotalDays;
         return string.Create(CultureInfo.InvariantCulture,
-            $"the snapshot nearest {windowDays} days ago is from {baseline:o}, {spanDays:0.#} days before the latest snapshot and outside the {DescribeRange(windowDays)} a {windowDays}-day figure may span");
+            $"the snapshot nearest {windowDays} days before the newest is from {baseline:o}, {spanDays:0.#} days before the latest snapshot and outside the {DescribeRange(windowDays)} a {windowDays}-day figure may span");
     }
 }

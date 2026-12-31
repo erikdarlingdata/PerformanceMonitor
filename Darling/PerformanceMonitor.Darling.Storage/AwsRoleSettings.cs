@@ -50,9 +50,9 @@ public static class AwsRoleSettings
     public const string ExternalIdNeedsRoleMessage =
         "An external ID needs an AWS role ARN. Set the role, or clear the external ID.";
 
-    /// <summary>A role was given for a target that is not PostgreSQL.</summary>
-    public const string RoleNeedsPostgresMessage =
-        "An AWS role applies only to a PostgreSQL target on Amazon RDS or Aurora.";
+    /// <summary>A role was given for a SQL Server that is known not to be on Amazon RDS.</summary>
+    public const string RoleNeedsRdsMessage =
+        "An AWS role applies only to a target on Amazon RDS or Aurora, and this SQL Server is not on Amazon RDS.";
 
     /// <summary>The role changed while a stored external ID would have stayed with it unseen.</summary>
     public const string RoleChangeNeedsExternalIdMessage =
@@ -150,6 +150,18 @@ public static class AwsRoleSettings
             ?? ValidateExternalId(externalId)
             ?? (externalId is not null && role is null ? ExternalIdNeedsRoleMessage : null);
     }
+
+    /// <summary>
+    /// The refusal of a role on a SQL Server that is known not to be on RDS (#13242): a connect found that it is not, or its host is an Azure
+    /// one. Null for a server nobody has connected to yet, which can be on RDS under any name, and for a host that is an RDS endpoint: what the last
+    /// connect found can be about an older host.
+    /// </summary>
+    /// <param name="isAwsRds">What the last connect to this host found, or null when that is not known.</param>
+    public static string? ValidateTarget(bool isPostgres, string? host, bool? isAwsRds) =>
+        !isPostgres && ((isAwsRds == false && !(host ?? string.Empty).Contains(".rds.amazonaws.com", StringComparison.OrdinalIgnoreCase)
+            && !(host ?? string.Empty).Contains(".rds.cn-", StringComparison.OrdinalIgnoreCase)) || (host ?? string.Empty).Contains(".database.windows.net", StringComparison.OrdinalIgnoreCase))
+            ? RoleNeedsRdsMessage
+            : null;
 
     /// <summary>
     /// True when an edit changes the role to a new one while the target has an external ID stored and the edit sent none: the old ID

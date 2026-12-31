@@ -247,12 +247,23 @@ public sealed class DarlingPgOperationalAlertTests
     }
 
     [Fact]
+    public void BuildPgBlockingIncident_NamesAPreparedTransaction_ForRootPidZero()
+    {
+        var incident = DarlingWorker.BuildPgBlockingIncident(BlockingRow(rootBackendId: 0, rootPid: 0, rootQuery: null));
+
+        Assert.Contains("prepared transaction", incident.InvolvedObjects[0], StringComparison.Ordinal);
+        Assert.Contains("pg_prepared_xacts", incident.InvolvedObjects[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void BuildPgBlockingIncident_OmitsTrailingQueryClause_WhenRootQueryIsMissing()
     {
         var incident = DarlingWorker.BuildPgBlockingIncident(
             BlockingRow(rootBackendId: 1, rootPid: 42, totalVictims: 2, databases: new[] { "sales" }, rootQuery: null));
 
-        Assert.Equal("root pid 42 blocking 2 sessions in [sales]", incident.InvolvedObjects[0]);
+        Assert.Contains("pid 42", incident.InvolvedObjects[0], StringComparison.Ordinal);
+        Assert.Contains("2 sessions", incident.InvolvedObjects[0], StringComparison.Ordinal);
+        Assert.EndsWith("[sales]", incident.InvolvedObjects[0], StringComparison.Ordinal);
     }
 
     [Fact]

@@ -47,7 +47,7 @@ const LOCKING_COLUMNS = [
   { key: "page_lock_wait_ms", label: "Page lock wait", format: "ms", cellClass: heatClass(1) },
   { key: "lock_escalations", label: "Escalations", format: "int" },
   { key: "page_latch_wait_ms", label: "Page latch", format: "ms", cellClass: heatClass(2) },
-  { key: "page_io_latch_wait_ms", label: "Page IO latch", format: "ms", cellClass: heatClass(3) },
+  { key: "page_io_latch_wait_ms", label: "Page I/O latch", format: "ms", cellClass: heatClass(3) },
 ];
 
 const DETAIL_COUNTERS = [
@@ -175,7 +175,7 @@ export const tab = {
       mount(content, [
         renderPanel({
           title: "Locking & Contention",
-          subtitle: choice.db ? "daily collection, database " + choice.db : "daily collection",
+          subtitle: (choice.db ? "daily collection, database " + choice.db : "daily collection") + ". Cumulative since restart, cells shaded by wait time",
           read: "get_object_locking",
           params,
           notCollectedLine: ctx && ctx.postgres ? PG_NOT_COLLECTED : null,
@@ -186,7 +186,7 @@ export const tab = {
             ? "No lock-wait rows recorded for this database. Index and object stats are collected daily."
             : "No lock-wait rows recorded. Index and object stats are collected daily.",
           noteKey: "optimized_locking_note",
-          /* `note` is the read's truncation sentence ("TRUNCATED: more than N indexes ...") when the 200-row cap
+          /* `note` is the read's truncation sentence ("Showing the top N ...") when the 200-row cap
              cuts the list, and a "Complete: ..." sentence otherwise. The page draws it only when the list was cut, so a capped
              page never looks like the whole and a complete one carries no strip (#7690); the MCP reply keeps both. */
           moreNoteKeys: ["separately_monitored_note"],

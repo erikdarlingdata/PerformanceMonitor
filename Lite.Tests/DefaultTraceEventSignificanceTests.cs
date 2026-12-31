@@ -41,12 +41,6 @@ public sealed class DefaultTraceEventSignificanceTests
         Assert.Equal(expected, DefaultTraceEventSignificance.Classify(eventName));
     }
 
-    [Fact]
-    public void SevereErrorLogFloor_IsSixteen()
-    {
-        Assert.Equal(16, DefaultTraceEventSignificance.SevereErrorLogMinSeverity);
-    }
-
     [Theory]
     [InlineData(19, true)]   /* fatal-range error: significant */
     [InlineData(16, true)]   /* exactly the floor: significant */

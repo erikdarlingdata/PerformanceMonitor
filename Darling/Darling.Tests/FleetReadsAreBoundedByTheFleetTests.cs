@@ -631,7 +631,7 @@ GROUP BY server_id";
         await PgMigrations.MigrateAsync(connection, ct);
         await PrepareHypertablesAsync(connectionString!, connection, ct);
 
-        var onePooled = new NpgsqlConnectionStringBuilder(connectionString) { MaxPoolSize = 1, Timeout = 3, Pooling = true }.ConnectionString;
+        var onePooled = new NpgsqlConnectionStringBuilder(connectionString) { MaxPoolSize = 1, Timeout = 15, Pooling = true }.ConnectionString;
         await using var postgres = NpgsqlDataSource.Create(onePooled);
 
         var bodySucceeded = false;
@@ -687,10 +687,7 @@ GROUP BY server_id";
         if (timescale)
         {
             /* No background policy job reshapes the chunks under the plan assertion. */
-            await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-            {
-                await stop.ExecuteNonQueryAsync(ct);
-            }
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
         Assert.SkipUnless(timescale, "TimescaleDB is not available on this store: there are no chunks to exclude.");
 

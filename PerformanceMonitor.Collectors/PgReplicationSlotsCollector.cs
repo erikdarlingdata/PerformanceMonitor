@@ -172,7 +172,7 @@ ORDER BY s.slot_name";
         new CollectorColumn("is_temporary", CollectorColumnType.Boolean),
         new CollectorColumn("two_phase", CollectorColumnType.Boolean),
         /* The single most diagnostic column: reserved = healthy, extended = WAL is being retained
-           BECAUSE of this slot (the disk-fill warning), unreserved = required WAL is already gone,
+           BECAUSE of this slot (the disk-fill warning), unreserved = required WAL goes at the next checkpoint,
            lost = the slot is unusable. */
         new CollectorColumn("wal_status", CollectorColumnType.Varchar),
         /* -1 means "not applicable", which on a stock server is the norm: this column is NULL whenever

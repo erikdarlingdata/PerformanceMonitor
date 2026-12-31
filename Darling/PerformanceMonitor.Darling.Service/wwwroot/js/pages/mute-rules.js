@@ -27,21 +27,24 @@
 
 import { storeHash, storeHeaders, el, mount, showRefusal, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
 import * as api from "../alerts-api.js";
+import { METRIC_NAMES } from "../metric-names.js";
+import { serverNamesForRows } from "../server-names.js";
 
 /** The editable text scope/pattern fields, in form order, with their labels. `reason` and the expiry follow. */
 export const TEXT_FIELDS = [
-  { key: "server_name", label: "Server name (exact)" },
+  { key: "server_name", label: "Server name is" },
   { key: "metric_name", label: "Metric" },
   /* #5654: limits the rule to alerts one external source raised; empty (the default) leaves it unlimited. */
   { key: "external_source", label: "External source (lower case, e.g. nagios)" },
-  { key: "database_pattern", label: "Database (substring)" },
-  { key: "wait_type_pattern", label: "Wait type (substring)" },
-  { key: "query_text_pattern", label: "Query text (substring)" },
-  { key: "job_name_pattern", label: "Job name (substring)" },
-  { key: "client_app_pattern", label: "Client application (substring)" },
+  { key: "database_pattern", label: "Database contains" },
+  { key: "wait_type_pattern", label: "Wait type contains" },
+  { key: "query_text_pattern", label: "Query text contains" },
+  { key: "job_name_pattern", label: "Job name contains" },
+  { key: "client_app_pattern", label: "Client application contains" },
   { key: "reason", label: "Reason" },
 ];
 const EXPIRY = "expires_at_utc";
+const NEW_RULE_LASTS_MS = 24 * 60 * 60 * 1000;
 /* #6231: the optional start; until it passes the rule is stored and listed but mutes nothing (a quiet window set ahead of planned work). */
 const STARTS = "starts_at_utc";
 /* server_id is not a form field: it arrives from an Alert History pre-fill and rides along in the create body, so
@@ -249,6 +252,7 @@ export const createRule = (body) => send("POST", "/api/mute-rules", body);
 const patchRule = (id, body) => send("PATCH", "/api/mute-rules/" + encodeURIComponent(id), body);
 const setEnabled = (id, enabled) => send("PUT", "/api/mute-rules/" + encodeURIComponent(id) + "/enabled", { enabled });
 export const deleteRule = (id) => send("DELETE", "/api/mute-rules/" + encodeURIComponent(id));
+export const purgeExpiredRules = () => send("POST", "/api/mute-rules/purge-expired", {});
 
 /* ─────────────────────────── page ─────────────────────────── */
 
@@ -273,17 +277,20 @@ export async function renderMuteRules(main, query) {
   }
   const session = await api.getSession();
   const canEdit = !!session.can_edit;
-  const newBtn = canEdit ? el("button", { class: "btn primary", type: "button", text: "New rule" }) : null;
+  const newBtn = canEdit ? el("button", { class: "btn primary", type: "button", text: "New Rule" }) : null;
+  const purgeBtn = canEdit ? el("button", { class: "btn", type: "button", text: "Purge Expired", onClick: () => purge() }) : null;
   const headEl = el("div", { class: "page-head" }, [
     el("h2", { text: "Mute Rules" }),
-    el("div", { class: "meta", text: "suppressed alerts are still logged" }),
+    el("div", { class: "meta", text: "Muted alerts are collected and logged, but send no notification.",
+      title: "Digest rules send them to the Daily Digest instead of paging." }),
     el("div", { class: "spacer" }),
+    purgeBtn,
     newBtn,
   ]);
   const formBox = el("div", {});
   const listBox = el("div", {});
   mount(main, [headEl, formBox, listBox]);
-  live = { main, headEl, formBox, listBox, canEdit, rules: [] };
+  live = { main, headEl, formBox, listBox, canEdit, rules: [], nameOf: null };
   if (newBtn) newBtn.addEventListener("click", () => openForm({ mode: "create", values: {} }));
 
   /* A deep link from Alert History opens the create form pre-filled, once per distinct query. */
@@ -300,22 +307,23 @@ export async function renderMuteRules(main, query) {
 }
 
 async function refreshList(state) {
-  const res = await readTool("get_mute_rules", { enabled_only: false });
+  const [res, nameOf] = await Promise.all([readTool("get_mute_rules", { enabled_only: false }), serverNamesForRows()]);
+  state.nameOf = nameOf;
   if (res.kind === "error") return mount(state.listBox, errorStrip(res.message));
   if (res.kind === "empty") {
     state.rules = [];
-    return mount(state.listBox, res.message ? plainEmptyStrip(res, "No mute rules are configured, so no alert is muted.") : emptyStrip("No mute rules are configured."));
+    return mount(state.listBox, res.message ? plainEmptyStrip(res, "No mute rules yet. Add one, or mute an alert in Alert History.") : emptyStrip("No mute rules yet. Add one, or mute an alert in Alert History."));
   }
   state.rules = (res.data && res.data.mute_rules) || [];
   drawList(state);
 }
 
 function drawList(state) {
-  if (!state.rules.length) return mount(state.listBox, emptyStrip("No mute rules are configured."));
+  if (!state.rules.length) return mount(state.listBox, emptyStrip("No mute rules yet. Add one, or mute an alert in Alert History."));
   const head = ["Status", "Scope", "External source", "Reason", "Schedule", "Starts", "Expires", "Created", state.canEdit ? "" : null]
     .filter((h) => h !== null)
     .map((h) => el("th", { text: h }));
-  const rows = state.rules.map((r) => ruleRow(r, state.canEdit));
+  const rows = state.rules.map((r) => ruleRow(r, state));
   /* #8082: #main clips sideways and the page never scrolls, so a bare table with a long Scope or Reason cell runs past the right edge with Expires, Created
      and the action cell out of reach. In a .table-wrap it scrolls inside its own box, as every other grid does. */
   mount(state.listBox, el("div", { class: "table-wrap" }, [
@@ -340,9 +348,17 @@ export function scheduleCell(r) {
   return r.schedule;
 }
 
-function ruleRow(r, canEdit) {
+/* What a rule covers. A rule for one server of a shared name (#14157) also shows that server's address. A rule without a server_id is
+   matched by name and covers every server of that name. */
+function scopeText(r, nameOf) {
+  const summary = r.match_summary || "Every alert";
+  if (r.server_id == null || !r.server_name) return summary;
+  return summary.replace("on " + r.server_name, () => "on " + nameOf.current(r.server_id, r.server_name));
+}
+
+function ruleRow(r, { canEdit, nameOf }) {
   const st = statusOf(r);
-  const scope = (r.match_summary || "Every alert") + (actionOf(r.action) === ACTION_DIGEST ? " (to the daily digest)" : "");
+  const scope = scopeText(r, nameOf) + (actionOf(r.action) === ACTION_DIGEST ? " (to the daily digest)" : "");
   const cells = [
     el("td", {}, [el("span", { class: st === "Enabled" ? "status-cell sev-Healthy" : "paused-badge", text: st })]),
     el("td", { text: scope, title: r.server_id != null ? "server_id " + r.server_id : null }),
@@ -391,9 +407,16 @@ async function toggle(r) {
 }
 
 async function remove(r) {
-  if (!window.confirm("Delete this mute rule permanently?\n\n" + (r.match_summary || "Every alert") + "\n\nPausing keeps the rule; deleting cannot be undone.")) return;
+  if (!window.confirm("Delete this mute rule permanently?\n\n" + scopeText(r, live.nameOf) + "\n\nPausing keeps the rule; deleting cannot be undone.")) return;
   const res = await deleteRule(r.id);
   if (res.kind !== "ok" && res.kind !== "notfound") return notify(res.message, true);
+  await refreshList(live);
+}
+
+async function purge() {
+  if (!window.confirm("Delete every expired mute rule permanently?\n\nDeleting cannot be undone.")) return;
+  const res = await purgeExpiredRules();
+  if (res.kind !== "ok") return notify(res.message, true);
   await refreshList(live);
 }
 
@@ -403,7 +426,20 @@ function openForm(f) {
   form = { errors: {}, banner: null, exists: null, confirmEmpty: false, ...f };
   /* A new rule's schedule zone starts as the browser's; it rides along only when times are filled in (see scheduleOf). */
   if (form.values[RECUR_ZONE] == null) form.values[RECUR_ZONE] = browserZoneOrBlank();
+  /* #12805: a new rule, from a link too, starts with an end so a forgotten mute does not last forever. A cleared box means never. */
+  if (form.mode === "create" && form.values[EXPIRY] == null) {
+    form.defaultEnd = form.values[EXPIRY] = isoToLocalInput(new Date(Date.now() + NEW_RULE_LASTS_MS).toISOString());
+  }
   drawForm();
+}
+
+/** #13395: a repeating rule has no default end, since it could pass before the first window opens. An end the person set stays. */
+function followSchedule() {
+  if (!form.defaultEnd) return;
+  const { input } = form.boxes[EXPIRY];
+  /* A half-typed box reads as "" and sends no input event, so writing to it would blank what was typed. */
+  if (input.validity && input.validity.badInput) return;
+  form.values[EXPIRY] = input.value = scheduleOf(form.values) ? "" : form.defaultEnd;
 }
 
 function drawForm() {
@@ -446,7 +482,7 @@ function formNode() {
   const empty = form.mode === "create" && isEmptyCreate(formToCreateBody(form.values));
   return el("div", { class: "card mute-form" }, [
     el("h3", { text: form.mode === "create" ? "New mute rule" : "Edit mute rule" }),
-    el("div", { class: "meta", text: "Alerts matching ALL filled fields are handled by the action below. Blank fields match anything." }),
+    el("div", { class: "meta", text: "An alert must match every filled field. Blank fields match anything." }),
     form.fromLink ? el("div", { class: "strip notice", role: "note", text: LINK_FILLED_NOTICE }) : null,
     banner,
     exists,
@@ -490,7 +526,7 @@ function actionNode() {
   return el("label", { class: "mute-field" }, [
     el("span", { class: "mute-label", text: "Action" }),
     select,
-    el("span", { class: "meta", text: "Mute records a matching alert as muted and sends nothing. The daily digest holds it back from paging, records it, and lists it in the daily digest. Pair the digest action with a repeating window." }),
+    el("span", { class: "meta", text: "Mute records the alert and sends nothing. Daily digest lists it in the digest instead of paging. Use it with a repeating window." }),
   ]);
 }
 
@@ -504,6 +540,7 @@ function scheduleNode() {
       const now = form.values[RECUR_DAYS].filter((x) => x !== d);
       if (box.checked) now.push(d);
       form.values[RECUR_DAYS] = DAY_NAMES.filter((x) => now.includes(x));
+      followSchedule();
       form.confirmEmpty = false;
     });
     return el("label", { class: "mute-day" }, [box, el("span", { text: " " + d })]);
@@ -520,8 +557,8 @@ function scheduleNode() {
     }
   }
   return el("fieldset", { class: "mute-schedule" }, [
-    el("legend", { text: "Repeats (optional)" }),
-    el("div", { class: "meta", text: "Mute only inside a daily window. Leave the times blank for a one-off rule. With no day ticked, every day counts. A window that ends before it starts crosses midnight and belongs to the day it starts." }),
+    el("legend", { text: "Repeats" }),
+    el("div", { class: "meta", text: "Leave times blank for a one-off rule. No day ticked means every day. A window can cross midnight." }),
     el("div", { class: "mute-days" }, boxes),
     form.errors[RECUR_DAYS] ? refusal(el("span", { class: "mute-rules-field-error", role: "alert", text: form.errors[RECUR_DAYS] })) : null,
     fieldRow(RECUR_START, "From (daily start, HH:mm)", "time"),
@@ -534,6 +571,8 @@ function fieldRow(key, label, type) {
   const input = el("input", { type, class: "mute-input", value: form.values[key] || "", "aria-label": label, "data-field": key });
   input.addEventListener("input", () => {
     form.values[key] = input.value;
+    if (key === EXPIRY) form.defaultEnd = null;
+    else if (SCHEDULE_KEYS.includes(key)) followSchedule();
     form.confirmEmpty = false;
   });
   const row = el("label", { class: "mute-field" }, [
@@ -541,6 +580,10 @@ function fieldRow(key, label, type) {
     input,
     form.errors[key] ? refusal(el("span", { class: "mute-rules-field-error", role: "alert", text: form.errors[key] })) : null,
   ]);
+  if (key === "metric_name") {
+    input.setAttribute("list", "mute-metrics");
+    row.appendChild(el("datalist", { id: "mute-metrics" }, METRIC_NAMES.map((m) => el("option", { value: m }))));
+  }
   if (TIME_BOX_REFUSALS[key]) (form.boxes || (form.boxes = {}))[key] = { input, row, note: null };
   return row;
 }

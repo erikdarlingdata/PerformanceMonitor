@@ -17,6 +17,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
@@ -31,7 +32,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// get_waiting_tasks is Lite-only and surfaces the always-NULL <c>resource_description</c> as Lite does.
 /// </summary>
 [McpServerToolType]
-public sealed class DarlingMcpSessionTools
+public sealed partial class DarlingMcpSessionTools
 {
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
     [DarlingToolAccess(ToolAccess.Read)]
@@ -103,7 +104,7 @@ public sealed class DarlingMcpSessionTools
     private const int DefaultLimit = 25;
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_active_queries"), Description("Active query snapshots in a window ending at as_of: text, wait, CPU, blocking, DOP, tempdb/log. database_name/blocking_only filter IN SQL: total_snapshots is the filtered count; truncated means over limit or the 32 KB budget (budget_truncated). wait_time_ms, dop, granted_query_memory_gb, open_transaction_count: null = zero or not applicable. Head blockers are never stripped (is_head_blocker); blocker_not_shown is not_captured, filtered, or past_page. Empty: no snapshot in the window, or none matching filters; not_collected (unfiltered only): engine can't run it. <<GUIDE>> query_text is a preview by default (query_text_truncated: true), pass full_text for the whole text. Gets active query snapshots captured from sys.dm_exec_requests. Shows what queries were running at each collection point: session ID, query text, wait type, CPU time, elapsed time, blocking info, DOP, and memory grants. Use hours_back to look at a specific time window: critical for finding what was running during a CPU spike or blocking event. EVERY FILTER IS PART OF THE QUERY: database_name, blocking_only and wait_type are applied in SQL before the page is cut, total_snapshots is the count of snapshot rows in the window that pass your filters, snapshots_returned is how many you got, and truncated says the filtered population held more than limit, raise limit or narrow hours_back when it is true (NEWEST CAPTURE FIRST, highest CPU first within a capture; oldest_returned_collection_time / newest_returned_collection_time bound the page). Applied in SQL, so total_snapshots counts the blocking population and truncated is measured against it. HEAD BLOCKERS ARE NEVER STRIPPED: a session another row in the same capture names as its blocker is on the page whatever its text (including a WAITFOR shell holding locks). is_head_blocker marks one that nothing blocks in turn: in a chain, only the top session has it. A victim whose blocker is NOT on the page says why in blocker_not_shown: not_captured (the blocker held no running request at that capture, an idle open transaction is the classic case; get_blocking has its input buffer from the blocked-process report), filtered (your database_name or wait_type filter excluded it), or past_page (it is in the filtered population but beyond limit). When the store did not cover the whole window, effective_start, window_truncated and truncation_note say where its data starts. A row waiting on a page latch (PAGELATCH_ or PAGEIOLATCH_) carries page_latch: page_kind names the fixed allocation and header pages by their page number (file header, PFS, GAM, SGAM, DCM, BCM, boot page) and calls every other page data or index page, which can still be an IAM or system table page; for a data or index page the indexes come from the statement's own stored plan, ranked by the daily index snapshot's page latch waits, with match saying exact (the plan names one index in that database), plan or inferred; an index the snapshot has no row for shows null latch_wait_ms and latch_wait_count. tempdb_current_mb, tran_log_used_mb, and tran_start_time are omitted when zero or null." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_active_queries"), Description("Active query snapshots in a window ending at as_of: text, wait, CPU, blocking, DOP, tempdb/log. database_name/blocking_only filter IN SQL: total_snapshots is the filtered count; truncated means over limit or the 32 KB budget (budget_truncated). wait_time_ms, dop, granted_query_memory_gb, open_transaction_count: null = zero or not applicable. Head blockers are never stripped (is_head_blocker); blocker_not_shown is not_captured, filtered, or past_page. Empty: no snapshot in the window, or none matching filters; not_collected (unfiltered only): engine can't run it. <<GUIDE>> related=true with wait_type answers as the apps' wait drill-down: wait_view.kind is head_blockers (LCK_M_*, rows carry blocked_session_count and blocking_path), waiters (LCK_M_* with no blocking chain, newest first), related or uncapturable (brief waits: every query of the window, sorted by wait_view.sorted_by) or filtered. query_text is a preview by default (query_text_truncated: true), pass full_text for the whole text. Gets active query snapshots captured from sys.dm_exec_requests. Shows what queries were running at each collection point: session ID, query text, wait type, CPU time, elapsed time, blocking info, DOP, and memory grants. Use hours_back to look at a specific time window: critical for finding what was running during a CPU spike or blocking event. EVERY FILTER IS PART OF THE QUERY: database_name, blocking_only and wait_type are applied in SQL before the page is cut, total_snapshots is the count of snapshot rows in the window that pass your filters, snapshots_returned is how many you got, and truncated says the filtered population held more than limit, raise limit or move as_of back when it is true (NEWEST CAPTURE FIRST, highest CPU first within a capture; oldest_returned_collection_time / newest_returned_collection_time bound the page). Applied in SQL, so total_snapshots counts the blocking population and truncated is measured against it. HEAD BLOCKERS ARE NEVER STRIPPED: a session another row in the same capture names as its blocker is on the page whatever its text (including a WAITFOR shell holding locks). is_head_blocker marks one that nothing blocks in turn: in a chain, only the top session has it. A victim whose blocker is NOT on the page says why in blocker_not_shown: not_captured (the blocker held no running request at that capture, an idle open transaction is the classic case; get_blocking has its input buffer from the blocked-process report), filtered (your database_name or wait_type filter excluded it), or past_page (it is in the filtered population but beyond limit). When the store did not cover the whole window, effective_start, window_truncated and truncation_note say where its data starts. snapshot_incomplete (Azure SQL Database, with collection_time, or with snapshots_only for the newest snapshot) says which databases the run behind the snapshot did not read: no row of them is then no proof that nothing ran there. A row waiting on a page latch (PAGELATCH_ or PAGEIOLATCH_) carries page_latch: page_kind names the fixed allocation and header pages by their page number (file header, PFS, GAM, SGAM, DCM, BCM, boot page) and calls every other page data or index page, which can still be an IAM or system table page; for a data or index page the indexes come from the statement's own stored plan, ranked by the daily index snapshot's page latch waits, with match saying exact (the plan names one index in that database), plan or inferred; an index the snapshot has no row for shows null latch_wait_ms and latch_wait_count. tempdb_current_mb, tran_log_used_mb, and tran_start_time are omitted when zero or null." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetActiveQueries(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -118,10 +119,11 @@ public sealed class DarlingMcpSessionTools
         [Description("One snapshot's rows: a collection_time exactly as this tool returned it. hours_back/as_of are then ignored. Not with snapshots_only.")] string? collection_time = null,
         [Description("Return the snapshot times (newest first, with row counts) instead of rows; limit caps them. Default false.")] bool snapshots_only = false,
         [Description(DarlingMcpLongQueryTools.IncludeMonitorDescription)] bool include_monitor = false,
+        [Description("With wait_type: answer as the apps' wait drill-down does, adding wait_view. On a lock wait the head blocker then stays on the page, whatever the filters. Default false.")] bool related = false,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
         GetActiveQueries(postgres, server_name, hours_back, database_name, blocking_only, wait_type, limit,
-            full_text ? null : QueryTextPreviewLength, as_of, logger, cancellationToken, tag, collection_time, snapshots_only, include_monitor, McpResponseBudget.DefaultBytes);
+            full_text ? null : QueryTextPreviewLength, as_of, logger, cancellationToken, tag, collection_time, snapshots_only, include_monitor, McpResponseBudget.DefaultBytes, related);
 
     /// <summary>
     /// get_active_queries under an explicit query-text preview length (#4198). The MCP tool passes
@@ -132,10 +134,10 @@ public sealed class DarlingMcpSessionTools
     internal static Task<string> GetActiveQueries(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? database_name, bool blocking_only, string? waitType,
         int limit, int? queryTextPreviewLength, string? as_of, ILogger? logger = null, CancellationToken cancellationToken = default, string? tag = null,
-        string? collectionTime = null, bool snapshotsOnly = false, bool includeMonitor = false, int? responseByteBudget = McpResponseBudget.DefaultBytes) =>
+        string? collectionTime = null, bool snapshotsOnly = false, bool includeMonitor = false, int? responseByteBudget = McpResponseBudget.DefaultBytes, bool related = false) =>
     #pragma warning restore CA1068
         GetActiveQueries(postgres, server_name, hours_back, DatabaseFilter.One(database_name), blocking_only, waitType,
-            limit, queryTextPreviewLength, as_of, logger, cancellationToken, tag, collectionTime, snapshotsOnly, includeMonitor, responseByteBudget);
+            limit, queryTextPreviewLength, as_of, logger, cancellationToken, tag, collectionTime, snapshotsOnly, includeMonitor, responseByteBudget, related);
 
     /// <summary>
     /// The same read over a SET of databases (#5245). A blank name is <see cref="DatabaseFilter.All"/> and every other name is
@@ -146,7 +148,7 @@ public sealed class DarlingMcpSessionTools
     internal static async Task<string> GetActiveQueries(
         NpgsqlDataSource postgres, string? server_name, int hours_back, DatabaseFilter databases, bool blocking_only, string? waitType,
         int limit, int? queryTextPreviewLength, string? as_of, ILogger? logger = null, CancellationToken cancellationToken = default, string? tag = null,
-        string? collectionTime = null, bool snapshotsOnly = false, bool includeMonitor = false, int? responseByteBudget = McpResponseBudget.DefaultBytes)
+        string? collectionTime = null, bool snapshotsOnly = false, bool includeMonitor = false, int? responseByteBudget = McpResponseBudget.DefaultBytes, bool related = false)
     {
     #pragma warning restore CA1068
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
@@ -188,22 +190,44 @@ public sealed class DarlingMcpSessionTools
                row past the cap so truncation is OBSERVED on the filtered population rather than inferred from
                the page. total_snapshots is the SQL's COUNT(*) OVER () of that same population — the number
                used to be rows.Count of an unfiltered window read, a different population from the rows. */
+            /* #12805: what the apps' wait drill-down shows for this wait. A wait too brief to be caught shows every query of the window. */
+            var waitClass = related && waitFilter != null ? WaitDrillDownHelper.Classify(waitFilter.ToUpperInvariant()) : null;
+            var showsAll = waitClass?.Category is WaitDrillDownHelper.WaitCategory.Correlated or WaitDrillDownHelper.WaitCategory.Uncapturable;
+
             if (snapshotsOnly)
-                return await SnapshotListAsync(postgres, resolved, hours_back, now, limit, databases, blocking_only, waitFilter, tagFilter, filter, includeMonitor, cancellationToken);
+                return await SnapshotListAsync(postgres, resolved, hours_back, now, limit, databases, blocking_only, showsAll ? null : waitFilter, tagFilter, filter, includeMonitor, logger, cancellationToken);
 
             /* #6302: one snapshot is the window (instant less one microsecond, instant]: collection_time is stored to the microsecond
                and the string it was read as carries that, so the window holds that capture alone, and every filter still rides the
                same statement. */
-            var page = await DarlingSessionReader.GetActiveQueriesAsync(
-                postgres, resolved.ServerId, snapshotAt?.AddTicks(-TimeSpan.TicksPerMicrosecond) ?? now.AddHours(-hours_back), snapshotAt ?? now, limit + 1, databases, blocking_only, waitFilter, tagFilter, includeMonitor, cancellationToken);
-            var rows = page.Rows;
+            var from = snapshotAt?.AddTicks(-TimeSpan.TicksPerMicrosecond) ?? now.AddHours(-hours_back);
+            var to = snapshotAt ?? now;
+            var (view, chainCut) = waitClass?.Category == WaitDrillDownHelper.WaitCategory.Chain
+                ? await HeadBlockerViewAsync(postgres, resolved.ServerId, from, to, waitClass, waitFilter!, databases, tagFilter, includeMonitor, cancellationToken)
+                : (null, "");
+            /* #13459: a drill-down that sorts by a figure is cut by it, so the highest rows of the window are the ones kept. */
+            var page = view != null ? null
+                : waitClass != null && waitClass.Category != WaitDrillDownHelper.WaitCategory.Chain
+                    ? await DarlingSessionReader.GetRankedActiveQueriesAsync(
+                        postgres, resolved.ServerId, from, to, DrillDownRowCap, waitClass.SortProperty, databases, blocking_only, showsAll ? null : waitFilter, tagFilter, includeMonitor, cancellationToken)
+                    : await DarlingSessionReader.GetActiveQueriesAsync(
+                        postgres, resolved.ServerId, from, to, waitClass != null ? DrillDownRowCap : limit + 1, databases, blocking_only, waitFilter, tagFilter, includeMonitor, cancellationToken);
+            if (waitClass != null && page != null) view = PageView(waitClass, page, chainCut);
+            var rows = view?.Rows ?? page!.Rows;
 
+            /* #13703: a snapshot that did not read a database is no proof that nothing ran there. */
+            var range = snapshotAt != null ? SnapshotRangeReach.Complete
+                : await SnapshotRangeAsync(postgres, resolved.ServerId, from, to, databases, logger, cancellationToken);
+            var incomplete = snapshotAt == null ? range.Text
+                : await SnapshotIncompleteAsync(postgres, resolved.ServerId, snapshotAt, from, to, databases, includeMonitor, logger, cancellationToken);
             if (snapshotAt != null && rows.Count == 0)
                 return McpHelpers.Status(
-                    "empty",
-                    $"No active query rows on {resolved.DisplayName} at collection_time {snapshotAt.Value:o}"
-                    + (!databases.IsAll || blocking_only || waitFilter != null ? " matched " + DescribeActiveQueryFilters(databases, blocking_only, waitFilter) : "")
-                    + ". Read the snapshot times with snapshots_only." + MonitorLeftOutNote(includeMonitor));
+                    incomplete == null ? "empty" : "unavailable",
+                    (incomplete == null ? "" : incomplete + " ")
+                    + $"No active query rows on {resolved.DisplayName} at collection_time {snapshotAt.Value:o}"
+                    + (!databases.IsAll || blocking_only || (waitFilter != null && !showsAll) ? " matched " + DescribeActiveQueryFilters(databases, blocking_only, showsAll ? null : waitFilter) : "")
+                    + ". Read the snapshot times with snapshots_only." + MonitorLeftOutNote(includeMonitor),
+                    incomplete == null ? null : new { snapshot_incomplete = incomplete });
 
             /* #4966: where the store's coverage of the window starts, in the three keys every window-floor tool writes. An answer
                with rows over a window of 90 minutes or less needs no probe; an empty one is always probed. */
@@ -217,12 +241,22 @@ public sealed class DarlingMcpSessionTools
             {
                 /* A filtered miss is not a collection miss: with the filters in the query, an empty page under
                    database_name, blocking_only or wait_type means the window held no snapshot matching them. */
-                if (!databases.IsAll || blocking_only || waitFilter != null || tagFilter.Active)
+                var narrowed = !databases.IsAll || blocking_only || tagFilter.Active;
+                /* #12805: the drill-down's empty sentence, the apps' own words. */
+                var drillEmpty = waitClass == null || narrowed ? null
+                    : showsAll ? "No query snapshots found in the selected time range."
+                    : $"No query-level data found for {waitFilter} in the selected time range.";
+                if (drillEmpty != null && !showsAll)
                 {
-                    return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status(
-                        "empty",
+                    return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now,
+                        range.EmptyAnswer(drillEmpty, notice.AsHints()), cancellationToken, windowStart, snapshotCollector: "query_snapshots");
+                }
+
+                if (narrowed || (waitFilter != null && !showsAll))
+                {
+                    return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, range.EmptyAnswer(
                         $"No active query snapshots on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} matched "
-                        + DescribeActiveQueryFilters(databases, blocking_only, waitFilter)
+                        + DescribeActiveQueryFilters(databases, blocking_only, showsAll ? null : waitFilter)
                         + (tagFilter.Active ? $" (query tag '{tagFilter.Requested}')" : "")
                         + ". The filters were applied in SQL over the whole window, so unfiltered snapshots may well exist: drop them to see what the window holds."
                         + MonitorLeftOutNote(includeMonitor),
@@ -231,17 +265,22 @@ public sealed class DarlingMcpSessionTools
 
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", cancellationToken)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", (windowStart, now), cancellationToken)
                     /* #10204: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots",
-                        await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", "No active query snapshots found in the requested time range." + MonitorLeftOutNote(includeMonitor), notice.AsHints()), cancellationToken, windowStart, snapshotCollector: "query_snapshots"), cancellationToken);
+                        await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, range.EmptyAnswer(drillEmpty ?? "No active query snapshots found in the requested time range." + MonitorLeftOutNote(includeMonitor), notice.AsHints()), cancellationToken, windowStart, snapshotCollector: "query_snapshots"), cancellationToken);
             }
 
             var truncated = rows.Count > limit;
-            var shown = truncated ? rows.GetRange(0, limit) : rows;
+            if (view != null && (view.Total > rows.Count || chainCut.Length > 0)) truncated = true;
+            var shown = rows.Count > limit ? rows.GetRange(0, limit) : rows;
 
             /* The page's own (capture, session) pairs, so a victim can say whether its blocker made the page. */
-            var onPage = new HashSet<(DateTime, int)>(shown.Select(r => (r.CollectionTime, r.SessionId)));
+            /* #13661: on Azure SQL Database a session id is unique only inside its database, and a blocker is in its victim's. */
+            var perDatabase = shown.Any(r => r.BlockingSessionId > 0) && shown.Select(r => r.DatabaseName).Distinct().Skip(1).Any()
+                && await DarlingEngineCapability.EngineEditionAsync(postgres, resolved.ServerId, cancellationToken) == PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition;
+            (DateTime, int, string) PageKey(DarlingSessionReader.ActiveQueryRow r, int sessionId) => (r.CollectionTime, sessionId, perDatabase ? r.DatabaseName ?? "" : "");
+            var onPage = new HashSet<(DateTime, int, string)>(shown.Select(r => PageKey(r, r.SessionId)));
 
             /* #9055: a page latch wait names its page in wait_resource. The page kind, and the indexes the row's own stored plan touches
                ranked by the daily index snapshot, are read from the store here, for the page's page latch rows only. */
@@ -268,7 +307,7 @@ public sealed class DarlingMcpSessionTools
                 /* #3541 A13: the two blocking disclosures. is_head_blocker is why a WAITFOR row can be here;
                    blocker_not_shown names the ONE reason a victim's blocker is not, or is null when it is. */
                 is_head_blocker = r.IsHeadBlocker && (r.BlockingSessionId <= 0 || r.BlockingSessionId == r.SessionId) ? true : (bool?)null,
-                blocker_not_shown = BlockerNotShown(r, onPage),
+                blocker_not_shown = BlockerNotShown(r, onPage.Contains(PageKey(r, r.BlockingSessionId))),
                 dop = r.Dop > 0 ? r.Dop : (int?)null,
                 parallel_worker_count = r.ParallelWorkerCount > 0 ? r.ParallelWorkerCount : (int?)null,
                 granted_query_memory_gb = r.GrantedQueryMemoryGb > 0 ? r.GrantedQueryMemoryGb : (double?)null,
@@ -306,17 +345,17 @@ public sealed class DarlingMcpSessionTools
                 {
                     database_name = filter,
                     blocking_only,
-                    wait_type = waitFilter,
+                    wait_type = showsAll ? null : waitFilter,
                 },
                 /* The FILTERED population's size, computed in SQL on the same statement as the rows. */
-                total_snapshots = page.PopulationCount,
+                total_snapshots = view?.Total ?? page!.PopulationCount,
                 snapshots_returned = result.Count,
                 truncated,
-                order = "collection_time_desc",
+                order = view == null ? "collection_time_desc" : view.Order,
                 /* #4966: where the page's rows stop describes the window the page covers, so it prints like
                    effective_start (UTC, with the Z), and so does the newest bound (#5015); the rows' own times stay as the store holds them. */
-                oldest_returned_collection_time = McpHelpers.FormatEffectiveStart(shown[^1].CollectionTime),
-                newest_returned_collection_time = McpHelpers.FormatEffectiveStart(shown[0].CollectionTime),
+                oldest_returned_collection_time = McpHelpers.FormatEffectiveStart(shown.Min(r => r.CollectionTime)),
+                newest_returned_collection_time = McpHelpers.FormatEffectiveStart(shown.Max(r => r.CollectionTime)),
                 queries = result
             };
 
@@ -330,7 +369,18 @@ public sealed class DarlingMcpSessionTools
                 appliedFilters["tag"] = sessionTagName;
             }
 
+            if (view != null)
+            {
+                node["wait_view"] = new JsonObject
+                {
+                    ["kind"] = view.Kind,
+                    ["description"] = view.Description,
+                    ["sorted_by"] = view.SortedBy,
+                };
+            }
+
             if (snapshotAt != null) node["collection_time"] = collectionTime!.Trim();
+            if (incomplete != null) node["snapshot_incomplete"] = incomplete;
             if (!notice.WindowTruncated)
             {
                 node.Remove("effective_start");
@@ -346,6 +396,31 @@ public sealed class DarlingMcpSessionTools
                 {
                     foreach (var key in new[] { "request_id", "has_query_plan", "has_live_query_plan", "tempdb_current_mb", "tran_log_used_mb", "tran_start_time" })
                         if (row[key] is null) row.Remove(key);
+                }
+
+                /* #12805: the drill-down's own columns, on its rows only. */
+                var memory = view == null ? null : await DarlingSessionReader.GetDrillDownMemoryAsync(postgres, resolved.ServerId, shown, cancellationToken);
+                for (var i = 0; view != null && i < shown.Count && i < queryRows.Count; i++)
+                {
+                    if (queryRows[i] is not JsonObject drillRow) continue;
+                    var source = shown[i];
+                    if (memory!.TryGetValue((source.CollectionTime, source.SessionId, source.RequestId ?? 0, source.DatabaseName ?? ""), out var grant))
+                    {
+                        foreach (var (key, value) in new[]
+                        {
+                            ("requested_memory_mb", grant.RequestedMb), ("used_memory_mb", grant.UsedMb),
+                            ("max_used_memory_mb", grant.MaxUsedMb), ("tempdb_allocations_mb", grant.TempdbAllocationsMb),
+                        })
+                        {
+                            if (value is > 0) drillRow[key] = value.Value;
+                        }
+                    }
+
+                    if (view.Heads.TryGetValue((source.CollectionTime, source.SessionId, source.DatabaseName ?? ""), out var head))
+                    {
+                        drillRow["blocked_session_count"] = head.BlockedSessionCount;
+                        drillRow["blocking_path"] = head.BlockingPath;
+                    }
                 }
 
                 /* #9055: the page latch answer, in place on the row it describes (the rows are in `shown`'s order). */
@@ -368,24 +443,38 @@ public sealed class DarlingMcpSessionTools
                 return node.ToJsonString(McpHelpers.JsonOptions);
             }
 
+            McpResponseBudget.ReadOnFilter[] splitFilters =
+            [
+                new("database_name", i => shown[i].DatabaseName),
+                /* #13662: with related set, only some wait types open a page of their own. */
+                new("wait_type", i => view == null ? shown[i].WaitType : WaitDrillDownHelper.ListedByItsWait(shown[i].WaitType)),
+                /* blocking_only keeps the waiting rows and their blockers. */
+                new("blocking_only", _ => null, (left, row) => shown[left].BlockingSessionId > 0 && shown[row].BlockingSessionId <= 0 && !shown[row].IsHeadBlocker),
+            ];
+
             return McpResponseBudget.CapArray(
-                node, "queries", "newest capture first", "snapshot rows",
-                _ => "Pass as_of at oldest_returned_collection_time to read on from there, or narrow the page with database_name, wait_type or blocking_only.",
+                node, "queries", view == null ? "newest capture first" : "in the drill-down's order", "snapshot rows",
+                fit => view == null
+                    ? snapshotAt != null
+                        ? "The rows are those of one collection_time, which as_of does not move. " + McpResponseBudget.RestRemedy(fit, shown.Count, null, splitFilters)
+                        : McpResponseBudget.ReadOnRemedy(shown.Select(r => (DateTime?)r.CollectionTime).ToList(), fit, "oldest_returned_collection_time", "snapshot rows",
+                        null, splitFilters)
+                    : McpResponseBudget.RestRemedy(fit, shown.Count, snapshotAt != null ? null : McpResponseBudget.ShorterWindows, splitFilters),
                 budget, "budget_truncated", "budget_note",
                 (kept, count) =>
                 {
                     kept["snapshots_returned"] = count;
                     kept["truncated"] = truncated || count < shown.Count;
-                    kept["oldest_returned_collection_time"] = McpHelpers.FormatEffectiveStart(shown[count - 1].CollectionTime);
-                    kept["newest_returned_collection_time"] = McpHelpers.FormatEffectiveStart(shown[0].CollectionTime);
+                    kept["oldest_returned_collection_time"] = McpHelpers.FormatEffectiveStart(shown.Take(count).Min(r => r.CollectionTime));
+                    kept["newest_returned_collection_time"] = McpHelpers.FormatEffectiveStart(shown.Take(count).Max(r => r.CollectionTime));
 
                     /* A victim whose blocker was cut from the page says past_page, not nothing. */
-                    var keptOnPage = new HashSet<(DateTime, int)>(shown.Take(count).Select(r => (r.CollectionTime, r.SessionId)));
+                    var keptOnPage = new HashSet<(DateTime, int, string)>(shown.Take(count).Select(r => PageKey(r, r.SessionId)));
                     if (kept["queries"] is JsonArray keptRows)
                     {
                         for (var i = 0; i < keptRows.Count && i < shown.Count; i++)
                         {
-                            if (keptRows[i] is JsonObject keptRow) keptRow["blocker_not_shown"] = BlockerNotShown(shown[i], keptOnPage);
+                            if (keptRows[i] is JsonObject keptRow) keptRow["blocker_not_shown"] = BlockerNotShown(shown[i], keptOnPage.Contains(PageKey(shown[i], shown[i].BlockingSessionId)));
                         }
                     }
                 });
@@ -396,45 +485,6 @@ public sealed class DarlingMcpSessionTools
         }
     }
 
-    /// <summary>
-    /// get_active_queries with snapshots_only (#6302): the distinct capture instants in the window, newest first, each with the rows it
-    /// holds under the filters. <paramref name="limit"/> caps the snapshots, asked for one past so truncation is observed.
-    /// </summary>
-    private static async Task<string> SnapshotListAsync(
-        NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, int hoursBack, DateTime now, int limit, DatabaseFilter databases,
-        bool blockingOnly, string? waitFilter, QueryTagFilter? tags, string? databaseEcho, bool includeMonitor, CancellationToken cancellationToken)
-    {
-        var page = await DarlingSessionReader.GetActiveQuerySnapshotsAsync(
-            postgres, resolved.ServerId, now.AddHours(-hoursBack), now, limit + 1, databases, blockingOnly, waitFilter, tags, includeMonitor, cancellationToken);
-        if (page.Snapshots.Count == 0)
-        {
-            if (!databases.IsAll || blockingOnly || waitFilter != null)
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status(
-                    "empty",
-                    $"No active query snapshots on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} matched "
-                    + DescribeActiveQueryFilters(databases, blockingOnly, waitFilter) + "." + MonitorLeftOutNote(includeMonitor)), cancellationToken, now.AddHours(-hoursBack), snapshotCollector: "query_snapshots");
-            return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", cancellationToken)
-                /* #10204: the snapshots_only list answers as the rows read does. */
-                ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", cancellationToken)
-                ?? await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots",
-                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", "No active query snapshots found in the requested time range." + MonitorLeftOutNote(includeMonitor)), cancellationToken, now.AddHours(-hoursBack), snapshotCollector: "query_snapshots"), cancellationToken);
-        }
-
-        var truncated = page.Snapshots.Count > limit;
-        var shown = truncated ? page.Snapshots.GetRange(0, limit) : page.Snapshots;
-        return JsonSerializer.Serialize(new
-        {
-            server = resolved.DisplayName,
-            hours_back = hoursBack,
-            filters_applied = new { database_name = databaseEcho, blocking_only = blockingOnly, wait_type = waitFilter },
-            /* The filtered population's snapshot count, from the same statement as the list. */
-            total_snapshot_times = page.SnapshotCount,
-            truncated,
-            order = "collection_time_desc",
-            snapshots = shown.Select(x => new { collection_time = McpHelpers.FormatUtcInstant(x.CollectionTime), row_count = x.RowCount }).ToList()
-        }, McpHelpers.JsonOptions);
-    }
-
     /// <summary>#7573: said on an empty answer so a quiet server whose only sessions are the monitor's does not read as "nothing was collected".</summary>
     private static string MonitorLeftOutNote(bool includeMonitor) =>
         includeMonitor ? "" : " The monitor's own statements are left out. Pass include_monitor=true to include them.";
@@ -443,7 +493,7 @@ public sealed class DarlingMcpSessionTools
     /// The reason a victim's head blocker is not on the page, or null. Ordered not captured, then filtered, then past the page,
     /// because each later reason presupposes the earlier one did not apply.
     /// </summary>
-    private static string? BlockerNotShown(DarlingSessionReader.ActiveQueryRow row, HashSet<(DateTime, int)> onPage)
+    private static string? BlockerNotShown(DarlingSessionReader.ActiveQueryRow row, bool blockerOnPage)
     {
         if (row.BlockingSessionId <= 0)
             return null;
@@ -451,7 +501,7 @@ public sealed class DarlingMcpSessionTools
             return "not_captured";
         if (!row.BlockerInPopulation)
             return "filtered";
-        return onPage.Contains((row.CollectionTime, row.BlockingSessionId)) ? null : "past_page";
+        return blockerOnPage ? null : "past_page";
     }
 
     /// <summary>
@@ -480,7 +530,7 @@ public sealed class DarlingMcpSessionTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_waiting_tasks"), Description("Gets recently captured waiting tasks (queries that were actively waiting on a resource at collection time) NEWEST CAPTURE FIRST, longest wait first within a capture. Shows session ID, wait type, duration, blocking session, and database. Complements get_wait_stats by showing individual waiting queries rather than aggregated stats. <<GUIDE>> ONE ROW PER SESSION AND WAIT TYPE in each capture: thread_count is the parallel threads rolled into it, and intra_query_parallelism true means some of those threads wait on their own query's other threads (a parallel query's exchange waits), which is not a blocker; blocking_session_id is only ever ANOTHER session. wait_duration_ms, resource_description and blocking_session_id are all the LONGEST-waiting thread's (never a mix), and blocking_session_ids lists every distinct blocker other than the session itself, only when the threads have more than one. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: tasks_returned is how many rows you got, truncated says the window held more than limit, and oldest_returned_collection_time / newest_returned_collection_time bound the page, under newest-first ordering the oldest stamp IS how far back this read reached, and one busy capture can fill the whole page by itself. When truncated is true, follow budget_note if there is one, else raise limit or narrow hours_back. When the store did not cover the whole window, effective_start, window_truncated and truncation_note say where its data starts. For a page latch wait (PAGELATCH_ or PAGEIOLATCH_), the page and the statement are in get_active_queries (wait_resource and page_latch), not here." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_waiting_tasks"), Description("Gets recently captured waiting tasks (queries that were actively waiting on a resource at collection time) NEWEST CAPTURE FIRST, longest wait first within a capture. Shows session ID, wait type, duration, blocking session, and database. Complements get_wait_stats by showing individual waiting queries rather than aggregated stats. <<GUIDE>> ONE ROW PER SESSION AND WAIT TYPE in each capture: thread_count is the parallel threads rolled into it, and intra_query_parallelism true means some of those threads wait on their own query's other threads (a parallel query's exchange waits), which is not a blocker; blocking_session_id is only ever ANOTHER session. wait_duration_ms, resource_description and blocking_session_id are all the LONGEST-waiting thread's (never a mix), and blocking_session_ids lists every distinct blocker other than the session itself, only when the threads have more than one. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: tasks_returned is how many rows you got, truncated says the window held more than limit, and oldest_returned_collection_time / newest_returned_collection_time bound the page, under newest-first ordering the oldest stamp IS how far back this read reached, and one busy capture can fill the whole page by itself. When truncated is true, follow budget_note if there is one, else raise limit or move as_of back. When the store did not cover the whole window, effective_start, window_truncated and truncation_note say where its data starts. For a page latch wait (PAGELATCH_ or PAGEIOLATCH_), the page and the statement are in get_active_queries (wait_resource and page_latch), not here." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetWaitingTasks(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -534,7 +584,7 @@ public sealed class DarlingMcpSessionTools
             if (rows.Count == 0 && !databases.IsAll)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "waiting_tasks", cancellationToken)
                     /* #10250: the collector's newest run recorded a named skip: that is the answer, as get_current_waits_trend gives it. Lite's twin. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "waiting_tasks", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "waiting_tasks", (windowStart, windowEnd), cancellationToken)
                     /* #10250: then a collector with no run ever logged looked at nothing, so the empty answer is unavailable. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "waiting_tasks",
                         await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status(
@@ -545,7 +595,7 @@ public sealed class DarlingMcpSessionTools
                             notice.AsHints()), cancellationToken, windowStart, snapshotCollector: "waiting_tasks"), cancellationToken);
             if (rows.Count == 0)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "waiting_tasks", cancellationToken)
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "waiting_tasks", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "waiting_tasks", (windowStart, windowEnd), cancellationToken)
                     ?? await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "waiting_tasks",
                         await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", "No waiting tasks captured in the specified time range." + MonitorLeftOutNote(includeMonitor), notice.AsHints()), cancellationToken, windowStart, snapshotCollector: "waiting_tasks"), cancellationToken);
 

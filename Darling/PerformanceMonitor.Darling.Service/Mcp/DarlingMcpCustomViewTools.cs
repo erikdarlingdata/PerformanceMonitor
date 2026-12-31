@@ -344,17 +344,17 @@ public sealed class DarlingMcpCustomViewTools
         "field on success. Failures return {status, message}: \"invalid\" for a bad spec or panel, or a " +
         "failed or timed-out query; \"error\" for an internal fault. notice is a partial-window caveat: the " +
         "tier's retention could not cover the window, or the panel's own data starts after the window does, " +
-        "or the row cap truncated the result; absent means the window was served whole. Window ends now: " +
+        "the row cap truncated the result, or hours are left out; absent means no gap. Window ends now: " +
         "'hours' (default 24), unless ISO-8601 'windowStart'+'windowEnd' win. Only 'panel' is required. " +
         "<<GUIDE>> " +
-        "Runs a single composed (v2) panel and returns the DATA it produces, {sql, rows, annotations, notice?} " +
+        "Runs a single composed (v2) panel and returns the DATA it produces, {sql, rows, annotations, bucket_minutes?, notice?} " +
         "(notice is a partial-window caveat: the tier's retention could not cover the window, or the panel's own " +
-        "data starts after the window does, or the row cap truncated the result; absent means the window was " +
-        "served whole. notice also says when a fleet time series on 'auto' was given hour buckets (no server " +
+        "data starts after the window does, the row cap truncated the result, or hours are left out; absent means " +
+        "no gap. notice also says when a fleet time series on 'auto' was given hour buckets (no server " +
         "scope, a window of 12 hours or more, source query_stats or procedure_stats), and that timeBucket " +
         "'minute' gives minute detail; a reply over the response budget keeps the newest rows of a time series, or the first rows of " +
         "any other panel, and says so with budget_truncated true and budget_note naming how to narrow the panel), " +
-        "so a generated view can be checked end-to-end without saving it. This is the SAME compile-and-run the " +
+        "so a generated view can be checked end-to-end without saving it. A time series also carries bucket_minutes, the width of each row's bucket. A ranked list whose values do not add up (averages, extremes, percentiles, most ratios) carries additive: false. This is the SAME compile-and-run the " +
         "web composer's live preview uses: the panel is validated, compiled to catalog-only bound SQL, and " +
         "executed against the collected store under a statement_timeout. The spec is a JSON object " +
         "{\"panel\":{...}, \"variables\":[...], \"values\":{...}, \"server\":\"NAME\"|[\"A\",\"B\"], \"hours\":N} " +

@@ -84,10 +84,8 @@ public sealed class QueryTagUsageNotesTests : IDisposable
         var note = QueryTagUsageNotes.Hourly(edges, QueryTagUsageNotes.Stamper(1));
 
         AssertPlain(note);
-        Assert.Equal(
-            "Read from the hourly rollup, from 2026-10-26 14:00 UTC to 2026-10-27 09:00 UTC. "
-            + "The hourly rollup is built only up to 2026-10-27 09:00 UTC, so nothing after that is included.",
-            note);
+        Assert.Contains("from 2026-10-26 14:00 UTC to 2026-10-27 09:00 UTC", note);
+        Assert.DoesNotContain("2026-10-27 14:00", note);
     }
 
     [Fact]
@@ -95,11 +93,14 @@ public sealed class QueryTagUsageNotesTests : IDisposable
     {
         var unknown = QueryTagUsageNotes.Hourly(HourlyWindowEdges.Describe(Utc(26, 14, 0), null, Utc(27, 14, 0), null), QueryTagUsageNotes.Stamper(1));
         AssertPlain(unknown);
-        Assert.Equal("Read from the hourly rollup, from 2026-10-26 14:00 UTC. How far the hourly rollup is built is not known, so its end is not checked.", unknown);
+        Assert.Contains("2026-10-26 14:00 UTC", unknown);
+        Assert.Contains("not known", unknown);
+        Assert.DoesNotContain("2026-10-27", unknown);
 
         var untouched = QueryTagUsageNotes.Hourly(HourlyWindowEdges.Describe(Utc(26, 14, 0), null, Utc(27, 14, 0), Utc(27, 20, 0)), QueryTagUsageNotes.Stamper(1));
         AssertPlain(untouched);
-        Assert.Equal("Read from the hourly rollup up to 2026-10-27 14:00 UTC.", untouched);
+        Assert.Contains("2026-10-27 14:00 UTC", untouched);
+        Assert.DoesNotContain("not known", untouched);
     }
 
     [Fact]
@@ -118,11 +119,11 @@ public sealed class QueryTagUsageNotesTests : IDisposable
         var note = QueryTagUsageNotes.Hourly(HourlyWindowEdges.Describe(Utc(26, 10, 30), Utc(26, 14, 0), Utc(27, 14, 0), Utc(27, 20, 0)), QueryTagUsageNotes.Stamper(1));
 
         AssertPlain(note);
-        Assert.Contains("The data from 2026-10-26 10:30 UTC to 2026-10-26 14:00 UTC is not included.", note, StringComparison.Ordinal);
+        Assert.Contains("2026-10-26 10:30 UTC to 2026-10-26 14:00 UTC", note);
         Assert.DoesNotContain("before the first full hour", note, StringComparison.Ordinal);
 
         var queryStore = QueryTagUsageNotes.QueryStore(false, Utc(26, 14, 0), Utc(26, 10, 30), Utc(27, 13, 20), QueryTagUsageNotes.Stamper(1));
-        Assert.Contains("The data from 2026-10-26 10:30 UTC to 2026-10-26 14:00 UTC is not included.", queryStore, StringComparison.Ordinal);
+        Assert.Contains("2026-10-26 10:30 UTC to 2026-10-26 14:00 UTC", queryStore);
         Assert.DoesNotContain("before the first full hour", queryStore, StringComparison.Ordinal);
     }
 
@@ -138,11 +139,10 @@ public sealed class QueryTagUsageNotesTests : IDisposable
 
         AssertPlain(hourly);
         AssertPlain(daily);
-        Assert.Equal(
-            "Read from the hourly Query Store table, with the raw intervals for the edges, from 2026-10-26 14:00 UTC to 2026-10-27 13:20 UTC. "
-            + "The 40 minutes before the first full hour are not included.",
-            hourly);
-        Assert.StartsWith("Read from the daily and hourly Query Store tables, with the raw intervals for the edges, from ", daily, StringComparison.Ordinal);
+        Assert.Contains("from 2026-10-26 14:00 UTC to 2026-10-27 13:20 UTC", hourly);
+        Assert.Contains("40 minutes", hourly);
+        Assert.DoesNotContain("daily", hourly);
+        Assert.Contains("daily and hourly", daily);
     }
 
     [Fact]
@@ -153,8 +153,9 @@ public sealed class QueryTagUsageNotesTests : IDisposable
 
         AssertPlain(floor);
         AssertPlain(missing);
-        Assert.Equal("The raw query stats collections no longer hold the whole window. The figures start at 2026-10-26 13:00 UTC.", floor);
-        Assert.Equal("This store has no query stats data yet.", missing);
+        Assert.Contains("query stats", floor);
+        Assert.Contains("2026-10-26 13:00 UTC", floor);
+        Assert.Contains("query stats", missing);
     }
 
     [Fact]

@@ -60,7 +60,7 @@ public sealed partial class PlanForceToolLiveTests
         {
             await PgExecAsync(c.Connection, "UPDATE config.config_monitored_servers SET excluded_databases = ARRAY['SomeOtherDatabase'] WHERE server_id = 7", c.Ct);
 
-            /* The server row's host is a closed port here, so the tool stops at the before-state read; it was not refused as excluded. */
+            /* The server row's host refuses every login here, so the tool stops at the before-state read; it was not refused as excluded. */
             var json = Parse(await c.Tool(force, queryId: 11, planId: 22, dryRun: true));
             Assert.Equal("failed", (string?)json["status"]);
             Assert.Null((string?)json["reason"]);

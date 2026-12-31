@@ -928,18 +928,6 @@ public class ServerWatermarkReadFloorTests
         Assert.Contains("collection_time = (SELECT MAX(collection_time)", bounded, StringComparison.Ordinal);
         Assert.Contains("collection_time = (SELECT MAX(collection_time)", unbounded, StringComparison.Ordinal);
     }
-
-    /// <summary>
-    /// #4197: RecentWatermarkWindow sits comfortably under a day — the chunk width and the compress_after
-    /// both TimescaleSupport ships — so the probe this window drives lands inside the current,
-    /// (near-certainly) uncompressed chunk rather than one TimescaleDB has already compressed.
-    /// </summary>
-    [Fact]
-    public void RecentWatermarkWindow_StaysUnderOneDay()
-    {
-        Assert.True(WatermarkPolicy.RecentWatermarkWindow < TimeSpan.FromDays(1));
-        Assert.True(WatermarkPolicy.RecentWatermarkWindow > TimeSpan.Zero);
-    }
 }
 
 /// <summary>

@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const jsDir = process.argv[process.argv.length - 1];
 
@@ -146,7 +147,7 @@ const all = (node, pred, found = []) => {
   return found;
 };
 const settle = async () => {
-  for (let i = 0; i < 60; i++) await new Promise((r) => setTimeout(r, 0));
+  await turns(60);
 };
 const ctx = { hours: 24, label: "last 24 hours" };
 const MIN = 60000;
@@ -287,7 +288,10 @@ out.unfilteredHeadText = unfilteredPanel ? unfilteredPanel.children[0].textConte
 
 fetches.length = 0;
 util.setQueryWaitFilter("A", "LCK_M_X");
-activeAnswer = () => data({ queries: [{ collection_time: iso(baseMs), session_id: 51, wait_type: "LCK_M_X", query_text: "select 1" }] });
+activeAnswer = () => data({
+  wait_view: { kind: "head_blockers", description: "Lock contention: head blockers.", sorted_by: null },
+  queries: [{ collection_time: iso(baseMs), session_id: 51, wait_type: "LCK_M_X", query_text: "select 1", blocked_session_count: 2, blocking_path: "Head SPID 51 blocking 2 sessions" }],
+});
 const filteredRoot = await buildTab("queries");
 const filteredReads = fetches.filter((f) => f.includes("get_active_queries"));
 out.filteredQuery = filteredReads.length ? new URL(filteredReads[filteredReads.length - 1], "http://x").search : null;
@@ -295,6 +299,7 @@ const filteredPanel = panelOf(filteredRoot, "Active Queries");
 out.filteredHeadText = filteredPanel ? filteredPanel.children[0].textContent : null;
 out.filteredHeadChildOrder = filteredPanel ? filteredPanel.children.map((c) => c.tag + ":" + String(c.className).split(" ")[0]) : [];
 const strips = all(filteredRoot, (n) => String(n.className).includes("wait-filter-strip"));
+out.filteredHeaders = all(filteredPanel, (n) => n.tag === "th").map((n) => n.textContent);
 out.stripCount = strips.length;
 out.stripText = strips[0] ? strips[0].textContent : null;
 const showAll = strips[0] ? all(strips[0], (n) => n.tag === "button")[0] : null;
@@ -315,6 +320,16 @@ const emptyRoot2 = await buildTab("queries");
 out.emptyRowsText = all(panelOf(emptyRoot2, "Active Queries"), (n) => String(n.className).includes("strip empty")).map((n) => n.textContent);
 
 /* A markup wait on the strip and the subtitle stays text. */
+activeAnswer = () => data({
+  truncated: true, order: "wait_time_ms_desc", oldest_returned_collection_time: iso(baseMs), snapshots_returned: 1, total_snapshots: 2,
+  wait_view: { kind: "filtered", description: "Filtered by wait type. Ranked from the 1 rows with the highest wait time of 2.", sorted_by: "wait_time_ms" },
+  queries: [{ collection_time: iso(baseMs), session_id: 51, wait_type: "PAGELATCH_EX", query_text: "select 1" }],
+});
+util.setQueryWaitFilter("A", "PAGELATCH_EX");
+const cutRoot = await buildTab("queries");
+out.cutStripText = all(cutRoot, (n) => String(n.className).includes("wait-filter-strip")).map((n) => n.textContent)[0];
+out.cutPanelText = panelOf(cutRoot, "Active Queries").textContent;
+activeAnswer = () => data({ queries: [] });
 util.setQueryWaitFilter("A", MARKUP);
 const markupRoot = await buildTab("queries");
 const markupStrip = all(markupRoot, (n) => String(n.className).includes("wait-filter-strip"))[0];

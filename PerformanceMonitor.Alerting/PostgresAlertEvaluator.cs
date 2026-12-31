@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
@@ -197,6 +198,41 @@ public static class PostgresAlertEvaluator
     /// <summary>#12274: the title of the notice that closes <see cref="ReplicationLagMetric"/> for a standby.</summary>
     public const string ReplicationLagClearedTitle = ReplicationLagMetric + " Cleared";
 
+    /// <summary>#12875: no member of a Patroni cluster holds a leader role. Critical, one finding per cluster scope.</summary>
+    public const string PatroniNoLeaderMetric = "PostgreSQL Cluster No Leader";
+
+    public const string PatroniNoLeaderClearedTitle = PatroniNoLeaderMetric + " Cleared";
+
+    /// <summary>#12875: a Patroni member is in a failed state or gone from the cluster. Warning, one finding per member.</summary>
+    public const string PatroniMemberDownMetric = "PostgreSQL Cluster Member Down";
+
+    public const string PatroniMemberDownClearedTitle = PatroniMemberDownMetric + " Cleared";
+
+    public const int PatroniNoLeaderBreachSamples = 2;
+    public const int PatroniMemberDownBreachSamples = 5;
+    public const int PatroniClearSamples = 2;
+
+    private const string PatroniPausedText = " Failover is paused, so Patroni will not promote a replica.";
+
+    private static readonly HashSet<string> s_patroniUpStates = new(StringComparer.Ordinal)
+    {
+        "", "running", "streaming", "in archive recovery", "creating replica", "initializing new cluster",
+        "running custom bootstrap script", "starting after custom bootstrap",
+    };
+
+    /// <summary>#12844: clients of a PgBouncer pool wait for a server connection. One finding per pool.</summary>
+    public const string PgBouncerWaitingMetric = "PgBouncer Clients Waiting";
+
+    public const string PgBouncerWaitingClearedTitle = PgBouncerWaitingMetric + " Cleared";
+
+    public const long PgBouncerWaitMicroseconds = 10_000_000;
+
+    /// <summary>Half of PgBouncer's default <c>query_wait_timeout</c>.</summary>
+    public const long PgBouncerCriticalWaitMicroseconds = 60_000_000;
+
+    public const int PgBouncerBreachSamples = 2;
+    public const int PgBouncerClearSamples = 2;
+
     /// <summary>#12274: the bytes bar of the <c>PG_REPLICATION_LAG</c> fact (the slot alert's retained WAL bar, by reference): unreplayed WAL on a standby is WAL its primary keeps.</summary>
     public const long ReplicationLagBytes = PostgresOutagePredictorThresholds.SlotRetainedWalWarningBytes;
 
@@ -220,10 +256,17 @@ public static class PostgresAlertEvaluator
     /// <summary>#12274: the title of the notice that closes <see cref="StorageLowMetric"/> for a volume.</summary>
     public const string StorageLowClearedTitle = StorageLowMetric + " Cleared";
 
-    /// <summary>#12274: the free-space floor, in GB, of an RDS or Aurora volume. It replaces the shared GB knob there because the managed volume is not a disk the operator sized against that knob: 10 GB is
+    /// <summary>#12274: the free-space floor, in GB, of an RDS, Aurora or Azure volume. It replaces the shared GB knob there because the managed volume is not a disk the operator sized against that knob: 10 GB is
     /// the free space at which RDS storage autoscaling itself starts to grow a volume, so an instance that sits under it has not been able to grow (storage autoscaling is off, or the instance is at its maximum) and
     /// is close to a read-only database. It is the only bar for an instance with storage autoscaling on and for Aurora's instance-local storage, neither of which has a fixed size to take a percent of.</summary>
     public const int CloudStorageFloorGb = 10;
+
+    /// <summary>The free-space floor, in GB, of a Cloud SQL disk (#13213). A new instance has 10 GB in all, so the floor of the other clouds would always be met.</summary>
+    public const int CloudSqlStorageFloorGb = 5;
+
+    /// <summary>The percent free at which an Azure server goes read-only. Its warning bar is never under this, so a lower or zero <c>lowDiskThresholdPercent</c> cannot hide it.
+    /// The other read-only point, 5 GiB free, is under <see cref="CloudStorageFloorGb"/>.</summary>
+    public const int AzureReadOnlyFreePercent = 5;
 
     /// <summary>#12274: the title of the notice that closes <see cref="ConnectionSaturationMetric"/> when the count falls under the warning line.</summary>
     public const string ConnectionSaturationClearedTitle = ConnectionSaturationMetric + " Cleared";
@@ -369,7 +412,8 @@ public static class PostgresAlertEvaluator
             ? $"failed {archiver.FailuresSinceLast.ToString("N0", CultureInfo.InvariantCulture)} time(s) since the last snapshot"
             : "has not failed since the last snapshot";
         var body = $"The WAL archiver {failureText}, and {backlogText}.{failedWal} "
-            + "WAL that is not archived stays in pg_wal, which fills the volume and stops the server. Check the archive_command's own output and the destination it writes to.";
+            + "WAL that is not archived stays in pg_wal, which fills the volume and stops the server. Check the archive_command's own output and the destination it writes to. "
+            + PgWalFileText.NeverDelete;
 
         return new Finding(
             WalArchivingMetric,
@@ -534,10 +578,110 @@ public static class PostgresAlertEvaluator
         return findings;
     }
 
+    /// <summary>#12875: one Critical when no member of the newest snapshot is a leader. Empty when the read did not answer.</summary>
+    public static List<Finding> EvaluatePatroniNoLeader(PostgresPatroniRead? read)
+    {
+        if (read is null || read.Status != PostgresReadStatus.Ok
+            || read.Members.Any(m => !m.Gone && m.Role is "leader" or "standby_leader" or "promoted"))
+        {
+            return [];
+        }
+
+        var body = $"No member of cluster {read.Scope} is the leader. Run patronictl list, then check the members' services and logs, and the DCS."
+            + (read.Paused ? PatroniPausedText : "");
+        return [new Finding(PatroniNoLeaderMetric, AlertSeverityLevel.Critical, read.Scope, "no leader", "a leader", body, 0, 1)];
+    }
+
+    /// <summary>#12875: one Warning per member that is in a failed state or gone. Empty when the read did not answer.</summary>
+    public static List<Finding> EvaluatePatroniMemberDown(PostgresPatroniRead? read)
+    {
+        var findings = new List<Finding>();
+        if (read is null || read.Status != PostgresReadStatus.Ok)
+        {
+            return findings;
+        }
+
+        foreach (var member in read.Members)
+        {
+            if (!member.Gone && s_patroniUpStates.Contains(member.State ?? ""))
+            {
+                continue;
+            }
+
+            var seen = member.Gone ? "is no longer listed" : $"is in state '{member.State}'";
+            var body = $"{member.Name} {seen} in cluster {read.Scope}. Run patronictl list, then check the member's service and log, and the DCS."
+                + (read.Paused ? PatroniPausedText : "");
+            findings.Add(new Finding(
+                PatroniMemberDownMetric, AlertSeverityLevel.Warning, member.Name,
+                member.Gone ? "not listed" : member.State!, "running", body, 1, 0));
+        }
+
+        return findings;
+    }
+
+    /// <summary>#12844: the subject of a pool. With more than one address set it names the address, so two pools never share a key.</summary>
+    public static string PgBouncerSubject(string database, string user, string address, bool manyAddresses) =>
+        $"{database} for {user}" + (manyAddresses ? $" on {address}" : "");
+
+    /// <summary>#12844: one finding per pool with a client waiting 10 seconds or more, Critical from 60. Empty when the read did not answer.</summary>
+    public static List<Finding> EvaluatePgBouncerWaiting(PostgresPgBouncerRead? read)
+    {
+        var findings = new List<Finding>();
+        if (read is null || read.Status != PostgresReadStatus.Ok)
+        {
+            return findings;
+        }
+
+        foreach (var pool in read.Pools)
+        {
+            if (pool.ClientsWaiting is not { } waiting || waiting < 1 || pool.MaxWaitUs is not { } waitUs || waitUs < PgBouncerWaitMicroseconds)
+            {
+                continue;
+            }
+
+            var seconds = waitUs / 1_000_000;
+            var clients = string.Create(CultureInfo.InvariantCulture, $"{waiting:N0} {(waiting == 1 ? "client waits" : "clients wait")}");
+            var body = string.Create(CultureInfo.InvariantCulture,
+                $"{clients} for a server connection in pool {pool.Database} for {pool.User}, the longest for {seconds:N0} s.");
+            if (read.ManyAddresses)
+            {
+                body += $" PgBouncer address: {pool.Address}.";
+            }
+
+            if (pool.ServersInUse is { } inUse && pool.PoolSize is { } size)
+            {
+                body += string.Create(CultureInfo.InvariantCulture, $" {inUse:N0} of {size:N0} server connections are in use.");
+            }
+
+            if (pool.SharesPort)
+            {
+                body += " These figures are of one of several PgBouncer processes on this port (so_reuseport).";
+            }
+
+            if (pool.Paused == true)
+            {
+                body += " The database is paused, so no query runs until RESUME.";
+            }
+
+            body += " Look for long transactions that hold connections, or raise pool_size.";
+            findings.Add(new Finding(
+                PgBouncerWaitingMetric,
+                waitUs >= PgBouncerCriticalWaitMicroseconds ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning,
+                PgBouncerSubject(pool.Database, pool.User, pool.Address, read.ManyAddresses),
+                string.Create(CultureInfo.InvariantCulture, $"{waiting:N0} waiting, longest {seconds:N0} s"),
+                string.Create(CultureInfo.InvariantCulture, $"{PgBouncerWaitMicroseconds / 1_000_000} s"),
+                body,
+                seconds,
+                PgBouncerWaitMicroseconds / 1_000_000));
+        }
+
+        return findings;
+    }
+
     /// <summary>
     /// #12274: one finding per volume under the Low Disk bars (<see cref="PostgresStorageBars"/>), after the excluded-volumes list.
     /// Low when free percent or free GB is under its bar. A volume with no percent (RDS autoscaling, Aurora local storage) is
-    /// judged on GB alone. RDS and Aurora use <see cref="CloudStorageFloorGb"/>.
+    /// judged on GB alone. RDS, Aurora and Azure use <see cref="CloudStorageFloorGb"/>, Cloud SQL <see cref="CloudSqlStorageFloorGb"/>, and Azure also <see cref="AzureReadOnlyFreePercent"/>.
     /// </summary>
     public static List<Finding> EvaluateStorage(PostgresStorageRead? read, PostgresStorageBars bars)
     {
@@ -554,15 +698,18 @@ public static class PostgresAlertEvaluator
                 continue;
             }
 
-            var cloud = volume.Source is PostgresStorageSources.Rds or PostgresStorageSources.AuroraLocal;
+            var azure = volume.Source == PostgresStorageSources.Azure;
+            var cloudSql = volume.Source == PostgresStorageSources.CloudSql;
+            var cloud = azure || cloudSql || volume.Source is PostgresStorageSources.Rds or PostgresStorageSources.AuroraLocal;
             var freeGb = volume.FreeBytes / 1024.0 / 1024.0 / 1024.0;
             /* A managed volume's warning bar is the fixed floor, but a critical GB bar set above it must still page: the bar is the larger of the two, and a managed volume at or under the critical
                bars is low whether or not it is under the warning bar, so Critical never needs Warning first (#12314). */
-            var gbBar = cloud ? Math.Max(CloudStorageFloorGb, bars.CriticalGb) : bars.WarningGb;
-            var percentBar = bars.WarningPercent;
+            var gbBar = cloud ? Math.Max(cloudSql ? CloudSqlStorageFloorGb : CloudStorageFloorGb, bars.CriticalGb) : bars.WarningGb;
+            var percentBar = azure ? Math.Max(AzureReadOnlyFreePercent, bars.WarningPercent) : bars.WarningPercent;
             var critical = (volume.FreePercent is { } cp && bars.CriticalPercent > 0 && cp <= bars.CriticalPercent)
                 || (bars.CriticalGb > 0 && freeGb <= bars.CriticalGb);
-            var low = (volume.FreePercent is { } p && percentBar > 0 && p < percentBar) || (gbBar > 0 && freeGb < gbBar) || (cloud && critical);
+            var low = (volume.FreePercent is { } p && percentBar > 0 && p < percentBar) || (gbBar > 0 && freeGb < gbBar) || (cloud && critical)
+                || (azure && volume.FreePercent <= AzureReadOnlyFreePercent);
             if (!low)
             {
                 continue;
@@ -580,15 +727,21 @@ public static class PostgresAlertEvaluator
                     "This is the instance's local storage, the temporary space sorts, hash spills and temporary tables use, not the cluster volume, which grows by itself. Running out of it fails the queries that spill, and can restart the instance. ",
                 PostgresStorageSources.Rds =>
                     "An RDS instance that runs out of storage goes read-only. ",
+                PostgresStorageSources.Azure =>
+                    "An Azure server goes read-only at 95 percent used or under 5 GiB free, whichever comes first. ",
+                PostgresStorageSources.CloudSql =>
+                    "Cloud SQL adds storage by itself when automatic storage increase is on. When it is off, or its limit is reached, an instance that runs out of storage is stopped and goes offline. ",
                 _ => "A PostgreSQL volume that fills stops writes and can crash the server when it is the WAL volume. ",
             };
+            /* Only a self-hosted server lets a person reach the files. */
+            var byHand = volume.Source == PostgresStorageSources.HostStats ? " " + PgWalFileText.NeverDelete : "";
             findings.Add(new Finding(
                 StorageLowMetric,
                 critical ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning,
                 volume.Volume,
                 valueText,
                 thresholdText,
-                what + $"{valueText}, under the {thresholdText} bar on each of the newest samples. Find what is growing (the largest tables and indexes, WAL held by a slot or a failing archiver, temporary files) or add space.",
+                what + $"{valueText}, under the {thresholdText} bar on each of the newest samples. Find what is growing (the largest tables and indexes, WAL held by a slot or a failing archiver, temporary files) or add space." + byHand,
                 volume.FreePercent ?? freeGb,
                 volume.FreePercent is null ? gbBar : percentBar));
         }
@@ -977,7 +1130,7 @@ public static class PostgresAlertEvaluator
             return null;
         }
 
-        /* Grading. A terminal state has already failed. An inactive slot over the byte line and still
+        /* Grading. A lost slot has failed, and an unreserved one fails at the next checkpoint. An inactive slot over the byte line and still
            growing is the disk-fill emergency — unbounded by default, so nothing will stop it. Anything
            else over the line is a warning. */
         var severity = terminal || (!slot.IsActive && growing && overBytes)
@@ -991,8 +1144,8 @@ public static class PostgresAlertEvaluator
         {
             "lost" => $"Slot [{slot.SlotName}] is LOST. The WAL its consumer needs is gone and the slot "
                     + "cannot resume. It has to be recreated, and its consumer resynchronised.",
-            "unreserved" => $"Slot [{slot.SlotName}] is UNRESERVED. Required WAL has already been removed. "
-                          + "Its consumer will fail on next connect.",
+            "unreserved" => $"Slot [{slot.SlotName}] is UNRESERVED. The WAL its consumer needs is due for removal "
+                          + "at the next checkpoint. A consumer that catches up before then can go on.",
             _ when severity == AlertSeverityLevel.Critical =>
                 $"Slot [{slot.SlotName}] is inactive and still accumulating: {gb:N1} GB retained, "
                 + $"up {growthGb:N1} GB. WAL retention is unbounded by default "
@@ -1012,7 +1165,7 @@ public static class PostgresAlertEvaluator
                 ? $"wal_status = {slot.WalStatus} on [{slot.SlotName}]"
                 : string.Create(CultureInfo.InvariantCulture, $"{gb:N1} GB retained by [{slot.SlotName}]"),
             terminal
-                ? "any (wal_status lost/unreserved is a failure that has already happened)"
+                ? "any (wal_status lost: the WAL is gone, unreserved: due for removal at the next checkpoint)"
                 : string.Create(CultureInfo.InvariantCulture,
                     $"{SlotRetainedWalWarningBytes / 1024.0 / 1024.0 / 1024.0:N0} GB retained"),
             body,

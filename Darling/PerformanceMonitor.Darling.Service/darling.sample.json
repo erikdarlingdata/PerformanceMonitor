@@ -172,11 +172,20 @@
       // reference is written, and only to the server that pairs with this entry and connects the same way.
       "hypotheticalIndexUsername": "",
       "hypotheticalIndexEncryptedPassword": "",
+      // PgBouncer, PostgreSQL only (#12844): the PgBouncer consoles in front of this server, at most 5, as
+      // "host", "host:port" or "[ipv6]:port", comma separated. The port is 6432 when left out. An address belongs to one
+      // server. The login needs stats_users in PgBouncer. The password is an env:NAME or file:/path reference only.
+      // pgBouncerEncryptMode is Optional, Mandatory or Strict. Strict always checks the certificate, and blank follows this entry.
+      // These four apply on every start. Take them all out to stop reading PgBouncer.
+      "pgBouncer": "",
+      "pgBouncerUsername": "",
+      "pgBouncerEncryptedPassword": "",
+      "pgBouncerEncryptMode": "",
       "excludedDatabases": [ "StageDb" ]
     }
   ],
 
-  // Which AWS roles the web and MCP may set for an Amazon RDS or Aurora PostgreSQL target. An entry is an
+  // Which AWS roles the web and MCP may set for an Amazon RDS or Aurora target. An entry is an
   // IAM role ARN (matched exactly) or a 12-digit AWS account id (every role in that account, in the aws partition; write
   // "aws-cn:123456789012" or "aws-us-gov:123456789012" for an account in the China or GovCloud partition). The service
   // assumes a saved role only if it is listed here, or a server in the "servers" list above names it in
@@ -185,10 +194,11 @@
   // Example: [ "arn:aws:iam::123456789012:role/darling-monitor", "123456789012" ]
   "allowedAwsRoles": [],
 
-  // Azure Monitor (#12299): how the service signs in to read CPU and memory for an Azure Database for PostgreSQL flexible server,
+  // Azure Monitor (#12299): how the service signs in to read Azure's metrics and events for an Azure SQL or Azure PostgreSQL server,
   // and which Azure subscriptions a server's "azureResourceId" may name. A server's resource id (/subscriptions/{guid}/resourceGroups/{group}/
   // providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}) is set per server from the web, MCP or "azureResourceId" in "servers"; its server
-  // name must be the first label of the host, which must end .postgres.database.azure.com. An id saved from the web or MCP is refused unless
+  // name must be the first label of the host, which must end .postgres.database.azure.com. For Azure SQL the id ends
+  // Microsoft.Sql/servers/{name} or Microsoft.Sql/managedInstances/{name}, and the host ends .database.windows.net. An id saved from the web or MCP is refused unless
   // its subscription is listed in "allowedAzureSubscriptions" (a server in the "servers" list above is listed by its own id). The desktop viewer
   // cannot read this list, so it stores an id as typed, and the service reads Azure only for a listed subscription.
   // "credential": "chain" (default: environment, workload identity, then managed identity), "managedIdentity" (optional "clientId" for a
@@ -197,6 +207,15 @@
   "azureMonitor": {
     "credential": "chain",
     "allowedAzureSubscriptions": []
+  },
+
+  // Google Cloud (#13213): how the service signs in to read CPU, memory, storage and operations for Cloud SQL and AlloyDB for PostgreSQL,
+  // and which projects a server's "googleResourceName" may name. The name is projects/{project}/instances/{instance} for Cloud SQL, or
+  // projects/{project}/locations/{region}/clusters/{cluster}/instances/{instance} for AlloyDB. Set it per server from the web, MCP or
+  // "googleResourceName" in "servers" (a server listed there also lists its project). "credentialFile" is the full path of a Google
+  // credential file. Leave it out on a Google virtual machine, where the default service account is used. Read at start.
+  "googleCloud": {
+    "allowedProjects": []
   },
 
   // Capture execution plans (default true). A query_stats plan is stored ONCE per distinct plan in
@@ -275,7 +294,7 @@
     // Instance Restarted and Memory Dumps: alert when the instance start time moves later, and when a new memory dump file appears. Default true. The file seeds a new store only.
     "instanceRestartedEnabled": true,
     "memoryDumpsEnabled": true,
-    // Severe Error: alert on a new error_reported event of severity 20 or higher, or error 823 / 824, from the system_health session. Default false. The file seeds a new store only.
+    // Severe Error: alert on a new error_reported event of severity 20 or higher, or error 823 / 824, from the system_health session, and on a new severity 19 error from the default trace. Default false. The file seeds a new store only.
     "severeErrorEnabled": false,
     // Wait Pile-up: alert when one wait type holds at least waitPileupWarningRequests active requests (Critical at waitPileupCriticalRequests) in every
     // active query snapshot of the last waitPileupWindowMinutes (3 to 60). Lock waits are left to the Blocking alert. Default false, 10, 20, 5. The file seeds a new store only.
@@ -289,6 +308,9 @@
     // The file seeds a new store only.
     "reportFailureEnabled": false,
     "reportFailureLookbackMinutes": 60,
+    // Agent Alert Fired: alert when an enabled SQL Server Agent alert fired since the last agent_alerts capture (every 15 minutes), whether or not it
+    // tells an operator. Default false. The file seeds a new store only.
+    "agentAlertFiredEnabled": false,
     "cpuThresholdPercent": 80,
     "cpuMode": "total", // "total" (SQL + other processes) or "sql" (SQL process only)
     // Blocking pages on blocked WAIT TIME, not on one event. "blockingCountThreshold" (default 3) pages when

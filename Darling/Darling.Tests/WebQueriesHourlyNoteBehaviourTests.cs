@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -28,7 +29,7 @@ public sealed class WebQueriesHourlyNoteBehaviourTests
 
     private static string[] NotesOf(string source, string title) => Run(source, null, title).Notes;
 
-    private static (string[] Notes, int Points) Run(string source, string? queryStoreReply, string title)
+    private static (string[] Notes, JsonElement Chart, string Text) Run(string source, string? queryStoreReply, string title)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-queries-hourly-note-harness.mjs"));
@@ -44,7 +45,7 @@ public sealed class WebQueriesHourlyNoteBehaviourTests
         catch (Win32Exception)
         {
             Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
-            return ([], 0);
+            return ([], default, "");
         }
 
         using (proc)
@@ -66,9 +67,25 @@ public sealed class WebQueriesHourlyNoteBehaviourTests
             var notes = panels[0].GetProperty("notes").EnumerateArray().Select(n => n.GetString()!).ToArray();
             var charts = doc.RootElement.GetProperty("charts").EnumerateArray()
                 .Where(c => c.GetProperty("title").GetString() == title).ToArray();
-            Assert.Single(charts);
-            return (notes, charts[0].GetProperty("points").GetInt32());
+            /* A reply without a rate draws its words in place of the chart. */
+            Assert.Equal(queryStoreReply == "qs-partial-unrated" ? 0 : 1, charts.Length);
+            return (notes, charts.Length == 0 ? default : charts[0].Clone(), panels[0].GetProperty("text").GetString()!);
         }
+    }
+
+    /// <summary>#13189: the three duration charts draw total duration per second of clock time, so the legend, the axis and the tooltip say ms/sec.</summary>
+    [Theory]
+    [InlineData("Query Duration Trend")]
+    [InlineData("Procedure Duration Trend")]
+    [InlineData("Query Store Duration Trend")]
+    public void DurationTrend_NamesTheRateItDraws_AndKeepsItInMsPerSecond(string title)
+    {
+        var chart = Run("raw", null, title).Chart;
+
+        Assert.Equal("Duration (ms/sec)", Assert.Single(chart.GetProperty("labels").EnumerateArray()).GetString());
+        Assert.Equal("1,362 ms/sec", chart.GetProperty("tick").GetString());
+        Assert.Equal("0.4 ms/sec", chart.GetProperty("smallTick").GetString());
+        Assert.Equal("1,362 ms/sec", chart.GetProperty("tooltip").GetString());
     }
 
     [Theory]
@@ -102,19 +119,44 @@ public sealed class WebQueriesHourlyNoteBehaviourTests
     {
         // The reply it really gets: source "rollup+raw" (never "hourly"), a bucket sentence, bucket_minutes null. It reads the newest
         // hours from the raw rows and names its seam itself, so the hourly sentence would be false there.
-        var (notes, points) = Run("raw", null, "Query Store Duration Trend");
+        var (notes, chart, text) = Run("raw", null, "Query Store Duration Trend");
+        // #13189: the panel hands its reply to the caption, and these points state no interval end.
+        Assert.Contains("one point per collection", text);
 
-        Assert.Equal(3, points);
+        Assert.Equal(3, chart.GetProperty("points").GetInt32());
         Assert.DoesNotContain(notes, n => n.Contains(Trail));
+    }
+
+    /// <summary>#13950: the panel draws the answer's words for a partial point, also when no point has a rate, and nothing when only the hour that just ended is one.</summary>
+    [Theory]
+    [InlineData("qs-partial", true)]
+    [InlineData("qs-partial-unrated", true)]
+    [InlineData("qs-partial-newest", false)]
+    public void QueryStoreDurationTrend_SaysThatAPointWasReadInPart_ButNotForAnHourThatJustEnded(string reply, bool said)
+    {
+        Assert.Equal(said, Run("raw", reply, "Query Store Duration Trend").Text.Contains("1 point was read in part.", StringComparison.Ordinal));
+    }
+
+    /// <summary>#13975: each point the caption counts has a ring and one more tooltip line. A partial point that ended after the note's end has neither, and so has every point of a reply without the note.</summary>
+    [Theory]
+    [InlineData("qs-rings", new[] { 1, 3 }, new[] { 1, 2, 1, 2, 1 })]
+    [InlineData("qs-rings-no-note", new int[0], new[] { 1, 1, 1, 1, 1 })]
+    public void QueryStoreDurationTrend_RingsThePointsReadInPart_AndNamesThemOnHover(string reply, int[] ringed, int[] tooltipRows)
+    {
+        var chart = Run("raw", reply, "Query Store Duration Trend").Chart;
+
+        Assert.Equal(tooltipRows.Length, chart.GetProperty("tooltipRows").GetArrayLength());
+        Assert.Equal(ringed, chart.GetProperty("ringed").EnumerateArray().Select(n => n.GetInt32()));
+        Assert.Equal(tooltipRows, chart.GetProperty("tooltipRows").EnumerateArray().Select(n => n.GetInt32()));
     }
 
     [Fact]
     public void QueryStoreDurationTrend_DoesNotOptIntoTheNote_EvenForAReplyThatSaysHourly()
     {
         // The panel names no noteKind, so even a reply whose source is "hourly" and that states a width draws no sentence under it.
-        var (notes, points) = Run("raw", "qs-hourly", "Query Store Duration Trend");
+        var (notes, chart, _) = Run("raw", "qs-hourly", "Query Store Duration Trend");
 
-        Assert.Equal(3, points);
+        Assert.Equal(3, chart.GetProperty("points").GetInt32());
         Assert.Empty(notes);
     }
 }

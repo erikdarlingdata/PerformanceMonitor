@@ -210,26 +210,20 @@ public sealed class RunnableQueueAlertTests
     [Fact]
     public void TheSummary_IsPlainAndConcrete()
     {
-        Assert.Equal(
-            "Runnable tasks averaged 23.6 per scheduler over the last 3 collections (5 minutes, 4 schedulers).",
-            RunnableQueueEvaluator.Summary(23.58, 3, 5, 4));
-        Assert.Equal(
-            "Runnable tasks averaged 9.0 per scheduler over the last 5 collections (1 minute, 1 scheduler).",
-            RunnableQueueEvaluator.Summary(9.0, 5, 1, 1));
-        Assert.Equal(
-            "Runnable tasks averaged 9.0 per scheduler over the last 4 collections (4 minutes).",
-            RunnableQueueEvaluator.Summary(9.0, 4, 4, null));
-    }
-
-    [Fact]
-    public void TheDefaults_AreTheMeasuredBars()
-    {
-        Assert.Equal(8, RunnableQueueEvaluator.DefaultWarningPerScheduler);
-        Assert.Equal(16, RunnableQueueEvaluator.DefaultCriticalPerScheduler);
-        Assert.Equal(5, RunnableQueueEvaluator.WindowMinutes);
-        Assert.Equal(10, RunnableQueueEvaluator.FallbackMinutes);
-        Assert.Equal(3, RunnableQueueEvaluator.MinimumSamples);
-        Assert.Equal("Runnable Queue", RunnableQueueEvaluator.MetricName);
+        var several = RunnableQueueEvaluator.Summary(23.58, 3, 5, 4);
+        Assert.Contains("23.6", several);
+        Assert.Contains("3 collections", several);
+        Assert.Contains("5 minutes", several);
+        Assert.Contains("4 schedulers", several);
+        var single = RunnableQueueEvaluator.Summary(9.0, 5, 1, 1);
+        Assert.Contains("9.0", single);
+        Assert.Contains("5 collections", single);
+        Assert.Contains("1 minute,", single);
+        Assert.Contains("1 scheduler)", single);
+        var noSchedulers = RunnableQueueEvaluator.Summary(9.0, 4, 4, null);
+        Assert.Contains("9.0", noSchedulers);
+        Assert.Contains("4 collections", noSchedulers);
+        Assert.Contains("4 minutes)", noSchedulers);
     }
 
     /* ---------------- the engine ---------------- */

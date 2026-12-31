@@ -4,6 +4,7 @@
    Only the DOM is a stand-in. The fake wrap clamps scrollTop to its content like a browser box does: the content is
    `rowHeight` per body row, the box is `boxHeight` tall. */
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const rowHeight = 30;
 const boxHeight = 300;
@@ -200,16 +201,16 @@ const scenarios = {
       { sweep_id: "1", swept_at: new Date(Date.now() - 10 * 60000).toISOString() },
       { sweep_id: "2", swept_at: new Date(Date.now() - 40 * 60000).toISOString() },
     ].map((x) => ({ ...x, instruments_alive: true, alerts_enabled: true, servers_reported: 1, servers_expected: 1, report: {} }));
-    const held = []; let hold = false;
+    const held = []; let hold = null; // the start of the paths whose answers wait
     globalThis.fetch = (path) => {
       const body = path === "/api/sweeps/latest" ? sweeps[0]
         : path.startsWith("/api/sweeps/") ? sweeps.find((x) => path.endsWith("/" + x.sweep_id))
         : path.startsWith("/api/sweeps?") ? { sweeps }
         : { status: "empty", message: "none" };
       const reply = { ok: true, status: 200, text: async () => JSON.stringify(body) };
-      return hold ? new Promise((resolve) => held.push(() => resolve(reply))) : Promise.resolve(reply);
+      return hold !== null && path.startsWith(hold) ? new Promise((resolve) => held.push(() => resolve(reply))) : Promise.resolve(reply);
     };
-    const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); };
+    const flush = async () => { await turns(20); };
     const detailText = () => {
       const found = [];
       const walk = (n) => n.children.forEach((c) => { if (c.tag === "h3" && c.textContent.startsWith("Sweep at")) found.push(c.textContent); walk(c); });
@@ -220,9 +221,9 @@ const scenarios = {
     await renderSweeps(page, { poll: false }); await flush();
     out.firstIsLatest = detailText() === "Sweep at " + localTime(sweeps[0].swept_at);
 
-    hold = true;
+    hold = "/";
     renderSweeps(page, { poll: true }); // the poll: its detail read is built for "latest" at once
-    hold = false;
+    hold = null;
     const rowB = page.querySelectorAll(".sweep-row")[1];
     rowB.fire("click"); // the reader picks sweep B on the page on screen
     held.forEach((release) => release());
@@ -230,6 +231,16 @@ const scenarios = {
     const rows = page.querySelectorAll(".sweep-row");
     out.detailIsB = detailText() === "Sweep at " + localTime(sweeps[1].swept_at);
     out.activeIsB = rows.length === 2 && !rows[0].className.includes("active") && rows[1].className.includes("active");
+
+    held.length = 0;
+    hold = "/api/sweeps/";
+    rows[0].fire("click"); // the reader picks A, then B before A's answer is in
+    hold = null;
+    rows[1].fire("click");
+    await flush();
+    held.forEach((release) => release());
+    await flush();
+    out.lateAnswerIsDropped = detailText() === "Sweep at " + localTime(sweeps[1].swept_at);
   },
   /* #7393: the shipped FinOps page (pages/finops.js) on its Locking & Contention tab over stubbed reads. A poll builds the next page while
      the old one stays on screen, so the page on screen must keep its signal, its reads and its Escape key for as long as it is on screen;
@@ -254,7 +265,7 @@ const scenarios = {
         if (signal) signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
       });
     };
-    const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); };
+    const flush = async () => { await turns(20); };
     const sigOf = (prefix, n = 0) => calls.filter((c) => c.u.startsWith(prefix))[n].signal;
     const find = (pred, node = page, acc = []) => { if (pred(node)) acc.push(node); node.children.forEach((c) => find(pred, c, acc)); return acc; };
     const pane = () => page.querySelectorAll(".locking-detail")[0];

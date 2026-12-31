@@ -232,6 +232,50 @@ public sealed class ViewerFleetScreenWalkFixesTests : IDisposable
         Assert.Equal(2, cleared.TotalServers);
     }
 
+    /// <summary>#13911, #13925: a part still being read, or one that could not be read, can hold an overdue backup, so nobody can say that all
+    /// servers are healthy.</summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void Rollup_WithAPartStillBeingReadOrNotRead_DoesNotClaimAllHealthy(bool stillReading, bool notRead)
+    {
+        var cards = new List<ServerSummaryItem> { Healthy("prod-a", 1) };
+        var rollup = OverviewCardView.BuildRollup(cards, new FleetTotals(), registeredCount: 1, search: null);
+
+        Assert.True(OverviewCardView.ShowsAllClear(rollup));
+        Assert.False(OverviewCardView.ShowsAllClear(rollup, stillReading, notRead));
+        Assert.DoesNotContain("healthy", OverviewCardView.CountText(cards, shown: 0, attentionOnly: true, search: null, stillReading, notRead), StringComparison.Ordinal);
+    }
+
+    /// <summary>#13925: a server whose own read failed has no card, so the healthy cards that are left do not speak for the fleet.</summary>
+    [Fact]
+    public void AttentionLine_WithAnEnabledServerThatHasNoCard_DoesNotClaimAllHealthy()
+    {
+        var cards = new List<ServerSummaryItem> { Healthy("prod-a", 1), Healthy("prod-b", 2) };
+        string? Line(int enabled) => OverviewCardView.CountText(cards, shown: 0, attentionOnly: true, search: null,
+            notRead: OverviewCardView.NotAllRead(partNotRead: false, cards.Count, enabled));
+
+        Assert.Contains("healthy", Line(enabled: 2), StringComparison.Ordinal);
+        Assert.DoesNotContain("healthy", Line(enabled: 3), StringComparison.Ordinal);
+    }
+
+    /// <summary>#13994: an enabled server without a card may be one the search is for, so the healthy matches do not make an all-clear.
+    /// The page says that a server is missing. With a card for every enabled server the matches are an all-clear.</summary>
+    [Theory]
+    [InlineData("prod", 1)]
+    [InlineData("-", 2)]
+    public void Rollup_WithASearchAndAnEnabledServerThatHasNoCard_DoesNotClaimAllHealthy(string search, int matches)
+    {
+        var cards = new List<ServerSummaryItem> { Healthy("prod-a", 1), Healthy("test-b", 2) };
+        FleetRollup Rollup(int enabled) => OverviewCardView.BuildRollup(cards, new FleetTotals(), registeredCount: enabled, search);
+
+        Assert.Equal(matches, Rollup(enabled: 3).TotalServers);
+        Assert.True(OverviewCardView.ShowsAllClear(Rollup(enabled: 2)));
+        Assert.False(OverviewCardView.ShowsAllClear(Rollup(enabled: 3)));
+        Assert.Equal("", Rollup(enabled: 2).UnknownStatusText);
+        Assert.NotEqual("", Rollup(enabled: 3).UnknownStatusText);
+    }
+
     [Fact]
     public void Rollup_WithNothingRegistered_StaysHidden()
     {

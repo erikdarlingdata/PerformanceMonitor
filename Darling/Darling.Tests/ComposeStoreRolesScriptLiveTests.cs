@@ -35,16 +35,16 @@ namespace Darling.Tests;
 /// <see cref="ComposeStoreRolesLiveTests"/>, continued: the bring-your-own <c>provision-roles.sql</c> run by psql. Its helpers stay on that class.
 ///
 /// <para>#10584: these tests were one class with the rest of <see cref="ComposeStoreRolesLiveTests"/>, and a class runs
-/// whole on one CI test leg. Each test boots and migrates its own cluster (about 7 to 17 s), so the class outlasted a leg.
-/// Split by test, the packer spreads the parts over legs. Each test keeps its own cluster, since it changes roles,
-/// grants and server settings that the next test must not see.</para>
+/// whole on one CI test leg. Split by test, the packer spreads the parts over legs. Each test keeps its own cluster, since it
+/// changes roles, grants and server settings that the next test must not see. It starts from a copy of the class's
+/// <see cref="PreparedCluster"/>, which is initialized and migrated once.</para>
 ///
 /// <para><b>#1776 own-store</b>: each test boots its own cluster, so neither races the shared store. In the
 /// <c>darling-config-env</c> collection for the same reason as <see cref="ComposeStoreRolesLiveTests"/>: every test
 /// here publishes the process-wide compose-store verdict.</para>
 /// </summary>
 [Collection("darling-config-env")]
-public sealed class ComposeStoreRolesScriptLiveTests
+public sealed class ComposeStoreRolesScriptLiveTests(PreparedCluster prepared) : IClassFixture<PreparedCluster>
 {
     [Fact]
     public async Task TheBringYourOwnScript_GivesTheSettingsLoginsExactlyTheManagedGrants_Gated()
@@ -59,7 +59,7 @@ public sealed class ComposeStoreRolesScriptLiveTests
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
             var ct = timeout.Token;
-            var owner = await BootMigratedAsync(cluster, ct);
+            var owner = await prepared.BootMigratedAsync(cluster, runtimeRoot, ct);
 
             /* The shipped script, as an operator runs it, with the three placeholders filled in. Npgsql sends text to
                the server and does not understand psql's meta-commands (the \set lines that save, set and restore
@@ -157,7 +157,7 @@ public sealed class ComposeStoreRolesScriptLiveTests
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
             var ct = timeout.Token;
-            var owner = await BootMigratedAsync(cluster, ct);
+            var owner = await prepared.BootMigratedAsync(cluster, runtimeRoot, ct);
 
             await ExecAsync(owner, "CREATE ROLE viewer LOGIN NOSUPERUSER PASSWORD 'PlantedViewer4746'", ct);
             const string HashSql = "SELECT rolpassword FROM pg_catalog.pg_authid WHERE rolname = 'viewer'";
@@ -202,7 +202,7 @@ public sealed class ComposeStoreRolesScriptLiveTests
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
             var ct = timeout.Token;
-            var owner = await BootMigratedAsync(cluster, ct);
+            var owner = await prepared.BootMigratedAsync(cluster, runtimeRoot, ct);
             const string PasswordCountSql =
                 "SELECT count(*) FROM pg_catalog.pg_authid WHERE rolname IN ('admin', 'viewer', 'web', 'mcp') AND rolpassword IS NOT NULL";
 
@@ -263,7 +263,7 @@ public sealed class ComposeStoreRolesScriptLiveTests
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
             var ct = timeout.Token;
-            var owner = await BootMigratedAsync(cluster, ct);
+            var owner = await prepared.BootMigratedAsync(cluster, runtimeRoot, ct);
 
             /* The two empty schemas get the run past the store guard (#10737), which refuses a database with neither. The
                tables are still missing, so the grants that name one fail as before. */
@@ -309,7 +309,7 @@ public sealed class ComposeStoreRolesScriptLiveTests
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
             var ct = timeout.Token;
-            var owner = await BootMigratedAsync(cluster, ct);
+            var owner = await prepared.BootMigratedAsync(cluster, runtimeRoot, ct);
             await ExecAsync(owner, "ALTER SYSTEM SET log_min_error_statement = 'error'", ct);
             await ExecAsync(owner, "SELECT pg_reload_conf()", ct);
             await ExecAsync(owner, "CREATE ROLE viewer LOGIN NOSUPERUSER PASSWORD 'PlantedViewerR1'", ct);

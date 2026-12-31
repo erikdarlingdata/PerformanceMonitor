@@ -154,7 +154,7 @@ public sealed class RemainingEmptyReadsToolTests : IClassFixture<SharedDuckDbFix
     }
 
     [Fact]
-    public async Task MuteRules_NoneConfigured_SaysNothingIsSuppressedAnywhere()
+    public async Task MuteRules_NoneConfigured_SaysSo_AndPointsAtTheAlertSettings()
     {
         var service = new MuteRuleService(new InMemoryMuteRuleStore(), new AppLoggerAdapter<MuteRuleService>());
 
@@ -163,12 +163,14 @@ public sealed class RemainingEmptyReadsToolTests : IClassFixture<SharedDuckDbFix
         Assert.Equal("empty", root.GetProperty("status").GetString());
         var text = root.GetProperty("message").GetString()!;
         Assert.Contains("No mute rules are configured", text, StringComparison.Ordinal);
+        /* #13742: only the rules were read, so the answer points at the settings, where an alert type can be off. */
+        Assert.Contains("get_alert_settings", text, StringComparison.Ordinal);
         Assert.Equal(0, root.GetProperty("hints").GetProperty("configured_count").GetInt32());
     }
 
     /// <summary>
     /// The state the bare array could never express: rules exist, somebody meant them, and every one has
-    /// lapsed. Nothing is being suppressed either way — which is why both branches are "empty" — but a
+    /// lapsed. No mute rule holds back an alert either way — which is why both branches are "empty" — but a
     /// caller auditing why a server looks quiet needs to know the rules are there.
     /// </summary>
     [Fact]

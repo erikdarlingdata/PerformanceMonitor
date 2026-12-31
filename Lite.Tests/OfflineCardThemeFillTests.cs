@@ -134,7 +134,7 @@ public sealed class OfflineCardThemeFillTests
     private static Sample SampleCard(FrameworkElement host, RenderTargetBitmap pixels, FrameworkElement card, ServerSummaryItem item)
     {
         var border = Descendants<Border>(card).First(b => b.GetType().Name == "OverviewCardBorder");
-        var status = Descendants<TextBlock>(card).First(t => t.Text == item.StatusDisplay);
+        var status = Descendants<TextBlock>(card).First(t => t.Text == item.StatusLine);
         var lastCollectLabel = Descendants<TextBlock>(card).First(t => t.Text == "Last Collect:");
         var lastCollect = Descendants<TextBlock>(card).First(t => t.Parent == lastCollectLabel.Parent && Grid.GetRow(t) == Grid.GetRow(lastCollectLabel) && Grid.GetColumn(t) == 2);
         var memory = Descendants<TextBlock>(card).First(t => t.Text == "Memory:");
@@ -159,7 +159,7 @@ public sealed class OfflineCardThemeFillTests
     {
         var (offline, healthy, background) = Rendered(theme);
 
-        Assert.Equal("Offline", offline.StatusText);
+        Assert.StartsWith("Offline", offline.StatusText, StringComparison.Ordinal);
         Assert.EndsWith("(stopped)", offline.LastCollectText, StringComparison.Ordinal);
 
         /* The fill: the card background, the same as a healthy card's, beside every row sampled. */

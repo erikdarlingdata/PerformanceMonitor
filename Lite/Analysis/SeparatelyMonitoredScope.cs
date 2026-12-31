@@ -18,13 +18,15 @@ namespace PerformanceMonitorLite.Analysis;
 internal static class SeparatelyMonitoredScope
 {
     /// <summary>
-    /// The note for a master target's Blocking and Deadlocks lists: the shared sentence when the server's separately monitored
+    /// The note for a master target's blocking and deadlock lists and charts: the shared sentence when the server's separately monitored
     /// list is non-empty, otherwise null (a SQL Server target, or a master with no sibling database targets).
+    /// A read limited to one <paramref name="database"/> has the note only when that database is in the list.
     /// </summary>
-    public static string? ListNote(int serverId)
+    public static string? ListNote(int serverId, string? database = null)
     {
         var list = AnalysisService.ResolveSeparatelyMonitoredDatabases(serverId);
         if (list == null || list.Count == 0) return null;
+        if (database != null && !list.Contains(database, StringComparer.OrdinalIgnoreCase)) return null;
         return PerformanceMonitor.Alerting.AzureMasterScope.SeparatelyMonitoredListNote;
     }
 

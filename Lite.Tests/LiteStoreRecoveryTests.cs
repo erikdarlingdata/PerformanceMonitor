@@ -79,7 +79,12 @@ public sealed class LiteStoreRecoveryTests : IDisposable
 
     private async Task<DuckDbInitializer> OpenStoreAsync()
     {
-        var duckDb = new DuckDbInitializer(_dbPath, _logger) { FileDeleteRetryDelay = TimeSpan.FromMilliseconds(20) };
+        var duckDb = new DuckDbInitializer(_dbPath, _logger)
+        {
+            FileDeleteRetryDelay = TimeSpan.FromMilliseconds(20),
+            /* The store lock is shared by the whole process, so with no wait a class running beside this one makes the trim cycle skip. */
+            TrimLockWaitForTests = TimeSpan.FromSeconds(30)
+        };
         _initializers.Add(duckDb);
         await duckDb.InitializeAsync();
         return duckDb;

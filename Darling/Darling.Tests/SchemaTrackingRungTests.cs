@@ -40,7 +40,7 @@ public sealed class SchemaTrackingRungTests
 
     private static async Task<(ScratchPostgres Scratch, NpgsqlConnection Connection)> OpenMigratedAsync(CancellationToken ct)
     {
-        var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);

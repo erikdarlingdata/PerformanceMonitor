@@ -271,6 +271,24 @@ public sealed class ThresholdOverrideTagScopeTests
         });
     }
 
+    /// <summary>#13139: the tag names read never waits for the connection of the scope read: on a pool of one the view still names the tag.</summary>
+    [Fact]
+    public async Task OnAPoolOfOneConnection_TheServerViewNamesTheTag()
+    {
+        await RunAsync(async (_, connection, _, ct) =>
+        {
+            await ExecAsync(connection, "INSERT INTO config.config_threshold_overrides (scope_tag_id, threshold_key, value, set_by) VALUES (1, 'cpu.threshold_percent', 85, 'erik')", ct);
+            await ExecAsync(connection, "INSERT INTO config.config_alert_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING", ct);
+            await ExecAsync(connection, "INSERT INTO config.config_notification (id) VALUES (1) ON CONFLICT (id) DO NOTHING", ct);
+            await using var one = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(_scratchConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 15 }.ConnectionString);
+
+            var view = JsonNode.Parse(await DarlingMcpAlertTools.GetAlertSettings(one, "srv-7", ct))!["server_view"];
+
+            var cpu = view?["thresholds"]?.AsArray().First(n => n!["key"]!.GetValue<string>() == "cpu.threshold_percent");
+            Assert.Equal("Production", cpu?["tag"]?.GetValue<string>());
+        });
+    }
+
     [Fact]
     public async Task ListShowsTagRowsWithTheirTagName()
     {
@@ -297,7 +315,7 @@ public sealed class ThresholdOverrideTagScopeTests
         var baseConnectionString = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the threshold override live tests.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var store = new NpgsqlConnection(scratch.ConnectionString);
         await store.OpenAsync(ct);
         await PgMigrations.MigrateAsync(store, ct);
@@ -335,14 +353,16 @@ public sealed class ThresholdOverrideTagScopeTests
         Assert.Equal("3", await ScalarAsync(store, "SELECT count(*) FROM config.config_threshold_overrides", ct));
     }
 
-    private static async Task RunAsync(Func<NpgsqlDataSource, NpgsqlConnection, InvestigationRequestStore, CancellationToken, Task> body)
+    private string _scratchConnectionString = string.Empty;
+
+    private async Task RunAsync(Func<NpgsqlDataSource, NpgsqlConnection, InvestigationRequestStore, CancellationToken, Task> body)
     {
         var baseConnectionString = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
             "Set DARLING_TEST_PG to a Postgres connection string to run the threshold override live tests.");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
@@ -354,6 +374,7 @@ public sealed class ThresholdOverrideTagScopeTests
         await ExecAsync(connection, "INSERT INTO config.server_tag_map (server_id, tag_id) VALUES (7, 2), (8, 1), (9, 4)", ct);
 
         var builder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath };
+        _scratchConnectionString = builder.ConnectionString;
         await using var dataSource = NpgsqlDataSource.Create(builder.ConnectionString);
         var store = new InvestigationRequestStore(dataSource, 30, () => new DateTime(2026, 10, 29, 12, 0, 0, DateTimeKind.Utc));
         await body(dataSource, connection, store, ct);

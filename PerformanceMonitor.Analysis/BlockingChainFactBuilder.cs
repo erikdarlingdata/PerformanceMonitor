@@ -74,7 +74,7 @@ internal static class BlockingChainFactBuilder
         var gap = EffectiveEpisodeGap(collectionIntervalMinutes);
         var numbers = new Dictionary<ReconstructedChain, int>(ReferenceEqualityComparer.Instance);
         var next = 0;
-        foreach (var apex in chains.GroupBy(c => (c.ApexSpid, c.ApexEcid)))
+        foreach (var apex in chains.GroupBy(c => (c.ApexSpid, c.ApexEcid, c.SessionScope)))
         {
             DateTime? last = null;
             var current = 0;
@@ -172,15 +172,15 @@ internal static class BlockingChainFactBuilder
         int collectionIntervalMinutes)
     {
         // The reconstruction's own session key, spid plus ecid: two parallel workers of one spid are two sessions.
-        var members = new HashSet<(int Spid, int Ecid)>();
+        var members = new HashSet<(int Spid, int Ecid, string Scope)>();
         DateTime? first = null, last = null;
         foreach (var c in chains.Where(c => episodes[c] == episodes[chain]))
         {
-            members.Add((c.ApexSpid, c.ApexEcid));
+            members.Add((c.ApexSpid, c.ApexEcid, c.SessionScope));
             foreach (var level in c.Levels)
             {
-                members.Add((level.BlockingSpid, level.BlockingEcid));
-                members.Add((level.BlockedSpid, level.BlockedEcid));
+                members.Add((level.BlockingSpid, level.BlockingEcid, level.SessionScope));
+                members.Add((level.BlockedSpid, level.BlockedEcid, level.SessionScope));
                 if (first is null || level.EventTime < first) first = level.EventTime;
                 if (last is null || level.EventTime > last) last = level.EventTime;
             }
@@ -190,7 +190,7 @@ internal static class BlockingChainFactBuilder
         DateTime? newest = null;
         foreach (var row in rows)
         {
-            if (members.Contains((row.BlockingSpid, row.BlockingEcid)) && members.Contains((row.BlockedSpid, row.BlockedEcid))
+            if (members.Contains((row.BlockingSpid, row.BlockingEcid, row.SessionScope)) && members.Contains((row.BlockedSpid, row.BlockedEcid, row.SessionScope))
                 && row.EventTime >= first && row.EventTime <= until
                 && (newest is null || row.EventTime > newest))
                 newest = row.EventTime;

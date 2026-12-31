@@ -21,6 +21,10 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebCollectorRunHistoryTests
 {
+    private static readonly System.Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
     private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
@@ -56,7 +60,7 @@ public sealed class WebCollectorRunHistoryTests
     [Fact]
     public void AnUnpickedTab_ReadsTheLogForTheWindow_WithNoCollectorFilter()
     {
-        var r = RunHarness();
+        var r = Run();
         var before = r.GetProperty("before");
 
         Assert.Equal(1, before.GetArrayLength());
@@ -68,7 +72,7 @@ public sealed class WebCollectorRunHistoryTests
     [Fact]
     public void ClickingACollectorRow_ReadsThatCollectorsLog_OverSevenDays_AndShowsTheChip()
     {
-        var r = RunHarness();
+        var r = Run();
         var click = r.GetProperty("afterClick");
 
         Assert.Equal(1, click.GetArrayLength());
@@ -80,7 +84,7 @@ public sealed class WebCollectorRunHistoryTests
     [Fact]
     public void ThePick_SurvivesARebuildOfTheTab()
     {
-        var r = RunHarness();
+        var r = Run();
         var rebuilt = r.GetProperty("afterRebuild");
 
         Assert.Equal(1, rebuilt.GetArrayLength());
@@ -92,7 +96,7 @@ public sealed class WebCollectorRunHistoryTests
     [Fact]
     public void TheChip_ClearsThePick_AndTheLogReturnsToTheWindow()
     {
-        var cleared = RunHarness().GetProperty("afterClear");
+        var cleared = Run().GetProperty("afterClear");
 
         Assert.Equal(1, cleared.GetArrayLength());
         Assert.False(cleared[0].TryGetProperty("collector_name", out _));
@@ -102,7 +106,7 @@ public sealed class WebCollectorRunHistoryTests
     [Fact]
     public void ASecondPick_AbortsTheFirstRead_AndTheNewestStaysLive()
     {
-        var picks = RunHarness().GetProperty("pickSignals");
+        var picks = Run().GetProperty("pickSignals");
 
         Assert.Equal(2, picks.GetArrayLength());
         Assert.Equal("query_store", picks[0].GetProperty("collector").GetString());
@@ -114,7 +118,7 @@ public sealed class WebCollectorRunHistoryTests
     [Fact]
     public void EnterOnAFocusedRow_PicksIt_AndASelectionClickDoesNot()
     {
-        var r = RunHarness();
+        var r = Run();
 
         Assert.Equal("query_store", Assert.Single(r.GetProperty("enterPick").EnumerateArray()).GetString());
         Assert.True(r.GetProperty("prevented").GetBoolean());
@@ -126,7 +130,7 @@ public sealed class WebCollectorRunHistoryTests
     [Fact]
     public void TheChip_SpansTheFullRow()
     {
-        var chip = RunHarness().GetProperty("chipStyle")[0];
+        var chip = Run().GetProperty("chipStyle")[0];
 
         Assert.Equal("1 / -1", chip[0].GetString());
         Assert.Equal("start", chip[1].GetString());
@@ -138,7 +142,7 @@ public sealed class WebCollectorRunHistoryTests
     [Fact]
     public void TheFailuresButton_SendsTheStatusOnTheRead_AndShowsOnlyWhatThatReadReturned()
     {
-        var f = RunHarness().GetProperty("statusFlow");
+        var f = Run().GetProperty("statusFlow");
 
         var unfiltered = f.GetProperty("unfiltered");
         Assert.False(Assert.Single(unfiltered.GetProperty("reads").EnumerateArray()).TryGetProperty("status", out _));
@@ -155,7 +159,7 @@ public sealed class WebCollectorRunHistoryTests
     [Fact]
     public void TheStatusPick_SurvivesARebuild_TheSelectReachesOtherStatuses_AndAllRunsClearsIt()
     {
-        var f = RunHarness().GetProperty("statusFlow");
+        var f = Run().GetProperty("statusFlow");
 
         Assert.Equal("ERROR", Assert.Single(f.GetProperty("afterStatusRebuild").EnumerateArray()).GetProperty("status").GetString());
         Assert.Equal("SKIPPED", Assert.Single(f.GetProperty("selectReads").EnumerateArray()).GetProperty("status").GetString());

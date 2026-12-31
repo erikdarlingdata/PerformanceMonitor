@@ -22,7 +22,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebPgPolishTests
 {
-    private static JsonElement Run()
+    private static readonly Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-pg-polish-harness.mjs"));
@@ -47,6 +51,23 @@ public sealed class WebPgPolishTests
             Assert.True(proc.ExitCode == 0, "the polish harness failed: " + error.Result);
             return JsonDocument.Parse(output.Split('\n')[0]).RootElement.Clone();
         }
+    }
+
+    [Fact]
+    public void ACloudPanelOnRds_GivesTheReasonAwsWasNotAsked_OverRowsToo()
+    {
+        var r = Run();
+
+        Assert.Equal("Events after the last read are not here yet: AWS refused.", r.GetProperty("cloudStopped").GetString());
+        Assert.Equal("Events after the last read are not here yet: Azure refused.", r.GetProperty("cloudStoppedOnAzure").GetString());
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("cloudReading").ValueKind);
+        Assert.Equal("AWS refused.", r.GetProperty("cloudMaintenance").GetString());
+        Assert.Equal("The role lacks it.", r.GetProperty("cloudMaintenanceRefused").GetString());
+        Assert.DoesNotContain("pending_maintenance", r.GetProperty("cloudMaintenanceFailed").GetString(), StringComparison.Ordinal);
+        Assert.All(r.GetProperty("cloudRefusedRange").EnumerateArray(), note =>
+            Assert.EndsWith(" so nothing was watched. The last run in this range read nothing: AWS refused.", note.GetString(), StringComparison.Ordinal));
+        /* #13345: no short note shows a collector's internal name. */
+        Assert.All(r.GetProperty("cloudShortNotes").EnumerateArray(), note => Assert.DoesNotContain("_", note.GetString(), StringComparison.Ordinal));
     }
 
     [Fact]
@@ -109,5 +130,18 @@ public sealed class WebPgPolishTests
         Assert.Contains("14", noCounters, StringComparison.Ordinal);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("someFigures").ValueKind);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("noRows").ValueKind);
+    }
+
+    /// <summary>#13399: a count is whole, a ratio keeps its decimals, and a note that only repeats the subtitle is not drawn.</summary>
+    [Fact]
+    public void CountsAreWhole_AndARepeatedClusterNoteIsNotDrawn()
+    {
+        var r = Run();
+        Assert.Matches(@"^1\D?200$", r.GetProperty("distinct")[0].GetString()!);
+        Assert.Contains("25", r.GetProperty("distinct")[1].GetString()!, StringComparison.Ordinal);
+        Assert.Equal("12", r.GetProperty("signals")[0].GetString());
+        Assert.Contains("4", r.GetProperty("signals")[1].GetString()!, StringComparison.Ordinal);
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("repeatedNote").ValueKind);
+        Assert.Equal("raw", r.GetProperty("emptyNote").GetString());
     }
 }

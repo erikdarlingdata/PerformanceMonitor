@@ -236,6 +236,12 @@ FROM generate_series(0, 6) AS n", connection))
             await InsertKeysAsync(connection, t1, 1, PgWaitSamplingCollector.SamplerTallyCap, 10, sampledMs: 30000, ct);
             await InsertAsync(connection, CapServerId, CapServerName, t1, "Lock", "relation", 1, 20, ct, replace: true);
             await InsertAsync(connection, CapServerId, CapServerName, t1, "IO", "DataFileRead", Returning, 200, ct);
+            /* One instrument wrote both collections: a change of instrument would start the window at the second one (#13412). */
+            await using (var extension = new NpgsqlCommand("UPDATE pg_wait_sampling SET sampled_ms = NULL WHERE server_id = $1", connection))
+            {
+                extension.Parameters.AddWithValue(CapServerId);
+                await extension.ExecuteNonQueryAsync(ct);
+            }
 
             /* At the cap: not counted in full. Its 200 are the base and nothing moved, so it is absent from the tool read and the fact. */
             var atCap = await ReadAllAsync();

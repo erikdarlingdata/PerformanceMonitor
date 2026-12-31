@@ -76,6 +76,13 @@ public static class BlockingPageRule
         return new Decision(gate.Fire, gate.Active, gate.Watermark, keptMark, keptCountMark);
     }
 
+    /// <summary>True when a wait of 15 seconds or more, or one at the wait bar, is newer than the marks of the last page.</summary>
+    internal static bool HasNewWait(int newestLongWaitStamp, int longWaitMark, int newestCountWaitStamp, int countWaitMark)
+    {
+        int tolerance = (int)NewEventAdvance.TotalSeconds;
+        return newestLongWaitStamp > longWaitMark + tolerance || newestCountWaitStamp > countWaitMark + tolerance;
+    }
+
     /* Seconds since 2020 fit the watermark's integer column past 2080. */
     private static readonly DateTime LongWaitStampEpoch = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
 
@@ -204,25 +211,26 @@ public static class BlockingPageRule
     /// <summary>
     /// The longest blocking chain among the events of one window, in blocked sessions stacked behind a root
     /// (A blocks B is 1, A blocks B blocks C is 2). A pair naming the same session twice is a self-wait and is skipped,
-    /// and a loop stops at the first session seen twice. Zero when there are no usable pairs.
+    /// and a loop stops at the first session seen twice. Zero when there are no usable pairs. Sessions of two scopes
+    /// (<see cref="BlockedProcessAlertRow.SessionScope"/>) are never the same session.
     /// </summary>
-    public static int LongestChain(IEnumerable<(int Blocked, int Blocking)> pairs)
+    public static int LongestChain(IEnumerable<(string Scope, int Blocked, int Blocking)> pairs)
     {
-        var blockerOf = new Dictionary<int, int>();
-        foreach (var (blocked, blocking) in pairs)
+        var blockerOf = new Dictionary<(string Scope, int Session), (string Scope, int Session)>();
+        foreach (var (scope, blocked, blocking) in pairs)
         {
             if (blocked != blocking)
             {
-                blockerOf.TryAdd(blocked, blocking);
+                blockerOf.TryAdd((scope, blocked), (scope, blocking));
             }
         }
 
         int best = 0;
         foreach (var start in blockerOf.Keys)
         {
-            var seen = new HashSet<int> { start };
+            var seen = new HashSet<(string Scope, int Session)> { start };
             int length = 0;
-            int current = start;
+            var current = start;
             while (blockerOf.TryGetValue(current, out var blocker) && seen.Add(blocker))
             {
                 length++;

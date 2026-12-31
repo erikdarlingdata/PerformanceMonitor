@@ -168,6 +168,33 @@ public sealed class ProcedureStatsModulePhaseTests
         Assert.Contains(query.Parameters, p => p.Name == "@o0" && (string?)p.Value == "usp_Orders");
     }
 
+    /// <summary>#13608: on a case-sensitive server two modules or two databases can differ by case alone. Each is looked up and keeps its own date.</summary>
+    [Fact]
+    public async Task ModulesThatDifferOnlyByCase_AreEachLookedUp_AndKeepTheirOwnDate()
+    {
+        var upper = s_modified.AddDays(1);
+        var otherDatabase = s_modified.AddDays(2);
+        var asked = 0;
+        var provider = new CountingProvider(() => ++asked == 1
+            ? Answer(("dbo", "usp_Orders", s_modified), ("dbo", "USP_ORDERS", upper))
+            : Answer(("dbo", "usp_Orders", otherDatabase)));
+        var rows = new List<ProcedureStatsCollector.Row>
+        {
+            RowFor("Shop", "dbo", "USP_ORDERS"),
+            RowFor("Shop", "dbo", "usp_Orders"),
+            RowFor("SHOP", "dbo", "usp_Orders"),
+        };
+
+        var sent = await Runner().RunProcedureStatsModulePhaseAsync(
+            provider, null, null!, Server(), Context(), rows,
+            new[] { new ProcedureStatsCollector.WatchedModule("Shop", "dbo", "usp_Orders") }, CancellationToken.None);
+
+        Assert.Equal(2, sent);
+        Assert.Equal(new[] { "USP_ORDERS", "usp_Orders" },
+            provider.Sent[0].Parameters.Where(p => p.Name.StartsWith("@o", StringComparison.Ordinal)).Select(p => (string?)p.Value));
+        Assert.Equal(new DateTime?[] { upper, s_modified, otherDatabase }, rows.Select(r => r.ModuleModifyDate));
+    }
+
     [Fact]
     public async Task OnAzureSqlDatabase_TheModulePhaseReadsTheConnectedDatabase_WithNoCrossDatabaseName()
     {

@@ -45,21 +45,25 @@ public sealed class DarlingMcpFleetTools
         "plus a rollup, counts by band, cross-server blocking and deadlock totals, and a worst-first 'needs " +
         "attention' ranking (worst_servers: a server whose band is Warning or worse, or whose band is Healthy but " +
         "carries a Warning-level Identity capacity, Agent alerts, Database state or Protection tile; advisory_tiles on the row names " +
-        "those tiles and the band stays Healthy). database_states on the card lists the databases not in their expected state (the Database State alert's " +
+        "those tiles and the band stays Healthy, and server_name on the row is the name to pass to the other tools). database_states on the card lists the databases not in their expected state (the Database State alert's " +
         "own two-sample read): one in SUSPECT, RECOVERY_PENDING or EMERGENCY bands the server Critical, and collected false means database state is not collected, not that it is healthy. Use this first to decide which server to drill into, then call the per-server tools. " +
         "This cross-server view is unique to the central store. " +
         "Blocking counts are blocked waits on SQL Server, chosen hour by hour between blocked-process reports and DMV snapshots, and blocking captures on PostgreSQL (blocking_unit says which: waits or captures); " +
         "max_snapshot_wait_ms is the largest total blocked wait of one DMV snapshot after the Blocking Wait Time " +
         "alert's consecutive-snapshot gate (null when the window holds no snapshot), banded only when the snapshot " +
         "tiers in get_alert_settings are above 0. " +
+        "max_blocking_wait_ms is null on a PostgreSQL card: the card counts captures and does not read their waits (not measured, not 0, " +
+        "get_pg_blocking has them). A 0 on a SQL Server card is measured only when blocking_measured is true. " +
         "cpu_source names which collector produced each card's total_cpu_percent, so a missing number is never " +
         "ambiguous: RingBuffer (SQL Server, and the only arm that also fills cpu_percent / " +
         "other_process_cpu_percent with the per-process split), PerformanceInsights (an Aurora PostgreSQL " +
         "target's instance CPU, or a plain RDS target's, from the AWS API, total only, no per-process breakdown exists), NotCollected " +
         "(a source that applies here produced no current reading, check get_collection_health), or " +
         "HostStats (a self-hosted PostgreSQL target's host CPU busy percent from the system_stats extension, memory_mb is its host memory), " +
-        "AzureMonitor (an Azure flexible server's cpu_percent from Azure Monitor, read by the stored Azure resource id), " +
-        "PreconditionAzureResourceId (an Azure flexible server with no Azure resource id stored: set azure_resource_id on the server, nothing else is missing), " +
+        "AzureMonitor (an Azure flexible server's or HorizonDB cluster's cpu_percent from Azure Monitor, read by the stored Azure resource id), " +
+        "GoogleMonitoring (a Cloud SQL or AlloyDB instance's CPU from Google Cloud Monitoring, read by the stored Google resource name), " +
+        "PreconditionAzureResourceId (an Azure flexible server or HorizonDB cluster with no Azure resource id stored: set azure_resource_id on the server, nothing else is missing), " +
+        "PreconditionGoogleResourceName (a Cloud SQL or AlloyDB instance with no Google resource name stored: set google_resource_name on the server), " +
         "PerformanceInsightsOff (an Aurora or RDS PostgreSQL target whose Performance Insights is off, so its pg_cpu_utilization collector reads EXTENSION_MISSING: " +
         "turn Performance Insights on, it is a setting on the target and not a collection gap), or " +
         "NoSourceForEngine (a self-hosted PostgreSQL target with no host reading, or a plain RDS target whose CPU collector has recorded no run yet: " +
@@ -357,7 +361,8 @@ public sealed class DarlingMcpFleetTools
         truncated.Sort(StringComparer.Ordinal);
         var top = DarlingMcpWindowNotice.Build(
             latest, windowStart, "blocking and deadlock data",
-            "The fleet blocking and deadlock totals sum the cards' counts, so they under-count the window that was asked for; window_truncated_servers names the servers whose cards are affected.");
+            "The fleet blocking and deadlock totals sum the cards' counts, so they under-count the window that was asked for; window_truncated_servers names the servers whose cards are affected.",
+            fleet: true);
         return new FleetWindowNotice(top, cards, truncated);
     }
 

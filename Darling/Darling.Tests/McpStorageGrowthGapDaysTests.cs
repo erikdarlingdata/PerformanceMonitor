@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
@@ -48,6 +49,18 @@ public sealed class McpStorageGrowthGapDaysTests
         }
 
         Assert.Equal(JsonValueKind.Number, cells[4][0].ValueKind);
+    }
+
+    /// <summary>#13856: two tables whose names join to one text are two objects, each under a key of its own.</summary>
+    [Fact]
+    public void TwoTablesWhoseNamesJoinToOneText_AreTwoRows()
+    {
+        ObjectSizeGrowthDto[] objects = [new("a.b", "c", 10m, 10m, 1L, 1, 5m, 1m, 25m), new("a", "b.c", 20m, 20m, 1L, 1, 3m, 1m, 25m)];
+
+        var (ranked, _) = DarlingMcpFinOpsTools.RankStorageGrowthObjects(objects, 10);
+
+        Assert.Equal([("a.b", "c"), ("a", "b.c")], ranked.Select(o => (o.SchemaName, o.TableName)));
+        Assert.Equal(["[a.b].c", "a.[b.c]"], ranked.Select(DarlingMcpFinOpsTools.StorageGrowthObjectKey));
     }
 
     /// <summary>The hover's rule for a blank cell: a day no object has a sample on is a gap day, and one object's blank day is not.</summary>

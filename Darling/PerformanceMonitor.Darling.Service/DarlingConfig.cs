@@ -84,6 +84,21 @@ public sealed class DarlingConfig
     private AzureMonitorConfig _azureMonitor = new();
 
     /// <summary>
+    /// Google Cloud (#13213): the credential for Google Cloud Monitoring and the projects a server's <c>googleResourceName</c> may name.
+    /// File-only, read at start. See <see cref="GoogleCloudConfig"/>.
+    /// </summary>
+    [JsonPropertyName("googleCloud")]
+    public GoogleCloudConfig GoogleCloud
+    {
+        get => _googleCloud;
+
+        /* "googleCloud": null means the defaults, the same as an absent block. */
+        set => _googleCloud = value ?? new();
+    }
+
+    private GoogleCloudConfig _googleCloud = new();
+
+    /// <summary>
     /// Capture execution-plan text. Set false to skip plan capture. Feeds <see cref="CollectorContext.CapturePlanXml"/>.
     /// </summary>
     [JsonPropertyName("capturePlans")]
@@ -508,6 +523,7 @@ public sealed class DarlingConfig
             server.EncryptedPasswordDeclaredByFile = DarlingSecrets.DeclaresSecretText(server.EncryptedPassword);
             server.RemediationEncryptedPasswordDeclaredByFile = DarlingSecrets.DeclaresSecretText(server.RemediationEncryptedPassword);
             server.HypotheticalIndexEncryptedPasswordDeclaredByFile = DarlingSecrets.DeclaresSecretText(server.HypotheticalIndexEncryptedPassword);
+            server.PgBouncerEncryptedPasswordDeclaredByFile = DarlingSecrets.DeclaresSecretText(server.PgBouncerEncryptedPassword);
         }
 
         if (config.Smtp is not null)
@@ -605,6 +621,7 @@ public sealed class DarlingConfig
 
         /* #12299: the Azure Monitor credential and subscription list, checked with no servers too, for the same reason. */
         problems.AddRange(AzureMonitorConfig.Validate(AzureMonitor));
+        problems.AddRange(GoogleCloudConfig.Validate(GoogleCloud));
 
         problems.AddRange(PeersConfig.Validate(Peers));
         problems.AddRange(FrontDoorConfig.Validate(FrontDoor));
@@ -683,22 +700,38 @@ public sealed class DarlingConfig
             }
 
             /* The AWS role (#5452): each value's format, an external ID needs a role, and a role needs a
-               PostgreSQL target. The texts come from the one validator every surface shares. */
+               target that can be on RDS. The texts come from the one validator every surface shares. */
             var awsRole = AwsRoleSettings.Normalize(server.AwsRoleArn);
             var awsProblem = AwsRoleSettings.ValidatePair(awsRole, AwsRoleSettings.Normalize(server.AwsExternalId));
             if (awsProblem is not null)
             {
                 problems.Add($"{label}: {awsProblem}");
             }
-            else if (awsRole is not null && !server.IsPostgres)
+            else if (awsRole is not null && AwsRoleSettings.ValidateTarget(server.IsPostgres, server.Host, null) is { } targetProblem)
             {
-                problems.Add($"{label}: {AwsRoleSettings.RoleNeedsPostgresMessage}");
+                problems.Add($"{label}: {targetProblem}");
             }
 
-            /* The Azure resource id (#12299): its shape, PostgreSQL only, a flexible server host, and the name matching the host. */
+            /* The Azure resource id (#12299): its shape, the engine and host of its service, and the name matching the host. */
             if (AzureResourceSettings.Validate(AzureResourceSettings.Normalize(server.AzureResourceId), server.IsPostgres, server.Host) is { } azureProblem)
             {
                 problems.Add($"{label}: {azureProblem}");
+            }
+
+            if (GoogleResourceSettings.Validate(GoogleResourceSettings.Normalize(server.GoogleResourceName), server.IsPostgres) is { } googleProblem)
+            {
+                problems.Add($"{label}: {googleProblem}");
+            }
+
+            if (PatroniUrlsSetting.Validate(server.PatroniUrls, server.IsPostgres) is { } patroniProblem)
+            {
+                problems.Add($"{label}: {patroniProblem}");
+            }
+
+            /* The PgBouncer settings (#12844). */
+            if (Targets.PgBouncerSettings.Validate(server, Servers.Take(i)) is { } pgBouncerProblem)
+            {
+                problems.Add($"{label}: {pgBouncerProblem}");
             }
         }
 
@@ -919,6 +952,10 @@ public sealed class AlertsConfig
     /// start firing on upgrade. Store column <c>agent_alert_gaps_enabled</c> (V222).</summary>
     [JsonPropertyName("agentAlertGapsEnabled")]
     public bool AgentAlertGapsEnabled { get; set; }
+    /// <summary>The "Agent Alert Fired" alert (#14043): fires when an enabled SQL Server Agent alert's occurrence count rose since the last stored
+    /// capture. Off by default. Store column <c>agent_alert_fired_enabled</c> (V422).</summary>
+    [JsonPropertyName("agentAlertFiredEnabled")]
+    public bool AgentAlertFiredEnabled { get; set; }
     /// <summary>The "Backup Overdue", "Log Backup Overdue" and "CHECKDB Overdue" alerts (#6873): each fires when a database's last full backup (7 days),
     /// last log backup (60 minutes) or last good CHECKDB (14 days) is older than its threshold, judged by <c>DatabaseProtectionBands</c>. All three ship
     /// OFF, like the other alerts that start firing on upgrade. Store columns <c>backup_overdue_enabled</c>, <c>log_backup_overdue_enabled</c> and
@@ -1041,7 +1078,7 @@ public sealed class AlertsConfig
        citizen, and the right thresholds are a property of the fleet rather than of the product. */
     public bool FileGrowthEnabled { get; set; }
     /* #3539 A8c: MB per HOUR, averaged over FileGrowthLookbackMinutes. Same column (file_growth_rise_mb), same
-       integer, one meaning on every lookback -- the engine scales it to the window at comparison time. */
+       integer, one meaning on every lookback -- the engine scales it at comparison time (FileGrowthWindow.BarMinutes). */
     public int FileGrowthRiseMb { get; set; } = 10240;
     public int FileGrowthVolumePercent { get; set; } = 60;
     /* The window the rise RATE is averaged over (#3539 A8c) -- it does not rescale the threshold. */
@@ -3000,8 +3037,28 @@ public sealed class MonitoredServer
     public string? HypotheticalIndexEncryptedPassword { get; set; }
 
     /// <summary>
+    /// The PgBouncer consoles in front of this PostgreSQL server (#12844): up to 5 <c>host</c>, <c>host:port</c> or
+    /// <c>[ipv6]:port</c> entries, separated by commas. The port is 6432 when left out.
+    /// <para>The four <c>pgBouncer</c> keys apply on every start, and an entry with none of them clears the stored settings.</para>
+    /// </summary>
+    [JsonPropertyName("pgBouncer")]
+    public string? PgBouncer { get; set; }
+
+    /// <summary>The PgBouncer console login for <see cref="PgBouncer"/> (a <c>stats_users</c> login).</summary>
+    [JsonPropertyName("pgBouncerUsername")]
+    public string? PgBouncerUsername { get; set; }
+
+    /// <summary>The password of <see cref="PgBouncerUsername"/> as an <c>env:NAME</c> or <c>file:path</c> reference.</summary>
+    [JsonPropertyName("pgBouncerEncryptedPassword")]
+    public string? PgBouncerEncryptedPassword { get; set; }
+
+    /// <summary>TLS for the PgBouncer connections: blank follows the entry's rule, <c>Optional</c> allows a PgBouncer without TLS.</summary>
+    [JsonPropertyName("pgBouncerEncryptMode")]
+    public string? PgBouncerEncryptMode { get; set; }
+
+    /// <summary>
     /// The AWS IAM role Darling assumes to reach this Amazon RDS or Aurora target (#5452), a role ARN such as
-    /// <c>arn:aws:iam::123456789012:role/darling-monitor</c>. Unset uses the process's own AWS credentials. PostgreSQL targets only.
+    /// <c>arn:aws:iam::123456789012:role/darling-monitor</c>. Unset uses the process's own AWS credentials. PostgreSQL and SQL Server targets (#13242).
     /// darling.json seeds only a new row (<c>ON CONFLICT DO NOTHING</c> in <c>StoreConfigProvider</c>), so edit a stored server from the web, MCP or viewer.
     /// </summary>
     [JsonPropertyName("awsRoleArn")]
@@ -3015,12 +3072,27 @@ public sealed class MonitoredServer
     public string? AwsExternalId { get; set; }
 
     /// <summary>
-    /// The Azure resource id of a PostgreSQL flexible server (#12299), whose Azure Monitor metrics are read:
-    /// <c>/subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}</c>. The name must be the first
-    /// label of <see cref="Host"/>, which must end <c>.postgres.database.azure.com</c>. Seeds a new row only.
+    /// The Azure resource id of a PostgreSQL flexible server (#12299), a HorizonDB cluster (#13196), an Azure SQL server or a managed instance (#13243), whose Azure Monitor metrics are read:
+    /// <c>/subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}</c> or
+    /// <c>/subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.HorizonDb/clusters/{name}</c>. The name must be the first
+    /// label of <see cref="Host"/>, which must end <c>.postgres.database.azure.com</c> or <c>.horizondb.azure.com</c>. Seeds a new row only.
     /// </summary>
     [JsonPropertyName("azureResourceId")]
     public string? AzureResourceId { get; set; }
+
+    /// <summary>
+    /// The Google resource name of a Cloud SQL or AlloyDB for PostgreSQL server (#13213), whose Google Cloud Monitoring metrics and
+    /// operations are read: <c>projects/{project}/instances/{instance}</c>, or
+    /// <c>projects/{project}/locations/{region}/clusters/{cluster}/instances/{instance}</c>. Seeds a new row only.
+    /// </summary>
+    [JsonPropertyName("googleResourceName")]
+    public string? GoogleResourceName { get; set; }
+
+    /// <summary>
+    /// A PostgreSQL server's Patroni REST addresses (#12875), 1 to 5 separated by commas, such as <c>https://pg1:8008</c>. Seeds a new row only.
+    /// </summary>
+    [JsonPropertyName("patroniUrls")]
+    public string? PatroniUrls { get; set; }
 
     /// <summary>
     /// The role and external ID as one value, trimmed, or null when no role is set (an external ID with no role is
@@ -3067,6 +3139,10 @@ public sealed class MonitoredServer
     /// <summary><see cref="EncryptedPasswordDeclaredByFile"/> for <see cref="HypotheticalIndexEncryptedPassword"/> (#6170).</summary>
     [JsonIgnore]
     internal bool HypotheticalIndexEncryptedPasswordDeclaredByFile { get; set; }
+
+    /// <summary><see cref="EncryptedPasswordDeclaredByFile"/> for <see cref="PgBouncerEncryptedPassword"/> (#12844).</summary>
+    [JsonIgnore]
+    internal bool PgBouncerEncryptedPasswordDeclaredByFile { get; set; }
 
     /// <summary>
     /// The connection as the store row holds it, read once by <see cref="ServerConnectionIdentity.FromStoredColumns"/> from the raw columns

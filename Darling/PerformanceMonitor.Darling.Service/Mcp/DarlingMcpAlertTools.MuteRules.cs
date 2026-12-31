@@ -130,6 +130,43 @@ public sealed partial class DarlingMcpAlertTools
         return await command.ExecuteScalarAsync() as string;
     }
 
+    /// <summary>The id of the one monitored server with this name, or null when no server or more than one has it.</summary>
+    internal static async Task<int?> MonitoredServerIdByNameAsync(NpgsqlDataSource postgres, string name)
+    {
+        await using var command = postgres.CreateCommand("SELECT (" + MuteRuleServerId.ByNameSql + ") FROM (SELECT $1::text AS name) AS n");
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = name });
+        return await command.ExecuteScalarAsync() as int?;
+    }
+
+    /// <summary>
+    /// #13493: an id-keyed rule matches on its id alone, so a changed <c>server_name</c> sent without a <c>server_id</c> adds the id of the
+    /// server with that name to <paramref name="body"/>, or null when there is none. True when it added one.
+    /// The agent paths call it before they judge the rule's scope.
+    /// </summary>
+    internal static async Task<bool> AddServerIdForNewNameAsync(MuteRule before, JsonObject body, Func<string, Task<int?>>? serverIdLookup)
+    {
+        if (before.ServerId is null || body.ContainsKey("server_id") || !body.TryGetPropertyValue("server_name", out var sent))
+        {
+            return false;
+        }
+
+        string? name = null;
+        if (sent is not null && (sent is not JsonValue value || !value.TryGetValue(out name)))
+        {
+            return false;
+        }
+
+        if (string.Equals(name?.Trim(), before.ServerName, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        int? serverId = string.IsNullOrWhiteSpace(name) || serverIdLookup is null ? null : await serverIdLookup(name.Trim());
+        body["server_id"] = serverId;
+        return true;
+    }
+
     /// <summary>
     /// The web dashboard's create half (#3450) over the <see cref="IMuteRuleStore"/> seam: create_mute_rule with the fields in
     /// ONE JSON object. <see cref="BuildMuteRuleUpdate"/> parses it, so create and update cannot disagree about a field name,
@@ -196,6 +233,11 @@ public sealed partial class DarlingMcpAlertTools
             if (!rule.TryNormalizeRecurrence(out var coreRecurrenceProblem))
             {
                 return Outcome("invalid", coreRecurrenceProblem + " Nothing was written.");
+            }
+
+            if (NoWindowRefusal(rule, rule.CreatedAtUtc, "expires_at_utc") is { } coreNoWindow)
+            {
+                return Outcome("invalid", coreNoWindow);
             }
 
             /* #7040: the store's own zone check, on top of the host's: a zone its tzdata lacks reads as outside the window, so it is refused here. */
@@ -469,7 +511,7 @@ public sealed partial class DarlingMcpAlertTools
         "send is left exactly as stored, and an EXPLICIT JSON null clears a field, the same clearing the " +
         "Viewer's edit dialog performs by blanking it, so {\"expires_at_utc\":null} makes a rule permanent and " +
         "{\"job_name_pattern\":null} stops constraining that dimension (external_source clears the same way: null " +
-        "makes the rule stop being limited to one source, and a blank string is refused). Editable fields: server_name, server_id, " +
+        "makes the rule stop being limited to one source, and a blank string is refused). On a rule keyed by server_id, a new server_name sent without server_id also sets the id of that server, or clears it when no one monitored server has the name. Editable fields: server_name, server_id, " +
         "metric_name, external_source, database_pattern, query_text_pattern, wait_type_pattern, job_name_pattern, client_app_pattern, reason, " +
         "starts_at_utc (null clears it; it must stay before expires_at_utc), expires_at_utc (create_mute_rule's expires_at spelling is accepted as a write-only alias; send only " +
         "one), and the repeat schedule: recur_days (a list of day names such as [\"Mon\",\"Fri\"]; null means every day), recur_start and recur_end " +
@@ -504,19 +546,20 @@ public sealed partial class DarlingMcpAlertTools
             ? DarlingMcpAgentMuteDirect.UpdateAsync(agentSeat!, postgres, rule_id, changes_json)
         : DarlingAgentActionSeat.IsGated(agentSeat)
             ? DarlingMcpAgentActions.UpdateMuteAsync(agentSeat!, postgres, logger, agent_action, rule_id, changes_json)
-            : UpdateMuteRuleCore(new PgMuteRuleStore(postgres), rule_id, changes_json, id => MonitoredServerDisplayNameAsync(postgres, id));
+            : UpdateMuteRuleCore(new PgMuteRuleStore(postgres), rule_id, changes_json, id => MonitoredServerDisplayNameAsync(postgres, id),
+                name => MonitoredServerIdByNameAsync(postgres, name));
 
     /// <summary>
     /// update_mute_rule's body over the <see cref="IMuteRuleStore"/> seam. The partial update is merged onto the stored rule
     /// and written by <see cref="IMuteRuleStore.UpdateAsync"/>, a full-row write, so a field not sent is restated at the value
     /// just read and an explicit null clears it. UpdateAsync's SET list does not name <c>created_at_utc</c> (pinned by
     /// <c>TheShippedMuteRuleUpdates_NeverSetTheCreationDate</c>), so no edit resets the #3306 clock.
-    /// <para><c>enabled</c> is carried, never edited, so a concurrent set_mute_rule_enabled between the read and the write is
-    /// overwritten. An edit that changes nothing writes nothing and reports <c>unchanged</c> (ordinal, so a case-only edit
+    /// <para><c>enabled</c> is never written, so a concurrent set_mute_rule_enabled stands.
+    /// An edit that changes nothing writes nothing and reports <c>unchanged</c> (ordinal, so a case-only edit
     /// counts). A rule deleted before the re-read reports the absence.</para>
     /// </summary>
     internal static async Task<string> UpdateMuteRuleCore(IMuteRuleStore store, string ruleId, string changesJson,
-        Func<int, Task<string?>>? serverNameLookup = null)
+        Func<int, Task<string?>>? serverNameLookup = null, Func<string, Task<int?>>? serverIdLookup = null)
     {
         try
         {
@@ -562,6 +605,11 @@ public sealed partial class DarlingMcpAlertTools
                 return Outcome("not_found", $"No mute rule with id '{ruleId}'.");
             }
 
+            if (await AddServerIdForNewNameAsync(existing, body, serverIdLookup))
+            {
+                (changes, _) = BuildMuteRuleUpdate(body);
+            }
+
             var merged = existing.Clone();
             foreach (var change in changes)
             {
@@ -581,6 +629,11 @@ public sealed partial class DarlingMcpAlertTools
             if (!merged.TryNormalizeRecurrence(out var mergedRecurrenceProblem))
             {
                 return Outcome("invalid", mergedRecurrenceProblem + " Nothing was written.");
+            }
+
+            if (NoWindowRefusal(merged, DateTime.UtcNow, "expires_at_utc", existing) is { } mergedNoWindow)
+            {
+                return Outcome("invalid", mergedNoWindow);
             }
 
             /* #7040: the store's own zone check, on top of the host's: a zone its tzdata lacks reads as outside the window, so it is refused here. */
@@ -744,6 +797,12 @@ public sealed partial class DarlingMcpAlertTools
     internal static string? WindowRefusal(DateTime? startsAtUtc, DateTime? expiresAtUtc) =>
         startsAtUtc.HasValue && expiresAtUtc.HasValue && expiresAtUtc.Value <= startsAtUtc.Value
             ? $"The end ({expiresAtUtc.Value.ToString("o", CultureInfo.InvariantCulture)}) must be after the start ({startsAtUtc.Value.ToString("o", CultureInfo.InvariantCulture)}). Nothing was written."
+            : null;
+
+    /// <summary>The refusal for a repeating rule that expires before a window opens (#13395), or null. An update passes the stored rule.</summary>
+    internal static string? NoWindowRefusal(MuteRule rule, DateTime nowUtc, string field, MuteRule? stored = null) =>
+        rule.ExpiresBeforeAnyWindow(nowUtc, stored)
+            ? $"'{field}' comes before the next repeat window opens, so the rule would never apply. Set a later time, or none for a rule that does not expire. Nothing was written."
             : null;
 
     /// <summary>Whether two rules agree on every field update_mute_rule can move — the 'unchanged'

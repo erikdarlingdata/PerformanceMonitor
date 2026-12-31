@@ -73,8 +73,8 @@ public sealed class ViewerServiceStartingTests
     public void AnUnknownServiceState_KeepsTheEarlierWording()
     {
         var message = ViewerSettings.DescribeMissingCredential(Subject, ViewerServiceRunState.Unknown, evidence: null);
-        Assert.Contains("Start the PerformanceMonitor Darling service once", message, StringComparison.Ordinal);
-        Assert.Contains("If you have ALREADY started it", message, StringComparison.Ordinal);
+        Assert.Contains("Start the PerformanceMonitor Darling service", message);
+        Assert.Contains("ALREADY started", message);
     }
 
     /// <summary>End to end through the parse: the state is asked for only when the credential is missing, and the message

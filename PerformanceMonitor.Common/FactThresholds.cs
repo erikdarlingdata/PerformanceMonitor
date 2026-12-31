@@ -51,7 +51,7 @@ public static class FactThresholds
         /// <summary>A query counts as high-DOP when its newest plan's <c>max_dop</c> exceeds this.</summary>
         public const int DopFloor = 8;
 
-        /// <summary>The <c>max degree of parallelism</c> value that means unlimited; it makes no claim a reading can exceed.</summary>
+        /// <summary>The <c>max degree of parallelism</c> value that means unlimited; a reading is then held to the scheduler count (#13799).</summary>
         public const int MaxDopUnlimited = 0;
     }
 }
@@ -89,11 +89,11 @@ public static class QueryHighDopSignature
     /// <summary>
     /// Distinct (database, query_hash) pairs whose newest reading exceeds the floor, cross-checked against the server's current
     /// MAXDOP (<c>m</c>, the <c>current_maxdop</c> CTE) so a plan cached before MAXDOP was lowered does not count. A missing
-    /// config row and an unlimited setting make no claim, so both leave the count alone.
+    /// config row makes no claim. An unlimited setting is held to the schedulers (<c>s</c>, the <c>current_schedulers</c> CTE), when known.
     /// </summary>
     public static readonly string HighDopQueriesCountSql = string.Join(
         "\n",
         FormattableString.Invariant($"    COUNT(DISTINCT CASE WHEN v.max_dop > {FactThresholds.QueryHighDop.DopFloor}"),
-        FormattableString.Invariant($"                         AND (m.value_in_use IS NULL OR m.value_in_use = {FactThresholds.QueryHighDop.MaxDopUnlimited} OR v.max_dop <= m.value_in_use)"),
+        FormattableString.Invariant($"                         AND (m.value_in_use IS NULL OR (m.value_in_use = {FactThresholds.QueryHighDop.MaxDopUnlimited} AND (s.scheduler_limit IS NULL OR v.max_dop <= s.scheduler_limit)) OR v.max_dop <= m.value_in_use)"),
         "                        THEN COALESCE(v.database_name, '') || '/' || COALESCE(v.query_hash, '') END) AS high_dop_queries,");
 }

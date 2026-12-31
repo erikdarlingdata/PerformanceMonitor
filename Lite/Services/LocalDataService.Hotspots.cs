@@ -187,7 +187,7 @@ WITH ranked AS (
         query_hash,
         query_text,
         ROW_NUMBER() OVER (
-            PARTITION BY collection_time, session_id
+            PARTITION BY collection_time, session_id, /*SCOPE:*/
             ORDER BY COALESCE(tempdb_current_mb, 0) DESC,
                      COALESCE(tempdb_allocations_mb, 0) DESC,
                      COALESCE(tran_log_used_mb, 0) DESC,
@@ -230,7 +230,8 @@ SELECT
     c.tran_log_used_mb,
     c.open_transaction_count,
     c.query_hash,
-    c.query_text
+    c.query_text,
+    /*SCOPE:c.*/ AS session_scope
 FROM collapsed AS c
 JOIN snapshot_load AS l
   ON l.collection_time = c.collection_time
@@ -423,9 +424,10 @@ LIMIT {HotspotPayloads.MaxCollapsedQuerySnapshotRows + 1}";
         int serverId, DateTime startUtc, DateTime endUtc)
     {
         var items = new List<HotspotPayloads.TempDbQuerySnapshotRow>();
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        command.CommandText = HotspotCollapsedQuerySnapshotsSql;
+        command.CommandText = ApplySessionScope(HotspotCollapsedQuerySnapshotsSql, perDatabase);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startUtc });
         command.Parameters.Add(new DuckDBParameter { Value = endUtc });
@@ -450,7 +452,8 @@ LIMIT {HotspotPayloads.MaxCollapsedQuerySnapshotRows + 1}";
                 TranLogUsedMb: reader.IsDBNull(13) ? null : ToDouble(reader.GetValue(13)),
                 OpenTransactionCount: reader.IsDBNull(14) ? null : reader.GetInt32(14),
                 QueryHash: reader.IsDBNull(15) ? null : reader.GetString(15),
-                QueryText: reader.IsDBNull(16) ? null : reader.GetString(16)));
+                QueryText: reader.IsDBNull(16) ? null : reader.GetString(16),
+                SessionScope: reader.GetString(17)));
         }
 
         return items;

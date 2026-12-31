@@ -69,29 +69,47 @@ public partial class ServerTab : UserControl
         _cpuSchedulerHover = new ChartHoverHelper(CpuSchedulerChart, "tasks", displayZone: GetPickerZone);
     }
 
+    private const string CpuSchedulerEmptyText = "No CPU scheduler data in this window.";
+
     /// <summary>
     /// Loads the CPU Scheduler tab over the toolbar's window: the pressure trend and the latest-snapshot read fire concurrently,
     /// then the chart and grid render.
     /// </summary>
-    private async System.Threading.Tasks.Task RefreshCpuSchedulerAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async System.Threading.Tasks.Task<string?> RefreshCpuSchedulerAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         try
         {
-            var trendTask = Helpers.MethodProfiler.TimeAsync("CpuScheduler.Trend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetCpuSchedulerTrendAsync(_serverId, hoursBack, fromDate, toDate))));
-            var snapshotTask = Helpers.MethodProfiler.TimeAsync("CpuScheduler.Snapshot", () => Task.Run(() => _dataService.GetCpuSchedulerSnapshotAsync(_serverId, hoursBack, fromDate, toDate)));
+            var trendTask = Helpers.MethodProfiler.TimeAsync("CpuScheduler.Trend", () => ReadOrFailAsync("the CPU scheduler trend", () => Task.Run(() => _dataService.GetCpuSchedulerTrendAsync(_serverId, hoursBack, fromDate, toDate))));
+            var snapshotTask = Helpers.MethodProfiler.TimeAsync("CpuScheduler.Snapshot", () => ReadOrFailAsync("the CPU scheduler snapshot", () => Task.Run(() => _dataService.GetCpuSchedulerSnapshotAsync(_serverId, hoursBack, fromDate, toDate))));
 
             await System.Threading.Tasks.Task.WhenAll(trendTask, snapshotTask);
 
-            UpdateCpuSchedulerChart(trendTask.Result, hoursBack, fromDate, toDate);
-            CpuSchedulerGrid.ItemsSource = CpuSchedulerGridRow.Build(snapshotTask.Result);
+            if (ReadScope.IsCancelled) return null;
+
+            var (trend, trendFailure) = trendTask.Result;
+            var (snapshot, snapshotFailure) = snapshotTask.Result;
+            GivePlotBack(CpuSchedulerChart, trend is not null);
+            UpdateCpuSchedulerChart(trend ?? [], hoursBack, fromDate, toDate);
+            CpuSchedulerGrid.ItemsSource = CpuSchedulerGridRow.Build(snapshot);
 
             var gap = CpuSchedulerGapNote(_server.DisplayName, _isAzureSqlDatabase);
-            CpuSchedulerNoDataMessage.Text = gap ?? "";
-            CpuSchedulerNoDataMessage.Visibility = gap is null ? Visibility.Collapsed : Visibility.Visible;
+            PerformanceMonitor.Ui.CpuSchedulerPageState.Show(CpuSchedulerGrid, CpuSchedulerNoDataMessage, CpuSchedulerPage,
+                gap, snapshotFailure is not null || trend?.Count != 0,
+                snapshotFailure ?? CpuSchedulerEmptyText);
+            if (gap is not null && trend?.Count == 0)
+            {
+                /* The note says why, so the chart says nothing of its own. */
+                ClearChart(CpuSchedulerChart);
+                ApplyTheme(CpuSchedulerChart);
+                CpuSchedulerChart.Refresh();
+            }
+
+            if (trendFailure is not null) ShowChartsRead(trendFailure, CpuSchedulerChart);
+            return JoinFailures(trendFailure, snapshotFailure);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshCpuSchedulerAsync failed: {ex.Message}");
+            return LogReadFailure("the CPU scheduler data", ex);
         }
     }
 
@@ -112,6 +130,7 @@ public partial class ServerTab : UserControl
         }
 
         CpuSchedRenderer.Render(CpuSchedulerChart, _cpuSchedulerHover, data, ChartXStart(rangeStart, rangeEnd), rangeEnd.ToOADate());
+        if (data.Count == 0) return;
         SetYUnit(CpuSchedulerChart, "count");
         KeepPlottedInView(CpuSchedulerChart, rangeStart, rangeEnd);
     }

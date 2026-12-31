@@ -79,6 +79,7 @@ public sealed partial class ViewerDataService
         public long DeadlockCount { get; init; }
         public long BlockingEvents { get; init; }
         public long PeakSnapshotWaitMs { get; init; }
+        public long BlockingReportWaits { get; init; }
         public long HighCpuEvents { get; init; }
         public long CollectionErrors { get; init; }
         public long MemoryPressureEvents { get; init; }
@@ -158,7 +159,7 @@ public sealed partial class ViewerDataService
         var rangeRead = DailySummarySql.RangeReadFor(tier, coverage, fromDate);
         var routedSql = rangeRead.Sql;
 
-        async Task<List<RawDailySummaryDay>> RunRangeAsync(
+        async Task<List<RawDailySummaryDay>> ReadStatementAsync(
             string sql, IReadOnlyList<string>? scope, DateTime start, DateTime end, CancellationToken ct)
         {
             DailySummaryRangeReadHookForTests?.Invoke(start.Date, end.Date);
@@ -193,6 +194,14 @@ public sealed partial class ViewerDataService
                 }
             }
 
+            return raws;
+        }
+
+        /* #13139: the statement's connection is back in the pool before the graph read takes one. */
+        async Task<List<RawDailySummaryDay>> RunRangeAsync(
+            string sql, IReadOnlyList<string>? scope, DateTime start, DateTime end, CancellationToken ct)
+        {
+            var raws = await ReadStatementAsync(sql, scope, start, end, ct);
             if (scope is null)
             {
                 return raws;
@@ -340,6 +349,8 @@ public sealed partial class ViewerDataService
         SignalSourcesPresent = reader.IsDBNull(13) ? 0 : Convert.ToInt32(reader.GetValue(13)),
         /* #7028: the blocking band's snapshot arm (ms), after signal_sources_present. */
         PeakSnapshotWaitMs = reader.IsDBNull(14) ? 0L : Convert.ToInt64(reader.GetValue(14)),
+        /* #13486: the waits of blocking_events that came from blocked process reports. */
+        BlockingReportWaits = reader.IsDBNull(15) ? 0L : Convert.ToInt64(reader.GetValue(15)),
     };
 
     /// <summary>#4232: the banding half of the old ReadDailySummaryRow — stamps a raw parsed day with the
@@ -367,7 +378,7 @@ public sealed partial class ViewerDataService
             SignalSourcesPresent = raw.SignalSourcesPresent,
             HasData = true,
             RetentionHorizon = retentionHorizon,
-            Watch = watch,
+            Watch = watch?.CountedFrom(raw.BlockingReportWaits > 0, raw.BlockingEvents > raw.BlockingReportWaits),
         };
         /* Judged AFTER the counts are read, from the same three facts the MCP reader judges on: the day, its run
            count, its signal presence — against the horizon. ToSignals folds the state into HasData, so Classify

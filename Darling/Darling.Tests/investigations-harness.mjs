@@ -104,7 +104,7 @@ globalThis.document = withDocumentListeners({
 });
 
 const fetches = [];
-const bodies = { session: { can_edit: true, signed_in_admin: false } };
+const bodies = { session: { can_edit: true, signed_in_admin: false }, fleet: { cards: [] } };
 /* The close writes (PUT .../close) the page sent, and a gate that holds the service's answer back while a scenario looks at the page in between. */
 const closes = [];
 let closeGate = null;
@@ -141,6 +141,8 @@ globalThis.fetch = async (url, init) => {
     const body = wanted && all ? { ...all, changes: all.changes.filter((c) => String(c.request_id).toLowerCase() === wanted.toLowerCase()) } : all;
     return { status: 200, ok: true, text: async () => JSON.stringify(body) };
   }
+  if (u.split("?")[0] === "/api/admin/servers") return { status: 200, ok: true, text: async () => JSON.stringify({ servers: bodies.fleet.cards }) };
+  if (u.split("?")[0] === "/api/fleet") return { status: 200, ok: true, text: async () => JSON.stringify(bodies.fleet) };
   const tool = u.split("/api/read/")[1].split("?")[0];
   if (tool === "get_investigation_reports" && detailGate) {
     const signal = init && init.signal ? init.signal : null;
@@ -608,6 +610,39 @@ try {
   renderInvestigations(main);
   await settle();
   out.revealedByPoll = { focused: focusCalls.length, scrolled: scrollCalls.length, hasDetail: slotText().includes("Request on Prod OLTP") };
+
+  /* #14157: servers 1 and 2 share a display name. The first request was opened with the host name, the others with the display name. */
+  bodies.fleet = { cards: [
+    { server_id: 1, server_name: "sql-a.example.com", display_name: "Sales Reporting" },
+    { server_id: 2, server_name: "sql-b.example.com", display_name: "Sales Reporting" },
+    { server_id: 3, server_name: "sql-c.example.com", display_name: "Billing" },
+  ] };
+  const on = (id, server_id, display_name, server_name) => ({ ...mk(id, server_name || display_name), server_id, display_name });
+  /* One request on its own, before the list has read the names. */
+  const emptyReply = bodies.get_investigation_reports;
+  bodies.get_investigation_reports = { ...reportsA, requests: [on(FROM_ALERT, 2, "Sales Reporting")] };
+  renderInvestigations(main, FROM_ALERT);
+  await settle();
+  const oneShared = slotText();
+  bodies.get_investigation_reports = emptyReply;
+  bodies.list_investigation_requests = { status: "ok", requests_returned: 3, truncated: false, requests: [
+    on(FROM_FINDING, 1, "Sales Reporting", "sql-a.example.com"), on(FROM_ALERT, 2, "Sales Reporting"), on(A, 3, "Billing")] };
+  renderInvestigations(main);
+  await settle();
+  const sharedRows = rowsOf(main);
+  const serverCol = REQUEST_COLUMNS.find((c) => c.key === "display_name");
+  out.sharedNames = {
+    texts: sharedRows.map((tr) => serverCell(tr).textContent),
+    sorts: bodies.list_investigation_requests.requests.map((r) => serverCol.sortValue(r)),
+    copies: bodies.list_investigation_requests.requests.map((r) => serverCol.copyValue(r)),
+    one: oneShared,
+    panes: [],
+  };
+  for (const i of [0, 1, 2]) {
+    rowsOf(main)[i].handlers.click({ type: "click" });
+    await settle();
+    out.sharedNames.panes.push(slotText());
+  }
 
   out.columns = REQUEST_COLUMNS.map((c) => c.key);
   out.claimedAt = claimedAt(reportsA.journal, A);

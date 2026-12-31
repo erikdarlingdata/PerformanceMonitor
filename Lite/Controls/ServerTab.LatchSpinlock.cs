@@ -50,37 +50,82 @@ public partial class ServerTab : UserControl
     /// Loads the consolidated tab over the toolbar's window: the four reads (latch and spinlock trend and snapshot) fire
     /// concurrently, then the two charts and their Expander grids render.
     /// </summary>
-    private async System.Threading.Tasks.Task RefreshLatchSpinlockAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async System.Threading.Tasks.Task<string?> RefreshLatchSpinlockAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
+        var failed = new TabReadFailures();
+        var unjudged = new List<DataGrid>();
         try
         {
-            var latchTrendTask = Helpers.MethodProfiler.TimeAsync("LatchSpinlock.LatchTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetLatchStatsTrendAsync(_serverId, hoursBack, fromDate, toDate))));
-            var latchSnapshotTask = Helpers.MethodProfiler.TimeAsync("LatchSpinlock.LatchSnapshot", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetLatchStatsSnapshotAsync(_serverId, hoursBack, fromDate, toDate))));
-            var spinlockTrendTask = Helpers.MethodProfiler.TimeAsync("LatchSpinlock.SpinlockTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetSpinlockStatsTrendAsync(_serverId, hoursBack, fromDate, toDate))));
-            var spinlockSnapshotTask = Helpers.MethodProfiler.TimeAsync("LatchSpinlock.SpinlockSnapshot", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetSpinlockStatsSnapshotAsync(_serverId, hoursBack, fromDate, toDate))));
+            var latchTrendTask = Helpers.MethodProfiler.TimeAsync("LatchSpinlock.LatchTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetLatchStatsTrendAsync(_serverId, hoursBack, fromDate, toDate), failed.Of("the latch wait trend"))));
+            var latchSnapshotTask = Helpers.MethodProfiler.TimeAsync("LatchSpinlock.LatchSnapshot", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetLatchStatsSnapshotAsync(_serverId, hoursBack, fromDate, toDate), failed.Of("latch statistics"))));
+            var spinlockTrendTask = Helpers.MethodProfiler.TimeAsync("LatchSpinlock.SpinlockTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetSpinlockStatsTrendAsync(_serverId, hoursBack, fromDate, toDate), failed.Of("the spinlock trend"))));
+            var spinlockSnapshotTask = Helpers.MethodProfiler.TimeAsync("LatchSpinlock.SpinlockSnapshot", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetSpinlockStatsSnapshotAsync(_serverId, hoursBack, fromDate, toDate), failed.Of("spinlock statistics"))));
 
             await System.Threading.Tasks.Task.WhenAll(latchTrendTask, latchSnapshotTask, spinlockTrendTask, spinlockSnapshotTask);
 
-            UpdateLatchStatsChart(latchTrendTask.Result, hoursBack, fromDate, toDate);
-            _latchStatsFilterMgr!.UpdateData(latchSnapshotTask.Result);
-            UpdateSpinlockStatsChart(spinlockTrendTask.Result, hoursBack, fromDate, toDate);
-            _spinlockStatsFilterMgr!.UpdateData(spinlockSnapshotTask.Result);
+            UpdateLatchStatsChart(latchTrendTask.Result ?? [], hoursBack, fromDate, toDate);
+            var range = (hoursBack, fromDate, toDate);
+            BlankUntilJudged(LatchStatsGrid, latchSnapshotTask.Result?.Count ?? 0, range);
+            _latchStatsFilterMgr!.UpdateData(latchSnapshotTask.Result ?? []);
+            UpdateSpinlockStatsChart(spinlockTrendTask.Result ?? [], hoursBack, fromDate, toDate);
+            BlankUntilJudged(SpinlockStatsGrid, spinlockSnapshotTask.Result?.Count ?? 0, range);
+            _latchRangeJudged = null;
+            _spinlockStatsFilterMgr!.UpdateData(spinlockSnapshotTask.Result ?? []);
+            if (latchSnapshotTask.Result is { Count: 0 }) unjudged.Add(LatchStatsGrid);
+            if (spinlockSnapshotTask.Result is { Count: 0 }) unjudged.Add(SpinlockStatsGrid);
+            /* Said before the coverage notes, whose reads can fail too, and again after them. */
+            void Failed()
+            {
+                if (latchTrendTask.Result is null) ChartPanel.ShowUnwatched(LatchStatsChart, failed.Text("the latch wait trend"));
+                if (spinlockTrendTask.Result is null) ChartPanel.ShowUnwatched(SpinlockStatsChart, failed.Text("the spinlock trend"));
+                ShowGridReadFailure(LatchStatsGrid, latchSnapshotTask.Result?.Count, failed.Text("latch statistics"));
+                ShowGridReadFailure(SpinlockStatsGrid, spinlockSnapshotTask.Result?.Count, failed.Text("spinlock statistics"));
+            }
+
+            Failed();
 
             /* #4966: both trends draw a flat zero over an empty stretch, so each says where its collector's coverage starts.
                The probes run after the charts and grids are bound; one that throws costs only its note. */
-            var latchTrendRows = latchTrendTask.Result.Count;
+            var latchTrendRows = latchTrendTask.Result?.Count ?? 0;
             var latchWatched = await RefreshStoredWindowBannerAsync(QueryWindowRelation.LatchStats, LatchStatsWindowTruncatedBanner, hoursBack, fromDate, toDate, latchTrendRows);
             ShowEmptyChartWatched(LatchStatsChart, LatchStatsWindowTruncatedBanner, latchTrendRows == 0, latchWatched);
-            ShowEmptySnapshotWatched(LatchStatsGrid, latchSnapshotTask.Result.Count, latchWatched);
+            ShowEmptySnapshotWatched(LatchStatsGrid, latchSnapshotTask.Result?.Count ?? 0, latchWatched);
+            unjudged.Remove(LatchStatsGrid);
 
-            var spinlockTrendRows = spinlockTrendTask.Result.Count;
+            var spinlockTrendRows = spinlockTrendTask.Result?.Count ?? 0;
             var spinlockWatched = await RefreshStoredWindowBannerAsync(QueryWindowRelation.SpinlockStats, SpinlockStatsWindowTruncatedBanner, hoursBack, fromDate, toDate, spinlockTrendRows);
             ShowEmptyChartWatched(SpinlockStatsChart, SpinlockStatsWindowTruncatedBanner, spinlockTrendRows == 0, spinlockWatched);
-            ShowEmptySnapshotWatched(SpinlockStatsGrid, spinlockSnapshotTask.Result.Count, spinlockWatched);
+            ShowEmptySnapshotWatched(SpinlockStatsGrid, spinlockSnapshotTask.Result?.Count ?? 0, spinlockWatched);
+            unjudged.Remove(SpinlockStatsGrid);
+            _latchRangeJudged = range;
+            Failed();
+            return failed.First;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshLatchSpinlockAsync failed: {ex.Message}");
+            var failure = LogReadFailure("the Latches & Spinlocks tab", ex);
+            foreach (var grid in unjudged)
+            {
+                ShowEmptySnapshotWatched(grid, 0, PerformanceMonitor.Common.WatchVerdict.Unknown);
+            }
+
+            return failed.First ?? failure;
+        }
+    }
+
+    private const string NotJudgedText = " ";
+
+    /* The picked range that both grids' sentences were last judged for. */
+    private (int, DateTime?, DateTime?)? _latchRangeJudged;
+
+    /// <summary>#13934: an empty snapshot grid says nothing until <see cref="ShowEmptySnapshotWatched"/> knows whether the range was watched. A refresh
+    /// of the same range keeps the sentence of an empty grid.</summary>
+    private void BlankUntilJudged(DataGrid grid, int rowCount, (int, DateTime?, DateTime?) range)
+    {
+        if (rowCount == 0 && (grid.Items.Count > 0 || _latchRangeJudged != range))
+        {
+            s_ownTextUnderFailure.Remove(grid); // the text from before a failed read is not judged for this range
+            PerformanceMonitor.Ui.EmptyState.SetText(grid, NotJudgedText);
         }
     }
 
@@ -115,7 +160,7 @@ public partial class ServerTab : UserControl
         LatchSpinlockRenderer.Render(LatchStatsChart, _latchStatsHover, data,
             d => d.CollectionTime, d => d.LatchClass, d => d.WaitTimeMsPerSecond,
             "Latch Waits", "ms/sec", ChartXStart(rangeStart, rangeEnd), rangeEnd.ToOADate());
-        KeepPlottedInView(LatchStatsChart, rangeStart, rangeEnd);
+        if (data.Count > 0) KeepPlottedInView(LatchStatsChart, rangeStart, rangeEnd);
     }
 
     /// <summary>The spinlock collisions trend: one collisions/sec series per top-5 spinlock (heaviest
@@ -139,7 +184,7 @@ public partial class ServerTab : UserControl
         LatchSpinlockRenderer.Render(SpinlockStatsChart, _spinlockStatsHover, data,
             d => d.CollectionTime, d => d.SpinlockName, d => d.CollisionsPerSecond,
             "Spinlock Collisions", "count/sec", ChartXStart(rangeStart, rangeEnd), rangeEnd.ToOADate());
-        KeepPlottedInView(SpinlockStatsChart, rangeStart, rangeEnd);
+        if (data.Count > 0) KeepPlottedInView(SpinlockStatsChart, rangeStart, rangeEnd);
     }
 
     /// <summary>Tears down the latch/spinlock hover helpers (mirrors the other tabs' dispose) so their

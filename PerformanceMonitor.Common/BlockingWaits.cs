@@ -38,6 +38,33 @@ public static class BlockingWaits
     /// </summary>
     public const string SelfWaitSql = "COALESCE(blocked_spid = blocking_spid AND blocked_spid <> 0, FALSE)";
 
+    /// <summary>The <c>source</c> of a blocking chart row counted from blocked process reports.</summary>
+    public const string ReportSource = "blocked-process-report";
+
+    /// <summary>The <c>source</c> of a blocking chart row counted from the DMV snapshots.</summary>
+    public const string SnapshotSource = "DMV snapshot";
+
+    /// <summary>#13667: the <c>source</c> where both kinds of row were counted: each database of an Azure SQL Database server has its own.</summary>
+    public const string MixedSource = ReportSource + " and " + SnapshotSource;
+
+    /// <summary>The <c>source</c> of a group of rows that each carry <see cref="ReportSource"/> or <see cref="SnapshotSource"/>. Twin of <see cref="Combine"/>.</summary>
+    public const string CombinedSourceSql = "CASE WHEN MIN(source) = MAX(source) THEN MIN(source) ELSE '" + MixedSource + "' END";
+
+    /// <summary>The one <c>source</c> of an answer: the tag its points share, else <see cref="MixedSource"/>. Null when no point carries a known tag.</summary>
+    public static string? Combine(IEnumerable<string?> sources)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        var reports = false;
+        var snapshots = false;
+        foreach (var source in sources)
+        {
+            reports |= source is ReportSource or MixedSource;
+            snapshots |= source is SnapshotSource or MixedSource;
+        }
+
+        return reports && snapshots ? MixedSource : reports ? ReportSource : snapshots ? SnapshotSource : null;
+    }
+
     /// <summary>How far apart (milliseconds) two reports' derived wait starts may be and still be one wait. The
     /// threshold is at least 5 s, so 2 s cannot merge two blocked-process-report waits and is far above the few
     /// milliseconds of timestamp jitter between reports of one wait. It alone is not enough for DMV snapshots: see <see cref="WaitStartJitterMs"/>.</summary>
@@ -233,30 +260,35 @@ public static class BlockingWaits
     }
 
     /// <summary>
-    /// #7028: the blocking alerts' per-hour source choice over a longer window (PostgreSQL only). CTE
+    /// #7028: the blocking alerts' per-hour source choice over a longer window. CTE
     /// <paramref name="name"/>, one row per wait: in each (partition, hour) the XE waits if any, else the DMV waits
     /// (<c>AlertContextBuilders.BlockingWaitRows</c>). A wait belongs to its representative report's hour.
     /// <paramref name="xeWaits"/> and <paramref name="dmvWaits"/> are <see cref="WaitsCteSql"/> CTEs. Hours are
-    /// <c>date_bin</c> from <paramref name="originSql"/>. <paramref name="singleBucket"/> (window of an hour or less) uses
-    /// one bucket. No trailing comma.
+    /// whole hours from <paramref name="originSql"/>. <paramref name="singleBucket"/> (window of an hour or less) uses
+    /// one bucket. <paramref name="reportCount"/> carries <c>wait_reports</c> through, from <see cref="WaitsCteSql"/> CTEs built with it.
+    /// No trailing comma.
     /// </summary>
     public static string HourlyChosenWaitsSql(
         string name, string xeWaits, string dmvWaits, string originSql, bool singleBucket = false,
-        IReadOnlyList<string>? partitionColumns = null, string xeTimeColumn = "event_time", string dmvTimeColumn = "event_time")
+        IReadOnlyList<string>? partitionColumns = null, string xeTimeColumn = "event_time", string dmvTimeColumn = "event_time",
+        SqlDialect dialect = SqlDialect.Postgres, bool reportCount = false)
     {
         var cols = PartitionList(partitionColumns, string.Empty);
         string Bucket(string alias, string timeColumn) => singleBucket
             ? $"CAST({originSql} AS timestamp)"
-            : $"date_bin('1 hour', {alias}.{timeColumn}, {originSql})";
+            : dialect == SqlDialect.DuckDb
+                ? $"time_bucket(INTERVAL '1 hour', {alias}.{timeColumn}, {originSql})"
+                : $"date_bin('1 hour', {alias}.{timeColumn}, {originSql})";
+        string Reports(string prefix) => reportCount ? $", {prefix}wait_reports" : string.Empty;
         var match = string.Concat((partitionColumns ?? Array.Empty<string>()).Select(c => $"x.{c} = d.{c} AND "));
         var dcols = PartitionList(partitionColumns, "d.");
         return $@"
 {name}_xe AS (
-    SELECT {PartitionList(partitionColumns, "x.")}{Bucket("x", xeTimeColumn)} AS bucket, x.{xeTimeColumn} AS event_time, x.wait_time_ms
+    SELECT {PartitionList(partitionColumns, "x.")}{Bucket("x", xeTimeColumn)} AS bucket, x.{xeTimeColumn} AS event_time, x.wait_time_ms{Reports("x.")}
     FROM {xeWaits} AS x
 ),
 {name}_dmv AS (
-    SELECT {dcols}{Bucket("d", dmvTimeColumn)} AS bucket, d.{dmvTimeColumn} AS event_time, d.wait_time_ms
+    SELECT {dcols}{Bucket("d", dmvTimeColumn)} AS bucket, d.{dmvTimeColumn} AS event_time, d.wait_time_ms{Reports("d.")}
     FROM {dmvWaits} AS d
 ),
 {name}_xe_hours AS (
@@ -265,14 +297,30 @@ public static class BlockingWaits
     FROM {name}_xe
 ),
 {name} AS (
-    SELECT {cols}bucket, event_time, wait_time_ms, TRUE AS from_xe
+    SELECT {cols}bucket, event_time, wait_time_ms, TRUE AS from_xe{Reports(string.Empty)}
     FROM {name}_xe
     UNION ALL
-    SELECT {dcols}d.bucket, d.event_time, d.wait_time_ms, FALSE
+    SELECT {dcols}d.bucket, d.event_time, d.wait_time_ms, FALSE{Reports("d.")}
     FROM {name}_dmv AS d
     WHERE NOT EXISTS (SELECT 1 FROM {name}_xe_hours AS x WHERE {match}x.bucket = d.bucket)
 )";
     }
+
+    /// <summary>
+    /// #13667: a relation for a FROM clause, in either store: the rows of <paramref name="dmvWaits"/> whose partition holds no wait in
+    /// <paramref name="xeWaits"/>. Together with all of <paramref name="xeWaits"/> they are the waits the blocking alert counts over one
+    /// window (<c>AlertContextBuilders.BlockingWaitRows</c>). Both are <see cref="WaitsCteSql"/> CTEs that carry the
+    /// <paramref name="partitionColumns"/>, which are never NULL. Without partition columns one XE wait hides every DMV wait.
+    /// </summary>
+    public static string DmvWaitsWithoutXeSql(string xeWaits, string dmvWaits, IReadOnlyList<string>? partitionColumns = null)
+    {
+        var match = string.Join(" AND ", (partitionColumns ?? Array.Empty<string>()).Select(c => $"x.{c} = d.{c}"));
+        return $"(SELECT d.* FROM {dmvWaits} AS d WHERE NOT EXISTS (SELECT 1 FROM {xeWaits} AS x{(match.Length == 0 ? string.Empty : " WHERE " + match)}))";
+    }
+
+    /// <summary>#13667: the number of waits over one window as a scalar: every XE wait plus the <see cref="DmvWaitsWithoutXeSql"/> rows.</summary>
+    public static string ChosenWaitCountSql(string xeWaits, string dmvWaits, IReadOnlyList<string>? partitionColumns = null) =>
+        $"((SELECT COUNT(*) FROM {xeWaits}) + (SELECT COUNT(*) FROM {DmvWaitsWithoutXeSql(xeWaits, dmvWaits, partitionColumns)} AS u))";
 
     /// <summary>"a, b, " for the columns with the alias prefix, or empty: a SELECT list prefix.</summary>
     private static string PartitionList(IReadOnlyList<string>? columns, string alias) =>

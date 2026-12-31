@@ -11,10 +11,12 @@
  * the statements it serves, where the suggestion came from and the figures the read returns. It is read-only. The hypothetical index check
  * runs SQL on the monitored server, so it stays in the Viewer: this page has no checkbox and no button, only a note that says where it is.
  *
- * Only util.js and plain-text.js are imported, so the helpers run under Node with a small fake DOM. The table drawer is handed in (see indexCandidatesRender).
+ * Only util.js, plain-text.js, pg-grid-text.js and pg-xmin-text.js are imported, so the helpers run under Node with a small fake DOM. The table drawer is handed in (see indexCandidatesRender).
  */
 import { el, captionStrip } from "../util.js";
 import { plainText, ENGINE_GATE_MARK } from "../plain-text.js";
+import { pgOnlyCyclesText } from "../pg-grid-text.js";
+import { pgXminClearedText, pgXminNoRowsText } from "./pg-xmin-text.js";
 
 /** The sentence under the grid. It names the Viewer panel and the button, and offers nothing to click here. It is a caption (what this page leaves to the Viewer), not a caveat about the data. */
 export const PG_INDEX_CANDIDATES_VIEWER_NOTE =
@@ -28,11 +30,14 @@ const SOURCE_LABELS = {
 
 /** What each source state the read can answer with means, in the words of a sentence that follows the source name. "used" says nothing. */
 const SOURCE_STATE_TEXT = {
-  empty: "was read clean and found nothing",
+  empty: "found nothing",
   unavailable: "gave no answer for this range, so this is not an all-clear",
   not_collected: "is not collected on this server",
   precondition: "is waiting on a setup step on the monitored server",
 };
+
+/** The read's reason for a source with no stored samples. It repeats the state's words and names a table and a collector. */
+const NO_SAMPLES_REASON = /^No \S+ row in the window and no clean run of the /;
 
 /** Overlap with an index the table already has, as words. `none` and `unknown` are different answers: unknown means the store holds no index row for the table. */
 const OVERLAP_TEXT = {
@@ -121,13 +126,13 @@ export function candidateRows(candidates) {
 
 /**
  * The sentence about the sources that did not give a clean answer, shown over the grid when the read carries candidates from the other source.
- * Every state the read can answer with has its words, and a source that was used says nothing. The read's own reason follows the words.
- * Null when every source was used and nothing warned.
+ * A source that was used, or that ran and found nothing, says nothing. The read's own reason follows the words of the others.
+ * Null when no source has a line and nothing warned.
  */
 export function sourceNotesText(data) {
   const lines = [];
   for (const s of (data && Array.isArray(data.sources) ? data.sources : [])) {
-    if (!s || s.state === "used") continue;
+    if (!s || s.state === "used" || s.state === "empty") continue;
     const words = SOURCE_STATE_TEXT[s.state] || "answered " + String(s.state);
     /* #12934: each reason is put into words by itself, so an engine sentence in one cannot replace the whole note. */
     const reason = missReason(s);
@@ -155,9 +160,10 @@ function missReason(s) {
   const said = text(s.reason);
   /* `empty` needs none: the read filters rows the collector stored, so "stored nothing" in its reason can be untrue. */
   if (!said || s.state === "empty") return null;
+  if (NO_SAMPLES_REASON.test(said)) return "Nothing was collected for it in this window. Check the Collectors panel.";
   /* An engine gap's sentence, which plainText reduces to one general line, holds the reason: the extension, or else the text before the mark. */
-  const extension = /does not offer the (.+?) extension/.exec(said);
-  if (s.state === "not_collected" && extension) return "This engine does not offer the " + extension[1] + " extension, and no setup step adds it.";
+  const extension = /(does not offer|cannot load) the (.+?) extension/.exec(said);
+  if (s.state === "not_collected" && extension) return "This engine " + extension[1] + " the " + extension[2] + " extension, and no setup step adds it.";
   const gap = said.indexOf(ENGINE_GATE_MARK);
   return plainText(gap > 0 ? said.slice(0, gap).trimEnd() : said).split(", so this is not an all-clear").join("");
 }
@@ -180,8 +186,11 @@ export function noCandidateText(data) {
   return lines.join(" ");
 }
 
-/** #12989: a Custom View cell of the index candidates read, saved or in the editor's preview, words an answer with no candidate as the Storage tab does. */
+/** #12989: a Custom View cell of the index candidates read, saved or in the editor's preview, words an answer with no candidate as the Storage tab does.
+    #13180: a cell of the xmin horizon read words an answer with no current holder as the Vacuum tab does. */
 export function withEmptyText(cell) {
+  if (cell && cell.read === "get_pg_xmin_horizon") return { ...cell, noRowsFrom: cell.viz === "table" ? pgXminNoRowsText : pgXminClearedText };
+  if (cell && cell.read === "get_pg_blocking") return { ...cell, noRowsFrom: (data) => pgOnlyCyclesText(data) };
   return cell && cell.read === "get_pg_index_candidates" ? { ...cell, emptyFrom: noCandidateText } : cell;
 }
 

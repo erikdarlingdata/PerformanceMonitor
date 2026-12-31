@@ -131,6 +131,8 @@ namespace PerformanceMonitor.Common
 
             /* #1119: Report Failure carries the failed report executions the message counts. It has no numeric threshold. */
             "Report Failure" => $"{value:F0} failures",
+            /* #14043: Agent Alert Fired carries how many firings the message covers. It has no numeric threshold. */
+            "Agent Alert Fired" => $"{value:F0} firings",
 
             /* #5640: Client Timeouts carries the attentions (client cancels and timeouts) per minute over the covered span, and the
                bar it crossed. This leaf assembly cannot see the constant (AlertFamily.ClientTimeoutsMetric), so the name is a

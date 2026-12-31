@@ -42,7 +42,7 @@ public class MuteRuleClientAppStoreTests : IDisposable
     public async Task DuckDbMuteRuleStore_RoundTripsClientAppPattern_ThroughInsertUpdateAndClear()
     {
         using var initializer = new PerformanceMonitorLite.Database.DuckDbInitializer(_dbPath);
-        await initializer.InitializeAsync();
+        await initializer.InitializeFromTemplateAsync();
         var store = new DuckDbMuteRuleStore(initializer);
 
         var withApp = new MuteRule { Id = Guid.NewGuid().ToString(), ServerName = "srv", MetricName = "Client Timeouts", ClientAppPattern = "ssms" };
@@ -65,6 +65,31 @@ public class MuteRuleClientAppStoreTests : IDisposable
         withApp.ClientAppPattern = null;
         await store.UpdateAsync(withApp);
         Assert.Null((await store.LoadAllAsync()).Single(r => r.Id == withApp.Id).ClientAppPattern);
+    }
+
+    /// <summary>#13493: an edit that was opened before a pause does not start the rule again, in the store or in the service's list.</summary>
+    [Fact]
+    public async Task AnEditOpenedBeforeAPause_KeepsTheRulePaused()
+    {
+        using var initializer = new PerformanceMonitorLite.Database.DuckDbInitializer(_dbPath);
+        await initializer.InitializeFromTemplateAsync();
+        var store = new DuckDbMuteRuleStore(initializer);
+        var service = new MuteRuleService(store, new AppLoggerAdapter<MuteRuleService>());
+        var rule = new MuteRule { Id = "r", ServerName = "srv", MetricName = "High CPU" };
+        await service.AddRuleAsync(rule);
+        var opened = rule.Clone();
+
+        Assert.True(await service.SetRuleEnabledAsync("r", false));
+        opened.Reason = "edited";
+        Assert.True(await service.UpdateRuleAsync(opened));
+
+        var stored = (await store.LoadAllAsync()).Single();
+        Assert.Equal(("edited", false), (stored.Reason, stored.Enabled));
+        var listed = service.GetRules().Single();
+        Assert.Equal(("edited", false), (listed.Reason, listed.Enabled));
+
+        Assert.True(await service.SetRuleEnabledAsync("r", true));
+        Assert.True((await store.LoadAllAsync()).Single().Enabled);
     }
 
     [Theory]

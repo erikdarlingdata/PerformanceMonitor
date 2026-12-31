@@ -8,11 +8,13 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -396,6 +398,45 @@ VALUES ($1, $2, $3, 'system_health_events', $4, 5, $5, $6)";
             await cmd.ExecuteNonQueryAsync();
         }
     }
+
+    /// <summary>#13652: no connection check has read an edition here, so the stored one decides where the analysis reads a live plan.</summary>
+    [Theory]
+    [InlineData(CollectorEngineCapability.AzureSqlDatabaseEngineEdition, "AppDb", "AppDb")]
+    [InlineData(CollectorEngineCapability.AzureSqlDatabaseEngineEdition, null, "master")]
+    [InlineData(3, "AppDb", "master")]
+    [InlineData(null, "AppDb", "master")]
+    public async Task AnAnalysisPlan_IsReadInItsDatabase_WhenTheStoredEditionIsAzureSqlDatabase(int? storedEdition, string? database, string expected)
+    {
+        if (storedEdition is { } edition)
+            await SeedServerPropertiesAsync(_azureServerId, AzureServerName, edition);
+
+        var connection = await new SqlPlanFetcher(_serverManager, _duckDb)
+            .LivePlanConnectionStringAsync(_azureServerId, database, TestContext.Current.CancellationToken);
+
+        Assert.Equal(expected, CatalogOf(connection));
+    }
+
+    /// <summary>#13652: get_query_store_regressions connects per database only to an Azure SQL Database server registered without one.</summary>
+    [Fact]
+    public async Task TheRegressionPlans_AreReadPerDatabase_OnlyOnAnAzureServerRegisteredWithoutOne()
+    {
+        _serverManager.AddServer(new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "LiteEngineCapNamed", DatabaseName = "AppDb", IsEnabled = true });
+        var named = RemoteCollectorService.GetServerNameForStorage(_serverManager.GetAllServers().Single(s => s.DatabaseName == "AppDb"));
+        Task<Func<string, string>?> PerDatabase(string storageName, int edition) =>
+            McpPlanTools.LiveQueryStoreConnectionPerDatabaseAsync(_serverManager, storageName, () => Task.FromResult(edition));
+
+        var azure = await PerDatabase(AzureServerName, CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
+        Assert.NotNull(azure);
+        Assert.Equal("AppDb", CatalogOf(azure("AppDb")));
+        Assert.Equal("OtherDb", CatalogOf(azure("OtherDb")));
+
+        Assert.Null(await PerDatabase(AzureServerName, CollectorEngineCapability.UnknownEngineEdition));
+        Assert.Null(await PerDatabase(BoxServerName, 3));
+        Assert.Null(await PerDatabase(named, CollectorEngineCapability.AzureSqlDatabaseEngineEdition));
+    }
+
+    private static string CatalogOf(string? connectionString) =>
+        new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString).InitialCatalog;
 
     private async Task<long> CountServersRowsAsync()
     {

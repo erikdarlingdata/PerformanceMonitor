@@ -87,7 +87,7 @@ namespace PerformanceMonitor.Darling.Viewer
                                            .DefaultIfEmpty(0)
                                            .Average();
 
-                    SummaryText.Text = $"Total Runs: {logs.Count} | Success: {successCount} | Errors: {errorCount} | Avg Duration: {avgDuration:F0} ms";
+                    SummaryText.Text = $"Total Runs: {logs.Count}, Success: {successCount}, Errors: {errorCount}, Avg Duration: {avgDuration:F0} ms";
                 }
                 else
                 {

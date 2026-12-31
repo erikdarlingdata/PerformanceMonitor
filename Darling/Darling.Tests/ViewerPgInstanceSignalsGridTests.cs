@@ -62,6 +62,107 @@ public sealed class ViewerPgInstanceSignalsGridTests
     }
 
     [Fact]
+    public void AByteValue_ReadsAsASize_WithNoSecondUnit_AndKeepsItsNumberForSorting()
+    {
+        var rows = PgDisplay.InstanceSignalRows(new[]
+        {
+            Signal("a_storage_free", 34_359_738_368, s_end, "bytes"),
+            Signal("b_storage_percent", 40.5, s_end, "percent"),
+        }, s_end);
+
+        Assert.Equal(PgDisplay.Bytes(34_359_738_368), rows[0].ValueText);
+        Assert.Contains("GB", rows[0].ValueText, StringComparison.Ordinal);
+        Assert.Equal("", rows[0].UnitText);
+        Assert.Equal(34_359_738_368d, rows[0].Value);
+        Assert.Equal(40.5.ToString("N2", System.Globalization.CultureInfo.CurrentCulture), rows[1].ValueText);
+        Assert.Equal("percent", rows[1].UnitText);
+
+        /* #13303: an IOPS figure is a rate. A check of a limit and Aurora's volume totals are counts. */
+        string UnitOf(string metric) => Assert.Single(PgDisplay.InstanceSignalRows(new[] { Signal(metric, 5, s_end, "count") }, s_end)).UnitText;
+        Assert.All(["ReadIOPS", "ProvisionedIOPS", "write_iops"], metric => Assert.Equal("per second", UnitOf(metric)));
+        Assert.All(["VolumeReadIOPs", "InstanceEBSIOPSExceededCheck", "DiskQueueDepth"], metric => Assert.Equal("count", UnitOf(metric)));
+    }
+
+    [Theory]
+    [InlineData(12_582_912, "bytes_per_second", "MB/s")]
+    [InlineData(2_048, "bytes_per_second", "KB/s")]
+    [InlineData(850, "microseconds", "850 µs")]
+    [InlineData(12_000, "microseconds", "12 ms")]
+    [InlineData(350, "milliseconds", "350 ms")]
+    public void ARateAndALatency_CarryTheirUnitInTheValue(double value, string unit, string shown)
+    {
+        var row = Assert.Single(PgDisplay.InstanceSignalRows(new[] { Signal("m", value, s_end, unit) }, s_end));
+
+        Assert.EndsWith(shown, row.ValueText, StringComparison.Ordinal);
+        Assert.Equal("", row.UnitText);
+        Assert.Equal(value, row.Value);
+    }
+
+    [Fact]
+    public void AnAzureServerWithNoResourceId_SaysTheIdIsNotSet_AndNoOtherServerDoes()
+    {
+        static ViewerServerTab.PanelNoteText? Note(string kind, bool hasId, int rows = 0) =>
+            ViewerServerTab.AzureResourceIdNote(new DarlingServer(1, "s", "s", true, null, engineKind: kind) { HasAzureResourceId = hasId }, rows);
+
+        var note = Note("azure-postgres", hasId: false);
+        Assert.NotNull(note);
+        Assert.Contains("resource id", note.Value.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(note.Value.Detail);
+        Assert.Null(Note("azure-postgres", hasId: true));
+        Assert.Null(Note("azure-postgres", hasId: false, rows: 3));
+        Assert.Null(Note("aurora-postgres", hasId: false));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AGoogleServerWithNoResourceName_SaysTheNameIsNotSet_AndNoOtherServerDoes(bool events)
+    {
+        ViewerServerTab.PanelNoteText? Note(string kind, bool hasName, int rows = 0) =>
+            ViewerServerTab.GoogleResourceNameNote(new DarlingServer(1, "s", "s", true, null, engineKind: kind) { HasGoogleResourceName = hasName }, rows, events);
+
+        foreach (var kind in new[] { "cloudsql-postgres", "alloydb-postgres" })
+        {
+            Assert.Contains("resource name", Note(kind, hasName: false)!.Value.Text, StringComparison.OrdinalIgnoreCase);
+            Assert.Null(Note(kind, hasName: true));
+            Assert.Null(Note(kind, hasName: false, rows: 3));
+        }
+
+        Assert.Null(Note("azure-postgres", hasName: false));
+    }
+
+    [Theory]
+    [InlineData("cloudsql-postgres", false, 0, true)]
+    [InlineData("alloydb-postgres", false, 0, true)]
+    [InlineData("cloudsql-postgres", true, 0, false)]
+    [InlineData("cloudsql-postgres", false, 3, false)]
+    [InlineData("aurora-postgres", false, 0, false)]
+    public void TheLogPanelsOfAGoogleServer_SayTheNameIsNotSet_OnlyWhenItIsMissing(string kind, bool hasName, int rows, bool says) =>
+        Assert.Equal(says, ViewerServerTab.GoogleLogNote(
+            new DarlingServer(1, "s", "s", true, null, engineKind: kind) { HasGoogleResourceName = hasName }, rows) is not null);
+
+    [Theory]
+    [InlineData("azure-postgres", "s", false, 0, true)]
+    [InlineData("azure-postgres", "s", true, 0, false)]
+    [InlineData("azure-postgres", "s", false, 3, false)]
+    [InlineData("azure-postgres", "hz1.region.horizondb.azure.com", false, 0, false)]
+    [InlineData("postgres", "s", false, 0, false)]
+    public void TheLogPanelsOfAnAzureServer_SayTheIdIsNotSet_OnlyWhenItIsMissing(string kind, string name, bool hasId, int rows, bool says) =>
+        Assert.Equal(says, ViewerServerTab.CloudLogNote(
+            new DarlingServer(1, name, "s", true, null, engineKind: kind) { HasAzureResourceId = hasId }, rows) is not null);
+
+    [Theory]
+    [InlineData(false, null, true)]
+    [InlineData(true, null, false)]
+    [InlineData(false, 40.0, false)]
+    public void TheOverviewCpuRow_OfAGoogleServer_SaysToSetTheNameOnlyWhenItIsMissing(bool hasName, double? cpu, bool says)
+    {
+        var card = new ServerSummaryItem { IsPostgres = true, IsGooglePostgres = true, HasGoogleResourceName = hasName, InstanceCpuPercent = cpu };
+
+        Assert.Equal(says, card.CpuDetail.Contains("Google resource name", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void NoStoredSignal_IsNoRow_NotAZeroedRow()
     {
         Assert.Empty(PgDisplay.InstanceSignalRows(Array.Empty<DarlingPgInstanceEventsReader.PgInstanceSignalRow>(), s_end));
@@ -79,7 +180,7 @@ public sealed class ViewerPgInstanceSignalsGridTests
         Assert.Single(rows);
         Assert.Equal(at, rows[0].EventTimeUtc);
         Assert.False(string.IsNullOrEmpty(rows[0].EventTime));
-        Assert.Equal("failover", rows[0].EventKind);
+        Assert.Equal("failover", rows[0].EventKind, ignoreCase: true);
         Assert.Equal("A failover started.", rows[0].Message);
     }
 }

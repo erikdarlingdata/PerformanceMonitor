@@ -26,10 +26,12 @@
  */
 
 import { VIZ } from "../panels.js";
+import { reportLinksCell } from "./alerts.js";
 import { READ_FIELDS } from "../read-fields.js";
 import { getSession } from "../views-api.js";
+import { serverNamesForRows } from "../server-names.js";
 import { canCloseState, closeRequest, writeAccess, limitLine, SIGN_IN_SENTENCE, CLOSE_REASON_MAX_LENGTH } from "../investigation-writes.js";
-import { el, mount, onPageLeave, loadingStrip, emptyStrip, noticeStrip, listOnlyNote, errorStrip, readErrorStrip, readTool, apiGet, localTime, makeActivatable, rowsUnder } from "../util.js";
+import { el, mount, onPageLeave, loadingStrip, emptyStrip, replyStrip, noticeStrip, listOnlyNote, errorStrip, readErrorStrip, readTool, apiGet, localTime, makeActivatable, rowsUnder } from "../util.js";
 
 /** The states the list read takes; an empty value is every state. */
 export const STATES = [
@@ -50,6 +52,7 @@ export const FAMILIES = [
   { value: "availability", label: "Availability" },
   { value: "jobs", label: "Jobs" },
   { value: "self_monitor", label: "Self monitor" },
+  { value: "security", label: "Security" },
   { value: "other", label: "Other" },
 ];
 
@@ -59,15 +62,23 @@ export const LIST_LIMIT = 100;
 /** The list's columns, from READ_FIELDS (once, for the page and for a notebook cell). claimed_by is the agent id; lease_until is when its live lease ends (the claim time itself is in the journal). */
 const REQUEST_CATALOG_COLUMNS = READ_FIELDS.list_investigation_requests.table.columns;
 
-/** #8578: the name one request's Server cell and pane heading show: the registry's display name, or server_name for a row that has none. */
-export function serverLabel(row) {
+/* #14157: (server_id, name) => shown name, set by the page's list read. REQUEST_COLUMNS is a constant, so its cells read it from here. */
+let nameOf = (id, name) => name;
+
+/* The registry's display name, or server_name for a row that has none. */
+function plainName(row) {
   return (row && (row.display_name || row.server_name)) || "";
 }
 
-/** #8578: the host name a request was opened with, when it is not the name shown: for the Server cell's title and the pane. Otherwise "". */
+/** #8578: the name one request's Server cell and pane heading show, with the address when another server has the same name. */
+export function serverLabel(row) {
+  const name = plainName(row);
+  return name && nameOf(row.server_id, name);
+}
+
+/** #8578: the host name a request was opened with, when it is not the display name: for the Server cell's title and the pane. Otherwise "". */
 export function openedAsName(row) {
-  const label = serverLabel(row);
-  return row && row.server_name && row.server_name !== label ? String(row.server_name) : "";
+  return row && row.server_name && row.server_name !== plainName(row) ? String(row.server_name) : "";
 }
 
 /* #8578: the Server cell is one line under the stylesheet's name-cell cap (a 60 character host name made the table 1658 px wide in 978), with the
@@ -88,8 +99,18 @@ const serverColumn = (c) => ({
    screen). The grids that outgrow a window keep their less-read columns behind a column group: Lease until and Route sit in "Lease and route", off
    until its toggle is pressed, and Copy and the CSV carry them either way. */
 export const LEASE_GROUP = "Lease and route";
-export const REQUEST_COLUMNS = REQUEST_CATALOG_COLUMNS.map((c) =>
-  c.key === "display_name" ? serverColumn(c) : c.key === "lease_until" || c.key === "route_id" ? { ...c, group: LEASE_GROUP } : c);
+const GROUPED = ["lease_until", "route_id", "claim_count", "expires_at"];
+const claimsColumn = (c) => ({ ...c, render: (row) => (row.claim_count == null ? "—" : row.claim_count + " of 3") });
+const practiceColumn = (c) => ({ ...c, render: (row) => (row.practice_of ? "Practice" : "") });
+export const REQUEST_COLUMNS = REQUEST_CATALOG_COLUMNS.map((c) => {
+  const shaped = c.key === "display_name" ? serverColumn(c) : c.key === "claim_count" ? claimsColumn(c) : c.key === "practice_of" ? practiceColumn(c) : c;
+  return GROUPED.includes(c.key) ? { ...shaped, group: LEASE_GROUP } : shaped;
+});
+
+const ALERT_COLUMNS = [
+  { key: "alert_time", label: "Time", format: "time" },
+  { key: "metric_name", label: "Metric" },
+];
 
 /** The journal's columns, in the order the read gave them (newest first): the read's own, then the detail the page draws as text. */
 export const JOURNAL_COLUMNS = [...READ_FIELDS.get_investigation_reports.table.columns, { key: "detail_text", label: "Detail", wrap: true }];
@@ -251,7 +272,7 @@ function section(title, children) {
 function reportBlock(rep) {
   const found = rep.root_cause_found === true ? "Root cause found" : rep.root_cause_found === false ? "Root cause not found" : null;
   const head = [rep.agent_id ? "Agent " + rep.agent_id : null, rep.submitted_at ? "reported " + localTime(rep.submitted_at) : null, found]
-    .filter(Boolean).join(" · ");
+    .filter(Boolean).join(", ");
   const parts = [el("div", { class: "muted", text: head })];
   if (rep.verdict != null) parts.push(el("div", {}, [el("strong", { text: "Verdict: " }), el("span", { text: valueText(rep.verdict) })]));
   if (rep.summary != null) parts.push(el("div", {}, [el("strong", { text: "Summary: " }), el("pre", { class: "jh-detail-message", text: valueText(rep.summary) })]));
@@ -283,6 +304,8 @@ function reportBlock(rep) {
   if (queries.length) {
     parts.push(el("div", {}, [el("strong", { text: "Queries run (" + queries.length + "): " }), ...queries.map((q) => el("pre", { class: "jh-detail-message", text: valueText(q) }))]));
   }
+  const links = reportLinksCell(rep.links);
+  if (links) parts.push(el("div", {}, [el("strong", { text: "Links: " }), links]));
   if (rep.family_of != null) parts.push(el("div", {}, [el("strong", { text: "Family of: " }), el("span", { text: valueText(rep.family_of) })]));
   return el("div", { class: "inv-report" }, parts);
 }
@@ -293,11 +316,11 @@ function detailPane(row, data, access, single, offNote) {
   const journal = journalRows(data, row.request_id);
   const claimed = claimedAt(journal, row.request_id);
   const facts = [
-    "State " + row.state,
+    "State " + row.state + (row.closed_reason ? " (" + row.closed_reason + ")" : ""),
     row.claimed_by ? "agent " + row.claimed_by : "no agent",
     claimed ? "claimed " + localTime(claimed) : "never claimed",
     row.reported_at ? "reported " + localTime(row.reported_at) : "not reported",
-  ].join(" · ");
+  ].join(", ");
   const parts = [
     el("div", { class: "jh-detail-head" }, [
       el("strong", { class: "jh-detail-title", tabindex: "-1", text: "Request on " + (serverLabel(row) || "?") + " (" + (row.family || "?") + ")" }),
@@ -312,8 +335,11 @@ function detailPane(row, data, access, single, offNote) {
   const closer = closeForm(row, access, offNote);
   if (closer) parts.push(closer);
 
+  const alerts = data && Array.isArray(data.alerts) ? data.alerts : [];
+  parts.push(section("Alerts", [VIZ.table({ alerts }, { id: "investigation-alerts", rowsKey: "alerts", columns: ALERT_COLUMNS, emptyText: "No alerts on this request." })]));
+
   if (reports.length) {
-    parts.push(noticeStrip("A report is an agent's own claim: unreviewed and self-attributed, not a finding."));
+    parts.push(noticeStrip("An agent wrote this report, and nobody has reviewed it."));
     parts.push(section("Report" + (reports.length > 1 ? "s" : ""), reports.map(reportBlock)));
   } else {
     parts.push(section("Report", [emptyStrip("No agent has reported on this request.")]));
@@ -322,6 +348,8 @@ function detailPane(row, data, access, single, offNote) {
   if (data && data.brief != null) {
     const level = data.brief && data.brief.data_detail ? " (data detail: " + data.brief.data_detail + ")" : "";
     parts.push(section("Stored brief" + level, [el("pre", { class: "jh-detail-message", text: valueText(data.brief) })]));
+  } else {
+    parts.push(section("Stored brief", [emptyStrip("No brief yet: the brief is composed when an agent claims the request.")]));
   }
 
   const jparts = [];
@@ -352,7 +380,7 @@ async function loadDetail(row, reveal = false) {
   if (ticket !== detailSeq) return;
   if (res.kind === "aborted" || res.kind === "auth") return;
   if (res.kind === "error") return mount(slot, [readErrorStrip(res.message)]);
-  if (res.kind === "empty") return mount(slot, [emptyStrip(res.message || "This request has no stored report or journal.")]);
+  if (res.kind === "empty") return mount(slot, [replyStrip(res, "This request has no stored report or journal.")]);
   try {
     mount(slot, detailPane(row, res.data || {}, writeAccess(session), false, closeOffNote(session)));
     focusCloseReason();
@@ -379,14 +407,14 @@ export const REQUEST_CHANGE_COLUMNS = [
 
 /* The rows are GET /api/agent-changes?request=<id>: the service filters by request_id and lists up to 200 of that request's changes, newest first (AgentChangesLimit), and one request makes far fewer (#6979). */
 function changesSection(res) {
-  const link = el("a", { href: "#/admin/agent-changes", text: "Open the Agent changes tab" });
-  if (res.kind === "error") return section("Agent changes", [errorStrip("Could not read the agent changes: " + res.message), link]);
-  if (res.kind !== "data") return section("Agent changes", [emptyStrip(res.message || "The agent changes are not available."), link]);
+  const link = el("a", { href: "#/admin/agent-changes", text: "Open the Agent Changes tab" });
+  if (res.kind === "error") return section("Agent Changes", [errorStrip("Could not read the agent changes: " + res.message), link]);
+  if (res.kind !== "data") return section("Agent Changes", [replyStrip(res, "The agent changes are not available."), link]);
   const changes = res.data && Array.isArray(res.data.changes) ? res.data.changes : [];
-  if (!changes.length) return section("Agent changes", [emptyStrip("No agent change on this request."), link]);
-  return section("Agent changes (" + changes.length + ")", [
+  if (!changes.length) return section("Agent Changes", [emptyStrip("No agent change on this request."), link]);
+  return section("Agent Changes (" + changes.length + ")", [
     VIZ.table({ changes }, { id: "request-agent-changes", rowsKey: "changes", columns: REQUEST_CHANGE_COLUMNS, emptyText: "No agent changes." }),
-    el("div", { class: "muted", text: "Undo is a person's action, on the Agent changes tab." }),
+    el("div", { class: "muted", text: "To undo, use the Agent Changes tab." }),
     link,
   ]);
 }
@@ -410,15 +438,17 @@ function renderOneRequest(main, requestId) {
   async function load() {
     const mine = ++pageSeq;
     mount(slot, [loadingStrip("Loading this request…")]);
-    const [res, session, changes] = await Promise.all([
+    const [res, session, changes, names] = await Promise.all([
       readTool("get_investigation_reports", { request_id: requestId }, signal),
       getSession(),
       apiGet("/api/agent-changes?request=" + encodeURIComponent(requestId), signal),
+      serverNamesForRows(),
     ]);
     if (mine !== pageSeq || res.kind === "aborted" || res.kind === "auth") return;
+    nameOf = names;
     if (res.kind === "error") return mount(slot, [readErrorStrip(res.message)]);
     /* An id that is not a request: the read answers not_found with a sentence, which is shown as it is. */
-    if (res.kind === "empty") return mount(slot, [emptyStrip(res.message || "No investigation request has this id.")]);
+    if (res.kind === "empty") return mount(slot, [replyStrip(res, "No investigation request has this id.")]);
     const data = res.data || {};
     const row = rowsUnder(data, "requests").find((r) => r && String(r.request_id).toLowerCase() === requestId.toLowerCase());
     if (!row) return mount(slot, [emptyStrip("No investigation request has the id " + requestId + ".")]);
@@ -462,7 +492,7 @@ export function renderInvestigations(main, requestId) {
   const family = select("Family", FAMILIES, choices.family, (v) => { choices.family = v; reload(); });
   mount(main, [
     el("div", { class: "page-head" }, [el("h2", { text: "Investigations" }), el("div", { class: "spacer" }), state, family]),
-    el("div", { class: "muted", text: "Requests the service opened for agents to look into, newest first. Pick a request to read its report and journal; a sign-in that can make changes can also close it." }),
+    el("div", { class: "muted", text: "Requests opened for agents, newest first. Pick one to read its report and journal." }),
     body,
     slot,
   ]);
@@ -470,12 +500,13 @@ export function renderInvestigations(main, requestId) {
   async function load() {
     const mine = ++pageSeq;
     mount(body, loadingStrip("Loading investigation requests…"));
-    const res = await readTool("list_investigation_requests", listParams(choices), signal);
+    const [res, names] = await Promise.all([readTool("list_investigation_requests", listParams(choices), signal), serverNamesForRows()]);
     if (mine !== pageSeq || res.kind === "aborted" || res.kind === "auth") return;
+    nameOf = names;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
     if (res.kind === "empty") {
       dropRequest();
-      return mount(body, emptyStrip(res.message || "No investigation requests."));
+      return mount(body, replyStrip(res, "No investigation requests."));
     }
     const data = res.data || {};
     const rows = rowsUnder(data, "requests");

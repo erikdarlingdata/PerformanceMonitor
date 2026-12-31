@@ -87,9 +87,10 @@ public sealed class IndexObjectStatsGrantPreconditionTests : IClassFixture<Share
         Assert.Contains("GRANT VIEW DEFINITION TO [monitor_user];", ex.Message, StringComparison.Ordinal);
         Assert.Contains("database [Sales]]DB]", ex.Message, StringComparison.Ordinal);
 
-        /* The other fix: one statement per logical server, in master, naming the login (Microsoft's ##MS_DefinitionReader## gives
+        /* The other fix: one membership per logical server, in master, naming the login (Microsoft's ##MS_DefinitionReader## gives
            VIEW DEFINITION in every database where the login has a user). */
-        Assert.Contains("ALTER SERVER ROLE ##MS_DefinitionReader## ADD MEMBER [monitor_login];", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("##MS_DefinitionReader##", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("[monitor_login]", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]

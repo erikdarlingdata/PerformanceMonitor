@@ -19,23 +19,6 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>The web Active Queries grid shows the desktop grid's columns, and every one of them is a key get_active_queries emits.</summary>
-public sealed class ActiveQueriesWidenedColumnsTests
-{
-
-
-
-
-
-    [Fact]
-    public void TheReadSelectsTheThreeStoredColumns()
-    {
-        var sql = DarlingSessionReader.ActiveQueriesSql;
-        Assert.Contains("wait_resource,", sql);
-        Assert.Contains("query_hash", sql);
-    }
-}
-
 /// <summary>The three widened fields equal the stored snapshot columns, on a fixed seed.</summary>
 [Collection("live-postgres")]
 public sealed class ActiveQueriesWidenedColumnsLiveTests

@@ -63,6 +63,7 @@ namespace Darling.Tests;
 /// arithmetic through each projection is <see cref="DarlingMcpPgPercentDenominatorTests"/>' subject; this
 /// file holds the census.</para>
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpPageContractTests
 {
     /* ───────────────────────── the census ───────────────────────── */
@@ -420,7 +421,7 @@ public sealed class McpPageContractTests
     /// rows and bind its cap as a parameter.</summary>
     private static readonly (string Name, string Sql)[] PercentReads =
     [
-        (nameof(DarlingPgStatementReader.PgTopQueriesSql), DarlingPgStatementReader.PgTopQueriesSql),
+        (nameof(DarlingPgStatementReader.PgTopQueriesRankSql), DarlingPgStatementReader.PgTopQueriesRankSql),
         (nameof(DarlingPgWaitReader.PgWaitStatsSql), DarlingPgWaitReader.PgWaitStatsSql),
         (nameof(DarlingPgWaitSamplingReader.PgWaitSamplingSql), DarlingPgWaitSamplingReader.PgWaitSamplingSql),
         (nameof(DarlingPgKernelStatsReader.PgKernelStatsSql), DarlingPgKernelStatsReader.PgKernelStatsSql),
@@ -483,7 +484,8 @@ public sealed class McpPageContractTests
         {
             Assert.True(WindowTotalColumn.IsMatch(sql),
                 $"{name} has no `... OVER () AS window_total_*` column, so the tool has nothing but the page to divide by");
-            Assert.False(LiteralLimit.IsMatch(sql), $"{name} caps with a literal: {LiteralLimit.Match(sql).Value}");
+            /* LIMIT 1 picks one row inside a subquery. It is never a page's cap. */
+            Assert.DoesNotContain(LiteralLimit.Matches(sql), m => m.Value != "LIMIT 1");
             Assert.True(ParameterLimit.IsMatch(sql.TrimEnd()), $"{name} does not end in a parameterised LIMIT");
             /* Before the cap, so it is the window's and not the page's: the OVER () sits above the LIMIT. */
             Assert.True(sql.IndexOf("OVER ()", StringComparison.Ordinal) < sql.LastIndexOf("LIMIT", StringComparison.Ordinal));
@@ -1090,7 +1092,7 @@ public sealed class McpPageContractTests
         Assert.Contains("($5::text[] IS NULL OR w.database_name = ANY($5))", active, StringComparison.Ordinal);
         Assert.Contains("(NOT $6::boolean OR w.blocking_session_id > 0 OR h.session_id IS NOT NULL)", active, StringComparison.Ordinal);
         /* The head-blocker keep: a WAITFOR row stays when a row in the SAME capture names it. */
-        Assert.Contains("(w.query_text IS NULL OR w.query_text NOT LIKE 'WAITFOR%' OR h.session_id IS NOT NULL)", active, StringComparison.Ordinal);
+        Assert.Contains("(w.query_text IS NULL OR upper(left(w.query_text, 7)) <> 'WAITFOR' OR h.session_id IS NOT NULL)", active, StringComparison.Ordinal);
         Assert.Contains("h.collection_time = w.collection_time", active, StringComparison.Ordinal);
     }
 

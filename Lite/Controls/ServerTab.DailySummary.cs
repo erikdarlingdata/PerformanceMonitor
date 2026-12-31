@@ -25,17 +25,23 @@ public partial class ServerTab : UserControl
     /// are absent (No-Data grey). Each day carries its signals and key metrics for the day-detail panel. The DuckDB read runs off
     /// the UI thread.
     /// </summary>
-    private async Task LoadCalendarMonthAsync(DateTime month)
+    private async Task<string?> LoadCalendarMonthAsync(DateTime month)
     {
+        var gen = _loads.Claim(nameof(LoadCalendarMonthAsync));
         try
         {
             var start = new DateTime(month.Year, month.Month, 1);
             var end = start.AddMonths(1);
 
             var zone = GetPickerZone();
-            var rows = await Task.Run(() => _dataService.GetDailySummaryRangeAsync(_serverId, start, end,
-                formatTime: t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss")));
+            var rows = await StripReadAsync("DailyCalendar", start, () => Task.Run(() => _dataService.GetDailySummaryRangeAsync(_serverId, start, end,
+                formatTime: t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"))));
+            if (_loads.Superseded(nameof(LoadCalendarMonthAsync), gen)) return DailyCalendar.ReadFailure;
 
+            /* #12805: a day with no row before this horizon reads as purged in the day detail. */
+            DailyCalendar.RetentionHorizon = _dataService.GetDailySummaryHorizon();
+            DailyCalendar.ServerName = _server.DisplayName;
+            DailyCalendar.CsvSeparator = App.CsvSeparator;
             DailyCalendar.Days = rows.Select(r => new PerformanceCalendarDay
             {
                 Date = r.SummaryDate.Date,
@@ -46,25 +52,37 @@ public partial class ServerTab : UserControl
                 TotalWaitSeconds = r.TotalWaitTimeSec,
                 UniqueQueries = r.UniqueQueries,
                 PeakBlockMs = r.MaxBlockDurationMs,
+                Purged = r.DataState == DailySummaryDataState.Purged,
+                PastHorizon = r.DataState == DailySummaryDataState.PastHorizon,
+                DataNote = r.RetentionHorizon is { } horizon ? DailySummaryRetention.Note(r.DataState, horizon, r.SignalSourcesPresent, r.Watch) : null,
+                ShortDataNote = DailySummaryRetention.ShortNote(r.DataState, r.Watch),
                 WatchSentence = r.Watch?.Sentence,
             }).ToList();
+            DailyCalendar.ReadFailure = null;
+            SayPickOutcome(DailySummaryTabIndex, null);
+            return null;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] LoadCalendarMonthAsync failed: {ex.Message}");
+            var failure = LogReadFailure("the daily summary", ex);
+            /* A newer month owns the calendar and speaks for it. */
+            if (_loads.Superseded(nameof(LoadCalendarMonthAsync), gen)) return DailyCalendar.ReadFailure;
+            DailyCalendar.Days = [];
+            return DailyCalendar.ReadFailure = failure;
         }
         finally
         {
-            /* #8647: the read returned, with rows or without; the month is no longer "Loading...". */
-            DailyCalendar.IsLoading = false;
+            /* #8647: the read returned, with rows or without; the month is no longer "Loading...". A newer month still is (#13502). */
+            if (!_loads.Superseded(nameof(LoadCalendarMonthAsync), gen))
+                DailyCalendar.IsLoading = false;
         }
     }
 
     private async void DailyCalendar_MonthChanged(object? sender, PerformanceCalendarMonthEventArgs e)
-        => await LoadCalendarMonthAsync(e.Month);
+        => SayPickOutcome(DailySummaryTabIndex, await LoadCalendarMonthAsync(e.Month));
 
     private async void DailySummaryRefresh_Click(object sender, RoutedEventArgs e)
-        => await LoadCalendarMonthAsync(DailyCalendar.DisplayMonth);
+        => SayPickOutcome(DailySummaryTabIndex, await LoadCalendarMonthAsync(DailyCalendar.DisplayMonth));
 
     /// <summary>
     /// A day-detail drill button (View Deadlocks, Blocking, Top Queries): scopes the toolbar to the clicked day's
@@ -106,6 +124,7 @@ public partial class ServerTab : UserControl
                 _suppressActiveQueriesAutoRefresh = false;
             }
 
+            ShowPickedChoice();
             // One targeted load of the tab we just switched to, over the day window (grid + slicer + comparison).
             /* #5371: through the refresh coordinator like every other load, so a timer tick cannot start a second read
                beside it. SetDrillDownTimeRange just held this day as the toolbar's custom range, so the pass's own

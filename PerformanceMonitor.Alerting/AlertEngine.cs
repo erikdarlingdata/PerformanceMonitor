@@ -43,6 +43,13 @@ public sealed partial class AlertEngine
     /// <summary>#12630: the same mark for the newest 15 second wait a page covered, which the count arm reads.</summary>
     public const string BlockingCountWaitMetric = "Blocking Count Wait Paged";
 
+    /// <summary>#13784: the watermark rows that are 1 while the clear of an open alert waits for a collector run, and after it until a new
+    /// event comes. A restart then counts new events from 0 too.</summary>
+    public const string BlockingClearWaitingMetric = "Blocking Clear Waiting";
+
+    /// <inheritdoc cref="BlockingClearWaitingMetric"/>
+    public const string DeadlockClearWaitingMetric = "Deadlocks Clear Waiting";
+
     /* #2362: the remaining fingerprinted alerts. Same names their FireAsync/mute contexts use, so the
        accumulator's per-fingerprint state lives under the metric an operator already knows. Forced Plan
        Failing is deliberately absent: it builds a bare context and never calls AlertIncidentRenderer.Apply,
@@ -190,12 +197,13 @@ public sealed partial class AlertEngine
     private readonly TierEscalation _runnableQueueEscalation = new();
 
     /* #10153: the Wait Pile-up alert, one per server like Poison Wait. The cooldown stamp, the newest collector run fired on (the
-       fresh-sample guard), whether an alert stands, and the sweep time of the last evaluated reading (the stale-incident rule). */
+       fresh-sample guard), what an open alert is about (#13775, absent when none is open), and the sweep time of the last evaluated
+       reading (the stale-incident rule). */
     private readonly ConcurrentDictionary<string, DateTime> _lastWaitPileupAlert = new();
 
     private readonly ConcurrentDictionary<string, DateTime> _lastWaitPileupRunTime = new();
 
-    private readonly ConcurrentDictionary<string, bool> _activeWaitPileupAlert = new();
+    private readonly ConcurrentDictionary<string, IReadOnlyList<WaitPileupShare>> _openWaitPileup = new();
 
     private readonly ConcurrentDictionary<string, DateTime> _lastWaitPileupEvaluation = new();
 
@@ -236,6 +244,9 @@ public sealed partial class AlertEngine
     private readonly ConcurrentDictionary<string, DateTime> _lastAttentionRunTime = new();
 
     private readonly ConcurrentDictionary<string, bool> _activeAttentionAlert = new();
+
+    /* The rate at the last finding of the open alert, so a raised floor ends it at once (#13784). */
+    private readonly ConcurrentDictionary<string, double> _attentionStandingRate = new();
 
     private readonly ConcurrentDictionary<string, DateTime> _lastAttentionEvaluation = new();
 
@@ -340,9 +351,24 @@ public sealed partial class AlertEngine
 
     private readonly ConcurrentDictionary<string, bool> _activeDeadlockAlert = new();
 
+    /* #13784: the events of each open blocking, deadlock or client timeout alert by (server, metric), and since when its clear waits for a read. */
+    private readonly ConcurrentDictionary<(string Key, string Metric), IReadOnlyList<AlertEventSource>> _openEventSources = new();
+
+    private readonly ConcurrentDictionary<(string Key, string Metric), DateTime> _eventClearDueSince = new();
+
+    /* #13667: the last snapshot over the bar that the Blocking Wait Time streak counted, and its blocked databases, on Azure SQL Database. */
+    private readonly ConcurrentDictionary<string, (DateTime SnapshotTime, IReadOnlyList<string> Databases)> _lastBlockingWaitBreach = new();
+
+    /* A blocking alert whose clear waited, and that has seen only short or paged waits since. The next new wait is a new page. */
+    private readonly ConcurrentDictionary<string, bool> _unpagedBlockingEpisode = new();
+
+    /* The stored value of the two "clear waiting" rows, by (server, row name). */
+    private readonly ConcurrentDictionary<(string Key, string Metric), bool> _savedClearWaiting = new();
+
     private readonly ConcurrentDictionary<string, bool> _activePoisonWaitAlert = new();
 
-    private readonly ConcurrentDictionary<string, bool> _activeLongRunningQueryAlert = new();
+    /* When the open Long-Running Query alert began, absent when none is open (#13779). */
+    private readonly ConcurrentDictionary<string, DateTime> _openLongRunningQueryAlert = new();
 
     private readonly ConcurrentDictionary<string, bool> _activeLowDiskAlert = new();
 
@@ -350,7 +376,7 @@ public sealed partial class AlertEngine
 
     /* Worst free-% captured at the last low-disk alert (#754 follow-up) — Lite's
        MainWindow.xaml.cs:88; gated by LowDiskAlertGate; removed on resolve. */
-    private readonly ConcurrentDictionary<string, Dictionary<string, double>> _lastAlertedLowDiskPercent = new();
+    private readonly ConcurrentDictionary<string, Dictionary<string, (double Percent, double FreeGb)>> _lastAlertedLowDisk = new();
 
     /* #1984 — the PVS twins of the low-disk trio: cooldown watermark, standing-condition flag
        for the resolved transition, and the PvsAlertGate worsening watermark. */
@@ -378,7 +404,14 @@ public sealed partial class AlertEngine
        clock, also emptied, already did before #3636, so the guard never makes a restart noisier than it was. */
     private readonly ConcurrentDictionary<string, Dictionary<string, DateTime>> _lastAlertedFileGrowthObservation = new();
 
+    /* #13788: per server, the databases of the files that breached at the newest check, so the resolution can tell a
+       recovered file from one whose sizes stopped coming. */
+    private readonly ConcurrentDictionary<string, List<string>> _breachedFileGrowthDatabases = new();
+
     private readonly ConcurrentDictionary<string, Dictionary<string, double>> _lastAlertedPvsPercent = new();
+
+    /* #13785: per server, the databases of the open PVS alert that no later pvs_stats run read below the threshold. */
+    private readonly ConcurrentDictionary<string, List<OpenPvsDatabase>> _openPvsDatabases = new();
 
     /* Rolling-count edge-trigger watermarks (#1091) — Lite's MainWindow.xaml.cs:103-104;
        persisted through IAlertStateStore on change (#1145). */
@@ -414,6 +447,9 @@ public sealed partial class AlertEngine
        database name, so `Foo|Bar` would collide with `Foo` under any delimiter a sysname can contain. */
     private readonly ConcurrentDictionary<(string Server, string Database, string State), DateTime> _lastDatabaseStateAlert = new();
 
+    /* #13544: the state each deviating database was last announced in. A host that persists it reports it as LastAlertedState. */
+    private readonly ConcurrentDictionary<(string Server, string Database), string> _announcedDatabaseState = new();
+
     /* #2157: per-PLAN active set and cooldowns. The alerting unit is one forced plan, not one server —
        two plans failing on the same database are independent conditions that resolve independently.
        Keyed by the internal plan key but VALUED with the plan's identity, because the resolution has to
@@ -437,9 +473,9 @@ public sealed partial class AlertEngine
     /// <see cref="IAlertStateStore"/> so a host restart cannot repeat an alert.</summary>
     private readonly ConcurrentDictionary<string, InstanceEventFired> _instanceEventFired = new();
 
-    /// <summary>#8890: per server, the newest error time the Severe Error check fired for, seeded once from <see cref="IAlertStateStore"/> so a host restart
-    /// cannot repeat an error.</summary>
-    private readonly ConcurrentDictionary<string, SevereErrorFired> _severeErrorFired = new();
+    /// <summary>#8890: per server and source, the newest collection time the Severe Error check judged, seeded once from <see cref="IAlertStateStore"/> so a
+    /// host restart cannot repeat an error.</summary>
+    private readonly ConcurrentDictionary<(string ServerKey, SevereErrorSources Source), SevereErrorFired> _severeErrorFired = new();
 
     /// <summary>#8890: per server and error number, when the Severe Error alert last fired, so a burst of the same error is one message per cooldown.</summary>
     private readonly ConcurrentDictionary<(string ServerKey, int ErrorNumber), DateTime> _lastSevereErrorAlert = new();
@@ -633,6 +669,12 @@ public sealed partial class AlertEngine
         _readFailures?.RecordPass(key);
 
         await EnsureEscalationSeededAsync(key, now, alertCooldown, ct);
+        /* #13784: a PostgreSQL server's own blocking and deadlock checks load and save these rows. */
+        if (!snapshot.IsPostgreSql)
+        {
+            await EnsureCountWatermarksSeededAsync(key, ct);
+        }
+
         await EnsureWatermarksSeededAsync(key, ct);
 
         await CheckCpuAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
@@ -641,8 +683,12 @@ public sealed partial class AlertEngine
         IReadOnlyList<string> blockingDeadlockExcluded = snapshot.SeparatelyMonitoredDatabases is { Count: > 0 } separate
             ? _settings.ExcludedDatabases.Concat(separate).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
             : _settings.ExcludedDatabases;
-        await CheckBlockingAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, ct);
-        await CheckDeadlocksAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, ct);
+        if (!snapshot.IsPostgreSql)
+        {
+            await CheckBlockingAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, snapshot.IsAzureSqlDb, ct);
+            await CheckDeadlocksAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, blockingDeadlockExcluded, ct);
+        }
+
         await CheckPoisonWaitsAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckRunnableQueueAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckWaitPileupAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
@@ -656,10 +702,10 @@ public sealed partial class AlertEngine
         await CheckFileGrowthAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
         await CheckAnomalousJobsAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
         bool failedJobConditionPresent = await CheckFailedJobsAsync(snapshot, key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
-        await CheckDatabaseStateAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
-        await CheckForcePlanFailuresAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
+        await CheckDatabaseStateAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
+        await CheckForcePlanFailuresAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
         await CheckInstanceEventsAsync(snapshot, key, serverName, snapshot.ServerId, suppressed, ct);
-        await CheckSevereErrorsAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
+        await CheckSevereErrorsAsync(snapshot, key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
 
         return new AlertSweepResult(true, lowDiskConditionPresent, failedJobConditionPresent);
     }

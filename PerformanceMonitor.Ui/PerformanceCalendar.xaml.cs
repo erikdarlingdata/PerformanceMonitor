@@ -35,6 +35,17 @@ namespace PerformanceMonitor.Ui
             RebuildCells();
         }
 
+        /// <summary>#12805: true while the month shows as a table. It lasts as long as the control, across months.</summary>
+        private bool _asTable;
+
+        /// <summary>The month changed and the host has not yet handed over its days, so an empty table is not yet "nothing".</summary>
+        private bool _awaitingDays;
+
+        private const string NoCollectedDaysText = "No collected days in this month.";
+
+        /// <summary>The host's CSV list separator, for the table's export.</summary>
+        public string CsvSeparator { get; set; } = ",";
+
         /// <summary>The banded days to render (one per collected day in the displayed month).</summary>
         public static readonly DependencyProperty DaysProperty = DependencyProperty.Register(
             nameof(Days), typeof(IEnumerable<PerformanceCalendarDay>), typeof(PerformanceCalendar),
@@ -58,12 +69,39 @@ namespace PerformanceMonitor.Ui
             set => SetValue(IsLoadingProperty, value);
         }
 
+        private string? _readFailure;
+
+        /// <summary>The sentence of a month read that failed (#13806). It stands in place of the days until the host sets null.</summary>
+        public string? ReadFailure
+        {
+            get => _readFailure;
+            set
+            {
+                _readFailure = value;
+                if (value is not null) _awaitingDays = false; // Days can hold the same empty list as before, which raises no change
+                ReadFailureText.Text = value ?? string.Empty;
+                ShowReadFailure();
+                RebuildTable();
+                UpdateDayDetailPanel();
+            }
+        }
+
+        private void ShowReadFailure()
+        {
+            // Hidden, not collapsed: the cells hold the height the sentence stands in.
+            DayCells.Visibility = _asTable ? Visibility.Collapsed : _readFailure is null ? Visibility.Visible : Visibility.Hidden;
+            ReadFailureText.Visibility = _readFailure is null || _asTable || IsLoading ? Visibility.Collapsed : Visibility.Visible;
+        }
+
         private static void OnIsLoadingChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
             var calendar = (PerformanceCalendar)d;
             var loading = (bool)e.NewValue;
             calendar.DayCells.Opacity = loading ? 0.3 : 1.0;
+            calendar.DayTable.Opacity = calendar.DayCells.Opacity;
             calendar.CalendarLoadingText.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
+            calendar.ShowReadFailure();
+            calendar.RebuildTable();
         }
 
         /// <summary>The month to display (any day within it; normalized to the first). Defaults to the current
@@ -118,6 +156,11 @@ namespace PerformanceMonitor.Ui
         private static void OnVisualInputChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
             var calendar = (PerformanceCalendar)d;
+            if (e.Property == DaysProperty)
+            {
+                calendar._awaitingDays = false;
+            }
+
             var wasOpen = calendar.DayDetailPanel?.Visibility == Visibility.Visible;
             calendar.RebuildCells();
 
@@ -237,7 +280,7 @@ namespace PerformanceMonitor.Ui
                 var inMonth = date.Year == month.Year && date.Month == month.Month;
 
                 var band = DailyHealthBand.NoData;
-                var tooltip = string.Empty;
+                string? tooltip = null; // an empty string still opens a hover box
                 if (inMonth && byDate.TryGetValue(date, out var day))
                 {
                     band = day.Band;
@@ -257,8 +300,59 @@ namespace PerformanceMonitor.Ui
                     tooltip));
             }
 
+            RebuildTable();
             UpdateDayDetailPanel();
         }
+
+        /// <summary>#12805: the shown month's collected days, newest first.</summary>
+        private void RebuildTable()
+        {
+            if (DayTable == null || !_asTable)
+            {
+                return;
+            }
+
+            var month = FirstOfMonth(DisplayMonth);
+            var rows = _daysByDate.Values
+                .Where(d => FirstOfMonth(d.Date) == month)
+                .OrderByDescending(d => d.Date)
+                .Select(d => new PerformanceCalendarTableRow(d))
+                .ToList();
+
+            var sorts = DayTable.Items.SortDescriptions.ToList();
+            DayTable.ItemsSource = rows;
+            foreach (var sort in sorts.Where(s => !DayTable.Items.SortDescriptions.Contains(s)))
+            {
+                DayTable.Items.SortDescriptions.Add(sort);
+            }
+
+            var saysEmpty = rows.Count == 0 && !IsLoading && !_awaitingDays;
+            EmptyState.Show(DayTable, saysEmpty, _readFailure ?? NoCollectedDaysText);
+        }
+
+        private void TableButton_Click(object sender, RoutedEventArgs e)
+        {
+            _asTable = !_asTable;
+            TableButton.Content = _asTable ? "Show as calendar" : "Show as table";
+            TableButton.ToolTip = _asTable ? "Show the month as a calendar" : "Show the month as a table";
+            WeekdayRow.Visibility = _asTable ? Visibility.Collapsed : Visibility.Visible;
+            ShowReadFailure();
+            DayTable.Visibility = _asTable ? Visibility.Visible : Visibility.Collapsed;
+
+            // The table scrolls itself, so it needs the view's height; the calendar scrolls as a whole (#8532).
+            CalendarScroll.VerticalScrollBarVisibility = _asTable ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+            RebuildTable();
+            UpdateDayDetailPanel();
+        }
+
+        private void CopyCell_Click(object sender, RoutedEventArgs e) => DataGridExport.CopyCell(sender);
+
+        private void CopyRow_Click(object sender, RoutedEventArgs e) => DataGridExport.CopyRow(sender);
+
+        private void CopyAllRows_Click(object sender, RoutedEventArgs e) => DataGridExport.CopyAllRows(sender);
+
+        private void ExportToCsv_Click(object sender, RoutedEventArgs e) =>
+            DataGridExport.ExportToCsv(sender, "daily_health", CsvSeparator);
 
         private void PrevMonthButton_Click(object sender, RoutedEventArgs e) =>
             NavigateToMonth(FirstOfMonth(DisplayMonth).AddMonths(-1));
@@ -271,6 +365,8 @@ namespace PerformanceMonitor.Ui
 
         private void NavigateToMonth(DateTime month)
         {
+            _awaitingDays = month != FirstOfMonth(DisplayMonth);
+            if (_awaitingDays) ReadFailure = null; // it is the failure of the month before
             DisplayMonth = month; // triggers RebuildCells via the DP callback
             MonthChanged?.Invoke(this, new PerformanceCalendarMonthEventArgs(month));
         }
@@ -319,6 +415,12 @@ namespace PerformanceMonitor.Ui
             }
         }
 
+        /// <summary>#12805: the store's retention horizon, so a day with no row before it reads as purged, not as never collected.</summary>
+        public DateTime? RetentionHorizon { get; set; }
+
+        /// <summary>#12805: the server name the purged-day sentence names.</summary>
+        public string ServerName { get; set; } = string.Empty;
+
         /// <summary>
         /// (Re)populates the day-detail panel for <see cref="SelectedDate"/> from <see cref="DailyHealthBandCalculator"/>.
         /// Hidden when no day is selected or the selection is outside the displayed month. A selected day with no collection
@@ -334,7 +436,7 @@ namespace PerformanceMonitor.Ui
             var selected = SelectedDate?.Date;
             var month = FirstOfMonth(DisplayMonth);
             var inMonth = selected.HasValue && selected.Value.Year == month.Year && selected.Value.Month == month.Month;
-            if (!inMonth)
+            if (!inMonth || _asTable || _readFailure is not null)
             {
                 DayDetailPanel.Visibility = Visibility.Collapsed;
                 _detailDate = null;
@@ -354,8 +456,29 @@ namespace PerformanceMonitor.Ui
             DayDetailHeader.SetResourceReference(TextBlock.ForegroundProperty, DailyHealthBandCalculator.BrushKey(band));
 
             DayDetailWhyLabel.Text = $"Why this day is {bandLabel}:";
-            var reasons = DailyHealthBandCalculator.BuildReasons(signals, day?.PeakBlockMs ?? 0);
-            DayDetailReasons.ItemsSource = day?.WatchSentence is { } watched ? reasons.Append(watched).ToList() : reasons;
+            DayDetailReasons.ItemsSource = DailyHealthBandCalculator.BuildReasons(signals, day?.PeakBlockMs ?? 0);
+            DayDetailWhyLabel.Visibility = Visibility.Visible;
+
+            /* A day's note says which part was watched only when its state is about that, so the sentence joins any other note here. */
+            var note = day?.DataNote;
+            if (day?.WatchSentence is { } watched && note?.Contains(watched, StringComparison.Ordinal) != true)
+            {
+                note = note is null ? watched : note + " " + watched;
+            }
+
+            var shortNote = day?.ShortDataNote ?? note;
+            var purged = day?.Purged ?? (RetentionHorizon is { } horizon
+                && DailySummaryRetention.StateFor(selected.Value, 0, 0, horizon) == DailySummaryDataState.Purged);
+            if (purged)
+            {
+                DayDetailWhyLabel.Visibility = Visibility.Collapsed;
+                DayDetailReasons.ItemsSource = null;
+                note = DailySummaryRetention.PurgedDayMessage(selected.Value, ServerName, RetentionHorizon);
+                shortNote = DailySummaryRetention.ShortNote(DailySummaryDataState.Purged);
+            }
+
+            EmptyState.SetShortened(DayDetailNote, shortNote ?? string.Empty, note == shortNote ? null : note);
+            DayDetailNote.Visibility = note == null ? Visibility.Collapsed : Visibility.Visible;
 
             // Key metrics only make sense for a collected day.
             if (hasData)
@@ -400,7 +523,7 @@ namespace PerformanceMonitor.Ui
     {
         public PerformanceCalendarCell(
             DateTime date, bool isInDisplayMonth, bool isToday, bool isSelected,
-            DailyHealthBand band, string tooltip)
+            DailyHealthBand band, string? tooltip)
         {
             Date = date;
             IsInDisplayMonth = isInDisplayMonth;
@@ -438,7 +561,7 @@ namespace PerformanceMonitor.Ui
         public bool IsToday { get; }
         public bool IsSelected { get; }
         public DailyHealthBand Band { get; }
-        public string Tooltip { get; }
+        public string? Tooltip { get; }
         public string DayNumber { get; }
         public string BandLabel { get; }
 

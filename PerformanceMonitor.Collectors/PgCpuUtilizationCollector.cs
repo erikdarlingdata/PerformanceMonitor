@@ -45,7 +45,7 @@ public sealed class PgCpuUtilizationCollector : PostgresCollectorDefinitionBase<
     /// Null bands Unknown, not Healthy.</param>
     /// <param name="ServerlessCapacityAcu">The ACU allocated this minute.</param>
     /// <param name="MaxConfiguredAcu">The configured ACU ceiling, per sample because it can change.</param>
-    /// <param name="MemoryTotalBytes">The host's RAM (V136). PI publishes memory in kilobytes, stored x1024.</param>
+    /// <param name="MemoryTotalBytes">The host's RAM (V136). PI publishes memory in kilobytes, stored x1024. On Cloud SQL, the instance's memory quota.</param>
     /// <param name="MemoryFreeBytes">Unassigned memory (V136).</param>
     /// <param name="MemoryCachedBytes">The file-system cache <c>effective_cache_size</c> describes (V136).</param>
     /// <param name="MemoryBuffersBytes">I/O buffering ahead of storage (V136).</param>
@@ -78,7 +78,8 @@ public sealed class PgCpuUtilizationCollector : PostgresCollectorDefinitionBase<
     /// probed from the engine and <c>IsAwsRds</c> is derived from the endpoint host for a PostgreSQL target (<c>DarlingServerConnector</c>), so a
     /// self-hosted server is neither and the collector does not apply there.</summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>
-        target.IsAurora || target.IsAwsRds || (target.IsAzurePostgres && !string.IsNullOrEmpty(target.AzureResourceId));
+        target.IsAurora || target.IsAwsRds || (target.IsAzurePostgres && !string.IsNullOrEmpty(target.AzureResourceId))
+        || (target.IsGooglePostgres && !string.IsNullOrEmpty(target.GoogleResourceName));
 
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 

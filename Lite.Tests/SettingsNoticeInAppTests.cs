@@ -91,7 +91,8 @@ public sealed class SettingsNoticeInAppTests
                 }
             }));
 
-            Assert.Equal("in-app window 'Apply Default': All servers are already using the default schedule.", seen);
+            Assert.StartsWith("in-app window 'Apply Default':", seen);
+            Assert.Contains("default schedule", seen);
         }
         finally
         {

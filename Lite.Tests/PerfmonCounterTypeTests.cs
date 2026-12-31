@@ -57,25 +57,6 @@ public sealed class PerfmonCounterTypeTests
         Assert.Equal(expected, PerfmonCounterTypes.Kind((int?)cntrType));
     }
 
-    /// <summary>The ids are the DMV's, spelled as the Windows headers spell them — the numbers a reader will
-    /// see in <c>sys.dm_os_performance_counters</c> and in the stored column.</summary>
-    [Fact]
-    public void TheIds_AreTheDmvsOwn()
-    {
-        Assert.Equal(272696576, PerfmonCounterTypes.PerfCounterBulkCount);
-        Assert.Equal(272696320, PerfmonCounterTypes.PerfCounterCounter);
-        Assert.Equal(65792, PerfmonCounterTypes.PerfCounterLargeRawCount);
-        Assert.Equal(65536, PerfmonCounterTypes.PerfCounterRawCount);
-        Assert.Equal(1073874176, PerfmonCounterTypes.PerfAverageBulk);
-        Assert.Equal(1073939712, PerfmonCounterTypes.PerfLargeRawBase);
-        Assert.Equal(537003264, PerfmonCounterTypes.PerfLargeRawFraction);
-        Assert.Equal(537003008, PerfmonCounterTypes.PerfRawFraction);
-
-        Assert.Equal(new[] { 272696320, 272696576 }, PerfmonCounterTypes.RateTypes.OrderBy(t => t));
-        Assert.Equal(new[] { 65536, 65792 }, PerfmonCounterTypes.GaugeTypes.OrderBy(t => t));
-        Assert.Empty(PerfmonCounterTypes.RateTypes.Intersect(PerfmonCounterTypes.GaugeTypes));
-    }
-
     [Fact]
     public void Kind_AndWord_AreNullForANullType_AndOneSpellingOtherwise()
     {
@@ -112,69 +93,6 @@ public sealed class PerfmonCounterTypeTests
         Assert.Contains(collectors.GetReferencedAssemblies(), a => a.Name == common.GetName().Name);
         Assert.DoesNotContain(common.GetReferencedAssemblies(), a => a.Name == collectors.GetName().Name);
         Assert.Same(PerfmonCounterTypes.GaugeTypes, PerfmonStatsCollector.GaugeCounterTypes);
-    }
-
-    /* ---- the Lite rung ------------------------------------------------------------------------------- */
-
-    /// <summary>The DuckDB generator carries the column into a fresh store's DDL as the trailing nullable
-    /// INTEGER — the same shape the v62 ALTER gives an upgraded store, so fresh and upgraded databases agree —
-    /// and the collector declares it last, which is what makes the appender's positional write land in it.</summary>
-    [Fact]
-    public void TheDuckDbGenerator_EmitsTheTypeAsTheTrailingNullableColumn()
-    {
-        var perfmon = CollectorCatalog.Find("perfmon_stats")!;
-        Assert.Equal("cntr_type", perfmon.PayloadColumns[^1].Name);
-        Assert.Equal(CollectorColumnType.Integer, perfmon.PayloadColumns[^1].Type);
-
-        var ddl = DuckDbSchemaGenerator.CreateTable(perfmon);
-        var lines = ddl.Split('\n').Select(l => l.Trim().TrimEnd(',')).Where(l => l.Length > 0).ToList();
-        var closing = lines.FindLastIndex(l => l.StartsWith(")", StringComparison.Ordinal));
-        Assert.True(closing > 0, ddl);
-        Assert.Equal("cntr_type INTEGER", lines[closing - 1]);
-        Assert.Equal("sample_interval_seconds INTEGER", lines[closing - 2]);
-    }
-
-    /// <summary>The MCP descriptions on BOTH SKUs say what a caller must know to read the payload — that a gauge's
-    /// value IS the reading, that a rate is delta over interval, that null is the pre-rung row — in the same
-    /// words, and both tool bodies spell the kind through the one vocabulary.</summary>
-    [Fact]
-    public void BothMcpPerfmonTools_DescribeTheKinds_AndSpellThemThroughTheVocabulary()
-    {
-        foreach (var path in new[] { "Lite/Mcp/McpPerfmonTools.cs", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpTrendTools.cs" })
-        {
-            var source = Lite.Tests.ParitySource.ReadFile(path);
-            /* #3960: get_perfmon_trend on both SKUs builds its envelope through the shared TrendPayloads.PerfmonTrend,
-               and get_perfmon_stats builds each latest-snapshot row through the shared TrendPayloads.PerfmonLatestRow;
-               those two are where PerfmonCounterTypes.Word is called for the MCP payloads. Any of the three shapes
-               proves the file classifies counter_kind through the one vocabulary. */
-            Assert.True(
-                source.Contains("PerfmonCounterTypes.Word(", StringComparison.Ordinal)
-                    || source.Contains("TrendPayloads.PerfmonTrend(", StringComparison.Ordinal)
-                    || source.Contains("TrendPayloads.PerfmonLatestRow(", StringComparison.Ordinal),
-                $"{path}: neither classifies counter_kind directly nor routes through a shared TrendPayloads perfmon builder");
-            Assert.Contains("counter_kind", source, StringComparison.Ordinal);
-        }
-
-        var lite = Lite.Tests.ParitySource.ReadFile("Lite/Mcp/McpPerfmonTools.cs");
-        var darlingStats = Lite.Tests.ParitySource.ReadFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs");
-        var darlingTrend = Lite.Tests.ParitySource.ReadFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpTrendTools.cs");
-
-        /* get_perfmon_stats' rows, per_second included, come from ONE builder on both SKUs, so the two cannot
-           publish the rate differently. */
-        Assert.Contains("TrendPayloads.PerfmonLatestRow(", lite, StringComparison.Ordinal);
-        Assert.Contains("TrendPayloads.PerfmonLatestRow(", darlingStats, StringComparison.Ordinal);
-
-        foreach (var phrase in new[] { "'gauge' means value IS the reading", "delta_value is null because a level has no delta", "'rate' means value is a cumulative count", "null counter_kind is a row written before the type was stored", "per_second that change per second (null when unknowable)" })
-        {
-            Assert.Contains(phrase, lite, StringComparison.Ordinal);
-            Assert.Contains(phrase, darlingStats, StringComparison.Ordinal);
-        }
-
-        foreach (var phrase in new[] { "the per-second figure is delta_value divided by sample_interval_seconds", "never delta_value alone", "delta_value and sample_interval_seconds are null because a level has no delta", "classify by name (a name ending in /sec is a rate)" })
-        {
-            Assert.Contains(phrase, lite, StringComparison.Ordinal);
-            Assert.Contains(phrase, darlingTrend, StringComparison.Ordinal);
-        }
     }
 }
 

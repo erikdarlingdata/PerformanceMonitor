@@ -155,7 +155,11 @@ public class MuteRuleService
         {
             var index = _rules.FindIndex(r => r.Id == updated.Id);
             if (index >= 0)
+            {
+                /* The store's update leaves enabled alone, so the cache does too (#13493). */
+                updated.Enabled = _rules[index].Enabled;
                 _rules[index] = updated;
+            }
         }
 
         return true;

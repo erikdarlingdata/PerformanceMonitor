@@ -185,7 +185,7 @@ WITH snap AS (
     SELECT COALESCE(host_name, '') AS host_name,
            COALESCE(program_name, '') AS program_name,
            COALESCE(login_name, '') AS login_name,
-           COALESCE(session_id, -1) AS session_id,
+           COALESCE(session_id, -1) AS session_id, /*SCOPE:*/ AS session_scope,
            date_trunc('second', collection_time - COALESCE(total_elapsed_time_ms, 0) * INTERVAL '1' MILLISECOND) AS request_start,
            query_hash,
            collection_time,
@@ -197,15 +197,15 @@ WITH snap AS (
     AND   collection_time > $2
     AND   collection_time <= $3
     AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
-    AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%')
+    AND   (query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After})
     AND   (query_text IS NULL OR query_text NOT ILIKE '%sp_server_diagnostics%')
     AND   (wait_type IS NULL OR wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%')
 ),
 req AS (
-    SELECT host_name, program_name, login_name, session_id, request_start,
+    SELECT host_name, program_name, login_name, session_id, session_scope, request_start,
            MAX(cpu_ms) AS cpu_ms, MAX(elapsed_ms) AS elapsed_ms
     FROM snap
-    GROUP BY host_name, program_name, login_name, session_id, request_start
+    GROUP BY host_name, program_name, login_name, session_id, session_scope, request_start
 ),
 grp_req AS (
     SELECT host_name, program_name, login_name,
@@ -239,12 +239,12 @@ ranked AS (
 ),
 page AS (SELECT * FROM ranked WHERE rk <= $4),
 hash_req AS (
-    SELECT s.host_name, s.program_name, s.login_name, s.session_id, s.request_start, s.query_hash,
+    SELECT s.host_name, s.program_name, s.login_name, s.session_id, s.session_scope, s.request_start, s.query_hash,
            COUNT(*) AS samples, MAX(s.cpu_ms) AS cpu_ms
     FROM snap AS s
     JOIN page AS p ON p.host_name = s.host_name AND p.program_name = s.program_name AND p.login_name = s.login_name
     WHERE s.query_hash IS NOT NULL
-    GROUP BY s.host_name, s.program_name, s.login_name, s.session_id, s.request_start, s.query_hash
+    GROUP BY s.host_name, s.program_name, s.login_name, s.session_id, s.session_scope, s.request_start, s.query_hash
 ),
 per_hash AS (
     SELECT host_name, program_name, login_name, query_hash,
@@ -283,6 +283,7 @@ ORDER BY p.rk, t.hr";
     public async Task<List<CallerGroup>> GetLoadByCallerAsync(int serverId, DateTime startUtc, DateTime endUtc, int groups, int statements)
     {
         using var _q = TimeQuery("GetLoadByCallerAsync", "v_query_snapshots grouped by caller (MCP)");
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
 
         /* #7256: a window that starts after the newest archived row of query_snapshots reads the hot table alone. The view opens every Parquet file of it (one per day) however short the window is. */
         return await ReadWindowSkippingEmptyArchiveAsync("query_snapshots", "collection_time", startUtc, ReadAsync, CancellationToken.None);
@@ -291,7 +292,7 @@ ORDER BY p.rk, t.hr";
         {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        command.CommandText = LoadByCallerSql;
+        command.CommandText = ApplySessionScope(LoadByCallerSql, perDatabase);
         command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startUtc });
@@ -339,7 +340,7 @@ ORDER BY p.rk, t.hr";
     /// </summary>
     internal const string PileupsSql = $@"
 WITH snap AS (
-    SELECT collection_time, query_hash, session_id, NULLIF(trim(wait_type), '') AS wait_type,
+    SELECT collection_time, query_hash, session_id || '|' || /*SCOPE:*/ AS session_id, NULLIF(trim(wait_type), '') AS wait_type,
            COALESCE(wait_time_ms, 0) AS wait_time_ms, COALESCE(blocking_session_id, 0) AS blocking_session_id, query_text
     FROM v_query_snapshots
     WHERE server_id = $1
@@ -347,7 +348,7 @@ WITH snap AS (
     AND   collection_time <= $3
     AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
     AND   query_hash IS NOT NULL
-    AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%')
+    AND   (query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After})
 ),
 piles AS (
     SELECT collection_time, query_hash,
@@ -383,9 +384,10 @@ ORDER BY p.sessions DESC NULLS LAST, p.collection_time DESC NULLS LAST, p.query_
 
         async Task<List<Pileup>> ReadAsync(string relation)
         {
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        command.CommandText = PileupsSql;
+        command.CommandText = ApplySessionScope(PileupsSql, perDatabase);
         command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startUtc });
@@ -414,10 +416,10 @@ ORDER BY p.sessions DESC NULLS LAST, p.collection_time DESC NULLS LAST, p.query_
         }
     }
 
-    /// <summary>One blocked/blocking pair of a DMV blocking snapshot.</summary>
+    /// <summary>One blocked/blocking pair of a DMV blocking snapshot. <c>Scope</c> is what its session ids are unique in (#13667).</summary>
     public sealed record BlockingPair(
         DateTime CollectionTime, int BlockedSpid, int BlockingSpid, long WaitTimeMs, string? BlockingLogin, string? BlockingHost, string? BlockingApp,
-        string? BlockingSql, string? Database);
+        string? BlockingSql, string? Database, string Scope);
 
     /// <summary>
     /// For each time asked, the nearest <c>dmv_blocking_snapshots</c> row (written only while something is blocked) within
@@ -494,11 +496,12 @@ ORDER BY collection_time";
         }
 
         using var _q = TimeQuery("GetBlockingPairsAsync", "v_dmv_blocking_snapshots pairs (MCP)");
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
         var sql = new StringBuilder(@"
 SELECT collection_time, blocked_spid, blocking_spid, COALESCE(wait_time_ms, 0), blocking_login_name, blocking_host_name,
-       blocking_client_app, blocking_sql_text, database_name
+       blocking_client_app, blocking_sql_text, database_name, /*SCOPE:*/ AS session_scope
 FROM v_dmv_blocking_snapshots
 WHERE server_id = $1
 AND   collection_time IN (");
@@ -511,7 +514,7 @@ AND   collection_time IN (");
             ordinal++;
         }
 
-        command.CommandText = sql.Append(')').ToString();
+        command.CommandText = ApplySessionScope(sql.Append(')').ToString(), perDatabase);
         using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
@@ -521,7 +524,7 @@ AND   collection_time IN (");
                 Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture),
                 reader.IsDBNull(4) ? null : reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetString(5),
                 reader.IsDBNull(6) ? null : reader.GetString(6), reader.IsDBNull(7) ? null : reader.GetString(7),
-                reader.IsDBNull(8) ? null : reader.GetString(8)));
+                reader.IsDBNull(8) ? null : reader.GetString(8), reader.GetString(9)));
         }
 
         return pairs;

@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Models;
 
 namespace PerformanceMonitorLite.Services;
@@ -84,6 +85,16 @@ public sealed class CredentialResolver
         RequireConfirmedHost(server);
         return ServerConnection.ResolveConnectionStringForDatabase(server, databaseName, _credentialService, _profileLookup);
     }
+
+    /// <summary>
+    /// The connection string a live plan of a row of <paramref name="databaseName"/> is read on (#13640). An Azure SQL Database shows only the
+    /// connected database's plans and refuses a call into another one, so there it targets the row's database. Any other or unknown
+    /// edition, and a row without a database, keeps the registration's.
+    /// </summary>
+    public string GetLivePlanConnectionString(ServerConnection server, int engineEdition, string? databaseName)
+        => engineEdition == CollectorEngineCapability.AzureSqlDatabaseEngineEdition && !string.IsNullOrWhiteSpace(databaseName)
+            ? GetConnectionStringForDatabase(server, databaseName)
+            : GetConnectionString(server);
 
     /// <summary>
     /// Profile-aware stored-credential check (N-1).

@@ -24,7 +24,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class FinOpsStorageGrowthWindowBehaviourTests
 {
-    private static JsonElement Run()
+    private static readonly Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "finops-storage-growth-window-harness.mjs"));
@@ -68,6 +72,16 @@ public sealed class FinOpsStorageGrowthWindowBehaviourTests
         Assert.Equal(0, d.GetProperty("selects").GetInt32());
     }
 
+    /// <summary>#13906: growth of a server whose collection stopped is dated on the page.</summary>
+    [Fact]
+    public void TheDatabasesLevelNamesTheTimeOfAnOldNewestSnapshot()
+    {
+        var dated = Run().GetProperty("dated");
+        var texts = dated.GetProperty("texts").EnumerateArray().Select(e => e.GetString()!).ToArray();
+        Assert.Contains("1 database. Growth is counted back from the newest snapshot, collected " + dated.GetProperty("when").GetString() + ".", texts[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("newest snapshot", texts[1], StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheDatabasesLevelAsksForFiveHundredDatabases_AndTheObjectsLevelForTwenty()
     {
@@ -99,6 +113,25 @@ public sealed class FinOpsStorageGrowthWindowBehaviourTests
         Assert.Equal("Past 90 days", run.GetProperty("picked90").GetProperty("value").GetString());
         Assert.Equal(new[] { "168" }, Hours(run.GetProperty("picked7")));
         Assert.Equal("Past week", run.GetProperty("picked7").GetProperty("value").GetString());
+    }
+
+    /// <summary>#13954: a list that left tables out says so, a full list does not.</summary>
+    [Fact]
+    public void TheObjectsLevelSaysTopOfAll_OnlyWhenTheListWasCut()
+    {
+        var texts = Run().GetProperty("counted").EnumerateArray().Select(e => e.GetString()!).ToArray();
+        Assert.Contains("Top 20 of 21 objects by growth over the last 30 days.", texts[0], StringComparison.Ordinal);
+        Assert.Contains("20 objects by growth over the last 30 days.", texts[1], StringComparison.Ordinal);
+        Assert.DoesNotContain("Top", texts[1], StringComparison.Ordinal);
+    }
+
+    /// <summary>#13856: two tables whose names join to one text have two labels in the heatmap.</summary>
+    [Fact]
+    public void TheHeatmapNamesATableByItsKey()
+    {
+        var rows = Run().GetProperty("heatmap").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "[a.b].c", "a.[b.c]" }, rows.Select(r => r.GetProperty("label").GetString()));
+        Assert.All(rows, r => Assert.StartsWith(r.GetProperty("label").GetString() + ", 2026-03-04", r.GetProperty("title").GetString(), StringComparison.Ordinal));
     }
 
     [Fact]

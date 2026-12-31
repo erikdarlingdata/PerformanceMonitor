@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const jsDir = process.argv[process.argv.length - 1];
 
@@ -25,7 +26,9 @@ class FakeNode {
     this.className = "";
   }
   get parentNode() { return this.parent; }
+  get isConnected() { let n = this; while (n.parent) n = n.parent; return n.offPage !== true; }
   closest(tag) { for (let n = this; n; n = n.parent) if (n.tag === tag) return n; return null; }
+  contains(n) { for (; n; n = n.parent) if (n === this) return true; return false; }
   get firstChild() { return this.children[0] || null; }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
   set textContent(v) { this._text = String(v); this.children = []; }
@@ -100,6 +103,9 @@ const answerFor = (name, params) => {
     return { trend: [0, 6, 12, 18].map((h, i) => ({ time: iso(START + h * HOUR), value: 20 + i })) };
   }
   if (name === "get_query_store_query_history") {
+    /* Servers y and z: the last interval was collected two minutes after the window's end, on z it is the only one. */
+    const late = { y: [-HOUR, 4 * HOUR, 24 * HOUR + 120000], z: [24 * HOUR + 120000] }[params.get("server")];
+    if (late) return { points: late.map((ms) => ({ collection_time: iso(START + ms), plan_id: 3, avg_duration_ms: 9 })), plans: [{ plan_id: 3 }] };
     return { points: [{ h: 2, plan: 3 }, { h: 4, plan: 4 }, { h: 10, plan: 3 }].map((p) => ({ collection_time: iso(START + p.h * HOUR), plan_id: p.plan, avg_duration_ms: 9 + p.h })), plans: [{ plan_id: 3 }, { plan_id: 4 }] };
   }
   return {};
@@ -135,7 +141,7 @@ try {
 }
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
-const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0)); };
+const flush = async () => { await turns(25); };
 const ctxOf = (rangeKey = "preset:24") => ({ hours: 24, label: "last 24 hours", startMs: START, endMs: END, rangeKey });
 const draw = async (ctx, tabId = "cpu", server = "a") => {
   const tab = modules.tabs.SERVER_TABS.find((t) => t.id === tabId);
@@ -209,8 +215,8 @@ asks.length = 0;
 const qroot = await draw(ctxOf(), "queries", "b");
 out.queriesTab = {
   slicers: byClass(qroot, "slicer").map((n) => n.attrs["data-slicer"]),
-  activeStripDrawn: byClass(slicerOf(qroot, "Active queries"), "slicer-line").every((n) => (n.attrs.d || "").startsWith("M")),
-  storeStripDrawn: byClass(slicerOf(qroot, "Query Store duration"), "slicer-line").every((n) => (n.attrs.d || "").startsWith("M")),
+  activeStripDrawn: byClass(slicerOf(qroot, "Active Queries"), "slicer-line").every((n) => (n.attrs.d || "").startsWith("M")),
+  storeStripDrawn: byClass(slicerOf(qroot, "Query Store Duration"), "slicer-line").every((n) => (n.attrs.d || "").startsWith("M")),
   activeList: lastAsk("get_active_queries", (a) => a.snapshots_only),
   activeGrid: lastAsk("get_active_queries", (a) => !a.snapshots_only),
   store: lastAsk("get_query_store_top"),
@@ -218,7 +224,7 @@ out.queriesTab = {
 
 /* 8. A drag on the Active Queries strip narrows the Active Queries list and grid AND the Query Store grid (one narrowing per server). */
 asks.length = 0;
-await drag(qroot, 250, 500, "Active queries");
+await drag(qroot, 250, 500, "Active Queries");
 out.queriesDragged = {
   activeList: lastAsk("get_active_queries", (a) => a.snapshots_only),
   activeGrid: lastAsk("get_active_queries", (a) => !a.snapshots_only),
@@ -236,7 +242,7 @@ await flush();
 const buttonPicked = asks.some((a) => a.name === "get_query_store_query_history");
 qsRow.fire("click", {});
 await flush();
-const qsStrip = slicerOf(qroot, "Query Store duration");
+const qsStrip = slicerOf(qroot, "Query Store Duration");
 out.storeOverlay = {
   buttonPicked,
   ask: lastAsk("get_query_store_query_history"),
@@ -246,9 +252,23 @@ out.storeOverlay = {
   selected: / row-selected/.test(" " + qsRow.className),
 };
 
+/* 9b. #13341: the point of an interval collected after the window's end stays on the overlay, at the end, under a custom range with a past end.
+   The point an hour before the range's start is not on it. */
+out.lateOverlay = {};
+for (const server of ["y", "z"]) {
+  modules.util.setActiveRange({ server, hours: 24, startMs: START, endMs: END, asOf: new Date(END).toISOString() });
+  const lateRoot = await draw(ctxOf(), "queries", server);
+  all(lateRoot).find((n) => n.tag === "tr" && n.attrs["aria-pressed"] === "false" && /select qs/.test(n.textContent)).fire("click", {});
+  await flush();
+  const lateStrip = slicerOf(lateRoot, "Query Store Duration");
+  const xs = [...(byClass(lateStrip, "slicer-overlay")[0].attrs.d || "").matchAll(/[ML]([\d.]+) /g)].map((m) => Number(m[1]));
+  out.lateOverlay[server] = { xs: [...new Set(xs)], note: byClass(lateStrip, "slicer-overlay-note")[0].textContent };
+}
+modules.util.setActiveRange(null);
+
 /* 10. Reset on the Query Store strip puts the whole range back for the Query Store grid and the Active Queries list and grid. */
 asks.length = 0;
-byClass(slicerOf(qroot, "Query Store duration"), "slicer-reset")[0].fire("click", {});
+byClass(slicerOf(qroot, "Query Store Duration"), "slicer-reset")[0].fire("click", {});
 await flush();
 out.queriesReset = {
   activeList: lastAsk("get_active_queries", (a) => a.snapshots_only),
@@ -271,7 +291,7 @@ asks.length = 0;
 await drag(broot, 250, 500, "Deadlocks");
 out.blockingDragged = { grids: Object.fromEntries(blockingReads.map((n) => [n, lastAsk(n)])), expectedAsOf: new Date(START + 12 * HOUR).toISOString() };
 asks.length = 0;
-byClass(slicerOf(broot, "Blocked process reports"), "slicer-reset")[0].fire("click", {});
+byClass(slicerOf(broot, "Blocked Process Reports"), "slicer-reset")[0].fire("click", {});
 await flush();
 out.blockingReset = { grids: Object.fromEntries(blockingReads.map((n) => [n, lastAsk(n)])) };
 
@@ -285,7 +305,7 @@ await flush();
 const procButtonPicked = asks.some((a) => a.name === "get_procedure_duration_trend");
 procRow.fire("click", {});
 await flush();
-const procStrip = slicerOf(proot, "Procedure duration");
+const procStrip = slicerOf(proot, "Procedure Duration");
 out.procedureOverlay = {
   buttonPicked: procButtonPicked,
   ask: lastAsk("get_procedure_duration_trend", (a) => a.procedure_name),
@@ -320,7 +340,7 @@ out.historyNarrowed = {
 
 /* 14. The Query Store History button follows the narrowing the same way. */
 const sroot = await draw(ctxOf(), "queries", "f");
-await drag(sroot, 250, 500, "Query Store duration");
+await drag(sroot, 250, 500, "Query Store Duration");
 out.storeHistoryNarrowed = { ask: await historyOf(sroot, /select qs/, "get_query_store_query_history"), expectedAsOf: new Date(START + 12 * HOUR).toISOString() };
 
 /* ───────────── review round 1 (#6301) ───────────── */
@@ -333,6 +353,7 @@ let prevSignal = null;
 let live = null;
 const dead = [];
 for (let i = 0; i < 6; i++) {
+  if (live) live.offPage = true;
   if (live) dead.push({ root: live, title: all(live).find((n) => n.tag === "h3" && n.textContent.startsWith("Top Queries")) });
   if (prevSignal) prevSignal.abort();
   prevSignal = new AbortController();
@@ -388,7 +409,7 @@ await compareChange(croot, "off");
 
 /* 19. The Active strip says so when the snapshot list was cut; a whole list says nothing. */
 const kroot = await draw(ctxOf(), "queries", "k");
-out.activeNote = { cut: byClass(slicerOf(kroot, "Active queries"), "slicer-strip-note")[0].textContent, whole: byClass(slicerOf(qroot, "Active queries"), "slicer-strip-note")[0].textContent };
+out.activeNote = { cut: byClass(slicerOf(kroot, "Active Queries"), "slicer-strip-note")[0].textContent, whole: byClass(slicerOf(qroot, "Active Queries"), "slicer-strip-note")[0].textContent };
 
 /* 20. A row's overlay is read once: narrowing (a grid redraw that puts the pick back on its row) draws it from the first read. */
 const oroot = await draw(ctxOf(), "cpu", "o");
@@ -436,6 +457,15 @@ out.edge = {
   boxRight: Math.round((parseFloat(edgeBody.style.left) + parseFloat(edgeBody.style.width)) * 1000) / 1000,
   endValueNow: byClass(edgeRoot, "slicer-handle-end")[0].attrs["aria-valuenow"],
 };
+
+/* 23. #13985: with a database picked, a strip whose read cannot take the filter carries the scope mark in its head. */
+const stripScopes = async (server, databases) => {
+  modules.util.setActiveDatabaseFilter({ server, databases });
+  const scoped = await draw(ctxOf(), "blocking", server);
+  modules.util.setActiveDatabaseFilter(null);
+  return byClass(scoped, "slicer").map((n) => byClass(n, "db-scope").map((c) => c.dataset.dbScope).join(","));
+};
+out.stripScopes = { picked: await stripScopes("s1", ["db1"]), none: await stripScopes("s2", []) };
 
 console.log(JSON.stringify(out));
 process.exit(0);

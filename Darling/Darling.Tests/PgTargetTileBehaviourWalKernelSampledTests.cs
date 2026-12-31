@@ -527,6 +527,62 @@ FROM inc";
         }
     }
 
+    private const string SampledContribServerName = "darling-pg-tile-sampled-wait-contrib";
+    private static readonly int SampledContribServerId = ServerIdHelper.GetDeterministicHashCode(SampledContribServerName);
+
+    /// <summary>#13468: the last hour has 30 samples a cycle of Lock:relation and fires. The three hours before it wait at the usual rate on
+    /// IO:DataFileRead, which adds up to more over the window. The anomaly names the waits of the hour that fired.</summary>
+    [Fact]
+    public async Task SampledWaits_TheLeadingWaitsAreThoseOfTheHourThatFired()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the tile behaviour tests.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteSampledWaitRowsAsync(connection, SampledContribServerId, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, SampledContribServerId, SampledContribServerName, MonitoredEngineKind.Postgres, 18, ct);
+            await PlantCanaryDatabaseStatsRowAsync(connection, SampledContribServerId, SampledContribServerName, WindowStartT, ct);
+            await PlantSampledWaitHistoryAsync(connection, SampledContribServerId, SampledContribServerName, WindowStartT, 4, SampledBaseRelation, ct);
+            await PlantSampledWaitWindowAsync(connection, SampledContribServerId, SampledContribServerName, WindowStartT, 4, shiftFromHour: 3, SampledBaseRelation, SampledShiftRelation, ct);
+
+            /* The lock series keeps one reading at the window's start, equal to the last one before the hour, so the hour's first difference is its own. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+UPDATE pg_wait_sampling SET event_type = 'IO', event = 'DataFileRead'
+WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $2 + interval '3 hours'", SampledContribServerId, WindowStartT);
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_wait_sampling
+    (collection_id, collection_time, server_id, server_name, event_type, event, query_id, sample_count, profile_period_ms, backend_count, sampled_ms)
+SELECT collection_id + 100000, $2, server_id, server_name, 'Lock', 'relation', query_id, sample_count, profile_period_ms, backend_count, sampled_ms
+FROM pg_wait_sampling
+WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $2 + interval '3 hours'
+ORDER BY collection_time DESC LIMIT 1", SampledContribServerId, WindowStartT);
+
+            var detector = new PgTargetAnomalyDetector(postgres, new PgTargetBaselineProvider(postgres));
+            var facts = await detector.DetectAnomaliesAsync(FourHourContext(SampledContribServerId, SampledContribServerName));
+            var fact = Assert.Single(facts, f => f.Key == PgTargetFactKeys.AnomalySampledWaitProfile);
+
+            Assert.Equal(13, fact.Metadata["tile_local_hour"]);
+            var leading = Assert.Single(fact.Metadata, m => m.Key.StartsWith("contrib_", StringComparison.Ordinal));
+            Assert.Equal("contrib_Lock:relation", leading.Key);
+            Assert.Equal(fact.Metadata["total_wait_ms"], leading.Value);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteSampledWaitRowsAsync(cleanup, SampledContribServerId, cleanupCt));
+        }
+    }
+
     /* ───────────────────────── planting: WAL volume ───────────────────────── */
 
     /// <summary>A pg_database_stats canary row so the collector's own gates have something to read.</summary>

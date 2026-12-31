@@ -52,6 +52,22 @@ internal sealed record DarlingSeeded(
     IReadOnlyDictionary<string, long> RowsByTable,
     IReadOnlyDictionary<string, TimeSpan> Timings);
 
+/// <summary>The part of the seed a test reads (#13088). The first-call pass passes none and gets the whole seed.</summary>
+internal sealed record DarlingSeedSubset
+{
+    /// <summary>The newest days of the week that the day statements write. Below the whole week they skip the Query Store days before it too. The other families cover the week.</summary>
+    public int Days { get; init; } = DarlingSpeedBudgetStore.Days;
+
+    /// <summary>The only collect tables the day statements write. With a list, only the dimensions are written beside them. Null writes everything.</summary>
+    public IReadOnlyList<string>? Tables { get; init; }
+
+    /// <summary>The servers the day statements write rows for. Null is every server; all five are registered either way.</summary>
+    public IReadOnlyList<string>? ServerNames { get; init; }
+
+    /// <summary>Whether the query tags, the findings and the later schema versions are written.</summary>
+    public bool TagsAndSchemaVersions { get; init; } = true;
+}
+
 /// <summary>
 /// The service-state steps the seeder runs around its day slices (#11715), so the store is in the state the service leaves it: partitions made
 /// ahead, rollups refreshed and chunks compressed by policy as each day closes, then the builders, the baselines and VACUUM ANALYZE at the end.

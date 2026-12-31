@@ -391,9 +391,9 @@ public sealed class DurationTrendDatabaseFilterLiveTests
         Assert.DoesNotContain("database_name", unfiltered, StringComparison.Ordinal);
         Assert.Contains("CAST($4 AS integer)", unfiltered, StringComparison.Ordinal);
         Assert.Equal(unfiltered, DurationTrendRouting.BuildBucketedHourlyTrendSql("collect.query_stats_interval_hourly AS h", withDatabaseFilter: false));
-        /* Query Store: both arms of the raw-only statement; the rollup arm and both raw arms of the routed one. */
-        Assert.Equal(2, Count(DarlingTrendReader.QueryStoreDurationTrendFilteredSql, predicate4));
-        Assert.Equal(3, Count(DarlingTrendReader.QueryStoreDurationTrendRollupFilteredSql, predicate5));
+        /* Query Store: both arms of the raw-only statement. The routed one: the rollup, the identified intervals, the older rows of late intervals and the legacy rows. Both: the skipped ranges (#13927). */
+        Assert.Equal(3, Count(DarlingTrendReader.QueryStoreDurationTrendFilteredSql, predicate4));
+        Assert.Equal(5, Count(DarlingTrendReader.QueryStoreDurationTrendRollupFilteredSql, predicate5));
         Assert.Equal(QueryStoreTrendRouting.BuildRollupTrendSql(withDatabaseFilter: true), DarlingTrendReader.QueryStoreDurationTrendRollupFilteredSql);
     }
 
@@ -474,10 +474,7 @@ public sealed class DurationTrendDatabaseFilterHourlyLiveTests
         Assert.SkipWhen(!timescaleEnabled, "The live hourly duration trend filter test needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);

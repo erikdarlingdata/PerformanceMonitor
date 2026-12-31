@@ -38,7 +38,7 @@ public sealed partial class DarlingMcpDataTools
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history. Default 4. No upper bound (this read exists to look further back than the 168-hour reads allow); a negative or zero value is refused rather than read as its absolute value.")] int hours_back = 4,
-        [Description("Limit the blocked-session series to one database. Omit for all databases.")] string? database_name = null,
+        [Description("Limit the blocked-session series to one database. Omit for all databases. Sessions listed as (unknown database) have no name to filter on.")] string? database_name = null,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description(TrendBuckets.BucketMinutesDescription)] int? bucket_minutes = null,
         CancellationToken cancellationToken = default) =>
@@ -112,7 +112,7 @@ public sealed partial class DarlingMcpDataTools
                 }
 
                 /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or healthy-empty message. */
-                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "waiting_tasks", cancellationToken);
+                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "waiting_tasks", (start, windowEnd), cancellationToken);
                 if (precondition != null)
                 {
                     return precondition;
@@ -169,25 +169,26 @@ public sealed partial class DarlingMcpDataTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_blocking_stats"), Description("Gets blocking SEVERITY over time for a server: per-minute blocking duration (event count, total, max and average wait) and per-minute deadlock severity (victim count plus total, max and average wait across every process in the graphs). get_blocking_trend and get_deadlock_trend count incidents; this is how BAD they were. Ten one-second blocks and one ten-minute block are the same count and are not the same problem, which is the distinction this read exists to make. The source key names the collector that answered, blocked-process-report or DMV snapshot; the DMV snapshot is used only when the blocked process reports have no rows for the chosen databases, so source can differ between filters." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_blocking_stats"), Description("Gets blocking SEVERITY over time for a server: per-minute blocking duration (event count, total, max and average wait) and per-minute deadlock severity (victim count plus total, max and average wait across every process in the graphs). get_blocking_trend and get_deadlock_trend count incidents; this is how BAD they were. Ten one-second blocks and one ten-minute block are the same count and are not the same problem, which is the distinction this read exists to make. The source key names the collector that answered: blocked-process-report, or DMV snapshot when the reports have no rows for the chosen databases (judged per database on Azure SQL Database, where source can name both). The windows key holds each series' watched_ranges: in one, a minute with no row is one where the collector found nothing (a snapshot sees only its own moment, and lost events are named apart). Null when the series has no rows, too few runs tell, or the runs could not be read." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetBlockingStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history. Default 24. No upper bound (this read exists to look further back than the 168-hour reads allow); a negative or zero value is refused rather than read as its absolute value.")] int hours_back = 24,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Limit the blocking series to one database. Omit for all databases.")] string? database_name = null,
+        MonitoredServerRegistryState? registryState = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetBlockingStats(postgres, server_name, hours_back, DatabaseFilter.One(database_name), as_of, logger, cancellationToken);
+        GetBlockingStats(postgres, server_name, hours_back, DatabaseFilter.One(database_name), as_of, registryState, logger, cancellationToken);
 
     /// <summary>
-    /// #5244: <see cref="GetBlockingStats(NpgsqlDataSource,string,int,string,ILogger,CancellationToken)"/> with the blocking series limited to
-    /// a SET of databases. Deadlocks carry no database column, so that series stays whole and the texts say "blocking or deadlocks". The
+    /// #5244: <see cref="GetBlockingStats(NpgsqlDataSource,string,int,string,string,MonitoredServerRegistryState,ILogger,CancellationToken)"/> with the blocking series limited to
+    /// a SET of databases. The deadlock series always covers every database, so the texts say "blocking or deadlocks". The
     /// empty answer names the chosen databases rather than claiming the whole window was clear.
     /// </summary>
     internal static async Task<string> GetBlockingStats(
         NpgsqlDataSource postgres, string? server_name, int hours_back, DatabaseFilter databases, string? as_of,
-        ILogger? logger = null, CancellationToken cancellationToken = default)
+        MonitoredServerRegistryState? registryState = null, ILogger? logger = null, CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -232,9 +233,9 @@ public sealed partial class DarlingMcpDataTools
                 }
 
                 /* #10212: the blocked-process-report collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
-                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report", cancellationToken)
+                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report", (start, windowEnd), cancellationToken)
                     /* get_blocking_stats also reads the deadlocks collector, so its newest run is asked second. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", cancellationToken);
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", (start, windowEnd), cancellationToken);
                 if (precondition != null)
                 {
                     return precondition;
@@ -262,8 +263,8 @@ public sealed partial class DarlingMcpDataTools
                     McpHelpers.Status(
                         nothingLooked ? "unavailable" : "empty",
                         oneHalf is not null ? oneHalf + emptyTail : emptyNotice.QuietUnlessCut(
-                            /* #5244: with a database filter only the blocking half was limited to it (deadlocks are not
-                               split by database here), so the sentence says exactly that instead of "no blocking". */
+                            /* #5244: with a database filter only the blocking half was limited to it (the deadlock
+                               series covers every database), so the sentence says exactly that instead of "no blocking". */
                             factual: databases.IsAll
                                 ? $"No blocking or deadlocks {span}"
                                 : $"No blocking{DarlingMcpBlockingTools.ForChosenDatabases(databases)} "
@@ -284,8 +285,14 @@ public sealed partial class DarlingMcpDataTools
             /* #12948: a series without rows is a zero only where its own collector was watched. */
             var windows = BlockingStatsWindows(
                 await WatchVerdictAsync(postgres, resolved.ServerName, start, end, blocking.Count > 0, logger, cancellationToken, "blocked_process_report", "dmv_blocking_snapshot"),
-                await WatchVerdictAsync(postgres, resolved.ServerName, start, end, deadlocks.Count > 0, logger, cancellationToken, "deadlocks"));
+                await WatchVerdictAsync(postgres, resolved.ServerName, start, end, deadlocks.Count > 0, logger, cancellationToken, "deadlocks"),
+                /* #13805: the snapshots watch the blocking series only when they answered it, because the reports leave them out. */
+                blocking.Count == 0 ? null : await DarlingWatchedRunReader.TryReadAsync(
+                    postgres, resolved.ServerId, start, end, logger, cancellationToken,
+                    blocking.Exists(b => b.Source?.EndsWith("DMV snapshot", StringComparison.Ordinal) == true) ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"]),
+                deadlocks.Count == 0 ? null : await DarlingWatchedRunReader.TryReadAsync(postgres, resolved.ServerId, start, end, logger, cancellationToken, "deadlocks"));
 
+            var separate = await DarlingMcpBlockingTools.SeparatelyMonitoredForAsync(postgres, registryState, resolved.ServerId, cancellationToken);
             var json = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
@@ -298,8 +305,11 @@ public sealed partial class DarlingMcpDataTools
                    hours_back. */
                 database_name = databases.Describe(),
                 /* #5244: which collector the blocking series came from (null when it has no rows): the blocked-process reports, or the
-                   DMV snapshot when those have no rows for the chosen databases. One source per answer. */
-                source = blocking.Count == 0 ? null : blocking[0].Source,
+                   DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
+                source = BlockingWaits.Combine(blocking.Select(b => b.Source)),
+                /* Not limited to the chosen databases: the deadlock series never is. */
+                separately_monitored_note = separate is null ? null : AzureMasterScope.SeparatelyMonitoredListNote,
+                deadlock_scope_note = DeadlockScopeNote.ForAnswer(!databases.IsAll, deadlocks.Count),
                 windows,
                 /*
                     Severity, not counts. get_blocking_trend already answers how OFTEN; ten one-second
@@ -384,9 +394,14 @@ public sealed partial class DarlingMcpDataTools
     private static bool NothingLooked(WatchVerdict verdict) => verdict.State is "not_watched" or "every_run_failed";
 
     /// <summary>The state of each half of get_blocking_stats, so a zero of one that did not run is not read as a zero (#12948).</summary>
-    private static object BlockingStatsWindows(WatchVerdict blocking, WatchVerdict deadlocks) => new
+    private static object BlockingStatsWindows(
+        WatchVerdict blocking, WatchVerdict deadlocks,
+        List<DarlingBlockingTrendReader.CoveredRange>? blockingWatched = null, List<DarlingBlockingTrendReader.CoveredRange>? deadlocksWatched = null) => new
     {
-        blocking = new { state = blocking.State, note = blocking.Sentence },
-        deadlocks = new { state = deadlocks.State, note = deadlocks.Sentence },
+        blocking = new { state = blocking.State, note = blocking.Sentence, watched_ranges = RangesJson(blockingWatched) },
+        deadlocks = new { state = deadlocks.State, note = deadlocks.Sentence, watched_ranges = RangesJson(deadlocksWatched) },
     };
+
+    private static IEnumerable<object>? RangesJson(List<DarlingBlockingTrendReader.CoveredRange>? ranges) =>
+        ranges is null ? null : DarlingMcpBlockingTools.CoveredJson(ranges);
 }

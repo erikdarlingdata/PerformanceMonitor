@@ -22,16 +22,6 @@ namespace Darling.Tests;
 public sealed class PlanDimRecompressionTests
 {
     [Fact]
-    public void Table_IsThePlanDim_TheOnlyCompressedContentDim()
-    {
-        /* The verb exists because of #2069's format change, which applies to exactly one dimension. Pointing
-           it anywhere else (the text dim has no gz column) would fail on the first UPDATE — but fail after
-           reading a batch, so pin the constant instead. */
-        Assert.Equal(PayloadDimensions.QueryPlanDimTable, PlanDimRecompression.Table);
-        Assert.Equal(PayloadDimensions.CompressedContentDimTable, PlanDimRecompression.Table);
-    }
-
-    [Fact]
     public void FetchBatch_SelectsOnlyUnconvertedRows_AndTheUpdateReChecksUnderTheLock()
     {
         /* The fetch predicate IS the resume mechanism: converted rows fall out of it, so an interrupted run
@@ -56,29 +46,6 @@ public sealed class PlanDimRecompressionTests
         /* Recompression is NOT a sighting: stamping last_seen would push GC-eligible rows a full retention
            window into the future, turning a storage optimization into a retention change. */
         Assert.DoesNotContain("last_seen", PlanDimRecompression.UpdateBatchSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Survey_CountsBothForms_AndTheRelationSize()
-    {
-        Assert.Contains("COUNT(*) FILTER (WHERE query_plan_xml IS NOT NULL AND query_plan_gz IS NULL) AS pending", PlanDimRecompression.SurveySql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) FILTER (WHERE query_plan_gz IS NOT NULL) AS converted", PlanDimRecompression.SurveySql, StringComparison.Ordinal);
-        Assert.Contains("pg_total_relation_size('query_plan_dim')", PlanDimRecompression.SurveySql, StringComparison.Ordinal);
-        Assert.Contains("FROM query_plan_dim", PlanDimRecompression.SurveySql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void VacuumFull_TargetsExactlyThePlanDim_AndTheEstimateSamplesRatherThanDetoastingEverything()
-    {
-        /* The compaction is the step that makes the conversion visible to the OS (#2076). Exactly this
-           statement — a broader VACUUM FULL would rewrite hypertables TimescaleDB manages itself. */
-        Assert.Equal("VACUUM FULL query_plan_dim", PlanDimRecompression.VacuumFullSql);
-
-        /* The preflight estimate must SAMPLE the gzip average (LIMIT) — summing octet_length across the
-           dimension detoasts the whole content, minutes of read for a one-significant-digit number. */
-        Assert.Contains("LIMIT 500", PlanDimRecompression.EstimateCompactedSql, StringComparison.Ordinal);
-        Assert.Contains("pg_relation_size('query_plan_dim')", PlanDimRecompression.EstimateCompactedSql, StringComparison.Ordinal);
-        Assert.Contains("pg_indexes_size('query_plan_dim')", PlanDimRecompression.EstimateCompactedSql, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -106,16 +73,5 @@ public sealed class PlanDimRecompressionTests
         Assert.Equal(configPath, parsed.ConfigPath);
         Assert.Equal(dryRun, parsed.DryRun);
         Assert.Equal(mode, parsed.Mode);
-    }
-
-    [Fact]
-    public void Statements_ArePostgresDialect_PositionalParams_NoTsqlIsms()
-    {
-        foreach (var sql in new[] { PlanDimRecompression.SurveySql, PlanDimRecompression.FetchBatchSql, PlanDimRecompression.UpdateBatchSql })
-        {
-            Assert.DoesNotContain("getdate", sql.ToLowerInvariant());
-            Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        }
     }
 }

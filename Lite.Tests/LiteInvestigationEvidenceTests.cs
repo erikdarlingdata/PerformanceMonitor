@@ -44,7 +44,7 @@ public sealed class LiteInvestigationEvidenceTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "LiteInvestigationEvidenceTests_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _db = new DuckDbInitializer(Path.Combine(_tempDir, "lite.duckdb"));
-        _db.InitializeAsync().GetAwaiter().GetResult();
+        _db.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _store = new DuckDbInvestigationStore(_db, () => _now, DuckDbInvestigationStoreTests.TestLockBudget);
     }
 
@@ -333,9 +333,9 @@ VALUES (1, '{Ts(T0)}', '{Ts(T0.AddSeconds(-20))}', {Server}, 'srv', 'AppDb', 60,
 
     private int _reportId;
 
-    private void BlockedReportRow(DateTime eventAt, DateTime collectedAt, int blockedSpid = 60, int blockingSpid = 55) =>
+    private void BlockedReportRow(DateTime eventAt, DateTime collectedAt, int blockedSpid = 60, int blockingSpid = 55, string database = "AppDb") =>
         Exec($@"INSERT INTO blocked_process_reports (blocked_report_id, collection_time, event_time, server_id, server_name, database_name, blocked_spid, blocking_spid, wait_time_ms, blocked_process_report_xml)
-VALUES ({++_reportId}, '{Ts(collectedAt)}', '{Ts(eventAt)}', {Server}, 'srv', 'AppDb', {blockedSpid}, {blockingSpid}, 9000, '{BlockedReportXml}')");
+VALUES ({++_reportId}, '{Ts(collectedAt)}', '{Ts(eventAt)}', {Server}, 'srv', '{database}', {blockedSpid}, {blockingSpid}, 9000, '{BlockedReportXml}')");
 
     /// <summary>A parallel query's thread waiting on its own session (blocked spid = blocking spid) is not blocking
     /// (BlockingWaits.NotSelfWaitSql): a newer self-wait report for the blocked session must not make it its own head.</summary>
@@ -356,6 +356,33 @@ VALUES ({++_reportId}, '{Ts(collectedAt)}', '{Ts(eventAt)}', {Server}, 'srv', 'A
         Assert.Equal(55, chain["head_blocker_spid"]!.GetValue<int>());
         var head = Assert.Single(JsonNode.Parse(sections["head_blocker"].ContentJson!)!["rows"]!.AsArray())!;
         Assert.Equal(55, head["spid"]!.GetValue<int>());
+    }
+
+    /// <summary>#13667: session 60 waits for 50 in both databases, session 50 waits for 70 in d2 only. On Azure SQL Database the head in d1
+    /// is 50 and in d2 70. On every other engine a chain can cross databases, so 70 is the one head.</summary>
+    [Theory]
+    [InlineData(5, "d1|60|50|50,d2|50|70|70,d2|60|50|70", "50|d1|1,70|d2|2")]
+    [InlineData(3, "d2|50|70|70,d2|60|50|70", "70|d2|3")]
+    public async Task BlockingChains_AreOfTheirOwnDatabase_OnlyOnAzureSqlDatabase(int edition, string expectedChains, string expectedHeads)
+    {
+        if (edition == 5)
+        {
+            AzureServer();
+        }
+
+        var opened = await Open("Blocking Detected", "blocking");
+        BlockedReportRow(T0.AddSeconds(-30), T0, blockedSpid: 60, blockingSpid: 50, database: "d1");
+        BlockedReportRow(T0.AddSeconds(-20), T0, blockedSpid: 60, blockingSpid: 50, database: "d2");
+        BlockedReportRow(T0.AddSeconds(-10), T0, blockedSpid: 50, blockingSpid: 70, database: "d2");
+        CollectorRan("blocked_process_report", T0.AddMinutes(2));
+        _now = T0.AddMinutes(3);
+        await Capture().CaptureOnceAsync(Ct);
+
+        var sections = (await _store.ReadEvidenceAsync(opened.RequestId, Ct)).ToDictionary(r => r.Section);
+        var chains = JsonNode.Parse(sections["blocking_chains"].ContentJson!)!["rows"]!.AsArray().Select(c => $"{c!["database_name"]}|{c!["blocked_spid"]}|{c!["blocking_spid"]}|{c!["head_blocker_spid"]}");
+        Assert.Equal(expectedChains, string.Join(',', chains.Order(StringComparer.Ordinal)));
+        var heads = JsonNode.Parse(sections["head_blocker"].ContentJson!)!["rows"]!.AsArray().Select(h => $"{h!["spid"]}|{h!["database_name"]}|{h!["reports_in_chain"]}");
+        Assert.Equal(expectedHeads, string.Join(',', heads.Order(StringComparer.Ordinal)));
     }
 
     [Fact]
@@ -423,6 +450,45 @@ VALUES (2, '{Ts(at)}', {Server}, 'srv', 61, 'AppDb', 'SELECT 1', 'running', 0, 1
         var active = OnlyRow(sections["active_requests"]);
         Assert.Equal("web01", active["host_name"]!.GetValue<string>());
         Assert.Equal(100L, active["total_cpu_ms"]!.GetValue<long>());
+    }
+
+    private void AzureServer() => Exec($@"INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes) VALUES (1, '{Ts(T0.AddMinutes(-30))}', {Server}, 'srv', 'SQL Azure', '12.0.2000.8', 'RTM', 5, 0)");
+
+    /// <summary>#13661: one session id in two databases of an Azure SQL Database server is two sessions with a request each.</summary>
+    [Fact]
+    public async Task ActiveRequests_OneSessionIdInTwoAzureDatabases_IsTwoRequests()
+    {
+        var at = T0.AddMinutes(-5);
+        var sections = await HighCpuSections(() =>
+        {
+            AzureServer();
+            Exec($@"INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, blocking_session_id, cpu_time_ms, total_elapsed_time_ms, login_name, host_name, program_name)
+VALUES (2, '{Ts(at)}', {Server}, 'srv', 61, 'DbOne', 'SELECT 1', 'running', 0, 4000, 5000, 'app_login', 'web01', 'AppSvc'),
+       (3, '{Ts(at)}', {Server}, 'srv', 61, 'DbTwo', 'SELECT 1', 'running', 0, 4000, 5000, 'app_login', 'web01', 'AppSvc')");
+        });
+
+        var active = OnlyRow(sections["active_requests"]);
+        Assert.Equal((2L, 2L, 8000L), (active["requests"]!.GetValue<long>(), active["sessions"]!.GetValue<long>(), active["total_cpu_ms"]!.GetValue<long>()));
+    }
+
+    /// <summary>#13661: one session id in two databases of an Azure SQL Database server is two of the tempdb users listed.</summary>
+    [Fact]
+    public async Task ATempDbRequest_OneSessionIdInTwoAzureDatabases_ListsBoth()
+    {
+        var (requestId, _) = await Open("tempdb Space", InvestigationFamily.Resources);
+        var at = Ts(T0.AddMinutes(-2));
+        AzureServer();
+        Exec($@"INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, request_id, database_name, login_name, program_name, status, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb, query_text)
+VALUES (4, '{at}', {Server}, 'srv', 72, 0, 'DbOne', 'etl', 'BulkLoader', 'running', 12000, 1800, 1800, 'SELECT 1'),
+       (5, '{at}', {Server}, 'srv', 72, 0, 'DbTwo', 'etl', 'BulkLoader', 'running', 12000, 900, 900, 'SELECT 1')");
+        CollectorRan("tempdb_stats", T0.AddMinutes(2));
+        CollectorRan("query_snapshots", T0.AddMinutes(2));
+        _now = T0.AddMinutes(3);
+        await Capture().CaptureOnceAsync(Ct);
+
+        var section = Assert.Single(await _store.ReadEvidenceAsync(requestId, Ct), e => e.Section == "tempdb");
+        var row = OnlyRow(JsonNode.Parse(section.ContentJson!)!);
+        Assert.Equal(new[] { "DbOne", "DbTwo" }, row["active_queries"]!.AsArray().Select(q => q!["database_name"]!.GetValue<string>()));
     }
 
     [Fact]

@@ -27,6 +27,16 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ManagedStartRecoveryTests
 {
+    /// <summary>A postmaster.pid in PostgreSQL's layout: PID, data directory, start time, port, socket directory, listen address, shared memory key, status.
+    /// PostgreSQL pads the status to eight characters and overwrites the file in place. A file emptied first reads as a server that is gone (#14019).</summary>
+    internal static void WritePidFile(string dataDirectory, int pid, int port, string status)
+    {
+        var text = string.Join("\n",
+            pid.ToString(CultureInfo.InvariantCulture), dataDirectory, "1758585600", port.ToString(CultureInfo.InvariantCulture), "", "127.0.0.1", "0", status.PadRight(8)) + "\n";
+        using var file = new FileStream(Path.Combine(dataDirectory, "postmaster.pid"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite);
+        file.Write(System.Text.Encoding.UTF8.GetBytes(text));
+    }
+
     // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
     [Trait("Platform", "Windows")]
     [Fact]
@@ -66,7 +76,7 @@ public sealed class ManagedStartRecoveryTests
 
         host.KillPostmaster();
 
-        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => start.WaitAsync(TimeSpan.FromSeconds(30)));
+        var failure = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => start.WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.StartsWith("pg_ctl start failed", failure.Message, StringComparison.Ordinal);
         Assert.False(host.Pg.StartedByThisProcess);
 
@@ -101,10 +111,45 @@ public sealed class ManagedStartRecoveryTests
     {
         using var host = new Host();
 
-        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)));
+        var failure = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => host.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)));
 
         Assert.StartsWith("pg_ctl start failed", failure.Message, StringComparison.Ordinal);
         Assert.False(host.Pg.StartedByThisProcess);
+        Assert.True(StartupFailureTriage.IsRetryable(failure), "#14080: one failed pg_ctl start must not end collection for the life of the service");
+    }
+
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
+    [Theory]
+    [InlineData("--version")]
+    [InlineData("status")]
+    public async Task AProbe_WhoseFileIsHeldTwice_IsRetried_AndThenAnswers(string command)
+    {
+        const int held = unchecked((int)0xC0000043);
+        using var host = new Host();
+        host.ScriptPgCtl($"{command}|2|{held}|", command == "status" ? "status|99|3|no server running" : "--version|99|0|pg_ctl (PostgreSQL) 18.1");
+
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            var failure = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => host.ProbeAsync(command));
+            Assert.Contains("STATUS_SHARING_VIOLATION", failure.Message, StringComparison.Ordinal);
+            Assert.Equal(StartupRetryDecision.RetryFast, StartupFailureTriage.NextAction(attempt, TimeSpan.Zero, failure).Decision);
+        }
+
+        Assert.Equal(command == "status" ? "not running" : "18", await host.ProbeAsync(command));
+    }
+
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public async Task Status_ThatCannotLoadADll_StaysFinal()
+    {
+        using var host = new Host();
+        host.ScriptPgCtl($"status|99|{unchecked((int)0xC0000135)}|");
+
+        var failure = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => host.ProbeAsync("status"));
+
+        Assert.False(StartupFailureTriage.IsRetryable(failure), "a missing DLL does not come back by waiting");
     }
 
     // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
@@ -155,6 +200,15 @@ public sealed class ManagedStartRecoveryTests
         public Task StartAsync(CancellationToken cancellationToken)
             => Task.Run(() => Pg.StartServerAsync(_binDirectory, DarlingManagedPostgres.NetworkPlan.Loopback(), cancellationToken));
 
+        public void ScriptPgCtl(params string[] replies)
+            => File.WriteAllLines(Path.Combine(_binDirectory, "pg_ctl.exe.replies"), replies);
+
+        /// <summary>The bootstrap's own version check or status read, as text.</summary>
+        public async Task<string> ProbeAsync(string command)
+            => command == "status"
+                ? await Pg.IsRunningAsync(_binDirectory, CancellationToken.None) ? "running" : "not running"
+                : (await DarlingManagedPostgres.ReadRuntimeMajorAsync(_binDirectory, CancellationToken.None)).Major?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown";
+
         public void StartPostmaster(string status)
         {
             var image = StandinProcess.CopyTo(Path.Combine(_root.FullName, "postmaster"), "postgres.exe");
@@ -166,12 +220,7 @@ public sealed class ManagedStartRecoveryTests
             WritePostmasterPid(status);
         }
 
-        /// <summary>A postmaster.pid in PostgreSQL's layout: PID, data directory, start time, port, socket directory, listen address, shared memory key, status.</summary>
-        public void WritePostmasterPid(string status)
-            => File.WriteAllText(
-                Path.Combine(DataDirectory, "postmaster.pid"),
-                string.Join("\n",
-                    _postmaster!.Id.ToString(CultureInfo.InvariantCulture), DataDirectory, "1758585600", "5996", "", "127.0.0.1", "0", status) + "\n");
+        public void WritePostmasterPid(string status) => WritePidFile(DataDirectory, _postmaster!.Id, port: 5996, status);
 
         public void KillPostmaster()
         {

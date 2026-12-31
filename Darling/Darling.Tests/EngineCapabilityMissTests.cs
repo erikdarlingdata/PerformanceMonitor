@@ -117,17 +117,17 @@ public sealed class CollectorEngineCapabilityTests
 
     /// <summary>
     /// The box editions and Managed Instance have NO permanent gaps: every gate in the library that names
-    /// Azure names Azure SQL DATABASE specifically, with one exception: agent_alerts (#6874) also excludes Managed
-    /// Instance, which refuses SQL Server Agent alerts. Stated as a derived list rather than as prose, so the day
+    /// Azure names Azure SQL DATABASE specifically, with two exceptions that also exclude
+    /// Managed Instance: agent_alerts (#6874), which it refuses, and fixed_drive_stats (#13309), whose view it refuses. Stated as a derived list rather than as prose, so the day
     /// another gate starts excluding Managed Instance this says so instead of a message quietly never appearing.
     /// </summary>
     [Fact]
-    public void BoxEditionsHaveNoPermanentGaps_AndManagedInstanceHasOnlyTheAgentAlertsGap()
+    public void BoxEditionsHaveNoPermanentGaps_AndManagedInstanceHasOnlyTheDeclaredGaps()
     {
         Assert.Empty(GapsOn(Enterprise));
         Assert.Empty(GapsOn(2));
         Assert.Empty(GapsOn(4));
-        Assert.Equal(new[] { "agent_alerts" }, GapsOn(AzureMi).ToArray());
+        Assert.Equal(new[] { "agent_activity", "agent_alerts", "fixed_drive_stats" }, GapsOn(AzureMi).Order(StringComparer.Ordinal).ToArray());
     }
 
     /// <summary>A non-vacuity floor: the sweep must actually be finding gaps on Azure SQL DB, or every
@@ -675,7 +675,7 @@ public sealed class EngineCapabilityMissLivePostgresTests
             var stockFlags = await DarlingMcpConfigTools.GetTraceFlags(postgres, BoxServerName);
             Assert.Equal("not_collected", DarlingMcpTestData.StatusOf(stockFlags));
             Assert.Contains("trace_flags", stockFlags, StringComparison.Ordinal);
-            Assert.Contains("runs PostgreSQL.", stockFlags, StringComparison.Ordinal);
+            Assert.Contains("runs PostgreSQL,", stockFlags, StringComparison.Ordinal);
             Assert.DoesNotContain("Aurora", stockFlags, StringComparison.Ordinal);
 
             /* ── And the server nobody has probed keeps every one of its old misses — for the health-parser

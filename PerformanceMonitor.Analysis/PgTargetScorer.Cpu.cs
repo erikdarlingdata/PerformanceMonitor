@@ -47,8 +47,8 @@ public static partial class PgTargetScorer
     /// <see cref="CpuCapacityMeasuredKey"/> = 1 and graded on the same two bars.</summary>
     public const string HostSourceKey = "host_source";
 
-    /// <summary>1 when the fact is a plain Amazon RDS for PostgreSQL instance's Performance Insights reading (#12274): not Aurora, and no capacity
-    /// figure in the target's last 7 days. It publishes no ACU figure and has no serverless allocation, so its raw instance CPU is a share of
+    /// <summary>1 when the fact is the Performance Insights reading of a plain Amazon RDS for PostgreSQL instance (#12274) or a provisioned Aurora
+    /// one (#13481): no capacity figure in the target's last 7 days. It publishes no ACU figure and has no serverless allocation, so its raw instance CPU is a share of
     /// fixed capacity, is stamped <see cref="CpuCapacityMeasuredKey"/> = 1 and is graded on the same two bars as the fleet card.</summary>
     public const string PlainRdsKey = "plain_rds";
 
@@ -56,6 +56,16 @@ public static partial class PgTargetScorer
     /// <c>cpu_percent</c> is a share of fixed compute, so the fact is graded as a plain RDS reading is, but it names Azure Monitor and not
     /// Performance Insights. With <see cref="UnavailableKey"/> it marks an Azure server whose resource id is stored and whose window holds no row.</summary>
     public const string AzureMonitorKey = "azure_monitor";
+    /// <summary>1 on the registry fact for any Azure server, with or without a stored resource id.</summary>
+    public const string IsAzureKey = "is_azure";
+
+    /// <summary>1 when the server is Google Cloud SQL or AlloyDB (#13195).</summary>
+    public const string IsGoogleKey = "is_google";
+    /// <summary>1 on the registry fact for an AlloyDB server, for which Google gives no memory percentage.</summary>
+    public const string IsAlloyDbKey = "is_alloydb";
+    /// <summary>The twin of <see cref="AzureMonitorKey"/> for a Google server with a resource name stored (#13213): its CPU is read from
+    /// Google Cloud Monitoring.</summary>
+    public const string GoogleMonitorKey = "google_monitoring";
 
     /// <summary>1 on an Azure Monitor fact whose window carries no <c>pg_cpu_utilization</c> row: the source exists and gave nothing, which is
     /// different from a target that has no source at all.</summary>

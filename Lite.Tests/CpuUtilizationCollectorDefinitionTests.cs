@@ -292,6 +292,41 @@ public sealed class CpuUtilizationCollectorDefinitionTests
         Assert.Equal(50, row.SqlServerCpuUtilization);
     }
 
+    /// <summary>
+    /// #13645: the server's clock moves forward an hour between two polls, so every record of the ring buffer is stamped past the
+    /// watermark. Only the record written since the last poll is new. The same poll after an instance start keeps every record: the ticks can restart.
+    /// </summary>
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 4)]
+    public async Task ReadAsync_RingBuffer_ClockMovedForward_StoresOnlyTheRecordsWrittenSince(bool restarted, int stored)
+    {
+        var utcBase = new DateTime(2026, 7, 1, 16, 0, 0);
+        var started = utcBase.AddDays(-3);
+
+        static FakeCollectorDataReader Ring(DateTime newestUtc, long newestTicks, int records, DateTime started)
+        {
+            var ring = Enumerable.Range(0, records)
+                .Select(i => new object[] { newestUtc.AddMinutes(-i), 50 - i, 1, newestUtc.AddMinutes(-i), newestTicks - (i * 60_000L) })
+                .ToArray();
+            return FakeCollectorDataReader.WithResultSets(ring, new[] { new object[] { started, "SRV" } });
+        }
+
+        var first = CollectorTestContext.Make(s_deltas, isAzureSqlDb: false);
+        using (var reader = Ring(utcBase, 9_000_000, 3, started))
+        {
+            Assert.Equal(3, (await CpuUtilizationCollector.Instance.ReadAsync(reader, first, CancellationToken.None)).Count);
+        }
+
+        first.LandStagedItemState();
+        var second = CollectorTestContext.Make(s_deltas, isAzureSqlDb: false, watermark: utcBase, watermarkFromUtcColumn: true, state: first.PendingState);
+        using var later = Ring(utcBase.AddHours(1).AddMinutes(1), 9_060_000, 4, restarted ? started.AddDays(1) : started);
+        var rows = await CpuUtilizationCollector.Instance.ReadAsync(later, second, CancellationToken.None);
+
+        Assert.Equal(stored, rows.Count);
+        Assert.Equal(50, rows[0].SqlServerCpuUtilization);
+    }
+
     /* ── #3778: the three acceptance sequences, through the REAL ReadAsync dedup rather than WritePayload ── */
 
     /// <summary>

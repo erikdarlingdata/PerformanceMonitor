@@ -78,7 +78,7 @@ public sealed class FinOpsRecommendationsReadsLiveTests
         Assert.Null(await DarlingFinOpsRecommendationsReader.GetEditionFactsAsync(dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdC, TimeoutSeconds, ct));
 
         var a = await DarlingFinOpsRecommendationsReader.GetEditionFactsAsync(dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdA, TimeoutSeconds, ct);
-        Assert.Equal(new FinOpsEditionFacts("Enterprise Edition (64-bit)", 14, 16, "Standalone", false), a);
+        Assert.Equal(new FinOpsEditionFacts("Enterprise Edition (64-bit)", 14, 16, "Standalone", false, BufferPoolMb: 9000), a);
 
         /* Memory P95: 20 samples, value 13000 + 20 * (i % 5), so five values (13000..13080) four times each. The
            sorted position of the 95th percentile is 0.95 * 19 = 18.05, which lies between ranks 18 and 19, both
@@ -97,6 +97,154 @@ public sealed class FinOpsRecommendationsReadsLiveTests
         Assert.True(await DarlingFinOpsRecommendationsReader.HasQueryStatsCoverageAsync(dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdA, TimeoutSeconds, ct));
         Assert.False(await DarlingFinOpsRecommendationsReader.HasQueryStatsCoverageAsync(dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdB, TimeoutSeconds, ct));
         Assert.False(await DarlingFinOpsRecommendationsReader.HasQueryStatsCoverageAsync(dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdC, TimeoutSeconds, ct));
+    }
+
+    /// <summary>
+    /// #13736: the edition advice compares the buffer pool, or a lower max server memory, and the cores with Standard Edition of the server's
+    /// version. A forwarder of a distributed Availability Group gets the advice of a secondary (#13748), and a global primary is called the primary replica.
+    /// </summary>
+    [Fact]
+    public async Task EditionAdvice_ComparesTheServerWithStandardEdition()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live FinOps recommendation reads test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var c = await dataSource.OpenConnectionAsync(ct);
+        await PgMigrations.MigrateAsync(c, ct);
+
+        /* One server each: version, buffer pool (newest first, 2 days apart), max server memory, virtual cores, role in a distributed group, group snapshot newer than the properties, TDE in use, whether it fits, what the advice says. */
+        (string Version, int[] BufferPoolMb, long MaxMemoryMb, int Cores, string? DistributedRole, string? Groups, bool Tde, bool Fits, string Says)[] servers =
+        [
+            ("16.0.4135.4", [200000], 2147483647L, 16, "SECONDARY", null, false, false, "decide edition and licensing on the global primary"),
+            ("16.0.4135.4", [200000], 150000L, 16, "PRIMARY", null, false, false, "Max server memory is set to 150,000 MB"),
+            ("14.0.3456.2", [200000], 2147483647L, 16, null, null, false, false, "200,000 MB"),
+            ("16.0.4135.4", [9000], 2147483647L, 32, null, null, false, false, "32 virtual cores"),
+            ("17.0.1000.7", [200000], 2147483647L, 32, null, null, false, true, "within the limits of SQL Server 2025 Standard Edition"),
+            ("16.0.4135.4", [200000], 100000L, 16, null, null, false, true, "Max server memory is set to 100,000 MB"),
+            ("16.0.4135.4", [], 2147483647L, 16, null, null, false, true, "Memory was not compared"),
+            ("16.0.4135.4", [9000, 200000], 2147483647L, 16, null, null, false, false, "200,000 MB"),
+            ("16.0.4135.4", [9000, 9000, 9000, 9000, 200000], 2147483647L, 16, null, null, false, true, "9,000 MB"),
+            ("14.0.3456.2", [200000], 2147483647L, 16, null, null, true, false, "200,000 MB"),
+            ("16.0.4135.4", [200000], 2147483647L, 16, "SECONDARY", "second primary", false, false, "This server gets data through a distributed Availability Group"),
+            ("16.0.4135.4", [200000], 2147483647L, 16, "SECONDARY", "link removed", false, false, "This is the primary replica"),
+        ];
+        for (var i = 0; i < servers.Length; i++)
+        {
+            var server = servers[i];
+            var id = 1373600 + i;
+            await SeedEditionServerAsync(c, id, server.Version, server.BufferPoolMb, server.MaxMemoryMb, server.Cores, server.DistributedRole, server.Groups, server.Tde, ct);
+            var licensing = (await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, id, 1000m, TimeoutSeconds, cancellationToken: ct))
+                .Where(r => r.Category == "Licensing").ToList();
+            Assert.Equal((server, server.Tde), (server, licensing.RemoveAll(r => r.Finding.StartsWith("TDE in use", StringComparison.Ordinal) && r.EstMonthlySavings is null) == 1));
+            var advice = Assert.Single(licensing);
+
+            Assert.Contains(server.Says, advice.Detail, StringComparison.Ordinal);
+            Assert.Equal((server, server.Fits ? "High" : "Low"), (server, advice.Severity));
+            Assert.Equal((server, server.Fits ? 400m : null), (server, advice.EstMonthlySavings));
+            Assert.Equal((server, server.DistributedRole == "PRIMARY" || server.Groups == "link removed"), (server, advice.Detail.Contains("This is the primary replica", StringComparison.Ordinal)));
+            Assert.Equal((server, server.DistributedRole == "PRIMARY" || server.Groups is not null), (server, advice.Detail.Contains("Basic Availability Groups", StringComparison.Ordinal)));
+        }
+    }
+
+    private static async Task SeedEditionServerAsync(
+        NpgsqlConnection c, int id, string version, int[] bufferPoolMb, long maxMemoryMb, int cores, string? distributedRole, string? groups, bool tde, CancellationToken ct)
+    {
+        var name = "edition-" + id;
+        var now = DarlingMcpTestData.Naive(DateTime.UtcNow);
+        var at = groups == "link removed" ? now.AddHours(-10) : now.AddMinutes(-10);
+        await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, socket_count, cores_per_socket, virtual_machine_type, physical_memory_mb, is_hadr_enabled, ag_replica_role) VALUES ($1,$2,$3,$4,'Enterprise Edition (64-bit)',$5,3,$6,2,$7,'HYPERVISOR',262144,$8,$9)",
+            CollectionIdGenerator.Next(), at, id, name, version, cores, cores / 2, distributedRole is not null, distributedRole is null ? "Standalone" : "Primary");
+        await DarlingMcpTestData.ExecAsync(c, ct, @"
+INSERT INTO database_config (config_id, capture_time, server_id, server_name, database_name, state_desc, is_encrypted)
+VALUES ($1, $2, $3, $4, 'Sales', 'ONLINE', $5)", CollectionIdGenerator.Next(), at, id, name, tde);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO server_config (config_id, capture_time, server_id, server_name, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced) VALUES ($1,$2,$3,$4,'max server memory (MB)',$5,$5,TRUE,TRUE)",
+            CollectionIdGenerator.Next(), at.AddDays(-3), id, name, maxMemoryMb);
+        for (var i = 0; i < bufferPoolMb.Length; i++)
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, buffer_pool_mb) VALUES ($1,$2,$3,$4,$5)",
+                CollectionIdGenerator.Next(), at.AddDays(-2 * i), id, name, (decimal)bufferPoolMb[i]);
+        }
+
+        if (distributedRole is not null)
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local, group_id) VALUES ($1,$2,$3,$4,'DAG1','AG1',$5,TRUE,'dag-guid')",
+                CollectionIdGenerator.Next(), groups == "link removed" ? now.AddHours(-2) : at, id, name, distributedRole);
+        }
+
+        string[] primaryOf = groups switch { "second primary" => ["AG1", "AG2"], "link removed" => ["AG1"], _ => [] };
+        foreach (var group in primaryOf)
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local) VALUES ($1,$2,$3,$4,$5,'NODE1','PRIMARY',TRUE)",
+                CollectionIdGenerator.Next(), now.AddMinutes(-5), id, name, group);
+        }
+    }
+
+    /// <summary>#13588: the span runs from the first to the last sample with reads, the samples that the sample count counts.</summary>
+    [Fact]
+    public async Task ASampleWithWritesOnly_DoesNotStretchTheStorageTierSpan()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live FinOps recommendation reads test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddDays(-5), "Sales", 0, 0, 300, 1);
+            await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-6), "Sales", 800, 1, 0, 0);
+            await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-4), "Sales", 800, 1, 0, 0);
+            await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-1), "Sales", 0, 0, 300, 1);
+        }
+
+        var row = Assert.Single(await DarlingFinOpsRecommendationsReader.GetStorageTierIoAsync(
+            dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdA, now.AddDays(-7), TimeoutSeconds, ct));
+
+        Assert.Equal((2L, 600L), (row.WindowSamples, row.TotalWrites));
+        Assert.Equal(TimeSpan.FromHours(2), row.LastSample!.Value - row.FirstSample!.Value);
+    }
+
+    /// <summary>#13487: the writes of a log file that nobody reads count, and the limit of 1,000 reads is still one for the whole database.</summary>
+    [Fact]
+    public async Task SlowWritesOfAFileThatIsNeverRead_CountInTheStorageTierRead()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live FinOps recommendation reads test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            for (var hour = 1; hour <= 6; hour++)
+            {
+                await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-hour), "SlowLog", 400, 1, 0, 0);
+                await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-hour), "SlowLog", 0, 0, 300, 20);
+                await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-hour), "FewReads", 100, 1, 0, 0);
+                await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-hour), "FewReads", 0, 0, 5000, 1);
+            }
+        }
+
+        var rows = await DarlingFinOpsRecommendationsReader.GetStorageTierIoAsync(
+            dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdA, now.AddDays(-7), TimeoutSeconds, ct);
+        var row = Assert.Single(rows);
+        Assert.Equal(("SlowLog", 2400L, 2400L, 1800L, 36000L),
+            (row.DatabaseName, row.TotalReads, row.TotalStallReadMs, row.TotalWrites, row.TotalStallWriteMs));
+        Assert.Null(StorageTierFigures.Evaluate(rows));
     }
 
     [Fact]
@@ -285,6 +433,159 @@ VALUES ($1, $2, $3, $4, $5,
             CollectionIdGenerator.Next(), at, FinOpsRecommendationsGoldenLiveTests.ServerIdA, FinOpsRecommendationsGoldenLiveTests.ServerNameA, db,
             encrypted.HasValue ? encrypted.Value : (object)DBNull.Value);
 
+    /// <summary>#13588: a database that the newest capture does not list was not checked, so no saving is named. The databases that the capture
+    /// never lists (the system databases, the monitor's own and the excluded ones) do not hold the advice back.</summary>
+    [Fact]
+    public async Task EditionAdvice_NamesNoSaving_WhileACurrentDatabaseIsMissingFromTheCapture()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live FinOps recommendation reads test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await FinOpsRecommendationsGoldenLiveTests.SeedAsync(connection, ct, DateTime.UtcNow);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var idA = FinOpsRecommendationsGoldenLiveTests.ServerIdA;
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM database_config WHERE server_id = $1", idA);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM database_states WHERE server_id = $1", idA);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_monitored_servers (server_id, name, host, excluded_databases) VALUES ($1, $2, 'h1', ARRAY['scratch_*'])",
+            idA, FinOpsRecommendationsGoldenLiveTests.ServerNameA);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        await InsertConfigAsync(connection, ct, now.AddDays(-2), "tempdb", false);
+        await InsertConfigAsync(connection, ct, now.AddDays(-2), "Sales", false);
+
+        async Task StatesAsync(DateTime at, params string[] databases)
+        {
+            foreach (var database in databases)
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,$4,$5,9,'ONLINE',FALSE)",
+                    CollectionIdGenerator.Next(), at, idA, FinOpsRecommendationsGoldenLiveTests.ServerNameA, database);
+        }
+
+        async Task<FinOpsRecommendation> LicensingAsync() =>
+            Assert.Single(await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, idA, 1000m, TimeoutSeconds, cancellationToken: ct),
+                r => r.Category == "Licensing");
+
+        string[] listed = ["master", "model", "msdb", "tempdb", "PerformanceMonitor", "scratch_1", "Sales"];
+        await StatesAsync(now.AddMinutes(-20), listed);
+        Assert.Equal(400m, (await LicensingAsync()).EstMonthlySavings);
+
+        await StatesAsync(now.AddMinutes(-10), [.. listed, "NewDb"]);
+        var notChecked = await LicensingAsync();
+        Assert.Null(notChecked.EstMonthlySavings);
+        Assert.Contains("NewDb", notChecked.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("scratch_1", notChecked.Detail, StringComparison.Ordinal);
+
+        /* #13646: the only encrypted database of the newest capture was dropped after it. That is no secondary copy, so the advice stays. */
+        foreach (var (database, encrypted) in new[] { ("tempdb", false), ("Sales", false), ("Dropped", true) })
+            await InsertConfigAsync(connection, ct, now.AddDays(-1), database, encrypted);
+        await StatesAsync(now.AddMinutes(-5), listed);
+        Assert.Equal(400m, (await LicensingAsync()).EstMonthlySavings);
+    }
+
+    /* #13610: the captured row belongs to the dropped database of that name, so its encryption flag says nothing about the new one. */
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EditionAdvice_CountsADatabaseCreatedAgainSinceTheCapture_AsNotChecked(bool droppedOneWasEncrypted)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live FinOps recommendation reads test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await FinOpsRecommendationsGoldenLiveTests.SeedAsync(connection, ct, DateTime.UtcNow);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var idA = FinOpsRecommendationsGoldenLiveTests.ServerIdA;
+        foreach (var table in new[] { "database_config", "database_states", "collect.database_protection" })
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM {table} WHERE server_id = $1", idA);
+
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var captured = now.AddDays(-2);
+        await InsertConfigAsync(connection, ct, captured, "Sales", false);
+        await InsertConfigAsync(connection, ct, captured, "Orders", false);
+
+        async Task ProtectionAsync(DateTime at, string database, DateTime? created) =>
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.database_protection (collection_id, collection_time, server_id, server_name, database_name, create_date) VALUES ($1,$2,$3,$4,$5,$6)",
+                CollectionIdGenerator.Next(), at, idA, FinOpsRecommendationsGoldenLiveTests.ServerNameA, database, created);
+
+        async Task<FinOpsRecommendation> LicensingAsync() =>
+            Assert.Single(await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, idA, 1000m, TimeoutSeconds, cancellationToken: ct),
+                r => r.Category == "Licensing");
+
+        /* An older database and one with no known create time both stay checked. */
+        await ProtectionAsync(now.AddHours(-2), "Sales", captured.AddHours(-1));
+        await ProtectionAsync(now.AddHours(-2), "Orders", null);
+        Assert.Equal(400m, (await LicensingAsync()).EstMonthlySavings);
+        /* #13662: a database can be created again since the capture, so the advice names the capture's time. */
+        var readAt = captured.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture) + " UTC";
+        Assert.Contains(readAt, (await LicensingAsync()).Detail, StringComparison.Ordinal);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE database_config SET is_encrypted = $2 WHERE server_id = $1 AND database_name = 'Orders'", idA, droppedOneWasEncrypted);
+        await ProtectionAsync(now.AddHours(-1), "Sales", captured.AddHours(-1));
+        await ProtectionAsync(now.AddHours(-1), "Orders", captured.AddHours(1));
+
+        /* The answer is the same with no list of current databases and with one. */
+        foreach (var listed in new[] { false, true })
+        {
+            if (listed)
+            {
+                foreach (var database in new[] { "Sales", "Orders" })
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,$4,$5,9,'ONLINE',FALSE)",
+                        CollectionIdGenerator.Next(), now.AddMinutes(-10), idA, FinOpsRecommendationsGoldenLiveTests.ServerNameA, database);
+            }
+
+            var notChecked = await LicensingAsync();
+            Assert.Null(notChecked.EstMonthlySavings);
+            Assert.Equal("Low", notChecked.Severity);
+            Assert.Contains("Orders", notChecked.Detail, StringComparison.Ordinal);
+            Assert.DoesNotContain("Sales", notChecked.Detail, StringComparison.Ordinal);
+            Assert.Contains(readAt, notChecked.Detail, StringComparison.Ordinal);
+        }
+    }
+
+    /* #13429: server A is Enterprise before 2019, where TDE decides. No configuration capture is not the same as no TDE. */
+    [Fact]
+    public async Task EditionAdvice_NamesASaving_OnlyWhenTdeWasRead()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live FinOps recommendation reads test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await FinOpsRecommendationsGoldenLiveTests.SeedAsync(connection, ct, DateTime.UtcNow);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var idA = FinOpsRecommendationsGoldenLiveTests.ServerIdA;
+
+        async Task<FinOpsRecommendation[]> LicensingAsync() =>
+            (await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, idA, 1000m, TimeoutSeconds, cancellationToken: ct))
+                .Where(r => r.Category == "Licensing").ToArray();
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE database_config SET is_encrypted = false WHERE server_id = $1", idA);
+        Assert.Equal(400m, Assert.Single(await LicensingAsync()).EstMonthlySavings);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM database_config WHERE server_id = $1", idA);
+        var notRead = Assert.Single(await LicensingAsync());
+        Assert.Null(notRead.EstMonthlySavings);
+        Assert.NotEqual("High", notRead.Severity);
+        Assert.NotEqual("High", notRead.Confidence);
+    }
+
     [Fact]
     public async Task Composer_ReportsAFailedCheck_ToTheHook_AndKeepsTheRest()
     {
@@ -414,5 +715,37 @@ VALUES ($1, $2, $3, $4, $5,
         var computeRow = Assert.Single(withoutCpu, r => r.Finding.StartsWith("Memory", StringComparison.Ordinal));
         Assert.StartsWith("Memory over-provisioned", computeRow.Finding, StringComparison.Ordinal);
         Assert.DoesNotContain(withoutCpu, r => r.Finding.StartsWith("CPU", StringComparison.Ordinal));
+    }
+
+    /// <summary>#13509: 16 logical processors on 8 physical cores are licensed as 8 on a physical machine and as 16 on a virtual one. A virtual
+    /// machine, and each socket of a physical one, needs at least 4 core licenses.</summary>
+    [Theory]
+    [InlineData("NONE", 16, 4, 8, "$3,333")]
+    [InlineData("HYPERVISOR", 16, 4, 16, "$6,667")]
+    [InlineData("NONE", 8, 2, 8, "$3,333")]
+    [InlineData("HYPERVISOR", 2, 1, 4, "$1,667")]
+    public async Task DowngradeSaving_CountsTheLicensedCores_OfTheHostType(string hostType, int processors, int coresPerSocket, int cores, string saving)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live licensed cores test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var idA = FinOpsRecommendationsGoldenLiveTests.ServerIdA;
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await FinOpsRecommendationsGoldenLiveTests.SeedAsync(connection, ct, DateTime.UtcNow);
+            await using var host = new NpgsqlCommand(
+                $"UPDATE server_properties SET virtual_machine_type = '{hostType}', cpu_count = {processors}, socket_count = 2, cores_per_socket = {coresPerSocket} WHERE server_id = {idA}", connection);
+            await host.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var rows = await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, idA, 1000m, TimeoutSeconds, cancellationToken: ct);
+        var row = Assert.Single(rows, r => r.Finding.StartsWith("Enterprise to Standard", StringComparison.Ordinal));
+        Assert.Contains(saving, row.Finding, StringComparison.Ordinal);
+        Assert.Contains($"({cores} ", row.Finding, StringComparison.Ordinal);
+        Assert.Equal(hostType != "NONE", row.Detail.Contains("Hyper-V", StringComparison.Ordinal));
     }
 }

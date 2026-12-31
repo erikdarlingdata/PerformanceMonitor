@@ -140,85 +140,151 @@ public partial class ServerTab : UserControl
     {
         if (QueryStatsGrid.SelectedItem is not QueryStatsRow row || string.IsNullOrEmpty(row.QueryHash))
         {
-            if (!_isRefreshing) QueryStatsSlicer.ClearOverlay();
+            if (!_isRefreshing)
+            {
+                _loads.Claim(nameof(QueryStatsGrid_SelectionChanged));
+                QueryStatsSlicer.ClearOverlay();
+            }
+
             return;
         }
 
-        try
+        var gen = _loads.Claim(nameof(QueryStatsGrid_SelectionChanged));
+        /* A refresh selects the row again as it fills the grid, and nothing waits for this read (#13886). */
+        await ReadWhileShownAsync(async () =>
         {
-            var hoursBack = GetHoursBack();
-            var (fromDate, toDate) = GetCurrentViewDates();
-            var history = await Task.Run(() => _dataService.GetQueryStatsHistoryAsync(_serverId, row.DatabaseName, row.QueryHash, hoursBack, fromDate, toDate));
+            try
+            {
+                var hoursBack = GetHoursBack();
+                var (fromDate, toDate) = GetCurrentViewDates();
+                var history = await StripReadAsync("QueryStatsOverlay", fromDate, () => Task.Run(() => _dataService.GetQueryStatsHistoryAsync(_serverId, row.DatabaseName, row.QueryHash, hoursBack, fromDate, toDate)));
 
-            var points = ComputeQueryOverlayPoints(history, _queryStatsSlicerMetric);
-            QueryStatsSlicer.SetOverlay(points, row.QueryHash);
-        }
-        catch { QueryStatsSlicer.ClearOverlay(); }
+                if (ReadScope.IsCancelled || _loads.Superseded(nameof(QueryStatsGrid_SelectionChanged), gen)) return;
+                var points = ComputeQueryOverlayPoints(history, _queryStatsSlicerMetric);
+                QueryStatsSlicer.SetOverlay(points, row.QueryHash);
+            }
+            catch { if (!ReadScope.IsCancelled && !_loads.Superseded(nameof(QueryStatsGrid_SelectionChanged), gen)) QueryStatsSlicer.ClearOverlay(); }
+        }, ReadScope.Pass);
     }
 
     private async void ProcedureStatsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (ProcedureStatsGrid.SelectedItem is not ProcedureStatsRow row || string.IsNullOrEmpty(row.ObjectName))
         {
-            if (!_isRefreshing) ProcStatsSlicer.ClearOverlay();
+            if (!_isRefreshing)
+            {
+                _loads.Claim(nameof(ProcedureStatsGrid_SelectionChanged));
+                ProcStatsSlicer.ClearOverlay();
+            }
+
             return;
         }
 
-        try
+        var gen = _loads.Claim(nameof(ProcedureStatsGrid_SelectionChanged));
+        /* A refresh selects the row again as it fills the grid, and nothing waits for this read (#13886). */
+        await ReadWhileShownAsync(async () =>
         {
-            var hoursBack = GetHoursBack();
-            var (fromDate, toDate) = GetCurrentViewDates();
-            var history = await Task.Run(() => _dataService.GetProcedureStatsHistoryAsync(_serverId, row.DatabaseName, row.SchemaName, row.ObjectName, hoursBack, fromDate, toDate));
+            try
+            {
+                var hoursBack = GetHoursBack();
+                var (fromDate, toDate) = GetCurrentViewDates();
+                var history = await Task.Run(() => _dataService.GetProcedureStatsHistoryAsync(_serverId, row.DatabaseName, row.SchemaName, row.ObjectName, hoursBack, fromDate, toDate));
 
-            var points = ComputeProcOverlayPoints(history, _procStatsSlicerMetric);
-            var label = row.ObjectName.Length > 30 ? row.ObjectName[..30] + "..." : row.ObjectName;
-            ProcStatsSlicer.SetOverlay(points, label);
-        }
-        catch { ProcStatsSlicer.ClearOverlay(); }
+                if (ReadScope.IsCancelled || _loads.Superseded(nameof(ProcedureStatsGrid_SelectionChanged), gen)) return;
+                var points = ComputeProcOverlayPoints(history, _procStatsSlicerMetric);
+                var label = row.ObjectName.Length > 30 ? row.ObjectName[..30] + "..." : row.ObjectName;
+                ProcStatsSlicer.SetOverlay(points, label);
+            }
+            catch { if (!ReadScope.IsCancelled && !_loads.Superseded(nameof(ProcedureStatsGrid_SelectionChanged), gen)) ProcStatsSlicer.ClearOverlay(); }
+        }, ReadScope.Pass);
+    }
+
+    /// <summary>#13886: the token of the newest read of a selected Query Store row's line. Cancelled while a stopped or never started read owes the line.</summary>
+    private CancellationToken _queryStoreLineRead;
+
+    /// <summary>
+    /// Binds the Query Store rows. A kept answer brings the same row objects, for which the grid raises no SelectionChanged, so a line
+    /// that was stopped before it was drawn is read again here (#13886).
+    /// </summary>
+    private void BindQueryStoreRows(List<QueryStoreRow> rows)
+    {
+        var before = _queryStoreLineRead;
+        _queryStoreFilterMgr!.UpdateData(rows);
+        if (before.IsCancellationRequested && before == _queryStoreLineRead)
+            QueryStoreGrid_SelectionChanged(QueryStoreGrid, null!);
     }
 
     private async void QueryStoreGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (QueryStoreGrid.SelectedItem is not QueryStoreRow row)
         {
-            if (!_isRefreshing) QueryStoreSlicer.ClearOverlay();
+            _queryStoreLineRead = default;
+            if (!_isRefreshing)
+            {
+                _loads.Claim(nameof(QueryStoreGrid_SelectionChanged));
+                QueryStoreSlicer.ClearOverlay();
+            }
+
             return;
         }
 
-        try
+        var gen = _loads.Claim(nameof(QueryStoreGrid_SelectionChanged));
+        _queryStoreLineRead = new CancellationToken(canceled: true);
+        /* Nothing waits for this read. After a stop, BindQueryStoreRows starts it again (#13886). */
+        await ReadWhileShownAsync(async () =>
         {
-            var hoursBack = GetHoursBack();
-            var (fromDate, toDate) = GetCurrentViewDates();
-            /* #1921: a dedicated overlay read rather than the history grid's. The grid's read is a raw
-               per-collection projection windowed on collection_time, which is right for a list of collection
-               events and wrong for a series drawn over the slicer bars — those are keyed on the interval
-               start since #1841, so plotting at collection_time put each point up to one Query Store interval
-               to the RIGHT of the bar describing the same work. The overlay read places AND windows on the
-               interval start, and dedups per interval, so both halves of "the overlay agrees with the bars"
-               hold. Plan-scoped in SQL now, so no client-side filtering. */
-            var timeline = await Task.Run(() => _dataService.GetQueryStoreItemTimelineAsync(
-                _serverId, row.DatabaseName, row.QueryId, row.PlanId, hoursBack, fromDate, toDate));
-
-            // Query Store values are already per-interval averages, not cumulative
-            Func<LocalDataService.QueryStoreItemTimelinePoint, double> selector = _queryStoreSlicerMetric switch
+            _queryStoreLineRead = ReadScope.Current;
+            try
             {
-                "TotalCpu" or "AvgCpu" => p => p.CpuMs,
-                "TotalReads" or "AvgReads" => p => p.Reads,
-                "TotalPhysReads" => p => p.PhysicalReads,
-                _ => p => p.ElapsedMs,
-            };
+                var hoursBack = GetHoursBack();
+                var (fromDate, toDate) = GetCurrentViewDates();
+                /* #1921: a dedicated overlay read rather than the history grid's. The grid's read is a raw
+                   per-collection projection windowed on collection_time, which is right for a list of collection
+                   events and wrong for a series drawn over the slicer bars — those are keyed on the interval
+                   start since #1841, so plotting at collection_time put each point up to one Query Store interval
+                   to the RIGHT of the bar describing the same work. The overlay read places AND windows on the
+                   interval start, and dedups per interval, so both halves of "the overlay agrees with the bars"
+                   hold. Plan-scoped in SQL now, so no client-side filtering. */
+                var timeline = await StripReadAsync("QueryStoreOverlay", fromDate, () => Task.Run(() => _dataService.GetQueryStoreItemTimelineAsync(
+                    _serverId, row.DatabaseName, row.QueryId, row.PlanId, hoursBack, fromDate, toDate)));
 
-            var points = timeline
-                .Where(p => selector(p) > 0)
-                .Select(p => (p.PointTime, selector(p)))
-                .ToList();
+                // Query Store values are already per-interval averages, not cumulative
+                Func<LocalDataService.QueryStoreItemTimelinePoint, double> selector = _queryStoreSlicerMetric switch
+                {
+                    "TotalCpu" or "AvgCpu" => p => p.CpuMs,
+                    "TotalReads" or "AvgReads" => p => p.Reads,
+                    "TotalPhysReads" => p => p.PhysicalReads,
+                    _ => p => p.ElapsedMs,
+                };
 
-            var qsLabel = !string.IsNullOrWhiteSpace(row.ModuleName)
-                ? row.ModuleName
-                : $"Query {row.QueryId} / Plan {row.PlanId}";
-            QueryStoreSlicer.SetOverlay(points, qsLabel);
-        }
-        catch { QueryStoreSlicer.ClearOverlay(); }
+                var points = timeline
+                    .Where(p => selector(p) > 0)
+                    .Select(p => (p.PointTime, selector(p)))
+                    .ToList();
+
+                var qsLabel = !string.IsNullOrWhiteSpace(row.ModuleName)
+                    ? row.ModuleName
+                    : $"Query {row.QueryId} / Plan {row.PlanId}";
+                /* A stopped read can still answer. Its line is owed to the next bind, with the range of then. */
+                if (ReadScope.IsCancelled || _loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) return;
+                QueryStoreSlicer.SetOverlay(points, qsLabel);
+                _queryStoreLineRead = default;
+            }
+            catch { if (!ReadScope.IsCancelled && !_loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) QueryStoreSlicer.ClearOverlay(); }
+        }, ReadScope.Pass);
+    }
+
+    private readonly Dictionary<DataGrid, (DateTime StartUtc, DateTime EndUtc)> _rowsRanges = [];
+
+    /// <summary>Keeps the UTC range that a grid's rows were read with. Call it where the rows are bound.</summary>
+    private void KeepRowsRange(DataGrid grid, DateTime startUtc, DateTime endUtc) => _rowsRanges[grid] = (startUtc, endUtc);
+
+    /// <summary>#13523: the range a window opened from a row of this grid covers. The toolbar and the strip can have moved since the rows were read.</summary>
+    internal (DateTime StartUtc, DateTime EndUtc) RowsRangeUtc(DataGrid grid)
+    {
+        if (_rowsRanges.TryGetValue(grid, out var range)) return range;
+        var (hoursBack, fromUtc, toUtc) = GetCurrentWindowUtc();
+        return LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromUtc, toUtc);
     }
 
     private void QueryStatsGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
@@ -227,8 +293,9 @@ public partial class ServerTab : UserControl
         if (QueryStatsGrid.SelectedItem is not QueryStatsRow item) return;
         if (string.IsNullOrEmpty(item.DatabaseName) || string.IsNullOrEmpty(item.QueryHash)) return;
 
-        var connStr = _credentialResolver.GetConnectionString(_server);
-        var window = new Windows.QueryStatsHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryHash, GetHoursBack(), item.QueryText, connStr, GetPickerZone, () => _serverClock);
+        var connStr = LivePlanConnectionString(item.DatabaseName);
+        var (fromUtc, toUtc) = RowsRangeUtc(QueryStatsGrid);
+        var window = new Windows.QueryStatsHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryHash, GetHoursBack(), item.QueryText, connStr, GetPickerZone, () => _serverClock, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
     }
@@ -239,8 +306,9 @@ public partial class ServerTab : UserControl
         if (ProcedureStatsGrid.SelectedItem is not ProcedureStatsRow item) return;
         if (string.IsNullOrEmpty(item.DatabaseName) || string.IsNullOrEmpty(item.ObjectName)) return;
 
-        var connStr = _credentialResolver.GetConnectionString(_server);
-        var window = new Windows.ProcedureHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.SchemaName, item.ObjectName, GetHoursBack(), connStr, GetPickerZone, () => _serverClock);
+        var connStr = LivePlanConnectionString(item.DatabaseName);
+        var (fromUtc, toUtc) = RowsRangeUtc(ProcedureStatsGrid);
+        var window = new Windows.ProcedureHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.SchemaName, item.ObjectName, GetHoursBack(), connStr, GetPickerZone, () => _serverClock, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
     }
@@ -251,8 +319,9 @@ public partial class ServerTab : UserControl
         if (QueryStoreGrid.SelectedItem is not QueryStoreRow item) return;
         if (string.IsNullOrEmpty(item.DatabaseName) || item.QueryId == 0) return;
 
-        var connStr = _credentialResolver.GetConnectionString(_server);
-        var window = new Windows.QueryStoreHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryId, item.PlanId, item.QueryText, GetHoursBack(), connStr, GetPickerZone);
+        var connStr = LivePlanConnectionString(item.DatabaseName);
+        var (fromUtc, toUtc) = RowsRangeUtc(QueryStoreGrid);
+        var window = new Windows.QueryStoreHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryId, item.PlanId, item.QueryText, GetHoursBack(), connStr, GetPickerZone, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
     }

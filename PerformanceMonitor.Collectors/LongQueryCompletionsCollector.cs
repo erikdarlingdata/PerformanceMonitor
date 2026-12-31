@@ -190,10 +190,12 @@ public sealed class LongQueryCompletionsCollector : CollectorDefinitionBase<Long
     /// <summary>
     /// The read covers the databases the session lifecycle covers (<see cref="LongQueryTraceDatabases"/>). A database
     /// monitored as its own server owns its session, so reading it from the logical server would store its events twice, or
-    /// look like a quiet trace while its own trace is off. <c>master</c> is skipped too: the trace never creates a session
-    /// there (<see cref="LongQueryTraceDatabases.CanHoldSession"/>) (#4961).
+    /// look like a quiet trace while its own trace is off (#4961).
     /// </summary>
     public override bool SkipsSeparatelyMonitoredDatabases => true;
+
+    /// <summary>The trace never creates a session in <c>master</c> (<see cref="LongQueryTraceDatabases.CanHoldSession"/>) (#4961).</summary>
+    public override bool SkipsMasterDatabase => true;
 
     /// <summary>
     /// The last sentence of the banner Lite and the Darling Viewer show while this trace is off: where enabling creates this

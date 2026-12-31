@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const [jsDir, scenario] = process.argv.slice(-2);
 
@@ -180,7 +181,7 @@ const all = (node, pred, found = []) => {
   (node.children || []).forEach((c) => all(c, pred, found));
   return found;
 };
-const settle = async () => { for (let i = 0; i < 100; i++) await new Promise((r) => setTimeout(r, 0)); };
+const settle = async () => { await turns(100); };
 const ctx = { hours: 24, label: "last 24 hours", signal: new AbortController().signal };
 const kinds = { fileio: () => modules.tabs.fileIoPanel("SRV1", ctx),  cpu: () => modules.tabs.serverTrendPanel("SRV1", ctx, "cpu_scheduler"), plan: (s) => modules.tabs.serverTrendPanel(s || "SRV1", ctx, "plan_cache"), clerks: (s) => modules.tabs.memoryClerksTrendPanel(s || "SRV1", ctx), queriesTab: (s) => modules.tabs.SERVER_TABS.find((t) => t.id === "queries").build(s || "SRV1", ctx) };
 async function build(kind, server) {

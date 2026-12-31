@@ -326,9 +326,12 @@ public sealed partial class ViewerDataService
         }
 
         var firstBucket = await firstBucketTask;
-        return new ViewerRoutedRead<ViewerProcedureStatsRow>(rows, "hourly", HourlyEdgesNote(startUtc, endUtc, firstBucket, ceiling), useIo, firstBucket)
+        return new ViewerRoutedRead<ViewerProcedureStatsRow>(rows, "hourly", HourlyEdges(startUtc, endUtc, firstBucket, ceiling), useIo, firstBucket)
         {
             ServedByDailyMid = dailyMid is not null,
+            RollupReachesBack = () => RollupReachesBackAsync(coverage, TimescaleSupport.ProcedureStatsHourlyView, serverId, startUtc, firstBucket, cancellationToken),
+            RangeStartBucket = HourlyWindowEdges.ServedSpan(startUtc, null, endUtc, ceiling).Start,
+            QuietStartEdges = HourlyEdges(startUtc, endUtc, null, ceiling),
         };
     }
 
@@ -366,7 +369,8 @@ public sealed partial class ViewerDataService
            grouping spills to disk (about 80,000 temp blocks on 1.8 million rows in the lab). The same 64MB the Top Queries grid and the
            fleet collection-health reads use (raised for this read's own transaction only, never lowered) holds it in memory: 2.8 to 4.2 s
            down to 0.8 s there, the same rows. The scope lives until the reader below closes. */
-        await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(
+        /* #14091: one snapshot, so the winners' rows (or the raw fallback's) are the rows the ranking saw. */
+        await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemSnapshotReadAsync(
             _dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
 
         if (rollups is not null && coverage is not null
@@ -524,6 +528,8 @@ public sealed partial class ViewerDataService
                 WHERE server_id = $1
                 AND   collection_time > $2
                 AND   collection_time <= $3
+                /* #14024: the bare name, because a compressed batch keeps its min and max object_name and not the full name's. */
+                AND   object_name = ANY($6::text[])
                 AND   (
                           {armsSql}
                       )
@@ -690,9 +696,10 @@ public sealed partial class ViewerDataService
             WHERE server_id = $1
             AND   collection_time > $2 AND collection_time <= $3
             AND   ($6::text[] IS NULL OR database_name = ANY($6))
+            /*TAG:object:database_name,schema_name,object_name*/
             AND   delta_execution_count > 0
             GROUP BY database_name, schema_name, object_name
-            ORDER BY SUM(delta_execution_count) DESC
+            ORDER BY SUM(delta_execution_count) DESC, database_name, schema_name, object_name
             LIMIT 100
         ),
         top_baseline AS (
@@ -701,9 +708,10 @@ public sealed partial class ViewerDataService
             WHERE server_id = $1
             AND   collection_time > $4 AND collection_time <= $5
             AND   ($6::text[] IS NULL OR database_name = ANY($6))
+            /*TAG:object:database_name,schema_name,object_name*/
             AND   delta_execution_count > 0
             GROUP BY database_name, schema_name, object_name
-            ORDER BY SUM(delta_execution_count) DESC
+            ORDER BY SUM(delta_execution_count) DESC, database_name, schema_name, object_name
             LIMIT 100
         ),
         top_procs AS (
@@ -723,7 +731,7 @@ public sealed partial class ViewerDataService
                        SUM(ps.delta_execution_count) AS exec_count,
                        SUM(ps.delta_elapsed_time)::double precision / NULLIF(SUM(ps.delta_execution_count), 0) / 1000.0 AS avg_duration_ms,
                        SUM(ps.delta_worker_time)::double precision / NULLIF(SUM(ps.delta_execution_count), 0) / 1000.0 AS avg_cpu_ms,
-                       SUM(ps.delta_physical_reads)::double precision / NULLIF(SUM(ps.delta_execution_count), 0) AS avg_reads,
+                       SUM(ps.delta_logical_reads)::double precision / NULLIF(SUM(ps.delta_execution_count), 0) AS avg_reads,
                        MAX(ps.sql_handle) AS sql_handle
                 FROM procedure_stats ps
                 WHERE ps.server_id = $1
@@ -748,7 +756,7 @@ public sealed partial class ViewerDataService
                        SUM(ps.delta_execution_count) AS exec_count,
                        SUM(ps.delta_elapsed_time)::double precision / NULLIF(SUM(ps.delta_execution_count), 0) / 1000.0 AS avg_duration_ms,
                        SUM(ps.delta_worker_time)::double precision / NULLIF(SUM(ps.delta_execution_count), 0) / 1000.0 AS avg_cpu_ms,
-                       SUM(ps.delta_physical_reads)::double precision / NULLIF(SUM(ps.delta_execution_count), 0) AS avg_reads,
+                       SUM(ps.delta_logical_reads)::double precision / NULLIF(SUM(ps.delta_execution_count), 0) AS avg_reads,
                        MAX(ps.sql_handle) AS sql_handle
                 FROM procedure_stats ps
                 WHERE ps.server_id = $1
@@ -820,7 +828,7 @@ public sealed partial class ViewerDataService
         DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
         var (rollups, coverage, tier) = await ResolveProcedureStatsTierAsync(DateTime.UtcNow, startUtc, cancellationToken);
-        return PlanComparisonWindow(rollups, coverage, tier, TimescaleSupport.ProcedureStatsIoHourlyView, startUtc, endUtc);
+        return PlanComparisonWindow(rollups, coverage, tier, TimescaleSupport.ProcedureStatsIoHourlyView, TimescaleSupport.ProcedureStatsHourlyView, startUtc, endUtc);
     }
 
     private static readonly string[] ProcedureComparisonKeys = ["database_name", "schema_name", "object_name"];
@@ -907,7 +915,9 @@ public sealed partial class ViewerDataService
     /// Top-Procedures current-vs-baseline comparison rows (shared .Ui item; delta % + NEW/GONE badges).
     /// <para>#11963: each window reads the procedure io hourly rollup for its whole hours when it can (<see cref="PlanProcedureStatsComparisonWindowAsync"/>),
     /// as Top Queries does (#11952). When neither window can, the raw statement (<see cref="ProcedureStatsComparisonSql"/>) answers.
-    /// <paramref name="sourceNote"/> receives what served the read, for the slow-load line.</para>
+    /// <paramref name="sourceNote"/> receives what served the read, for the slow-load line, and <paramref name="baselineDataStart"/> the read of where
+    /// the baseline's source starts (#13201), <paramref name="currentReadsRollup"/> whether hourly rows answer the current window (#13522), and
+    /// <paramref name="rangesRead"/> the current and the baseline range the rows come from (<see cref="ComparisonWindow.ReadRange"/>).</para>
     /// </summary>
     public async Task<List<ProcedureStatsComparisonItem>> GetProcedureStatsComparisonAsync(
         int serverId,
@@ -915,19 +925,26 @@ public sealed partial class ViewerDataService
         DateTime baselineStart, DateTime baselineEnd,
         IReadOnlyList<string>? databaseNames = null,
         Action<string>? sourceNote = null,
+        Action<Task<DateTime?>>? baselineDataStart = null,
+        Action<bool>? currentReadsRollup = null,
+        QueryTagFilter? tags = null,
+        Action<(DateTime From, DateTime To), (DateTime From, DateTime To)>? rangesRead = null,
         CancellationToken cancellationToken = default)
     {
         var current = await PlanProcedureStatsComparisonWindowAsync(currentStart, currentEnd, cancellationToken);
         var baseline = await PlanProcedureStatsComparisonWindowAsync(baselineStart, baselineEnd, cancellationToken);
         var routed = current.UsesRollup || baseline.UsesRollup;
+        currentReadsRollup?.Invoke(current.UsesRollup);
+        rangesRead?.Invoke(current.ReadRange, baseline.ReadRange);
         sourceNote?.Invoke($"current {current.Describe()}, baseline {baseline.Describe()}");
+        StartBaselineStartRead(baselineDataStart, baseline, "procedure_stats", serverId, GetProcedureStatsWindowFloorAsync, cancellationToken);
 
         var items = new List<ProcedureStatsComparisonItem>();
         /* The text lookup matches on the stored key, so a NULL stays NULL here and is never read as an empty name. */
         var databaseKeys = new List<string?>();
         var schemaKeys = new List<string?>();
         var objectKeys = new List<string?>();
-        await using (var command = _dataSource.CreateCommand(routed ? BuildProcedureStatsComparisonSql(current, baseline) : ProcedureStatsComparisonSql))
+        await using (var command = _dataSource.CreateCommand(QueryTagReadJoin.Apply(routed ? BuildProcedureStatsComparisonSql(current, baseline) : ProcedureStatsComparisonSql, serverId, tags)))
         {
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             AddComparisonParameters(command, serverId, currentStart, currentEnd, baselineStart, baselineEnd);
@@ -959,11 +976,11 @@ public sealed partial class ViewerDataService
                     ExecutionCount = reader.IsDBNull(3) ? 0 : Convert.ToInt64(reader.GetValue(3)),
                     AvgDurationMs = reader.IsDBNull(4) ? 0 : Convert.ToDouble(reader.GetValue(4)),
                     AvgCpuMs = reader.IsDBNull(5) ? 0 : Convert.ToDouble(reader.GetValue(5)),
-                    AvgReads = reader.IsDBNull(6) ? 0 : Convert.ToDouble(reader.GetValue(6)),
+                    AvgReads = !current.HasReads ? null : reader.IsDBNull(6) ? 0 : Convert.ToDouble(reader.GetValue(6)),
                     BaselineExecutionCount = reader.IsDBNull(7) ? 0 : Convert.ToInt64(reader.GetValue(7)),
                     BaselineAvgDurationMs = reader.IsDBNull(8) ? 0 : Convert.ToDouble(reader.GetValue(8)),
                     BaselineAvgCpuMs = reader.IsDBNull(9) ? 0 : Convert.ToDouble(reader.GetValue(9)),
-                    BaselineAvgReads = reader.IsDBNull(10) ? 0 : Convert.ToDouble(reader.GetValue(10)),
+                    BaselineAvgReads = !baseline.HasReads ? null : reader.IsDBNull(10) ? 0 : Convert.ToDouble(reader.GetValue(10)),
                     QueryText = !routed && !reader.IsDBNull(11) ? reader.GetString(11) : "",
                 });
             }
@@ -1010,27 +1027,33 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// Slicer buckets over [<paramref name="startUtc"/>, <paramref name="endUtc"/>].
-    /// <para>#10111, #10177: follows the grid's tier (<see cref="ResolveProcedureStatsTierAsync"/>). An hourly-drawn window the io rollup
-    /// covers, or a raw-grid window with enough whole hours, reads whole hours from the rollup and edges from raw. Others read raw.
-    /// Buckets equal <see cref="ProcStatsSlicerSql"/>'s.</para>
+    /// <para>#10111, #10177, #13633: follows the grid's tier (<see cref="ResolveProcedureStatsTierAsync"/>). Past raw's retention a window with a
+    /// whole hour that the io rollup covers is answered by the hour, and a row stamped on a start that is on the hour counts. A raw-grid window
+    /// with enough whole hours reads those from the rollup too. The edges, and every other window, come from raw.</para>
     /// </summary>
     public async Task<List<TimeSliceBucket>> GetProcStatsSlicerDataAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
     {
-        if (SlicerBuckets.MinutesFor(startUtc, endUtc) == SlicerHourlyMinutes)
+        var (rollups, coverage, tier) = await ResolveProcedureStatsTierAsync(DateTime.UtcNow, startUtc, cancellationToken);
+        if (IoHourlyCoversWindow(rollups, coverage, TimescaleSupport.ProcedureStatsIoHourlyView, startUtc))
         {
-            var (rollups, coverage, tier) = await ResolveProcedureStatsTierAsync(DateTime.UtcNow, startUtc, cancellationToken);
-            if (IoHourlyCoversWindow(rollups, coverage, TimescaleSupport.ProcedureStatsIoHourlyView, startUtc))
+            var fromClause = coverage.StitchedRelationSql(TimescaleSupport.ProcedureStatsIoHourlyView, "f", startUtc, RollupCoverage.StitchTier.Hourly);
+            var ceiling = coverage.HourlyEndCeiling(TimescaleSupport.ProcedureStatsIoHourlyView, startUtc);
+            /* #13633: past raw's retention only the rollup still holds the window, so it answers short windows too, and the hour that begins at the
+               start, as the grid and the Top Queries strip do. */
+            if (tier == RetentionTier.Hourly && SlicerWholeHours(startUtc, endUtc, ceiling) is { } pastRaw)
             {
-                var fromClause = coverage.StitchedRelationSql(TimescaleSupport.ProcedureStatsIoHourlyView, "f", startUtc, RollupCoverage.StitchTier.Hourly);
-                var ceiling = coverage.HourlyEndCeiling(TimescaleSupport.ProcedureStatsIoHourlyView, startUtc);
-                /* #10177: a window the raw tier answers (a one-day pick) reads its whole hours from the rollup too, once it holds enough of
-                   them to save a real read of raw rows (the grid above ranks the same way, TryReadTopProceduresRankedByRollupAsync). */
-                if (ProcSlicerWholeHours(startUtc, endUtc, ceiling) is { } whole
-                    && (tier == RetentionTier.Hourly || (whole.End - whole.Start).TotalHours >= RankedFromRollupMinWholeHours))
-                {
-                    return await ReadProcStatsSlicerHourlyAsync(fromClause, serverId, startUtc, endUtc, whole, databaseNames, cancellationToken);
-                }
+                return await ReadProcStatsSlicerHourlyAsync(fromClause, serverId, startUtc, endUtc, pastRaw, databaseNames, cancellationToken);
+            }
+
+            /* #10177: a window the raw tier answers (a one-day pick) reads its whole hours from the rollup too, once it holds enough of
+               them to save a real read of raw rows (the grid above ranks the same way, TryReadTopProceduresRankedByRollupAsync). */
+            if (tier != RetentionTier.Hourly
+                && SlicerBuckets.MinutesFor(startUtc, endUtc) == SlicerHourlyMinutes
+                && ProcSlicerWholeHours(startUtc, endUtc, ceiling) is { } whole
+                && (whole.End - whole.Start).TotalHours >= RankedFromRollupMinWholeHours)
+            {
+                return await ReadProcStatsSlicerHourlyAsync(fromClause, serverId, startUtc, endUtc, whole, databaseNames, cancellationToken);
             }
         }
 
@@ -1060,10 +1083,7 @@ public sealed partial class ViewerDataService
     /// not known here: a ceiling that leaves no whole hour leaves the grid no bucket either, and the banner then names raw's floor.
     /// </summary>
     internal static bool ProcStatsSlicerReadsRollup(string tier, bool ioRoute, DateTime startUtc, DateTime endUtc) =>
-        tier == "hourly"
-        && ioRoute
-        && SlicerBuckets.MinutesFor(startUtc, endUtc) == SlicerHourlyMinutes
-        && ProcSlicerWholeHours(startUtc, endUtc, ceiling: null) is not null;
+        tier == "hourly" && ioRoute && SlicerWholeHours(startUtc, endUtc, ceiling: null) is not null;
 
     /// <summary>A procedure did work in the row: the rule <see cref="ProcStatsSlicerSql"/> counts procedures by (#5449).</summary>
     private const string ProcSlicerRawWorkedSql =
@@ -1137,6 +1157,6 @@ public sealed partial class ViewerDataService
         command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(whole.Start, DateTimeKind.Unspecified) });
         command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(whole.End, DateTimeKind.Unspecified) });
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-        return await ReadSlicerBucketsAsync(reader, cancellationToken);
+        return new HourlySlicerBuckets(await ReadSlicerBucketsAsync(reader, cancellationToken));
     }
 }

@@ -313,9 +313,9 @@ public sealed class PostgresTargetProvider : ITargetProvider
     /// <summary>
     /// Enumerates from the current connection, since <c>pg_database</c> is a shared catalog, skipping templates and databases closed to
     /// connections.
-    /// <para>RDS leaves <c>rdsadmin</c> looking like a user database but <c>pg_hba.conf</c> rejects it (28000), so it is excluded by name,
-    /// like the SQL Server screen (#1565). It is a literal so an empty <c>excludedDatabases</c> produces no
-    /// parameters.</para>
+    /// <para>A managed service leaves its own databases looking like user databases but <c>pg_hba.conf</c> rejects them (28000), so they
+    /// are excluded by name (<see cref="PerformanceMonitor.Common.VendorControlledPostgresDatabase"/>), as literals so an empty
+    /// <c>excludedDatabases</c> produces no parameters.</para>
     /// </summary>
     public (string ConnectionString, CollectorQuery Query) BuildDatabaseListPlan(
         string connectionString, IReadOnlyList<string>? excludedDatabases, IReadOnlyList<string>? databaseScope)
@@ -335,17 +335,10 @@ SELECT datname
 FROM pg_database
 WHERE datallowconn
 AND   NOT datistemplate
-AND   datname <> '{ManagedMaintenanceDatabase}'
+AND   datname <> ALL (ARRAY[{PerformanceMonitor.Common.VendorControlledPostgresDatabase.SqlLiterals}])
 {scopeClause}
 {exclusionClause}
 ORDER BY datname",
             parameters));
     }
-
-    /// <summary>
-    /// The managed-platform maintenance database screened out of per-database fan-out. Named so a test asserts the exclusion by identity.
-    /// One name, not a list: the field evidence (#2995) is always this database, and <c>cloudsqladmin</c> and <c>azure_maintenance</c> have
-    /// never been measured on a monitored target.
-    /// </summary>
-    internal const string ManagedMaintenanceDatabase = PerformanceMonitor.Darling.Storage.DarlingPgSessionStatesReader.ManagedMaintenanceDatabase;
 }

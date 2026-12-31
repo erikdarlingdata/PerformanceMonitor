@@ -6,12 +6,9 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -21,38 +18,15 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class GridToolsBehaviourTests
 {
+    private static readonly NodeScenarios Scenarios = new(
+        "web-grid-tools-harness.mjs",
+        "csv", "csvSorted", "copy", "noClipboard", "hook", "helpers", "tsvFormulas", "columnOptions", "auditExport", "schedulerExport", "statementCells", "pickSurvivesRebuild",
+        "pgInsightsLine");
+
     private static JsonElement Run(string scenario)
     {
-        var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-grid-tools-harness.mjs"));
-        psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
-        psi.ArgumentList.Add(scenario);
-
-        Process proc;
-        try
-        {
-            proc = Process.Start(psi)!;
-        }
-        catch (Win32Exception)
-        {
-            Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
-            return default;
-        }
-
-        using (proc)
-        {
-            var error = proc.StandardError.ReadToEndAsync();
-            var output = proc.StandardOutput.ReadToEnd().Trim();
-            if (!proc.WaitForExit(20000))
-            {
-                proc.Kill(entireProcessTree: true);
-                Assert.Fail("the grid tools harness did not finish in 20 s for scenario " + scenario);
-            }
-
-            Assert.True(proc.ExitCode == 0, "the grid tools harness failed for scenario " + scenario + ": " + error.Result);
-            using var doc = JsonDocument.Parse(output.Split('\n').First(l => l.StartsWith('{')));
-            return doc.RootElement.Clone();
-        }
+        using var doc = JsonDocument.Parse(Scenarios.Output(scenario).Split('\n').First(l => l.StartsWith('{')));
+        return doc.RootElement.Clone();
     }
 
     private static string Str(JsonElement r, string name) => r.GetProperty(name).GetString()!;
@@ -189,6 +163,36 @@ public sealed class GridToolsBehaviourTests
         Assert.All(cellClasses.TakeLast(3), c => Assert.Contains("export-only", c));
         Assert.All(headerClasses.SkipLast(3), c => Assert.DoesNotContain("export-only", c));
         Assert.All(cellClasses.SkipLast(3), c => Assert.DoesNotContain("export-only", c));
+    }
+
+    [Fact]
+    public void SchedulerIssuesCsv_TellsABeginRowFromItsEndRow()
+    {
+        var lines = Str(Run("schedulerExport"), "csv").Split("\r\n");
+        Assert.Contains("begin", lines[1], System.StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("end", lines[2], System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    /* #13252: a cell that opens to its whole text holds the text's start and the text; Copy gives the text once. */
+    [Fact]
+    public void ACellThatOpensToItsWholeText_CopiesItOnce_AndStaysPickedAfterARebuild()
+    {
+        var r = Run("statementCells");
+        var texts = r.GetProperty("texts").EnumerateArray().Select(e => e.GetString()!).ToArray();
+        var whole = Str(r, "long");
+        var oneLine = whole.Replace('\n', ' ');
+        Assert.Equal(whole, texts[0]);
+        Assert.Equal("SELECT 1", texts[1]);
+        var withheld = texts[2];
+        Assert.StartsWith("Statement text withheld", withheld);
+        Assert.Equal(0, withheld.LastIndexOf("Statement text withheld", System.StringComparison.Ordinal));
+        Assert.Equal("1\t" + oneLine, texts[3]);
+        Assert.Equal(new[] { "Id\tQuery", "1\t" + oneLine, "2\tSELECT 1", "3\t" + withheld, "4\t\u2014" }, texts[4].Split('\n'));
+        Assert.Contains("cell-picked", Str(r, "marked"));
+        Assert.Equal(whole, texts[5]);
+        Assert.Equal(Str(r, "advice"), texts[6]);
+        // A detail cell whose short word is not the paragraph's start keeps the word in front of it.
+        Assert.Equal(new[] { "F", "Bloat is unusual here. Look again.", "FineLow bloat. Nothing to do.", "1.2 GB. Never scanned.", "Bloat of this table cannot be estimated at all. Look again." }, texts[7].Split('\n'));
     }
 
     [Fact]

@@ -70,7 +70,7 @@ public class DeadlockDuplicateCleanupTests : IDisposable
     {
         using (var initializer = new DuckDbInitializer(_dbPath))
         {
-            await initializer.InitializeAsync();
+            await initializer.InitializeFromTemplateAsync();
         }
 
         using (var seed = new DuckDBConnection($"Data Source={_dbPath}"))

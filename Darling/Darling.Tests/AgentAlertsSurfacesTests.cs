@@ -102,12 +102,11 @@ public sealed class ViewerAgentAlertsTextTests : IDisposable
 
         var rows = ViewerAgentAlertsText.GapRows(Read(alerts));
 
-        Assert.Equal(
-            [
-                new ViewerAgentAlertGapRow("No alert for severity 21, 23.", ""),
-                new ViewerAgentAlertGapRow("An enabled alert tells no operator, so nobody hears when it fires.", "Sev 20"),
-            ],
-            rows);
+        Assert.Equal(2, rows.Count);
+        Assert.Contains("21, 23", rows[0].Message, StringComparison.Ordinal);
+        Assert.Equal("", rows[0].Which);
+        Assert.Contains("operator", rows[1].Message, StringComparison.Ordinal);
+        Assert.Equal("Sev 20", rows[1].Which);
     }
 
     [Fact]

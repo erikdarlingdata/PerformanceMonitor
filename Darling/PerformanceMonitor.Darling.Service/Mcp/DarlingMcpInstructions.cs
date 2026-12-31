@@ -115,7 +115,7 @@ internal static class DarlingMcpInstructions
         served.Any(DarlingMcpWritePolicy.IsInvestigation) && !WritesArmServed(served);
 
     /// <summary>The preamble sentence that names <c>purge_now</c> (#6542) and <c>remove_perfcast_applied_change</c> (#10536), writes an agent token is never served.</summary>
-    private const string PurgeSentence = " With writes on, purge_now deletes history older than the retention given, and remove_perfcast_applied_change removes a PerfCast applied-change record made by mistake.";
+    private const string PurgeSentence = " With writes on, purge_now deletes history older than the given retention, and remove_perfcast_applied_change a mistaken PerfCast applied-change record.";
 
     /// <summary>The Workflow line's last step, which names a write tool; <see cref="Compose"/> drops it when that
     /// tool is not served. <c>RenderedInstructions_NameOnlyServedTools</c> fails if this stops matching the line.</summary>
@@ -287,18 +287,18 @@ internal static class DarlingMcpInstructions
 
     /// <summary>The preamble up to the settings paragraph, which <see cref="Compose"/> appends for the policy it renders.</summary>
     private const string PreambleHead = """
-        You are connected to a SQL Server performance monitoring tool via PerformanceMonitor Darling, the headless collector service.
+        You are connected to PerformanceMonitor Darling, the headless collector service that monitors SQL Server and PostgreSQL.
 
         ## What this server can and cannot do
 
-        This server reads previously collected performance data. It cannot run SQL on a monitored server or run ad-hoc diagnostics; only the server action tools act on one. With writes on, purge_now deletes history older than the retention given, and remove_perfcast_applied_change removes a PerfCast applied-change record made by mistake.
+        It reads collected performance data and cannot run SQL or ad-hoc diagnostics on a monitored server; only the server action tools act on one. With writes on, purge_now deletes history older than the given retention, and remove_perfcast_applied_change a mistaken PerfCast applied-change record.
 
         """;
 
     private const string BodyHead = """
         ## How Data Is Collected
 
-        The Darling service collects 24/7; most collectors every 1 to 15 minutes, some hourly or daily (`get_collector_schedules` gives each interval). `server_name` resolves against the registry (exact, then partial). `analyze_server` needs 24+ hours of history (`wait_stats` for a SQL Server target, `pg_database_stats` for a PostgreSQL target) or returns `insufficient_data`.
+        The service collects 24/7, most collectors every 1 to 15 minutes, some hourly or daily (`get_collector_schedules` gives each interval). `server_name` resolves against the registry (exact, then partial). `analyze_server` needs 24+ hours of history (`wait_stats` for SQL Server, `pg_database_stats` for PostgreSQL) or returns `insufficient_data`.
 
         ## Tools
         """;
@@ -306,7 +306,7 @@ internal static class DarlingMcpInstructions
     private const string BodyTail = """
         ### Reading an empty result
 
-        When a read returns no data, the `status` word says which kind of nothing it is, and the four are not interchangeable. `empty` is a true negative: we looked and there was nothing to find. `unavailable` means this server could have that data but has none now, or nothing watched the range, so check collection health. `not_collected` means this server does not collect that at all, and when the reason is the engine, the gap is permanent: the collector for that read does not run on this server's engine (an Azure SQL Database has no system_health session, default trace or SQL Agent; a PostgreSQL target collects none of the SQL Server signals, and the `get_pg_*` reads answer there), so there is nothing to start, enable or check. The message names the engine and the collector. Do not send anyone to go and fix it. `precondition` is the one worth acting on: the collector is running and a setup step on the monitored server is in the way, such as a Query Store that is off or READ_ONLY, an Extended Events session that is not running, an extension never created, or a grant the monitoring login was refused. The message names the precondition, quotes what the monitored server said, and gives the statement or grant that satisfies it. It is re-derived on every read, so once somebody does it the next call answers with data. A few preconditions are the exception and say so in their own message: the gating fact is read once when the service connects and cached for the connection's life, so they also need the service to reconnect. Read the message: telling somebody to retry a connect-scoped one without reconnecting sends them round a loop that never terminates.
+        When a read returns no data, the `status` word says which kind of nothing it is, and the four are not interchangeable. `empty` is a true negative: we looked and found nothing. `unavailable` means this server could have that data but has none now, or nothing watched the range, so check collection health. `not_collected` means this server does not collect that at all, and when the reason is the engine, the gap is permanent: the collector for that read does not run on this server's engine (an Azure SQL Database has no system_health session, default trace or SQL Agent; a PostgreSQL target collects none of the SQL Server signals, and the `get_pg_*` reads answer there), so there is nothing to start, enable or check. The message names the engine and the collector. Do not send anyone to go and fix it. `precondition` is the one worth acting on: the collector is running and a setup step on the monitored server is in the way, such as a Query Store that is off or READ_ONLY, an Extended Events session that is not running, an extension never created, or a grant the monitoring login was refused. The message names the precondition, quotes what the monitored server said, and gives the statement or grant that satisfies it. It is re-derived on every read, so once somebody does it the next call answers with data. A few preconditions are the exception and say so in their own message: the gating fact is read once when the service connects and cached for the connection's life, so they also need the service to reconnect. Read the message: telling somebody to retry a connect-scoped one without reconnecting sends them round a loop that never terminates.
 
         Every tool failure (an exception the tool caught while reading) is the same envelope with `status` = `error`: `{"status":"error","message":"Error during <tool_name>: <what went wrong>","hints":{"operation":"<tool_name>"}}`. It is the fifth `status` word: the four above say what kind of nothing the store holds, `error` says the read did not complete, so retry or report it, never read it as an all-clear. Branch on `status`, not on the message text. Data results never carry a top-level `message`, which is how the envelope is told apart from data. A refusal (a `server_name` that does not resolve, an `hours_back` outside its range, a `limit` past its ceiling, a missing required parameter) is neither a failure nor a miss and has its own word: the same envelope with `status` = `invalid`: `{"status":"invalid","message":"<what was refused, and what is accepted>","hints":{"parameter":"<parameter_name>"}}`. The request as given cannot be served. `hints.parameter` names the knob to change and the message says what it accepts, so fix that: retrying unchanged answers the same way. The write tools use it for a body that will not parse. The service runs only a few long reads at once: one that would wait too long for a slot gets `busy`, `{"status":"busy","message":"<why>","hints":{"retry_after_seconds":<n>,"running":<n>,"queued":<n>}}`. The call was correct but did not run (`running`, `queued`: long reads running and waiting then); call again after `retry_after_seconds`.
 
@@ -322,7 +322,7 @@ internal static class DarlingMcpInstructions
 
         - Accepted: full ISO-8601 with an offset, or a bare `2026-08-19` (midnight UTC). An unparseable or future `as_of` is refused, not read as "now"; an older one returns the normal `empty` / `unavailable`.
         - A stamp with no offset is UTC unless the tool's note puts it on the server's clock.
-        - Latest-snapshot reads take no `as_of`, read `captured_at` / `age_seconds`. `get_pvs_stats` and `get_fleet_overview` never take it; `get_store_metrics` takes it only with `table_activity`.
+        - Latest-snapshot reads: check `captured_at` / `age_seconds`. Reads with `as_of`: newest snapshot at or before it. `get_fleet_overview` has none, `get_store_metrics` only with `table_activity`.
         - The analysis family takes it: `get_analysis_facts`/`analyze_server` re-run fact collection, anomaly detection and scoring over the anchored window (`analyze_server` with `as_of` is exploratory, does not persist).
 
         Each finding's `confidence` is an evidence score (0.20 for a lone uncorroborated symptom, never 1.0, rising as the root fact's amplifier checks match and the chain deepens) and `confidence_basis` says in words what it rests on (an ANOMALY_* fact's `baseline_confidence` is the baseline's trustworthiness, not a finding's `confidence`).

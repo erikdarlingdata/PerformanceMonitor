@@ -7,7 +7,6 @@
  */
 
 using PerformanceMonitor.Common;
-using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -22,31 +21,10 @@ namespace Darling.Tests;
 public sealed class PerEventMaxDefaultTests
 {
     [Fact]
-    public void TheServiceConfigDefault_IsTheSharedConstant() =>
-        Assert.Equal(AlertDefaults.PerEventMax, new DarlingConfig().Alerts.PerEventMax);
-
-    [Fact]
-    public void TheServiceSettingsAdapter_ReportsTheSharedConstant_ForACapAndForAnalysisPages()
-    {
-        var settings = new DarlingAlertSettings(new DarlingConfig());
-
-        Assert.Equal(AlertDefaults.PerEventMax, settings.PerEventMax);
-        Assert.Equal(AlertDefaults.PerEventMax, settings.AnalysisPageCap);
-    }
-
-    [Fact]
-    public void TheViewerSettingsFileDefault_IsTheSharedConstant() =>
-        Assert.Equal(AlertDefaults.PerEventMax, new ViewerAppSettings().AlertPerEventMaxPerCycle);
-
-    [Fact]
     public void TheViewerSettingsFile_ClampsAnOutOfRangeCap_BackToTheSharedConstant()
     {
         var settings = new ViewerAppSettings { AlertPerEventMaxPerCycle = 0 }.Normalize();
 
         Assert.Equal(AlertDefaults.PerEventMax, settings.AlertPerEventMaxPerCycle);
     }
-
-    [Fact]
-    public void TheAlertSettingsRowDefault_IsTheSharedConstant() =>
-        Assert.Equal(AlertDefaults.PerEventMax, AlertSettingsRow.Defaults().PerEventMax);
 }

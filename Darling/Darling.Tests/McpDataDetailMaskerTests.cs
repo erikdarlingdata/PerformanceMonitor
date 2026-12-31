@@ -686,6 +686,41 @@ public sealed class McpDataDetailMaskerTests
         Assert.Equal(PseudonymTestKey.Login("CORP\\alice"), MaskedKeyed(json)[key]!.GetValue<string>());
     }
 
+    /* Each shape an undo holds JSON text in: an argument object, an array of rows, and an undo that is itself text. */
+    [Theory]
+    [InlineData(McpDataDetail.MetadataOnly, """{"undo":{"tool":"t","arguments":{"settings_json":"{\"q\":{\"excluded_logins\":[\"orders_batch\"]}}"}}}""", false)]
+    [InlineData(McpDataDetail.MetadataOnly, """{"undo":{"tool":"t","arguments":{"servers_json":"[{\"username\":\"orders_batch\"}]"}}}""", false)]
+    [InlineData(McpDataDetail.MetadataOnly, """{"undo":"{\"servers_json\":\"[{\\\"username\\\":\\\"orders_batch\\\"}]\"}","undo_note":"Run it."}""", false)]
+    [InlineData(McpDataDetail.MetadataOnly, """{"items":[{"undo":{"tool":"t","arguments":{"login_name":"orders_batch"}}}]}""", false)]
+    [InlineData(McpDataDetail.MaskLiterals, """{"undo":{"tool":"t","arguments":{"changes_json":"{\"query_text_pattern\":\"name = 'orders_batch'\"}"}}}""", false)]
+    [InlineData(McpDataDetail.MaskLiterals, """{"undo":{"tool":"t","arguments":{"changes_json":"{\"username\":\"orders_batch\"}"}}}""", true)]
+    [InlineData(McpDataDetail.MetadataOnly, """{"undo":{"tool":"t","arguments":{"changes_json":"{\"database_name\":\"orders_batch\"}"}}}""", true)]
+    [InlineData(McpDataDetail.MaskLiterals, """{"undo":{"tool":"t","arguments":{"servers_json":"[{\"username\":\"orders_batch\",\"password\":\"<password>\"}]"}}}""", true)]
+    [InlineData(McpDataDetail.MaskLiterals, """{"undo":"{\"servers_json\":\"[{\\\"username\\\":\\\"orders_batch\\\",\\\"password\\\":\\\"<password>\\\"}]\"}"}""", true)]
+    [InlineData(McpDataDetail.MaskLiterals, """{"previous":{"definition":{"predicate":{"warnThreshold":1000000}}},"undo":{"tool":"t","arguments":{"definition":"{\"predicate\":{\"warnThreshold\":1000000}}"}}}""", true)]
+    [InlineData(McpDataDetail.MetadataOnly, """{"undo":{"tool":"t","arguments":{"definition":"{\"predicate\":{\"warnThreshold\":1000000}}"}}}""", true)]
+    [InlineData(McpDataDetail.MaskLiterals, """{"undo":{"tool":"t","arguments":{"definition":"{\"filter\":{\"pattern\":\"name = 'orders_batch'\"}}"}}}""", false)]
+    [InlineData(McpDataDetail.MetadataOnly, """{"undo":{"tool":"t","arguments":{"definition":"{\"filter\":{\"login_name\":\"orders_batch\"}}"}}}""", false)]
+    [InlineData(McpDataDetail.MetadataOnly, """{"undo":{"tool":"t","arguments":{"generic_body_template":"{\"text\":\"orders_batch\"}"}}}""", true)]
+    [InlineData(McpDataDetail.MetadataOnly, """{"undo":"None needed: orders_batch did not change."}""", true)]
+    public void AnUndo_IsWholeOrLeftOut(McpDataDetail mode, string json, bool kept)
+    {
+        var masked = McpDataDetailMasker.ForAnswer(mode, PseudonymTestKey.Key).Answer(json);
+        if (kept)
+        {
+            Assert.Same(json, masked);
+            return;
+        }
+
+        Assert.DoesNotContain("orders_batch", masked, StringComparison.Ordinal);
+        var node = JsonNode.Parse(masked)!.AsObject();
+        var holder = node["items"]?[0]!.AsObject() ?? node;
+        Assert.True(holder.ContainsKey("undo"));
+        Assert.Null(holder["undo"]);
+        var own = (string?)JsonNode.Parse(json)!["undo_note"];
+        Assert.Equal(own is null ? McpDataDetailMasker.UndoLeftOut : own + " " + McpDataDetailMasker.UndoLeftOut, (string?)holder["undo_note"]);
+    }
+
     [Fact]
     public void ExcludedLogins_ArrayAndContextLabel_MaskedNameByName()
     {

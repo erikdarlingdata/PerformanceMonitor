@@ -7,10 +7,8 @@
  */
 
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using PerformanceMonitor.Ui;
 using Xunit;
 
@@ -20,8 +18,8 @@ namespace Darling.Tests;
 /// #8109: the Memory Pressure Events chart (Lite's Memory tab and the Viewer's twin) bins pressure samples by hour and draws two
 /// stacks per hour, SQL Server and Operating System, each stacked medium under severe. A bar's position is its centre, so an hour's
 /// stacks have to be placed off the hour's midpoint, not off its starting tick: then every stack lies inside its own hour, the
-/// first hour is not cut by the axis start, and the newest, partial hour is drawn between its tick and now. The bar maths is
-/// <c>PerformanceMonitor.Ui.MemoryPressureBars</c>, reached by name so these tests build without it and fail at their asserts.
+/// first hour is not cut by the axis start, and the newest, partial hour is drawn between its tick and now. An hour that an end of
+/// the axis cuts has its stacks in the part that shows (#13512).
 /// </summary>
 public sealed class MemoryPressureBarsTests
 {
@@ -43,7 +41,7 @@ public sealed class MemoryPressureBarsTests
         Assert.Equal(1, (int)hour.OsMedium);
         Assert.Equal(1, (int)hour.OsSevere);
 
-        double half = BarSize() / 2;
+        double half = hour.BarSize / 2;
         double start = Hour14.ToOADate();
         double end = Hour14.AddHours(1).ToOADate();
         double midpoint = start + (end - start) / 2;
@@ -63,7 +61,7 @@ public sealed class MemoryPressureBarsTests
         double xMin = Hour14.ToOADate();
         var hour = Assert.Single(Place(TimeZoneInfo.Utc, (Hour14.AddMinutes(5), 2, 0), (Hour14.AddMinutes(20), 2, 0)));
 
-        double half = BarSize() / 2;
+        double half = hour.BarSize / 2;
         double leftEdge = (double)hour.SqlStackPosition - half;
         Assert.True(leftEdge >= xMin, $"the first hour's SQL Server stack starts at {At(leftEdge)}, before the window's 14:00 start, so the axis cuts it");
     }
@@ -75,7 +73,7 @@ public sealed class MemoryPressureBarsTests
         var hour = Assert.Single(Place(TimeZoneInfo.Utc, (Hour16.AddMinutes(10), 2, 0), (Hour16.AddMinutes(30), 3, 0)));
 
         Assert.Equal(Hour16, (DateTime)hour.HourStartUtc);
-        double half = BarSize() / 2;
+        double half = hour.BarSize / 2;
         double sql = (double)hour.SqlStackPosition;
         Assert.True(sql - half >= Hour16.ToOADate(), $"the newest hour's SQL Server stack starts at {At(sql - half)}, left of its 16:00 tick, so the stretch from the tick to now reads as empty");
         Assert.True(sql + half <= now.ToOADate(), $"the newest hour's SQL Server stack ends at {At(sql + half)}, past now ({At(now.ToOADate())})");
@@ -108,7 +106,7 @@ public sealed class MemoryPressureBarsTests
         Assert.Equal(Hour14.AddMinutes(-30), (DateTime)hours[0].HourStartUtc);
         Assert.Equal(Hour14.AddMinutes(30), (DateTime)hours[1].HourStartUtc);
 
-        double half = BarSize() / 2;
+        double half = hours[0].BarSize / 2;
         double tick = Hour14.AddMinutes(-30).ToOADate();
         double nextTick = Hour14.AddMinutes(30).ToOADate();
         double sql = (double)hours[0].SqlStackPosition;
@@ -116,28 +114,105 @@ public sealed class MemoryPressureBarsTests
         Assert.True(sql - half >= tick && os + half <= nextTick, $"the 13:30 hour's stacks span {At(sql - half)} to {At(os + half)}, outside the zone's hour");
     }
 
-    private static Type Bars()
+    /// <summary>
+    /// Every hour with an event has both stacks inside the axis, wide enough to see, and no stack covers another: a range of minutes, a range
+    /// that ends or starts just inside an hour, a short one across two or three hours, and an event exactly on the end of the range.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 15, new[] { 5 })]
+    [InlineData(-300, 2, new[] { -30, 1 })]
+    [InlineData(-300, 0, new[] { -30, 0 })]
+    [InlineData(-1, 300, new[] { -1, 30 })]
+    [InlineData(-10, 5, new[] { -5, 1 })]
+    [InlineData(-2, 61, new[] { -1, 30, 61 })]
+    public void AnHourTheAxisCuts_HasBothStacksInView_AndCoversNoNeighbour(int startMinute, int endMinute, int[] eventMinutes)
     {
-        var type = typeof(ChartAxisStart).Assembly.GetType("PerformanceMonitor.Ui.MemoryPressureBars");
-        Assert.True(type is not null, "PerformanceMonitor.Ui has no MemoryPressureBars: the Memory Pressure Events chart's bar maths is inline in the two renderers, with each stack centred on the hour's starting tick.");
-        return type!;
+        var (start, end) = (Hour14.AddMinutes(startMinute), Hour14.AddMinutes(endMinute));
+        var hours = MemoryPressureBars.Place(eventMinutes.Select(m => (Hour14.AddMinutes(m), 2, 2)), TimeZoneInfo.Utc, start, end);
+
+        Assert.Equal(eventMinutes.Select(m => Math.Floor(m / 60.0)).Distinct().Count(), hours.Count);
+        var least = Math.Min(60, endMinute - startMinute) / 3.0 * 0.39 / 1440;
+        var right = start.ToOADate();
+        var named = MemoryPressureBars.HourByPosition(hours);
+        foreach (var hour in hours)
+        {
+            Assert.True(hour.BarSize >= least, $"a stack of {hour.HourStartUtc:HH:mm} is {hour.BarSize * 1440:F1} minutes wide");
+            foreach (var centre in new[] { hour.SqlStackPosition, hour.OsStackPosition })
+            {
+                Assert.True(centre - hour.BarSize / 2 >= right - 1e-7, $"a stack of {hour.HourStartUtc:HH:mm} starts at {At(centre - hour.BarSize / 2)}, before {At(right)}");
+                right = centre + hour.BarSize / 2;
+                Assert.Equal(hour.HourStartUtc, DateTime.FromOADate(named[centre]));
+            }
+        }
+
+        Assert.True(right <= end.ToOADate() + 1e-7, $"the last stack ends at {At(right)}, past the end of the axis");
     }
 
-    private static double BarSize()
+    /// <summary>#13821: the two stacks of an hour stand beside each other, and the CSV gives both the hour they count.</summary>
+    [Fact]
+    public void BothStacksOfAnHour_AreExportedAtTheStartOfTheHour()
     {
-        var field = Bars().GetField("BarSize", BindingFlags.Public | BindingFlags.Static);
-        Assert.True(field is not null, "MemoryPressureBars has no public BarSize.");
-        return (double)field!.GetValue(null)!;
+        var hours = Place(TimeZoneInfo.Utc, (Hour14.AddMinutes(20), 2, 2));
+        var plot = new ScottPlot.Plot();
+        AddStacks(plot, Assert.Single(hours));
+
+        var rows = ChartExportRows.Of(plot, _ => MemoryPressureBars.HourByPosition(hours));
+
+        Assert.Equal(new[] { ("SQL Server", Hour14, 1.0), ("Operating System", Hour14, 1.0) }, rows.Select(r => (r.Series, DateTime.FromOADate(r.X), r.Value)).ToArray());
     }
 
-    /// <summary>The hours the chart draws for these samples, as the helper's own records, read dynamically.</summary>
-    private static List<dynamic> Place(TimeZoneInfo zone, params (DateTime SampleTimeUtc, int ProcessIndicator, int SystemIndicator)[] samples)
+    /// <summary>#13821: the hover over either stack names the same hour as the CSV.</summary>
+    [Fact]
+    public void HoverOverEitherStack_NamesTheStartOfTheHour()
     {
-        var place = Bars().GetMethod("Place", BindingFlags.Public | BindingFlags.Static);
-        Assert.True(place is not null, "MemoryPressureBars has no public static Place(samples, zone).");
-        var hours = (IEnumerable)place!.Invoke(null, new object[] { samples.AsEnumerable(), zone })!;
-        return hours.Cast<dynamic>().ToList();
+        var texts = StaTestThread.Run(() =>
+        {
+            var chart = new ScottPlot.WPF.WpfPlot();
+            var hover = new ChartHoverHelper(chart, "events", displayZone: () => TimeZoneInfo.Utc);
+            var hours = Place(TimeZoneInfo.Utc, (Hour14.AddMinutes(20), 2, 2));
+            var hour = Assert.Single(hours);
+            foreach (var bars in AddStacks(chart.Plot, hour))
+            {
+                hover.Add(bars, bars.LegendText, MemoryPressureBars.HourByPosition(hours));
+            }
+
+            chart.Plot.Axes.SetLimits(Hour14.AddHours(-1).ToOADate(), Hour14.AddHours(2).ToOADate(), 0, 2);
+            using var render = chart.Plot.GetImage(1000, 400);
+            return new[] { hour.SqlStackPosition, hour.OsStackPosition }.Select(x => hover.HoverTextAt(chart.Plot.GetPixel(new ScottPlot.Coordinates(x, 0.5)))).ToList();
+        });
+
+        Assert.All(texts, text => Assert.Contains("14:00:00", text, StringComparison.Ordinal));
     }
+
+    /// <summary>The two stacks of <paramref name="hour"/>, one event high, where the chart draws them.</summary>
+    private static List<ScottPlot.Plottables.BarPlot> AddStacks(ScottPlot.Plot plot, MemoryPressureHour hour) =>
+        new[] { ("SQL Server", hour.SqlStackPosition), ("Operating System", hour.OsStackPosition) }.Select(stack =>
+        {
+            var bars = plot.Add.Bars(new[] { new ScottPlot.Bar { Position = stack.Item2, Value = 1, Size = hour.BarSize } });
+            bars.LegendText = stack.Item1;
+            return bars;
+        }).ToList();
+
+    /// <summary>
+    /// The first collection stores events from before it. The range starts at 10:50, collection began at 13:00 and the event was at 10:55: the
+    /// axis reaches back to the event, and its bar is in view. With no such event the axis still starts at the first collection.
+    /// </summary>
+    [Fact]
+    public void AnEventOlderThanTheFirstCollection_HasItsBarInView()
+    {
+        var (picked, end) = (Hour14.AddHours(-4).AddMinutes(50), Hour14.AddHours(1));
+        var (first, collection) = (Hour14.AddHours(-4).AddMinutes(55), Hour14.AddHours(-1));
+        var axis = ChartAxisStart.XStartWith(picked.ToOADate(), end.ToOADate(), collection, first);
+        var hour = Assert.Single(MemoryPressureBars.Place(new[] { (first, 2, 0) }, TimeZoneInfo.Utc, DateTime.FromOADate(axis), end));
+
+        Assert.InRange(axis, picked.ToOADate(), first.ToOADate());
+        Assert.True(hour.SqlStackPosition - hour.BarSize / 2 >= axis - 1e-7, $"the bar starts at {At(hour.SqlStackPosition - hour.BarSize / 2)}, before the axis at {At(axis)}");
+        Assert.Equal(ChartAxisStart.XStart(picked.ToOADate(), end.ToOADate(), collection), ChartAxisStart.XStartWith(picked.ToOADate(), end.ToOADate(), collection, Hour14));
+    }
+
+    /// <summary>The hours the chart draws for these samples on an axis that shows each of them whole.</summary>
+    private static List<MemoryPressureHour> Place(TimeZoneInfo zone, params (DateTime SampleTimeUtc, int ProcessIndicator, int SystemIndicator)[] samples) =>
+        MemoryPressureBars.Place(samples, zone, Hour14.AddHours(-12), Hour14.AddHours(12));
 
     private static string At(double oaDate) => DateTime.FromOADate(oaDate).ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
 }

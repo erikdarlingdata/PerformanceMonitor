@@ -27,11 +27,11 @@
  * never clobbered by a background refresh.
  */
 
-import { el, mount, apiGetFleet, readToolWithinKeptHistory, storeHash } from "./util.js";
+import { el, mount, titleFromPick, apiGetFleet, readToolWithinKeptHistory, storeHash } from "./util.js";
 import { renderPanel, VIZ } from "./panels.js";
 import { withCatalogWords } from "./read-fields.js";
 import { withEmptyText } from "./pages/pg-index-candidates.js";
-import { orderServers } from "./server-order.js";
+import { distinctLabels, orderServers } from "./server-order.js";
 import { SERIES_COLORS, normalizeColor } from "./charts.js";
 import { renderComposedPanelCard } from "./compose.js";
 import { buildCreateAlertAction } from "./alert-seed.js";
@@ -46,7 +46,7 @@ import * as derive from "./derive.js";
 import { rollingHoursPicker } from "./page-range.js";
 
 /** The FORMATTERS keys the format pickers offer (mirrors util.js FORMATTERS). */
-const FORMAT_OPTIONS = ["text", "int", "num1", "num2", "rate", "pct", "ms", "mb", "mbfit", "bytes", "time", "reltime", "bool"];
+const FORMAT_OPTIONS = ["text", "int", "num1", "num2", "avgreads", "rate", "pct", "ms", "mb", "mbfit", "bytes", "elapsed", "time", "reltime", "bool"];
 const PREVIEW_DEBOUNCE_MS = 350;
 
 /** The view-level default time-range choices (hours) offered in the composer + the rendered view's chrome. */
@@ -127,15 +127,15 @@ export async function renderEditor(main, id) {
 export async function loadFleetOptions() {
   const res = await apiGetFleet();
   if (res.kind !== "data" || !res.data) return [];
-  return orderServers(res.data.cards || [])
+  return distinctLabels(orderServers(res.data.cards || [])
     .map((c) => ({
       value: c.server_name || c.display_name,
-      label: c.display_name,
+      label: c.display_name || c.server_name,
       engineEdition: typeof c.engine_edition === "number" ? c.engine_edition : null,
       isAzureSqlDb: c.is_azure_sql_db === true,
       isAzureMi: c.is_azure_mi === true,
     }))
-    .filter((o) => o.value);
+    .filter((o) => o.value));
 }
 
 /* Fleet TAG options for the alert-rule scope picker (#3350): the /api/fleet tag forest flattened depth-first
@@ -412,7 +412,7 @@ function buildEditor(main, ctx) {
   const nameInput = el("input", {
     class: "editor-input",
     type: "text",
-    placeholder: "View name (required)",
+    placeholder: "View name",
     "aria-label": "View name",
   });
   nameInput.value = model.name;
@@ -424,7 +424,7 @@ function buildEditor(main, ctx) {
   const descInput = el("input", {
     class: "editor-input",
     type: "text",
-    placeholder: "Description (optional)",
+    placeholder: "Description",
     "aria-label": "View description",
   });
   descInput.value = model.description;
@@ -608,7 +608,7 @@ function saveBlocker(model, catalog) {
 
 /** A read panel's SAVE blocker (read/viz/required-params), or null. */
 function readBlocker(p, catalog) {
-  if (!p.read) return "choose a read.";
+  if (!p.read) return "choose a data set.";
   if (!p.viz) return "choose a visualization.";
   const missing = missingRequired(p, catalog);
   if (missing.length) return "fill required " + missing.join(", ") + ".";
@@ -680,7 +680,7 @@ function fieldConfigProblem(model) {
     const p = model.panels[i];
     if (needsFieldConfig(p) && !hasFieldConfig(p)) {
       return (
-        "Panel " + (i + 1) + ": add at least one field (use Auto-detect fields) or adjust the read so a sample is available."
+        "Panel " + (i + 1) + ": add at least one field (use Auto-detect fields) or change the parameters so a sample is available."
       );
     }
   }
@@ -704,8 +704,8 @@ function buildPanelEditor(p, index, ctx) {
 function buildKindToggle(p, index, ctx) {
   const seg = el("div", { class: "kind-toggle", role: "group", "aria-label": "Panel data source" });
   const opts = [
-    { kind: "source", label: "Composed metric" },
-    { kind: "read", label: "Read (advanced)" },
+    { kind: "source", label: "Metric" },
+    { kind: "read", label: "Data set" },
   ];
   for (const o of opts) {
     const active = (p.kind || "source") === o.kind;
@@ -771,7 +771,7 @@ function buildReadPanelEditor(p, index, ctx, kindToggle) {
 
   const spanSelect = el("select", { class: "editor-select", "aria-label": "Panel width" }, [
     el("option", { value: "1", text: "1 column" }),
-    el("option", { value: "2", text: "2 columns (wide)" }),
+    el("option", { value: "2", text: "2 columns" }),
   ]);
   spanSelect.value = String(p.span || 1);
   spanSelect.addEventListener("change", () => {
@@ -860,7 +860,7 @@ function buildReadPanelEditor(p, index, ctx, kindToggle) {
     const label = p.title || p.read || "";
     const server = serverParamValue(p, catalog);
     let text = "";
-    if (label) text += " · " + label;
+    if (label) text += ", " + label;
     if (server) text += " (" + server + ")";
     headSub.textContent = text;
   }
@@ -871,7 +871,7 @@ function buildReadPanelEditor(p, index, ctx, kindToggle) {
   function rebuildBody() {
     const config = [identityGrid];
     if (!p.read) {
-      config.push(el("div", { class: "panel-hint", text: "Choose a read to begin." }));
+      config.push(el("div", { class: "panel-hint", text: "Choose a data set to begin." }));
     } else {
       config.push(paramsSection);
       if (p.viz) {
@@ -985,7 +985,7 @@ function buildReadPanelEditor(p, index, ctx, kindToggle) {
 
 /** The reason a panel can't PREVIEW (missing read/viz/required param), or null when it can render. */
 function previewBlocker(p, catalog) {
-  if (!p.read) return "Choose a read to preview this panel.";
+  if (!p.read) return "Choose a data set to preview this panel.";
   if (!p.viz) return "Choose a visualization to preview this panel.";
   const missing = missingRequired(p, catalog);
   if (missing.length) {
@@ -1004,7 +1004,7 @@ function sampleUnavailableText(res) {
 
 /* Display maps for the compose vocabularies (data-driven off /api/catalog; these only humanize the wire tokens). */
 const VIZ_LABELS = {
-  scatter: "Scatter (two measures)", line: "Line", area: "Area", stacked: "Stacked area", "stacked-bar": "Stacked bar", bar: "Bar", pie: "Pie / donut", table: "Table", stat: "Single value" };
+  scatter: "Scatter", line: "Line", area: "Area", stacked: "Stacked area", "stacked-bar": "Stacked bar", bar: "Bar", pie: "Pie / donut", table: "Table", stat: "Single value" };
 const AGG_LABELS = { sum: "Sum", avg: "Average", min: "Minimum", max: "Maximum", count: "Count", percentile_cont: "95th percentile" };
 const OP_LABELS = { eq: "is (=)", neq: "is not (≠)", like: "matches (LIKE)", not_like: "does not match (NOT LIKE)", gt: ">", gte: "≥", lt: "<", lte: "≤" };
 const BUCKET_LABELS = { minute: "Per minute", hour: "Per hour", day: "Per day", auto: "Auto (fit to range)" };
@@ -1045,7 +1045,7 @@ function buildComposedPanelEditor(p, index, ctx, kindToggle) {
   function refreshHead() {
     const m = composedMeasure(p, catalog);
     const label = p.title || (m ? m.displayName : "");
-    headSub.textContent = label ? " · " + label : "";
+    headSub.textContent = label ? ", " + label : "";
   }
 
   /* The dashboard wraps the shared composer body in a panel head (kind toggle + reorder/remove). The body owns its
@@ -1481,7 +1481,7 @@ export function buildComposedPanelBody(p, opts) {
     if (showWidth) {
       const spanSelect = el("select", { class: "editor-select", "aria-label": "Panel width" }, [
         el("option", { value: "1", text: "1 column" }),
-        el("option", { value: "2", text: "2 columns (wide)" }),
+        el("option", { value: "2", text: "2 columns" }),
       ]);
       spanSelect.value = String(p.span || 1);
       spanSelect.addEventListener("change", () => {
@@ -1672,12 +1672,13 @@ function measureCaption(m, compose) {
   const dims = dimNamesForMeasure(m, compose);
   const grain = m.kind === "ratio" ? "ratio" : ARCHETYPE_LABELS[m.archetype] || m.archetype;
   const dimText = dims.length ? dims.map(dimLabel).join(", ") : "server only";
-  return m.category + " · " + grain + " · groups by " + dimText;
+  return m.category + ", " + grain + ", groups by " + dimText;
 }
 
 /* The per-server-type constraints on an appliesTo gate (design D4), shared by measures AND annotation sources (both
    carry the identical appliesTo node — the same BuildAppliesToNode on the server). Returns null when it collects
    everywhere with no msdb dependency (the common case — no badge). `missing` names the platforms it can't collect on;
+   `only` replaces that list when no SQL Server platform collects it, and names the engine that does;
    `needsMsdb` flags a SQL-Agent (job) dependency. These drive the always-on informational BADGES; when the view's
    $server resolves to one concrete server (scopeServerPlatform) the measure picker layers a stronger per-server GREY
    on top (measureUnavailableOn). AWS RDS + msdb have no reliable per-server signal, so they stay badges only. */
@@ -1689,14 +1690,17 @@ function availabilityConstraints(a) {
   if (a.awsRds === false) missing.push("AWS RDS");
   if (a.onPrem === false) missing.push("on-prem");
   const needsMsdb = a.needsMsdb === true;
+  const only = missing.length < 4 ? null : a.postgres === true ? "PostgreSQL only" : a.aurora === true ? "Aurora PostgreSQL only" : null;
+  if (only) return { only, missing: [], needsMsdb };
   if (!missing.length && !needsMsdb) return null;
-  return { missing, needsMsdb };
+  return { only: null, missing, needsMsdb };
 }
 
 /** A compact one-line availability summary from constraints (a picker option/chip's hover title), or "". */
 function availabilitySummary(c) {
   if (!c) return "";
   const parts = [];
+  if (c.only) parts.push(c.only);
   if (c.missing.length) parts.push("not on " + c.missing.join(", "));
   if (c.needsMsdb) parts.push("needs SQL Agent (msdb)");
   return parts.join("; ");
@@ -1766,6 +1770,7 @@ function measureAvailabilityNote(m, scopeServer) {
     badges.push(el("span", { class: "measure-badge grey", text: "Not collected on " + platform }));
     if (c && c.needsMsdb) badges.push(el("span", { class: "measure-badge", text: "Needs SQL Agent (msdb)" }));
   } else if (c) {
+    if (c.only) badges.push(el("span", { class: "measure-badge warn", text: c.only }));
     if (c.missing.length) badges.push(el("span", { class: "measure-badge warn", text: "Not on " + c.missing.join(", ") }));
     if (c.needsMsdb) badges.push(el("span", { class: "measure-badge", text: "Needs SQL Agent (msdb)" }));
   }
@@ -1838,7 +1843,7 @@ function buildComposedMeasureSelect(compose, current, scopeServer, onChange) {
       const platform = measureUnavailableOn(m.appliesTo, scopeServer);
       const avail = measureAvailabilitySummary(m);
       const label = m.displayName + suffix + (platform ? " — not on " + platform : "");
-      const title = platform ? caption + " · not collected on " + platform : avail ? caption + " · " + avail : caption;
+      const title = platform ? caption + ", not collected on " + platform : avail ? caption + ", " + avail : caption;
       const opt = el("option", { value: m.key, text: label, title });
       if (platform && m.key !== current) opt.disabled = true;
       group.appendChild(opt);
@@ -1937,7 +1942,7 @@ export function buildViewScopeSection(model, catalog, onStructuralChange) {
       v.dimension = dimSel.value;
       onStructuralChange(); // a var becoming / ceasing to be the $server re-greys the measure pickers (D4)
     });
-    const defInp = el("input", { class: "editor-input", type: "text", placeholder: "default (optional)", "aria-label": "variable default" });
+    const defInp = el("input", { class: "editor-input", type: "text", placeholder: "default", "aria-label": "variable default" });
     defInp.value = v.default || "";
     defInp.addEventListener("input", () => {
       v.default = defInp.value;
@@ -1959,7 +1964,7 @@ export function buildViewScopeSection(model, catalog, onStructuralChange) {
     el("h3", { class: "section-title", text: "View scope" }),
     el("div", { class: "view-scope-row" }, [field("Default time range", rangeSel)]),
     el("details", { class: "vars-panel" }, [
-      el("summary", { text: "Template variables (advanced)" }),
+      el("summary", { text: "Template variables" }),
       el("div", { class: "vars-body" }, [
         el("div", {
           class: "block-help",
@@ -1981,8 +1986,8 @@ function variableDimensionNames(compose) {
 /* ─────────────────────────── read / viz pickers ─────────────────────────── */
 
 function buildReadSelect(catalog, current) {
-  const sel = el("select", { class: "editor-select", "aria-label": "Read" });
-  sel.appendChild(el("option", { value: "", text: "— choose a read —" }));
+  const sel = el("select", { class: "editor-select", "aria-label": "Data set" });
+  sel.appendChild(el("option", { value: "", text: "— choose a data set —" }));
 
   const byCategory = new Map();
   for (const r of catalog.reads || []) {
@@ -2025,7 +2030,7 @@ function defaultParams(catalog, read) {
 function buildParamInputs(p, catalog, fleet, onChange) {
   const rd = readByName(catalog, p.read);
   if (!rd || !(rd.params || []).length) {
-    return el("div", { class: "muted", text: p.read ? "This read takes no parameters." : "Choose a read first." });
+    return el("div", { class: "muted", text: p.read ? "This data set takes no parameters." : "Choose a data set first." });
   }
   return (rd.params || []).map((prm) => {
     const input = buildParamInput(prm, p.params[prm.name], fleet, (val) => {
@@ -2049,7 +2054,7 @@ function buildParamInput(prm, currentValue, fleet, setValue) {
       for (const o of fleet) sel.appendChild(el("option", { value: o.value, text: o.label }));
       sel.value = currentValue != null ? String(currentValue) : "";
       sel.addEventListener("change", () => setValue(sel.value));
-      return sel;
+      return titleFromPick(sel);
     }
     case "bool": {
       const box = el("input", { type: "checkbox", class: "editor-check", "aria-label": prm.name });
@@ -2092,7 +2097,7 @@ function buildParamInput(prm, currentValue, fleet, setValue) {
 
 function hintFor(prm) {
   let t = prm.type;
-  if (prm.default !== null && prm.default !== undefined) t += " · default " + prm.default;
+  if (prm.default !== null && prm.default !== undefined) t += ", default " + prm.default;
   return el("span", { class: "param-hint", text: t });
 }
 
@@ -2218,7 +2223,7 @@ function lineCfgEditor(cfg, sample, onChange) {
     field("X-axis key", xField),
     labeledBlock("Series", series),
     field("Value format", fmt),
-    field("Unit (optional)", unit),
+    field("Unit", unit),
   ]);
 }
 
@@ -2243,9 +2248,9 @@ function bandlistCfgEditor(cfg, sample, onChange) {
     ),
     keyRow("Primary key", "primaryKey", "primary key"),
     keyRow("Band key", "bandKey", "band key"),
-    keyRow("Band label key (optional)", "bandLabelKey", "band label key"),
-    keyRow("Reason key (optional)", "reasonKey", "reason key"),
-    keyRow("Nav key — server (optional)", "navKey", "nav key"),
+    keyRow("Band label key", "bandLabelKey", "band label key"),
+    keyRow("Reason key", "reasonKey", "reason key"),
+    keyRow("Server nav key", "navKey", "nav key"),
   ]);
 }
 
@@ -2365,7 +2370,7 @@ function topLevelArrayKeys(sample) {
 
 function topLevelScalarKeys(sample) {
   if (!sample || typeof sample !== "object" || Array.isArray(sample)) return [];
-  return Object.keys(sample).filter((k) => sample[k] === null || typeof sample[k] !== "object");
+  return Object.keys(sample).filter((k) => derive.isFigureKey(k) && (sample[k] === null || typeof sample[k] !== "object"));
 }
 
 function rowKeys(sample, rowsKey) {

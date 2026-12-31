@@ -179,6 +179,35 @@ internal static class McpHelpers
         return root.ToJsonString(JsonOptions);
     }
 
+    /// <summary>Adds the readable-secondary sentence to a reply (#13735). Without one the reply is returned as it is.</summary>
+    public static string WithReadableSecondaryNote(string json, string? note)
+    {
+        if (note is null || System.Text.Json.Nodes.JsonNode.Parse(json) is not System.Text.Json.Nodes.JsonObject root)
+        {
+            return json;
+        }
+
+        root[ReadableSecondaryIndexUsage.NoteKey] = note;
+        return root.ToJsonString(JsonOptions);
+    }
+
+    /// <summary>Adds each flag that is true to the end of a reply. A false one stays out.</summary>
+    public static string WithTrueFlags(string json, params (string Name, bool Value)[] flags)
+    {
+        if (!flags.Any(f => f.Value))
+        {
+            return json;
+        }
+
+        var root = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+        foreach (var (name, _) in flags.Where(f => f.Value))
+        {
+            root[name] = true;
+        }
+
+        return root.ToJsonString(JsonOptions);
+    }
+
     /// <summary>
     /// #6254: adds <c>read_source</c> to the <c>collectors</c> rows of a <c>get_collection_health</c> reply
     /// (<paramref name="readSources"/> maps collector name to where its newest run read from).
@@ -498,6 +527,9 @@ internal static class McpHelpers
     /// </summary>
     public const string QueryStoreNoIntervalInPanelWindow =
         "This list has no Query Store interval that started in the selected time window. An interval that began earlier and ran into the window is not listed. Try a wider window.";
+
+    /// <summary>#12805: what those panels show on screen. <see cref="QueryStoreNoIntervalInPanelWindow"/> is the tooltip.</summary>
+    public const string QueryStoreNoIntervalInPanelWindowShort = "No interval in this list began in this window.";
 
     /// <summary>
     /// The <c>empty</c> answer for an <c>execution_type</c> filter that matched nothing while the same read without it returns
@@ -1141,7 +1173,7 @@ internal static class McpHelpers
         IsNothingWatched(WordAt(node["hints"] as System.Text.Json.Nodes.JsonObject, "window_state") ?? WordAt(node, "window_state"));
 
     private static bool IsNothingWatched(string? windowState) =>
-        windowState is "not_watched" or "every_run_failed" or "not_held" or "unknown";
+        windowState is "not_watched" or "every_run_failed" or "not_held" or "unknown" or "partly_read";
 
     /// <summary>
     /// #13030: what a notice's window keys say about the answer's own collector, for <see cref="OfflineEmptyAnswer"/>: the sentence of a
@@ -1337,12 +1369,14 @@ internal static class McpHelpers
     /// <summary>
     /// #10250: turns an <c>empty</c> answer into <c>unavailable</c> for a collector that never ran for the server: nothing
     /// found is no all-clear when nobody looked. Other answers pass through. Callers probe (<c>NeverRanAsync</c>) only
-    /// when <see cref="IsEmptyEnvelope"/> is true. <paramref name="message"/> overrides the sentence (#7699).
+    /// when <see cref="IsEmptyEnvelope"/> is true. <paramref name="message"/> overrides the sentence (#7699). An answer that says the server
+    /// was added after the range stays: that is why no run was there (#13756).
     /// </summary>
     public static string NeverRanUnavailable(string emptyAnswer, string serverName, string collectorName, string? message = null)
     {
         if (System.Text.Json.Nodes.JsonNode.Parse(emptyAnswer) is not System.Text.Json.Nodes.JsonObject node
-            || !IsEmptyOrUnwatched(node))
+            || !IsEmptyOrUnwatched(node)
+            || WatchedRange.IsAddedAfterRange(WordAt(node, "message")))
         {
             return emptyAnswer;
         }

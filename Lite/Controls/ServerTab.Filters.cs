@@ -13,6 +13,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using PerformanceMonitor.Ui;
 using static PerformanceMonitor.Ui.DataGridHelpers;
+using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 
@@ -29,14 +30,17 @@ public partial class ServerTab : UserControl
         _procStatsFilterMgr = new DataGridFilterManager<ProcedureStatsRow>(ProcedureStatsGrid);
         _queryStoreFilterMgr = new DataGridFilterManager<QueryStoreRow>(QueryStoreGrid);
         _planCorrectionFilterMgr = new DataGridFilterManager<PlanCorrectionRow>(PlanCorrectionGrid);
+        _regressionFilterMgr = new DataGridFilterManager<QueryStoreRegressionRow>(QueryStoreRegressionsGrid);
+        _semaphorePressureFilterMgr = new DataGridFilterManager<ResourceSemaphorePressureGridRow>(ResourceSemaphorePressureGrid);
+        _semaphoreFilterMgr = new DataGridFilterManager<ResourceSemaphoreSnapshotGridRow>(ResourceSemaphoreGrid);
         _blockedProcessFilterMgr = new DataGridFilterManager<BlockedProcessReportRow>(BlockedProcessReportGrid);
         _deadlockFilterMgr = new DataGridFilterManager<DeadlockProcessDetail>(DeadlockGrid);
         /* Empty-state wording (F15): a grid that comes back with no rows says what is missing, in the words the System Events
            sub-tabs use, instead of showing a bare header row. Grids without wording here say EmptyState.DefaultGridText. */
-        EmptyState.SetText(QuerySnapshotsGrid, "No active queries in the selected time window.");
-        EmptyState.SetText(ProcedureStatsGrid, "No procedure executions in the selected time window.");
-        EmptyState.SetText(BlockedProcessReportGrid, "No blocked process reports in the selected time window.");
-        EmptyState.SetText(DeadlockGrid, "No deadlocks in the selected time window.");
+        EmptyState.SetText(QuerySnapshotsGrid, "No active queries in this window.");
+        EmptyState.SetText(ProcedureStatsGrid, "No procedure executions in this window.");
+        EmptyState.SetText(BlockedProcessReportGrid, NoBlockedProcessReportsText);
+        EmptyState.SetText(DeadlockGrid, NoDeadlocksText);
         /* The two plan-correction grids are worded by the server's version, which this tab learns before its first load. */
         ApplyPlanCorrectionEmptyTexts(PlanCorrectionTarget());
         _runningJobsFilterMgr = new DataGridFilterManager<RunningJobRow>(RunningJobsGrid);
@@ -47,6 +51,7 @@ public partial class ServerTab : UserControl
         _queryStoreHealthFilterMgr = new DataGridFilterManager<QueryStoreHealthRow>(QueryStoreHealthGrid);
         _automaticTuningFilterMgr = new DataGridFilterManager<AutomaticTuningRow>(AutomaticTuningGrid);
         _traceFlagsFilterMgr = new DataGridFilterManager<TraceFlagRow>(TraceFlagsGrid);
+        _configAuditFilterMgr = new DataGridFilterManager<ConfigAuditGridRow>(ConfigAuditGrid);
         _collectionHealthFilterMgr = new DataGridFilterManager<CollectorHealthRow>(CollectionHealthGrid);
         _collectionLogFilterMgr = new DataGridFilterManager<CollectionLogRow>(CollectionLogGrid);
         _latchStatsFilterMgr = new DataGridFilterManager<LatchStatsSnapshotRow>(LatchStatsGrid);
@@ -71,6 +76,9 @@ public partial class ServerTab : UserControl
         _filterManagers[ProcedureStatsGrid] = _procStatsFilterMgr;
         _filterManagers[QueryStoreGrid] = _queryStoreFilterMgr;
         _filterManagers[PlanCorrectionGrid] = _planCorrectionFilterMgr;
+        _filterManagers[QueryStoreRegressionsGrid] = _regressionFilterMgr;
+        _filterManagers[ResourceSemaphorePressureGrid] = _semaphorePressureFilterMgr;
+        _filterManagers[ResourceSemaphoreGrid] = _semaphoreFilterMgr;
         _filterManagers[BlockedProcessReportGrid] = _blockedProcessFilterMgr;
         _filterManagers[DeadlockGrid] = _deadlockFilterMgr;
         _filterManagers[RunningJobsGrid] = _runningJobsFilterMgr;
@@ -81,6 +89,7 @@ public partial class ServerTab : UserControl
         _filterManagers[QueryStoreHealthGrid] = _queryStoreHealthFilterMgr;
         _filterManagers[AutomaticTuningGrid] = _automaticTuningFilterMgr;
         _filterManagers[TraceFlagsGrid] = _traceFlagsFilterMgr;
+        _filterManagers[ConfigAuditGrid] = _configAuditFilterMgr;
         _filterManagers[CollectionHealthGrid] = _collectionHealthFilterMgr;
         _filterManagers[CollectionLogGrid] = _collectionLogFilterMgr;
         _filterManagers[LatchStatsGrid] = _latchStatsFilterMgr;
@@ -92,6 +101,8 @@ public partial class ServerTab : UserControl
         _filterManagers[MemoryNodeOomGrid] = _seMemoryNodeOomFilterMgr;
         _filterManagers[SignificantWaitsGrid] = _seSignificantWaitsFilterMgr;
         _filterManagers[CpuTasksGrid] = _seCpuTasksFilterMgr;
+        _seEntriesFilterMgr = new DataGridFilterManager<SystemHealthEntryRow>(SystemHealthEntriesGrid);
+        _filterManagers[SystemHealthEntriesGrid] = _seEntriesFilterMgr;
         _filterManagers[IoIssuesGrid] = _seIoIssuesFilterMgr;
         _filterManagers[DefaultTraceGrid] = _seDefaultTraceFilterMgr;
         _filterManagers[ServerConfigChangesGrid] = _serverConfigChangesFilterMgr;

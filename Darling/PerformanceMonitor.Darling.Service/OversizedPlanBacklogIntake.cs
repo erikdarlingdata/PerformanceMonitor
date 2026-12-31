@@ -33,7 +33,8 @@ internal static class OversizedPlanBacklogIntake
         IReadOnlyList<OversizedPlanObservation> observations,
         DateTime sightingUtc,
         ILogger? logger,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken,
+        NpgsqlConnection? lentConnection = null) =>
         OversizedPlanBacklog.RecordSightingsAsync(
             postgres,
             serverId,
@@ -43,5 +44,6 @@ internal static class OversizedPlanBacklogIntake
             OversizedPlanBacklogSweep.PendingRowsPerServerCap,
             OversizedPlanBacklogSweep.MaxRowsDroppedPerServerPerTick,
             logger,
-            cancellationToken);
+            cancellationToken,
+            lentConnection);
 }

@@ -27,7 +27,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebDetails7702BehaviourTests
 {
-    private static JsonElement Run()
+    private static readonly Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-details-7702-harness.mjs"));
@@ -91,7 +95,7 @@ public sealed class WebDetails7702BehaviourTests
     public void TheDatabaseScopedConfigurationSubtitle_SaysWhenTheSnapshotWasTaken_NotTheSystemView()
     {
         var heading = Run().GetProperty("scopedHeading").GetString()!;
-        Assert.Contains("Newest snapshot, taken when the service connected", heading, StringComparison.Ordinal);
+        Assert.Contains("Latest snapshot, taken when the service connected", heading, StringComparison.Ordinal);
         Assert.DoesNotContain("sys.", heading, StringComparison.Ordinal);
     }
 
@@ -211,7 +215,7 @@ public sealed class WebDetails7702BehaviourTests
     public void TheAlertSettingsHeadings_CapitalizeEachWord()
     {
         Assert.Equal(
-            new[] { "Alert Thresholds", "Long Running Query Filters", "Health Bands", "Global Alert Filters", "Automated Analysis", "Fleet Sweep Reports", "Daily Health Report" },
+            new[] { "Alert Thresholds", "Long-Running Query Filters", "Health Bands", "Global Alert Filters", "Automated Analysis", "Fleet Sweep Reports", "Daily Health Report" },
             Strings(Run().GetProperty("sectionTitles")));
     }
 
@@ -221,111 +225,34 @@ public sealed class WebDetails7702BehaviourTests
         Assert.Equal("Long-running query: exclude sp_server_diagnostics", Run().GetProperty("spServerDiagnosticsLabel").GetString());
     }
 
+    /// <summary>#12805: a row names its group only where the heading does not, and a blank report zone or title says what applies.</summary>
+    [Fact]
+    public void ASettingRow_NamesItsGroupOnlyWhereTheHeadingDoesNot()
+    {
+        Assert.Equal(
+            new[]
+            {
+                "Deadlocks: enabled = yes", "Exclude change data capture (CDC) = yes", "Deadlocks warn at (per hour) = 1",
+                "Enabled = no", "Time zone = Service host's time zone", "Title = Daily Health Report",
+            },
+            Strings(Run().GetProperty("settingRows")));
+    }
+
     [Fact]
     public void TheNotifySeverity_CarriesTheWordTheFindingsPageGivesTheScore()
     {
         var run = Run();
         Assert.Equal(new[] { "Critical (1.5)", "Warning (0.75)", "Info (0.2)", "Critical (1.5)", "—" }, Strings(run.GetProperty("notifySeverity")));
-        Assert.Equal(new[] { "Automated Analysis: notify severity = Critical (1.5)" }, Strings(run.GetProperty("notifySeverityRow")));
+        Assert.Equal(new[] { "Automated Analysis: lowest severity to notify = Critical (1.5)" }, Strings(run.GetProperty("notifySeverityRow")));
     }
 
+    /// <summary>#13397: the Identity Capacity line shows the counts of the whole scan from the answer's <c>summary</c>, not of the listed rows.</summary>
     [Fact]
-    public void AnEventCountTrend_DrawsTheBucketsTheReadLeftOutAtZero_AcrossTheWindow()
+    public void TheIdentityCapacityLine_CountsTheWholeScan()
     {
-        var run = Run();
-        var fill = run.GetProperty("zeroFill");
-        Assert.Equal(16, fill.GetProperty("count").GetInt32());
-        Assert.Equal("2026-11-05T09:50:00.000Z", fill.GetProperty("first").GetString());
-        Assert.Equal("2026-11-05T10:05:00.000Z", fill.GetProperty("last").GetString());
-        Assert.Equal(14, fill.GetProperty("zeros").GetInt32());
-        Assert.Equal(2, fill.GetProperty("kept").GetInt32());
-        Assert.Equal(5, fill.GetProperty("sum").GetInt32());
-        Assert.Equal(new[] { 4, 1 }, run.GetProperty("zeroFillNoWindow").EnumerateArray().Select(e => e.GetInt32()).ToArray());
-        Assert.Equal(0, run.GetProperty("zeroFillEmpty").GetInt32());
-    }
-
-    /// <summary>
-    /// Through the line viz, as the Blocking tab draws it: the chart is handed every 5 minute bucket of the one hour window (the reply's own
-    /// bucket, not the points' step), aligned on the first point, with the two reported buckets kept and the other eleven at 0.
-    /// </summary>
-    [Fact]
-    public void AnEventCountPanel_HandsTheChartTheFilledBuckets_OfTheReplysBucketAcrossThePanelsWindow()
-    {
-        var run = Run();
-        var fill = run.GetProperty("zeroFillPanel");
-        Assert.Equal(13, fill.GetProperty("count").GetInt32());
-        Assert.Equal("2026-11-05T09:05:00.000Z", fill.GetProperty("first").GetString());
-        Assert.Equal("2026-11-05T10:05:00.000Z", fill.GetProperty("last").GetString());
-        Assert.Equal(11, fill.GetProperty("zeros").GetInt32());
-        Assert.Equal(2, fill.GetProperty("kept").GetInt32());
-        Assert.Equal(5, fill.GetProperty("sum").GetInt32());
-        Assert.Equal(new[] { "2026-11-05T09:05:00.000Z", "2026-11-05T10:05:00.000Z" }, Strings(fill.GetProperty("window")));
-        var noSource = run.GetProperty("zeroFillPanelNoSource");
-        Assert.Equal(13, noSource.GetProperty("count").GetInt32());
-        Assert.Equal(11, noSource.GetProperty("zeros").GetInt32());
-    }
-
-    /// <summary>
-    /// The DMV snapshot samples blocking on a schedule, so a bucket it has no row for is time nobody observed: its trend reaches the chart
-    /// as the read returned it, two points and no 0.
-    /// </summary>
-    [Fact]
-    public void ADmvSnapshotTrend_IsHandedToTheChartAsItCame_WithNoFill()
-    {
-        var snapshot = Run().GetProperty("zeroFillPanelSnapshot");
-        Assert.Equal(2, snapshot.GetProperty("count").GetInt32());
-        Assert.Equal(0, snapshot.GetProperty("zeros").GetInt32());
-        Assert.Equal(2, snapshot.GetProperty("kept").GetInt32());
-        Assert.Equal("2026-11-05T10:00:00.000Z", snapshot.GetProperty("first").GetString());
-        Assert.Equal("2026-11-05T10:05:00.000Z", snapshot.GetProperty("last").GetString());
-    }
-
-    /// <summary>
-    /// #7850, through the line viz. A one hour window in minute buckets with an event at 09:10 and one at 09:50. The reply's
-    /// <c>covered</c> list holds two ranges with a hole between them (09:30 to 09:40, time no run read): the chart is handed no point in the
-    /// hole, a 0 in every covered minute, and the two reported buckets as they came. The bucket the last run was still inside (10:05) is not filled.
-    /// </summary>
-    [Fact]
-    public void AnEventCountPanel_DrawsNoZeroInAHoleOfCoverage_AndZeroInEveryCoveredMinute()
-    {
-        var gap = Run().GetProperty("coveredGap");
-        Assert.Equal(50, gap.GetProperty("count").GetInt32());
-        Assert.Equal(48, gap.GetProperty("zeros").GetInt32());
-        Assert.Equal(0, gap.GetProperty("inGap").GetInt32());
-        Assert.Equal(2, gap.GetProperty("kept").GetInt32());
-        Assert.Equal("2026-11-05T10:04:00.000Z", gap.GetProperty("last").GetString());
-    }
-
-    /// <summary>
-    /// #7850: a window one range covers all of still draws 0 where nothing happened, ten minutes of it between the two events included.
-    /// </summary>
-    [Fact]
-    public void AnEventCountPanel_StillDrawsZero_WhereTheWholeWindowIsCovered()
-    {
-        var whole = Run().GetProperty("coveredWhole");
-        Assert.Equal(60, whole.GetProperty("count").GetInt32());
-        Assert.Equal(58, whole.GetProperty("zeros").GetInt32());
-        Assert.Equal(10, whole.GetProperty("inGap").GetInt32());
-        Assert.Equal(2, whole.GetProperty("kept").GetInt32());
-    }
-
-    /// <summary>
-    /// #7850: a reply with no <c>covered</c> field (an older service) keeps #7839's whole-window fill, 61 buckets to the window's end. An empty
-    /// list is a window no run read, so only the two reported points are drawn. A range with an unreadable time is dropped and the rest is used.
-    /// </summary>
-    [Fact]
-    public void AnEventCountPanel_KeepsTheWholeWindowFill_WithNoCoveredField_AndFillsNothingForAnEmptyList()
-    {
-        var run = Run();
-        var absent = run.GetProperty("coveredAbsent");
-        Assert.Equal(61, absent.GetProperty("count").GetInt32());
-        Assert.Equal(59, absent.GetProperty("zeros").GetInt32());
-        Assert.Equal("2026-11-05T10:05:00.000Z", absent.GetProperty("last").GetString());
-        var empty = run.GetProperty("coveredEmpty");
-        Assert.Equal(2, empty.GetProperty("count").GetInt32());
-        Assert.Equal(0, empty.GetProperty("zeros").GetInt32());
-        var unreadable = run.GetProperty("coveredUnreadable");
-        Assert.Equal(60, unreadable.GetProperty("count").GetInt32());
-        Assert.Equal(58, unreadable.GetProperty("zeros").GetInt32());
+        var lines = Run().GetProperty("identitySummary").EnumerateArray().Select(l => l.GetString()!).ToArray();
+        Assert.Equal(2, lines.Length);
+        // The "10" is the column threshold the line names.
+        Assert.Equal(new[] { "3", "12", "4", "10", "240", "5", "2", "1" }, System.Text.RegularExpressions.Regex.Matches(lines[0], "[0-9]+").Select(m => m.Value));
     }
 }

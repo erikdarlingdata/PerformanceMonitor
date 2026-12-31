@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const jsDir = process.argv[process.argv.length - 1];
 const INPUT = JSON.parse(process.env.HARNESS_INPUT);
@@ -84,7 +85,7 @@ try {
 }
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
-const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0)); };
+const flush = async () => { await turns(25); };
 const tab = modules.tabs.SERVER_TABS.find((t) => t.id === "events");
 const root = new FakeNode("main");
 modules.util.mount(root, tab.build("a", { hours: 24, label: "last 24 hours" }));

@@ -160,7 +160,8 @@ AND   i.collection_time =
 
     /// <summary>
     /// One (server, day)'s statements: each query's executions summed over the day, its newest execution and its stored text (NULL where none
-    /// is stored). $1 server_id, $2 day.
+    /// is stored). The hashes are not compared: SQL Server gives one living statement several <c>query_hash</c> values over time (#14188).
+    /// $1 server_id, $2 day.
     /// </summary>
     internal const string StatementsSql = @"
 SELECT

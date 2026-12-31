@@ -264,7 +264,7 @@ public sealed class IdentityCapacityCollectorTests
     [Theory]
     [InlineData("secondary", "not scanned: readable secondary")]
     [InlineData("snapshot", "not scanned: database snapshot")]
-    [InlineData("no_access", "not scanned: the monitoring login has no access to this database (on Amazon RDS it needs a user in each database)")]
+    [InlineData("no_access", "not scanned: the monitoring login has no access to this database (on Amazon RDS and Google Cloud SQL it needs a user in each database)")]
     public async Task ASkippedDatabase_StoresOneRowWithItsReason_NoMarker_AndNoColumns(string reason, string text)
     {
         var table = NewTable();
@@ -591,7 +591,7 @@ public sealed class IdentityCapacityStoreLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the identity capacity live test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);

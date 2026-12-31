@@ -72,7 +72,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
             await InsertDatabaseAsync(connection, ct, PrimaryId, Primary, newest, "AG_WEST", "Sales", 7);
             await InsertDatabaseAsync(connection, ct, PrimaryId, Primary, newest, "AG_WEST", "Orders", 300);
 
-            var all = Parse(await DarlingMcpAgTools.GetAgHealth(postgres, null, 1000, ct));
+            var all = Parse(await DarlingMcpAgTools.GetAgHealth(postgres, null, 1000, cancellationToken: ct));
             var views = all.GetProperty("distributed_ags").EnumerateArray().ToList();
             Assert.Equal(2, views.Count);
             Assert.Equal(2, all.GetProperty("distributed_ags_total").GetInt32());
@@ -93,7 +93,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
             // The ordinary groups are unchanged: the DAG never shows as an availability group.
             Assert.All(all.GetProperty("availability_groups").EnumerateArray(), g => Assert.Equal("AG_LOCAL", g.GetProperty("ag_name").GetString()));
 
-            var plain = Parse(await DarlingMcpAgTools.GetAgHealth(postgres, Plain, 1000, ct));
+            var plain = Parse(await DarlingMcpAgTools.GetAgHealth(postgres, Plain, 1000, cancellationToken: ct));
             Assert.Equal(0, plain.GetProperty("distributed_ags").GetArrayLength());
             Assert.Equal(1, plain.GetProperty("availability_group_count").GetInt32());
 

@@ -7,12 +7,9 @@
  */
 
 using System.Collections.Generic;
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -27,37 +24,9 @@ public sealed class WebRefreshInPlaceTests
     private static bool TryRun(string scenario, out JsonElement result)
     {
         result = default;
-        var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-refresh-in-place-harness.mjs"));
-        psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
-        psi.ArgumentList.Add(scenario);
-
-        Process proc;
-        try
-        {
-            proc = Process.Start(psi)!;
-        }
-        catch (Win32Exception)
-        {
-            Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
-            return false;
-        }
-
-        using (proc)
-        {
-            var error = proc.StandardError.ReadToEndAsync();
-            var output = proc.StandardOutput.ReadToEnd().Trim();
-            if (!proc.WaitForExit(30000))
-            {
-                proc.Kill(entireProcessTree: true);
-                Assert.Fail("the refresh-in-place harness did not finish in 30 s for scenario " + scenario);
-            }
-
-            Assert.True(proc.ExitCode == 0, "the refresh-in-place harness failed for scenario " + scenario + ": " + error.Result);
-            using var doc = JsonDocument.Parse(output);
-            result = doc.RootElement.Clone();
-            return true;
-        }
+        using var doc = JsonDocument.Parse(NodeRunner.Run("web-refresh-in-place-harness.mjs", scenario));
+        result = doc.RootElement.Clone();
+        return true;
     }
 
     [Fact]

@@ -65,7 +65,7 @@ public sealed class JobOutcomeDailyLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, null, ct);

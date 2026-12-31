@@ -186,9 +186,9 @@ internal static class DatabaseStatesOldChunks
         }
 
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        foreach (var sql in new[] { "SELECT _timescaledb_functions.stop_background_workers()", "SET TIME ZONE 'UTC'" })
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
+        await using (var command = new NpgsqlCommand("SET TIME ZONE 'UTC'", connection))
         {
-            await using var command = new NpgsqlCommand(sql, connection);
             await command.ExecuteNonQueryAsync(ct);
         }
 

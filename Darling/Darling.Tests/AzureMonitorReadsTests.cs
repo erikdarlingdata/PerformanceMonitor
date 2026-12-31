@@ -16,6 +16,7 @@ using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -39,7 +40,21 @@ public sealed class AzureMonitorReadsTests
         Assert.Equal(FleetCpuSource.NoSourceForEngine, FleetCpuProvenance.ClassifyCpuSource(null, null, true, false, null));
         Assert.Equal(FleetCpuSource.PerformanceInsights, FleetCpuProvenance.ClassifyCpuSource(null, 30.0, true, true, null));
         /* A fixed-capacity reading bands on itself, as plain RDS does. */
-        Assert.Equal(40.0, FleetCpuProvenance.CapacityInputPercent(null, 40.0, FleetCpuSource.AzureMonitor, false));
+        Assert.Equal(40.0, FleetCpuProvenance.CapacityInputPercent(null, 40.0, FleetCpuSource.AzureMonitor, true));
+    }
+
+    [Fact]
+    public void CpuSource_NamesGoogleCloudMonitoring_AndTheAlertReadsItsRows()
+    {
+        Assert.Equal(FleetCpuSource.GoogleMonitoring, FleetCpuProvenance.ClassifyCpuSource(null, 40.0, true, false, isGooglePostgres: true));
+        Assert.Equal(FleetCpuSource.NotCollected, FleetCpuProvenance.ClassifyCpuSource(null, null, true, false, cpuCollectorBand: "HEALTHY", isGooglePostgres: true, hasGoogleResourceName: true));
+        Assert.Equal(FleetCpuSource.PreconditionGoogleResourceName, FleetCpuProvenance.ClassifyCpuSource(null, null, true, false, cpuCollectorBand: "HEALTHY", isGooglePostgres: true));
+        Assert.Equal(40.0, FleetCpuProvenance.CapacityInputPercent(null, 40.0, FleetCpuSource.GoogleMonitoring, true));
+
+        var named = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, IsAlloyDb = true, GoogleResourceName = GoogleCloudClientTests.AlloyDb };
+        Assert.Equal(FleetCpuSource.GoogleMonitoring, DarlingWorker.PgCpuSource(named));
+        Assert.False(DarlingWorker.PgCpuUsesHostStats(named));
+        Assert.True(DarlingWorker.PgCpuUsesHostStats(new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, IsAlloyDb = true }));
     }
 
     [Fact]
@@ -64,6 +79,30 @@ public sealed class AzureMonitorReadsTests
         Assert.False(pressure.Metadata.ContainsKey("unavailable"));
         Assert.Equal(1, pressure.Metadata[PgTargetScorer.HostMemoryPercentSourceKey]);
         Assert.False(pressure.Metadata.ContainsKey(PgTargetScorer.MemoryTotalMinBytesKey));
+    }
+
+    [Fact]
+    public void MemoryPercent_WithTheInstancesSize_KeepsThePercentShares_AndGivesTheTotalAndTheCompositionCheck()
+    {
+        const long Gb = 1024L * 1024 * 1024;
+        var samples = new[] { (70.0, (long?)null), (92.0, 8 * Gb), (95.0, 4 * Gb), (96.0, 8 * Gb) }
+            .Select(p => new PgTargetFactCollector.HostMemorySample(p.Item2, null, null, null, null, MemoryPercent: p.Item1)).ToList();
+        var facts = new System.Collections.Generic.List<PerformanceMonitor.Analysis.Fact>();
+        PgTargetFactCollector.EmitMemoryFacts(new AnalysisContext { ServerId = 1 }, facts, PgTargetFactCollector.SummariseHostMemory(samples, 3), PgTargetFactCollector.ReadTerms(
+            new System.Collections.Generic.Dictionary<string, (string?, string?)>
+            {
+                ["shared_buffers"] = ("16384", "8kB"), ["work_mem"] = ("4096", "kB"), ["max_connections"] = ("100", null),
+            }), 60, isAurora: false, isGoogle: true);
+
+        var pressure = Assert.Single(facts, f => f.Key == PgTargetFactKeys.HostMemoryPressure);
+        Assert.Equal(1, pressure.Metadata[PgTargetScorer.HostMemoryPercentSourceKey]);
+        Assert.Equal(0.04, pressure.Value, 6);
+        Assert.Equal(0.08, pressure.Metadata[PgTargetScorer.HostMemorySustainedMinReclaimableShareKey], 6);
+        Assert.Equal(4.0 * Gb, pressure.Metadata[PgTargetScorer.MemoryTotalMinBytesKey]);
+        Assert.Equal(8.0 * Gb, pressure.Metadata[PgTargetScorer.MemoryTotalMaxBytesKey]);
+        /* 128 MB of shared_buffers and 100 connections of 4 MB, over the smallest size. */
+        var sum = Assert.Single(facts, f => f.Key == PgTargetFactKeys.ConfigMemoryOvercommit);
+        Assert.Equal(528.0 / 4096.0, sum.Value, 6);
     }
 
     [Fact]
@@ -146,7 +185,20 @@ VALUES ($1, $2, $3, 'az-with-id', $2, $4, $5)", connection);
                 return doc.RootElement.TryGetProperty("status", out var s) ? s.GetString()! : "data";
             }
 
-            Assert.Equal("data", Status(await DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(postgres, "az-with-id", cancellationToken: ct)));
+            var azureCpu = await DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(postgres, "az-with-id", cancellationToken: ct);
+            Assert.Equal("data", Status(azureCpu));
+            using (var doc = JsonDocument.Parse(azureCpu))
+            {
+                /* The highest stored minute, every row counted as a memory sample, and no other cloud named as the source. */
+                var samples = doc.RootElement.GetProperty("samples").EnumerateArray().ToList();
+                Assert.Equal(96.0, samples.Max(s => s.GetProperty("memory_percent").GetDouble()));
+                Assert.Equal(memory.Length, samples.Sum(s => s.GetProperty("memory_samples_in_bucket").GetInt64()));
+                Assert.DoesNotContain("AWS", doc.RootElement.GetProperty("note").GetString()!, StringComparison.Ordinal);
+                ViewsListPollBehaviourTests.AssertReadyMadeLineKeysAreIn("get_pg_cpu_utilization", doc.RootElement);
+            }
+
+            var stored = await DarlingPgCpuUtilizationReader.GetHistoryAsync(postgres, WithIdServerId, windowEnd.AddHours(-1), windowEnd, ct);
+            Assert.Equal(memory.Reverse(), stored.Select(s => s.MemoryPercent ?? -1));
             var noId = await DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(postgres, "az-no-id", cancellationToken: ct);
             Assert.Equal("precondition", Status(noId));
             Assert.Contains("azure_resource_id", noId);
@@ -198,6 +250,74 @@ VALUES ($1, $2, $3, 'az-with-id', $2, $4, $5)", connection);
             var plain = await FactsAsync(PlainServerId, "plain-pg");
             Assert.DoesNotContain(plain, f => f.Key == PgTargetFactKeys.CpuPercent);
             Assert.Equal(1, Assert.Single(plain, f => f.Key == PgTargetFactKeys.HostMemoryPressure).Metadata[PgTargetScorer.HostMemoryReasonNoSourceKey]);
+        }
+        finally
+        {
+            await CleanAsync(connection, ct);
+        }
+    }
+
+    /// <summary>#13238: an empty server-log read is a precondition for a flexible server with no id, a permanent gap for HorizonDB (told by its id
+    /// or its host), and neither for a flexible server with an id.</summary>
+    [Fact]
+    public async Task TheServerLogReads_TellAMissingIdFromHorizonDb()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the server log reads against a store.");
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await CleanAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        try
+        {
+            var horizonId = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.HorizonDb/clusters/hz1";
+            foreach (var (id, name, host, resourceId) in new (int, string, string, string?)[]
+            {
+                (WithIdServerId, "az-with-id", "az-with-id", ResourceId), (NoIdServerId, "az-no-id", "az-no-id", null),
+                (EmptyWithIdServerId, "hz-with-id", "hz-with-id", horizonId), (PlainServerId, "hz-no-id", "hz1.region.horizondb.azure.com", null),
+            })
+            {
+                await PgTargetFactCollectorTests.RegisterServerAsync(connection, id, name, "azure-postgres", 17, ct);
+                using var cmd = new NpgsqlCommand("INSERT INTO config_monitored_servers (server_id, name, host, is_enabled, azure_resource_id) VALUES ($1, $2, $3, TRUE, $4)", connection);
+                cmd.Parameters.AddWithValue(id);
+                cmd.Parameters.AddWithValue(name);
+                cmd.Parameters.AddWithValue(host);
+                cmd.Parameters.Add(new NpgsqlParameter { Value = (object?)resourceId ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+                await cmd.ExecuteNonQueryAsync(ct);
+            }
+
+            static string Status(string json)
+            {
+                using var doc = JsonDocument.Parse(json);
+                return doc.RootElement.GetProperty("status").GetString()!;
+            }
+
+            foreach (var read in new Func<string, Task<string>>[]
+            {
+                name => DarlingMcpPgDeadlockTools.GetPgDeadlocks(postgres, server_name: name, cancellationToken: ct),
+                name => DarlingMcpPgDeadlockTools.GetPgDeadlockDetail(postgres, name, cancellationToken: ct),
+                name => DarlingMcpPgLogEventTools.GetPgLogSummary(postgres, server_name: name, cancellationToken: ct),
+                name => DarlingMcpPgPlanTools.GetPgPlans(postgres, server_name: name, cancellationToken: ct),
+            })
+            {
+                var noId = await read("az-no-id");
+                Assert.Equal("precondition", Status(noId));
+                Assert.Contains("azure_resource_id", noId, StringComparison.Ordinal);
+                Assert.Contains("logfiles.download_enable", noId, StringComparison.Ordinal);
+                foreach (var horizon in new[] { "hz-with-id", "hz-no-id" })
+                {
+                    var gap = await read(horizon);
+                    Assert.Equal("not_collected", Status(gap));
+                    Assert.Contains("HorizonDB", gap, StringComparison.Ordinal);
+                }
+
+                var withId = await read("az-with-id");
+                Assert.NotEqual("not_collected", Status(withId));
+                Assert.DoesNotContain("azure_resource_id", withId, StringComparison.Ordinal);
+            }
         }
         finally
         {

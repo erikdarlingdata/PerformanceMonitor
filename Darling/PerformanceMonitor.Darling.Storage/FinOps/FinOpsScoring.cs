@@ -55,10 +55,10 @@ public static class FinOpsHealthCalculator
     /// <summary>The tooltip on the dash shown in place of a health score when the last 24 hours hold no CPU sample.</summary>
     public const string NoScoreNote = "No health score: the last 24 hours hold no CPU sample.";
     /// <summary>The note on an MCP Server Inventory row with no health score. That score is null for two reasons: the last 24 hours hold no
-    /// CPU sample, or no memory sample has been collected (memory_stats off in the schedule, or not yet run on a new server), and the note
+    /// CPU sample, or no memory sample (memory_stats off in the schedule, or not yet run on a new server), and the note
     /// names both. The Viewer's grid names the one that applies (<see cref="PerformanceMonitor.Common.ProvisioningVerdict.NoHealthScoreNote"/>).
-    /// The Utilization view keeps <see cref="NoScoreNote"/>: it has no row at all without a memory sample.</summary>
-    public const string NoInventoryScoreNote = "No health score: the last 24 hours hold no CPU sample, or no memory sample has been collected.";
+    /// The Utilization view names the one that applies.</summary>
+    public const string NoInventoryScoreNote = "No health score: the last 24 hours hold no CPU sample, or no memory sample.";
 
     public static string ScoreColor(int score) => score switch
     {
@@ -67,6 +67,9 @@ public static class FinOpsHealthCalculator
         _ => "#E74C3C"
     };
 }
+
+/// <summary>The window's totals over every query hash, the denominators of the High Impact shares (#13749).</summary>
+public sealed record HighImpactTotals(decimal? Cpu, decimal? Duration, decimal? Reads, decimal? Writes, decimal? Memory, decimal? Executions);
 
 /// <summary>
 /// Identifies top-N queries per resource dimension, computes PERCENT_RANK and share percentages, and
@@ -101,12 +104,14 @@ public static class HighImpactScorer
         var memoryValues = filtered.Select(r => r.PeakMemoryMb ?? 0m).OrderBy(v => v).ToList();
         var execValues = filtered.Select(r => (decimal)r.TotalExecutions).OrderBy(v => v).ToList();
 
-        var totalCpu = filtered.Sum(r => r.TotalCpuMs);
-        var totalDuration = filtered.Sum(r => r.TotalDurationMs);
-        var totalReads = filtered.Sum(r => (decimal)r.TotalReads);
-        var totalWrites = filtered.Sum(r => (decimal)r.TotalWrites);
-        var totalMemory = filtered.Sum(r => r.PeakMemoryMb ?? 0m);
-        var totalExecs = filtered.Sum(r => (decimal)r.TotalExecutions);
+        /* #13749: a share is of every query of the window, not of the kept rows. A read that cut its list carries the totals on its rows. */
+        var totals = allRows[0].WindowTotals ?? new HighImpactTotals(
+            allRows.Sum(r => r.TotalCpuMs),
+            allRows.Sum(r => r.TotalDurationMs),
+            allRows.Sum(r => (decimal)r.TotalReads),
+            allRows.Sum(r => (decimal)r.TotalWrites),
+            allRows.Sum(r => r.PeakMemoryMb ?? 0m),
+            allRows.Sum(r => (decimal)r.TotalExecutions));
 
         foreach (var row in filtered)
         {
@@ -117,12 +122,12 @@ public static class HighImpactScorer
             var memoryPctl = PercentRank(memoryValues, row.PeakMemoryMb ?? 0m);
             var execsPctl = PercentRank(execValues, (decimal)row.TotalExecutions);
 
-            row.CpuShare = totalCpu > 0 ? Math.Round(100m * row.TotalCpuMs / totalCpu, 1) : 0;
-            row.DurationShare = totalDuration > 0 ? Math.Round(100m * row.TotalDurationMs / totalDuration, 1) : 0;
-            row.ReadsShare = totalReads > 0 ? Math.Round(100m * row.TotalReads / totalReads, 1) : 0;
-            row.WritesShare = totalWrites > 0 ? Math.Round(100m * row.TotalWrites / totalWrites, 1) : 0;
-            row.MemoryShare = totalMemory > 0 ? Math.Round(100m * (row.PeakMemoryMb ?? 0m) / totalMemory, 1) : 0;
-            row.ExecutionsShare = totalExecs > 0 ? Math.Round(100m * row.TotalExecutions / totalExecs, 1) : 0;
+            row.CpuShare = Share(row.TotalCpuMs, totals.Cpu);
+            row.DurationShare = Share(row.TotalDurationMs, totals.Duration);
+            row.ReadsShare = Share(row.TotalReads, totals.Reads);
+            row.WritesShare = Share(row.TotalWrites, totals.Writes);
+            row.MemoryShare = row.PeakMemoryMb is decimal grantMb ? Share(grantMb, totals.Memory) : null;
+            row.ExecutionsShare = Share(row.TotalExecutions, totals.Executions);
 
             var pctlSum = cpuPctl + durationPctl + readsPctl + writesPctl + memoryPctl + execsPctl;
             row.ImpactScore = (int)(pctlSum / 6m * 100m);
@@ -130,6 +135,9 @@ public static class HighImpactScorer
 
         return filtered.OrderByDescending(r => r.ImpactScore).ToList();
     }
+
+    private static decimal? Share(decimal value, decimal? total) =>
+        total is > 0 ? Math.Round(100m * value / total.Value, 1) : null;
 
     internal static decimal PercentRank(List<decimal> sortedValues, decimal value)
     {

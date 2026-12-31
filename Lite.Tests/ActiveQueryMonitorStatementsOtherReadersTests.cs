@@ -85,7 +85,7 @@ VALUES ($1, $2, $3, $4, $5, 'TestDb', $6, 'running', 0, 'LCK_M_X', 1000, 600000,
     }
 
     /* The wait drill-down's chain view walks GetAllQuerySnapshotsInRangeAsync to find each waiter's head blocker. The monitor's session 60 heads the chain and
-       the application's session 61 waits on it. The grid read leaves 60 out, so the walk finds no head; the chain walk passes includeMonitor and reaches 60. */
+       the application's session 61 waits on it. The grid read leaves 60 out, so the walk cannot see its request; the chain walk passes includeMonitor and reaches 60. */
     [Fact]
     public async Task TheWaitDrillDownChainWalk_ReachesAHeadBlockerThatIsAMonitorSession()
     {
@@ -103,7 +103,7 @@ INSERT INTO query_snapshots
 VALUES ($1, $2, $3, $4, 61, 'TestDb', 'SELECT victim', 'running', 60, 'LCK_M_X', 1000, 600000, 'Orders.Api', 0, '0xABD')",
             _nextId--, at, _serverId, ServerName);
 
-        static PerformanceMonitor.Ui.WaitDrillDownHelper.SnapshotInfo Info(QuerySnapshotRow r) => new()
+        static PerformanceMonitor.Common.WaitDrillDownHelper.SnapshotInfo Info(QuerySnapshotRow r) => new()
         {
             SessionId = r.SessionId,
             BlockingSessionId = r.BlockingSessionId,
@@ -114,10 +114,11 @@ VALUES ($1, $2, $3, $4, 61, 'TestDb', 'SELECT victim', 'running', 60, 'LCK_M_X',
         Assert.Equal(61, Assert.Single(waiters).SessionId);
 
         var grid = (await _dataService.GetAllQuerySnapshotsInRangeAsync(_serverId, hoursBack: 1)).Select(Info);
-        Assert.Empty(PerformanceMonitor.Ui.WaitDrillDownHelper.WalkBlockingChains(waiters, grid));
+        /* Without the monitor's rows the head looks like a session that runs nothing (#13459). */
+        Assert.Contains("no running request", Assert.Single(PerformanceMonitor.Common.WaitDrillDownHelper.WalkBlockingChains(waiters, grid)).BlockingPath, StringComparison.Ordinal);
 
         var all = (await _dataService.GetAllQuerySnapshotsInRangeAsync(_serverId, hoursBack: 1, includeMonitor: true)).Select(Info);
-        var head = Assert.Single(PerformanceMonitor.Ui.WaitDrillDownHelper.WalkBlockingChains(waiters, all));
+        var head = Assert.Single(PerformanceMonitor.Common.WaitDrillDownHelper.WalkBlockingChains(waiters, all));
         Assert.Equal(60, head.SessionId);
         Assert.Equal(1, head.BlockedSessionCount);
     }
@@ -163,6 +164,7 @@ VALUES ($1, $2, $3, $4, 61, 'TestDb', 'SELECT victim', 'running', 60, 'LCK_M_X',
     {
         await SeedAsync();
         await ExecAsync("UPDATE query_snapshots SET query_text = NULL WHERE session_id = 64"); // #12916: a row with no text is listed too
+        await ExecAsync("UPDATE query_snapshots SET wait_type = 'PAGELATCH_UP', wait_resource = CASE session_id WHEN 60 THEN '7:1:1' WHEN 63 THEN '2:1:1' ELSE '5:1:2' END"); // 60 is the monitor's
         await ExecAsync(@"
 INSERT INTO cpu_utilization_stats
     (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
@@ -181,6 +183,9 @@ VALUES ($1, $2, $3, $4, $2, $5, 95, 0)",
         var fact = Assert.Single(facts, f => f.Key == "ACTIVE_QUERIES");
         Assert.Equal(3, fact.Metadata["total_snapshots"]);
         Assert.Equal(3, fact.Metadata["distinct_sessions"]);
+        Assert.Equal(1, fact.Metadata["pagelatch_up_tempdb_count"]); // #13484
+        Assert.Equal(2, fact.Metadata["pagelatch_up_other_count"]);
+        Assert.Equal(5, fact.Metadata["pagelatch_up_other_database_id"]);
 
         var finding = new AnalysisFinding { RootFactKey = "CPU_SPIKE", StoryPath = "CPU_SPIKE", PathKeys = ["CPU_SPIKE"], Severity = 1.0 };
         await new DrillDownCollector(_duckDb).EnrichFindingsAsync([finding], context);

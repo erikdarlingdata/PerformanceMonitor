@@ -445,7 +445,7 @@ public sealed class CollectionCycleSkipTests : IDisposable
            cycles as runs again. Read the built SQL, not the source. DailySummaryRangeSql is private, so it is read by
            reflection; CollectionHealthSql is internal. */
         var daily = (string)typeof(LocalDataService)
-            .GetField("DailySummaryRangeSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .GetProperty("DailySummaryRangeSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
             .GetValue(null)!;
 
         foreach (var sql in new[] { daily, LocalDataService.CollectionHealthSql })

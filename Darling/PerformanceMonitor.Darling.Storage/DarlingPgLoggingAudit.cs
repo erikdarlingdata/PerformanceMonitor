@@ -24,8 +24,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// judges <c>log_autoanalyze_min_duration</c> (<see cref="Facet.Companion"/>).</para>
 /// <para>Plan capture's settings are listed but not re-judged (<c>get_pg_plan_capture_readiness</c> judges them).
 /// <c>lc_messages</c> matters to every row because the parsers match English text.</para>
-/// <para>Hosting flavour comes from any <c>rds.*</c> GUC in the snapshot, not the registry: self-hosted and RDS need opposite
-/// remedies (<c>ALTER SYSTEM</c> plus reload, or a parameter group where <c>ALTER SYSTEM</c> is refused).</para>
+/// <para>Hosting flavour comes from the provider's own GUCs in the snapshot (<c>rds.*</c>, <c>azure.*</c>, <c>cloudsql.*</c>, <c>alloydb.*</c>),
+/// not the registry: a self-hosted server takes <c>ALTER SYSTEM</c> plus a reload, and a managed service refuses it.</para>
 /// </summary>
 public static class DarlingPgLoggingAudit
 {
@@ -92,13 +92,15 @@ public static class DarlingPgLoggingAudit
     public sealed record ReadinessSetting(string Setting, string? Value, string? Source, string ReadinessFacet);
 
     /// <param name="CapturedAt">The snapshot's collection time — the one stamp every row shares.</param>
-    /// <param name="Managed">True when the snapshot carries <c>rds.*</c> parameters.</param>
+    /// <param name="Managed">True when the snapshot carries a managed service's own parameters.</param>
+    /// <param name="HostingName">Who runs the server, in the words a reader sees.</param>
     /// <param name="HostingEvidence">What the flavour decision rested on.</param>
     /// <param name="Facets">One per judged setting, in the order an operator reaches for them.</param>
     /// <param name="JudgedByReadiness">The plan-capture settings, listed not judged.</param>
     public sealed record Result(
         DateTime CapturedAt,
         bool Managed,
+        string HostingName,
         string HostingEvidence,
         IReadOnlyList<Facet> Facets,
         IReadOnlyList<ReadinessSetting> JudgedByReadiness);
@@ -152,26 +154,48 @@ public static class DarlingPgLoggingAudit
 
         /* The hosting flavour, from evidence in the rows rather than from a registry token that cannot
            separate RDS from self-hosted. Counted so the response can say how much evidence there was. */
-        var rdsParameters = byName.Keys.Count(n => n.StartsWith("rds.", StringComparison.Ordinal));
-        var managed = rdsParameters > 0;
-        var hostingEvidence = managed
-            ? $"{CountText.Plural(rdsParameters, "rds.* parameter")} in the snapshot, which only RDS and Aurora carry - remedies are "
-              + "worded for a parameter group, where ALTER SYSTEM is refused."
-            : "no rds.* parameter in the snapshot, so this is not RDS or Aurora - remedies are worded as ALTER "
+        int Named(string prefix) => byName.Keys.Count(n => n.StartsWith(prefix, StringComparison.Ordinal));
+        var (rds, azure, cloudSql, alloyDb) = (Named("rds."), Named("azure."), Named("cloudsql."), Named("alloydb."));
+        var hosting = rds > 0 ? Hosting.Aws
+            : cloudSql + alloyDb > 0 ? Hosting.Google
+            : azure > 0 ? Hosting.Azure
+            : Hosting.SelfHosted;
+        var hostingEvidence = hosting switch
+        {
+            Hosting.Aws => $"{CountText.Plural(rds, "rds.* parameter")} in the snapshot, which only RDS and Aurora carry - remedies are "
+              + "worded for a parameter group, where ALTER SYSTEM is refused.",
+            Hosting.Google => $"{CountText.Plural(cloudSql + alloyDb, alloyDb > 0 ? "alloydb.* or cloudsql.* parameter" : "cloudsql.* parameter")} in the snapshot, which only "
+              + "Google Cloud SQL and AlloyDB carry - remedies are worded for database flags, because ALTER SYSTEM is refused.",
+            Hosting.Azure => $"{CountText.Plural(azure, "azure.* parameter")} in the snapshot, which only Azure Database for PostgreSQL carries - remedies are "
+              + "worded for server parameters, because ALTER SYSTEM is refused.",
+            _ => "no rds.*, azure.*, cloudsql.* or alloydb.* parameter in the snapshot, so this is none of those services - remedies are worded as ALTER "
               + "SYSTEM plus a reload. If this server IS managed by a provider that hides its own parameters, "
-              + "translate each remedy to that provider's parameter surface.";
+              + "translate each remedy to that provider's parameter surface.",
+        };
 
         var deadlockTimeout = Describe(byName, "deadlock_timeout");
 
         var facets = new List<Facet>(JudgedSettings.Count)
         {
-            MinDurationStatement(byName, managed),
-            LockWaits(byName, managed, deadlockTimeout),
-            TempFiles(byName, managed),
-            AutovacuumMinDuration(byName, managed),
-            Checkpoints(byName, managed),
-            Connections(byName, managed),
-            Disconnections(byName, managed),
+            MinDurationStatement(byName, hosting),
+            LockWaits(byName, hosting, deadlockTimeout),
+            TempFiles(byName, hosting),
+            AutovacuumMinDuration(byName, hosting),
+            Checkpoints(byName, hosting),
+            Connections(byName, hosting),
+            Disconnections(byName, hosting),
+        };
+
+        /* #13228, #13238: Google and Azure hand out the log by the server's resource name or id, which this snapshot does not carry. */
+        facets = hosting switch
+        {
+            Hosting.Azure => facets
+                .Select(f => f with { Consumer = f.Consumer.TrimEnd() + " Darling reads this server's lines from the Azure server log files when its Azure resource id is set and logfiles.download_enable is on. Not on Azure HorizonDB." })
+                .ToList(),
+            Hosting.Google => facets
+                .Select(f => f with { Consumer = f.Consumer.TrimEnd() + " Darling reads this server's lines from Google Cloud Logging when its Google resource name is set." })
+                .ToList(),
+            _ => facets,
         };
 
         var readiness = ReadinessSettings
@@ -180,13 +204,29 @@ public static class DarlingPgLoggingAudit
                 : new ReadinessSetting(s.Setting, null, null, s.ReadinessFacet))
             .ToList();
 
-        return new Result(capturedAt, managed, hostingEvidence, facets, readiness);
+        var hostingName = hosting switch
+        {
+            Hosting.Aws => "managed (RDS/Aurora)",
+            Hosting.Google => "managed (Google Cloud)",
+            Hosting.Azure => "managed (Azure)",
+            _ => "self-hosted",
+        };
+        return new Result(capturedAt, hosting != Hosting.SelfHosted, hostingName, hostingEvidence, facets, readiness);
+    }
+
+    /// <summary>Who runs the server, which decides where a setting is changed.</summary>
+    private enum Hosting
+    {
+        SelfHosted,
+        Aws,
+        Azure,
+        Google,
     }
 
     /* ───────────────────────── the facets ───────────────────────── */
 
     private static Facet MinDurationStatement(
-        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, bool managed)
+        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, Hosting hosting)
     {
         const string Setting = "log_min_duration_statement";
         var row = Find(byName, Setting);
@@ -204,21 +244,21 @@ public static class DarlingPgLoggingAudit
         var cost = verdict switch
         {
             Instrumented =>
-                "0 logs EVERY statement the server runs, with its text. That is the capture-everything shape "
+                "0 logs every statement the server runs, with its text. That is the capture-everything shape "
                 + "Measured for auto_explain at 31 percent of throughput and 772 MB of log in 20 seconds "
                 + "(pgbench, 8 clients). The statement log at 0 emits one entry per statement exactly as "
-                + "auto_explain at 0 does - smaller entries with no plan body, but no fewer of them. Move to a "
+                + "auto_explain at 0 does. The entries are smaller with no plan body, but there are no fewer of them. Move to a "
                 + "millisecond threshold; the fast statements are the volume and nobody reads them.",
             Partial =>
                 $"Statements faster than {threshold} ms write nothing, which is the intended trade: the slow "
                 + "ones are the question and the fast ones are the volume. This is the recommended posture, "
-                + "not a gap. To see a SAMPLE of the faster ones without the volume, log_min_duration_sample "
+                + "not a gap. To see a sample of the faster ones without the volume, log_min_duration_sample "
                 + "with log_statement_sample_rate is the sampling form; it is a separate setting and not judged "
                 + "here.",
             Off =>
                 "Off costs nothing and records nothing: a 40-second statement cancelled by its client leaves "
-                + "no trace anywhere but this log line. A threshold sized to the workload - well above the "
-                + "normal statement time, so that only the outliers write - costs one line per outlier.",
+                + "no trace anywhere but this log line. A threshold sized to the workload, well above the "
+                + "normal statement time, so that only the outliers write, costs one line per outlier.",
             _ => UnknownNote(row),
         };
 
@@ -226,10 +266,10 @@ public static class DarlingPgLoggingAudit
             Setting,
             row?.Setting, row?.Unit, row?.BootValue, row?.Source, ChangeNeeds(row),
             verdict,
-            Unlocks: "One LOG line per EXECUTION that ran longer than the threshold, carrying the duration and "
+            Unlocks: "One LOG line per execution that ran longer than the threshold, carrying the duration and "
                      + "the statement text. What this product has instead is pg_stat_statements through "
-                     + "get_pg_top_queries: per-SHAPE aggregates that can say a shape averages 200 ms and "
-                     + "never that one execution took 40 seconds at 03:07 - the log line is the only record "
+                     + "get_pg_top_queries: per-shape aggregates that can say a shape averages 200 ms and "
+                     + "never that one execution took 40 seconds at 03:07: the log line is the only record "
                      + "of the individual slow execution.",
             Consumer: "SHIPPED - get_pg_log_events with family slow_statement stores one event per statement past the "
                       + "threshold: the duration, database, user, pid and time, the statement with every literal masked "
@@ -238,17 +278,17 @@ public static class DarlingPgLoggingAudit
                       + "get_pg_top_queries is still the per-shape aggregate these lines sharpen.",
             Recommended: "A millisecond threshold sized to the workload, never 0. 1,000 is a common starting "
                          + "point on an OLTP workload; lower it as the volume proves tolerable. "
-                         + "auto_explain.log_min_duration is the separate threshold for PLANS and is judged by "
+                         + "auto_explain.log_min_duration is the separate threshold for plans and is judged by "
                          + ReadinessTool + ".",
             CostNote: cost,
-            Remedy: Remedy(Setting, "1000", row, managed, verdict, alreadyRight: verdict == Partial),
+            Remedy: Remedy(Setting, "1000", row, hosting, verdict, alreadyRight: verdict == Partial),
             ScopeNote: ScopeNote(row),
             PendingRestart: row?.PendingRestart ?? false,
             RestartNote: RestartNote(row));
     }
 
     private static Facet LockWaits(
-        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, bool managed,
+        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, Hosting hosting,
         string deadlockTimeout)
     {
         const string Setting = "log_lock_waits";
@@ -262,9 +302,9 @@ public static class DarlingPgLoggingAudit
             row?.Setting, row?.Unit, row?.BootValue, row?.Source, ChangeNeeds(row),
             verdict,
             Unlocks: $"A LOG line whenever a session waits longer than deadlock_timeout ({deadlockTimeout}) for a "
-                     + "lock, naming the waiting process, the lock it wanted and the statement that wanted it - "
-                     + "the ENGINE-recorded record of lock waits. What this product has instead is get_pg_blocking "
-                     + "from pg_blocking, which SAMPLES pg_locks and pg_stat_activity on a cadence: a wait that "
+                     + "lock, naming the waiting process, the lock it wanted and the statement that wanted it. "
+                     + "It is the engine's own record of lock waits. What this product has instead is get_pg_blocking "
+                     + "from pg_blocking, which samples pg_locks and pg_stat_activity on a cadence: a wait that "
                      + "starts and ends between two samples is invisible to it and would be in this line.",
             Consumer: "SHIPPED - get_pg_log_events with family lock_wait stores one event per lock-wait line "
                       + "the server wrote, so a wait that starts and ends between two samples is still in it. "
@@ -272,18 +312,18 @@ public static class DarlingPgLoggingAudit
                       + "'no blocking' rests on.",
             Recommended: "on.",
             CostNote: verdict == Unknown ? UnknownNote(row)
-                : "One line per wait longer than deadlock_timeout - negligible on a workload that is not "
-                      + "already lock-bound, and on one that is, the volume is itself the finding. Do NOT lower "
+                : "One line per wait longer than deadlock_timeout. That is negligible on a workload that is not "
+                      + "already lock-bound, and on one that is, the volume is itself the finding. Do not lower "
                       + "deadlock_timeout to make this fire sooner: that is also how often the deadlock "
                       + "detector runs, and it is a lock-heavy operation in its own right.",
-            Remedy: Remedy(Setting, "on", row, managed, verdict, alreadyRight: verdict == Instrumented),
+            Remedy: Remedy(Setting, "on", row, hosting, verdict, alreadyRight: verdict == Instrumented),
             ScopeNote: ScopeNote(row),
             PendingRestart: row?.PendingRestart ?? false,
             RestartNote: RestartNote(row));
     }
 
     private static Facet TempFiles(
-        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, bool managed)
+        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, Hosting hosting)
     {
         const string Setting = "log_temp_files";
         var row = Find(byName, Setting);
@@ -298,7 +338,7 @@ public static class DarlingPgLoggingAudit
         var cost = verdict switch
         {
             Instrumented =>
-                "0 logs EVERY temporary file at the moment it is deleted, including the small ones. On a "
+                "0 logs every temporary file at the moment it is deleted, including the small ones. On a "
                 + "workload whose sorts sit just over work_mem that is a line per spill, constantly; if that is "
                 + "this server, set a kilobyte threshold (10240 is 10 MB) and accept that spills under it are "
                 + "unseen. On most workloads 0 is cheap and is the recommendation.",
@@ -317,12 +357,12 @@ public static class DarlingPgLoggingAudit
             Setting,
             row?.Setting, row?.Unit, row?.BootValue, row?.Source, ChangeNeeds(row),
             verdict,
-            Unlocks: "One LOG line per temporary file, with its size and the statement that wrote it - "
-                     + "per-EVENT spill attribution. What this product has instead is the counter shadow of "
+            Unlocks: "One LOG line per temporary file, with its size and the statement that wrote it, "
+                     + "per-event spill attribution. What this product has instead is the counter shadow of "
                      + "that: per-database temp_files / temp_bytes deltas (get_pg_database_stats, "
                      + "get_pg_database_trend) and per-shape temp_blks_* from pg_stat_statements "
                      + "(get_pg_top_queries). Between them you can know a database spilled and that a shape "
-                     + "spills - never that THIS execution spilled 4 GB at 03:07, which is the question when a "
+                     + "spills, never that this execution spilled 4 GB at 03:07, which is the question when a "
                      + "disk fills.",
             Consumer: "SHIPPED - get_pg_log_events with family temp_file stores one event per spilled "
                       + "file with its exact bytes and the fingerprint of the statement that spilled (the "
@@ -330,7 +370,7 @@ public static class DarlingPgLoggingAudit
                       + "get_pg_database_stats still carries the spill FINDING from the counters.",
             Recommended: "0 (every spill), or a kilobyte threshold on a workload that spills small files constantly.",
             CostNote: cost,
-            Remedy: Remedy(Setting, "0", row, managed, verdict, alreadyRight: verdict is Instrumented or Partial),
+            Remedy: Remedy(Setting, "0", row, hosting, verdict, alreadyRight: verdict is Instrumented or Partial),
             ScopeNote: ScopeNote(row),
             PendingRestart: row?.PendingRestart ?? false,
             RestartNote: RestartNote(row));
@@ -387,7 +427,7 @@ public static class DarlingPgLoggingAudit
     };
 
     private static Facet AutovacuumMinDuration(
-        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, bool managed)
+        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, Hosting hosting)
     {
         const string Setting = "log_autovacuum_min_duration";
         var row = Find(byName, Setting);
@@ -420,14 +460,14 @@ public static class DarlingPgLoggingAudit
             Instrumented =>
                 "0 logs every autovacuum and autoanalyze run. The line rate is the rate at which tables get "
                 + "vacuumed, bounded by autovacuum_max_workers (three by default) each finishing one table before "
-                + "starting the next - small on most servers, and the cheapest setting on this list for what it "
+                + "starting the next. That is small on most servers, and the cheapest setting on this list for what it "
                 + "returns. A database with thousands of tiny tables is the exception where a threshold earns "
                 + "its place.",
             Partial =>
                 $"Runs shorter than {threshold} ms write nothing."
                 + (atDefault
                     ? " This is PostgreSQL's own default since 15 (ten minutes), and on most tables that is "
-                      + "every run: a cost history that sees only the outliers cannot say what a NORMAL run "
+                      + "every run: a cost history that sees only the outliers cannot say what a normal run "
                       + "costs, which is the baseline the outliers are judged against. 0 is cheap here."
                     : " Whether that is the right cut depends on what you want the history for: outliers "
                       + "only, or a baseline of what a normal run costs. 0 is cheap here."),
@@ -468,7 +508,7 @@ public static class DarlingPgLoggingAudit
                            + "run (log_autoanalyze_min_duration) that took longer than its threshold"
                          : "One LOG line per autovacuum or autoanalyze run that took longer than the threshold")
                      + ": pages and tuples removed, buffer hits and misses, read and write rates, WAL usage and "
-                     + "elapsed time - what the run COST. What this product has instead is pg_stat_user_tables "
+                     + "elapsed time, what the run cost. What this product has instead is pg_stat_user_tables "
                      + "through get_pg_autovacuum_health: whether autovacuum ran and when, never what it cost, "
                      + "so a run that takes 40 minutes of I/O in the business peak reads as healthy there.",
             Consumer: "SHIPPED - get_pg_log_events with family autovacuum stores one event per completed "
@@ -479,8 +519,8 @@ public static class DarlingPgLoggingAudit
                 : "0 (every run).",
             CostNote: cost,
             Remedy: verdict == Unknown
-                ? Remedy(Setting, "0", unreadableRow, managed, verdict, alreadyRight: false)
-                : Remedy(toSet, "0", managed, alreadyRight: verdict == Instrumented),
+                ? Remedy(Setting, "0", unreadableRow, hosting, verdict, alreadyRight: false)
+                : Remedy(toSet, "0", hosting, alreadyRight: verdict == Instrumented),
             ScopeNote: ScopeNote(row),
             PendingRestart: row?.PendingRestart ?? false,
             RestartNote: RestartNote(row),
@@ -492,7 +532,7 @@ public static class DarlingPgLoggingAudit
     }
 
     private static Facet Checkpoints(
-        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, bool managed)
+        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, Hosting hosting)
     {
         const string Setting = "log_checkpoints";
         var row = Find(byName, Setting);
@@ -505,27 +545,31 @@ public static class DarlingPgLoggingAudit
             row?.Setting, row?.Unit, row?.BootValue, row?.Source, ChangeNeeds(row),
             verdict,
             Unlocks: "A LOG line per checkpoint with what it did: buffers written, files synced, write, sync "
-                     + "and total time, WAL distance - the CAUSE side of a checkpoint I/O storm, per "
+                     + "and total time, WAL distance, the cause side of a checkpoint I/O storm, per "
                      + "checkpoint. What this product has instead is get_pg_write_stats over the checkpointer "
                      + "counters: timed versus requested and buffers written across a window, never the "
                      + "duration of one checkpoint.",
             Consumer: "SHIPPED - get_pg_log_events with family checkpoint stores the checkpoint lines the "
                       + "server wrote, one event per line, as recognised but not parsed into fields. "
                       + "get_pg_write_stats still reads the checkpoint counters for timed versus requested.",
-            Recommended: "on - PostgreSQL 15 made it the default.",
+            Recommended: "on. PostgreSQL 15 made it the default.",
             CostNote: verdict == Unknown ? UnknownNote(row)
                 : "One or two lines per checkpoint, and a checkpoint happens at most every "
-                      + "checkpoint_timeout (five minutes by default) unless something requests one - "
-                      + "negligible. A server reporting off has it set that way in a file or parameter group, "
-                      + "or is on a major before 15 where off was the default.",
-            Remedy: Remedy(Setting, "on", row, managed, verdict, alreadyRight: verdict == Instrumented),
+                      + "checkpoint_timeout (five minutes by default) unless something requests one. That is "
+                      + "negligible."
+                      /* #13898: a source of default means that nobody set it. */
+                      + (string.Equals(row?.Source, "default", StringComparison.Ordinal)
+                          ? string.Empty
+                          : " A server reporting off has it set that way in a file or parameter group, "
+                            + "or is on a major before 15 where off was the default."),
+            Remedy: Remedy(Setting, "on", row, hosting, verdict, alreadyRight: verdict == Instrumented),
             ScopeNote: ScopeNote(row),
             PendingRestart: row?.PendingRestart ?? false,
             RestartNote: RestartNote(row));
     }
 
     private static Facet Connections(
-        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, bool managed)
+        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, Hosting hosting)
     {
         const string Setting = "log_connections";
         var row = Find(byName, Setting);
@@ -542,8 +586,8 @@ public static class DarlingPgLoggingAudit
             Setting,
             row?.Setting, row?.Unit, row?.BootValue, row?.Source, ChangeNeeds(row),
             verdict,
-            Unlocks: "A LOG line per connection as it is received, authenticated and authorized - the only "
-                     + "record of connection CHURN and of who a FATAL authentication failure was. What this "
+            Unlocks: "A LOG line per connection as it is received, authenticated and authorized, the only "
+                     + "record of connection churn and of who a FATAL authentication failure was. What this "
                      + "product has instead is pg_stat_database's numbackends, a gauge, and its sessions "
                      + "counter, a cumulative total: neither says who connected when, or that 400 connections "
                      + "arrived in the minute before the incident.",
@@ -554,18 +598,18 @@ public static class DarlingPgLoggingAudit
                       + "gauge and the cumulative total.",
             Recommended: "on (PostgreSQL 18: 'all', or a list such as receipt,authentication).",
             CostNote: verdict == Unknown ? UnknownNote(row)
-                : "On a POOLED workload connections are rare and this costs nothing. On an unpooled one - a "
-                      + "connection per request - it is a line per request, and that volume is itself the "
+                : "On a pooled workload connections are rare and this costs nothing. On an unpooled one, a "
+                      + "connection per request, it is a line per request, and that volume is itself the "
                       + "finding: the pool that is missing. On 18 the list form narrows the lines to the "
                       + "stages you want.",
-            Remedy: Remedy(Setting, "on", row, managed, verdict, alreadyRight: verdict == Instrumented),
+            Remedy: Remedy(Setting, "on", row, hosting, verdict, alreadyRight: verdict == Instrumented),
             ScopeNote: ScopeNote(row),
             PendingRestart: row?.PendingRestart ?? false,
             RestartNote: RestartNote(row));
     }
 
     private static Facet Disconnections(
-        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, bool managed)
+        IReadOnlyDictionary<string, DarlingPgLoggingAuditReader.PgLoggingSettingRow> byName, Hosting hosting)
     {
         const string Setting = "log_disconnections";
         var row = Find(byName, Setting);
@@ -577,7 +621,7 @@ public static class DarlingPgLoggingAudit
             Setting,
             row?.Setting, row?.Unit, row?.BootValue, row?.Source, ChangeNeeds(row),
             verdict,
-            Unlocks: "A LOG line per session end WITH the session's duration - the half that turns connection "
+            Unlocks: "A LOG line per session end with the session's duration. It is the half that turns connection "
                      + "lines into session lifetimes, so a churning application shows as thousands of "
                      + "two-second sessions rather than as a connection count that looks stable.",
             Consumer: "SHIPPED - get_pg_log_events with family connection stores one event per disconnection "
@@ -587,7 +631,7 @@ public static class DarlingPgLoggingAudit
             CostNote: verdict == Unknown ? UnknownNote(row)
                 : "The same profile as log_connections: one line per session end, nothing on a pooled "
                       + "workload, a line per request on an unpooled one.",
-            Remedy: Remedy(Setting, "on", row, managed, verdict, alreadyRight: verdict == Instrumented),
+            Remedy: Remedy(Setting, "on", row, hosting, verdict, alreadyRight: verdict == Instrumented),
             ScopeNote: ScopeNote(row),
             PendingRestart: row?.PendingRestart ?? false,
             RestartNote: RestartNote(row));
@@ -596,7 +640,7 @@ public static class DarlingPgLoggingAudit
     /* ───────────────────────── shared pieces ───────────────────────── */
 
     private const string NotInSnapshot =
-        "This setting is not in the stored snapshot, so nothing is claimed about it - not inferred from the "
+        "This setting is not in the stored snapshot, so nothing is claimed about it, not inferred from the "
         + "default, not inferred from the major version. get_pg_server_config shows what the snapshot holds.";
 
     /// <summary>
@@ -605,7 +649,7 @@ public static class DarlingPgLoggingAudit
     /// </summary>
     private static string UnknownNote(DarlingPgLoggingAuditReader.PgLoggingSettingRow? row) => row is null
         ? NotInSnapshot
-        : $"This setting IS in the stored snapshot but its value '{row.Setting}' is not one this audit can read "
+        : $"This setting is in the stored snapshot but its value '{row.Setting}' is not one this audit can read "
           + "as the boolean or integer PostgreSQL renders for it, so nothing is claimed about it. "
           + "get_pg_server_config shows the raw row; if this recurs, the collector's rendering has changed "
           + "and the audit's parse needs to learn it.";
@@ -712,7 +756,7 @@ public static class DarlingPgLoggingAudit
         "user" or "database" or "database user" =>
             $"source is '{row.Source}': this value came from a per-role or per-database override that the "
             + "monitoring connection resolved, so the server-wide value may differ, and every other backend "
-            + "logs under its OWN resolved value. get_pg_server_config shows the setting's source; a scoped RESET "
+            + "logs under its own resolved value. get_pg_server_config shows the setting's source; a scoped RESET "
             + "(ALTER DATABASE ... RESET, or the same statement for a role) removes the override.",
         _ => null,
     };
@@ -731,10 +775,10 @@ public static class DarlingPgLoggingAudit
             return null;
         }
 
-        return "pending_restart is TRUE: the configuration file already holds a different value for this setting "
-               + "and the running server has not restarted, so the value judged here is the RUNNING one and it "
+        return "pending_restart is true: the configuration file already holds a different value for this setting "
+               + "and the running server has not restarted, so the value judged here is the running one and it "
                + "changes at the next restart with no deployment to explain it. pg_settings does not carry the "
-               + "file's value, so which way it changes is not knowable from here - read the file, or "
+               + "file's value, so which way it changes is not knowable from here. Read the file, or "
                + "get_pg_server_config's pending_restart_settings, before acting on this row's remedy.";
     }
 
@@ -744,7 +788,7 @@ public static class DarlingPgLoggingAudit
     /// </summary>
     private static string Remedy(
         string setting, string recommendedLiteral,
-        DarlingPgLoggingAuditReader.PgLoggingSettingRow? row, bool managed, string verdict, bool alreadyRight)
+        DarlingPgLoggingAuditReader.PgLoggingSettingRow? row, Hosting hosting, string verdict, bool alreadyRight)
     {
         if (verdict == Unknown)
         {
@@ -755,7 +799,7 @@ public static class DarlingPgLoggingAudit
                   + "raw row, and the remedy depends on what it actually says.";
         }
 
-        return Remedy(new[] { (setting, row) }, recommendedLiteral, managed, alreadyRight);
+        return Remedy(new[] { (setting, row) }, recommendedLiteral, hosting, alreadyRight);
     }
 
     /// <summary>
@@ -764,33 +808,43 @@ public static class DarlingPgLoggingAudit
     /// </summary>
     private static string Remedy(
         IReadOnlyList<(string Setting, DarlingPgLoggingAuditReader.PgLoggingSettingRow? Row)> settings,
-        string recommendedLiteral, bool managed, bool alreadyRight)
+        string recommendedLiteral, Hosting hosting, bool alreadyRight)
     {
         if (alreadyRight)
         {
-            return "No change needed - the current value is the recommended posture. cost_note says what "
+            return "No change needed. The current value is the recommended posture. cost_note says what "
                    + "it does and does not write.";
         }
 
         var restart = settings.Any(s => string.Equals(s.Row?.Context, "postmaster", StringComparison.Ordinal));
         var perBackend = settings.Any(s => s.Row?.Context is "superuser-backend" or "backend");
 
-        if (managed)
+        var changes = string.Join(" and ", settings.Select(s => $"{s.Setting} = {recommendedLiteral}"));
+        if (hosting is Hosting.Google or Hosting.Azure)
         {
-            return $"Set {string.Join(" and ", settings.Select(s => $"{s.Setting} = {recommendedLiteral}"))} in the DB parameter group and apply it - on Aurora the "
-                   + "CLUSTER parameter group covers every instance and an instance-level group overrides it "
+            return $"Set {changes} as {(hosting == Hosting.Google ? "a database flag on the instance (console, gcloud or API)" : "a server parameter (portal or az CLI)")}. "
+                   + "ALTER SYSTEM is refused there. "
+                   + (restart
+                       ? "This setting needs a restart."
+                       : "This setting applies without a restart" + (perBackend ? ", to connections opened after it." : "."));
+        }
+
+        if (hosting == Hosting.Aws)
+        {
+            return $"Set {changes} in the DB parameter group and apply it. On Aurora the "
+                   + "cluster parameter group covers every instance and an instance-level group overrides it "
                    + "per instance. ALTER SYSTEM is refused on RDS and Aurora. "
                    + (restart
-                       ? "This is a STATIC parameter and needs a reboot."
-                       : "This is a dynamic parameter and applies WITHOUT a reboot"
+                       ? "This is a static parameter and needs a reboot."
+                       : "This is a dynamic parameter and applies without a reboot"
                          + (perBackend ? ", to connections opened after it." : "."));
         }
 
         return string.Concat(settings.Select(s => $"ALTER SYSTEM SET {s.Setting} = {recommendedLiteral}; "))
-               + "SELECT pg_reload_conf(); - "
+               + "SELECT pg_reload_conf(); "
                + (restart
-                   ? "then RESTART: this parameter's context is postmaster and a reload does not apply it."
-                   : "a reload, not a restart"
+                   ? "Then restart: this parameter's context is postmaster and a reload does not apply it."
+                   : "This is a reload, not a restart"
                      + (perBackend
                          ? "; sessions already open keep their value and new connections take the new one."
                          : "."));

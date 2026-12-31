@@ -15,7 +15,7 @@ namespace PerformanceMonitorLite.Mcp;
 public sealed class McpPlanCacheSchedulerTools
 {
     [ReadsLatestSnapshot(LatestSnapshotShape.SearchBound)]
-    [McpServerTool(Name = "get_plan_cache_bloat"), Description("Gets plan cache composition showing single-use vs multi-use plans per cache/object type, with a bloat-level classification. High single-use plan counts indicate ad-hoc query bloat consuming buffer pool memory. Consider enabling 'optimize for ad hoc workloads' or Forced Parameterization. bloat_level is decided by the compiled_* figures, which leave out parse trees and extended procedures: single_use_percent counts every cache entry, so it can read high on a cache that is NORMAL. LATEST IS A TIME: this is the newest plan-cache snapshot found within hours_back of as_of, not an aggregate over those hours - captured_at is the instant the snapshot was collected and age_seconds its distance from the window's end.")]
+    [McpServerTool(Name = "get_plan_cache_bloat"), Description("Gets plan cache composition showing single-use vs multi-use plans per cache/object type, with a bloat-level classification. High single-use plan counts take memory from the buffer pool. bloat_recommendation is for the object_type that holds most of it: ad hoc or prepared plans. bloat_level is decided by the compiled_* figures, which leave out parse trees and extended procedures: single_use_percent counts every cache entry, so it can read high on a cache that is NORMAL. LATEST IS A TIME: this is the newest plan-cache snapshot found within hours_back of as_of, not an aggregate over those hours - captured_at is the instant the snapshot was collected and age_seconds its distance from the window's end.")]
     public static async Task<string> GetPlanCacheBloat(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -40,7 +40,7 @@ public sealed class McpPlanCacheSchedulerTools
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "plan_cache_stats", awsRdsKind: AwsRdsKind.None)
                         /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
-                        ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "plan_cache_stats")
+                        ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "plan_cache_stats", range: (windowEnd.AddHours(-hours_back), windowEnd))
                         ?? McpHelpers.Status("unavailable", "No plan cache statistics available in the requested time range."),
                     dataService, QueryWindowRelation.PlanCacheStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "plan_cache_stats");
 
@@ -123,7 +123,7 @@ public sealed class McpPlanCacheSchedulerTools
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "cpu_scheduler_stats", awsRdsKind: AwsRdsKind.None)
                     /* #10212: the collector's newest run recorded a named precondition: say what to fix (the notice leaves a precondition bare). */
-                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "cpu_scheduler_stats")
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "cpu_scheduler_stats", range: (windowEnd.AddHours(-hours_back), windowEnd))
                     ?? McpHelpers.Status("unavailable", "No CPU scheduler snapshot in the requested time range. The scheduler collector may not have run yet, or its newest snapshot is older than hours_back."),
                     dataService, QueryWindowRelation.CpuScheduler, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "cpu_scheduler_stats");
 

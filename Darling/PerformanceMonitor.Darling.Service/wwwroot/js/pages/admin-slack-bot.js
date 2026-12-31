@@ -12,7 +12,7 @@
      PUT /api/slack-bot-tokens   {slack_bot_token?, slack_app_token?}; "-" removes; answers {status, secrets: {field: {before, after}}}
    Shown to the same seat that edits routes. Self-contained: admin.js mounts the nodes this file builds. */
 
-import { el, mount, showRefusal, errorStrip, noticeStrip, captionStrip, apiWrite } from "../util.js";
+import { el, mount, showRefusal, errorStrip, noticeStrip, noticeStripWithDetail, apiWrite } from "../util.js";
 
 /** The two tokens: the body field, the entry key, the Remove key, the label and the prefix Slack gives each. */
 export const SLACK_BOT_FIELDS = [
@@ -20,8 +20,9 @@ export const SLACK_BOT_FIELDS = [
   { field: "slack_app_token", key: "app", clearKey: "clearApp", label: "Slack app-level token", prefix: "xapp-" },
 ];
 
-export const SLACK_BOT_NOTE =
-  "The Slack bot posts each investigation request into one thread. The bot token starts with xoxb- and the app-level token with xapp-; " +
+export const SLACK_BOT_NOTE = "The bot posts each investigation request into one Slack thread.";
+export const SLACK_BOT_DETAIL =
+  "The bot token starts with xoxb- and the app-level token with xapp-; " +
   "both are stored sealed and never shown again. A box left blank keeps the saved token, and Remove deletes it. The route form's " +
   "Slack bot channel field lists the scopes the app needs.";
 
@@ -79,7 +80,12 @@ const statusNodes = () => (status ? [status.isError ? errorStrip(status.message)
 /** The nodes the Routes tab shows for an editing seat: the last write's outcome, the note and the form. */
 export function slackBotTokenNodes(options) {
   statusBox = el("div", { "data-role": "slack-bot-status" }, statusNodes());
-  return [statusBox, captionStrip(SLACK_BOT_NOTE), form(options)];
+  return [
+    el("h3", { class: "section-title", text: "Slack Bot Tokens" }),
+    statusBox,
+    noticeStripWithDetail(SLACK_BOT_NOTE, SLACK_BOT_DETAIL, true),
+    form(options),
+  ];
 }
 
 function form(options) {

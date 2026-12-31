@@ -237,6 +237,63 @@ public sealed class FinOpsDatabaseSizesViewLiveTests
         Assert.Equal(1000m, tool.RootElement.GetProperty("monthly_cost_usd").GetDecimal());
     }
 
+    /// <summary>#13309: both MCP replies and the Viewer list a fixed drive that holds no database files, with free space and no size. A failed
+    /// read of the drives keeps the files.</summary>
+    [Fact]
+    public async Task ADriveWithNoDatabaseFiles_IsListedBesideTheFiles_AndItsFailedReadKeepsThem()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedAsync(Cs()!, ct);
+        await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        await using var c = new NpgsqlConnection(scratch.ConnectionString);
+        await c.OpenAsync(ct);
+
+        async Task<JsonElement[]> RepliesAsync()
+        {
+            using var finOps = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(ds, "database_sizes", ServerName, cancellationToken: ct));
+            using var sizes = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetDatabaseSizes(ds, ServerName, cancellationToken: ct));
+            return [finOps.RootElement.Clone(), sizes.RootElement.Clone()];
+        }
+
+        foreach (var none in await RepliesAsync())
+        {
+            Assert.DoesNotContain(none.EnumerateObject(), p => p.Name.StartsWith("fixed_drives", StringComparison.Ordinal));
+        }
+        Assert.Empty(await viewer.GetFixedDrivesAsync(ServerId, ct));
+
+        var at = DarlingMcpTestData.Naive(DateTime.UtcNow).AddMinutes(-20);
+        foreach (var (drive, free) in new[] { ("D:\\", 40000m), ("E:\\", 1234.5m) })
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO fixed_drive_stats (collection_id, collection_time, server_id, server_name, drive_path, free_mb) VALUES ($1,$2,$3,$4,$5,$6)",
+                CollectionIdGenerator.Next(), at, ServerId, ServerName, drive, free);
+        }
+
+        foreach (var reply in await RepliesAsync())
+        {
+            var drive = Assert.Single(reply.GetProperty("fixed_drives").EnumerateArray());
+            Assert.Equal("E:\\", drive.GetProperty("drive_path").GetString());
+            Assert.Equal(1234.5m, drive.GetProperty("free_mb").GetDecimal());
+            Assert.Equal(4, reply.GetProperty("file_count").GetInt32());
+        }
+        var row = Assert.Single(await viewer.GetFixedDrivesAsync(ServerId, ct));
+        Assert.Equal(("E:\\", 1234.5m), (row.DrivePath, row.FreeMb));
+
+        using (var one = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetDatabaseSizes(ds, ServerName, "SalesDb", cancellationToken: ct)))
+        {
+            Assert.False(one.RootElement.TryGetProperty("fixed_drives", out _));
+        }
+
+        await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE fixed_drive_stats RENAME TO fixed_drive_stats_away");
+        foreach (var reply in await RepliesAsync())
+        {
+            Assert.Equal(4, reply.GetProperty("file_count").GetInt32());
+            Assert.False(reply.TryGetProperty("fixed_drives", out _));
+            Assert.True(reply.TryGetProperty("fixed_drives_note", out _));
+        }
+    }
+
     [Fact]
     public async Task ALimitAtTheCeiling_ReturnsMoreThanTheDefaultRows_AndOverTheCeilingIsRefused()
     {

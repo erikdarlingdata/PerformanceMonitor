@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -40,7 +41,7 @@ public static partial class PgTargetAdvice
             "minutes. The same head across three or more captures amplifies; the engine's own log_lock_waits lines " +
             "and the blocked-session anomaly corroborate.",
         Remediation:
-            "The remedy depends on the head's STATE. Idle in transaction: an application finished a statement and " +
+            "The remedy depends on the head's STATE. A prepared transaction: COMMIT PREPARED or ROLLBACK PREPARED. Idle in transaction: an application finished a statement and " +
             "never committed, fix the code path (commit or roll back before the connection returns to its pool); " +
             "idle_in_transaction_session_timeout ends such a session and ROLLS ITS WORK BACK. Active: a statement is " +
             "holding locks while it runs, shorten it, break the batch up, or take locks in a consistent order across " +
@@ -139,10 +140,12 @@ public static partial class PgTargetAdvice
         var deadlockTimeoutFromSnapshot = fact.Metadata.GetValueOrDefault(PgTargetScorer.BlockingDeadlockTimeoutFromSnapshotKey) > 0;
         var hasPeakAge = fact.Metadata.TryGetValue("peak_age_s", out var peakAgeSeconds);
         var hasLastSeen = fact.Metadata.TryGetValue("head_last_seen_age_s", out var lastSeenSeconds);
-        var head = string.IsNullOrEmpty(fact.ObjectName) ? "an unnamed application" : fact.ObjectName;
+        /* pg_blocking_pids() gives pid 0 for a prepared transaction, which has no session, state or statement (#13449). */
+        var headPrepared = fact.Metadata.TryGetValue(PgTargetScorer.BlockingHeadPidKey, out var storedPid) && storedPid == 0;
+        var head = headPrepared ? "A prepared transaction" : string.IsNullOrEmpty(fact.ObjectName) ? "an unnamed application" : fact.ObjectName;
         var database = string.IsNullOrEmpty(fact.DatabaseName) ? string.Empty : $" in {fact.DatabaseName}";
         var isRecurring = recurring >= PgTargetScorer.BlockingPersistenceCaptures;
-        var state = headIdle ? "idle in transaction" : "running a statement";
+        var state = headPrepared ? "with no session" : headIdle ? "idle in transaction" : "running a statement";
 
         var inv = new StringBuilder();
         inv.Append(CultureInfo.InvariantCulture,
@@ -154,7 +157,11 @@ public static partial class PgTargetAdvice
         if (cycles > 0)
             inv.Append(CultureInfo.InvariantCulture,
                 $" {cycles:0} {(cycles == 1 ? "capture" : "captures")} contained a cycle with no head: a deadlock in flight, which the engine's detector breaks within deadlock_timeout; the deadlock family reports those.");
-        if (headIdle)
+        if (headPrepared)
+        {
+            inv.Append(" The head was a PREPARED TRANSACTION: PREPARE TRANSACTION ran and nobody has finished it, so it keeps every lock it took, across a restart too, and there is no session to end.");
+        }
+        else if (headIdle)
         {
             inv.Append(" The head was IDLE IN TRANSACTION: it had finished its last statement and was waiting on the client, holding every row and relation lock it had taken, the waiters are queued behind work nobody is doing, and the lever is the application, not the query.");
             if (factsByKey.TryGetValue(PgTargetFactKeys.IdleInTransaction, out var parked) && parked.BaseSeverity > 0)
@@ -189,7 +196,11 @@ public static partial class PgTargetAdvice
             $" The bars are {FormatDuration(PgTargetScorer.BlockingWaitWarningMs)} and {FormatDuration(PgTargetScorer.BlockingWaitCriticalMs)} of blocked wait: unmeasured, chosen and not read from the fleet (threshold_lineage = 0); deadlock_timeout on this server is {FormatDuration(deadlockTimeoutMs)}{(deadlockTimeoutFromSnapshot ? " (from the config snapshot)" : " (the engine default, no snapshot named it)")}, so every wait this finding describes outlived it many times over.");
 
         var rem = new StringBuilder();
-        if (headIdle)
+        if (headPrepared)
+        {
+            rem.Append("Find it in pg_prepared_xacts (gid, prepared, owner, database), then run COMMIT PREPARED or ROLLBACK PREPARED with its gid in that database. Check with the owner of the transaction manager which of the two is right.");
+        }
+        else if (headIdle)
         {
             rem.Append(CultureInfo.InvariantCulture,
                 $"The lever is the application behind {head}: commit or roll back before the connection returns to its pool, an ORM session open across a request, a job waiting on another service inside a transaction, autocommit off. idle_in_transaction_session_timeout ends such a session past the interval and ROLLS ITS WORK BACK, so set it above the longest pause the application makes on purpose; pg_terminate_backend({headPid:0}) does the same to this one session now.");
@@ -206,7 +217,7 @@ public static partial class PgTargetAdvice
         {
             Headline = string.Format(CultureInfo.InvariantCulture,
                 "{0} headed a blocking chain {1}: {2:0} {3} queued behind it, the longest blocked for {4}",
-                head, state == "idle in transaction" ? "while idle in transaction" : "while running a statement",
+                head, headPrepared ? "until someone finishes it" : headIdle ? "while idle in transaction" : "while running a statement",
                 headBlocked, headBlocked == 1 ? "session" : "sessions", FormatDuration(blockedMs)),
             Investigation = inv.ToString(),
             Remediation = rem.ToString(),
@@ -219,6 +230,30 @@ public static partial class PgTargetAdvice
         var unavailable = fact.Metadata.GetValueOrDefault(PgTargetScorer.LockWaitUnavailableKey) > 0;
         var noEvents = fact.Metadata.GetValueOrDefault(PgTargetScorer.LockWaitNoEventsKey) > 0;
         var logCaptures = fact.Metadata.GetValueOrDefault("log_captures");
+
+        if (unavailable && fact.Metadata.GetValueOrDefault(PgTargetScorer.LockWaitReasonLogReadTooEarlyKey) > 0)
+        {
+            var readTo = DateTimeOffset.FromUnixTimeSeconds((long)fact.Metadata.GetValueOrDefault(PgTargetScorer.LockWaitLogReadAtKey))
+                .UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            return s_lockWaitEventsStatic with
+            {
+                Headline = $"Lock-wait events are not known for the last sampled blocking: the log was read only up to {readTo} UTC",
+                Investigation = $"log_lock_waits is on and no lock_wait line arrived, but the last successful log read in the window was at {readTo} UTC, before deadlock_timeout had passed since the last sampled blocking. " +
+                                $"Whether that wait outlived deadlock_timeout ({FormatDuration(deadlockTimeoutMs)}) is not known. The sampled chain (PG_BLOCKING_CHAIN) is the only evidence for it.",
+                Remediation = "Read get_pg_log_events again after the next log read. If the reads stay behind, check the pg_log_events collector in get_collection_health.",
+            };
+        }
+
+        if (unavailable && fact.Metadata.GetValueOrDefault(PgTargetScorer.LockWaitReasonLogReadIncompleteKey) > 0)
+        {
+            return s_lockWaitEventsStatic with
+            {
+                Headline = "Lock-wait events are not known for this window: part of the log was not read",
+                Investigation = "log_lock_waits is on and no lock_wait line arrived, but the log reads of this window did not cover the whole log. " +
+                                $"Whether a wait outlived deadlock_timeout ({FormatDuration(deadlockTimeoutMs)}) is not known. The sampled chain (PG_BLOCKING_CHAIN) is the only blocking evidence this pass has.",
+                Remediation = "The note on the pg_log_events runs in get_collection_log says what was left out and why. Search the server's own log for \"still waiting for\" to see the missing part.",
+            };
+        }
 
         if (unavailable)
         {
@@ -233,7 +268,7 @@ public static partial class PgTargetAdvice
                 Investigation = $"No lock_wait event in the window, and that is not a measured zero: {reason}. The sampled chain (PG_BLOCKING_CHAIN) is the only blocking evidence this pass has." + $" deadlock_timeout is {FormatDuration(deadlockTimeoutMs)}.",
                 Remediation = fact.Metadata.GetValueOrDefault(PgTargetScorer.LockWaitReasonLogLockWaitsOffKey) > 0
                     ? "Set log_lock_waits = on (reloadable, no restart): one log line per lock wait past deadlock_timeout, which is cheap on any server not already blocking constantly and the only record of the waits the one-minute sample misses. Counter-objective: log volume on a server that IS blocking constantly, which is the server you want the lines from."
-                    : "Check that the pg_log_events collector is enabled and can reach the server log (the RDS log API or file access); get_pg_log_events shows what it has stored.",
+                    : "Check that the pg_log_events collector is enabled and can reach the server log (the cloud provider's log API or file access); get_pg_log_events shows what it has stored.",
             };
         }
 
@@ -245,7 +280,7 @@ public static partial class PgTargetAdvice
                 Investigation = string.Format(CultureInfo.InvariantCulture,
                     "log_lock_waits is on and the log collector ran {0:0} {1} in the window; no lock_wait line arrived, so no lock wait outlived deadlock_timeout ({2}). A measured zero: a finding about the window, not an absence of data.",
                     logCaptures, logCaptures == 1 ? "time" : "times", FormatDuration(deadlockTimeoutMs)),
-                Remediation = "Nothing to do here. If PG_BLOCKING_CHAIN fired in the same window, the sampled waits were all shorter than deadlock_timeout at the engine's own reckoning, or the log collector's window did not yet include their lines.",
+                Remediation = "Nothing to do here. If PG_BLOCKING_CHAIN fired in the same window, the sampled waits were all shorter than deadlock_timeout at the engine's own reckoning.",
             };
         }
 

@@ -73,6 +73,46 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
         }, zeroLines: sentence is null, endsDaysAgo: state == "purged" ? 20 : 0);
     }
 
+    /// <summary>#13521: a past range that was watched to its end keeps each surface's own words, although every collector is refused today.</summary>
+    [Fact]
+    public async Task APastRange_KeepsItsOwnWords_WhateverTheCollectorsSayToday() =>
+        await RunAsync(24, async (connection, start, end) =>
+        {
+            foreach (var collector in AllCollectors)
+            {
+                await SeedRunsAsync(connection, collector, start, end, "SUCCESS", 0);
+                await SeedRunsAsync(connection, collector, end.AddDays(3), end.AddDays(3), "SESSION_MISSING", 0);
+            }
+        }, texts => Assert.All(texts, t => Assert.True(t.Value.Own == t.Value.Text, $"{t.Key}: {t.Value.Text}")), zeroLines: true, endsDaysAgo: 3);
+
+    /// <summary>#13901: with the threshold at 0 the empty Blocked Process Reports sub-tab says that reports are off. The past range names no step.</summary>
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(0, 0)]
+    [InlineData(1, 3)]
+    public async Task TheBlockedProcessReports_NameTheThreshold_OnlyAtZero(int offCount, int endsDaysAgo)
+    {
+        await RunAsync(24, async (connection, start, end) =>
+        {
+            foreach (var collector in AllCollectors)
+            {
+                await SeedRunsAsync(connection, collector, start, end, "SUCCESS", 0);
+            }
+
+            await DarlingMcpTestData.ExecAsync(connection, TestContext.Current.CancellationToken,
+                "UPDATE collect.collection_log SET error_message = $1 WHERE collector_name = 'blocked_process_report'",
+                BlockedProcessThresholdOffNote.Label + "=" + offCount);
+        }, texts =>
+        {
+            foreach (var surface in new[] { "BlockedProcessReportGrid", "BlockingSlicer" })
+            {
+                var (text, own) = texts[surface];
+                Assert.Equal(offCount == 0 ? own : BlockedProcessThresholdOffNote.EmptyText(own!, DateTime.UtcNow.AddDays(-endsDaysAgo), isCloudSql: false), text);
+                Assert.Equal(offCount > 0, EmptyState.ShownText(text!).Contains(endsDaysAgo > 0 ? "reports were off" : "reports are off", StringComparison.Ordinal));
+            }
+        }, zeroLines: true, endsDaysAgo: endsDaysAgo);
+    }
+
     /// <summary>The blocking surfaces list DMV snapshot rows too, so the snapshot collector alone watches their range.</summary>
     [Fact]
     public async Task TheBlockingSurfaces_KeepTheirWords_WhenTheSnapshotCollectorAloneWatchedTheRange()
@@ -90,6 +130,32 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
             }
         }, zeroLines: true);
     }
+
+    /// <summary>#14176: the empty Overview Blocking lane says that events were lost, whichever of its two capture sessions lost them.</summary>
+    [Theory]
+    [InlineData(new string[0], false)]
+    [InlineData(new[] { "deadlocks" }, true)]
+    [InlineData(new[] { "blocked_process_report", "deadlocks" }, true)]
+    public Task TheEmptyBlockingLane_SaysTheLoss_OnlyWhenEventsWereLost(string[] lossy, bool saysLoss) =>
+        RunTabAsync(24, async (connection, start, end) =>
+        {
+            foreach (var collector in new[] { "blocked_process_report", "dmv_blocking_snapshot", "deadlocks" })
+            {
+                await SeedRunsAsync(connection, collector, start, end, "SUCCESS", 0);
+            }
+
+            await DarlingMcpTestData.ExecAsync(connection, TestContext.Current.CancellationToken,
+                "UPDATE collect.collection_log SET error_message = 'ring_buffer_evicted=12 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000' WHERE collector_name = ANY($1) AND collection_time = $2",
+                lossy, Naive(start.AddHours(4)));
+        }, 0, async (tab, start, end) =>
+        {
+            var lanes = Named<CorrelatedTimelineLanesControl>(tab, "OverviewLanes");
+            await lanes.RefreshAsync(24, Naive(start), Naive(end));
+            var said = Assert.Single(Named<WpfPlot>(lanes, "BlockingChart").Plot.GetPlottables<ScottPlot.Plottables.Annotation>()).LabelText.Replace('\n', ' ');
+            Assert.Equal(saysLoss, said.Contains("lost events", StringComparison.Ordinal));
+            Assert.Equal(!saysLoss, said.EndsWith("data in this window", StringComparison.Ordinal));
+            Assert.Equal(saysLoss ? 2 : 1, said.Split("lost events").Length);
+        });
 
     /// <summary>
     /// #13075: a range older than the stored Query Store data says so once. The empty grid says it, unless the range was not watched,
@@ -134,6 +200,27 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
             Assert.StartsWith("Showing since ", inside.Banner, StringComparison.Ordinal);
         });
     }
+
+    /* One more event than a kind keeps, so the 24 hours leave one out and the last hour, which has none, leaves out nothing. */
+    [Fact]
+    public async Task TheDefaultTraceCountTooltip_GoesAway_WhenALaterLoadLeavesNothingOut() =>
+        await RunTabAsync(24, (connection, start, _) => DarlingMcpTestData.ExecAsync(connection, TestContext.Current.CancellationToken,
+            """
+            INSERT INTO collect.default_trace_events
+                (default_trace_event_id, collection_time, server_id, server_name, event_time, event_name, event_class, event_sequence)
+            SELECT n, $1::timestamp + n * interval '20 seconds', $2, $3, $1::timestamp + n * interval '20 seconds', 'Object:Created', 46, n
+            FROM generate_series(1, $4::int) AS n
+            """,
+            Naive(start), ServerId, ServerName, DefaultTraceCountText.NewestPerEvent + 1), endsDaysAgo: 0, async (tab, _, end) =>
+        {
+            var count = Named<TextBlock>(tab, "DefaultTraceCountIndicator");
+            await Load(tab, "LoadDefaultTraceEventsAsync", [null]);
+            Assert.NotNull(count.ToolTip);
+
+            Named<TimeRangePicker>(tab, "RangePicker").Value = TimeRangeSpec.FixedRange(end.AddHours(-1), end);
+            await Load(tab, "LoadDefaultTraceEventsAsync", [null]);
+            Assert.Null(count.ToolTip);
+        });
 
     private static Task RunAsync(
         int hours, Func<NpgsqlConnection, DateTime, DateTime, Task> seed, Action<Dictionary<string, (string? Text, string? Own)>> check, bool zeroLines, int endsDaysAgo = 0) =>
@@ -197,7 +284,7 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
         [
             "SchedulerIssuesNoDataMessage", "SevereErrorsNoDataMessage", "MemoryConditionsNoDataMessage", "MemoryBrokerNoDataMessage",
             "MemoryNodeOomNoDataMessage", "SignificantWaitsNoDataMessage", "CpuTasksNoDataMessage", "IoIssuesNoDataMessage",
-            "DefaultTraceNoDataMessage", "ServerConfigChangesNoDataMessage", "DatabaseConfigChangesNoDataMessage", "TraceFlagChangesNoDataMessage",
+            "DefaultTraceNoDataMessage", "SystemHealthEntriesNoDataMessage", "ServerConfigChangesNoDataMessage", "DatabaseConfigChangesNoDataMessage", "TraceFlagChangesNoDataMessage",
         ];
         var ownMessage = messages.ToDictionary(m => m, m => Named<TextBlock>(tab, m).Text);
 
@@ -209,7 +296,7 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
         foreach (var load in new[]
         {
             "LoadSchedulerIssuesAsync", "LoadSevereErrorsAsync", "LoadMemoryConditionsAsync", "LoadMemoryBrokerAsync", "LoadMemoryNodeOomAsync",
-            "LoadSignificantWaitsAsync", "LoadCpuTasksAsync", "LoadIoIssuesAsync", "LoadDefaultTraceEventsAsync", "LoadConfigChangesAsync",
+            "LoadSignificantWaitsAsync", "LoadCpuTasksAsync", "LoadIoIssuesAsync", "LoadDefaultTraceEventsAsync", "LoadSystemHealthEntriesAsync", "LoadConfigChangesAsync",
             "LoadLongQueriesAsync", "LoadSystemHealthChartsAsync",
         })
         {
@@ -239,9 +326,9 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
         }
 
         texts["LongQueryCompletionsGrid"] = (ShownText(tab, "LongQueryCompletionsGrid"), LongQueriesEmptyText.Text(traceEnabled: true));
-        texts["BlockingSlicer"] = (Named<TimeRangeSlicerControl>(tab, "BlockingSlicer").EmptyText, "No blocked process reports in the selected time window.");
-        texts["DeadlockSlicer"] = (Named<TimeRangeSlicerControl>(tab, "DeadlockSlicer").EmptyText, "No deadlocks in the selected time window.");
-        texts["ActiveQueriesSlicer"] = (Named<TimeRangeSlicerControl>(tab, "ActiveQueriesSlicer").EmptyText, "No active query samples in the selected time window.");
+        texts["BlockingSlicer"] = (Named<TimeRangeSlicerControl>(tab, "BlockingSlicer").EmptyText, "No blocked process reports in this window.");
+        texts["DeadlockSlicer"] = (Named<TimeRangeSlicerControl>(tab, "DeadlockSlicer").EmptyText, "No deadlocks in this window.");
+        texts["ActiveQueriesSlicer"] = (Named<TimeRangeSlicerControl>(tab, "ActiveQueriesSlicer").EmptyText, "No active query samples in this window.");
         /* A watched range keeps the plot, with its zero line, and no card text. */
         foreach (var chart in new[] { "BlockingTrendChart", "DeadlockTrendChart" })
         {

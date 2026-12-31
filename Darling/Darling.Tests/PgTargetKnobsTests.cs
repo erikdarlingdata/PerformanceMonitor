@@ -451,6 +451,11 @@ public sealed class PgTargetKnobsTests
         Assert.Contains("pg_stat_wal is not implemented on Aurora", advice.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("0 B of WAL", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains("not reported on Aurora", advice.Remediation, StringComparison.Ordinal);
+
+        /* #13477: without a WAL figure the other causes come before the size. */
+        Assert.Contains("CHECKPOINT statement", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("base backup", advice.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("raise max_wal_size", advice.Remediation, StringComparison.Ordinal);
     }
 
     /// <summary>#7457: a quiet stock server's tracked zero is "no WAL was written", never "not reported on Aurora".</summary>
@@ -586,6 +591,13 @@ public sealed class PgTargetKnobsTests
         Assert.StartsWith("Buffer cache under pressure: shared_buffers turned over 3 times per hour", adviceAurora.Headline, StringComparison.Ordinal);
         Assert.Contains("not graded on Aurora", adviceAurora.Investigation, StringComparison.Ordinal);
         Assert.Contains("40 % were served from outside shared_buffers", adviceAurora.Investigation, StringComparison.Ordinal);
+
+        /* #13480: only the background writer crossed its line, so the headline gives its figure and not the 1 % of misses. */
+        var writer = Scored(Buffer(missShare: 0.01, blocksPerSec: 800, evictionsTracked: true, turnoversPerHour: 0.2, bgwriterTracked: true, haltShare: 0.4));
+        Assert.True(writer.BaseSeverity > 0);
+        var writerHeadline = PgTargetAdvice.Compose(PgTargetFactKeys.BufferCachePressure, Lookup(writer))!.Headline;
+        Assert.Contains("40 %", writerHeadline, StringComparison.Ordinal);
+        Assert.DoesNotContain("1 %", writerHeadline, StringComparison.Ordinal);
 
         /* PG 13: neither pg_stat_io nor pg_write_stats. */
         var pg13 = Scored(Buffer(missShare: 0.20, blocksPerSec: 800, evictionsTracked: false, turnoversPerHour: null, bgwriterTracked: false, haltShare: null));
@@ -812,7 +824,7 @@ public sealed class PgTargetKnobsTests
                 Assert.Equal(PgTargetFactKeys.ConfigMaxWalSize, story.GetProperty("leaf_fact").GetProperty("key").GetString());
 
                 var advice = story.GetProperty("advice");
-                Assert.Equal("Checkpoints are being forced by WAL volume: 240 of 240 checkpoints (100 %) were requested, not timed", advice.GetProperty("headline").GetString());
+                Assert.Contains("240 of 240 checkpoints (100 %)", advice.GetProperty("headline").GetString()!, StringComparison.Ordinal);
                 var investigation = advice.GetProperty("investigation").GetString()!;
                 Assert.Contains("240 requested", investigation, StringComparison.Ordinal);
                 Assert.Contains("0 timed", investigation, StringComparison.Ordinal);
@@ -870,6 +882,13 @@ public sealed class PgTargetKnobsTests
                    and nothing from pg_buffer (flat counters). */
                 Assert.Equal(14, doc.RootElement.GetProperty("total_facts").GetInt32());
             }
+
+            /* 1 MB of WAL a minute fits in 1 GB and every checkpoint is timed, so the default needs no advisory. */
+            for (var minute = 0; minute <= 4 * 60 + 1; minute++)
+                await PlantWriteStatsAsync(connection, QuietServerId, QuietServerName, windowStart.AddMinutes(minute - 1),
+                    requested: 10, timed: 500 + minute / 5, walBytes: 1_000_000_000_000L + minute * 1024L * 1024, ct);
+            using (var doc = JsonDocument.Parse(await DarlingMcpTools.AnalyzeServer(service, postgres, QuietServerName, 4, as_of: asOf)))
+                Assert.Equal(PgTargetFactKeys.ConfigSharedBuffers, Assert.Single(doc.RootElement.GetProperty("findings").EnumerateArray()).GetProperty("root_fact").GetProperty("key").GetString());
 
             bodySucceeded = true;
         }

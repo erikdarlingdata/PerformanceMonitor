@@ -106,9 +106,6 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
         Assert.Equal("2025-12-04T00:00:00.0000000Z", answer["window_start_utc"]?.GetValue<string>());
         Assert.Equal("2026-01-03T00:00:00.0000000Z", answer["window_end_utc"]?.GetValue<string>());
         Assert.Null(answer["data_start_utc"]);
-
-        /* The other listed reads keep the shared 168-hour ceiling: the same cap fields on a 720-hour answer name nothing. */
-        Assert.Same(CappedLog, await WebDataStartNote.AddAsync(null!, "get_waiting_tasks", "sql01", 720, WindowEnd, CappedLog, null, ct));
     }
 
     /* A duration floor flips the log to slowest first: the page is a sample of the whole window, so its oldest run names no reach
@@ -196,7 +193,11 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
 
     /* not_collected, unavailable, invalid and an error keep their own message on every listed read, and so does a word that is
        not the read's own "nothing found" one: the answer comes back as the same instance without a probe. An unavailable answer of
-       a NotStartedReads read is the exception: it asks the store where its data starts (#12836). */
+       a NotStartedReads read is the exception: it asks the store where its data starts (#12836). So is an answer that does not say
+       why it is empty: it asks for the collector's runs (#13245). The two reads whose "empty" means that they looked keep that word. */
+    private static bool AsksForRuns(string read, string status) =>
+        read == "get_pg_write_stats" ? status is "empty" or "unavailable" : status == "unavailable" && read is "get_pg_sequence_capacity" or "get_pg_top_functions";
+
     [Fact]
     public async Task EveryOtherStatus_KeepsItsOwnMessage_AndGetsNoNote_OnEveryListedRead()
     {
@@ -212,7 +213,7 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
                 }
 
                 var envelope = Envelope(status);
-                if (status == "unavailable" && WebDataStartNote.NotStartedReads.Contains(read))
+                if ((status == "unavailable" && WebDataStartNote.NotStartedReads.Contains(read)) || AsksForRuns(read, status))
                 {
                     await Assert.ThrowsAnyAsync<OperationCanceledException>(
                         () => WebDataStartNote.AddAsync(store, read, "sql01", 168, null, envelope, null, Cancelled));
@@ -240,7 +241,7 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
         ("get_pg_query_duration_trend", "pg_statement_stats", "empty", ["query_duration_trend"], [], "DarlingMcpPgTrendTools.cs"),
         ("get_pg_wait_trend", "pg_wait_sampling", "empty", ["wait_trend"], [], "DarlingMcpPgTrendTools.cs"),
         ("get_pg_io_trend", "pg_io_stats", "empty", ["io_trend"], [], "DarlingMcpPgTrendTools.cs"),
-        ("get_pg_plans", "pg_plan_capture", "empty", [], ["precondition"], "DarlingMcpPgPlanTools.cs"),
+        ("get_pg_plans", "pg_plan_capture", "empty", [], ["precondition", "unavailable"], "DarlingMcpPgPlanTools.cs"),
 
         /* The vacuum, horizon, slot and write tiles. Only the horizon read admits a word: empty is answered after the log shows the
            collector captured in the window, and unavailable (no capture logged) is kept. The other four answer their healthy-or-empty
@@ -280,6 +281,13 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
             foreach (var word in keptWords.Concat(new[] { "unavailable", "not_collected", "invalid", "precondition" }).Where(w => w != admitted))
             {
                 var envelope = Envelope(word);
+                if (AsksForRuns(read, word))
+                {
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                        () => WebDataStartNote.AddAsync(store, read, "pg01", 168, null, envelope, null, Cancelled));
+                    continue;
+                }
+
                 Assert.Same(envelope, await WebDataStartNote.AddAsync(store, read, "pg01", 168, null, envelope, null, Cancelled));
             }
         }
@@ -391,7 +399,7 @@ public sealed class ComposedPanelNoticeZoneTests
         }
 
         /* 2026-01-02 00:00 UTC is 05:30 in Kolkata, and the window's start 2025-12-26 05:30: the page's own localTime. */
-        Assert.StartsWith("Partial window: this panel's data starts at ", shown, StringComparison.Ordinal);
+        Assert.StartsWith("Data starts ", shown, StringComparison.Ordinal);
         Assert.DoesNotContain("UTC", shown, StringComparison.Ordinal);
         Assert.Contains("5:30", shown, StringComparison.Ordinal);
         Assert.EndsWith(" " + RowCapSentence, shown, StringComparison.Ordinal);

@@ -120,7 +120,7 @@ SELECT
         }
     }
 
-    /// <summary>The tables, created empty (v95).</summary>
+    /// <summary>The tables, created empty (v95, <c>text_hash</c> of the statements v99).</summary>
     internal static IEnumerable<string> TableStatements()
     {
         yield return @"CREATE TABLE IF NOT EXISTS object_usage_day_catalog (
@@ -139,7 +139,8 @@ SELECT
     database_name VARCHAR NOT NULL,
     query_id BIGINT,
     executions BIGINT,
-    last_execution_time TIMESTAMP
+    last_execution_time TIMESTAMP,
+    text_hash UBIGINT
 )";
         yield return @"CREATE TABLE IF NOT EXISTS object_usage_day_modules (
     server_id INTEGER NOT NULL,
@@ -161,6 +162,82 @@ SELECT
     query_text VARCHAR NOT NULL
 )";
     }
+
+    /// <summary>Gives the statements table its <c>text_hash</c> column (v99, #14155) and fills it. The caller holds the write lock.</summary>
+    internal static void AddTextHashes(DuckDBConnection connection, DateTime nowUtc)
+    {
+        Execute(connection, $"ALTER TABLE {StatementsTable} ADD COLUMN IF NOT EXISTS text_hash UBIGINT");
+        FillTextHashes(connection, nowUtc);
+    }
+
+    /// <summary>Fills the hashes of sums restored from a copy. The restored catalog vouches for days without a hash until then, so a failure
+    /// empties it before it throws: the days are read from their rows (#14155).</summary>
+    internal static void FillRestoredTextHashes(DuckDBConnection connection, DateTime nowUtc)
+    {
+        try
+        {
+            FillTextHashes(connection, nowUtc);
+        }
+        catch
+        {
+            Execute(connection, $"DELETE FROM {CatalogTable}");
+            throw;
+        }
+    }
+
+    /// <summary>Fills the hash of the sums stored without one from the day's texts. A day where such an id has several texts, a NULL one
+    /// counted, leaves the sums and is read from its rows until a pass builds it again. The next pass then writes the kept rows again, so the
+    /// removed blocks are freed. Changes nothing when every day has its hashes (#14155).</summary>
+    private static void FillTextHashes(DuckDBConnection connection, DateTime nowUtc)
+    {
+        InTransactionDo(connection, () =>
+        {
+            Execute(connection, UnhashedTextsSql);
+            foreach (var table in new[] { CatalogTable, StatementsTable, ModulesTable, TextsTable })
+            {
+                Execute(connection, $@"
+DELETE FROM {table} AS s
+USING (SELECT DISTINCT server_id, day FROM object_usage_unhashed_texts WHERE texts > 1) AS u
+WHERE s.server_id = u.server_id
+AND   s.day = u.day");
+            }
+
+            if (Scalar(connection, "SELECT count(*) FROM object_usage_unhashed_texts WHERE texts > 1") > 0)
+            {
+                MarkRewriteOwed(connection, nowUtc);
+            }
+
+            Execute(connection, @"
+UPDATE object_usage_day_statements AS s
+SET text_hash = u.text_hash
+FROM object_usage_unhashed_texts AS u
+WHERE s.server_id = u.server_id
+AND   s.day = u.day
+AND   s.database_name = u.database_name
+AND   s.query_id IS NOT DISTINCT FROM u.query_id");
+            Execute(connection, "DROP TABLE object_usage_unhashed_texts");
+        });
+    }
+
+    /* An id with a text always has a hash on one of its rows when its day was built with the column. hash(NULL) is a value, so only a hash
+       that the text dimension holds is a text. */
+    private const string UnhashedTextsSql = @"
+CREATE OR REPLACE TEMP TABLE object_usage_unhashed_texts AS
+SELECT t.server_id, t.day, t.database_name, t.query_id, count(*) AS texts, max(d.text_hash) AS text_hash
+FROM object_usage_day_texts AS t
+LEFT JOIN object_usage_text_dim AS d ON d.text_hash = t.text_hash
+WHERE NOT EXISTS
+(
+    SELECT 1
+    FROM object_usage_day_statements AS s
+    WHERE s.server_id = t.server_id
+    AND   s.day = t.day
+    AND   s.database_name = t.database_name
+    AND   s.query_id IS NOT DISTINCT FROM t.query_id
+    AND   s.text_hash IS NOT NULL
+)
+GROUP BY t.server_id, t.day, t.database_name, t.query_id
+HAVING count(d.text_hash) > 0";
 
     /* The rows a day owns: the interval starts on the day, and the row passes the floor every window that holds the whole day passes. */
     private const string DayRows = @"
@@ -408,8 +485,8 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
             return result;
         }
 
-        /// <summary>The store's archive view generation, which any archive view change moves, a hot store reset among them. Read inside a hold, so no change runs while it is read.</summary>
-        internal long ArchiveViewGeneration => duckDb.ArchiveViewGeneration;
+        /// <summary>The rows number of <c>query_store_stats</c>, which an export, an import or a hot store reset moves and a merge of its files does not (#13953). Read before the rows it tags, or inside a hold.</summary>
+        internal long RowsGeneration => duckDb.ArchiveRowsGeneration("query_store_stats");
 
         internal void ReportLongest()
         {
@@ -423,9 +500,9 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// <summary>What a server's old rows (the days before the recent ones) counted at a pass: a change means a day of them may have changed.</summary>
     private readonly record struct Watermark(long Rows, long? MaxCollectionId);
 
-    /// <summary>A server's old-days watermark at its last pass, the pass's day range and archive view generation, and the old days that pass found due
+    /// <summary>A server's old-days watermark at its last pass, the pass's day range and archive rows generation, and the old days that pass found due
     /// and left unbuilt (#12516). While all four match the next pass, the due scan reads only the recent days and takes those days as due, so a backfill
-    /// does not rescan from the floor. A new day range (the day rolled over) or a moved generation (the archive or a reset moved rows) drops it.</summary>
+    /// does not rescan from the floor. A new day range (the day rolled over) or a moved generation (Query Store rows entered or left the archive) drops it.</summary>
     private sealed record Resume(Watermark Mark, DateTime Floor, DateTime RecentFrom, long Generation, List<(DateTime Day, long Rows)> UnbuiltDays);
 
     /// <summary>The resume point each store's builder keeps per server.</summary>
@@ -629,18 +706,16 @@ AND   c.day < CAST($3 AS DATE)";
         var floor = FirstKeptDay(nowUtc);
         var recentFrom = DateTime.SpecifyKind(today.AddDays(-RecentDays), DateTimeKind.Unspecified);
         var marks = s_marks.GetOrCreateValue(duckDb);
-        var generation = duckDb.ArchiveViewGeneration;
+        var generation = holds.RowsGeneration;
         var boundState = s_bound.GetOrCreateValue(duckDb);
         SyncAsked(holds, duckDb, boundState, logger, nowUtc);
 
-        var serverIds = holds.Run<List<int>?>("server list", connection =>
-            Scalar(connection, TablesPresentSql) == AllTables.Length
-                ? ReadInts(connection, "SELECT DISTINCT server_id FROM v_query_store_stats WHERE collection_time >= $1 - INTERVAL '1 day'", floor)
-                : null);
-        if (serverIds is null)
+        if (holds.Run("tables", connection => Scalar(connection, TablesPresentSql)) != AllTables.Length)
         {
             return 0;
         }
+
+        var serverIds = ReadServerIds(holds, floor.AddDays(-1), today);
 
         /* A removal commits before its rewrite, so an unfinished rewrite runs again, an hour after a failure, before any other removal (#12815). */
         var rewriteRetried = false;
@@ -651,7 +726,7 @@ AND   c.day < CAST($3 AS DATE)";
             rewriteRetried = true;
         }
 
-        /* A server's old days are fingerprinted from the floor unless its watermark, day range and archive generation match its last pass. */
+        /* A server's old days are fingerprinted from the floor unless its watermark, day range and archived rows' number match its last pass. */
         var due = new List<(int ServerId, DateTime Day, long Rows)>();
         var marksRead = new Dictionary<int, Watermark>();
         foreach (var serverId in serverIds)
@@ -1006,10 +1081,32 @@ AND   c.day < CAST($3 AS DATE)";
         return built;
     }
 
+    /// <summary>The days of <c>collection_time</c> one hold of the server list reads (#14023).</summary>
+    internal const int ServerListSliceDays = 31;
+
+    /// <summary>The servers with Query Store rows from <paramref name="from"/> on, read in slices of <see cref="ServerListSliceDays"/>, each its own
+    /// hold (#14023). A row keeps its collection time when it goes to the archive, so one slice reads it whichever side holds it, and a server
+    /// found twice counts once. The last slice has no upper bound.</summary>
+    private static List<int> ReadServerIds(PassHolds holds, DateTime from, DateTime today)
+    {
+        const string Sql = "SELECT DISTINCT server_id FROM v_query_store_stats WHERE collection_time >= $1";
+        var found = new SortedSet<int>();
+        var start = from;
+        for (var end = start.AddDays(ServerListSliceDays); end < today; end = start.AddDays(ServerListSliceDays))
+        {
+            var (sliceStart, sliceEnd) = (start, end);
+            found.UnionWith(holds.Run("server list older", connection => ReadInts(connection, Sql + " AND collection_time < $2", sliceStart, sliceEnd)));
+            start = end;
+        }
+
+        found.UnionWith(holds.Run("server list", connection => ReadInts(connection, Sql, start)));
+        return [.. found];
+    }
+
     /// <summary>
-    /// Builds one day's sums in slices, each its own read-lock hold and transaction (#12495): clear the day and fingerprint its rows, the
-    /// statements, the modules, the texts, and last the catalog row. The row is written only if the rows still match the first slice's
-    /// fingerprint and no archive view change (a hot store reset among them) ran since it (#12496), else the day stays unbuilt (false) and is read from its rows.
+    /// Builds one day's sums in slices, each its own read-lock hold and transaction (#12495): clear the day, fingerprint its rows, look for an
+    /// interval on two days (#14023), the statements, the modules, the texts, and last the catalog row. The row is written only if the rows still match the first slice's
+    /// fingerprint and no archived rows came or went (a hot store reset among them) since it (#12496, #13953), else the day stays unbuilt (false) and is read from its rows.
     /// </summary>
     private static bool BuildDay(PassHolds holds, int serverId, DateTime dayStart)
     {
@@ -1017,12 +1114,20 @@ AND   c.day < CAST($3 AS DATE)";
         var usable = false;
         var fingerprint = "";
         var generation = 0L;
+        holds.Run("day clear", connection => InTransactionDo(connection, () => ClearDay(connection, serverId, dayStart)));
         holds.Run("day prepare", connection =>
         {
-            generation = holds.ArchiveViewGeneration;
-            (usable, fingerprint) = PrepareDay(connection, serverId, dayStart, dayEnd);
+            generation = holds.RowsGeneration;
+            (usable, fingerprint) = FingerprintDay(connection, serverId, dayStart, dayEnd);
             return 0;
         });
+
+        /* Rows that arrive or move to the archive after the fingerprint leave the day uncataloged, so this slice needs no check of its own. */
+        if (usable)
+        {
+            usable = holds.Run("day straddle", connection =>
+                Scalar(connection, StraddleSql, serverId, dayStart, dayEnd, dayStart.AddDays(-2), dayEnd.AddDays(2)) == 0);
+        }
 
         if (usable)
         {
@@ -1031,7 +1136,7 @@ AND   c.day < CAST($3 AS DATE)";
             holds.Run("day texts", connection => InTransactionDo(connection, () => InsertTexts(connection, serverId, dayStart, dayEnd)));
         }
 
-        return holds.Run("day catalog", connection => holds.ArchiveViewGeneration == generation
+        return holds.Run("day catalog", connection => holds.RowsGeneration == generation
             && InTransaction(connection, () => InsertCatalogRowIfUnchanged(connection, serverId, dayStart, dayEnd, usable, fingerprint)));
     }
 
@@ -1059,38 +1164,47 @@ AND   c.day < CAST($3 AS DATE)";
             return 0;
         });
 
-    /// <summary>The first slice of a day: clears what the day held, tells whether its rows can be summed, and fingerprints them.</summary>
-    private static (bool Usable, string Fingerprint) PrepareDay(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd) =>
-        InTransaction(connection, () =>
+    /// <summary>Removes the day's catalog row and sums. The caller holds the read lock and a transaction.</summary>
+    private static void ClearDay(DuckDBConnection connection, int serverId, DateTime dayStart)
+    {
+        foreach (var table in new[] { CatalogTable, StatementsTable, ModulesTable, TextsTable })
         {
-            foreach (var table in new[] { CatalogTable, StatementsTable, ModulesTable, TextsTable })
-            {
-                Execute(connection, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", serverId, dayStart);
-            }
+            Execute(connection, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", serverId, dayStart);
+        }
+    }
 
-            var straddle = Scalar(connection, StraddleSql, serverId, dayStart, dayEnd, dayStart.AddDays(-2), dayEnd.AddDays(2));
+    /// <summary>The day's fingerprint, and whether every row has an interval start. A row without one is placed by its collection time, so a
+    /// later snapshot of its interval can land on the next day.</summary>
+    private static (bool Usable, string Fingerprint) FingerprintDay(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = FingerprintTextSql;
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = dayStart });
+        command.Parameters.Add(new DuckDBParameter { Value = dayEnd });
+        using var reader = command.ExecuteReader();
+        reader.Read();
+        return (Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture) == 0, reader.GetString(0));
+    }
 
-            /* A row with no interval start is placed by its collection time, so a later snapshot of its interval can land on the next day. */
-            var nullStarts = Scalar(connection, "SELECT count(*) " + DayRows + "\nAND   interval_start_time_utc IS NULL", serverId, dayStart, dayEnd);
-            var usable = straddle == 0 && nullStarts == 0;
-            return (usable, ScalarText(connection, FingerprintTextSql, serverId, dayStart, dayEnd));
-        });
-
+    /* An interval counts for the newest text it was stored with, as in ObjectUsageStatementsSql: arg_max skips a NULL hash (#14155). */
     private static void InsertStatements(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd) =>
         Execute(connection, @"
-INSERT INTO object_usage_day_statements
+INSERT INTO object_usage_day_statements (server_id, day, database_name, query_id, executions, last_execution_time, text_hash)
 SELECT $1, CAST($2 AS DATE), database_name, query_id,
        CAST(SUM(struct_extract(newest, 'execution_count')) AS BIGINT),
-       MAX(struct_extract(newest, 'last_execution_time'))
+       MAX(struct_extract(newest, 'last_execution_time')),
+       text_hash
 FROM
 (
     SELECT database_name, query_id,
+           arg_max(CASE WHEN query_text IS NOT NULL THEN hash(query_text) END, (collection_time, COALESCE(execution_count, -1))) AS text_hash,
            arg_max(struct_pack(execution_count := execution_count, last_execution_time := last_execution_time), (collection_time, COALESCE(execution_count, -1))) AS newest
     " + DayRows + @"
     AND   database_name IS NOT NULL
     GROUP BY " + IntervalKey + @"
 )
-GROUP BY database_name, query_id", serverId, dayStart, dayEnd);
+GROUP BY database_name, query_id, text_hash", serverId, dayStart, dayEnd);
 
     private static void InsertModules(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd) =>
         Execute(connection, @"
@@ -1114,18 +1228,18 @@ GROUP BY database_name, struct_extract(newest, 'module_name')", serverId, daySta
     {
         Execute(connection, @"
 CREATE OR REPLACE TEMP TABLE object_usage_day_text_stage AS
-SELECT database_name, query_id, hash(query_text) AS text_hash, any_value(query_text) AS query_text
+SELECT database_name, query_id, hash(query_text) AS text_hash, query_text
 " + DayRows + @"
 AND   database_name IS NOT NULL
-GROUP BY database_name, query_id, hash(query_text)", serverId, dayStart, dayEnd);
+GROUP BY database_name, query_id, query_text", serverId, dayStart, dayEnd);
         Execute(connection, @"
 INSERT INTO object_usage_text_dim
-SELECT s.text_hash, any_value(s.query_text)
+SELECT s.text_hash, s.query_text
 FROM object_usage_day_text_stage AS s
 WHERE s.text_hash IS NOT NULL
 AND   s.query_text IS NOT NULL
 AND   NOT EXISTS (SELECT 1 FROM object_usage_text_dim AS d WHERE d.text_hash = s.text_hash)
-GROUP BY s.text_hash");
+GROUP BY s.text_hash, s.query_text");
         Execute(connection, "INSERT INTO object_usage_day_texts SELECT $1, CAST($2 AS DATE), database_name, query_id, text_hash FROM object_usage_day_text_stage", serverId, dayStart);
         Execute(connection, "DROP TABLE object_usage_day_text_stage");
     }
@@ -1133,7 +1247,7 @@ GROUP BY s.text_hash");
     /* The rows' fingerprint as one text, so the catalog slice can tell whether the day's rows moved since the first slice. */
     private const string FingerprintExpression = @"concat(count(*), '|', COALESCE(CAST(max(collection_id) AS VARCHAR), ''), '|', COALESCE(CAST(sum(execution_count) AS VARCHAR), ''), '|', COALESCE(CAST(min(collection_time) AS VARCHAR), ''), '|', COALESCE(CAST(max(collection_time) AS VARCHAR), ''))";
 
-    private const string FingerprintTextSql = "SELECT " + FingerprintExpression + DayRows;
+    private const string FingerprintTextSql = "SELECT " + FingerprintExpression + ", count(*) FILTER (WHERE interval_start_time_utc IS NULL)" + DayRows;
 
     /// <summary>The last slice of a day: catalogs it when its rows still have the fingerprint of the first slice, and tells whether it did.</summary>
     private static bool InsertCatalogRowIfUnchanged(
@@ -1158,11 +1272,7 @@ AND    " + FingerprintExpression + " = $5", serverId, dayStart, dayEnd, usable, 
         Execute(connection, "BEGIN TRANSACTION");
         try
         {
-            foreach (var table in new[] { CatalogTable, StatementsTable, ModulesTable, TextsTable })
-            {
-                Execute(connection, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", serverId, dayStart);
-            }
-
+            ClearDay(connection, serverId, dayStart);
             InsertCatalogRow(connection, serverId, dayStart, dayEnd, usable: false);
             Execute(connection, "COMMIT");
         }
@@ -1241,7 +1351,7 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = e
         }
     }
 
-    /// <summary>Stores that the sums are owed a rewrite. The caller holds the read lock and the removal's transaction.</summary>
+    /// <summary>Stores that the sums are owed a rewrite. The caller holds the store's lock and the removal's transaction.</summary>
     private static void MarkRewriteOwed(DuckDBConnection connection, DateTime nowUtc)
     {
         var at = DateTime.SpecifyKind(nowUtc, DateTimeKind.Unspecified);
@@ -1382,18 +1492,6 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = e
         }
 
         return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
-    }
-
-    private static string ScalarText(DuckDBConnection connection, string sql, params object[] parameters)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        foreach (var value in parameters)
-        {
-            command.Parameters.Add(new DuckDBParameter { Value = value });
-        }
-
-        return Convert.ToString(command.ExecuteScalar(), CultureInfo.InvariantCulture) ?? "";
     }
 
     private static void Execute(DuckDBConnection connection, string sql, params object[] parameters)

@@ -59,6 +59,18 @@ public sealed class BlockedProcessThresholdBootstrapTests
 
     private static Batch Throws(Exception ex) => new(_ => Task.FromException<int>(ex));
 
+    /// <summary>#13192: Google Cloud SQL always refuses the change, so the batch is never sent there.</summary>
+    [Fact]
+    public async Task OnCloudSql_NothingIsSent()
+    {
+        var batch = Throws(Refusal());
+
+        var result = await new BlockedProcessThresholdBootstrap().RunAsync(1, Settings, batch.SendAsync, Numbers, isCloudSql: true);
+
+        Assert.Equal(0, batch.Sent);
+        Assert.Null(result.Refusal);
+    }
+
     [Fact]
     public async Task A_refusing_server_is_asked_and_reported_once()
     {

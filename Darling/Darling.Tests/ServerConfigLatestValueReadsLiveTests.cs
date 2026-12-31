@@ -171,6 +171,7 @@ VALUES
             cmd.Parameters.AddWithValue(ServerId);
             cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, s_t1);
             cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, windowEnd);
+            cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = DBNull.Value });
             await using var reader = await cmd.ExecuteReaderAsync(ct);
             Assert.True(await reader.ReadAsync(ct));
             return Convert.ToInt64(reader.GetValue(reader.GetOrdinal("high_dop_queries")), CultureInfo.InvariantCulture);

@@ -88,19 +88,7 @@ public class FileGrowthRiseUnitCensusTests
             };
         }
 
-        /* The alert's threshold line: rate, unit, the window it was averaged over, and the bar in megabytes
-           that rate amounts to inside it. The old "rise ≥ N MB or" is gone. Since #5910 the engine reads the
-           lookback through the threshold overrides, so the line names the resolved local, not the setting. */
-        yield return new object[]
-        {
-            "PerformanceMonitor.Alerting/AlertEngine.cs",
-            new[]
-            {
-                "{AlertContextBuilders.FileGrowthRiseUnit} averaged over {fileGrowthLookback} min",
-                "MB in the window)",
-            },
-            new[] { "rise ≥ {_settings.FileGrowthRiseMb} MB or" },
-        };
+        /* AlertEngineTests reads the alert's threshold line from a fired alert. */
 
         /* The card's Growth field — the rate the operator compares against the threshold line. */
         yield return new object[]
@@ -152,13 +140,13 @@ public class FileGrowthRiseUnitCensusTests
     }
 
     /// <summary>The roster above is the population; this is the floor under it, so a roster edited down to
-    /// nothing cannot read as clean. Eight rows: two XAML, two code-behinds, engine, builder, two MCP files — counted here rather than trusted.</summary>
+    /// nothing cannot read as clean. Seven rows: two XAML, two code-behinds, builder, two MCP files — counted here rather than trusted.</summary>
     [Fact]
     public void TheRoster_CoversBothSkusAndTheSharedLibrary()
     {
         var paths = Surfaces().Select(row => (string)row[0]).ToList();
 
-        Assert.Equal(8, paths.Count);
+        Assert.Equal(7, paths.Count);
         Assert.Equal(paths.Count, paths.Distinct(StringComparer.Ordinal).Count());
         Assert.Contains(paths, p => p.StartsWith("Lite/", StringComparison.Ordinal));
         Assert.Contains(paths, p => p.StartsWith("Darling/", StringComparison.Ordinal));

@@ -82,7 +82,6 @@ public sealed class DatabaseFilterTests
     [InlineData(nameof(ViewerDataService.DmvBlockingSnapshotsSql), "database_name", 4)]
     [InlineData(nameof(ViewerDataService.BlockingSlicerSql), "database_name", 4)]
     [InlineData(nameof(ViewerDataService.BlockingTrendSql), "database_name", 4)]
-    [InlineData(nameof(ViewerDataService.BlockedSessionTrendSql), "database_name", 4)]
     // Config + config changes: server_id only ($1) → $2; config changes ($1-$2) → $3.
     [InlineData(nameof(ViewerDataService.DatabaseConfigSql), "database_name", 2)]
     [InlineData(nameof(ViewerDataService.DatabaseScopedConfigSql), "database_name", 2)]

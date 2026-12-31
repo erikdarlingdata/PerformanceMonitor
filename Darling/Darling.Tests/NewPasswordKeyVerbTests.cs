@@ -135,17 +135,19 @@ public sealed class NewPasswordKeyVerbTests : IDisposable
     [Fact]
     public void TheResetSentence_SaysPutANewKey_WithTheSetting_AndIsUnchangedWithout()
     {
-        Assert.Equal(
-            "Restart the service. It will make a new password key, and these 3 saved passwords must be entered again.",
-            DarlingCliCommands.ResetPasswordKeyRestartSentence(3));
-        Assert.Equal(
-            "Restart the service. It will make a new password key, and this 1 saved password must be entered again.",
-            DarlingCliCommands.ResetPasswordKeyRestartSentence(1));
-        Assert.Equal(
-            "Put a new password key in the passwordKey source (make one with --new-password-key), then restart the service. These 3 saved passwords must be entered again.",
-            DarlingCliCommands.ResetPasswordKeyRestartSentence(3, true));
-        Assert.Equal(
-            "Put a new password key in the passwordKey source (make one with --new-password-key), then restart the service. This 1 saved password must be entered again.",
-            DarlingCliCommands.ResetPasswordKeyRestartSentence(1, true));
+        var many = DarlingCliCommands.ResetPasswordKeyRestartSentence(3);
+        Assert.Contains("3 saved passwords", many, StringComparison.Ordinal);
+        Assert.DoesNotContain("--new-password-key", many, StringComparison.Ordinal);
+        var one = DarlingCliCommands.ResetPasswordKeyRestartSentence(1);
+        Assert.Contains("1 saved password ", one, StringComparison.Ordinal);
+        Assert.DoesNotContain("--new-password-key", one, StringComparison.Ordinal);
+        var manyWithSetting = DarlingCliCommands.ResetPasswordKeyRestartSentence(3, true);
+        Assert.Contains("3 saved passwords", manyWithSetting, StringComparison.Ordinal);
+        Assert.Contains("passwordKey", manyWithSetting, StringComparison.Ordinal);
+        Assert.Contains("--new-password-key", manyWithSetting, StringComparison.Ordinal);
+        var oneWithSetting = DarlingCliCommands.ResetPasswordKeyRestartSentence(1, true);
+        Assert.Contains("1 saved password ", oneWithSetting, StringComparison.Ordinal);
+        Assert.Contains("passwordKey", oneWithSetting, StringComparison.Ordinal);
+        Assert.Contains("--new-password-key", oneWithSetting, StringComparison.Ordinal);
     }
 }

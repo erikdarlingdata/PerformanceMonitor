@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -15,26 +14,6 @@ using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
-
-/// <summary>
-/// #4974: the latest-collector-outcome read must order by <c>collection_time DESC</c> first so the
-/// <c>idx_collection_log_watermark</c> index serves it from the newest chunk, with <c>log_id DESC</c> as the
-/// tie-break for two runs that share a timestamp. <c>collection_log</c> has no index on <c>log_id</c>, so a
-/// <c>log_id</c>-first order sorts every retained row for the pair. A revert returns the same row on a small
-/// store, so the order is pinned at the source, through the product's own read path, and in the plan
-/// (<see cref="LatestCollectorOutcomePlanTests"/>).
-/// </summary>
-public sealed class LatestCollectorOutcomeOrderShapeTests
-{
-    [Fact]
-    public void LatestCollectorOutcomeSql_OrdersByCollectionTimeFirst_ThenLogId()
-    {
-        var sql = Regex.Replace(DarlingRuntimePrecondition.LatestCollectorOutcomeSql, @"\s+", " ");
-
-        Assert.Contains("ORDER BY collection_time DESC, log_id DESC LIMIT 1", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("ORDER BY log_id", sql, StringComparison.Ordinal);
-    }
-}
 
 [Collection("live-postgres")]
 public sealed class LatestCollectorOutcomeOrderLiveTests

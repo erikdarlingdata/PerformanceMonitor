@@ -19,7 +19,7 @@ public partial class LocalDataService
     /// <summary>#7174: the Database Sizes rows for <paramref name="databaseNames"/> (null or empty = every database), each with its
     /// <see cref="DatabaseSizeRow.MonthlyCostShare"/>, its share of the SERVER's allocated size times the monthly cost. The total comes from
     /// the unfiltered snapshot, because dividing by the filtered total would make one picked database cost 100% of the server. A file with no
-    /// allocated size takes no share, and no cost (0 or less) leaves every share 0. The snapshot is resolved ONCE and both reads use it, so a
+    /// allocated size takes no share, and no cost (0 or less) leaves every share null. The snapshot is resolved ONCE and both reads use it, so a
     /// size collection landing between them cannot split a share across two snapshots. <paramref name="betweenReads"/> is a test seam that
     /// runs after the rows are read and before the server total.</summary>
     public async Task<List<DatabaseSizeRow>> GetDatabaseSizeLatestWithCostShareAsync(
@@ -39,7 +39,7 @@ public partial class LocalDataService
         if (totalMb > 0m)
         {
             foreach (var d in rows)
-                d.MonthlyCostShare = ((d.TotalSizeMb ?? 0m) / totalMb) * monthlyCostUsd;
+                d.MonthlyCostShare = d.TotalSizeMb / totalMb * monthlyCostUsd;
         }
         return rows;
     }

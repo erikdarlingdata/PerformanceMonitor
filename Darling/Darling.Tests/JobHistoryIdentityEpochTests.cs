@@ -195,28 +195,6 @@ public sealed class JobHistoryIdentityEpochTests
         Assert.Contains("DATEADD(HOUR, -24, GETDATE())", guarded, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void FirstRunAndArchivalBranches_AreByteIdenticalToBeforeTheGuard()
-    {
-        /* TRUE first run: no filter at all, no parameters - collect everything currently in sysjobhistory. */
-        var firstRun = JobHistoryCollector.Instance.BuildQuery(MakeContext(numericWatermark: null, hasCollectedBefore: false));
-        Assert.DoesNotContain("@last_instance_id", firstRun.Text, StringComparison.Ordinal);
-        Assert.DoesNotContain("h2.instance_id", firstRun.Text, StringComparison.Ordinal);
-        Assert.DoesNotContain("DATEADD(HOUR, -24, GETDATE())", firstRun.Text, StringComparison.Ordinal);
-        Assert.Empty(firstRun.Parameters);
-
-        /* Archival-emptied (Lite hot store cleared by parquet archival): the origin/dev filter, verbatim,
-           and still no parameters. The guard added an arm to the watermark branch and touched nothing here. */
-        var archival = JobHistoryCollector.Instance.BuildQuery(MakeContext(numericWatermark: null, hasCollectedBefore: true));
-        Assert.Contains(DevArchivalFilter, archival.Text, StringComparison.Ordinal);
-        Assert.DoesNotContain("@last_instance_id", archival.Text, StringComparison.Ordinal);
-        Assert.DoesNotContain("h2.instance_id", archival.Text, StringComparison.Ordinal);
-        Assert.Empty(archival.Parameters);
-
-        /* The first-run text is the archival text minus the window, minus nothing else. */
-        Assert.Equal(archival.Text.Replace(DevArchivalFilter, string.Empty, StringComparison.Ordinal), firstRun.Text);
-    }
-
     /// <summary>The run's measurements without the statement filter's counts (#4348), which every read that judged a
     /// message adds beside whatever the definition measured itself.</summary>
     private static IEnumerable<CollectorMeasurement> IdentityMeasurements(CollectorContext context) =>

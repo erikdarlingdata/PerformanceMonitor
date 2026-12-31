@@ -80,6 +80,10 @@ internal static class FleetSweepsRows
         node is JsonObject o && o[key] is JsonValue v && v.GetValueKind() == System.Text.Json.JsonValueKind.Number
             && long.TryParse(v.ToJsonString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : 0;
 
+    private static int? ServerId(JsonObject node) => node["server_id"] is JsonValue ? (int)Int(node, "server_id") : null;
+
+    private static string Label(SharedServerNames? names, int? serverId, string name) => names?.LabelOf(serverId, name) ?? name;
+
     internal static bool Bool(JsonNode? node, string key, bool whenAbsent) =>
         node is JsonObject o && o[key] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : whenAbsent;
 
@@ -94,6 +98,10 @@ internal static class FleetSweepsRows
     /// <summary>An ISO instant (as the builders write them) as fleet-wide text, labelled with its zone; empty when it is not one.
     /// A sweep belongs to the whole fleet and no server, so it never takes the active server tab's clock: Local mode reads this
     /// machine's zone and every other mode reads UTC (<see cref="ViewerTimeHelper.FormatFleetWide(DateTime, string)"/>).</summary>
+    /// <summary>#12805: a stored reason carries round-trip UTC times. On screen they read like the tab's other times.</summary>
+    internal static string LocalTimes(string text) =>
+        System.Text.RegularExpressions.Regex.Replace(text, @"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)", m => Local(m.Value));
+
     internal static string Local(string iso) => Local(iso, ViewerTimeHelper.CurrentDisplayMode);
 
     /// <summary><see cref="Local(string)"/> for an explicit display mode.</summary>
@@ -118,7 +126,7 @@ internal static class FleetSweepsRows
             var watch = Obj(report["watch"]);
             var flags = new List<string>();
             if (!Bool(s, "instruments_alive", true)) flags.Add("INSTRUMENTS DEAD");
-            if (!Bool(s, "alerts_enabled", true)) flags.Add("MUTED");
+            if (!Bool(s, "alerts_enabled", true)) flags.Add("Muted");
             var opened = Count(watch["opened"]);
             var closed = Count(watch["closed"]);
             var watchText = string.Join(" ", new[] { opened > 0 ? $"+{opened} watch" : "", closed > 0 ? $"−{closed} watch" : "" }.Where(t => t.Length > 0));
@@ -140,32 +148,39 @@ internal static class FleetSweepsRows
     }
 
     /// <summary>The per-server verdict rows (previous band beside band, the reason for each).</summary>
-    internal static List<FleetSweepVerdictRow> Verdicts(JsonObject detail) =>
+    internal static List<FleetSweepVerdictRow> Verdicts(JsonObject detail, SharedServerNames? names = null) =>
         Objects(detail["verdicts"])
             .Select(v => new FleetSweepVerdictRow(
-                Str(v, "server"),
+                Label(names, ServerId(v), Str(v, "server")),
                 Str(v, "previous_band") is { Length: > 0 } p ? p : "—",
                 Str(v, "band"),
-                Str(v, "reason") is { Length: > 0 } r ? r : "—"))
+                Str(v, "reason") is { Length: > 0 } r ? LocalTimes(r) : "—"))
             .ToList();
 
     /// <summary>The would-have-paged ledger rows; null when the sweep carries no ledger (an alerts-on sweep: no check was made).</summary>
-    internal static List<FleetSweepWouldHavePagedRow>? WouldHavePaged(JsonObject detail) =>
+    internal static List<FleetSweepWouldHavePagedRow>? WouldHavePaged(JsonObject detail, SharedServerNames? names = null) =>
         detail["would_have_paged"] is JsonArray
             ? Objects(detail["would_have_paged"])
                 .Select(w => new FleetSweepWouldHavePagedRow(
-                    Str(w, "server") is { Length: > 0 } n ? n : "server " + Int(w, "server_id"),
+                    Str(w, "server") is { Length: > 0 } n ? Label(names, ServerId(w), n) : "server " + Int(w, "server_id"),
                     Str(w, "family"),
                     w["evidence"]?.ToJsonString() ?? ""))
                 .ToList()
             : null;
 
     /// <summary>The band transitions of the embedded report's <c>changes</c> block.</summary>
-    internal static List<FleetSweepTransitionRow> Transitions(JsonObject detail) =>
+    internal static List<FleetSweepTransitionRow> Transitions(JsonObject detail, SharedServerNames? names = null) =>
         Objects(Obj(Obj(detail["report"])["changes"])["band_transitions"])
             .Select(t => new FleetSweepTransitionRow(
-                Str(t, "server"), Str(t, "from"), Str(t, "to"), Str(t, "reason") is { Length: > 0 } r ? r : "—"))
+                Label(names, ServerId(t) ?? OnlyVerdictOf(detail, Str(t, "server")), Str(t, "server")), Str(t, "from"), Str(t, "to"), Str(t, "reason") is { Length: > 0 } r ? LocalTimes(r) : "—"))
             .ToList();
+
+    /// <summary>The id behind a transition that carries none: the sweep's one verdict of that name, null when none or several have it.</summary>
+    private static int? OnlyVerdictOf(JsonObject detail, string server)
+    {
+        var same = Objects(detail["verdicts"]).Where(v => string.Equals(Str(v, "server"), server, StringComparison.Ordinal)).Take(2).ToList();
+        return same.Count == 1 ? ServerId(same[0]) : null;
+    }
 
     /// <summary>The note under the changes grid: the web's three cases (first sweep, nothing changed) plus the new and departed server lines.</summary>
     internal static string ChangesNote(JsonObject detail)
@@ -177,7 +192,7 @@ internal static class FleetSweepsRows
         var departed = NameList(changes["departed_servers"]);
         if (Bool(report, "no_previous_sweep", false))
         {
-            return "First sweep: there is no previous sweep to diff against, so this document states absolutes.";
+            return "First sweep, so there is nothing to compare.";
         }
 
         if (transitions == 0 && newServers.Length == 0 && departed.Length == 0)
@@ -194,38 +209,37 @@ internal static class FleetSweepsRows
     private static string NameList(JsonNode? node) =>
         node is JsonArray array ? string.Join(", ", array.Select(n => n?.ToString() ?? "")) : "";
 
-    /// <summary>The header summary line: the span, the reported count, the band counts, watch opened/closed and the ledger count.</summary>
+    /// <summary>The header summary line: the span, the reported count, watch opened/closed and the ledger count. The grid shows the bands.</summary>
     internal static string DetailSummary(JsonObject detail)
     {
         var report = Obj(detail["report"]);
         var parts = new List<string>
         {
-            $"span {Local(Str(detail, "span_start"))} → {Local(Str(detail, "span_end"))}",
-            $"{Num(Int(detail, "servers_reported"))} / {Num(Int(detail, "servers_expected"))} servers reported",
+            $"{Local(Str(detail, "span_start"))} to {Local(Str(detail, "span_end"))}",
+            $"{Num(Int(detail, "servers_reported"))} of {Num(Int(detail, "servers_expected"))} servers reported",
         };
-        var bands = BandsText(report);
-        if (bands.Length > 0) parts.Add(bands);
         var watch = Obj(report["watch"]);
-        parts.Add($"watch opened / closed {Num(Count(watch["opened"]))} / {Num(Count(watch["closed"]))}");
+        parts.Add($"watches opened {Num(Count(watch["opened"]))}");
+        parts.Add($"closed {Num(Count(watch["closed"]))}");
         if (detail["would_have_paged"] is JsonArray ledger) parts.Add($"would have paged {Num(ledger.Count)}");
         if (detail["previous_sweep_id"] is null) parts.Add("no previous sweep");
-        return string.Join("   |   ", parts);
+        return string.Join(", ", parts);
     }
 
-    /// <summary>The liveness block as text: the verdict, the counters and every note, as the web's liveness table words them.</summary>
+    /// <summary>"Did monitoring keep running?" as text: the answer, the counters and every note, in the web page's words (#12805).</summary>
     internal static string Liveness(JsonObject detail)
     {
         var lv = Obj(detail["instrument_liveness"]);
         var lines = new List<string>
         {
-            "Verdict: " + (Bool(detail, "instruments_alive", true) ? "alive" : "DEAD"),
+            Bool(detail, "instruments_alive", true) ? "Yes, alerts and collection were running" : "No, something stopped",
             "Service started: " + Local(Str(lv, "service_started_at")),
         };
-        if (Bool(lv, "baseline_reset", false)) lines.Add("Pass-counter baseline: reset by restart, so the advance is not judgeable this sweep");
-        var previous = lv["alert_passes_previous"] is JsonValue ? $" (previous {Num(Int(lv, "alert_passes_previous"))})" : " (no baseline)";
-        var advancing = lv["alert_passes_advancing"] is JsonValue av && av.TryGetValue<bool>(out var ab) ? (ab ? ", advancing" : ", frozen") : "";
-        lines.Add("Alert passes: " + Num(Int(lv, "alert_passes_total")) + previous + advancing);
-        lines.Add("Alert read failures: " + Num(Int(lv, "alert_read_failures_total")));
+        if (Bool(lv, "baseline_reset", false)) lines.Add("Service restart: The service restarted, so this sweep cannot tell whether alerts kept running");
+        var previous = lv["alert_passes_previous"] is JsonValue ? $" (previous sweep {Num(Int(lv, "alert_passes_previous"))})" : " (no earlier count to compare)";
+        var advancing = lv["alert_passes_advancing"] is JsonValue av && av.TryGetValue<bool>(out var ab) ? (ab ? ", still counting up" : ", not counting up") : "";
+        lines.Add("Alert checks run: " + Num(Int(lv, "alert_passes_total")) + previous + advancing);
+        lines.Add("Alert checks that could not read: " + Num(Int(lv, "alert_read_failures_total")));
         var faults = Objects(lv["server_read_faults"]).ToList();
         if (faults.Count > 0)
         {
@@ -241,7 +255,7 @@ internal static class FleetSweepsRows
     }
 
     /// <summary>The watch-item rows; the position reads against the bars the node carries, never a fixed number.</summary>
-    internal static List<FleetSweepWatchRow> WatchItems(JsonObject node)
+    internal static List<FleetSweepWatchRow> WatchItems(JsonObject node, SharedServerNames? names = null)
     {
         var entryBar = Int(node, "entry_bar_sweeps");
         var exitBar = Int(node, "exit_bar_sweeps");
@@ -259,7 +273,7 @@ internal static class FleetSweepsRows
                     : $"{hits} consecutive hit{(hits == 1 ? "" : "s")} in the current run";
                 /* The fleet-scope sentinel has no server name; "server 0" would be a fabrication. */
                 var server = Bool(w, "fleet_scope", false) ? "Fleet"
-                    : Str(w, "server") is { Length: > 0 } n ? n : "server " + Int(w, "server_id");
+                    : Str(w, "server") is { Length: > 0 } n ? Label(names, ServerId(w), n) : "server " + Int(w, "server_id");
                 var condition = Str(w, "condition");
                 var evidence = w["evidence"]?.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
                 return new FleetSweepWatchRow(

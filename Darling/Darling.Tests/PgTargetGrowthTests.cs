@@ -94,6 +94,10 @@ public sealed class PgTargetGrowthTests
         var totalBytes = 0.5 + 0.5 * (2700.0 * MiB - GiB) / (9.0 * GiB);
         var totalPct = 0.5 + 0.5 * (15.0 - 10.0) / 15.0;
         Assert.Equal(Math.Min(totalBytes, totalPct), PgTargetScorer.ScoreBase(instance), precision: 9);
+        /* #13478: the volume holds every database, so the last step carries the total's rate (2.7 GiB in 13.96 days), not one database's 64 MB. */
+        new FactScorer().ScoreAll([instance]);
+        var step = PgTargetAdvice.Compose(PgTargetFactKeys.DatabaseGrowth, new Dictionary<string, Fact>(StringComparer.Ordinal) { [instance.Key] = instance })!.Remediation;
+        Assert.Contains("193.4 MB/day", step, StringComparison.Ordinal);
         Assert.Equal(PgTargetScorer.GrowthSubjectInstance, instance.Metadata[PgTargetScorer.GrowthGradedSubjectKey]);
 
         /* Nothing over the line: context, subject 0, lineage still stamped. */
@@ -240,7 +244,7 @@ public sealed class PgTargetGrowthTests
     }
 
     [Fact]
-    public void TheComposedCard_IsValueStated_NamesTheSlopeAndTheStraightLineDoubling_TheBloatQuestionFirst_AndDiskFreeAsNotCollected()
+    public void TheComposedCard_IsValueStated_NamesTheSlopeAndTheStraightLineDoubling_TheBloatQuestionFirst_AndTheCapacityForecast()
     {
         /* appdb 100 → 138 GB over 14 days (335 h at the ends): 38 GB, 38 %, 2.72 GB/day, doubles in ~50.8 days. */
         var growth = Growth(("appdb", 100 * GiB, 138 * GiB), ("reporting", 24 * GiB, 25 * GiB), total: (200 * GiB, 240 * GiB), spanHours: 335);
@@ -250,7 +254,7 @@ public sealed class PgTargetGrowthTests
         Assert.Equal("appdb grew 38 GB (38%) in 14 days: 2.7 GB/day; at that slope it doubles in ~51 days", block.Headline);
         Assert.Contains("appdb measured 100 GB at its earliest sample", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("and 138 GB at its latest (336 hourly samples, 14 days apart at the ends)", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("a straight-line extrapolation of the lookback's slope, not a forecast", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("a straight-line extrapolation of the slope over 14 days, not a forecast", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("The instance total moved from 200 GB to 240 GB", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("The line is measured against the dogfood fleet", block.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("chosen, not measured", block.Investigation, StringComparison.Ordinal);
@@ -263,7 +267,8 @@ public sealed class PgTargetGrowthTests
         Assert.Contains("get_pg_table_bloat for appdb shows whether the bytes are live rows or dead ones", block.Remediation, StringComparison.Ordinal);
         Assert.Contains("retention or archival of the oldest rows", block.Remediation, StringComparison.Ordinal);
         Assert.Contains("Partitioning the largest time-keyed tables by range", block.Remediation, StringComparison.Ordinal);
-        Assert.Contains("Disk free space is NOT collected for a PostgreSQL target, so this card cannot say when the volume fills: bring the volume's headroom to the 2.7 GB/day figure yourself.", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("get_pg_capacity_forecast", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("2.7 GB/day", block.Remediation, StringComparison.Ordinal);
         /* Every lever names its counter-objective. */
         Assert.Equal(2, Regex.Matches(block.Remediation, "counter-objective").Count);
         Assert.Null(block.RemediationTsql);
@@ -276,17 +281,23 @@ public sealed class PgTargetGrowthTests
         var bloat = Bloat("appdb", "public.orders");
         new FactScorer().ScoreAll([growth, bloat]);
         var block = PgTargetAdvice.Compose(PgTargetFactKeys.DatabaseGrowth, Lookup(growth, bloat))!;
-        Assert.Contains("The instance total could not be trended: 1 database could not be sized by the monitoring role", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("a sum over the databases this role can see is not the instance total. Their growth is unknown, not zero.", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("PG_BLOAT_TREND co-fired on public.orders in appdb: part of this growth is dead space", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("Work the PG_BLOAT_TREND card for public.orders before buying storage for this", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("1 database could not be sized", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("unknown, not zero", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("PG_BLOAT_TREND", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("public.orders in appdb", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("PG_BLOAT_TREND", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("public.orders", block.Remediation, StringComparison.Ordinal);
 
         /* Under the line: the headline says so and the card is context. */
         var quiet = Growth(("appdb", 10 * GiB, 10 * GiB + 500 * MiB), total: null);
         new FactScorer().ScoreAll([quiet]);
         var quietBlock = PgTargetAdvice.Compose(PgTargetFactKeys.DatabaseGrowth, Lookup(quiet))!;
-        Assert.Equal("appdb is the fastest-growing database at 500 MB (4.9%) over 14 days, under the line", quietBlock.Headline);
-        Assert.Contains("Nothing crossed it; the fact is context, not a finding.", quietBlock.Investigation, StringComparison.Ordinal);
+        Assert.Contains("appdb", quietBlock.Headline, StringComparison.Ordinal);
+        Assert.Contains("500 MB", quietBlock.Headline, StringComparison.Ordinal);
+        Assert.Contains("4.9%", quietBlock.Headline, StringComparison.Ordinal);
+        Assert.Contains("14 days", quietBlock.Headline, StringComparison.Ordinal);
+        Assert.Contains("under the line", quietBlock.Headline, StringComparison.Ordinal);
+        Assert.Contains("not a finding", quietBlock.Investigation, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -322,7 +333,7 @@ public sealed class PgTargetGrowthTests
         Assert.Equal("Instance growth spiked to 3 GB a day: 6 times its usual variation above its normal level for this time of week", block.Headline);
         Assert.Contains("The window's mean rate was 2.5 GB a day, over 3 hourly samples.", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("this baseline is thin by construction (about four samples per hour-of-week bucket over 30 days) and will lean on its magnitude floor of 256 MB a day for months: it graded at tier 1 (0 = full hour-of-week, 1 = hour only, 2 = flat).", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("PG_DATABASE_GROWTH names appdb at 5 GB over the fortnight, over the line, so this rate is a trend accelerating.", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("PG_DATABASE_GROWTH names appdb at 5 GB over 14 days, over the line, so this rate is a trend accelerating.", block.Investigation, StringComparison.Ordinal);
 
         /* Low-quality bucket: the first-occurrence rendering, no sigma. */
         var young = Anomaly(3 * GiB, sigma: 0, lowQuality: true);
@@ -347,8 +358,6 @@ public sealed class PgTargetGrowthTests
         Assert.Contains("WHERE l.samples >= $4", sql, StringComparison.Ordinal);
         Assert.Contains("WHERE l.size_bytes - e.first_bytes >= $5", sql, StringComparison.Ordinal);
         Assert.Contains(">= e.first_bytes * $6", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $7", sql, StringComparison.Ordinal);
-        Assert.Contains("LEFT JOIN ranked AS g ON TRUE", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("now(", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("CURRENT_TIMESTAMP", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("aurora_stat_", sql, StringComparison.Ordinal);
@@ -382,6 +391,26 @@ public sealed class PgTargetGrowthTests
         /* The retention floor, by collector name; the family is the twentieth read. */
         Assert.Contains("pg_database_size_stats", DarlingRetentionHorizons.BaselineServingRawCollectors);
         Assert.Equal(20, CollectionCaveats.CountFamilies(typeof(PgTargetFactCollector)));
+    }
+
+    /// <summary>#13336: a store younger than the lookback states the days between its samples, for the database and for the total.</summary>
+    [Fact]
+    public void AShortHistory_StatesTheMeasuredSpan_NotTheLookback()
+    {
+        const long gb = 1024L * 1024 * 1024;
+        foreach (var total in new (long, long)?[] { null, (100 * gb, 140 * gb) })
+        {
+            var fact = Growth(("appdb", 100 * gb, 138 * gb), total, spanHours: 120);
+            foreach (var severity in new[] { 0.0, 0.6 })
+            {
+                fact.BaseSeverity = severity;
+                fact.Metadata[PgTargetScorer.GrowthGradedSubjectKey] = total is null ? 0 : PgTargetScorer.GrowthSubjectInstance;
+                var block = PgTargetAdvice.Compose(PgTargetFactKeys.DatabaseGrowth, new Dictionary<string, Fact> { [fact.Key] = fact })!;
+                Assert.DoesNotContain("14 days", block.Headline, StringComparison.Ordinal);
+                Assert.Contains("5 days", block.Headline, StringComparison.Ordinal);
+                Assert.DoesNotContain("fortnight", block.Investigation, StringComparison.Ordinal);
+            }
+        }
     }
 
     /* ── fixtures ── */

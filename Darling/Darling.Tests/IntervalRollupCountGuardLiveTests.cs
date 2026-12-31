@@ -56,7 +56,7 @@ public sealed class IntervalRollupCountGuardLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PrepareStoreAsync(connection, ct);
@@ -209,7 +209,7 @@ public sealed class IntervalRollupCountGuardLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PrepareStoreAsync(connection, ct);
@@ -271,7 +271,7 @@ public sealed class IntervalRollupCountGuardLiveTests
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
 
-        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerA, NameA, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerB, NameB, ct);

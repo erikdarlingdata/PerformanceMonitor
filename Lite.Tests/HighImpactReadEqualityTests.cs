@@ -246,7 +246,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
         var shipped = await RunAsync(LocalDataService.HighImpactQueriesSql, keep);
 
         Assert.True(oracle.Count >= 3, $"the seed must keep a spread of hashes, the oracle read {oracle.Count}");
-        Assert.Equal(oracle.Select(NoGrantAsNull).ToList(), shipped);
+        /* #13749: the statement ships the window's totals after the oracle's columns. */
+        Assert.Equal(oracle.Select(NoGrantAsNull).ToList(), shipped.Select(row => string.Join('|', row.Split('|').Take(11))).ToList());
     }
 
     /// <summary>

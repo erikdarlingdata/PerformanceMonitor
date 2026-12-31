@@ -15,6 +15,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
@@ -42,8 +43,11 @@ public sealed class DarlingMcpAgentAlertTools
         "instance_status is ok or gaps. gaps[] names each gap by code: missing_severity_alerts (severities 19 to 25 with no alert), " +
         "missing_error_alerts (errors 823, 824, 825 with no alert), alert_without_operator, alert_disabled, fired_unnotified " +
         "(the alert's count rose in the window and it tells no operator), no_alerts_defined (the instance has no alert at all: a gap, not empty data). " +
-        "While the Severe Error alert would page for the server (alerts and the alert switched on, system_health collected, not muted), severities 20 to 25 and errors 823 and 824 are not missing: " +
-        "covered_severities and covered_errors list the ones with no Agent alert that it covers, and the missing and no_alerts_defined gaps count only what is left. " +
+        "While the Severe Error alert would page for the server (alerts and the alert switched on, not muted), these are not missing: severities 20 to 25 and errors 823 and 824 while system_health is collected, " +
+        "severity 19 while the default trace is collected and on. " +
+        "covered_by_severe_error_alert is true when either source counts. covered_severities and covered_errors list the ones with no Agent alert that it covers, and the missing and no_alerts_defined gaps count only what is left. " +
+        "While the Agent Alert Fired alert would report for the server (alerts and the alert switched on, agent_alerts collected, not muted), covered_by_agent_alert_fired_alert is true and an enabled alert without an operator is not a gap: " +
+        "covered_alerts_without_operator and covered_fired_unnotified name them. That alert reports firings from when it was switched on, so an earlier firing in the window was not sent. A missing or disabled alert stays a gap. " +
         "alerts[] is the newest capture in the window, with fired_in_window from the change in occurrence_count (null with only one capture). " +
         "Reads the agent_alerts collector (every 15 minutes), never a monitored server. Status words: unavailable (no capture in the window), " +
         "precondition (the collector was refused or is switched off for this server), not_collected (Azure SQL Database and Managed Instance have no Agent alerts, and the collector does not run on Amazon RDS).")]
@@ -77,14 +81,15 @@ public sealed class DarlingMcpAgentAlertTools
             if (!read.HasCapture)
             {
                 var bare = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "agent_alerts", cancellationToken)
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "agent_alerts", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "agent_alerts", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken)
                     /* #6874: the gate is !IsAzureSqlDb && !IsAwsRds && !IsAzureManagedInstance. The engine half is answered above, so AWS RDS
                        is the one candidate left. Since #6894 the registry records the RDS fact on every connect and the capability read above answers
                        not_collected for it, so this route is reached only by a server no connect has stamped yet (or a read that failed). The
                        gated-off route is the one get_running_jobs uses for the same case. */
-                    ?? await DarlingRuntimePrecondition.GatedOffStatusAsync(
+                    /* #13447: whether the collector runs today does not explain a past range. */
+                    ?? (WatchedRange.IsPast((start, windowEnd)) ? null : await DarlingRuntimePrecondition.GatedOffStatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "agent_alerts",
-                        CollectorRuntimePrecondition.AgentAlertsPossibleCauses, cancellationToken);
+                        CollectorRuntimePrecondition.AgentAlertsPossibleCauses, cancellationToken));
                 if (bare != null) return bare;
 
                 var unavailableNotice = await NoticeAsync(emptyAnswer: true);
@@ -96,10 +101,10 @@ public sealed class DarlingMcpAgentAlertTools
             }
 
             var notice = await NoticeAsync(emptyAnswer: false);
-            /* #11361: the Severe Error alert covers severities 20 to 25 and errors 823 and 824 while it would page for this server. */
-            var severeErrorCoverage = await SevereErrorCoverage.IsCoveredAsync(
+            /* #11361, #14043: what the Severe Error and Agent Alert Fired alerts report for this server. */
+            var coverage = await SevereErrorCoverage.ReadAgentAlertCoverageForServerAsync(
                 postgres, resolved.ServerId, windowEnd, McpCommandDeadlines.ReadSeconds, cancellationToken);
-            var status = AgentAlertStatus.Evaluate(read.Alerts, severeErrorCoverage);
+            var status = AgentAlertStatus.Evaluate(read.Alerts, coverage);
             return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
@@ -114,9 +119,12 @@ public sealed class DarlingMcpAgentAlertTools
                 alert_count = read.Alerts.Count,
                 instance_status = status.Word,
                 gaps = status.Gaps.Select(g => new { code = g.Code, message = g.Message, alerts = g.Alerts, missing = g.Missing }),
-                covered_by_severe_error_alert = severeErrorCoverage,
+                covered_by_severe_error_alert = coverage.SevereErrors != SevereErrorSources.None,
                 covered_severities = status.CoveredSeverities,
                 covered_errors = status.CoveredErrors,
+                covered_by_agent_alert_fired_alert = coverage.FiredAlert,
+                covered_alerts_without_operator = status.CoveredAlertsWithoutOperator,
+                covered_fired_unnotified = status.CoveredFiredUnnotified,
                 alerts = read.Alerts.Select(a => new
                 {
                     alert_id = a.AlertId,

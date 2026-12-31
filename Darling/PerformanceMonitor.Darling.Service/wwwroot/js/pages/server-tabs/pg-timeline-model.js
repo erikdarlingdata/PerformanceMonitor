@@ -11,8 +11,10 @@
  * the strips and marker rows laid out from the reads' answers, the sentence a status word gets in place of a chart, and the window
  * parameters a brushed span gives get_pg_top_queries.
  */
-import { parseUtc, fmtBytes } from "../../util.js";
+import { pgSchemaChangeKind, pgSchemaObject } from "./pg-config.js";
+import { parseUtc, fmtBytes, axisTime } from "../../util.js";
 import { plainText } from "../../plain-text.js";
+import { eventWords, logFamilyWord } from "../../pg-grid-text.js";
 
 const CLASS_COLORS = ["#2eaef1", "#ffb74d", "#ef5350", "#81c784", "#ce93d8", "#4db6ac", "#9aa5b1"];
 
@@ -64,13 +66,27 @@ const withFindingAsMessage = (res) => {
     : res;
 };
 
+/* Instance events carry the signals and the cluster beside them, so a list with no event can be a data answer: `events_status` and `events_note` say
+   why it is empty, and with no `events_status` it is a quiet one (#13135). */
+const withEventsStatus = (res) => {
+  const body = res && res.kind === "data" ? res.data : null;
+  if (!body || !Array.isArray(body.events) || body.events.length || body.truncated === true) return res;
+  return {
+    kind: "empty", status: body.events_status || "empty", message: plainText(body.events_note || ""), notHeld: !!body.events_status,
+    hints: { window_truncated: body.window_truncated === true }, data: body,
+  };
+};
+
 /* A server logs only the autovacuum runs its settings ask for, so no logged run is not no run (#12904). */
 const NONE_LOGGED = "None logged";
 
 /** The short line of a marker row that found nothing. It claims no more than the read looked at. */
 function quietLine(key, res) {
   const none = key === "autovacuum" ? NONE_LOGGED : "None reported";
-  return none + (res.hints && res.hints.window_truncated === true ? ", but the store does not cover the whole window." : " in this window.");
+  if (res.hints && res.hints.window_truncated === true) return none + ", but the store does not cover the whole window.";
+  /* #13326: the events of a window whose newest reads failed. The failure itself is in the hover. */
+  const failed = (res.data && res.data.failed_run_note) || (res.hints && res.hints.failed_run_note);
+  return none + (failed ? " in this window, but the newest read failed." : " in this window.");
 }
 
 const rowsOf = (res, key) => (res && res.kind === "data" && res.data && Array.isArray(res.data[key]) ? res.data[key] : []);
@@ -88,17 +104,17 @@ function strip(key, title, unit, res, label, series, extra) {
 }
 
 /** A marker row: its marks and, when there are none, the sentence that replaces them. */
-function markerRow(key, title, color, answer, label, marks, limit) {
+function markerRow(key, title, color, answer, label, marks, limit, capText = (n) => "newest " + n + " shown") {
   const res = withFindingAsMessage(answer);
   const status = timelineStatusSentence(res, label);
   return {
     key, title, color, markers: marks,
     note: marks.length ? null : key !== "restarts" && foundNothing(res) ? quietLine(key, res) : (status || (key === "autovacuum" ? NONE_LOGGED : "None") + " in this window."),
     status: marks.length ? null : status,
-    /* The read was capped: the newest rows came back, so older marks may be missing from the left of the axis. The note comes from the read's own
+    /* The read was capped, so marks may be missing. The note comes from the read's own
        `truncated` flag (#12339), never from the mark count: a page of exactly `limit` rows that held everything is not capped, and the alerts row
        filters to (start, end] after the cut, so a count of what is left would hide a cap the filter thinned. `limit` only words the note. */
-    capNote: limit && res && res.kind === "data" && res.data && res.data.truncated === true ? "newest " + limit + " shown" : null,
+    capNote: limit && res && res.kind === "data" && res.data && res.data.truncated === true ? capText(limit) : null,
   };
 }
 
@@ -121,7 +137,8 @@ function autovacuumRunText(r) {
 /** The reads the timeline asks, by key: `[key, tool param overrides, row cap or 0]`. The tool name comes from the registry. */
 export const TIMELINE_READ_PARAMS = {
   waits: {}, cpu: {}, server: {}, checkpoints: {},
-  blocking: {}, deadlocks: {}, config: {}, logs: { min_severity: "ERROR", limit: 50 }, vacuum: { family: "autovacuum", limit: 100 }, events: { limit: 50 },
+  blocking: { limit: 50, one_per_root: true }, deadlocks: { limit: 25 }, config: { limit: 100 },
+  schema: { limit: 50 }, logs: { min_severity: "ERROR", limit: 50 }, vacuum: { family: "autovacuum", limit: 100 }, events: { limit: 50 },
   /* #12339: the alert log is the engine-neutral get_alert_history, scoped to this server by the same `server` parameter; newest first. */
   alerts: { limit: 100 },
 };
@@ -144,18 +161,24 @@ export function buildTimeline(reads, window) {
     label: name, color: CLASS_COLORS[i],
     points: toTimed(loadPoints, "collection_time", (p) => {
       const c = (p.classes || []).find((x) => x.wait_class === name);
-      return c ? c.wait_ms_per_second : null;
+      /* The read leaves out a class with no wait in the bucket. A null total means nothing watched it. */
+      return c ? c.wait_ms_per_second : p.total_wait_ms_per_second != null ? 0 : null;
     }),
   }));
 
   const checkpointRows = rowsOf(reads.checkpoints, "points");
   const serverRows = rowsOf(reads.server, "points");
+  /* The two wait samplers count differently, so the load starts where the sampler changed inside the window. */
+  const samplerChanged = parseUtc(reads.waits && reads.waits.kind === "data" && reads.waits.data ? reads.waits.data.instrument_changed_at : null);
+  /* #13957: "Sampled" only when the answer says a sampler fed it. A read still running, failed or empty names no instrument. */
+  const sampled = reads.waits && reads.waits.kind === "data" && reads.waits.data && reads.waits.data.instrument === "estimated";
   const strips = [
-    strip("waits", "Sampled wait load by class", "ms/s", reads.waits, "wait load", waitSeries),
+    strip("waits", sampled ? "Sampled wait load by class" : "Wait load by class", "ms/sec", reads.waits, "wait load", waitSeries,
+      { capNote: samplerChanged ? "Starts at " + axisTime(samplerChanged, true) + ", when the sampler changed" : null }),
     strip("cpu", "CPU", "%", reads.cpu, "instance CPU", [
       { label: "CPU", color: "#2eaef1", points: toTimed(rowsOf(reads.cpu, "samples"), "sample_time", (r) => r.cpu_percent) },
     ], { max: 100 }),
-    strip("tps", "Transactions per second", "tx/s", reads.server, "server transactions", [
+    strip("tps", "Transactions per second", "tx/sec", reads.server, "server transactions", [
       { label: "Transactions", color: "#81c784", points: toTimed(serverRows, "collection_time", (r) => r.transactions_per_second) },
     ]),
     strip("temp", "Temp spill", "per second", reads.server, "temp-file spill", [
@@ -164,35 +187,38 @@ export function buildTimeline(reads, window) {
     strip("checkpoints", "Checkpoints", "per bucket", reads.checkpoints, "checkpoints", [
       { label: "Timed", color: "#9aa5b1", points: toTimed(checkpointRows, "collection_time", (r) => r.checkpoints_timed) },
       { label: "Requested", color: "#ef5350", points: toTimed(checkpointRows, "collection_time", (r) => r.checkpoints_requested) },
+      /* Only a standby makes restart points, so a primary gets no flat third line. */
+      ...(checkpointRows.some((r) => r.restartpoints > 0)
+        ? [{ label: "Restart points", color: "#81c784", points: toTimed(checkpointRows, "collection_time", (r) => r.restartpoints) }] : []),
     ]),
   ];
 
   /* Restarts: a bucket the checkpoint trend flags as holding a postmaster restart, and a bucket the server trend flags counter_reset
-     (a stats reset or a crash restart). The two say different things, so each mark names its own. */
+     (a stats reset or a crash restart), and the restarts and failovers a cloud provider lists. Each mark names its own. */
   const restartMarks = [
     ...marksOf(checkpointRows.filter((p) => p.restart === true), "collection_time", () => "Postmaster restart"),
     ...marksOf(serverRows.filter((p) => p.counter_reset === true), "collection_time", () => "Stats reset or crash restart"),
+    ...marksOf(rowsOf(reads.events, "events").filter((e) => e.event_kind === "restart" || e.event_kind === "failover"), "event_time", (e) => eventWords(e.event_kind) + " (instance event)"),
   ].sort((a, b) => a.t - b.t);
-  /* The row says a status sentence only when BOTH reads answered one: a restart is read from either, so one read that answered data and
-     found none is the true negative, whatever the other said. */
-  const restartRes = timelineStatusSentence(reads.checkpoints, "restarts") && timelineStatusSentence(reads.server, "restarts")
-    ? reads.checkpoints
-    : { kind: "data", data: {} };
+  /* Only the checkpoint read can say "None". A clean restart resets no statistics, and a cloud's event list leaves out crashes. */
 
   const rows = [
-    markerRow("blocking", "Blocking roots", "#ef5350", reads.blocking, "blocking",
-      marksOf(rowsOf(reads.blocking, "chains"), "captured_at", (r) => "Root PID " + r.root_pid + (r.total_victims != null ? ", " + r.total_victims + " blocked" : ""))),
-    markerRow("deadlocks", "Deadlocks", "#ab47bc", reads.deadlocks, "deadlocks",
-      marksOf(rowsOf(reads.deadlocks, "deadlocks"), "occurred_at", () => "Deadlock")),
+    markerRow("blocking", "Blocking roots", "#2a78d6", reads.blocking, "blocking",
+      marksOf(rowsOf(reads.blocking, "chains"), "captured_at", (r) => (r.root_pid === 0 ? "Prepared transaction" : "Root PID " + r.root_pid) + (r.total_victims != null ? ", " + r.total_victims + " blocked" : "")),
+      TIMELINE_READ_PARAMS.blocking.limit, (n) => "worst " + n + " shown"),
+    markerRow("deadlocks", "Deadlocks", "#ef5350", reads.deadlocks, "deadlocks",
+      marksOf(rowsOf(reads.deadlocks, "deadlocks"), "occurred_at", () => "Deadlock"), TIMELINE_READ_PARAMS.deadlocks.limit),
     markerRow("config", "Config changes", "#ffb74d", reads.config, "configuration changes",
-      marksOf(rowsOf(reads.config, "changes"), "changed_at", (r) => r.name + (r.new_value != null ? " = " + r.new_value : ""))),
-    markerRow("restarts", "Restarts", "#ef5350", restartRes, "restarts", restartMarks),
+      marksOf(rowsOf(reads.config, "changes"), "changed_at", (r) => r.name + (r.new_value != null ? " = " + r.new_value : "")), TIMELINE_READ_PARAMS.config.limit),
+    markerRow("schema", "Schema changes", "#64b5f6", reads.schema, "schema changes",
+      marksOf(rowsOf(reads.schema, "changes"), "detected_at", (r) => (pgSchemaChangeKind(r) + " " + pgSchemaObject(r)).trim()), TIMELINE_READ_PARAMS.schema.limit),
+    markerRow("restarts", "Restarts", "#ef5350", reads.checkpoints, "restarts", restartMarks),
     markerRow("logs", "Log errors", "#ef5350", reads.logs, "log errors",
-      marksOf(rowsOf(reads.logs, "events"), "occurred_at", (r) => (r.severity || "ERROR") + (r.family ? " " + r.family : "")), TIMELINE_READ_PARAMS.logs.limit),
+      marksOf(rowsOf(reads.logs, "events"), "occurred_at", (r) => (r.severity || "ERROR") + (r.family ? " " + logFamilyWord(r.family) : "")), TIMELINE_READ_PARAMS.logs.limit),
     markerRow("autovacuum", "Autovacuum runs", "#4db6ac", reads.vacuum, "autovacuum runs",
       marksOf(rowsOf(reads.vacuum, "events"), "occurred_at", autovacuumRunText), TIMELINE_READ_PARAMS.vacuum.limit),
-    markerRow("events", "Instance events", "#ce93d8", reads.events, "instance events",
-      marksOf(rowsOf(reads.events, "events"), "event_time", (r) => r.event_kind || "Instance event"), TIMELINE_READ_PARAMS.events.limit),
+    markerRow("events", "Instance events", "#ce93d8", withEventsStatus(reads.events), "instance events",
+      marksOf(rowsOf(reads.events, "events"), "event_time", (r) => eventWords(r.event_kind) || "Instance event"), TIMELINE_READ_PARAMS.events.limit),
     markerRow("alerts", "Alerts", "#ff7043", reads.alerts, "alerts",
       marksOf(rowsOf(reads.alerts, "alerts"), "alert_time", (r) => (r.metric_name || "Alert") + (r.severity ? " (" + r.severity + ")" : ""))
         .filter((m) => !window || (m.t > window.windowStart && m.t <= window.windowEnd)),

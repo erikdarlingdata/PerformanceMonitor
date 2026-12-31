@@ -177,7 +177,7 @@ public sealed class DailySummaryCollRolledLiveTests
     /// </summary>
     private static async Task SeedAndRollUpAsync(NpgsqlConnection connection, DateTime from, DateTime nowUtc, CancellationToken ct, int passes = 9)
     {
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await ExecAsync(connection, $"""
             INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
             SELECT row_number() OVER (ORDER BY g.ts, s.sid, c.name),

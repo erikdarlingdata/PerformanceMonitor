@@ -53,7 +53,12 @@ public sealed class PlanWarningGroupsLiteTests
 
     private static string OneStatementPlan(string relOps) => Plan(Statement(1, "SELECT dbo.fn_price() FROM dbo.Orders", relOps));
 
-    private static string Reply(string planXml) => McpPlanTools.AnalyzePlanXml(planXml);
+    private static string Reply(string planXml)
+    {
+        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212). */
+        using var still = SensitiveStatements.UseReadClock(static () => TimeSpan.Zero);
+        return McpPlanTools.AnalyzePlanXml(planXml);
+    }
 
     private static List<JsonElement> UdfGroups(JsonElement statement) =>
         statement.GetProperty("warnings").EnumerateArray().Where(w => w.GetProperty("type").GetString() == "Scalar UDF").ToList();

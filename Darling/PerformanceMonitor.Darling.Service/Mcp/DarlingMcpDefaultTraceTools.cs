@@ -107,7 +107,7 @@ public sealed class DarlingMcpDefaultTraceTools
 
                 /* #9107: a server whose default trace is turned off needs setup: the capability gap above wins, then this. */
                 var needsSetup = McpHelpers.WithDatabase(
-                    await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "default_trace_events", cancellationToken),
+                    await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "default_trace_events", (windowStart, windowEnd), cancellationToken),
                     databases.Describe());
                 if (needsSetup is not null)
                     return needsSetup;
@@ -202,7 +202,7 @@ public sealed class DarlingMcpDefaultTraceTools
             return responseByteBudget is int byteBudget
                 ? McpResponseBudget.CapArrayInReply(
                     reply, "events", "newest events kept, newest first", "events",
-                    kept => McpEventListBudget.CutRemedy(kept, "oldest", significant[kept - 1].EventTimeUtc),
+                    kept => McpEventListBudget.CutRemedy(kept, "oldest", significant[kept - 1].EventTimeUtc, significant[0].EventTimeUtc),
                     "budget_truncated", "budget_note", byteBudget,
                     onKept: (payload, kept) => payload["shown"] = kept)
                 : reply;

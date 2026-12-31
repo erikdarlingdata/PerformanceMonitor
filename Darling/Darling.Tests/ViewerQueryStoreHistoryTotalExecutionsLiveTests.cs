@@ -212,6 +212,38 @@ public sealed class ViewerQueryStoreHistoryTotalExecutionsLiveTests
     }
 
     /// <summary>
+    /// #13341: the window from raw holds the grid's intervals, for an end on an interval border and one in the middle of an interval. The first interval
+    /// starts before the window and is collected in it. The last is collected in part before the end and whole after it.
+    /// </summary>
+    [Fact]
+    public async Task TheRawHistory_CountsTheIntervalsItsGridCounts_AgainstDevPostgres()
+    {
+        await RunAsync(async (connection, viewer, ct) =>
+        {
+            const long QueryId = 7;
+            async Task IntervalAsync(long id, DateTime starts, DateTime collected, long executions, long durationUs) =>
+                await SeedAsync(connection, QueryId, planId: 77, collected, executions, id, starts, replicaRole: null, ct: ct, intervalStart: starts, avgDurationUs: durationUs);
+            await IntervalAsync(9331, T0.AddHours(-5), T0.AddHours(-4).AddMinutes(4), 1000, 900_000);
+            await IntervalAsync(9332, T0.AddHours(-3), T0.AddHours(-3).AddMinutes(50), 40, 100_000);
+            await IntervalAsync(9333, T0.AddHours(-1), T0.AddMinutes(-35), 5, 200_000);
+            await IntervalAsync(9333, T0.AddHours(-1), T0.AddMinutes(5), 60, 300_000);
+
+            foreach (var end in new[] { T0, T0.AddMinutes(-30) })
+            {
+                var rows = await viewer.GetQueryStoreHistoryAsync(ServerId, Db, QueryId, end.AddHours(-4), end, ct);
+                var (gridRows, plan) = await viewer.GetQueryStoreTopQueriesWithReachAsync(ServerId, end.AddHours(-4), end, cancellationToken: ct);
+                Assert.Null(plan);
+                var grid = Assert.Single(gridRows, r => r.DatabaseName == Db && r.QueryId == QueryId);
+
+                Assert.Equal(new long[] { 40, 5, 60 }, rows.Select(r => r.ExecutionCount).ToArray());
+                Assert.Equal(grid.TotalExecutions, ViewerQueryStoreHistoryRow.TotalExecutions(rows));
+                var latest = rows.GroupBy(r => r.RuntimeStatsIntervalId).Select(g => g.Last()).ToList();
+                Assert.Equal(grid.AvgDurationMs, latest.Sum(r => r.TotalDurationMs) / latest.Sum(r => r.ExecutionCount), 6);
+            }
+        });
+    }
+
+    /// <summary>
     /// The viewer's Query Store top read over the seed, for one query: the rows it returns, one per (plan, outcome,
     /// replica role). Raw path only: the window is under the interval table's minimum, which the null plan proves.
     /// </summary>
@@ -225,6 +257,43 @@ public sealed class ViewerQueryStoreHistoryTotalExecutionsLiveTests
 
     private static async Task<long> TopReadTotalAsync(ViewerDataService viewer, long queryId, CancellationToken ct) =>
         (await TopReadRowsAsync(viewer, queryId, ct)).Sum(r => r.TotalExecutions);
+
+    /// <summary>#13415: the store holds 0 for three Query Store figures that SQL Server 2016 (major 13) does not have. The history and the grid
+    /// give null for them there, and the stored 0 for a newer or an unknown version.</summary>
+    [Theory]
+    [InlineData(13, null)]
+    [InlineData(14, 0.0)]
+    [InlineData(null, 0.0)]
+    public async Task TheFigures2016DoesNotHave_AreNullOnlyThere_AgainstDevPostgres(int? major, double? expected)
+    {
+        await RunAsync(async (connection, viewer, ct) =>
+        {
+            const long QueryId = 13415;
+            await SeedAsync(connection, QueryId, planId: 77, T0.AddMinutes(5), executionCount: 10, intervalId: 9301, FirstExecOne, replicaRole: null, ct: ct);
+            await using (var setup = new NpgsqlCommand($@"
+UPDATE query_store_stats SET avg_num_physical_io_reads = 0, min_num_physical_io_reads = 0, max_num_physical_io_reads = 0, avg_log_bytes_used = 0, min_log_bytes_used = 0, max_log_bytes_used = 0, avg_tempdb_space_used = 0, min_tempdb_space_used = 0, max_tempdb_space_used = 0
+WHERE server_id = {ServerId};
+INSERT INTO servers (server_id, server_name, display_name, is_enabled, created_date, modified_date, sql_major_version)
+VALUES ({ServerId}, '{ServerName}', '{ServerName}', TRUE, now()::timestamp, now()::timestamp, {(major is null ? "NULL" : major.ToString())});", connection))
+            {
+                await setup.ExecuteNonQueryAsync(ct);
+            }
+
+            var history = Assert.Single(await viewer.GetQueryStoreHistoryAsync(ServerId, Db, QueryId, WindowStart, WindowEnd, ct));
+            var grid = Assert.Single(await TopReadRowsAsync(viewer, QueryId, ct));
+
+            double?[] figures =
+            [
+                history.AvgNumPhysicalReads, history.MinNumPhysicalReads, history.MaxNumPhysicalReads, history.AvgLogMb, history.MinLogMb, history.MaxLogMb,
+                history.AvgTempdbMb, history.MinTempdbMb, history.MaxTempdbMb,
+                grid.AvgNumPhysicalIoReads, grid.MinNumPhysicalIoReads, grid.MaxNumPhysicalIoReads, grid.AvgLogBytesUsed, grid.MinLogBytesUsed, grid.MaxLogBytesUsed,
+                grid.AvgTempdbSpaceUsed, grid.MinTempdbSpaceUsed, grid.MaxTempdbSpaceUsed,
+            ];
+            Assert.All(figures, figure => Assert.Equal(expected, figure));
+            Assert.Equal(10, history.ExecutionCount);
+            Assert.Equal(1.0, history.AvgDurationMs);
+        });
+    }
 
     /// <summary>Migrates the shared store, clears this class's rows, runs the body, and clears them again.</summary>
     private static async Task RunAsync(Func<NpgsqlConnection, ViewerDataService, CancellationToken, Task> body)
@@ -253,7 +322,7 @@ public sealed class ViewerQueryStoreHistoryTotalExecutionsLiveTests
 
     private static async Task DeleteAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        using var cleanup = new NpgsqlCommand($"DELETE FROM query_store_stats WHERE server_id = {ServerId};", connection);
+        using var cleanup = new NpgsqlCommand($"DELETE FROM query_store_stats WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 
@@ -263,7 +332,8 @@ public sealed class ViewerQueryStoreHistoryTotalExecutionsLiveTests
     /// </summary>
     private static async Task SeedAsync(
         NpgsqlConnection connection, long queryId, long planId, DateTime collectionTime, long executionCount,
-        long? intervalId, DateTime? firstExecutionTime, string? replicaRole, CancellationToken ct)
+        long? intervalId, DateTime? firstExecutionTime, string? replicaRole, CancellationToken ct,
+        DateTime? intervalStart = null, long avgDurationUs = 1000)
     {
         const string sql = @"
 INSERT INTO query_store_stats
@@ -271,8 +341,8 @@ INSERT INTO query_store_stats
      query_id, plan_id, execution_type_desc, replica_role,
      runtime_stats_interval_id, first_execution_time, last_execution_time,
      query_text, query_hash, query_plan_hash, execution_count,
-     avg_cpu_time_us, avg_duration_us, is_forced_plan, force_failure_count)
-VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, false, 0)";
+     avg_cpu_time_us, avg_duration_us, is_forced_plan, force_failure_count, interval_start_time_utc)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, false, 0, $18)";
 
         await using var command = new NpgsqlCommand(sql, connection);
         command.Parameters.AddWithValue(CollectionIdGenerator.Next());
@@ -291,7 +361,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
         command.Parameters.AddWithValue($"0xPH{planId}");
         command.Parameters.AddWithValue(executionCount);
         command.Parameters.AddWithValue(100L);
-        command.Parameters.AddWithValue(1000L);
+        command.Parameters.AddWithValue(avgDurationUs);
+        command.Parameters.Add(new NpgsqlParameter { Value = (object?)intervalStart ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp });
         await command.ExecuteNonQueryAsync(ct);
     }
 }

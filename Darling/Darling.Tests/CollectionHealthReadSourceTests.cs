@@ -279,4 +279,61 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
         Assert.Equal("read source: replica 12, primary 2", drill.Single(r => r.ReadSource != null).MessageFormatted);
         Assert.Equal("", drill.Single(r => r.ReadSource == null).MessageFormatted);
     });
+
+    /// <summary>#13614: a run that succeeded without looking is no run for a time strip, so its stretch can show as a gap.</summary>
+    [Fact]
+    public Task ATimeStripsRuns_LeaveOutTheRunsThatDidNotLook() => RunAsync(async (connection, postgres, ct) =>
+    {
+        var now = DateTime.UtcNow;
+        foreach (var minutes in new[] { 40, 30, 20, 10 })
+        {
+            await InsertRunAsync(connection, "blocked_process_report", now.AddMinutes(-minutes), null, ct);
+        }
+
+        await InsertRunAsync(connection, "deadlocks", now.AddMinutes(-5), null, ct);
+        await using var viewer = new ViewerDataService(ConnectionString!);
+        var log = await viewer.GetCollectionLogByCollectorAsync(ServerId, "blocked_process_report", now.AddHours(-1), now, ct);
+        foreach (var (run, note) in new[] { (2, "blocked_process_threshold_off=1"), (1, "No source - this cycle did not look") })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE collection_log SET rows_collected = 0, error_message = $3 WHERE server_id = $1 AND collection_time = $2", ServerId, log[run].CollectionTime, note);
+        }
+
+        var runs = await viewer.GetStripRunsAsync(ServerId, "blocked_process_report", now.AddHours(-1), now, ct);
+
+        Assert.Equal([log[3].CollectionTime, log[0].CollectionTime], runs.Looked.Order());
+        Assert.Equal(4, runs.All.Count);
+
+        /* #13798: one run does not say that the range was watched, so an event chart draws no line at 0. */
+        var one = await viewer.GetStripRunsAsync(ServerId, "deadlocks", now.AddHours(-1), now, ct);
+        Assert.Single(one.All);
+        Assert.Equal(new[] { (double.NegativeInfinity, double.PositiveInfinity) }, PerformanceMonitor.Ui.EventSeries.UnwatchedSpans([one], now.AddHours(-1), now));
+    });
+
+    /// <summary>#12805: the viewer's grid reads the web's p95, rows and runs with rows, and the Collection Log its in-SQL store time.</summary>
+    [Fact]
+    public Task ViewerReadsCarryTheCollectorCostAndTheStoreTimeInsideSql() => RunAsync(async (connection, postgres, ct) =>
+    {
+        var now = DateTime.UtcNow;
+        await InsertRunAsync(connection, "query_store", now.AddMinutes(-5), null, ct);
+        await InsertRunAsync(connection, "query_store", now.AddMinutes(-9), null, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE collection_log SET plan_fetch_probe_ms = 7, plan_fetch_write_ms = 4 WHERE server_id = $1 AND collection_time > (now() AT TIME ZONE 'utc') - INTERVAL '7 minutes'",
+            ServerId);
+
+        await using var viewer = new ViewerDataService(ConnectionString!);
+        var rows = await viewer.GetCollectionHealthAsync(ServerId, ct);
+        var before = rows.Single(r => r.CollectorName == "query_store");
+        Assert.Equal("--", before.P95DurationFormatted);
+        Assert.Null(before.RowsStored);
+
+        await viewer.ApplyCollectorCostAsync(ServerId, rows, ct);
+        Assert.Equal(10, before.RowsStored);
+        Assert.Equal(2, before.RunsWithRows);
+        Assert.NotNull(before.P95DurationMs);
+        Assert.Null(before.OutputFinding);
+
+        var log = await viewer.GetCollectionLogByCollectorAsync(ServerId, "query_store", now.AddHours(-1), now.AddMinutes(1), ct);
+        Assert.Equal(new long?[] { 11, null }, log.Select(r => r.SqlStoreMs).ToArray());
+    });
 }

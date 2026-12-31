@@ -112,7 +112,7 @@ public partial class ViewerServerTab : IDisposable
             }
         }
 
-        foreach (var (chart, _) in _pgTrendCharts.Values)
+        foreach (var (chart, _, _, _, _) in _pgTrendCharts.Values)
         {
             ChartStyle.Restyle(chart);
             chart.Refresh();
@@ -155,7 +155,12 @@ public partial class ViewerServerTab : IDisposable
 
         /* The chart draws when its own read returns and the scheduler draws in its own loader. WhenAll awaits both, so a failed read
            does not leave the other task unobserved (with the store down both fail, and an unobserved one logs as an Error, #5022). */
-        await Task.WhenAll(DrawCpuChartAsync(), schedulerTask);
+        var chartTask = DrawCpuChartAsync();
+        await LoadParts.SettleAsync(Task.WhenAll(chartTask, schedulerTask));
+        var parts = new LoadParts(this, timer, "CPU");
+        parts.Answered(chartTask, "CPU read", CpuChart);
+        parts.Answered(schedulerTask, "CPU scheduler read"); // its loader marks its own chart and grid
+        parts.Finish();
 
         async Task DrawCpuChartAsync()
         {
@@ -181,27 +186,52 @@ public partial class ViewerServerTab : IDisposable
         var trendTask = Timed(timer, "TempDB trend read", _dataService.GetTempDbTrendAsync(_server.ServerId, startUtc, endUtc));
         var fileIoTask = Timed(timer, "TempDB file I/O read", _dataService.GetTempDbFileIoTrendAsync(_server.ServerId, startUtc, endUtc));
         /* #8881: who holds the oldest open tempdb log transaction as of the chart's newest collection. */
-        var holderTask = Timed(timer, "TempDB log holder read", _dataService.GetNewestTempDbLogHolderAsync(_server.ServerId, startUtc, endUtc));
-        var trend = await trendTask;
-        var fileIo = await fileIoTask;
+        var holderTask = TempDbLogHolderLine.CaptionOrUnreadAsync(
+            Timed(timer, "TempDB log holder read", _dataService.GetNewestTempDbLogHolderAsync(_server.ServerId, startUtc, endUtc)),
+            ex => ViewerLogger.Warn("ViewerServerTab", $"TempDB log holder: the read failed, so it is shown as not known | {ex.GetType().Name}: {ex.Message}"),
+            ViewerReadScope.Current);
+        await LoadParts.SettleAsync(Task.WhenAll(trendTask, fileIoTask, holderTask));
         var holder = await holderTask;
+        var parts = new LoadParts(this, timer, "tempdb");
+        var trend = parts.Answered(trendTask, "TempDB trend read", TempDbChart, TempDbSizeChart) ? trendTask.Result : null;
+        var fileIo = parts.Answered(fileIoTask, "TempDB file I/O read", TempDbFileIoChart) ? fileIoTask.Result : null;
 
         /* Both reads are bucketed (#4234/#4349) and already windowed server-side on endUtc; no client-side
            post-filter is needed for a custom range. */
-        ClientStep(timer, "TempDB usage chart draw", () =>
+        if (trend is not null)
         {
-            RenderTempDbUsageChart(trend, startUtc, endUtc);
-            ViewerChartCards.SetSubtitle(TempDbChart, TempDbLogHolderLine.Build(holder, includeLogin: true));
-        });
-        ClientStep(timer, "TempDB size chart draw", () => RenderTempDbSizeChart(trend, startUtc, endUtc));
-        ClientStep(timer, "TempDB file I/O chart draw", () => RenderTempDbFileIoChart(fileIo, startUtc, endUtc));
+            ClientStep(timer, "TempDB usage chart draw", () => RenderTempDbUsageChart(trend, startUtc, endUtc));
+            ClientStep(timer, "TempDB size chart draw", () => RenderTempDbSizeChart(trend, startUtc, endUtc));
+        }
+        else
+        {
+            TempDbNoDataMessage.Visibility = System.Windows.Visibility.Collapsed;
+        }
+
+        if (fileIo is not null)
+        {
+            ClientStep(timer, "TempDB file I/O chart draw", () => RenderTempDbFileIoChart(fileIo, startUtc, endUtc));
+        }
+        else
+        {
+            TempDbFileIoNoDataMessage.Visibility = System.Windows.Visibility.Collapsed;
+        }
+
+        ViewerChartCards.SetSubtitle(TempDbChart, holder.Short, holder.Full);
+        parts.Finish();
 
         /* #6861: a refused tempdb_stats leaves the trend empty, and the note says why in the MCP's words, without its closing paragraph for an MCP client. The file I/O chart
            reads file_io_stats, so it neither feeds nor clears the note. */
-        await Timed(timer, "TempDB engine gap read", ShowEngineGapAsync(TempDbNoDataMessage, "tempdb_stats", trend.Count));
+        if (trend is not null)
+        {
+            await Timed(timer, "TempDB engine gap read", ShowEngineGapAsync(TempDbNoDataMessage, "tempdb_stats", trend.Count, range: (startUtc, endUtc)));
+        }
 
-        (TempDbFileIoNoDataMessage.Text, TempDbFileIoNoDataMessage.Visibility) =
-            TempDbFileIoGapState(_server.DisplayName, _server.EngineEdition, fileIo.Count);
+        if (fileIo is not null)
+        {
+            (TempDbFileIoNoDataMessage.Text, TempDbFileIoNoDataMessage.Visibility) =
+                TempDbFileIoGapState(_server.DisplayName, _server.EngineEdition, fileIo.Count);
+        }
     }
 
     /// <summary>The line under the CPU chart when no sample carries other-process CPU (#7682).</summary>
@@ -225,12 +255,8 @@ public partial class ViewerServerTab : IDisposable
             return;
         }
 
-        /* sample_time is the monitored server's LOCAL wall clock in the store, so GetCpuUtilizationAsync
-           de-skews it to naive UTC in SQL (#1262); the chart then plots that instant as X, like every other
-           Darling chart, and draws it in ViewerTimeHelper.CurrentDisplayZone. (The SQL de-skew — recovering
-           the offset from the collection batch — is a data correction independent of the Server/Local/UTC
-           display mode, which only decides how the instant is labelled; Lite instead shifts the raw
-           server-local sample_time by its per-server ServerTimeHelper offset.) */
+        /* SampleTime is the UTC time the sample was measured (CpuSampleTimeSql). The chart plots that instant as X, like every
+           other Darling chart, and labels it in ViewerTimeHelper.CurrentDisplayZone. */
         var times = data.Select(d => d.SampleTime.ToOADate()).ToArray();
         var sqlCpu = data.Select(d => (double)d.SqlServerCpu).ToArray();
         var otherCpu = data.Select(d => d.OtherProcessCpu ?? double.NaN).ToArray();
@@ -251,6 +277,13 @@ public partial class ViewerServerTab : IDisposable
             otherPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("OtherCpu"));
             ChartStyle.StyleScatter(otherPlot);
             _cpuHover?.Add(otherPlot, "Other");
+
+            var totalCpu = data.Select(d => d.TotalCpu ?? double.NaN).ToArray();
+            var totalPlot = CpuChart.Plot.Add.TimeSeries(times, totalCpu);
+            totalPlot.LegendText = "Total";
+            totalPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("TotalCpu"));
+            ChartStyle.StyleScatter(totalPlot);
+            _cpuHover?.Add(totalPlot, "Total");
         }
 
         CpuChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
@@ -346,10 +379,7 @@ public partial class ViewerServerTab : IDisposable
 
         if (data.Count == 0)
         {
-            TempDbSizeChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
-            TempDbSizeChart.Plot.Axes.SetLimitsX(ChartXStart(TempDbSizeChart.Plot, rangeStart, rangeEnd), rangeEnd);
-            ReapplyAxisColors(TempDbSizeChart);
-            TempDbSizeChart.Refresh();
+            RefreshEmptyChart(TempDbSizeChart, "tempdb Allocated Size", "");
             return;
         }
 
@@ -385,7 +415,8 @@ public partial class ViewerServerTab : IDisposable
         var rangeStart = startUtc.ToOADate();
         var rangeEnd = endUtc.ToOADate();
 
-        if (data.Count == 0)
+        /* No rows, or no reads and writes in any of them: nothing to draw. */
+        if (data.All(d => d.AvgReadLatencyMs is null && d.AvgWriteLatencyMs is null))
         {
             TempDbFileIoChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
             TempDbFileIoChart.Plot.Axes.SetLimitsX(ChartXStart(TempDbFileIoChart.Plot, rangeStart, rangeEnd), rangeEnd);
@@ -395,20 +426,14 @@ public partial class ViewerServerTab : IDisposable
         }
 
         /* One series per tempdb data file (Lite groups on the file-name column). */
-        var files = data
-            .GroupBy(d => d.FileName)
-            .OrderByDescending(g => g.Sum(d => d.AvgReadLatencyMs + d.AvgWriteLatencyMs))
-            .Take(12)
-            .ToList();
+        var files = FileIoChartFiles.TempDbChartFiles(data, d => d.FileName, d => d.AvgReadLatencyMs, d => d.AvgWriteLatencyMs);
 
         double maxLatency = 0;
         int colorIdx = 0;
 
         foreach (var fileGroup in files)
         {
-            var points = fileGroup.OrderBy(d => d.CollectionTime).ToList();
-            var times = points.Select(d => d.CollectionTime.ToOADate()).ToArray();
-            var latency = points.Select(d => d.AvgReadLatencyMs + d.AvgWriteLatencyMs).ToArray();
+            var (times, latency) = FileIoChartFiles.LatencyLine(fileGroup, d => d.CollectionTime, d => FileIoChartFiles.ReadPlusWrite(d.AvgReadLatencyMs, d.AvgWriteLatencyMs));
             var color = ScottPlot.Color.FromHex(SeriesColors[colorIdx % SeriesColors.Length]);
             colorIdx++;
 

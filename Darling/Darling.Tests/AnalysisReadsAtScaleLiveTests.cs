@@ -350,7 +350,7 @@ VALUES (857_900_000_001, $2, $1, 'scale', 'GoneDb', 'GoneFile', 'ROWS', 5)", ct,
         await using var scratchLease = scratch;
         await using var connectionLease = c;
         Assert.SkipUnless(scratch.TimescaleEnabled, "TimescaleDB is not enabled on this cluster.");
-        await ExecAsync(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(c, ct);
 
         /* Migration leaves the tables plain (#7152): the service's conversion step makes file_io_stats a hypertable, and
            the store compresses its old chunks. */
@@ -527,7 +527,7 @@ WHERE rn = 1";
         await using var scratchLease = scratch;
         await using var connectionLease = c;
         Assert.SkipUnless(scratch.TimescaleEnabled, "TimescaleDB is not enabled on this cluster.");
-        await ExecAsync(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(c, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
         await ExecAsync(c, TimescaleSupport.EnableCompressionSql(FileIoStatsCollector.Instance), ct);
 

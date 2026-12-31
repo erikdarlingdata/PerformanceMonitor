@@ -100,10 +100,10 @@ FROM generate_series(0, $4::int - 1) AS g, generate_series(1, $5::int) AS d",
         var seeded = LongWindowHours * Databases;
 
         /* The seed is over the budget when nothing holds it (the web dashboard's read), which is what makes the next assertions a test. */
-        var whole = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, LongWindowHours, DatabaseFilter.All, ct);
+        var whole = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, LongWindowHours, DatabaseFilter.All, cancellationToken: ct);
         Assert.True(Encoding.UTF8.GetByteCount(whole) > McpResponseBudget.DefaultBytes);
 
-        var json = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, LongWindowHours, null, ct);
+        var json = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, LongWindowHours, null, cancellationToken: ct);
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
 
@@ -137,7 +137,7 @@ FROM generate_series(0, $4::int - 1) AS g, generate_series(1, $5::int) AS d",
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedHourlyAsync(connection, LongWindowHours, ct);
 
-        var cutJson = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, LongWindowHours, null, ct);
+        var cutJson = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, LongWindowHours, null, cancellationToken: ct);
         using var cutDoc = JsonDocument.Parse(cutJson);
         Assert.True(cutDoc.RootElement.GetProperty("budget_truncated").GetBoolean());
         var firstReturned = CollectionTimes(cutDoc.RootElement)[0];
@@ -147,7 +147,7 @@ FROM generate_series(0, $4::int - 1) AS g, generate_series(1, $5::int) AS d",
         Assert.InRange(named, 1, LongWindowHours - 1);
 
         /* The window the note names starts at or before the first point the note named, so reading it with nothing held back returns that point. */
-        var followed = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, named, DatabaseFilter.All, ct);
+        var followed = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, named, DatabaseFilter.All, cancellationToken: ct);
         using var followedDoc = JsonDocument.Parse(followed);
         Assert.Contains(firstReturned, CollectionTimes(followedDoc.RootElement));
     }
@@ -162,7 +162,7 @@ FROM generate_series(0, $4::int - 1) AS g, generate_series(1, $5::int) AS d",
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedHourlyAsync(connection, LongWindowHours, ct);
 
-        var json = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, LongWindowHours, DatabaseFilter.All, ct);
+        var json = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, LongWindowHours, DatabaseFilter.All, cancellationToken: ct);
         using var doc = JsonDocument.Parse(json);
 
         Assert.Equal(LongWindowHours * Databases, PointCount(doc.RootElement));
@@ -180,7 +180,7 @@ FROM generate_series(0, $4::int - 1) AS g, generate_series(1, $5::int) AS d",
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedHourlyAsync(connection, LongWindowHours, ct);
 
-        var json = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, ShortWindowHours, null, ct);
+        var json = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, ShortWindowHours, null, cancellationToken: ct);
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
 
@@ -201,11 +201,11 @@ FROM generate_series(0, $4::int - 1) AS g, generate_series(1, $5::int) AS d",
         await SeedHourlyAsync(connection, LongWindowHours, ct);
         var seeded = ShortWindowHours * Databases;
 
-        var whole = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, ShortWindowHours, DatabaseFilter.All, ct);
+        var whole = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, ShortWindowHours, DatabaseFilter.All, cancellationToken: ct);
         var wholeTimes = CollectionTimes(JsonDocument.Parse(whole).RootElement);
 
         /* A budget below any answer keeps the newest collection time only: a cut never returns nothing. */
-        var tiny = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, ShortWindowHours, DatabaseFilter.All, responseByteBudget: 1, ct);
+        var tiny = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, ShortWindowHours, DatabaseFilter.All, responseByteBudget: 1, cancellationToken: ct);
         using var tinyDoc = JsonDocument.Parse(tiny);
         Assert.True(tinyDoc.RootElement.GetProperty("budget_truncated").GetBoolean());
         Assert.Equal(new[] { wholeTimes[^1] }, CollectionTimes(tinyDoc.RootElement));
@@ -214,7 +214,7 @@ FROM generate_series(0, $4::int - 1) AS g, generate_series(1, $5::int) AS d",
 
         /* A budget a little under the whole reply drops the oldest times and keeps the rest, within the budget. */
         var budget = Encoding.UTF8.GetByteCount(whole) - 200;
-        var cut = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, ShortWindowHours, DatabaseFilter.All, responseByteBudget: budget, ct);
+        var cut = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, ShortWindowHours, DatabaseFilter.All, responseByteBudget: budget, cancellationToken: ct);
         using var cutDoc = JsonDocument.Parse(cut);
         var cutTimes = CollectionTimes(cutDoc.RootElement);
         Assert.True(Encoding.UTF8.GetByteCount(cut) <= budget);
@@ -234,7 +234,7 @@ FROM generate_series(0, $4::int - 1) AS g, generate_series(1, $5::int) AS d",
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedHourlyAsync(connection, LongWindowHours, ct);
 
-        var json = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, LongWindowHours, "Db3", ct);
+        var json = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, LongWindowHours, "Db3", cancellationToken: ct);
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
 
@@ -257,8 +257,8 @@ FROM generate_series(0, $4::int - 1) AS g, generate_series(1, $5::int) AS d",
 
         foreach (var json in new[]
         {
-            await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, ct),
-            await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, DatabaseFilter.All, responseByteBudget: 1, ct),
+            await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, cancellationToken: ct),
+            await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, DatabaseFilter.All, responseByteBudget: 1, cancellationToken: ct),
         })
         {
             using var doc = JsonDocument.Parse(json);

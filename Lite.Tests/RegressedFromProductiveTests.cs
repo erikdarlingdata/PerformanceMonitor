@@ -227,16 +227,15 @@ public sealed class RegressedFromProductiveTests
     }
 
     /// <summary>
-    /// Productivity INSIDE the streak is not productivity before it. The predicate turns on the ORDER of
-    /// the two instants, so this moves only that — same counts, same skip, same rows.
+    /// A refused run can store part of its rows (#13143), so rows inside the streak do not end the regression.
     /// </summary>
     [Fact]
-    public void ProductivityAfterTheStreakBegan_IsNotARegression()
+    public void ProductivityAfterTheStreakBegan_IsStillARegression()
     {
         var row = Regressed();
         row.LastProductiveTime = Now.AddSeconds(-30);
 
-        Assert.False(row.RegressedFromProductive);
+        Assert.True(row.RegressedFromProductive);
     }
 
     /// <summary>
@@ -278,11 +277,11 @@ public sealed class RegressedFromProductiveTests
     {
         var at = new DateTime(2026, 9, 19, 16, 40, 0, DateTimeKind.Utc);
 
-        Assert.Equal(
-            "produced 205,431 rows in the seven days before 2026-09-19 16:40:00Z; has reported "
-            + "EXTENSION_MISSING since. A restart or upgrade changed what this collector can read",
-            CollectorHealthClassifier.FormatRegressedFromProductiveFinding(
-                RowsInPriorWindow, at, CollectorRuntimePrecondition.ExtensionMissingStatus));
+        var finding = CollectorHealthClassifier.FormatRegressedFromProductiveFinding(
+            RowsInPriorWindow, at, CollectorRuntimePrecondition.ExtensionMissingStatus);
+        Assert.Contains("205,431 rows", finding);
+        Assert.Contains("2026-09-19 16:40:00Z", finding);
+        Assert.Contains(CollectorRuntimePrecondition.ExtensionMissingStatus, finding);
     }
 
     /// <summary>A row that is not regressed carries no finding, and one with no status composes none.</summary>

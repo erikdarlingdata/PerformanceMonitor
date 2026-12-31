@@ -226,10 +226,7 @@ public sealed class NonSuperuserStoreOwnerLiveTests
     {
         await using var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
         await connection.OpenAsync(ct);
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await using var command = new NpgsqlCommand(@"
 SELECT ca.view_name || ' ' || regexp_replace(pg_get_indexdef(i.indexrelid), '_materialized_hypertable_[0-9]+', 'MAT', 'g')

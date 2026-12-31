@@ -131,7 +131,7 @@ public sealed class CaggGroupIndexDropLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
@@ -184,7 +184,7 @@ public sealed class CaggGroupIndexDropLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
@@ -221,7 +221,7 @@ public sealed class CaggGroupIndexDropLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
@@ -270,7 +270,7 @@ public sealed class CaggGroupIndexDropLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
@@ -505,7 +505,7 @@ public sealed class CaggGroupIndexDropLiveTests
             await dropInstallId.ExecuteNonQueryAsync(ct);
         }
 
-        if (simulatedVersion < MuteRuleServerIdRungTests.RungVersion)
+        if (simulatedVersion < PgMigrations.Scripts.Single(m => m.Name == "mute-rule-server-id").Version)
         {
             /* V157 - the mute rule's store server id; the column is the probe's sentinel. */
             await using var dropServerId = new NpgsqlCommand(

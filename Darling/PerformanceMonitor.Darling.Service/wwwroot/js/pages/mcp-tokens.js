@@ -16,7 +16,7 @@
  * fresh draw, and this route is never re-drawn by the poll), so leaving the page drops it. Every value is drawn through el() as text.
  */
 
-import { el, mount, apiGet, apiSend, apiWrite, localTime, loadingStrip, errorStrip, emptyStrip, noticeStrip } from "../util.js";
+import { el, mount, apiGet, apiSend, apiWrite, localTime, loadingStrip, errorStrip, emptyStrip, replyStrip, noticeStrip } from "../util.js";
 
 const ROUTE = "/api/mcp-tokens";
 const COPY_NOTE = "This is the only time this token is shown. Copy it now; it cannot be shown again.";
@@ -152,7 +152,7 @@ export function renderMcpTokens(host, me) {
   const drawRows = (target, res, withSubject, emptyText) => {
     if (res.kind === "auth" || res.kind === "aborted") return;
     if (res.kind !== "data" || !res.data || !Array.isArray(res.data.tokens)) {
-      mount(target, res.kind === "error" ? errorStrip(res.message) : emptyStrip(res.message || emptyText));
+      mount(target, res.kind === "error" ? errorStrip(res.message) : replyStrip(res, emptyText));
       return;
     }
     if (res.data.tokens.length === 0) {

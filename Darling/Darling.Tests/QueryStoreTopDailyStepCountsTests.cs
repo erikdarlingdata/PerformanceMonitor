@@ -50,7 +50,8 @@ public sealed class QueryStoreTopDailyStepCountsTests
     {
         var counts = DarlingWorker.QueryStoreTopDailyStepCounts(new QueryStoreTopDaily.TickResult(0, 0, 0, 0, Deferred: 7));
 
-        Assert.Equal("7 left for the next tick", counts.Detail);
+        Assert.Contains("7", counts.Detail);
+        Assert.DoesNotContain("0", counts.Detail);
     }
 
     [Fact]

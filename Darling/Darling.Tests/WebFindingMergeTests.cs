@@ -84,9 +84,9 @@ public sealed class WebFindingMergeTests
         Assert.Equal(new[]
         {
             "Seen as 3 chains:",
-            "Latch ex, then Cxpacket · Warning · 19 occurrences",
-            "Latch ex, then Tempdb usage · Info · 8 occurrences",
-            "Latch ex · Info · 6 occurrences",
+            "Latch ex, then Cxpacket (Warning, 19 occurrences)",
+            "Latch ex, then Tempdb usage (Info, 8 occurrences)",
+            "Latch ex (Info, 6 occurrences)",
         }, chains);
         Assert.DoesNotContain(chains, c => c.Contains('→', StringComparison.Ordinal) || c.Contains("_", StringComparison.Ordinal));
     }

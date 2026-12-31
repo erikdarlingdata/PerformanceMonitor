@@ -229,6 +229,10 @@ public sealed class DarlingMcpQueryStoreHistoryToolsTests
         var backward = DarlingMcpQueryStoreHistoryTools.BuildPoints(rows.Reverse(), new long[] { 9, 5, 3 }).Select(p => (p.CollectionTime, p.PlanId)).ToList();
         Assert.Equal(forward, backward);
         Assert.Equal(new long[] { 9, 3, 5, 9 }, forward.Select(p => p.PlanId));
+        /* #13324: an average below one read keeps two significant digits. A larger one keeps three places. */
+        Assert.Equal(
+            new double?[] { 0.0004, 3.457 },
+            DarlingMcpQueryStoreHistoryTools.BuildPoints(new[] { Row(3, t, 1, 1) with { AvgReads = 0.0004 }, Row(5, t, 1, 1) with { AvgReads = 3.45678 } }, new long[] { 3, 5 }).Select(p => p.AvgReads));
     }
 
     [Fact]
@@ -236,7 +240,7 @@ public sealed class DarlingMcpQueryStoreHistoryToolsTests
     {
         var point = new DarlingMcpQueryStoreHistoryTools.HistoryPoint("2026-03-04T05:00:00.0000000", 7, 10, 100, 40);
         Assert.Equal(
-            "{\"collection_time\":\"2026-03-04T05:00:00.0000000\",\"plan_id\":7,\"execution_count\":10,\"avg_duration_ms\":100,\"avg_cpu_ms\":40}",
+            "{\"collection_time\":\"2026-03-04T05:00:00.0000000\",\"plan_id\":7,\"execution_count\":10,\"avg_duration_ms\":100,\"avg_cpu_ms\":40,\"avg_logical_reads\":null,\"avg_rows\":null}",
             System.Text.Json.JsonSerializer.Serialize(point));
     }
 

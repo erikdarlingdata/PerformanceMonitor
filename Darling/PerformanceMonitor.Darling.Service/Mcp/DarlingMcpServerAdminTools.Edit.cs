@@ -59,7 +59,7 @@ public sealed partial class DarlingMcpServerAdminTools
     [
         "display_name", "host", "port", "database", "read_only_intent", "auth", "username", "password",
         "encrypt_mode", "trust_server_certificate", "multi_subnet_failover", "query_store_replica", "monthly_cost_usd", "aws_role_arn", "aws_external_id",
-        "azure_resource_id", "expected_modified_at",
+        "azure_resource_id", "patroni_urls", "google_resource_name", "expected_modified_at",
     ];
 
     /// <summary>The two per-server settings only the MCP surface may set (#9635): the web route's role cannot write them.</summary>
@@ -97,6 +97,8 @@ public sealed partial class DarlingMcpServerAdminTools
         ["aws_role_arn"] = "aws_role_arn",
         ["aws_external_id"] = "aws_external_id",
         ["azure_resource_id"] = "azure_resource_id",
+        ["patroni_urls"] = "patroni_urls",
+        ["google_resource_name"] = "google_resource_name",
         ["capture_plans"] = "capture_plans",
         ["alert_delivery_mode_override"] = "alert_delivery_mode_override",
     };
@@ -184,6 +186,22 @@ public sealed partial class DarlingMcpServerAdminTools
     }
 
     /// <summary>
+    /// The text that refuses a Google resource name this surface may not set, or null when it may: no list, or a project not on it
+    /// (#13213). Only a name being SET or CHANGED is checked; clearing and an unchanged name never are.
+    /// </summary>
+    internal static string? GoogleResourceListRefusal(string? newName, string? storedName, GoogleProjectAllowlist allowlist)
+    {
+        if (newName is null || string.Equals(newName, storedName, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return allowlist.Count == 0
+            ? GoogleResourceSettings.NoProjectListMessage
+            : allowlist.IsAllowed(newName) ? null : GoogleResourceSettings.ProjectNotAllowedMessage;
+    }
+
+    /// <summary>
     /// The text that refuses a role this surface may not set, or null when it may: no list, or a role not on it. Only a
     /// role being SET or CHANGED is checked; clearing and an unchanged role never are (#5452).
     /// </summary>
@@ -218,7 +236,7 @@ public sealed partial class DarlingMcpServerAdminTools
         "Changes ONLY the fields named in changes_json, a JSON object. Keys: display_name, host, port (PostgreSQL), " +
         "database, read_only_intent, auth (\"Windows\", \"SQL\", \"ServicePrincipal\", \"ManagedIdentity\"), username, " +
         "password, encrypt_mode, trust_server_certificate, multi_subnet_failover, query_store_replica, monthly_cost_usd, " +
-        "aws_role_arn, aws_external_id, capture_plans, alert_delivery_mode_override, expected_modified_at. The values mean what they mean in add_servers (query_store_replica: empty or null removes it; monthly_cost_usd: null clears it, stored as 0, the unset value). capture_plans is true (capture plans on this server), false (never), or null (follow the service-wide capture_plans flag, the Viewer's \"Use the service setting\"); alert_delivery_mode_override is \"Summary\", \"PerEvent\", or null (inherit the global delivery mode), the same values the Viewer's Edit Server dialog stores. Both are plain settings: no probe and no reconnect, and the service applies them on its next config poll without a restart. Naming engine, is_enabled, " +
+        "aws_role_arn, aws_external_id, azure_resource_id, google_resource_name, patroni_urls, capture_plans, alert_delivery_mode_override, expected_modified_at. The values mean what they mean in add_servers (query_store_replica: empty or null removes it; monthly_cost_usd: null clears it, stored as 0, the unset value). capture_plans is true (capture plans on this server), false (never), or null (follow the service-wide capture_plans flag, the Viewer's \"Use the service setting\"); alert_delivery_mode_override is \"Summary\", \"PerEvent\", or null (inherit the global delivery mode), the same values the Viewer's Edit Server dialog stores. Both are plain settings: no probe and no reconnect, and the service applies them on its next config poll without a restart. Naming engine, is_enabled, " +
         "excluded_databases or any other key is status \"invalid\". The server keeps its id: tags, history and " +
         "settings stay attached, even when the address changes; the old address then cannot be added as a new " +
         "server under the same spelling. PASSWORD: omit it, or leave it blank, to keep the stored one; a typed one replaces it and is the password itself (a value starting with env: or file: is refused, references are set in the configuration file). The stored secret cannot be " +
@@ -226,7 +244,7 @@ public sealed partial class DarlingMcpServerAdminTools
         "trust_server_certificate, multi_subnet_failover or query_store_replica of a SQL or ServicePrincipal server REQUIRES password " +
         "again, and so does switching into either mode; a name or cost change, and a Windows or ManagedIdentity " +
         "server, need none. AWS ROLE: aws_role_arn (an IAM role ARN such as arn:aws:iam::123456789012:role/darling-monitor) " +
-        "applies to a PostgreSQL target only and can be set or changed only to a role darling.json's allowedAwsRoles lists; " +
+        "applies to a target on RDS or Aurora and can be set or changed only to a role darling.json's allowedAwsRoles lists; " +
         "omit it, or leave it blank, to keep the stored role, and send null to remove it (always allowed, and the " +
         "external ID goes with it). aws_external_id is write-only and never returned (current shows aws_external_id_set): " +
         "omit it to keep the stored one, send text to replace it, send null to clear it. Changing the role on a target " +
@@ -523,6 +541,7 @@ LIMIT 1";
         string? connectedDatabase = null;
         string? actualStorageKey = null;
         string? probedIdentity = null;
+        string? masterNote = null;
         var identityUnread = false;
         if (plan.NeedsProbe)
         {
@@ -545,6 +564,7 @@ LIMIT 1";
             }
 
             tested = true;
+            masterNote = MasterFiguresNote(probeResult, plan.ProbeConfig.Database);
             /* #6254: the replica's own result, beside the primary's. A replica that would not open is a note, not a refusal. */
             replicaTest = QueryStoreReplicaReply(plan.ProbeConfig, probeResult, probeLogger ?? logger, false, plan.PlaintextSecret, plan.PlaintextExternalId);
             probedEntry = new ParsedServerEntry(0, plan.ProbeConfig.Name, plan.NewStorageKey, plan.ProbeConfig, null);
@@ -624,6 +644,10 @@ LIMIT 1";
             case ServerEditWriteKind.AzureResourceRefused:
                 /* The store's own check of an Azure resource id the app-side rules let through (#12315): the app's refusal text. */
                 return Outcome(EditStatus.Invalid, AzureResourceSettings.InvalidResourceIdMessage);
+            case ServerEditWriteKind.PatroniUrlsRefused:
+                return Outcome(EditStatus.Invalid, PatroniUrlsSetting.InvalidMessage);
+            case ServerEditWriteKind.GoogleResourceRefused:
+                return Outcome(EditStatus.Invalid, GoogleResourceSettings.InvalidResourceNameMessage);
             case ServerEditWriteKind.Conflict:
                 /* Same shape as the pre-probe conflict: the current non-secret values, so the caller can retry. */
                 if (await store.ReadRowAsync(serverId, cancellationToken) is { } currentRow)
@@ -659,7 +683,7 @@ LIMIT 1";
             tested,
             query_store_replica_test = replicaTest,
             modified_at = ModifiedAtToken(write.ModifiedAt),
-            note = plan.AddressChanged ? EditNoteSweep + " " + EditNoteAddress : EditNoteSweep,
+            note = (plan.AddressChanged ? EditNoteSweep + " " + EditNoteAddress : EditNoteSweep) + (masterNote is null ? "" : " " + masterNote),
             previous,
             undo,
             undo_note = undoNote,
@@ -694,6 +718,8 @@ LIMIT 1";
                 case "alert_delivery_mode_override": previous[field] = row.AlertDeliveryModeOverride; break;
                 case "aws_role_arn": previous[field] = row.AwsRoleArn; break;
                 case "azure_resource_id": previous[field] = row.AzureResourceId; break;
+                case "patroni_urls": previous[field] = row.PatroniUrls; break;
+                case "google_resource_name": previous[field] = row.GoogleResourceName; break;
             }
         }
 
@@ -847,6 +873,8 @@ LIMIT 1";
         aws_role_arn = row.AwsRoleArn,
         aws_external_id_set = row.AwsExternalIdSet,
         azure_resource_id = row.AzureResourceId,
+        patroni_urls = row.PatroniUrls,
+        google_resource_name = row.GoogleResourceName,
         modified_at = ModifiedAtToken(row.ModifiedAt),
     };
 
@@ -934,6 +962,12 @@ LIMIT 1";
         /// <summary>True when the request names the Azure resource id (#12299): null in <see cref="AzureResourceId"/> then means "remove it". An id left out is kept.</summary>
         public bool HasAzureResourceId { get; set; }
         public string? AzureResourceId { get; set; }
+        /// <summary>True when the request names the Patroni addresses (#12875): null in <see cref="PatroniUrls"/> then means "remove them". Left out, they are kept.</summary>
+        public bool HasPatroniUrls { get; set; }
+        public string? PatroniUrls { get; set; }
+        /// <summary>True when the request names the Google resource name (#13213): null in <see cref="GoogleResourceName"/> then means "remove it". Left out, it is kept.</summary>
+        public bool HasGoogleResourceName { get; set; }
+        public string? GoogleResourceName { get; set; }
         public string? ExpectedModifiedAt { get; set; }
     }
 
@@ -1232,6 +1266,46 @@ LIMIT 1";
                     }
 
                     break;
+                case "google_resource_name":
+                    if (node is not null && !TryEditString(node, out _))
+                    {
+                        return (null, "google_resource_name must be text, or null to remove it.");
+                    }
+
+                    /* #13213: absent or blank keeps the stored name; only an explicit null removes it, as the Azure id does. */
+                    var googleText = node is null ? null : GoogleResourceSettings.Normalize(TryGetString(body, "google_resource_name"));
+                    if (node is null || googleText is not null)
+                    {
+                        if (GoogleResourceSettings.Validate(googleText, isPostgres: true) is { } googleShapeError)
+                        {
+                            return (null, googleShapeError);
+                        }
+
+                        changes.HasGoogleResourceName = true;
+                        changes.GoogleResourceName = googleText;
+                    }
+
+                    break;
+                case "patroni_urls":
+                    if (node is not null && !TryEditString(node, out _))
+                    {
+                        return (null, "patroni_urls must be text, or null to remove it.");
+                    }
+
+                    /* #12875: absent or blank keeps the stored addresses; only an explicit null removes them. */
+                    var patroniText = node is null ? null : PatroniUrlsSetting.Normalize(TryGetString(body, "patroni_urls"));
+                    if (node is null || patroniText is not null)
+                    {
+                        if (PatroniUrlsSetting.Validate(patroniText, isPostgres: true) is { } patroniShapeError)
+                        {
+                            return (null, patroniShapeError);
+                        }
+
+                        changes.HasPatroniUrls = true;
+                        changes.PatroniUrls = patroniText;
+                    }
+
+                    break;
                 case "expected_modified_at":
                     if (!TryEditString(node, out var token) || string.IsNullOrWhiteSpace(token))
                     {
@@ -1366,10 +1440,12 @@ LIMIT 1";
     /// or service-principal row's connection changes or the row switches into one of those modes, and is never reused across modes. A switch out
     /// clears the stored secret.
     /// </summary>
-    internal static (ServerEditPlan? Plan, string? Error) PlanEdit(ServerEditRow row, ServerEditChanges c, PasswordKeyStatus key, AwsRoleAllowlist? allowlist = null, AzureSubscriptionAllowlist? azureSubscriptions = null)
+    internal static (ServerEditPlan? Plan, string? Error) PlanEdit(ServerEditRow row, ServerEditChanges c, PasswordKeyStatus key, AwsRoleAllowlist? allowlist = null, AzureSubscriptionAllowlist? azureSubscriptions = null,
+        GoogleProjectAllowlist? googleProjects = null)
     {
         allowlist ??= AwsRoleAllowlist.Current;
         azureSubscriptions ??= AzureSubscriptionAllowlist.Current;
+        googleProjects ??= GoogleProjectAllowlist.Current;
         var host = c.Host ?? row.Host;
         var port = c.Port ?? row.Port;
         var database = c.HasDatabase ? c.Database : row.Database;
@@ -1427,9 +1503,11 @@ LIMIT 1";
            removes it, always allowed, and takes the external ID with it. A role set or changed must be on darling.json's
            list; the same role as stored is no change and is not checked. */
         var newRole = c.HasAwsRole ? c.AwsRoleArn : row.AwsRoleArn;
-        if (!isPostgres && (c.AwsRoleArn is not null || c.AwsExternalId is not null))
+        var hostChanges = c.Host is not null && !string.Equals(c.Host, row.Host, StringComparison.OrdinalIgnoreCase);
+        if ((c.AwsRoleArn is not null || c.AwsExternalId is not null || (hostChanges && newRole is not null))
+            && AwsRoleSettings.ValidateTarget(isPostgres, c.Host ?? row.Host, hostChanges ? null : row.IsAwsRds) is { } targetRefusal)
         {
-            return (null, AwsRoleSettings.RoleNeedsPostgresMessage);
+            return (null, targetRefusal);
         }
 
         if (newRole is null && c.HasAwsExternalId && c.AwsExternalId is not null)
@@ -1458,6 +1536,34 @@ LIMIT 1";
         if (AzureResourceListRefusal(newAzure, row.AzureResourceId, azureSubscriptions) is { } azureListRefusal)
         {
             return (null, azureListRefusal);
+        }
+
+        /* #13213: the Google resource name. Absent keeps the stored name, an explicit null removes it. One set or changed must name a listed
+           project, and be of the service that answered. That is known only while the row keeps its address. */
+        var newGoogle = c.HasGoogleResourceName ? c.GoogleResourceName : row.GoogleResourceName;
+        if (GoogleResourceSettings.Validate(newGoogle, isPostgres) is { } googleRefusal)
+        {
+            return (null, googleRefusal);
+        }
+
+        if (GoogleResourceListRefusal(newGoogle, row.GoogleResourceName, googleProjects) is { } googleListRefusal)
+        {
+            return (null, googleListRefusal);
+        }
+
+        if (!string.Equals(newGoogle, row.GoogleResourceName, StringComparison.Ordinal)
+            && string.Equals(host, row.Host, StringComparison.OrdinalIgnoreCase) && port == row.Port
+            && PerformanceMonitor.Collectors.MonitoredEngineKind.IsGooglePostgres(row.EngineKind)
+            && GoogleResourceSettings.Parse(newGoogle) is { } googleName
+            && GoogleResourceSettings.ValidateEngineKind(googleName, PerformanceMonitor.Collectors.MonitoredEngineKind.IsAlloyDb(row.EngineKind)) is { } googleKindRefusal)
+        {
+            return (null, googleKindRefusal);
+        }
+
+        var newPatroni = c.HasPatroniUrls ? c.PatroniUrls : row.PatroniUrls;
+        if (PatroniUrlsSetting.Validate(newPatroni, isPostgres) is { } patroniRefusal)
+        {
+            return (null, patroniRefusal);
         }
 
         if (secretMode)
@@ -1542,6 +1648,9 @@ LIMIT 1";
         Set("aws_role_arn", NpgsqlDbType.Text, newRole, !string.Equals(newRole, row.AwsRoleArn, StringComparison.Ordinal));
         Set("azure_resource_id", NpgsqlDbType.Text, newAzure, !string.Equals(newAzure, row.AzureResourceId, StringComparison.Ordinal));
 
+        Set("patroni_urls", NpgsqlDbType.Text, newPatroni, !string.Equals(newPatroni, row.PatroniUrls, StringComparison.Ordinal));
+        Set("google_resource_name", NpgsqlDbType.Text, newGoogle, !string.Equals(newGoogle, row.GoogleResourceName, StringComparison.Ordinal));
+
         /* The external ID rides with a role that stays: a typed one replaces the stored one (it cannot be compared, so it
            always counts as a change), null clears it, and a cleared role takes it along inside the store's function. */
         if (newRole is not null && c.HasAwsExternalId && (c.AwsExternalId is not null || row.AwsExternalIdSet))
@@ -1594,7 +1703,7 @@ LIMIT 1";
             TrustServerCertificate = row.TrustServerCertificate, ReadOnlyIntent = row.ReadOnlyIntent,
             MultiSubnetFailover = row.MultiSubnetFailover, Engine = row.Engine, Port = row.Port,
             AwsRoleArn = row.AwsRoleArn, AwsExternalId = row.AwsExternalIdSet ? "stored" : null,
-            QueryStoreReplica = row.QueryStoreReplica,
+            QueryStoreReplica = row.QueryStoreReplica, AzureResourceId = row.AzureResourceId, GoogleResourceName = row.GoogleResourceName, PatroniUrls = row.PatroniUrls,
         };
         var after = new MonitoredServer
         {
@@ -1607,6 +1716,8 @@ LIMIT 1";
                reconnects under the new role. The stored ID cannot be read, so it differs by a marker: a typed one
                is "changed", a cleared one (or a cleared role) is none, and an untouched one stays "stored". */
             QueryStoreReplica = replica,
+            AzureResourceId = newAzure,
+            GoogleResourceName = newGoogle, PatroniUrls = newPatroni,
             AwsRoleArn = newRole,
             AwsExternalId = newRole is null ? null : c.HasAwsExternalId ? (c.AwsExternalId is null ? null : "changed") : (row.AwsExternalIdSet ? "stored" : null),
         };
@@ -1623,6 +1734,8 @@ LIMIT 1";
         HasCapturePlans = c.HasCapturePlans, CapturePlans = c.CapturePlans,
         HasAlertDeliveryModeOverride = c.HasAlertDeliveryModeOverride, AlertDeliveryModeOverride = c.AlertDeliveryModeOverride,
         HasAwsRole = c.HasAwsRole, AwsRoleArn = c.AwsRoleArn, HasAwsExternalId = c.HasAwsExternalId, AwsExternalId = c.AwsExternalId, HasAzureResourceId = c.HasAzureResourceId, AzureResourceId = c.AzureResourceId,
+        HasPatroniUrls = c.HasPatroniUrls, PatroniUrls = c.PatroniUrls,
+        HasGoogleResourceName = c.HasGoogleResourceName, GoogleResourceName = c.GoogleResourceName,
         HasQueryStoreReplica = c.HasQueryStoreReplica, QueryStoreReplica = c.QueryStoreReplica,
     };
 
@@ -1634,12 +1747,13 @@ LIMIT 1";
         string? Username, string EncryptMode, bool TrustServerCertificate, bool MultiSubnetFailover, decimal MonthlyCostUsd,
         DateTime ModifiedAt, string? AwsRoleArn = null, bool AwsExternalIdSet = false, string? QueryStoreReplica = null,
         bool? CapturePlans = null, string? AlertDeliveryModeOverride = null, string? AzureResourceId = null,
-        bool IsEnabled = true, IReadOnlyList<string>? ExcludedDatabases = null);
+        bool IsEnabled = true, IReadOnlyList<string>? ExcludedDatabases = null, string? PatroniUrls = null,
+        string? GoogleResourceName = null, string? EngineKind = null, bool? IsAwsRds = null);
 
     /// <summary><c>Occupied</c>: another definition holds the address the edit moves to. <c>ActualOccupied</c>: another
     /// definition holds the storage key the probe's connected database gives (#5240), the refusal
     /// <see cref="ActualIdentityCollision"/> gives before the write. Neither commits.</summary>
-    internal enum ServerEditWriteKind { Written, NotFound, Conflict, Occupied, PasswordNeeded, ActualOccupied, ReferenceRefused, RemediationKept, ExternalIdNeeded, ExternalIdNeedsRole, InvalidValue, TargetHeld, AzureResourceRefused }
+    internal enum ServerEditWriteKind { Written, NotFound, Conflict, Occupied, PasswordNeeded, ActualOccupied, ReferenceRefused, RemediationKept, ExternalIdNeeded, ExternalIdNeedsRole, InvalidValue, TargetHeld, AzureResourceRefused, PatroniUrlsRefused, GoogleResourceRefused }
 
     internal sealed record ServerEditWrite(ServerEditWriteKind Kind, DateTime ModifiedAt, string? Detail = null);
 
@@ -1674,7 +1788,9 @@ LIMIT 1";
     internal const string ReadEditRowSql = @"
 SELECT server_id, name, host, port, database, read_only_intent, engine, auth, username, encrypt_mode,
        trust_server_certificate, multi_subnet_failover, monthly_cost_usd, modified_at, aws_role_arn, aws_external_id_set,
-       query_store_replica, capture_plans, alert_delivery_mode_override, azure_resource_id, is_enabled, excluded_databases
+       query_store_replica, capture_plans, alert_delivery_mode_override, azure_resource_id, is_enabled, excluded_databases, patroni_urls,
+       google_resource_name, (SELECT s.engine_kind FROM servers AS s WHERE s.server_id = config_monitored_servers.server_id),
+       (SELECT s.is_aws_rds FROM servers AS s WHERE s.server_id = config_monitored_servers.server_id)
 FROM config_monitored_servers WHERE server_id = $1";
 
     internal const string OtherServersSql =
@@ -1720,7 +1836,7 @@ FROM config_monitored_servers WHERE server_id = $1";
         {
             new NpgsqlParameter<int> { TypedValue = serverId }, // $1
             new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = expectedModifiedAt }, // $2
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = sets.Select(s => s.Column).Where(c => !IsSettingColumn(c) && c != AzureResourceColumn).ToArray() }, // $3
+            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = sets.Select(s => s.Column).Where(c => !IsSettingColumn(c) && c != AzureResourceColumn && c != PatroniUrlsColumn && c != GoogleResourceColumn).ToArray() }, // $3
         };
         foreach (var (column, dbType) in EditFunctionColumns)
         {
@@ -1740,6 +1856,18 @@ FROM config_monitored_servers WHERE server_id = $1";
     /// <c>invalid_value</c> (#12315).
     /// </summary>
     internal const string SetAzureResourceIdSql = "SELECT config.set_monitored_server_azure_resource_id($1, $2)";
+
+    /// <summary>The Patroni addresses column (#12875), written like <see cref="AzureResourceColumn"/> by its own function.</summary>
+    internal const string PatroniUrlsColumn = "patroni_urls";
+
+    /// <summary><c>$1</c> is the id, <c>$2</c> the new value (null clears it). The answer is <c>saved</c> or a refusal.</summary>
+    internal const string SetPatroniUrlsSql = "SELECT config.set_monitored_server_patroni_urls($1, $2)";
+
+    /// <summary>The Google resource name column (#13213), written like <see cref="AzureResourceColumn"/> by its own function.</summary>
+    internal const string GoogleResourceColumn = "google_resource_name";
+
+    /// <summary><c>$1</c> is the id, <c>$2</c> the new value (null clears it). The answer is <c>saved</c> or <c>invalid_value</c>.</summary>
+    internal const string SetGoogleResourceNameSql = "SELECT config.set_monitored_server_google_resource_name($1, $2)";
 
     /// <summary>The two columns the edit writes by UPDATE instead of through the function (#9635): the function knows neither.</summary>
     private static bool IsSettingColumn(string column) =>
@@ -1780,7 +1908,9 @@ FROM config_monitored_servers WHERE server_id = $1";
                 reader.IsDBNull(16) ? null : reader.GetString(16),
                 reader.IsDBNull(17) ? null : reader.GetBoolean(17), reader.IsDBNull(18) ? null : reader.GetString(18),
                 reader.IsDBNull(19) ? null : reader.GetString(19),
-                reader.IsDBNull(20) || reader.GetBoolean(20), reader.IsDBNull(21) ? null : reader.GetFieldValue<string[]>(21));
+                reader.IsDBNull(20) || reader.GetBoolean(20), reader.IsDBNull(21) ? null : reader.GetFieldValue<string[]>(21),
+                reader.IsDBNull(22) ? null : reader.GetString(22), reader.IsDBNull(23) ? null : reader.GetString(23),
+                reader.IsDBNull(24) ? null : reader.GetString(24), reader.IsDBNull(25) ? null : reader.GetBoolean(25));
         }
 
         public async Task<List<string>> LoadOtherStorageKeysAsync(int serverId, CancellationToken cancellationToken)
@@ -1801,6 +1931,30 @@ FROM config_monitored_servers WHERE server_id = $1";
 
         public async Task<IReadOnlyList<RegisteredServer>> LoadOtherRegistrationsAsync(int serverId, CancellationToken cancellationToken) =>
             [.. (await LoadDefinitionsForRemovalAsync(_postgres)).Select(d => d.Server).Where(s => s.ServerId != serverId)];
+
+        /// <summary>Writes one column the edit function does not know, through its own function. False when the store refuses the value.</summary>
+        private static async Task<bool> WriteOwnColumnAsync(
+            NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, IReadOnlyList<EditColumnValue> sets, string column, string sql,
+            CancellationToken cancellationToken)
+        {
+            if (sets.FirstOrDefault(set => set.Column == column) is not { } own)
+            {
+                return true;
+            }
+
+            try
+            {
+                await using var call = new NpgsqlCommand(sql, connection) { Transaction = transaction };
+                call.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+                call.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId }); // $1
+                call.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = own.Value ?? DBNull.Value }); // $2
+                return string.Equals(await call.ExecuteScalarAsync(cancellationToken) as string, "saved", StringComparison.Ordinal);
+            }
+            catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedFunction or PostgresErrorCodes.InsufficientPrivilege)
+            {
+                throw new InvalidOperationException(EditStoreNeedsRolesText, ex);
+            }
+        }
 
         public async Task<ServerEditWrite> WriteAsync(
             int serverId, DateTime expectedModifiedAt, IReadOnlyList<EditColumnValue> sets, string? newStorageKey, string? actualStorageKey, HeldCheck? heldCheck, CancellationToken cancellationToken)
@@ -1877,24 +2031,20 @@ FROM config_monitored_servers WHERE server_id = $1";
                     throw new InvalidOperationException("The edit function answered an outcome this build does not know.");
             }
 
-            if (sets.FirstOrDefault(set => set.Column == AzureResourceColumn) is { } azureSet)
+            /* A refusal returns without a commit, so the edit function's write is undone with it (#12315). */
+            if (!await WriteOwnColumnAsync(connection, transaction, serverId, sets, AzureResourceColumn, SetAzureResourceIdSql, cancellationToken))
             {
-                try
-                {
-                    await using var azureCall = new NpgsqlCommand(SetAzureResourceIdSql, connection) { Transaction = transaction };
-                    azureCall.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-                    azureCall.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId }); // $1
-                    azureCall.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = azureSet.Value ?? DBNull.Value }); // $2
-                    if (!string.Equals(await azureCall.ExecuteScalarAsync(cancellationToken) as string, "saved", StringComparison.Ordinal))
-                    {
-                        /* Returns without a commit, so the edit function's write is undone with it (#12315). */
-                        return new ServerEditWrite(ServerEditWriteKind.AzureResourceRefused, expectedModifiedAt);
-                    }
-                }
-                catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedFunction or PostgresErrorCodes.InsufficientPrivilege)
-                {
-                    throw new InvalidOperationException(EditStoreNeedsRolesText, ex);
-                }
+                return new ServerEditWrite(ServerEditWriteKind.AzureResourceRefused, expectedModifiedAt);
+            }
+
+            if (!await WriteOwnColumnAsync(connection, transaction, serverId, sets, PatroniUrlsColumn, SetPatroniUrlsSql, cancellationToken))
+            {
+                return new ServerEditWrite(ServerEditWriteKind.PatroniUrlsRefused, expectedModifiedAt);
+            }
+
+            if (!await WriteOwnColumnAsync(connection, transaction, serverId, sets, GoogleResourceColumn, SetGoogleResourceNameSql, cancellationToken))
+            {
+                return new ServerEditWrite(ServerEditWriteKind.GoogleResourceRefused, expectedModifiedAt);
             }
 
             if (sets.Any(set => IsSettingColumn(set.Column)))

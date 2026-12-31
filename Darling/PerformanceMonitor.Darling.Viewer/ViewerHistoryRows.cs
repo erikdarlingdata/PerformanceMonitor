@@ -188,15 +188,15 @@ public sealed class ViewerQueryStoreHistoryRow
     public string ExecutionTypeDesc { get; set; } = "";
     public DateTime? FirstExecutionTime { get; set; }
     public string ModuleName { get; set; } = "";
-    public double AvgNumPhysicalReads { get; set; }
-    public double MinNumPhysicalReads { get; set; }
-    public double MaxNumPhysicalReads { get; set; }
+    public double? AvgNumPhysicalReads { get; set; }
+    public double? MinNumPhysicalReads { get; set; }
+    public double? MaxNumPhysicalReads { get; set; }
     public double AvgClrTimeMs { get; set; }
     public double MinClrTimeMs { get; set; }
     public double MaxClrTimeMs { get; set; }
-    public double AvgLogMb { get; set; }
-    public double MinLogMb { get; set; }
-    public double MaxLogMb { get; set; }
+    public double? AvgLogMb { get; set; }
+    public double? MinLogMb { get; set; }
+    public double? MaxLogMb { get; set; }
     public long PlanId { get; set; }
     public double MinDurationMs { get; set; }
     public double MaxDurationMs { get; set; }
@@ -213,9 +213,9 @@ public sealed class ViewerQueryStoreHistoryRow
     public double AvgMemoryMb { get; set; }
     public double MinMemoryMb { get; set; }
     public double MaxMemoryMb { get; set; }
-    public double AvgTempdbMb { get; set; }
-    public double MinTempdbMb { get; set; }
-    public double MaxTempdbMb { get; set; }
+    public double? AvgTempdbMb { get; set; }
+    public double? MinTempdbMb { get; set; }
+    public double? MaxTempdbMb { get; set; }
     public string PlanType { get; set; } = "";
     public bool IsForcedPlan { get; set; }
     public long ForceFailureCount { get; set; }

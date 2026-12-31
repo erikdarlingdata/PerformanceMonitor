@@ -7,15 +7,17 @@
  */
 
 using System;
+using System.Threading;
 using Microsoft.Extensions.Logging;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// The <see cref="ILogger"/> the Viewer hands to storage readers that take one (#6654), so a best-effort step that gives up
-/// (the dropped-database read, <c>CurrentDatabaseScope</c>) logs a warning. Warnings and worse only.
+/// (the dropped-database read, <c>CurrentDatabaseScope</c>) logs a warning. Warnings and worse only, and none once <paramref name="left"/> is
+/// cancelled: the driver can report that cancel as a failure of its own (#13688).
 /// </summary>
-internal sealed class ViewerStoreLogger : ILogger
+internal sealed class ViewerStoreLogger(CancellationToken left = default) : ILogger
 {
     public static readonly ViewerStoreLogger Instance = new();
 
@@ -25,7 +27,7 @@ internal sealed class ViewerStoreLogger : ILogger
 
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
     {
-        if (IsEnabled(logLevel))
+        if (IsEnabled(logLevel) && !left.IsCancellationRequested)
         {
             ViewerLogger.Warn("ViewerDataService", formatter(state, exception));
         }

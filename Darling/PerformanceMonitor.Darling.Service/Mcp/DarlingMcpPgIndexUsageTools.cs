@@ -159,8 +159,8 @@ public sealed class DarlingMcpPgIndexUsageTools
              + " Two things this data still cannot see: a query that runs less often than the window is "
              + "long - a monthly or quarterly report will look identical to a dead index over 90 days - and "
              + "a rare query whose plan is only acceptable because this index exists. Widen hours_back to "
-             + "the longest interval any scheduled job runs on before acting, and prefer making the index "
-             + "invisible to the planner first where you can, so the change is reversible without a rebuild.";
+             + "the longest interval any scheduled job runs on before acting. Keep the output of "
+             + "pg_get_indexdef first, so the index can be built again, and use DROP INDEX CONCURRENTLY, which does not block writes.";
     }
 
     /// <summary>
@@ -518,6 +518,14 @@ public sealed class DarlingMcpPgIndexUsageTools
             start, end, UsageTable, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
             watched: DarlingMcpWindowNotice.WatchedByTable(postgres, UsageTable, serverName, start, end, logger, cancellationToken));
 
+        var cleanRun = probe.SnapshotsInWindow == 0
+            ? await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, serverId, "pg_index_usage_stats", start, end, cancellationToken)
+            : null;
+        if (cleanRun is not null)
+        {
+            notice = notice.WithCleanRun();
+        }
+
         var hints = new Dictionary<string, object?>
         {
             ["server"] = displayName,
@@ -563,6 +571,26 @@ public sealed class DarlingMcpPgIndexUsageTools
                 + "snapshots before it produces anything. This collector runs DAILY, so on a newly added "
                 + "server it clears itself within a day or two; widen hours_back in the meantime.",
                 hints, cancellationToken);
+        }
+
+        if (cleanRun is { } ranAt)
+        {
+            var answer = McpHelpers.Status(
+                "empty",
+                notice.QuietUnlessCut(
+                    factual: $"No indexes are stored for {displayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. The pg_index_usage_stats collector completed a clean run at "
+                        + ranAt.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture)
+                        + ", and it keeps only indexes of 64 KB and more",
+                    coveredClaim: ", so none was that large. That is a genuine all-clear rather than missing data."),
+                hints);
+            return await DarlingServerOfflineNote.EmptyAsync(
+                postgres, serverId, displayName, end, DarlingMcpWindowNotice.FinishEmpty(answer, notice), cancellationToken, start);
+        }
+
+        if (probe.SnapshotsInWindow == 0
+            && await DarlingServerOfflineNote.AddedAfterRangeAsync(postgres, serverId, start, end, hints, cancellationToken) is { } addedLater)
+        {
+            return addedLater;
         }
 
         return await DarlingServerOfflineNote.UnavailableAsync(

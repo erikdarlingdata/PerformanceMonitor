@@ -500,6 +500,14 @@ public sealed class DarlingMcpPgTableBloatTools
             start, end, BloatTable, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
             watched: DarlingMcpWindowNotice.WatchedByTable(postgres, BloatTable, registeredName, start, end, logger, cancellationToken));
 
+        var cleanRun = probe.SnapshotsInWindow == 0
+            ? await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, serverId, "pg_table_bloat_stats", start, end, cancellationToken)
+            : null;
+        if (cleanRun is not null)
+        {
+            notice = notice.WithCleanRun();
+        }
+
         var hints = DarlingMcpWindowNotice.AttachToHints(new
         {
             server = serverName,
@@ -519,6 +527,26 @@ public sealed class DarlingMcpPgTableBloatTools
                         + "floor, below which bloat is not an actionable amount of space",
                     coveredClaim: ". That is a genuine all-clear rather than missing data."),
                 hints), cancellationToken, start);
+        }
+
+        if (cleanRun is { } ranAt)
+        {
+            var answer = McpHelpers.Status(
+                "empty",
+                notice.QuietUnlessCut(
+                    factual: $"No tables are stored for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. The pg_table_bloat_stats collector completed a clean run at "
+                        + ranAt.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture)
+                        + ", and it keeps only tables of 1 MB and more",
+                    coveredClaim: ", so none was that large. That is a genuine all-clear rather than missing data."),
+                hints);
+            return await DarlingServerOfflineNote.EmptyAsync(
+                postgres, serverId, serverName, end, DarlingMcpWindowNotice.FinishEmpty(answer, notice), cancellationToken, start);
+        }
+
+        if (probe.SnapshotsInWindow == 0
+            && await DarlingServerOfflineNote.AddedAfterRangeAsync(postgres, serverId, start, end, hints, cancellationToken) is { } addedLater)
+        {
+            return addedLater;
         }
 
         return await DarlingServerOfflineNote.UnavailableAsync(

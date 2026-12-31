@@ -127,10 +127,7 @@ public sealed class ProcedureDurationTrendOneProcedureLiveTests
         Assert.SkipWhen(!timescaleEnabled, "The live hourly one-procedure trend test needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         const int serverId = -6303;
         const string serverName = "a6303-one-procedure-hourly";

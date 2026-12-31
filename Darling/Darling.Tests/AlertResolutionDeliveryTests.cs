@@ -13,6 +13,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Notifications;
 using Xunit;
@@ -118,6 +119,57 @@ public sealed class AlertResolutionDeliveryTests
         Assert.Equal(AlertDelivery.ChannelEmailAndWebhook, row.NotificationType);
         Assert.Equal("Slack,Email", row.ResolutionChannels);
         Assert.Equal("sent", row.ResolutionOutcome);
+    }
+
+    /// <summary>#13826: every channel that sends text shows the headline of an alert that ended without a re-check, PagerDuty closes its incident,
+    /// and the history row keeps the title that it is matched by.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAlertThatEndedWithoutARecheck_SaysSoOnEveryChannel_AndTheRowKeepsItsTitle(bool notRechecked)
+    {
+        using var slack = new CapturingWebhookEndpoint();
+        using var teams = new CapturingWebhookEndpoint();
+        using var generic = new CapturingWebhookEndpoint();
+        using var smtp = new CapturingSmtpEndpoint();
+        var pagerDuty = new List<string>();
+        var config = new DarlingConfig();
+        config.Webhooks.SlackUrl = slack.Url;
+        config.Webhooks.SlackSendResolutions = true;
+        config.Webhooks.TeamsUrl = teams.Url;
+        config.Webhooks.TeamsSendResolutions = true;
+        config.Webhooks.GenericUrl = generic.Url;
+        config.Webhooks.GenericSendResolutions = true;
+        config.Webhooks.PagerDutyRoutingKey = "rk-test";
+        config.Webhooks.PagerDutyAutoResolve = true;
+        config.Smtp.SendResolutions = true;
+        ConfigureSmtp(config, smtp);
+        var rig = Rig.Build(config, pagerDuty);
+        var resolution = CpuResolution() with { NotRechecked = notRechecked };
+
+        await rig.FireAsync();
+        await rig.Deliverer.DeliverResolutionAsync(resolution, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(notRechecked, resolution.Headline != resolution.Title);
+        foreach (var sent in new[] { slack.Bodies[1], teams.Bodies[1], generic.Bodies[1], smtp.Messages[1] })
+        {
+            Assert.Contains(resolution.Headline, sent, StringComparison.Ordinal);
+            Assert.Equal(!notRechecked, sent.Contains(resolution.Title, StringComparison.Ordinal));
+        }
+
+        /* A value of "resolved" is a claim that a run looked again. */
+        foreach (var sent in new[] { slack.Bodies[1], teams.Bodies[1] })
+        {
+            Assert.Equal(!notRechecked, sent.Contains("resolved", StringComparison.Ordinal));
+        }
+
+        /* The documented value that receivers match on. The title and the detail say that no run looked again. */
+        Assert.Equal("resolved", JsonDocument.Parse(generic.Bodies[1]).RootElement.GetProperty("value").GetString());
+
+        Assert.Equal(!notRechecked, smtp.Messages[1].Contains("Alert Resolved", StringComparison.Ordinal));
+
+        Assert.Equal("resolve", JsonDocument.Parse(pagerDuty[1]).RootElement.GetProperty("event_action").GetString());
+        Assert.Equal(resolution.Title, rig.History.Records[^1].MetricName);
     }
 
     /// <summary>A clear whose alert had no delivered fire sends nothing: here the fire was muted, so nothing went out,
@@ -326,6 +378,259 @@ public sealed class AlertResolutionDeliveryTests
         Assert.Equal("sent", row.ResolutionOutcome);
     }
 
+    /// <summary>#13440: two subjects of one metric each open an incident. The clear of one resolves only its own, under every key
+    /// it was sent with (a rename changes the key), and a clear with no subject resolves every incident still open.</summary>
+    [Fact]
+    public async Task TheClearOfOneSubject_LeavesTheOtherSubjectsIncidentOpen()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string metric = "PgBouncer Clients Waiting";
+        var pagerDuty = new List<string>();
+        var config = new DarlingConfig();
+        config.Webhooks.PagerDutyRoutingKey = "rk-test";
+        config.Webhooks.PagerDutyAutoResolve = true;
+        var rig = Rig.Build(config, pagerDuty);
+        AlertOutcome Fire(string subject, string server = "old-name") => new(
+            ServerKey, Server, metric, "5", "1",
+            Context: new AlertContext { Incidents = new List<AlertIncident> { new($"{server}/{subject}", new[] { subject }) } },
+            DetailText: null, NumericCurrentValue: 5, NumericThresholdValue: 1, Muted: false, Severity: null)
+        {
+            Subject = subject,
+        };
+        AlertResolution Clear(string? subject) => new(ServerKey, Server, metric, "PgBouncer Clear", "no client is waiting", subject);
+        List<string> Resolved() => pagerDuty.Select(p => JsonDocument.Parse(p).RootElement)
+            .Where(e => e.GetProperty("event_action").GetString() == "resolve")
+            .Select(e => e.GetProperty("dedup_key").GetString()!).ToList();
+
+        foreach (var subject in new[] { "pool-a", "pool-b", "pool-c" })
+        {
+            await rig.Deliverer.DeliverAsync(Fire(subject), ct);
+        }
+
+        await rig.Deliverer.DeliverAsync(Fire("pool-a", "new-name"), ct);
+        await rig.Deliverer.DeliverResolutionAsync(Clear("pool-a"), cancellationToken: ct);
+        Assert.Equal(new[] { "new-name/pool-a", "old-name/pool-a" }, Resolved().Order());
+
+        await rig.Deliverer.DeliverResolutionAsync(Clear(null), cancellationToken: ct);
+        Assert.Equal(new[] { "new-name/pool-a", "old-name/pool-a", "old-name/pool-b", "old-name/pool-c" }, Resolved().Order());
+    }
+
+    /// <summary>#13544: two databases (their names differ by case only) or two plans fail in one check. The engine's fires open an
+    /// incident each, Per-event mode keeps each alert whole, and the recovery of one resolves only its own.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TwoSubjectsInOneCheck_OpenTwoIncidents_AndOneRecoveryClosesOne(bool plans)
+    {
+        var pagerDuty = new List<string>();
+        var rig = Rig.Build(PagerDutyConfig(), pagerDuty);
+        var h = SubjectHarness();
+        if (plans)
+        {
+            h.Adapter.ForcePlanFailures.Add(new ForcePlanFailureInfo { DatabaseName = "Sales", QueryId = 11, PlanId = 22, FailureReason = "NO_INDEX", FailureDelta = 4, TotalFailures = 9 });
+            h.Adapter.ForcePlanFailures.Add(new ForcePlanFailureInfo { DatabaseName = "Sales", QueryId = 11, PlanId = 44, FailureReason = "NO_PLAN", FailureDelta = 1, TotalFailures = 1 });
+        }
+        else
+        {
+            h.Adapter.DatabaseStates.Add(new DatabaseStateInfo { DatabaseName = "Sales", StateDesc = "SUSPECT", ExpectedState = "ONLINE", LastAlertedState = "" });
+            h.Adapter.DatabaseStates.Add(new DatabaseStateInfo { DatabaseName = "sales", StateDesc = "SUSPECT", ExpectedState = "ONLINE", LastAlertedState = "" });
+        }
+
+        var engine = h.Build();
+        await CheckAndDeliverAsync(engine, h, rig);
+        var opened = DedupKeys(pagerDuty, "trigger");
+        Assert.Equal(2, opened.Distinct().Count());
+        Assert.All(h.Deliverer.Outcomes, o => Assert.False(PerEventNotification.Splits(AlertNotificationMode.PerEvent, o.Context)));
+
+        if (plans)
+        {
+            h.Adapter.ForcePlanFailures.RemoveAt(1);
+        }
+        else
+        {
+            h.Adapter.DatabaseStates.RemoveAt(1);
+        }
+
+        await CheckAndDeliverAsync(engine, h, rig);
+        Assert.Equal(new[] { opened[1] }, DedupKeys(pagerDuty, "resolve"));
+    }
+
+    /// <summary>#13544: SUSPECT then EMERGENCY inside one notification cooldown is two sends on one incident.</summary>
+    [Fact]
+    public async Task ASecondStateOfOneDatabase_IsSentInsideTheCooldown_OnTheSameIncident()
+    {
+        var pagerDuty = new List<string>();
+        var rig = Rig.Build(PagerDutyConfig(), pagerDuty);
+        var h = SubjectHarness();
+        var engine = h.Build();
+        foreach (var state in new[] { "SUSPECT", "EMERGENCY" })
+        {
+            h.Adapter.DatabaseStates.Clear();
+            h.Adapter.DatabaseStates.Add(new DatabaseStateInfo { DatabaseName = "Sales", StateDesc = state, ExpectedState = "ONLINE", LastAlertedState = "" });
+            await CheckAndDeliverAsync(engine, h, rig);
+        }
+
+        var opened = DedupKeys(pagerDuty, "trigger");
+        Assert.Equal(2, opened.Count);
+        Assert.Single(opened.Distinct());
+    }
+
+    /// <summary>#14102: two databases of one group, two distributed links or two groups go bad in one check. Each opens an incident,
+    /// and the recovery of the first resolves only its own. A failover has no recovery, and the replicas that swap roles in it are one
+    /// incident.</summary>
+    [Theory]
+    [InlineData("suspended")]
+    [InlineData("behind")]
+    [InlineData("disconnected")]
+    [InlineData("unhealthy")]
+    [InlineData("lag")]
+    [InlineData("failover")]
+    public async Task TwoAvailabilityGroupSubjectsInOneCheck_OpenTwoIncidents_AndOneRecoveryClosesOne(string alert)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pagerDuty = new List<string>();
+        var rig = Rig.Build(PagerDutyConfig(), pagerDuty);
+        var evaluator = new DarlingSelfAlertEvaluator(
+            new DarlingSelfAlertTests.Harness().Settings, rig.Deliverer, rig.History, _ => false,
+            utcNow: () => rig.Now, notifyAgHealth: () => true, agLagAlertSeconds: () => 300);
+
+        AgDatabaseReading Database(string name, bool bad) => new(
+            "AG1", name, "NODE2", alert == "behind" && bad ? 900 : 0, 0, alert == "suspended" && bad,
+            alert == "suspended" && bad ? "SUSPEND_FROM_USER" : null);
+        DagLinkReading Link(string member, bool bad) => new(
+            "dag-one", member, "SECONDARY", alert == "disconnected" && bad ? "DISCONNECTED" : "CONNECTED",
+            alert == "unhealthy" && bad ? "NOT_HEALTHY" : "HEALTHY", false);
+        Task Sweep(bool firstBad, bool secondBad) => alert switch
+        {
+            "suspended" or "behind" => evaluator.ApplyAgDatabaseHealthAsync(
+                7, Server, new[] { Database("Sales", firstBad), Database("Orders", secondBad) }, ct),
+            "lag" => evaluator.ApplyDagLagAsync(
+                7, Server,
+                new[]
+                {
+                    new DagLagReading("dag-one", "ag-two", "Sales", firstBad ? 900 : 0, false),
+                    new DagLagReading("dag-one", "ag-three", "Sales", secondBad ? 900 : 0, false),
+                }, ct),
+            "failover" => evaluator.ApplyAgReplicaHealthAsync(
+                7, Server,
+                new[]
+                {
+                    new AgReplicaReading("AG1", "NODE1", firstBad ? "SECONDARY" : "PRIMARY", "CONNECTED"),
+                    new AgReplicaReading("AG1", "NODE2", firstBad ? "PRIMARY" : "SECONDARY", "CONNECTED"),
+                    new AgReplicaReading("AG2", "NODE2", secondBad ? "PRIMARY" : "SECONDARY", "CONNECTED"),
+                }, ct),
+            _ => evaluator.ApplyDagLinkHealthAsync(
+                7, Server,
+                new[]
+                {
+                    new DagLinkReading("dag-one", "ag-primary", "PRIMARY", "CONNECTED", "HEALTHY", true),
+                    Link("ag-two", firstBad), Link("ag-three", secondBad),
+                }, ct),
+        };
+
+        await Sweep(false, false);
+        await Sweep(true, true);
+        var opened = DedupKeys(pagerDuty, "trigger");
+        Assert.Equal(2, opened.Distinct().Count());
+        Assert.Empty(DedupKeys(pagerDuty, "resolve"));
+
+        if (alert != "failover")
+        {
+            await Sweep(false, true);
+            Assert.Equal(new[] { opened[0] }, DedupKeys(pagerDuty, "resolve"));
+        }
+    }
+
+    /// <summary>#14114: one server sends the alert and another judges the group or link when it recovers. The recovery closes the incident
+    /// of the server that sent it. The two servers have one display name, so only their ids tell the incidents apart.</summary>
+    [Theory]
+    [InlineData("suspended")]
+    [InlineData("behind")]
+    [InlineData("disconnected")]
+    [InlineData("unhealthy")]
+    [InlineData("lag")]
+    public async Task ARecoverySeenByAnotherServer_ClosesTheAlertOfTheServerThatSentIt(string alert)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pagerDuty = new List<string>();
+        var rig = Rig.Build(PagerDutyConfig(), pagerDuty);
+        var evaluator = new DarlingSelfAlertEvaluator(
+            new DarlingSelfAlertTests.Harness().Settings, rig.Deliverer, rig.History, _ => false,
+            utcNow: () => rig.Now, notifyAgHealth: () => true, agLagAlertSeconds: () => 300);
+
+        Task Sweep(int serverId, bool bad) => alert switch
+        {
+            "suspended" or "behind" => evaluator.ApplyAgDatabaseHealthAsync(
+                serverId, Server,
+                new[]
+                {
+                    new AgDatabaseReading(
+                        "AG1", "Sales", "NODE2", alert == "behind" && bad ? 900 : 0, 0, alert == "suspended" && bad,
+                        alert == "suspended" && bad ? "SUSPEND_FROM_USER" : null),
+                }, ct),
+            "lag" => evaluator.ApplyDagLagAsync(
+                serverId, Server, new[] { new DagLagReading("dag-one", "ag-two", "Sales", bad ? 900 : 0, false) }, ct),
+            _ => evaluator.ApplyDagLinkHealthAsync(
+                serverId, Server,
+                new[]
+                {
+                    new DagLinkReading(
+                        "dag-one", "ag-two", "SECONDARY", alert == "disconnected" && bad ? "DISCONNECTED" : "CONNECTED",
+                        alert == "unhealthy" && bad ? "NOT_HEALTHY" : "HEALTHY", true),
+                }, ct),
+        };
+
+        await Sweep(7, false);
+        await Sweep(7, true);
+        var opened = Assert.Single(DedupKeys(pagerDuty, "trigger"));
+
+        rig.Now = rig.Now.AddHours(2);
+        await Sweep(8, false);
+        Assert.Equal(new[] { opened }, DedupKeys(pagerDuty, "resolve"));
+
+        /* The next alert of the same group or link is the new judge's own. */
+        await Sweep(8, true);
+        Assert.NotEqual(opened, DedupKeys(pagerDuty, "trigger")[^1]);
+    }
+
+    private static DarlingConfig PagerDutyConfig()
+    {
+        var config = new DarlingConfig();
+        config.Webhooks.PagerDutyRoutingKey = "rk-test";
+        config.Webhooks.PagerDutyAutoResolve = true;
+        return config;
+    }
+
+    private static AlertEngineTests.Harness SubjectHarness()
+    {
+        var h = new AlertEngineTests.Harness();
+        h.Settings.DatabaseStateEnabled = true;
+        h.Settings.ForcePlanFailureEnabled = true;
+        return h;
+    }
+
+    /// <summary>One engine check, its fires and then its clears passed on to the real deliverer.</summary>
+    private static async Task CheckAndDeliverAsync(AlertEngine engine, AlertEngineTests.Harness h, Rig rig)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (fires, clears) = (h.Deliverer.Outcomes.Count, h.Resolutions.Count);
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot(), ct);
+        foreach (var fire in h.Deliverer.Outcomes.Skip(fires).ToList())
+        {
+            await rig.Deliverer.DeliverAsync(fire, ct);
+        }
+
+        foreach (var clear in h.Resolutions.Skip(clears).ToList())
+        {
+            await rig.Deliverer.DeliverResolutionAsync(clear, cancellationToken: ct);
+        }
+    }
+
+    private static List<string> DedupKeys(List<string> pagerDuty, string action) =>
+        pagerDuty.Select(p => JsonDocument.Parse(p).RootElement)
+            .Where(e => e.GetProperty("event_action").GetString() == action)
+            .Select(e => e.GetProperty("dedup_key").GetString()!).ToList();
+
     /// <summary>With <c>pagerduty_auto_resolve</c> off, PagerDuty behaves as today: the fire triggers, the clear posts
     /// nothing, whatever the other channels' settings say, and the row stays <c>none</c>.</summary>
     [Fact]
@@ -430,7 +735,7 @@ public sealed class AlertResolutionDeliveryTests
             };
             Rig? rig = null;
             var deliverer = new DarlingAlertDeliverer(
-                settings, history, webhooks, NullLogger.Instance, isAlertMuted: isMuted, utcNow: () => rig!.Now);
+                settings, history, webhooks, NullLogger.Instance, isAlertMuted: isMuted, utcNow: () => rig?.Now ?? FiredAt);
             rig = new Rig { Deliverer = deliverer, History = history };
             return rig;
         }

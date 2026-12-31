@@ -165,6 +165,11 @@ public sealed class WebClickthroughPickListTests
         Assert.Equal(new[] { "c_fail", "a_ok", "b_ok" }, Strings(r.GetProperty("pgCollectors")));
         Assert.Equal(new[] { "c_fail", "a_ok", "b_ok" }, Strings(r.GetProperty("sqlCollectors")));
         Assert.Equal(new[] { "2026-10-03", "2026-10-02", "2026-10-01" }, Strings(r.GetProperty("calendar")));
+
+        /* #13018: today's tile keeps the service's note behind a short line. */
+        var note = Assert.Single(r.GetProperty("todayNote").EnumerateArray());
+        Assert.DoesNotContain("Only one hour was watched.", note.GetProperty("line").GetString());
+        Assert.Contains("Only one hour was watched.", note.GetProperty("text").GetString());
     }
 
     [Fact]

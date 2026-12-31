@@ -47,6 +47,9 @@ internal static class DarlingMcpTaskContext
             : "unnamed") + "@" + (level is { } l ? McpDataDetailModes.Word(l) : "unset");
     }
 
+    /// <summary>What <see cref="Capture"/> takes from a request: the copied context, and the request's own services, which tell a call inside its request from a task.</summary>
+    private sealed record CapturedRequest(HttpContext Snapshot, IServiceProvider? Services);
+
     /// <summary>A copy of what the request holds that a tool call reads: the caller the bearer gate stored, the headers and the path. Taken
     /// in the request, because the live context is recycled when it ends.</summary>
     internal static object? Capture(RequestContext<CallToolRequestParams> request)
@@ -74,26 +77,26 @@ internal static class DarlingMcpTaskContext
         copy.Request.Host = live.Request.Host;
         copy.Connection.RemoteIpAddress = live.Connection.RemoteIpAddress;
         copy.User = live.User;
-        return copy;
+        return new CapturedRequest(copy, live.RequestServices);
     }
 
     /// <summary>Makes the copy the context a service resolved under <paramref name="request"/> sees, until the result is disposed. A call that is
     /// still inside its own live request (a synchronous call) keeps the live one.</summary>
     internal static IDisposable? Pin(RequestContext<CallToolRequestParams> request, object captured)
     {
-        if (captured is not HttpContext snapshot || request.Services?.GetService<IHttpContextAccessor>() is not PinnableHttpContextAccessor accessor)
+        if (captured is not CapturedRequest taken || request.Services?.GetService<IHttpContextAccessor>() is not PinnableHttpContextAccessor)
         {
             return null;
         }
 
-        /* A task's services are a scope of their own, never the live request's. When the live context's services ARE the call's, the call is
-           synchronous, inside its own request, and keeps the live context. */
-        if (ReferenceEquals(accessor.HttpContext?.RequestServices, request.Services))
+        /* A task's services are a scope of their own. When the request's services ARE the call's, the call is synchronous and keeps the live
+           context. Never read the live context here: its request can end at any moment, and a cleared context throws (#13300). */
+        if (ReferenceEquals(taken.Services, request.Services))
         {
             return null;
         }
 
-        return PinnableHttpContextAccessor.Pin(snapshot);
+        return PinnableHttpContextAccessor.Pin(taken.Snapshot);
     }
 
     /// <summary>

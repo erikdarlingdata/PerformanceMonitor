@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
@@ -88,6 +89,68 @@ WHERE p.server_id = $1
 AND   p.collection_time >= $2
 ORDER BY lower(p.database_name), p.database_name, p.collection_time";
 
+    /// <summary>The newest PVS snapshot at or before a given time (#13582). $1 server_id, $2 search start, $3 the time.</summary>
+    public const string PvsSnapshotAsOfSql = @"
+SELECT MAX(collection_time)
+FROM v_pvs_stats
+WHERE server_id = $1
+AND   collection_time >= $2
+AND   collection_time <= $3";
+
+    /// <summary><see cref="PvsStatsLatestSql"/> for the snapshot taken at $3 (#13582).</summary>
+    public const string PvsStatsAtSql = @"
+SELECT
+    database_name,
+    is_accelerated_database_recovery_on,
+    persistent_version_store_size_mb,
+    online_index_version_store_size_mb,
+    database_data_size_mb,
+    current_aborted_transaction_count,
+    oldest_active_transaction_id,
+    oldest_aborted_transaction_id,
+    aborted_version_cleaner_start_time,
+    aborted_version_cleaner_end_time,
+    offrow_version_cleaner_start_time,
+    offrow_version_cleaner_end_time,
+    collection_time,
+    pvs_off_row_page_skipped_low_water_mark,
+    pvs_off_row_page_skipped_min_useful_xts,
+    pvs_off_row_page_skipped_oldest_aborted_xdesid
+FROM v_pvs_stats
+WHERE server_id = $1
+AND   collection_time = $3
+AND   ($2::text[] IS NULL OR database_name = ANY($2))
+ORDER BY persistent_version_store_size_mb DESC NULLS LAST, lower(database_name), database_name";
+
+    /// <summary><see cref="PvsTrendSql"/> up to the time $4, for the top five of the snapshot taken at $5 (#13582).</summary>
+    public const string PvsTrendAsOfSql = @"
+WITH top_dbs AS (
+    SELECT database_name
+    FROM v_pvs_stats
+    WHERE server_id = $1
+    AND   collection_time = $5
+    AND   ($3::text[] IS NULL OR database_name = ANY($3))
+    ORDER BY persistent_version_store_size_mb DESC NULLS LAST, lower(database_name), database_name
+    LIMIT 5
+)
+SELECT
+    p.database_name,
+    p.collection_time,
+    p.persistent_version_store_size_mb,
+    CASE WHEN p.database_data_size_mb > 0
+         THEN p.persistent_version_store_size_mb / p.database_data_size_mb * 100.0
+    END AS pct_of_database
+FROM v_pvs_stats p
+JOIN top_dbs t ON t.database_name = p.database_name
+WHERE p.server_id = $1
+AND   p.collection_time >= $2
+AND   p.collection_time <= $4
+ORDER BY lower(p.database_name), p.database_name, p.collection_time";
+
+    private static Task<DateTime?> SnapshotAsOfAsync(NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, CancellationToken cancellationToken) =>
+        DarlingObjectStatsReader.ProbeSnapshotTimeAsOfAsync(
+            postgres, PvsSnapshotAsOfSql, serverId, asOfUtc, AsOfSnapshot.HourlyLookback, cancellationToken);
+
     /// <summary>One database's newest PVS snapshot row.</summary>
     public sealed record PvsStatsRow(
         string DatabaseName,
@@ -119,19 +182,34 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
 
     public static Task<List<PvsStatsRow>> GetPvsStatsLatestAsync(
         NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default) =>
-        GetPvsStatsLatestAsync(postgres, serverId, DatabaseFilter.All, cancellationToken);
+        GetPvsStatsLatestAsync(postgres, serverId, DatabaseFilter.All, null, cancellationToken);
 
     /// <summary>#5244: <see cref="GetPvsStatsLatestAsync(NpgsqlDataSource,int,CancellationToken)"/> over a SET of databases
-    /// (<see cref="DatabaseFilter.All"/> = every database): the chosen databases' rows at the server's newest snapshot.</summary>
+    /// (<see cref="DatabaseFilter.All"/> = every database): the chosen databases' rows at the server's newest snapshot,
+    /// or its newest at or before <paramref name="asOfUtc"/>.</summary>
     public static async Task<List<PvsStatsRow>> GetPvsStatsLatestAsync(
-        NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, DateTime? asOfUtc, CancellationToken cancellationToken = default)
     {
         var rows = new List<PvsStatsRow>();
+        DateTime? snapshotAt = null;
+        if (asOfUtc is DateTime at)
+        {
+            snapshotAt = await SnapshotAsOfAsync(postgres, serverId, at, cancellationToken);
+            if (snapshotAt is null)
+            {
+                return rows;
+            }
+        }
+
         var clock = await DarlingServerClockReader.ReadAsync(postgres, serverId, cancellationToken);
-        await using var command = postgres.CreateCommand(PvsStatsLatestSql);
+        await using var command = postgres.CreateCommand(snapshotAt is null ? PvsStatsLatestSql : PvsStatsAtSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.Add(databases.Parameter());
+        if (snapshotAt is DateTime snapshot)
+        {
+            DarlingMcpReadParameters.AddTimestamp(command, snapshot);
+        }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -164,19 +242,35 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
 
     public static Task<List<PvsTrendPoint>> GetPvsTrendAsync(
         NpgsqlDataSource postgres, int serverId, DateTime sinceUtc, CancellationToken cancellationToken = default) =>
-        GetPvsTrendAsync(postgres, serverId, sinceUtc, DatabaseFilter.All, cancellationToken);
+        GetPvsTrendAsync(postgres, serverId, sinceUtc, DatabaseFilter.All, null, cancellationToken);
 
     /// <summary>#5244: <see cref="GetPvsTrendAsync(NpgsqlDataSource,int,DateTime,CancellationToken)"/> over a SET of databases:
-    /// the top five databases by newest PVS size AMONG THE CHOSEN ones (the cap applies after the filter).</summary>
+    /// the top five databases by newest PVS size AMONG THE CHOSEN ones (the cap applies after the filter).
+    /// <paramref name="asOfUtc"/> ends the trend and picks the snapshot that ranks them.</summary>
     public static async Task<List<PvsTrendPoint>> GetPvsTrendAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime sinceUtc, DatabaseFilter databases, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int serverId, DateTime sinceUtc, DatabaseFilter databases, DateTime? asOfUtc, CancellationToken cancellationToken = default)
     {
         var rows = new List<PvsTrendPoint>();
-        await using var command = postgres.CreateCommand(PvsTrendSql);
+        DateTime? snapshotAt = null;
+        if (asOfUtc is DateTime at)
+        {
+            snapshotAt = await SnapshotAsOfAsync(postgres, serverId, at, cancellationToken);
+            if (snapshotAt is null)
+            {
+                return rows;
+            }
+        }
+
+        await using var command = postgres.CreateCommand(snapshotAt is null ? PvsTrendSql : PvsTrendAsOfSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(sinceUtc, DateTimeKind.Unspecified));
         command.Parameters.Add(databases.Parameter());
+        if (asOfUtc is DateTime end && snapshotAt is DateTime snapshot)
+        {
+            DarlingMcpReadParameters.AddTimestamp(command, end);
+            DarlingMcpReadParameters.AddTimestamp(command, snapshot);
+        }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

@@ -418,7 +418,7 @@ namespace PerformanceMonitor.Exporter.Vendor.PerformanceMonitor
     /// <summary>
     /// One potential-IO-issue row, shredded from the IO_SUBSYSTEM component of an
     /// <c>sp_server_diagnostics_component_result</c> event. Mirrors sp_HealthParser's <c>*_IOIssues</c> table.
-    /// One record per (event, file path) with durations summed, so an event with two pending files yields two records.
+    /// One record per (event, file path) with the longest duration, so an event with two pending files yields two records.
     /// </summary>
     public sealed record IoIssuesRecord
     {
@@ -438,7 +438,7 @@ namespace PerformanceMonitor.Exporter.Vendor.PerformanceMonitor
         public long? TotalLongIos { get; init; }
 
         /// <summary>
-        /// SUM of the <c>pendingRequest/@duration</c> values for this file within the event. Kept long, where
+        /// Longest <c>pendingRequest/@duration</c> for this file within the event. Kept long, where
         /// sp_HealthParser stores nvarchar(30) to strip trailing decimals at render.
         /// </summary>
         public long? LongestPendingRequestsDurationMs { get; init; }

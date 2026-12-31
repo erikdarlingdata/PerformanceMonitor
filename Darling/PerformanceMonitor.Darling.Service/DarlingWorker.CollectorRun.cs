@@ -73,11 +73,32 @@ public sealed partial class DarlingWorker
                 return;
             }
 
-            server.RunTimeSlots[name] = current with { LastRunUtc = now };
-            server.NextDue[name] = ComputeSeededNextDue(
-                now, current.IntervalMinutes, now, SeedJitter(serverId, current.IntervalMinutes * 60),
-                new RunTimeRule(current.RunAtMinute, serverId, server.Clock.ToUtc));
+            MoveHeldSlot(server, serverId, name, current, now);
         }
+    }
+
+    /// <summary>
+    /// #13585: a run the operator asked for, once its row is written, moves the held slot as a restart would from that row, so the
+    /// reads name the slot the service holds. A failed run counts too, as a failed scheduled run does.
+    /// </summary>
+    private static void RecordOperatorRun(ServerLoopState server, int serverId, string name)
+    {
+        lock (server.ScheduleLock)
+        {
+            if (server.RunTimeSlots.TryGetValue(name, out var current) && server.NextDue.ContainsKey(name))
+            {
+                MoveHeldSlot(server, serverId, name, current, DateTime.UtcNow);
+            }
+        }
+    }
+
+    /// <summary>Counts a run at <paramref name="ranUtc"/> in the held slot and sets the next one. The caller holds the schedule lock.</summary>
+    private static void MoveHeldSlot(ServerLoopState server, int serverId, string name, RunTimeSlot current, DateTime ranUtc)
+    {
+        server.RunTimeSlots[name] = current with { LastRunUtc = ranUtc };
+        server.NextDue[name] = ComputeSeededNextDue(
+            ranUtc, current.IntervalMinutes, ranUtc, SeedJitter(serverId, current.IntervalMinutes * 60),
+            new RunTimeRule(current.RunAtMinute, serverId, server.Clock.ToUtc));
     }
 
     /// <summary>The later of two optional last-run times; null only when both are.</summary>
@@ -104,22 +125,27 @@ public sealed partial class DarlingWorker
         DrainForensics? drain, FetchPhaseCost? fetchPhases, int? sweepPeerMaxMs, ILogger? logger, CancellationToken cancellationToken,
         string? readSource = null, bool timedOut = false)
     {
-        await DarlingObservability.LogCollectionAsync(
+        var rowWritten = await DarlingObservability.LogCollectionAsync(
             _postgres!, runtime, collectorName, status, rowsCollected, sqlMs, storageMs, errorMessage, fanout, phases, drain,
             fetchPhases, sweepPeerMaxMs, logger, cancellationToken, readSource);
         RecordRunForBackoff(server, runtime, collectorName, status, errorMessage, timedOut);
+        if (DarlingSnapshotScope.IsActive)
+        {
+            RecordOperatorRun(server, runtime.ServerId, collectorName);
+        }
 
-        /* #8528: the row just written is the collector's own reading after any session start the ensure made, so a capture session
-           marked as started and awaiting its read has been read: the Capture Down self-alert judges this collector's newest row as it
-           stands. A row that is not SESSION_MISSING also ends the collector's run of missing-session rows. */
-        server.CaptureSessionRestarts.RowWritten(collectorName, status);
+        /* #8528: a written row is the collector's own reading after any session start the ensure made, so the Capture Down
+           self-alert judges it as it stands. Without the row the newest stored one is still from before the start (#13426). */
+        server.CaptureSessionRestarts.RunEnded(collectorName, status, rowWritten);
     }
 
     /// <summary>
     /// Whether a fault reaching <see cref="RunOneAsync"/>'s general catch counts as a timeout for the backoff (#8891): a SQL Server
-    /// command timeout (number -2) on a connection that stays. A timeout that dropped the connection is not this collector's statement.
+    /// command timeout (number -2) on a connection that stays, or an Azure Monitor, Google Cloud or AWS read that ran out of time or got no answer for its role, which holds a sweep slot
+    /// the other servers need. A timeout that dropped the connection is not this collector's statement.
     /// </summary>
-    internal static bool IsBackoffTimeout(Exception ex, bool dropped) => !dropped && ex is SqlException { Number: -2 };
+    internal static bool IsBackoffTimeout(Exception ex, bool dropped) =>
+        ex is AzureMonitorTimeoutException or GoogleCloudTimeoutException or RdsRunTimeoutException || (!dropped && ex is SqlException { Number: -2 });
 
     /// <summary>
     /// #6186: feeds one run's status to the repeat-failure backoff. A PERMISSIONS run with the same answer as the last, or a
@@ -231,7 +257,8 @@ public sealed partial class DarlingWorker
            future third collector needs only its own IsXCollector check added to this one condition,
            never a second one to keep in sync. */
         using var detachedGate = IsPlanCorrectionCollector(collectorName) || IsPgWaitSamplingCollector(collectorName)
-            || IsSchemaObjectsCollector(collectorName) || IsColumnStatsCollector(collectorName) || detachedDaily
+            || IsSchemaObjectsCollector(collectorName) || IsColumnStatsCollector(collectorName) || IsPgSchemaChangesCollector(collectorName)
+            || detachedDaily
             ? _detachedCollectorGates.GetOrAdd((runtime.ServerId, collectorName), static _ => new DetachedCollectorGate()).TryAcquire()
             : DetachedCollectorGate.NotGated;
 
@@ -478,6 +505,8 @@ public sealed partial class DarlingWorker
                issue beside it, on the same HostNote channel, following the ForgedCapture pattern above. */
             result = DarlingCollectorRunner.WithRaiseShapedDeadlocksSkippedNote(result);
 
+            result = DarlingCollectorRunner.WithCronJobsHiddenNote(result);
+
             /* #4046: the once-a-day nudge for a self-hosted target still on the text route, BEFORE it ever
                hits the 22021 byte — gated to pg_log_events alone so a target with all three log-tail
                collectors scheduled gets one note a day, not whichever of the three wins the 24-hour gate.
@@ -667,6 +696,12 @@ public sealed partial class DarlingWorker
         {
             throw;
         }
+        /* SqlClient can report a cancelled command as a SqlException. Every caller passes the service's stopping token, so only a
+           stop lands here: a command or per-item timeout leaves the token uncancelled. */
+        catch (Exception ex) when (ex is not OutOfMemoryException && cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+        }
         catch (DarlingXeSessionDeniedException ex)
         {
             /* #5378: the long-query session's create was denied (the login lacks ALTER ANY EVENT SESSION). A least-privilege
@@ -751,6 +786,17 @@ public sealed partial class DarlingWorker
                 fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
             return 0;
         }
+        catch (GoogleCloudPreconditionException ex)
+        {
+            /* #13213: the same for a Google Cloud read. The message names the failed check and never a token or the credential file's content. */
+            _logger.LogWarning("  [{Server}] {Collector} => PERMISSIONS: the Google Cloud read is not set up",
+                server.Config.DisplayName, collectorName);
+
+            await LogRunAsync(
+                server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0, ex.Message,
+                fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
+            return 0;
+        }
         catch (RdsEndpointMismatchException ex)
         {
             /* The host is not the endpoint AWS reports for the id parsed from it, or the target did not accept a fresh
@@ -800,7 +846,7 @@ public sealed partial class DarlingWorker
 
             await LogRunAsync(
                 server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0,
-                $"{ex.Message}. The MONITORING HOST's IAM role lacks a grant this source needs, which is "
+                $"{ex.Message}. {RdsControlPlaneUnavailableException.RefusedIdentity(runtime.Config.AwsRoleKey is not null)} lacks a grant this source needs, which is "
                 + "not a database grant: plan capture on managed PostgreSQL reads the server log through "
                 + "the RDS API, so the role needs rds:DescribeDBInstances, rds:DescribeDBClusters, "
                 + "rds:DescribeDBLogFiles and rds:DownloadDBLogFilePortion "
@@ -841,7 +887,7 @@ public sealed partial class DarlingWorker
 
             await LogRunAsync(
                 server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0,
-                $"{ex.Message}. The MONITORING HOST's IAM role lacks a grant this source needs, which is "
+                $"{ex.Message}. {RdsControlPlaneUnavailableException.RefusedIdentity(runtime.Config.AwsRoleKey is not null)} lacks a grant this source needs, which is "
                 + (collectorName == "pg_wait_insights"
                     ? "not a database grant: waits by statement on Aurora read AWS Performance Insights, "
                       + "so the role needs rds:DescribeDBInstances, rds:DescribeDBClusters and "
@@ -864,8 +910,30 @@ public sealed partial class DarlingWorker
                 server.Config.DisplayName, collectorName);
 
             await LogRunAsync(
-                server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0,
-                RdsControlPlaneUnavailableException.RemedyFor(ex.Message, ex.RequiredActions),
+                server, runtime, collectorName, "PERMISSIONS", ex.RowsStored, runClock.ElapsedMilliseconds, 0,
+                RdsControlPlaneUnavailableException.RemedyFor(ex.Message, ex.RequiredActions, runtime.Config.AwsRoleKey is not null),
+                fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
+            return 0;
+        }
+        catch (PgBouncerLoginException ex)
+        {
+            /* #12844: PgBouncer refused the console login. A setup step, so PERMISSIONS with the console's own text. */
+            _logger.LogWarning("  [{Server}] {Collector} => PERMISSIONS: {Message}",
+                server.Config.DisplayName, collectorName, ex.Message);
+
+            await LogRunAsync(
+                server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0, ex.Message,
+                fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
+            return 0;
+        }
+        catch (PatroniSetupException ex)
+        {
+            /* #12875: the address is not Patroni's, or is another cluster's. A setup step, so PERMISSIONS with the fault's own text. */
+            _logger.LogWarning("  [{Server}] {Collector} => PERMISSIONS: {Message}",
+                server.Config.DisplayName, collectorName, ex.Message);
+
+            await LogRunAsync(
+                server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0, ex.Message,
                 fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
             return 0;
         }
@@ -1100,7 +1168,9 @@ public sealed partial class DarlingWorker
                 runtime.PgStatStatementsExtension,
                 runtime.Target.IsAurora,
                 runtime.Target.IsAzurePostgres,
-                runtime.Target.IsAwsRds)
+                runtime.Target.IsAwsRds,
+                runtime.Target.IsCloudSqlPostgres,
+                runtime.Target.IsAlloyDb)
                 is { Status: not "ERROR" } outcome)
         {
             /* PostgreSQL faults classified by SQLSTATE through the same ITargetProvider.Classify the

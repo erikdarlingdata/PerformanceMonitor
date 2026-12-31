@@ -111,7 +111,7 @@ SELECT
 
 /// <summary>
 /// A per-database Azure SQL Database read came back empty because the monitoring user lacks <c>VIEW DEFINITION</c> there (#10202).
-/// The message is the sentence the run stores and the reads quote: the database and the two fixing statements.
+/// The message is the sentence the run stores and the reads quote: the database and the two fixes. The server role fix is prose because the statement filter names server DDL (#13371).
 /// </summary>
 public sealed class AzureDatabaseGrantMissingException : Exception
 {
@@ -134,9 +134,9 @@ public sealed class AzureDatabaseGrantMissingException : Exception
         if (!string.IsNullOrEmpty(loginName))
         {
             /* A contained user has no login, so there is no role member to name: the grant is its only fix. */
-            message += " Or run once in master on the logical server: ALTER SERVER ROLE ##MS_DefinitionReader## ADD MEMBER ["
+            message += " Or, once in master on the logical server, add the login ["
                      + loginName.Replace("]", "]]", StringComparison.Ordinal)
-                     + "]; which gives VIEW DEFINITION in every database where that login has a user (it can take up to 5 minutes to apply).";
+                     + "] as a member of the server role ##MS_DefinitionReader##, which gives VIEW DEFINITION in every database where that login has a user (it can take up to 5 minutes to apply).";
         }
 
         return dependenciesSelectMissing ? message + " " + DependenciesSelectMessage(database, user) : message;

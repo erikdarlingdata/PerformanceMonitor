@@ -103,15 +103,43 @@ export const spillWord = (text) => shortWord("spill", text);
 export const cacheWord = (text) => shortWord("cache", text);
 export const rollbackWord = (text) => shortWord("rollback", text);
 
-/** A column that shows a short word and opens the field's full paragraph on a click (#6154, #7410). What is true of every row goes in `hint`, the header tooltip. */
+const CHANGE_NEEDS = {
+  postmaster: "restart",
+  backend: "reload, new connections",
+  "superuser-backend": "reload, new connections",
+  internal: "cannot be changed",
+  sighup: "reload",
+  superuser: "reload",
+  user: "reload",
+};
+
+/** What a change of a setting needs, from its pg_settings context. An unknown context shows as it is. */
+export const changeNeedsWord = (context) => (Object.hasOwn(CHANGE_NEEDS, context ?? "") ? CHANGE_NEEDS[context] : context || null);
+
+/** A log event family in words: "Lock wait" from "lock_wait". Links and requests keep the code name. */
+export function logFamilyWord(family) {
+  if (!family) return null;
+  const words = String(family).replaceAll("_", " ");
+  return words[0].toUpperCase() + words.slice(1);
+}
+
+/** A column that shows a short word and opens the field's full paragraph on a click (#6154, #7410). What is true of every row goes in `hint`, the header tooltip.
+ *  A short word that is the paragraph's own start is not copied in front of it (`detailRepeats`, #13252). */
 export function detailColumn(key, label, word, hint, extra) {
   const short = (row) => word(row[key]);
-  return { key, label, hint, display: (row) => short(row) ?? "—", sortValue: short, detailKey: key, ...extra };
+  const repeats = (row) => {
+    const start = short(row);
+    const text = String(row[key] ?? "").trim();
+    if (!start) return false;
+    if (start.endsWith("…")) return text.startsWith(start.slice(0, -1)); // firstSentence cut it, maybe inside a word
+    return text.startsWith(start) && !/^\w/.test(text.slice(start.length)); // "No" does not start "Not enough data"
+  };
+  return { key, label, hint, display: (row) => short(row) ?? "—", sortValue: short, detailKey: key, detailRepeats: repeats, ...extra };
 }
 
 /**
  * #7410: the one sentence over Top Query Shapes in place of the eviction note. It is built from the read's own fields (`evictions.known`,
- * `evictions.eviction_passes_in_window` and `evictions.aurora_without_extension`), never from the note's text. Null when the counter was
+ * `evictions.eviction_passes_in_window`, `evictions.collector_ran` and `evictions.aurora_without_extension`), never from the note's text. Null when the counter was
  * read and no pass happened, so the strip then falls back to the note as given, which is also null.
  * #8075: on an Aurora target whose extension inventory shows pg_stat_statements created in no database, the unknown is the missing
  * extension (Aurora serves the statements without it), not an old major or an old extension version.
@@ -120,6 +148,7 @@ export function evictionNoteShort(data) {
   const e = data && typeof data === "object" ? data.evictions : null;
   if (!e || typeof e !== "object") return null;
   if (e.known === false) {
+    if (e.collector_ran === false) return "Eviction count unknown: no statement collection succeeded in this window.";
     if (e.aurora_without_extension === true) {
       return "This server does not report how often pg_stat_statements dropped entries. pg_stat_statements is not created in the database the collector connects to: Aurora serves the statements without it, and the eviction counter needs CREATE EXTENSION pg_stat_statements there.";
     }
@@ -151,4 +180,16 @@ export function pgInsightsNotJoinedLine(data) {
   const insights = data && data.waits_source && typeof data.waits_source === "object" ? data.waits_source.performance_insights : null;
   if (!insights || insights.status !== "not_joined") return null;
   return "Performance Insights has waits for this window, listed with their Query IDs under Sampled Waits. The Top Waits here are the sampler's.";
+}
+
+/** Every session of a lock cycle is blocked, so a window with only cycles has blocking and no chain. `where` names the panel that lists them. */
+export function pgOnlyCyclesText(data, where = "in a lock cycle") {
+  return data && data.status === "cycles_only"
+    ? "No chain with a root blocker was sampled. The blocked sessions waited on each other " + where + "." : null;
+}
+
+/** A cloud event kind or category list in words: "low_storage" reads "Low storage". Null for none. */
+export function eventWords(text) {
+  const words = String(text ?? "").replace(/_/g, " ").trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : null;
 }

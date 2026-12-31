@@ -58,13 +58,17 @@
                          Checked="EngineMode_Changed" Margin="0,0,16,0"/>
             <RadioButton x:Name="PostgresEngineRadio" Content="Postgre_SQL" GroupName="EngineGroup"
                          Foreground="{DynamicResource ForegroundBrush}"
-                         Checked="EngineMode_Changed"
-                         ToolTip="PostgreSQL or Amazon Aurora PostgreSQL. Connects with username/password auth; Aurora typically also needs 'Trust server certificate' (it presents an RDS CA a stock trust store does not know)."/>
+                         Checked="EngineMode_Changed">
+                <RadioButton.ToolTip>
+                    <TextBlock MaxWidth="420" TextWrapping="Wrap"
+                               Text="Connects with a username and password. A blank Database box connects to the maintenance database, postgres. Encryption sets sslmode: Optional is prefer. Mandatory and Strict are verify-full, or require when 'Trust server certificate' is checked. That box encrypts the connection but does not check that the server is the right one. To keep the check on Amazon RDS or Aurora, add the provider's certificate authority to the trust store of the computer that runs the Darling service. Google Cloud needs that too, and a connection by the name in the certificate."/>
+                </RadioButton.ToolTip>
+            </RadioButton>
         </StackPanel>
 
         <!-- Server Name -->
         <TextBlock Grid.Row="3" Text="Server Name / Address" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
-        <TextBox Grid.Row="4" x:Name="ServerNameBox" Margin="0,0,0,12"/>
+        <TextBox Grid.Row="4" x:Name="ServerNameBox" Margin="0,0,0,12" TextChanged="ServerNameBox_TextChanged"/>
 
         <!-- Display Name -->
         <TextBlock Grid.Row="5" Text="Display Name (optional)" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
@@ -76,7 +80,8 @@
              default-port target added here derives the SAME identity as one onboarded over MCP with port
              omitted. TLS reuses the shared Encryption + Trust controls below — the note says how the
              service maps them onto sslmode, so the operator is not left guessing at SQL Server vocabulary. -->
-        <StackPanel Grid.Row="7" x:Name="PostgresOptionsPanel" Visibility="Collapsed" Margin="0,0,0,12">
+        <StackPanel Grid.Row="7" Margin="0,0,0,12">
+        <StackPanel x:Name="PostgresOptionsPanel" Visibility="Collapsed" Margin="0,0,0,8">
             <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                 <TextBlock Text="Port:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
                 <TextBox x:Name="PortBox" Width="100" TextAlignment="Right"
@@ -85,33 +90,47 @@
                            FontSize="11" VerticalAlignment="Center" Margin="8,0,0,0"/>
             </StackPanel>
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"
-                       Text="PostgreSQL targets connect with username/password authentication. The Database box below is optional: blank connects to the maintenance database ('postgres'), which the cluster-wide collectors read from. Encryption maps to sslmode: Optional → prefer; Mandatory/Strict → verify-full, or require when 'Trust server certificate' is checked (typically needed for Aurora)."/>
+                       Text="Uses a username and password. A blank database means postgres."/>
 
-            <!-- #5452: the per-server AWS role, for an Amazon RDS or Aurora target the service reaches by assuming a
-                 role. Blank = the service's own credentials. Clearing the box on an edit clears the stored role. -->
-            <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
-                <TextBlock Text="AWS role ARN:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
-                <TextBox x:Name="AwsRoleBox" Width="360"
-                         ToolTip="Optional. The IAM role the service assumes to reach this target, such as arn:aws:iam::123456789012:role/darling-monitor. Blank uses the service's own AWS credentials."/>
-            </StackPanel>
-            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                <TextBlock Text="External ID:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
-                <PasswordBox x:Name="AwsExternalIdBox" Width="360"
-                             ToolTip="Optional. The external ID the role's trust policy asks for. Needs a role ARN. When one is set, leave this blank to keep it."/>
-                <CheckBox x:Name="AwsClearExternalIdBox" Content="Clear external ID" Margin="10,0,0,0" VerticalAlignment="Center"
-                          ToolTip="Removes the stored external ID. Leave unchecked to keep it."/>
-            </StackPanel>
-            <TextBlock x:Name="AwsExternalIdState" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="110,0,0,4"/>
-            <TextBlock x:Name="AwsRoleNote" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"/>
+            <DockPanel Margin="0,8,0,4">
+                <TextBlock DockPanel.Dock="Left" Text="Patroni addresses:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
+                <TextBox x:Name="PatroniUrlsBox"
+                         ToolTip="Optional. Patroni REST addresses such as https://pg1:8008, separated by commas. Blank means none."/>
+            </DockPanel>
+        </StackPanel>
 
-            <!-- #12299: the Azure resource id of an Azure Database for PostgreSQL flexible server, so the service can read Azure metrics for
-                 it. Blank = none. Clearing the box on an edit clears the stored id. -->
-            <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
-                <TextBlock Text="Azure resource ID:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
-                <TextBox x:Name="AzureResourceIdBox" Width="360"
-                         ToolTip="Optional. The ARM id of an Azure Database for PostgreSQL flexible server, such as /subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}. The host must be {name}.postgres.database.azure.com. Blank means none."/>
-            </StackPanel>
-            <TextBlock x:Name="AzureResourceIdNote" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"/>
+        <!-- #5452: the per-server AWS role, for an Amazon RDS or Aurora target of either engine (#13242) the service reaches by assuming a
+             role. Blank = the service's own credentials. Clearing the box on an edit clears the stored role. -->
+        <DockPanel Margin="0,8,0,4">
+            <TextBlock DockPanel.Dock="Left" Text="AWS role ARN:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
+            <TextBox x:Name="AwsRoleBox"
+                     ToolTip="Optional. The IAM role the service assumes to reach this target, such as arn:aws:iam::123456789012:role/darling-monitor. Blank uses the service's own AWS credentials."/>
+        </DockPanel>
+        <DockPanel Margin="0,0,0,4">
+            <TextBlock DockPanel.Dock="Left" Text="External ID:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
+            <PasswordBox x:Name="AwsExternalIdBox"
+                         ToolTip="Optional. The external ID the role's trust policy asks for. Needs a role ARN. When one is set, leave this blank to keep it."/>
+        </DockPanel>
+        <CheckBox x:Name="AwsClearExternalIdBox" Content="Clear external ID" Margin="110,0,0,4" HorizontalAlignment="Left"
+                  ToolTip="Removes the stored external ID. Leave unchecked to keep it."/>
+        <TextBlock x:Name="AwsExternalIdState" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="110,0,0,4"/>
+        <TextBlock x:Name="AwsRoleNote" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="0,0,0,4"/>
+
+        <!-- #12299, #13243: the Azure resource id of an Azure server, for both engines. Clearing the box on an edit clears the stored id. -->
+        <DockPanel Margin="0,0,0,4">
+            <TextBlock DockPanel.Dock="Left" Text="Azure resource ID:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
+            <TextBox x:Name="AzureResourceIdBox" AutomationProperties.Name="Azure resource ID"
+                     ToolTip="Optional. The ARM id of the server in Azure: /subscriptions/{guid}/resourceGroups/{group}/providers/ and then one of these. SQL Server: Microsoft.Sql/servers/{name} for an Azure SQL server, or Microsoft.Sql/managedInstances/{name} for a managed instance. PostgreSQL: Microsoft.DBforPostgreSQL/flexibleServers/{name}, or Microsoft.HorizonDb/clusters/{name}. The host must start with {name} and end in .database.windows.net, .postgres.database.azure.com or .horizondb.azure.com. Blank means none."/>
+        </DockPanel>
+        <TextBlock x:Name="AzureResourceIdNote" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="0,0,0,4"/>
+
+        <!-- #13213, #13241: the Google resource name of a Cloud SQL or AlloyDB instance, for both engines. Clearing the box on an edit clears the stored name. -->
+        <DockPanel Margin="0,0,0,4">
+            <TextBlock DockPanel.Dock="Left" Text="Google resource:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
+            <TextBox x:Name="GoogleResourceNameBox" AutomationProperties.Name="Google resource name"
+                     ToolTip="Optional. The Google resource name of the instance. Cloud SQL: projects/{project}/instances/{instance}, the only form a SQL Server takes. AlloyDB, PostgreSQL only: projects/{project}/locations/{region}/clusters/{cluster}/instances/{instance}. The service reads Google Cloud Monitoring only if the project is listed in googleCloud.allowedProjects in darling.json, or a server in darling.json names it. Blank means none."/>
+        </DockPanel>
+        <TextBlock x:Name="GoogleResourceNameNote" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"/>
         </StackPanel>
 
         <!-- Authentication. The credential source is either inline per-server auth or a shared credential
@@ -150,7 +169,7 @@
                              ToolTip="Non-interactive Azure SQL auth using an Entra app registration (client id + secret)."/>
                 <RadioButton x:Name="ManagedIdentityAuthRadio" Content="Azure: _Managed Identity" Foreground="{DynamicResource ForegroundBrush}"
                              Checked="AuthMode_Changed" Margin="0,4,0,0"
-                             ToolTip="Non-interactive Azure SQL auth using the managed identity of the Azure resource running the Darling service."/>
+                             ToolTip="Non-interactive Azure SQL auth using the managed identity of the Azure resource running the Darling service.&#x0a;Managed Identity only works when the Darling service runs on an Azure VM / resource that&#x0a;has a managed identity assigned. Use Service Principal for non-interactive auth from a&#x0a;workstation."/>
             </StackPanel>
         </StackPanel>
 
@@ -180,7 +199,7 @@
             <TextBox x:Name="ManagedIdentityClientIdBox" Margin="0,0,0,8"
                      ToolTip="Leave blank to use the system-assigned managed identity. Set to a client id to use a specific user-assigned identity."/>
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"
-                       Text="Managed Identity only works when the Darling service runs on an Azure VM / resource that has a managed identity assigned. Use Service Principal for non-interactive auth from a workstation."/>
+                       Text="Works only where the Darling service runs on an Azure resource with a managed identity."/>
         </StackPanel>
 
         <!-- Connection Options -->
@@ -194,21 +213,21 @@
                     <ComboBoxItem Content="Strict"/>
                 </ComboBox>
             </StackPanel>
-            <CheckBox x:Name="TrustCertCheckBox" Content="Trust ser_ver certificate (skip certificate validation)"
+            <CheckBox x:Name="TrustCertCheckBox" Content="Trust ser_ver certificate without validating it"
                       Foreground="{DynamicResource ForegroundBrush}" IsChecked="False"/>
             <CheckBox x:Name="EnabledCheckBox" Content="E_nable data collection for this server"
                       Foreground="{DynamicResource ForegroundBrush}" IsChecked="True" Margin="0,6,0,0"/>
-            <CheckBox x:Name="FavoriteCheckBox" Content="Mar_k as favorite (appears at top of list)"
+            <CheckBox x:Name="FavoriteCheckBox" Content="Mar_k as favorite" ToolTip="Appears at the top of the list"
                       Foreground="{DynamicResource ForegroundBrush}" Margin="0,6,0,0"/>
             <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
                 <TextBlock Text="Database:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
                 <TextBox x:Name="DatabaseNameBox" Width="250"
-                         ToolTip="Required for Azure SQL Database. Leave empty for on-premises SQL Server."/>
+                         ToolTip="For Azure SQL Database, name one database. Without a name, every database is read, but CPU, waits and memory are those of master. Leave empty for other SQL Servers."/>
             </StackPanel>
-            <CheckBox x:Name="ReadOnlyIntentCheckBox" Content="Read-_only intent (for AG listeners and readable replicas)"
+            <CheckBox x:Name="ReadOnlyIntentCheckBox" Content="Read-_only intent"
                       Foreground="{DynamicResource ForegroundBrush}" Margin="0,6,0,0"
                       ToolTip="Sets ApplicationIntent=ReadOnly. Required when connecting via an AG listener or Azure failover group endpoint to route to a readable secondary."/>
-            <CheckBox x:Name="MultiSubnetFailoverCheckBox" Content="Multi-subnet fai_lover (for AG listeners and FCIs)"
+            <CheckBox x:Name="MultiSubnetFailoverCheckBox" Content="Multi-subnet fai_lover"
                       Foreground="{DynamicResource ForegroundBrush}" Margin="0,6,0,0"
                       ToolTip="Sets MultiSubnetFailover=true. Connects to all IPs in parallel during failover. Recommended for AG listeners and failover cluster instances spanning multiple subnets."/>
             <StackPanel x:Name="QueryStoreReplicaPanel" Orientation="Horizontal" Margin="0,6,0,0">
@@ -219,7 +238,7 @@
             <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
                 <TextBlock Text="Monthly Cost ($):" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
                 <TextBox x:Name="MonthlyCostBox" Width="100" TextAlignment="Right" Text="0"
-                         ToolTip="What this server costs per month (license, compute, storage combined). Used for FinOps cost attribution. Leave 0 to hide cost columns."/>
+                         ToolTip="What this server costs per month (license, compute, storage combined). Used for FinOps cost attribution. Leave 0 to hide cost columns. On an Aurora cluster, this is the whole cluster's AWS bill."/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
                 <TextBlock Text="Alert delivery:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
@@ -231,7 +250,7 @@
                 </ComboBox>
             </StackPanel>
             <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
-                <TextBlock Text="Capture plans:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
+                <TextBlock Text="Collect plans:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
                 <ComboBox x:Name="CapturePlansBox" Width="240" SelectedIndex="0"
                           ToolTip="Whether the service fetches execution-plan XML for THIS server. 'Use the service setting' follows Settings, Collection, Capture execution plans (all servers). On or Off overrides it for just this server: Off collects query and procedure statistics without plan XML, On keeps plans even when the service setting is off.">
                     <ComboBoxItem Content="Use the service setting" Tag="service"/>
@@ -258,9 +277,14 @@
                 <Button x:Name="CopyGrantScriptButton" Content="Copy _grant script" Width="130" Height="30" Margin="8,0,0,0"
                         Click="CopyGrantScriptButton_Click" DockPanel.Dock="Left"
                         ToolTip="Copies the T-SQL that creates the monitoring login and grants what Darling needs on this server. Safe to run twice."/>
-                <CheckBox x:Name="GrantScriptFinOpsCheck" Content="FinOps" VerticalAlignment="Center" Margin="8,0,0,0" DockPanel.Dock="Left"
-                          Foreground="{DynamicResource ForegroundBrush}"
-                          ToolTip="Also grant what the FinOps Index Analysis tab needs in each user database."/>
+                <StackPanel VerticalAlignment="Center" Margin="8,0,0,0" DockPanel.Dock="Left">
+                    <CheckBox x:Name="GrantScriptFinOpsCheck" Content="FinOps"
+                              Foreground="{DynamicResource ForegroundBrush}"
+                              ToolTip="Also grant what the FinOps Index Analysis tab needs in each user database."/>
+                    <CheckBox x:Name="GrantScriptCloudSqlCheck" Content="Cloud SQL" Margin="0,2,0,0"
+                              Foreground="{DynamicResource ForegroundBrush}"
+                              ToolTip="Copy the grant script for Google Cloud SQL for SQL Server. The connection test checks this box when it finds Cloud SQL."/>
+                </StackPanel>
             </DockPanel>
             <!-- #6823: Save and Cancel sit on their own row. They shared the DockPanel above with the three tool
                  controls, whose widths add up to more than the 450 px dialog, and a DockPanel clips its last

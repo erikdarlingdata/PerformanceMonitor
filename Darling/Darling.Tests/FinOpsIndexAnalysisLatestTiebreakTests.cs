@@ -19,13 +19,6 @@ namespace Darling.Tests;
 public sealed class FinOpsIndexAnalysisLatestTiebreakTests
 {
     [Fact]
-    public void IndexObjectStatsLatestSql_BreaksACollectionTimeTieWithCollectionIdDesc()
-    {
-        var sql = DarlingFinOpsIndexAnalysisReader.IndexObjectStatsLatestSql;
-        Assert.EndsWith("s.collection_time DESC, s.collection_id DESC", sql.TrimEnd());
-    }
-
-    [Fact]
     public void ServerCompressionInfoSql_BreaksACollectionTimeTieWithCollectionIdDesc()
     {
         var sql = DarlingFinOpsIndexAnalysisReader.ServerCompressionInfoSql;

@@ -445,6 +445,21 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
+    /// The stored top query lists' launcher (#13613): one tracked tick at a time, so a long build never holds the launch loop.
+    /// </summary>
+    internal bool TryStartQueryStatsTopListsTick(Func<CancellationToken, Task> runTick, CancellationToken stoppingToken)
+    {
+        if (_queryStatsTopListsTick is { IsCompleted: false })
+        {
+            _logger.LogDebug("the previous build of the stored top query lists is still running, so this one is skipped");
+            return false;
+        }
+
+        _queryStatsTopListsTick = RunTrackedTickAsync("stored top query lists tick", runTick, stoppingToken);
+        return true;
+    }
+
+    /// <summary>
     /// The Query Store corrected daily copy's long-batch step launcher (#10580): one tracked run, on its own task so a batch of up to
     /// <see cref="TimescaleSupport.QueryStoreDailyCopyLongBatchBudget"/> blocks neither the hourly tick nor the retention pass.
     /// </summary>
@@ -931,7 +946,8 @@ public sealed partial class DarlingWorker
                             stoppingToken,
                             engine: server.Runtime?.Target.Engine ?? CollectorTargetEngine.SqlServer,
                             captureSessions: CaptureSessionReportFor(server),
-                            captureSessionsAfterRead: () => CaptureSessionReportFor(server));
+                            captureSessionsAfterRead: () => CaptureSessionReportFor(server),
+                            agentActivityEnabled: AgentActivityOn(server.Config.ServerId));
                     }
                 }
 
@@ -1367,6 +1383,63 @@ public sealed partial class DarlingWorker
         {
             _logger.LogWarning("module_map recent refresh could not run; the next 15-minute tick retries: {Message}", ex.Message);
         }
+    }
+
+    /// <summary>
+    /// The stored top query lists' tick body (#13613, see <see cref="QueryStatsTopLists.RunTickAsync"/>). It records a pass step only when
+    /// a list was due or the tick threw, because the timer runs every minute.
+    /// </summary>
+    private async Task BuildQueryStatsTopListsAsync(CancellationToken stoppingToken)
+    {
+        var full = _queryStatsTopListsFull;
+        var started = DateTime.UtcNow;
+        var clock = Stopwatch.StartNew();
+        QueryStatsTopLists.TickResult? tick = null;
+        string? failure = null;
+        try
+        {
+            tick = await QueryStatsTopLists.RunTickAsync(_postgres!, started, full, _logger, stoppingToken);
+        }
+        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+        {
+            failure = ex.Message;
+            _logger.LogWarning("The stored top query lists could not be built, and a later tick retries: {Message}", ex.Message);
+        }
+        finally
+        {
+            var next = NextQueryStatsTopListsTick(full, tick);
+            _queryStatsTopListsFull = next.Full;
+            _nextQueryStatsTopListsUtc = DateTime.UtcNow + next.Wait;
+        }
+
+        if (failure is not null || tick is { Due: > 0 })
+        {
+            var counts = tick is null
+                ? default
+                : new StorePassSteps.StepCounts(
+                    Built: tick.Built, Failed: tick.Failed, Skipped: tick.Skipped,
+                    Detail: tick.Skipped
+                        ? "a manual refresh held the lock"
+                        : $"{tick.Due} due, {tick.Deferred} left for the next tick, {tick.Failed} failed");
+            await PassSteps.RecordAsync(
+                StorePassSteps.QueryStatsTopListsPass, "query_stats_top_lists", started, clock.Elapsed, counts, failure);
+        }
+    }
+
+    /// <summary>
+    /// Whether the next tick of the stored top query lists also looks for missing older days, and how long it waits.
+    /// <paramref name="last"/> is null when the tick threw. A full look that did not finish is owed again.
+    /// </summary>
+    internal static (bool Full, TimeSpan Wait) NextQueryStatsTopListsTick(bool wasFull, QueryStatsTopLists.TickResult? last)
+    {
+        if (last is null)
+        {
+            return (wasFull, QueryStatsTopListsRetryInterval);
+        }
+
+        return (
+            last.Deferred > 0 || (wasFull && (last.Skipped || last.Failed > 0)),
+            last is { Due: > 0, Built: 0 } ? QueryStatsTopListsRetryInterval : QueryStatsTopListsInterval);
     }
 
     /// <summary>
@@ -1981,15 +2054,83 @@ public sealed partial class DarlingWorker
 
     private DateTime? _lastModuleMapRepairUtc;
 
-    /// <summary>#6044: whether the repair is due. Never run (this process), or a run at least
+    /// <summary>Whether the retention pass has read its last run times from the store. Used only inside the purge slot.</summary>
+    private bool _purgeTimesRestored;
+
+    /// <summary>
+    /// #14046: reads when the purge and the module map repair last finished, so a restart does not repeat them. When the purge is not
+    /// due, moves <c>_nextPurgeUtc</c> to 24 hours after its start and returns that start. Null means purge and repair at once.
+    /// </summary>
+    private async Task<DateTime?> RestorePurgeTimesAsync(DateTime nowUtc, NpgsqlDataSource postgres, CancellationToken cancellationToken)
+    {
+        _purgeTimesRestored = true;
+        DateTime? purgeUtc;
+        DateTime? repairUtc;
+        try
+        {
+            var sinceUtc = nowUtc - s_purgeInterval;
+            purgeUtc = await StorePassSteps.NewestRunIfOkAsync(
+                postgres, StorePassSteps.RetentionPurgePass, StorePassSteps.PurgeStep, sinceUtc, cancellationToken);
+            repairUtc = await StorePassSteps.NewestRunIfOkAsync(
+                postgres, StorePassSteps.RetentionPurgePass, StorePassSteps.ModuleMapRepairStep, sinceUtc, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning("The last retention purge and module map repair times could not be read, so both run now: {Message}", ex.Message);
+            return null;
+        }
+
+        if (purgeUtc is not { } purgedUtc || CollectorCadence.IntervalElapsed(purgedUtc, nowUtc, s_purgeInterval))
+        {
+            return null;
+        }
+
+        /* Only a repair from this purge's own pass counts, and it counts from the pass start: an older one, or its own later start,
+           would miss the next daily pass and leave more than DarlingModuleMap.DailyRepairSlack between two repairs. */
+        _lastModuleMapRepairUtc = repairUtc > purgedUtc && repairUtc <= nowUtc ? purgedUtc : null;
+
+        var nextUtc = purgedUtc + s_purgeInterval;
+        lock (_purgeTaskLock)
+        {
+            _nextPurgeUtc = nextUtc;
+        }
+
+        _logger.LogInformation(
+            "The retention purge that started at {StartedUtc:O} finished before the service restarted, so the next one is due at {DueUtc:O}",
+            purgedUtc, nextUtc);
+        return purgedUtc;
+    }
+
+    /// <summary>#14046: the purge's step row. A purge that left tables, on its time budget or by a failure, is not ok.</summary>
+    internal static StorePassSteps.StepCounts PurgeStepCounts(PurgeSummary summary) => new(
+        Removed: summary.TotalPurged,
+        Failed: summary.Failures + summary.TablesLeftOnBudget,
+        Detail: summary.StoppedOnBudget
+            ? $"stopped on its time budget with {CountText.Plural(summary.TablesLeftOnBudget, "table")} left, {summary.Failures} failed"
+            : null);
+
+    /// <summary>#14046: the end of a <c>purge_now</c>. One that stopped on its time budget records a failed purge step, so a restart before
+    /// its follow-up still purges at once. One that finished records nothing: it does less than the daily pass.</summary>
+    internal async Task NoteManualPurgeEndedAsync(PurgeSummary summary, DateTime startedUtc, DateTime endUtc)
+    {
+        NotePurgePassEnded(summary, endUtc);
+        if (summary.StoppedOnBudget)
+        {
+            await PassSteps.RecordAsync(
+                StorePassSteps.RetentionPurgePass, StorePassSteps.PurgeStep, startedUtc, endUtc - startedUtc, PurgeStepCounts(summary));
+        }
+    }
+
+    /// <summary>#6044: whether the repair is due. No known run, or a run at least
     /// <see cref="ModuleMapRepairInterval"/> ago, or a clock that stepped back past the stamp. Internal so a test can pin it.</summary>
     internal static bool IsModuleMapRepairDue(DateTime? lastSuccessUtc, DateTime nowUtc) =>
         lastSuccessUtc is not { } last || nowUtc < last || nowUtc - last >= ModuleMapRepairInterval;
 
-    /// <summary>#6044: runs <paramref name="repair"/> when due and stamps the run only when it returns true (a failed
-    /// or cancelled repair leaves the stamp, so the next pass retries). The purge slot is single, so passes do not overlap.
-    /// Returns whether it ran.</summary>
-    internal async Task<bool> RunModuleMapRepairIfDueAsync(DateTime nowUtc, Func<CancellationToken, Task<bool>> repair, CancellationToken cancellationToken)
+    /// <summary>#6044: runs <paramref name="repair"/> when due and stamps the run with <paramref name="passStartUtc"/>, the start of its
+    /// daily pass, only when it returns true (a failed or cancelled repair leaves the stamp, so the next pass retries). The purge slot is
+    /// single, so passes do not overlap. Returns whether it ran.</summary>
+    internal async Task<bool> RunModuleMapRepairIfDueAsync(
+        DateTime nowUtc, DateTime passStartUtc, Func<CancellationToken, Task<bool>> repair, CancellationToken cancellationToken)
     {
         if (!IsModuleMapRepairDue(_lastModuleMapRepairUtc, nowUtc))
         {
@@ -1998,7 +2139,7 @@ public sealed partial class DarlingWorker
 
         if (await repair(cancellationToken))
         {
-            _lastModuleMapRepairUtc = nowUtc;
+            _lastModuleMapRepairUtc = passStartUtc;
         }
 
         return true;
@@ -2007,9 +2148,17 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// The daily retention purge's work, run by <see cref="TryStartScheduledPurge"/> as one delegate (#4130):
     /// <see cref="DarlingRetention.PurgeAsync"/>, the AN3 findings cleanup, the #1652 log-file sweep and the module-map refresh.
+    /// The first pass after a start purges only when the last purge is due again (#14046). <paramref name="nowUtc"/> is the launch time.
     /// </summary>
-    private async Task RunScheduledPurgeAsync(NpgsqlDataSource postgres, DarlingConfig config, CancellationToken stoppingToken)
+    internal async Task RunScheduledPurgeAsync(DateTime nowUtc, NpgsqlDataSource postgres, DarlingConfig config, CancellationToken stoppingToken)
     {
+        var clock = Stopwatch.StartNew();
+        if (!_purgeTimesRestored && await RestorePurgeTimesAsync(nowUtc, postgres, stoppingToken) is { } purgedUtc)
+        {
+            await RunModuleMapRepairIfDueAsync(nowUtc, purgedUtc, token => RepairModuleMapAsync(postgres, token), stoppingToken);
+            return;
+        }
+
         /* Honor fleet-wide retention overrides (config_collector_schedules, server_id NULL) layered
            on CollectorScheduleDefaults; a per-server override can't apply to a shared-table purge.
            Empty overrides (Stage 1 seeds none) resolve to the defaults — identical behavior. */
@@ -2018,15 +2167,20 @@ public sealed partial class DarlingWorker
         /* #4823: the daily sweep paces its WAL. Its deletes used to run flat out and put 6.89 GB of WAL into
            one checkpoint interval, which stalled collection while that checkpoint caught up. This runs off
            the collection loop (_purgeTask), so a longer, paced purge delays nothing. */
-        var purgeSummary = await DarlingRetention.PurgeAsync(
-            postgres, _timescaleAvailable, _logger, stoppingToken,
-            name => StoreConfigProvider.ResolveFleetRetentionDays(name, overrides),
-            config.PlanContentRetentionDays,
-            paceWal: true,
-            collectionPressure: _collectionPressure,
-            queryTextPruneGate: _queryTextPruneGate,
-            livenessAdopt: _livenessAdopt,
-            sightings: _runner?.QueryTagSightings);
+        PurgeSummary purgeSummary = default;
+        await PassSteps.StepAsync(StorePassSteps.RetentionPurgePass, StorePassSteps.PurgeStep, async () =>
+        {
+            purgeSummary = await DarlingRetention.PurgeAsync(
+                postgres, _timescaleAvailable, _logger, stoppingToken,
+                name => StoreConfigProvider.ResolveFleetRetentionDays(name, overrides),
+                config.PlanContentRetentionDays,
+                paceWal: true,
+                collectionPressure: _collectionPressure,
+                queryTextPruneGate: _queryTextPruneGate,
+                livenessAdopt: _livenessAdopt,
+                sightings: _runner?.QueryTagSightings);
+            return PurgeStepCounts(purgeSummary);
+        });
 
         /* #5592: a pass the wall budget stopped brings the next scheduled pass forward to within the hour. */
         NotePurgePassEnded(purgeSummary, DateTime.UtcNow);
@@ -2056,19 +2210,10 @@ public sealed partial class DarlingWorker
            DailyRepairSlack behind it, not a flat two days; that span is the repair for rows the hourly path
            missed by committing more than WatermarkSlack late. */
         await RunModuleMapRepairIfDueAsync(
-            DateTime.UtcNow,
-            async token =>
-            {
-                await using var moduleMapConnection = await postgres.OpenConnectionAsync(StoreSessionNames.ModuleMap, token);
-                var outcome = new ModuleMapRefreshOutcome();
-                await DarlingModuleMap.RefreshAsync(moduleMapConnection, _logger, outcome, token);
-                return !outcome.Failed;
-            },
-            stoppingToken);
+            nowUtc + clock.Elapsed, nowUtc, token => RepairModuleMapAsync(postgres, token), stoppingToken);
 
         /* #4211: the raw hypertable chunk-interval reconcile. Rides the daily purge tick like every other
-           maintenance chore above — first pass after startup (TryStartScheduledPurge's own MinValue seed),
-           then every 24h. TimescaleDB-only (chunk_time_interval has no meaning on plain PostgreSQL) and
+           maintenance chore above. TimescaleDB-only (chunk_time_interval has no meaning on plain PostgreSQL) and
            behind its own off switch; never throws — a bad reading on one run degrades to "no changes" on the
            next, the same failure shape as the AN3 cleanup just above. */
         if (_timescaleAvailable && config.RawChunkIntervalReconcileEnabled)
@@ -2096,6 +2241,19 @@ public sealed partial class DarlingWorker
                 _logger.LogError(ex, "raw chunk interval reconcile failed");
             }
         }
+    }
+
+    /// <summary>The daily module map repair, recorded as its own step (#14046). Returns false when its read failed.</summary>
+    private async Task<bool> RepairModuleMapAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
+    {
+        var outcome = new ModuleMapRefreshOutcome();
+        await PassSteps.StepAsync(StorePassSteps.RetentionPurgePass, StorePassSteps.ModuleMapRepairStep, async () =>
+        {
+            await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.ModuleMap, cancellationToken);
+            var rows = await DarlingModuleMap.RefreshAsync(connection, _logger, outcome, cancellationToken);
+            return new StorePassSteps.StepCounts(Built: rows, Failed: outcome.Failed ? 1 : 0);
+        });
+        return !outcome.Failed;
     }
 
     /// <summary>
@@ -2156,6 +2314,7 @@ public sealed partial class DarlingWorker
             ? _ => days
             : name => StoreConfigProvider.ResolveFleetRetentionDays(name, overrides);
         var runLabel = DarlingRetention.BuildManualPurgeLabel(customRetentionDays);
+        var startedUtc = DateTime.UtcNow;
 
         try
         {
@@ -2177,7 +2336,7 @@ public sealed partial class DarlingWorker
                 runLabel, summary.TablesPurged, summary.TotalPurged);
 
             /* #5592: a manual pass the wall budget stopped leaves the same rows behind a scheduled one would. */
-            NotePurgePassEnded(summary, DateTime.UtcNow);
+            await NoteManualPurgeEndedAsync(summary, startedUtc, DateTime.UtcNow);
 
             /* #4427: the sweep above (DarlingRetention.PurgeAsync) no longer drops the three raw tables on a
                TimescaleDB store — they left its drop path entirely. purge_now must not go silent about them:

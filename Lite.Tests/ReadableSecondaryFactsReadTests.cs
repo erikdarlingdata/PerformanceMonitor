@@ -10,6 +10,7 @@ using System;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Tests.Helpers;
 using Xunit;
@@ -58,6 +59,53 @@ public sealed class ReadableSecondaryFactsReadTests : IClassFixture<SharedDuckDb
 
         var none = await _dataService.GetReadableSecondaryFactsAsync(ServerId + 1);
         Assert.Equal((null, 0, 0), none);
+    }
+
+    /// <summary>#13684: with no database in the capture the role decides, and it is the one of the newest Availability Group snapshot since the
+    /// properties row. RESOLVING answers nothing, the primary of any group is a primary, and a snapshot older than the row or without one is not used.</summary>
+    [Theory]
+    [InlineData("Primary", 5, "SECONDARY", null, true)]
+    [InlineData("Secondary", 5, "PRIMARY", null, false)]
+    [InlineData("Secondary", 5, "PRIMARY", "SECONDARY", false)]
+    [InlineData("Primary", 5, "SECONDARY", "RESOLVING", true)]
+    [InlineData("Primary", 240, "SECONDARY", null, false)]
+    [InlineData(null, 5, "SECONDARY", null, false)]
+    public async Task AnEmptyCapture_TakesTheRoleOfTheNewestSnapshotSinceThePropertiesRow(string? storedRole, int minutesBack, string role, string? otherGroup, bool secondary)
+    {
+        if (storedRole is not null)
+        {
+            await SeedRoleAsync("INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, cpu_count, hyperthread_ratio, physical_memory_mb, ag_replica_role) VALUES ($1, $2, $3, 'TestServer', 'Enterprise Edition', '16.0', 'RTM', 3, 8, 1, 16384, $4)",
+                DateTime.UtcNow.AddHours(-3), storedRole);
+        }
+
+        /* One snapshot holds every group under one collection_time. */
+        var snapshot = DateTime.UtcNow.AddMinutes(-minutesBack);
+        foreach (var (group, local) in new[] { ("ag", role), ("ag2", otherGroup) })
+        {
+            if (local is not null)
+            {
+                await SeedRoleAsync($"INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, role_desc, ag_name, replica_server_name, is_local) VALUES ($1, $2, $3, 'TestServer', $4, '{group}', 'one', true)",
+                    snapshot, local);
+            }
+        }
+
+        var message = await McpRuntimePrecondition.QueryStoreReadableSecondaryMessageAsync(_dataService, ServerId, "TestServer");
+
+        Assert.Equal(secondary, message is not null);
+    }
+
+    private async Task SeedRoleAsync(string sql, DateTime at, string role)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var conn = _duckDb.CreateConnection();
+        await conn.OpenAsync(TestContext.Current.CancellationToken);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId-- });
+        cmd.Parameters.Add(new DuckDBParameter { Value = at });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = role });
+        await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
     private async Task SeedHealthAsync(DateTime captureTime, string databaseName, string actualState, int readonlyReason)

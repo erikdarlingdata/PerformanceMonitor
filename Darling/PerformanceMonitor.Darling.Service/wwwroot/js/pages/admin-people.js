@@ -18,7 +18,7 @@
    Self-contained: admin.js hands this file its helpers, so a change here never touches that file's tab code. */
 
 import { VIZ } from "../panels.js";
-import { el, mount, showRefusal, errorStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
+import { el, mount, titleFromPick, showRefusal, errorStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
 
 /** The capabilities a grant gives, in the order the picker lists them, with their words. */
 export const CAPABILITIES = [
@@ -142,15 +142,15 @@ export function peopleOutcome(res) {
 
 const listOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "this page lists people only", "To add or change a person", adminWritesOff);
 const CAN_DECIDE =
-  "The people the service knows, the sign-ins that map to each one, and what each one may do. A grant names what the person may do and where: " +
-  "one server, one tag, or all servers. An approve grant lets that person approve the actions an agent proposes, only for the kinds and the scope it names. The other grants are not read yet. " +
-  "An administrator sign-in with no person mapped can approve only on a route that lets one person approve alone. Every change is recorded with your name.";
+  "A grant names what a person may do on one server, one tag or all servers. An approve grant covers only the action kinds it names. " +
+  "It counts on the web page and in Slack. The other grants count in Slack: asking the agent, requesting Level 2 changes or server actions, " +
+  "undoing agent changes, deciding agent notes and giving report feedback. An administrator sign-in with no person can approve only on a route that lets one person approve alone. " +
+  "Changes are recorded with your name.";
 const KEY_NOTE =
-  "Your sign-in key. Give it to an administrator to link this sign-in to your name. It is a hash of your sign-in, and knowing it signs nobody in.";
+  "Your sign-in key. An administrator uses it to link this sign-in to your name. Knowing it signs nobody in.";
 /* #7684 item 13: the closing step is a link to the sign-out path, not a path for the reader to type. */
 const NO_KEY_HEAD =
-  "This session has no sign-in key, so it cannot be linked to a person. The shared web token has none. A person signed in through the identity " +
-  "provider has one: if you are, ";
+  "This session has no sign-in key, so it cannot be linked to a person. The shared web token has none. If you use the identity provider, ";
 const noKeyStrip = () =>
   el("div", { class: "strip notice", role: "status" }, [NO_KEY_HEAD, el("a", { href: "/auth/logout", text: "sign out" }), " and sign in again."]);
 
@@ -194,7 +194,7 @@ function select(field, choices, value, onChange) {
   const box = el("select", { class: "tag-input", "data-field": field }, choices.map((o) => el("option", { value: o.value, text: o.label })));
   box.value = value;
   box.addEventListener("change", () => { form[field] = box.value; if (onChange) onChange(); });
-  return box;
+  return titleFromPick(box);
 }
 
 const field = (text, control) => el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text }), control]);

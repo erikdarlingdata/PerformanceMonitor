@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -46,13 +47,13 @@ public sealed class PgIndexCandidatesLiveTests
     private static async Task<JsonDocument> ReadAsync(NpgsqlDataSource source, CancellationToken ct) =>
         JsonDocument.Parse(await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidates(source, ServerName, hours_back: 48, cancellationToken: ct));
 
-    private static Task PredicateAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string table, string column, long queryId = 7) =>
+    private static Task PredicateAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string table, string column, long queryId = 7, long rowsFiltered = 900) =>
         DarlingMcpTestData.ExecAsync(c, ct, @"
 INSERT INTO pg_predicate_stats
     (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name, operator, query_id,
      sample_count, rows_evaluated, rows_filtered, worst_estimate_error_ratio, sample_rate)
-VALUES ($1, $2, $3, $4, 'app', 'public', $5, $6, '=', $7, 120, 1000, 900, 1.5, 0.01)",
-            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, table, column, queryId);
+VALUES ($1, $2, $3, $4, 'app', 'public', $5, $6, '=', $7, 120, 1000, $8, 1.5, 0.01)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, table, column, queryId, rowsFiltered);
 
     private static Task ForeignKeyAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string table, string columns, bool partitioned) =>
         DarlingMcpTestData.ExecAsync(c, ct, @"
@@ -158,6 +159,34 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 1000000000, 122070, 0, 0, 100
         Assert.All(root.GetProperty("sources").EnumerateArray(), s => Assert.False(s.GetProperty("truncated").GetBoolean()));
     }
 
+    /// <summary>#13472: the index gap run stored a duplicate index of one database and could not read another.</summary>
+    [Fact]
+    public async Task AForeignKeySourceThatDidNotReadEveryDatabase_ReadsTheSameInTheViewerAndTheTool()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var ___ = source;
+
+        var now = DateTime.UtcNow;
+        await ForeignKeyAsync(connection, ct, now.AddMinutes(-30), "orders", "customer_id", partitioned: false);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE pg_index_gaps SET kind = 'duplicate_index'");
+        /* The run of the day before read every database. It says nothing for this one. */
+        await RunAsync(connection, ct, now.AddHours(-24), "pg_index_gaps");
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+              VALUES ($1, $2, $3, 'pg_index_gaps', $4, 12, 'SUCCESS', 1, 'Could not read 1 of 2 databases: locked (timeout)')",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now.AddMinutes(-30)));
+
+        using var tool = await ReadAsync(source, ct);
+        await using var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(scratch.ConnectionString);
+        var read = await viewer.GetPgIndexCandidatesAsync(ServerId, ServerName, now.AddHours(-48), now, ct);
+
+        Assert.Equal("unavailable", State(tool.RootElement, "fk"));
+        Assert.Equal("unavailable", read.Sources.Single(s => s.Name == PgIndexCandidates.SourceForeignKey).State);
+    }
+
     [Fact]
     public async Task APredicateReadCutAtItsCap_SaysSoOnTheSourceTheSummaryAndTheWarnings_AndOneAtTheCapDoesNot()
     {
@@ -191,6 +220,59 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 1000000000, 122070, 0, 0, 100
     }
 
     [Fact]
+    public async Task APredicateWhoseNewestSampleFilteredNothing_NamesNoCandidate_AndTakesNoPlaceUnderTheCap()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var _d = source;
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        await PredicateAsync(connection, ct, now.AddHours(-4), "orders", "status");
+        await PredicateAsync(connection, ct, now.AddHours(-3), "orders", "status", rowsFiltered: 0);
+        await RunAsync(connection, ct, now.AddHours(-3), "pg_predicate_stats");
+        using (var none = await ReadAsync(source, ct))
+        {
+            Assert.Equal("empty", State(none.RootElement, "qualstats"));
+            Assert.Equal(0, none.RootElement.GetProperty("candidates").GetArrayLength());
+        }
+
+        /* A run that skips a database without the extension stores rows and logs a note, so it is not a clean run. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collection_log SET error_message = '1 of 2 databases failed' WHERE collector_name = 'pg_predicate_stats'");
+        using (var partial = await ReadAsync(source, ct))
+        {
+            Assert.Equal("unavailable", partial.RootElement.GetProperty("status").GetString());
+            Assert.Contains(partial.RootElement.GetProperty("sources").EnumerateArray(), s => s.GetProperty("reason").GetString() == PgIndexCandidateComposition.NoStoredPredicateNamesOne);
+        }
+
+        await PredicateAsync(connection, ct, now.AddHours(-3), "orders", "customer_id", queryId: 8);
+        using var one = JsonDocument.Parse(await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidatesCore(source, ServerName, 48, null, 25, null, maxPredicates: 1, ct));
+        Assert.Equal("customer_id", Assert.Single(one.RootElement.GetProperty("candidates").EnumerateArray()).GetProperty("columns")[0].GetString());
+        Assert.False(one.RootElement.GetProperty("summary").GetProperty("predicates_truncated").GetBoolean());
+    }
+
+    [Fact]
+    public async Task TheServicesOwnStatement_NamesNoCandidate()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var _d = source;
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        await PredicateAsync(connection, ct, now.AddHours(-3), "job_run_details", "status");
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_statement_text (server_id, queryid, query_text, first_seen, last_seen, own_entries)
+VALUES ($1, 7, 'SELECT 1', $2, $2, '[{""u"":10,""d"":1}]'::jsonb)", ServerId, DarlingMcpTestData.Naive(now));
+        await PredicateAsync(connection, ct, now.AddHours(-3), "orders", "customer_id", queryId: 8);
+
+        using var doc = await ReadAsync(source, ct);
+        Assert.Equal("customer_id", Assert.Single(doc.RootElement.GetProperty("candidates").EnumerateArray()).GetProperty("columns")[0].GetString());
+    }
+
+    [Fact]
     public async Task AnIndexAbsentFromTheNewestUsageCaptureOfItsTable_IsNotCountedAsExisting()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -214,6 +296,36 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 1000000000, 122070, 0, 0, 100
         var kept = candidates.Single(c => c.GetProperty("columns")[0].GetString() == "status");
         Assert.Equal("same", kept.GetProperty("overlap").GetProperty("kind").GetString());
         Assert.Equal(1, doc.RootElement.GetProperty("summary").GetProperty("already_served").GetInt32());
+    }
+
+    /// <summary>#13392: the newest usage capture of the database decides, so a table's last index that was dropped covers nothing.
+    /// A newer run that left the database out says nothing about its indexes.</summary>
+    [Fact]
+    public async Task TheLastIndexOfATable_CountsUntilANewerCaptureOfItsDatabaseLacksIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var _d = source;
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        await PredicateAsync(connection, ct, now.AddHours(-3), "orders", "customer_id");
+        await IndexAsync(connection, ct, now.AddHours(-30), "orders", "ix_orders_cust", "customer_id");
+        await IndexAsync(connection, ct, now.AddHours(-2), "elsewhere", "ix_elsewhere", "id");
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE pg_index_usage_stats SET database_name = 'other' WHERE server_id = $1 AND table_name = 'elsewhere'", ServerId);
+
+        async Task<string?> OverlapAsync()
+        {
+            using var doc = await ReadAsync(source, ct);
+            return Assert.Single(doc.RootElement.GetProperty("candidates").EnumerateArray()).GetProperty("overlap").GetProperty("kind").GetString();
+        }
+
+        Assert.Equal("same", await OverlapAsync());
+
+        await IndexAsync(connection, ct, now.AddHours(-1), "customers", "ix_customers", "id");
+        Assert.Equal("unknown", await OverlapAsync());
     }
 
     [Fact]
@@ -240,6 +352,12 @@ VALUES ($1, $2, $3, $4, 'app', 'pg_qualstats', 'absent', TRUE)",
         Assert.Equal("used", State(root, "fk"));
         var only = Assert.Single(root.GetProperty("candidates").EnumerateArray());
         Assert.Equal("fk", only.GetProperty("sources")[0].GetString());
+        Assert.Empty(root.GetProperty("warnings").EnumerateArray());
+
+        /* PostgreSQL refuses CREATE INDEX on a standby, so the answer for one says where to run the statement. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET is_in_recovery = true WHERE server_id = $1", ServerId);
+        using var replica = await ReadAsync(source, ct);
+        Assert.Equal(DarlingPgIndexGapsReader.ReplicaNote, Assert.Single(replica.RootElement.GetProperty("warnings").EnumerateArray()).GetString());
     }
 
     [Fact]
@@ -269,6 +387,32 @@ VALUES ($1, $2, $3, $4, 'app', 'pg_qualstats', 'absent', TRUE)",
             Assert.Equal("empty", State(clean.RootElement, "qualstats"));
             Assert.Equal("empty", State(clean.RootElement, "fk"));
             Assert.Equal(0, clean.RootElement.GetProperty("candidates").GetArrayLength());
+        }
+
+        /* #13451: the clean run did not look at an excluded database or at one the server does not have. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_monitored_servers (server_id, name, host, excluded_databases) VALUES ($1, $2, 'h1', ARRAY['left_out', 'scratch_*'])", ServerId, ServerName);
+        foreach (var database in new[] { "collected", "left_out", "scratch_1" })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, 0)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-1)), ServerId, ServerName, database);
+        }
+
+        foreach (var (database, state) in new[] { ("collected", "empty"), ("left_out", "not_collected"), ("scratch_1", "not_collected"), ("no_such_database", "not_collected") })
+        {
+            using var named = JsonDocument.Parse(await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidates(source, ServerName, hours_back: 48, database_name: database, cancellationToken: ct));
+            Assert.Equal(state, State(named.RootElement, "qualstats"));
+            Assert.Equal(state, State(named.RootElement, "fk"));
+            Assert.Equal(state == "empty", named.RootElement.GetProperty("status").GetString() == "empty");
+        }
+
+        /* #13617: the list of three hours ago is not stored, so an excluded database is unavailable there. */
+        using (var past = JsonDocument.Parse(await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidates(
+            source, ServerName, hours_back: 48, as_of: now.AddHours(-3).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture), database_name: "left_out", cancellationToken: ct)))
+        {
+            Assert.Equal("unavailable", State(past.RootElement, "qualstats"));
+            Assert.Equal("unavailable", State(past.RootElement, "fk"));
         }
 
         /* The predicate store cannot be read: that source is unavailable and the answer is not an all-clear. */

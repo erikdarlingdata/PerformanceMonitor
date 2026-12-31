@@ -60,11 +60,11 @@ public sealed class AccountMenuWebTests
     }
 
     [Theory]
-    [InlineData("""{"method":"oidc","seat":"admin","subject":"erik@example.com","display_name":"Erik","granted_by":"dba-admins","expires_at":"2026-11-13T20:00:00Z"}""", "erik@example.com · admin")]
-    [InlineData("""{"method":"shared_token","seat":"admin"}""", "shared token · admin")]
-    [InlineData("""{"method":"shared_token","seat":"read_only","expires_at":"2026-11-13T20:00:00Z"}""", "shared token · read-only")]
-    [InlineData("""{"method":"named_token","seat":"read_only","token_name":"grafana"}""", "token grafana · read-only")]
-    [InlineData("""{"method":"managed_group","seat":"admin","group_name":"dbas","expires_at":"2026-11-13T20:00:00Z"}""", "group dbas · admin")]
+    [InlineData("""{"method":"oidc","seat":"admin","subject":"erik@example.com","display_name":"Erik","granted_by":"dba-admins","expires_at":"2026-11-13T20:00:00Z"}""", "erik@example.com, admin")]
+    [InlineData("""{"method":"shared_token","seat":"admin"}""", "shared token, admin")]
+    [InlineData("""{"method":"shared_token","seat":"read_only","expires_at":"2026-11-13T20:00:00Z"}""", "shared token, read-only")]
+    [InlineData("""{"method":"named_token","seat":"read_only","token_name":"grafana"}""", "token grafana, read-only")]
+    [InlineData("""{"method":"managed_group","seat":"admin","group_name":"dbas","expires_at":"2026-11-13T20:00:00Z"}""", "group dbas, admin")]
     [InlineData("""{"method":"reads_only","seat":"read_only"}""", "read-only access")]
     public void AccountLine_PerMethod(string me, string expected)
     {
@@ -182,10 +182,10 @@ public sealed class AccountMenuWebTests
     }
 
     [Theory]
-    [InlineData("""{"method":"named_token","seat":"read_only","token_name":""}""", "web token · read-only")]
-    [InlineData("""{"method":"named_token","seat":"read_only","token_name":"t1"}""", "token t1 · read-only")]
-    [InlineData("""{"method":"named_token","seat":"read_only"}""", "web token · read-only")]
-    [InlineData("""{"method":"managed_group","seat":"admin"}""", "access group · admin")]
+    [InlineData("""{"method":"named_token","seat":"read_only","token_name":""}""", "web token, read-only")]
+    [InlineData("""{"method":"named_token","seat":"read_only","token_name":"t1"}""", "token t1, read-only")]
+    [InlineData("""{"method":"named_token","seat":"read_only"}""", "web token, read-only")]
+    [InlineData("""{"method":"managed_group","seat":"admin"}""", "access group, admin")]
     public void AccountLine_AMissingName_IsNeverUndefined(string me, string expected)
     {
         Assert.Equal(expected, Run("line", me).GetProperty("line").GetString());
@@ -199,7 +199,7 @@ public sealed class AccountMenuWebTests
         Assert.False(drawn.GetProperty("brandHidden").GetBoolean());
         Assert.False(drawn.GetProperty("topbarHidden").GetBoolean());
         Assert.Equal(1, drawn.GetProperty("topbarHasControl").GetInt32());
-        Assert.Equal("shared token · admin", drawn.GetProperty("buttonText").GetString());
+        Assert.Equal("shared token, admin", drawn.GetProperty("buttonText").GetString());
         var caret = drawn.GetProperty("caret").EnumerateArray().Single();
         Assert.Equal("true", caret.GetProperty("hidden").GetString());
         Assert.Contains("▾", caret.GetProperty("text").GetString());

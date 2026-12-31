@@ -29,11 +29,17 @@ public static class ActiveQueriesLivePayload
 
     /// <summary>
     /// Serializes the live snapshot rows into the command's <c>result_json</c>:
-    /// <c>{"success":true,"fetchedAtUtc":"…","rows":[ …one object per running request… ]}</c>.
+    /// <c>{"success":true,"fetchedAtUtc":"…","rows":[ …one object per running request… ]}</c>,
+    /// with a <c>note</c> when some databases of an Azure SQL Database server were not read (#13661).
     /// </summary>
-    public static string Serialize(IReadOnlyList<QuerySnapshotsCollector.Row> rows, DateTime fetchedAtUtc)
+    public static string Serialize(IReadOnlyList<QuerySnapshotsCollector.Row> rows, DateTime fetchedAtUtc, string? note = null)
     {
         ArgumentNullException.ThrowIfNull(rows);
+        if (note is not null)
+        {
+            return JsonSerializer.Serialize(new { success = true, fetchedAtUtc, note, rows }, s_options);
+        }
+
         return JsonSerializer.Serialize(new
         {
             success = true,

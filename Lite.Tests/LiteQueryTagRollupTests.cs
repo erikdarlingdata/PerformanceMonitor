@@ -160,12 +160,12 @@ public sealed class LiteQueryTagRollupTests : IClassFixture<SharedDuckDbFixture>
         var all = PerformanceMonitorLite.Helpers.QueryTagUsageView.Build(data, Scope, allServers: true, tagFilter: null).Tables;
         foreach (var (name, quiet, status, starts) in new[]
         {
-            ("plan_cache", "No rows in the window.", "unavailable", "The query_stats collector did not run in this range"),
-            ("query_store", "No rows in the window.", "empty", "Only "),
-            ("procedures", "No rows in the window.", "unavailable", "The procedure_stats collector ran"),
-            ("blocking_reports", "No rows in the window.", "unavailable", "The blocked_process_report collector ran"),
-            ("blocking_snapshots", "No rows in the window.", "empty", "Only "),
-            ("deadlocks", "No deadlock graphs in the window.", "unavailable", "The deadlocks collector did not run in this range"),
+            ("plan_cache", "None in this time range.", "unavailable", "The query_stats collector did not run in this range"),
+            ("query_store", "None in this time range.", "empty", "Only "),
+            ("procedures", "None in this time range.", "unavailable", "The procedure_stats collector ran"),
+            ("blocking_reports", "None in this time range.", "unavailable", "The blocked_process_report collector ran"),
+            ("blocking_snapshots", "None in this time range.", "empty", "Only "),
+            ("deadlocks", "None in this time range.", "unavailable", "The deadlocks collector did not run in this range"),
         })
         {
             var alone = one.Single(t => t.Section == name);

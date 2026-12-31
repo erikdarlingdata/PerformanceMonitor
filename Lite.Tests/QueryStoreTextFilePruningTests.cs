@@ -155,7 +155,42 @@ public sealed class QueryStoreTextFilePruningTests : IDisposable
         Assert.All(dayOfRow7, s => Assert.Contains("vh_query_store_stats", s, StringComparison.Ordinal));
     }
 
-    /// <summary>The locate is one pass over every archive file and costs about two per-day view statements, so fewer than 3 slices read the view and never run it.</summary>
+    /// <summary>
+    /// #13809: each slice gets the files that hold its own rows, and the locate's scan reads no row data of a file outside the slices' time range.
+    /// </summary>
+    [Fact]
+    public async Task TheLocate_GivesEachSliceItsFiles_AndReadsNoRowsOutsideTheRange()
+    {
+        await SeedAsync();
+        /* The data pages of the files of the 18th and the 25th are destroyed and their footers kept, so decoding a row of either throws. */
+        DestroyDataPages(FilePath("20261118_2300"));
+        DestroyDataPages(FilePath("20261125_2300"));
+        using var connection = await new LocalDataService(_duckDb!).OpenConnectionAsync();
+
+        /* Row 4 is asked of the 20th's slice but was collected on the 21st, so no slice holds it. Row 5 is hot only. */
+        var located = await QueryStoreTextFiles.LocateAsync(connection, _duckDb!, ServerId,
+        [
+            (Day19, Day19, new long[] { 2 }),
+            (Day20, Day20, new long[] { 3, 4 }),
+            (Day22, Day22, new long[] { 5 }),
+        ]);
+
+        var fileB = FilePath("20261120_2300");
+        Assert.Equal(fileB, Assert.Single(located[0]), ignoreCase: true);
+        Assert.Equal(fileB, Assert.Single(located[1]), ignoreCase: true);
+        Assert.Empty(located[2]);
+    }
+
+    /// <summary>Overwrites everything between a Parquet file's leading magic and its footer.</summary>
+    private static void DestroyDataPages(string path)
+    {
+        var bytes = File.ReadAllBytes(path);
+        var footerStart = bytes.Length - 8 - BitConverter.ToInt32(bytes, bytes.Length - 8);
+        Array.Fill(bytes, (byte)0xFF, 4, footerStart - 4);
+        File.WriteAllBytes(path, bytes);
+    }
+
+    /// <summary>The locate is one more statement over the archive, so fewer than 3 slices read the view and never run it.</summary>
     [Theory]
     [InlineData(1, 0)]
     [InlineData(2, 0)]

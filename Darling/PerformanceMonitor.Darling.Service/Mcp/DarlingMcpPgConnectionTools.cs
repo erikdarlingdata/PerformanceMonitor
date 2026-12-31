@@ -156,7 +156,7 @@ public sealed class DarlingMcpPgConnectionTools
                 hours_back,
                 bucket = TrendBuckets.Word(bucketMinutes),
                 bucket_minutes = bucketMinutes,
-                aggregate_note = TrendBuckets.AggregateNote(bucketMinutes, bucket_minutes is not null, budget.AutoPoints),
+                aggregate_note = TrendBuckets.PeakCaptureNote(bucketMinutes, bucket_minutes is not null, budget.AutoPoints),
                 status = "ok",
                 usable_ceiling = Usable(ceiling, windowEnd),
                 ceiling_collected = McpHelpers.FormatUtcInstant(ceiling?.CollectedUtc),

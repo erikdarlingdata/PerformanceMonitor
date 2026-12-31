@@ -52,23 +52,25 @@ WHERE id = 1";
             return null;
         }
 
-        return new ServiceConfigRow
-        {
-            Paused = reader.GetBoolean(0),
-            CapturePlans = reader.GetBoolean(1),
-            McpEnabled = reader.GetBoolean(2),
-            McpPort = reader.GetInt32(3),
-            WebEnabled = reader.GetBoolean(4),
-            WebPort = reader.GetInt32(5),
-            QueryStoreBackfillEnabled = reader.GetBoolean(6),
-            QueryStoreTextBudgetMb = reader.GetInt32(7),
-            MaxConcurrentSweeps = reader.GetInt32(8),
-            QueryStoreFetchTopN = reader.GetInt32(9),
-            PlanContentRetentionDays = reader.GetInt32(10),
-            ComposeStatementTimeoutSeconds = reader.GetInt32(11),
-            PlanXmlCompression = reader.GetString(12),
-        };
+        return ReadServiceConfigRow(reader);
     }
+
+    private static ServiceConfigRow ReadServiceConfigRow(NpgsqlDataReader reader) => new()
+    {
+        Paused = reader.GetBoolean(0),
+        CapturePlans = reader.GetBoolean(1),
+        McpEnabled = reader.GetBoolean(2),
+        McpPort = reader.GetInt32(3),
+        WebEnabled = reader.GetBoolean(4),
+        WebPort = reader.GetInt32(5),
+        QueryStoreBackfillEnabled = reader.GetBoolean(6),
+        QueryStoreTextBudgetMb = reader.GetInt32(7),
+        MaxConcurrentSweeps = reader.GetInt32(8),
+        QueryStoreFetchTopN = reader.GetInt32(9),
+        PlanContentRetentionDays = reader.GetInt32(10),
+        ComposeStatementTimeoutSeconds = reader.GetInt32(11),
+        PlanXmlCompression = reader.GetString(12),
+    };
 
     /// <summary>
     /// Whether the service reports itself paused (the Pause/Resume toggle's state). Returns <c>false</c> on any non-cancellation error
@@ -87,27 +89,51 @@ WHERE id = 1";
         }
     }
 
-    /// <summary>Updates the viewer-owned service flags (Settings window Save — MCP + web dashboard + global plan
-    /// capture). A no-op on an unseeded store (zero rows). Read-only seats throw <see cref="ViewerReadOnlyException"/>.</summary>
+    /// <summary>Updates the viewer-owned service flags whole (MCP, web dashboard, global plan capture). The Settings window saves with
+    /// <see cref="SaveServiceFlagsAsync"/>. A no-op on an unseeded store (zero rows). Read-only seats throw <see cref="ViewerReadOnlyException"/>.</summary>
     public async Task UpdateServiceFlagsAsync(
         bool capturePlans, bool mcpEnabled, int mcpPort, bool webEnabled, int webPort, bool queryStoreBackfillEnabled, int queryStoreTextBudgetMb, int maxConcurrentSweeps, int queryStoreFetchTopN,
         int planContentRetentionDays, int composeStatementTimeoutSeconds, string planXmlCompression, CancellationToken cancellationToken = default)
     {
         await using var command = _dataSource.CreateCommand(ServiceConfigUpdateFlagsSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = capturePlans });
-        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = mcpEnabled });
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = mcpPort });
-        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = webEnabled });
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = webPort });
-        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = queryStoreBackfillEnabled });
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = queryStoreTextBudgetMb });
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = maxConcurrentSweeps });
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = queryStoreFetchTopN });
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = planContentRetentionDays });
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = composeStatementTimeoutSeconds });
-        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = planXmlCompression });
+        BindServiceFlags(command, new ServiceConfigRow
+        {
+            CapturePlans = capturePlans,
+            McpEnabled = mcpEnabled,
+            McpPort = mcpPort,
+            WebEnabled = webEnabled,
+            WebPort = webPort,
+            QueryStoreBackfillEnabled = queryStoreBackfillEnabled,
+            QueryStoreTextBudgetMb = queryStoreTextBudgetMb,
+            MaxConcurrentSweeps = maxConcurrentSweeps,
+            QueryStoreFetchTopN = queryStoreFetchTopN,
+            PlanContentRetentionDays = planContentRetentionDays,
+            ComposeStatementTimeoutSeconds = composeStatementTimeoutSeconds,
+            PlanXmlCompression = planXmlCompression,
+        });
         await ExecuteWriteAsync(command, cancellationToken);
+    }
+
+    /// <summary>The Settings window Save: writes only the service flags that differ between <paramref name="opened"/> and
+    /// <paramref name="edited"/> (<see cref="SaveEditsAsync"/>). A no-op on an unseeded store.</summary>
+    public Task SaveServiceFlagsAsync(ServiceConfigRow opened, ServiceConfigRow edited, CancellationToken cancellationToken = default) =>
+        SaveEditsAsync(opened, edited, s_noGroups, ServiceConfigSelectSql, ReadServiceConfigRow, ServiceConfigUpdateFlagsSql, BindServiceFlags, check: null, cancellationToken);
+
+    private static void BindServiceFlags(NpgsqlCommand command, ServiceConfigRow row)
+    {
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = row.CapturePlans });
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = row.McpEnabled });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = row.McpPort });
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = row.WebEnabled });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = row.WebPort });
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = row.QueryStoreBackfillEnabled });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = row.QueryStoreTextBudgetMb });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = row.MaxConcurrentSweeps });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = row.QueryStoreFetchTopN });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = row.PlanContentRetentionDays });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = row.ComposeStatementTimeoutSeconds });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = row.PlanXmlCompression });
     }
 
     /// <summary>

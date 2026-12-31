@@ -108,7 +108,7 @@ public sealed class LiveScreenTextAndLayoutTests
         try
         {
             using var duckDb = new DuckDbInitializer(Path.Combine(dir, "test.duckdb"));
-            await duckDb.InitializeAsync();
+            await duckDb.InitializeFromTemplateAsync();
             using (var connection = duckDb.CreateConnection())
             {
                 await connection.OpenAsync();

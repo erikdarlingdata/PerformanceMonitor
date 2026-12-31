@@ -65,6 +65,8 @@ public sealed class CallerPlanXmlLiteTests
     [Fact]
     public void AnalyzePlanXml_AtTheLimit_StillAnalyzes()
     {
+        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212). */
+        using var still = SensitiveStatements.UseReadClock(static () => TimeSpan.Zero);
         var xml = PlanWithWideElement(CallerPlanXml.MaxAttributesPerElement);
         Assert.Null(CallerPlanXml.RefusalReason(xml));
 

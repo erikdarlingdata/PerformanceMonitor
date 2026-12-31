@@ -323,6 +323,16 @@ LIMIT 1";
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(cancellationToken);
 
+            if (metricName == MetricNames.SessionCount)
+            {
+                using var since = connection.CreateCommand();
+                since.CommandText = SessionStatsCollector.AllDatabasesSinceSql;
+                since.Parameters.Add(new DuckDBParameter { Value = serverId });
+                windowStart = SessionStatsCollector.BaselineStart(windowStart, await since.ExecuteScalarAsync(cancellationToken));
+                /* The clock refuses a window that ends before it starts, and an empty one has no rows. */
+                if (windowStart > windowEnd) windowStart = windowEnd;
+            }
+
             /* #3653 Q6: the target's clock over this window, read on the same connection and INSIDE this try on
                purpose — a store that cannot answer a one-row read of v_server_properties cannot answer the 30-day
                scan either, and one catch is the right number of places for "no baseline this pass" to be said. */

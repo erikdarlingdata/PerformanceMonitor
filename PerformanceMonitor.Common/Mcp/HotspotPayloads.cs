@@ -332,7 +332,9 @@ public static class HotspotPayloads
         double? TranLogUsedMb,
         int? OpenTransactionCount,
         string? QueryHash,
-        string? QueryText);
+        string? QueryText,
+        /* What SessionId is unique in beside its capture (#13661): the database on Azure SQL Database, else empty. */
+        string SessionScope = "");
 
     public sealed record TempDbDefaultTraceGrowthEvent(
         DateTime? EventTimeUtc,
@@ -1086,6 +1088,11 @@ public static class HotspotPayloads
                             {
                                 arr.RemoveAt(arr.Count - 1);
                             }
+
+                            if (compact.ContainsKey(key + "_truncated"))
+                            {
+                                compact[key + "_truncated"] = true;
+                            }
                         }
 
                         compact["budget_trimmed"] = true;
@@ -1380,10 +1387,10 @@ public static class HotspotPayloads
             ? effectiveQuerySnapshots.Where(q => q.SessionId == sessionId.Value).ToList()
             : effectiveQuerySnapshots;
 
-        List<JsonObject> BuildActiveRequests(int maxRows, int previewLen)
+        (List<JsonObject> Rows, int Total) BuildActiveRequests(int maxRows, int previewLen)
         {
             var grouped = filteredSnapshots
-                .GroupBy(q => q.SessionId)
+                .GroupBy(q => (q.SessionId, q.SessionScope))
                 .Select(g =>
                 {
                     var ordered = (focus == "LOG"
@@ -1395,12 +1402,12 @@ public static class HotspotPayloads
                     var peakTempDbCurrent = g.Max(x => x.TempDbCurrentMb ?? 0);
                     var peakTempDbAlloc = g.Max(x => x.TempDbAllocationsMb ?? 0);
                     var peakTranLog = g.Max(x => x.TranLogUsedMb ?? 0);
-                    var isLogHolder = holderBytesBySession.TryGetValue(g.Key, out var holderPeakBytes);
+                    var isLogHolder = holderBytesBySession.TryGetValue(g.Key.SessionId, out var holderPeakBytes);
                     var queryText = peak.QueryText;
 
                     return new
                     {
-                        SessionId = g.Key,
+                        SessionId = g.Key.SessionId,
                         IsLogHolder = isLogHolder,
                         HolderPeakBytes = holderPeakBytes,
                         PeakTempDbCurrent = peakTempDbCurrent,
@@ -1408,7 +1415,7 @@ public static class HotspotPayloads
                         Samples = g.Count(),
                         Node = new JsonObject
                         {
-                            ["session_id"] = g.Key,
+                            ["session_id"] = g.Key.SessionId,
                             ["database_name"] = peak.DatabaseName,
                             ["login_name"] = peak.LoginName,
                             ["host_name"] = peak.HostName,
@@ -1435,11 +1442,12 @@ public static class HotspotPayloads
                 ? grouped.OrderByDescending(x => x.IsLogHolder).ThenByDescending(x => x.HolderPeakBytes).ThenByDescending(x => x.PeakTranLog).ThenByDescending(x => x.PeakTempDbCurrent).ThenByDescending(x => x.Samples)
                 : grouped.OrderByDescending(x => x.PeakTempDbCurrent).ThenByDescending(x => x.PeakTranLog).ThenByDescending(x => x.Samples);
 
-            return ranked.Take(maxRows).Select(x => x.Node).ToList();
+            var all = ranked.Select(x => x.Node).ToList();
+            return (all.Take(maxRows).ToList(), all.Count);
         }
 
         /* 5. Concurrent statements grouped by query_hash. */
-        List<JsonObject> BuildConcurrentStatements(int maxRows, int previewLen)
+        (List<JsonObject> Rows, int Total) BuildConcurrentStatements(int maxRows, int previewLen)
         {
             var grouped = filteredSnapshots
                 .Where(q => !string.IsNullOrWhiteSpace(q.QueryHash))
@@ -1457,12 +1465,12 @@ public static class HotspotPayloads
                         PeakSum = peakSumAtSnapshot,
                         PeakTempDbCurrent = peakTempDbCurrent,
                         PeakTranLog = peakTranLog,
-                        DistinctSessions = g.Select(x => x.SessionId).Distinct().Count(),
+                        DistinctSessions = g.Select(x => (x.SessionId, x.SessionScope)).Distinct().Count(),
                         Node = new JsonObject
                         {
                             ["query_hash"] = g.Key,
                             ["database_name"] = sample.DatabaseName,
-                            ["distinct_sessions"] = g.Select(x => x.SessionId).Distinct().Count(),
+                            ["distinct_sessions"] = g.Select(x => (x.SessionId, x.SessionScope)).Distinct().Count(),
                             ["samples"] = g.Count(),
                             ["peak_tempdb_current_mb"] = Math.Round(peakTempDbCurrent, 2),
                             ["sum_tempdb_current_mb_at_peak_snapshot"] = Math.Round(peakSumAtSnapshot, 2),
@@ -1477,7 +1485,8 @@ public static class HotspotPayloads
                 ? grouped.OrderByDescending(x => x.PeakTranLog).ThenByDescending(x => x.PeakSum)
                 : grouped.OrderByDescending(x => x.PeakSum).ThenByDescending(x => x.PeakTempDbCurrent);
 
-            return ranked.Take(maxRows).Select(x => x.Node).ToList();
+            var all = ranked.Select(x => x.Node).ToList();
+            return (all.Take(maxRows).ToList(), all.Count);
         }
 
         /* 6. Bracketing database_size_stats context for tempdb. */
@@ -1605,6 +1614,11 @@ public static class HotspotPayloads
                 summaryObj["session_filter_note"] = $"summary and capacity_timeline reflect server-wide tempdb capacity; log_holders, active_requests, and concurrent_statements are filtered to session_id {sessionId.Value}.";
             }
 
+            /* #13742: how many sessions and statements the rows read hold. When the read hit its own row cap there can be more, so truncated is true
+               then too and query_snapshots_truncated_note says the totals are of the rows read. */
+            var (requests, requestsTotal) = BuildActiveRequests(reqCount, previewLen);
+            var (statements, statementsTotal) = BuildConcurrentStatements(stmtCount, previewLen);
+
             var root = new JsonObject
             {
                 ["area"] = AreaTempDb,
@@ -1637,8 +1651,12 @@ public static class HotspotPayloads
                 ["default_trace_scope_note"] = "default_trace_growth_events are server-wide tempdb file events and are not attributed to individual sessions.",
                 ["capacity_timeline"] = new JsonArray(currentTimeline.Select(n => n.DeepClone()).ToArray()),
                 ["log_holders"] = JsonSerializer.SerializeToNode(logHolders.Take(holderCount).ToList(), McpHelpers.JsonOptions),
-                ["active_requests"] = new JsonArray(BuildActiveRequests(reqCount, previewLen).Select(n => (JsonNode)n).ToArray()),
-                ["concurrent_statements"] = new JsonArray(BuildConcurrentStatements(stmtCount, previewLen).Select(n => (JsonNode)n).ToArray()),
+                ["active_requests_total"] = requestsTotal,
+                ["active_requests_truncated"] = requests.Count < requestsTotal || querySnapshotsCapped,
+                ["active_requests"] = new JsonArray(requests.Select(n => (JsonNode)n).ToArray()),
+                ["concurrent_statements_total"] = statementsTotal,
+                ["concurrent_statements_truncated"] = statements.Count < statementsTotal || querySnapshotsCapped,
+                ["concurrent_statements"] = new JsonArray(statements.Select(n => (JsonNode)n).ToArray()),
                 ["database_size_context"] = currentDbSizeContext.DeepClone(),
                 ["default_trace_growth_events"] = new JsonArray(traceEvents.Take(traceCount).Select(n => n.DeepClone()).ToArray()),
             };
@@ -1658,7 +1676,7 @@ public static class HotspotPayloads
             if (querySnapshotsCapped)
             {
                 root["query_snapshots_truncated_note"] =
-                    $"query_snapshots attribution hit the {MaxCollapsedQuerySnapshotRows.ToString("N0", CultureInfo.InvariantCulture)}-row cap; the snapshots with the least tempdb use in this window were omitted, so the peak snapshots are kept but the sample counts and first_seen_utc and last_seen_utc of lighter sessions can be short. The lightest snapshot kept at the cut can be missing sessions, so its concurrent count can read low. Narrow start_utc..end_utc for complete attribution.";
+                    $"query_snapshots attribution hit the {MaxCollapsedQuerySnapshotRows.ToString("N0", CultureInfo.InvariantCulture)}-row cap; the snapshots with the least tempdb use in this window were omitted, so the peak snapshots are kept but the sample counts and first_seen_utc and last_seen_utc of lighter sessions can be short. The lightest snapshot kept at the cut can be missing sessions, so its concurrent count can read low. active_requests_total and concurrent_statements_total count the rows read, so they can read low too. Narrow start_utc..end_utc for complete attribution.";
             }
 
             if (truncationNote != null)

@@ -59,7 +59,8 @@ public static class McpDataDetailFilter
     public static CallToolResult Mask(CallToolResult result, McpDataDetail mode, PseudonymKey? key) => Mask(result, mode, key, null);
 
     /// <summary>
-    /// <paramref name="result"/> masked at <paramref name="mode"/> for <paramref name="toolName"/> (#11269). Tools in
+    /// <paramref name="result"/> masked at <paramref name="mode"/> for <paramref name="toolName"/> (#11269), whose own fields
+    /// (<see cref="McpDataDetailToolFields"/>, #13141) are masked beside the table's. Tools in
     /// <see cref="InvestigationFieldMasking.MaskedAnswerTools"/> already masked their prose
     /// (<see cref="InvestigationFieldMasking.ProseKeys"/>) inside <see cref="InvestigationFieldMasking.SelfMaskedAnswerParts"/>,
     /// so those keys are kept there: <c>text</c> is a statement key and would be masked twice. Everything else is masked by the
@@ -73,7 +74,7 @@ public static class McpDataDetailFilter
         {
             // One masker for the whole answer (#5632): every block and the structured content share one set of
             // pseudonyms, so one login reads the same throughout the answer.
-            McpDataDetailMasker masker = McpDataDetailMasker.ForAnswer(mode, key);
+            McpDataDetailMasker masker = McpDataDetailMasker.ForAnswer(mode, key).ForTool(toolName);
             if (toolName is not null && InvestigationFieldMasking.MaskedAnswerTools.Contains(toolName))
                 masker.KeepingSelfMasked(InvestigationFieldMasking.ProseKeys, InvestigationFieldMasking.SelfMaskedAnswerParts);
             bool changed = false;

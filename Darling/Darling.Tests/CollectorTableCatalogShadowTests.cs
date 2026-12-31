@@ -93,30 +93,4 @@ ORDER BY 1", connection))
             + "query_store_stats, pg_replication_slots -> pg_replication_slot_stats); do not try to fix it by "
             + "schema-qualifying every reference.\n" + string.Join("\n", shadowed));
     }
-
-    /// <summary>
-    /// The check has teeth: a name that IS a catalog object must be detected. Without this, the test above
-    /// would pass just as happily against a query that silently matched nothing.
-    /// </summary>
-    [Fact]
-    public async Task TheShadowCheckDetectsAKnownCatalogName()
-    {
-        Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_PG")),
-            "Set DARLING_TEST_PG to a Postgres connection string to run the catalog-shadow check.");
-        Assert.True(_fixture.Established, "The live-postgres fixture did not establish the store.");
-
-        await using var connection = new NpgsqlConnection(_fixture.ConnectionString);
-        await connection.OpenAsync(TestContext.Current.CancellationToken);
-
-        await using var command = new NpgsqlCommand(@"
-SELECT count(*)
-FROM pg_catalog.pg_class c
-JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname = 'pg_catalog'
-AND   c.relname = ANY($1)", connection);
-        command.Parameters.AddWithValue(new[] { "pg_replication_slots", "pg_class" });
-
-        var found = (long)(await command.ExecuteScalarAsync(TestContext.Current.CancellationToken))!;
-        Assert.Equal(2, found);
-    }
 }

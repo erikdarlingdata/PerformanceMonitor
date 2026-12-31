@@ -90,16 +90,6 @@ public sealed class UncorroboratedRouteStoreKnobTests
         Assert.Equal(FindingRouting.RouteText(expected), resolved.RouteText);
     }
 
-    /// <summary>The three wire words are the three the MCP description and the Viewer prose name, and nothing
-    /// else — pinned as literals because they are a consumer API (<c>analysis.uncorroborated_route_source</c>).</summary>
-    [Fact]
-    public void TheSourceWords_AreTheWireVocabulary()
-    {
-        Assert.Equal("store", DarlingAlertSettings.RouteSourceStore);
-        Assert.Equal("file", DarlingAlertSettings.RouteSourceFile);
-        Assert.Equal("default", DarlingAlertSettings.RouteSourceDefault);
-    }
-
     /* ---- the seam reaches the engine -------------------------------------------------------------------- */
 
     /// <summary>

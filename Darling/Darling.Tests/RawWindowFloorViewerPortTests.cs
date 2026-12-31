@@ -90,7 +90,7 @@ public sealed class RawWindowFloorViewerPortTests
             Assert.Equal(Visibility.Visible, banner.Visibility);
             Assert.StartsWith("Showing since ", banner.Text, StringComparison.Ordinal);
             Assert.Contains("(interval table complete from then)", banner.Text, StringComparison.Ordinal);
-            Assert.Contains(" · slicer since ", banner.Text, StringComparison.Ordinal);
+            Assert.Contains(", slicer since ", banner.Text, StringComparison.Ordinal);
 
             var purge = plan with { StartBound = QueryStoreIntervalWide.WideStartBound.TablePurgeEdge };
             ViewerServerTab.UpdateTruncationBanner(banner, null, RequestedStart, widePlan: purge);
@@ -123,7 +123,7 @@ public sealed class RawWindowFloorViewerPortTests
             ViewerServerTab.UpdateTruncationBanner(banner, RequestedStart.AddDays(4), RequestedStart, Suffix,
                 hourly: new ViewerServerTab.HourlyServed(RequestedStart.AddDays(1)));
             Assert.StartsWith("Showing since ", banner.Text, StringComparison.Ordinal);
-            Assert.Contains(" · slicer since ", banner.Text, StringComparison.Ordinal);
+            Assert.Contains(", slicer since ", banner.Text, StringComparison.Ordinal);
             Assert.EndsWith(Suffix, banner.Text, StringComparison.Ordinal);
             var gridOnly = new TextBlock();
             ViewerServerTab.UpdateTruncationBanner(gridOnly, null, RequestedStart, Suffix,
@@ -160,7 +160,7 @@ public sealed class RawWindowFloorViewerPortTests
                 hourly: new ViewerServerTab.HourlyServed(RequestedStart.AddHours(1)));
             Assert.DoesNotContain("full window", usual.Text, StringComparison.Ordinal);
             Assert.StartsWith("Showing 2", usual.Text, StringComparison.Ordinal);
-            Assert.Contains(" · slicer since ", usual.Text, StringComparison.Ordinal);
+            Assert.Contains(", slicer since ", usual.Text, StringComparison.Ordinal);
             Assert.EndsWith(Edges, usual.Text, StringComparison.Ordinal);
 
             /* An empty grid (no bucket) names no start for it, and makes no full-window claim, with or without a cut raw floor. */
@@ -193,7 +193,7 @@ public sealed class RawWindowFloorViewerPortTests
             Assert.DoesNotContain("slicer", cut.Text, StringComparison.OrdinalIgnoreCase);
             Assert.EndsWith(Suffix, cut.Text, StringComparison.Ordinal);
             Assert.Equal(cut.Text.Replace(Suffix, string.Empty, StringComparison.Ordinal),
-                cutRawSlicer.Text[..cutRawSlicer.Text.IndexOf(" · slicer since ", StringComparison.Ordinal)]);
+                cutRawSlicer.Text[..cutRawSlicer.Text.IndexOf(", slicer since ", StringComparison.Ordinal)]);
 
             /* The usual month-wide read: a first bucket inside the slack and raw's floor four days in. The window is named and
                no slicer start is. */
@@ -205,7 +205,7 @@ public sealed class RawWindowFloorViewerPortTests
                 hourly: new ViewerServerTab.HourlyServed(RequestedStart.AddHours(1)));
             Assert.StartsWith("Showing 2", usual.Text, StringComparison.Ordinal);
             Assert.DoesNotContain("since", usual.Text, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains(" · slicer since ", usualRawSlicer.Text, StringComparison.Ordinal);
+            Assert.Contains(", slicer since ", usualRawSlicer.Text, StringComparison.Ordinal);
 
             /* Raw rows before the grid's first bucket (the partial hour at the window's start): the slicer starts at raw's floor,
                inside the slack here, so nothing more is named. */

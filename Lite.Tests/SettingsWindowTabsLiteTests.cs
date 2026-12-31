@@ -30,6 +30,7 @@ namespace Lite.Tests;
 /// <c>LiteAlertForwardingTests</c> (same collection) rewrites <c>App.AlertCooldownMinutes</c> while this class's apply runs.
 /// </summary>
 [Collection("app-alert-statics")]
+[InMemoryCredentials]
 public sealed class SettingsWindowTabsLiteTests : IDisposable
 {
     private readonly string _configDir = Path.Combine(Path.GetTempPath(), $"lite-settings-tabs-{Guid.NewGuid():N}");
@@ -88,7 +89,7 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
                 .Where(x => SettingsWindow.TabOf(x.Element) is null)
                 .Select(x => x.Name)
                 .OrderBy(n => n, StringComparer.Ordinal);
-            Assert.Equal(new[] { "FooterButtons", "SettingsTabs" }, offTab);
+            Assert.Equal(new[] { "FooterButtons", "SaveButton", "SettingsTabs" }, offTab);
 
             var tabs = window.SettingsTabs.Items.OfType<TabItem>().ToList();
             Assert.All(named.Select(x => SettingsWindow.TabOf(x.Element)).OfType<TabItem>(),
@@ -200,6 +201,121 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
         ("AlertLongRunningJobMaxMinutesBox", "63", "10081", "Job limit", "AlertLongRunningJobMaxMinutes"),
         ("AlertFailedJobLookbackBox", "64", "1441", "Agent job failed", "AlertFailedJobLookbackMinutes"),
     };
+
+    [Fact]
+    public void AnExclusionListPast256Entries_IsNamed_AndKeepsTheStoredList()
+    {
+        StaTestThread.Run(() =>
+        {
+            var before = typeof(App)
+                .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(p => p.GetSetMethod() is not null)
+                .ToDictionary(p => p, p => p.GetValue(null));
+            try
+            {
+                var window = NewWindow();
+                var logins = (TextBox)window.FindName("AlertLrqExcludedLoginsBox");
+                var prefixes = (TextBox)window.FindName("AlertLrqExcludedProgramNamePrefixesBox");
+                logins.Text = prefixes.Text = "kept";
+                var clean = new SettingsValidationErrors();
+                window.ApplyAlertSettings(new JsonObject(), clean);
+                Assert.Empty(clean.Messages);
+
+                logins.Text = prefixes.Text = string.Join("\n", Enumerable.Range(0, 257).Select(i => "n" + i));
+                var errors = new SettingsValidationErrors();
+                window.ApplyAlertSettings(new JsonObject(), errors);
+                Assert.Equal(2, errors.Count);
+                Assert.Contains(logins, errors.Sources);
+                Assert.Contains(prefixes, errors.Sources);
+                Assert.Equal(new[] { "kept" }, App.AlertLongRunningQueryExcludedLogins);
+                Assert.Equal(new[] { "kept" }, App.AlertLongRunningQueryExcludedProgramNamePrefixes);
+            }
+            finally
+            {
+                foreach (var (setting, value) in before)
+                {
+                    setting.SetValue(null, value);
+                }
+            }
+        });
+    }
+
+    /// <summary>The four exclusion lists, set to <paramref name="prefix"/> plus a name for each. The volume is a drive of its own letter.</summary>
+    private static void SetLists(string prefix, string volume)
+    {
+        App.AlertLongRunningQueryExcludedProgramNamePrefixes = new List<string> { prefix + "_program" };
+        App.AlertLongRunningQueryExcludedLogins = new List<string> { prefix + "_login" };
+        App.AlertExcludedDatabases = new List<string> { prefix + "_database" };
+        App.AlertExcludedVolumes = new List<string> { volume };
+    }
+
+    private void WithAppStaticsRestored(Action<SettingsWindow> body) => StaTestThread.Run(() =>
+    {
+        var before = typeof(App)
+            .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+            .Where(p => p.GetSetMethod() is not null)
+            .ToDictionary(p => p, p => p.GetValue(null));
+        try
+        {
+            SetLists("opened", "O:\\");
+            body(NewWindow());
+        }
+        finally
+        {
+            foreach (var (setting, value) in before)
+            {
+                setting.SetValue(null, value);
+            }
+        }
+    });
+
+    private static void Apply(SettingsWindow window)
+    {
+        var errors = new SettingsValidationErrors();
+        window.ApplyAlertSettings(new JsonObject(), errors);
+        Assert.Empty(errors.Messages);
+    }
+
+    [Fact]
+    public void AListChangedWhileTheWindowIsOpen_StaysWhenItsBoxWasNotEdited() => WithAppStaticsRestored(window =>
+    {
+        SetLists("tool", "T:\\");
+
+        Apply(window);
+
+        Assert.Equal(new[] { "tool_program" }, App.AlertLongRunningQueryExcludedProgramNamePrefixes);
+        Assert.Equal(new[] { "tool_login" }, App.AlertLongRunningQueryExcludedLogins);
+        Assert.Equal(new[] { "tool_database" }, App.AlertExcludedDatabases);
+        Assert.Equal(new[] { "T:\\" }, App.AlertExcludedVolumes);
+    });
+
+    [Fact]
+    public void AnEditedListBox_WinsOverAChangeMadeMeanwhile_AndTheOtherListsKeepTheirs() => WithAppStaticsRestored(window =>
+    {
+        SetLists("tool", "T:\\");
+        ((TextBox)window.FindName("AlertExcludedDatabasesBox")).Text = "edited_database";
+
+        Apply(window);
+
+        Assert.Equal(new[] { "edited_database" }, App.AlertExcludedDatabases);
+        Assert.Equal(new[] { "tool_login" }, App.AlertLongRunningQueryExcludedLogins);
+    });
+
+    [Fact]
+    public void AnAppliedListEdit_IsNotAppliedAgainOverALaterChange() => WithAppStaticsRestored(window =>
+    {
+        ((TextBox)window.FindName("AlertLrqExcludedLoginsBox")).Text = "edited_login";
+        ((TextBox)window.FindName("AlertExcludedVolumesBox")).Text = "E:\\";
+        Apply(window);
+        window.SettingsWritten();
+        Assert.Equal(new[] { "edited_login" }, App.AlertLongRunningQueryExcludedLogins);
+
+        SetLists("tool", "T:\\");
+        Apply(window);
+
+        Assert.Equal(new[] { "tool_login" }, App.AlertLongRunningQueryExcludedLogins);
+        Assert.Equal(new[] { "T:\\" }, App.AlertExcludedVolumes);
+    });
 
     [Fact]
     public void ARefusedNumberBox_IsNamed_AndKeepsTheStoredValue()
@@ -411,6 +527,286 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
         });
     }
 
+    /// <summary>Runs <paramref name="body"/> with known live SMTP values, no login, and puts the statics back.</summary>
+    private void WithLiveSmtp(Action<SettingsWindow> body)
+    {
+        StaTestThread.Run(() =>
+        {
+            var before = typeof(App)
+                .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(p => p.GetSetMethod() is not null && p.Name.StartsWith("Smtp", StringComparison.Ordinal))
+                .ToDictionary(p => p, p => p.GetValue(null));
+            try
+            {
+                App.SmtpEnabled = true;
+                App.SmtpServer = "live.example.invalid";
+                App.SmtpPort = 2525;
+                App.SmtpUseSsl = true;
+                App.SmtpUsername = "";
+                App.SmtpFromAddress = "live@example.invalid";
+                App.SmtpRecipients = "ops@example.invalid";
+                var window = NewWindow();
+                /* Empty, so a Save in the test never writes to Credential Manager. */
+                window.SmtpPasswordBox.Password = "";
+                body(window);
+            }
+            finally
+            {
+                foreach (var (setting, value) in before)
+                {
+                    setting.SetValue(null, value);
+                }
+            }
+        });
+    }
+
+    private static void TypeOtherSmtpValues(SettingsWindow window)
+    {
+        window.SmtpServerBox.Text = "typed.example.invalid";
+        window.SmtpPortBox.Text = "2626";
+        window.SmtpSslCheckBox.IsChecked = false;
+        window.SmtpUsernameBox.Text = "typed-user";
+        window.SmtpFromBox.Text = "typed@example.invalid";
+        window.SmtpRecipientsBox.Text = "typed-ops@example.invalid";
+    }
+
+    private const string LiveSmtp = "live.example.invalid|2525|True||live@example.invalid|ops@example.invalid";
+    private const string TypedSmtp = "typed.example.invalid|2626|False|typed-user|typed@example.invalid|typed-ops@example.invalid";
+
+    private static string Smtp(PerformanceMonitor.Notifications.IAlertSettings s) =>
+        string.Join("|", s.SmtpServer, s.SmtpPort, s.SmtpUseSsl, s.SmtpUsername, s.SmtpFromAddress, s.SmtpRecipients);
+
+    [Fact]
+    public void ASaveDuringARunningTestEmail_KeepsTheSavedValuesLive()
+    {
+        WithLiveSmtp(window =>
+        {
+            TypeOtherSmtpValues(window);
+            window.SmtpPasswordBox.Password = "typed-value";
+            var held = new System.Threading.Tasks.TaskCompletionSource<string?>();
+            var test = window.SendTestEmailFromBoxesAsync(_ => held.Task);
+            Assert.False(test.IsCompleted);
+            window.SmtpPasswordBox.Password = "";
+
+            var root = new JsonObject();
+            window.ApplySmtpSettings(root, new SettingsValidationErrors());
+            held.SetResult(null);
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            _ = test.ContinueWith(_ => frame.Continue = false, System.Threading.Tasks.TaskScheduler.Default);
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+
+            Assert.True(test.IsCompletedSuccessfully);
+            Assert.True(window.TestEmailButton.IsEnabled);
+            Assert.Equal("typed.example.invalid", root["smtp_server"]!.GetValue<string>());
+            Assert.Equal(TypedSmtp, Smtp(new AppAlertSettings()));
+        });
+    }
+
+    [Fact]
+    public void AnAlertDuringARunningTestEmail_ReadsTheLiveValues_AndTheTestTheTypedOnes()
+    {
+        WithLiveSmtp(window =>
+        {
+            TypeOtherSmtpValues(window);
+            window.SmtpPasswordBox.Password = "typed-value";
+            var (alert, tested, typedPasswordUsed) = ("", "", false);
+            _ = window.SendTestEmailFromBoxesAsync(settings =>
+            {
+                alert = Smtp(new AppAlertSettings());
+                tested = Smtp(settings);
+                typedPasswordUsed = settings.GetSmtpPassword() == "typed-value";
+                window.SmtpEnabledCheckBox.IsChecked = false;
+                return System.Threading.Tasks.Task.FromResult<string?>(null);
+            });
+
+            Assert.Equal(LiveSmtp, alert);
+            Assert.Equal(TypedSmtp, tested);
+            Assert.True(typedPasswordUsed, "the test email did not use the password in the box");
+            Assert.False(window.TestEmailButton.IsEnabled, "email was switched off during the send");
+        });
+    }
+
+    /// <summary>A test email and a Save ask for the password when the mail server, port, SSL setting or login changed.
+    /// <paramref name="typed"/> null leaves the box as the window filled it.</summary>
+    [Theory]
+    [InlineData("live.example.invalid", "2525", true, "ops", null, "saved-value")]
+    [InlineData("LIVE.example.invalid", "2525", true, "ops", "", "saved-value")]
+    [InlineData("other.example.invalid", "2525", true, "ops", null, null)]
+    [InlineData("other.example.invalid", "2525", true, "ops", "", null)]
+    [InlineData("live.example.invalid", "2626", true, "ops", null, null)]
+    [InlineData("live.example.invalid", "2525", false, "ops", null, null)]
+    [InlineData("live.example.invalid", "2525", true, "other", null, null)]
+    [InlineData("other.example.invalid", "2525", true, "ops", "typed-value", "typed-value")]
+    [InlineData("other.example.invalid", "2525", true, "ops", "saved-value", "saved-value")]
+    [InlineData("other.example.invalid", "2525", true, "", null, "")]
+    public void TheSavedPassword_IsUsedOnlyWithTheSavedServerAndLogin(string server, string port, bool ssl, string login, string? typed, string? sentWith)
+    {
+        WithLiveSmtp(window =>
+        {
+            Assert.Null(App.SaveSmtpPassword("saved-value"));
+            App.SmtpUsername = "ops";
+            window = NewWindow();
+            if (typed is not null)
+            {
+                window.SmtpPasswordBox.Clear();
+                window.SmtpPasswordBox.Password = typed;
+            }
+
+            window.SmtpServerBox.Text = server;
+            window.SmtpPortBox.Text = port;
+            window.SmtpSslCheckBox.IsChecked = ssl;
+            window.SmtpUsernameBox.Text = login;
+
+            var sends = new List<string?>();
+            _ = window.SendTestEmailFromBoxesAsync(settings =>
+            {
+                sends.Add(settings.GetSmtpPassword() ?? "");
+                return System.Threading.Tasks.Task.FromResult<string?>(null);
+            });
+
+            Assert.Equal(sentWith is null ? [] : new string?[] { sentWith }, sends);
+            Assert.Equal(sentWith is null, window.SmtpStatusText.Text.Length > 0);
+
+            var root = new JsonObject();
+            var errors = new SettingsValidationErrors();
+            window.ApplySmtpSettings(root, errors);
+            var live = new AppAlertSettings();
+            if (sentWith is null)
+            {
+                Assert.Same(window.SmtpPasswordBox, Assert.Single(errors.Sources));
+                Assert.Equal(("live.example.invalid", 2525, true, "ops"), (live.SmtpServer, live.SmtpPort, live.SmtpUseSsl, live.SmtpUsername));
+            }
+            else
+            {
+                Assert.Empty(errors.Messages);
+                Assert.Equal((server, int.Parse(port, System.Globalization.CultureInfo.InvariantCulture), ssl, login), (live.SmtpServer, live.SmtpPort, live.SmtpUseSsl, live.SmtpUsername));
+            }
+
+            Assert.Equal(live.SmtpServer, root["smtp_server"]!.GetValue<string>());
+        });
+    }
+
+    /// <summary>A password the credential store refuses leaves the saved server, login and password in use together.</summary>
+    [Fact]
+    public void ASaveWhosePasswordIsNotStored_KeepsTheWholeMailAccount()
+    {
+        WithLiveSmtp(window =>
+        {
+            Assert.Null(App.SaveSmtpPassword("saved-value"));
+            App.SmtpUsername = "ops";
+            window = NewWindow();
+            window.SmtpServerBox.Text = "other.example.invalid";
+            window.SmtpPasswordBox.Password = new string('x', PerformanceMonitor.Common.CredentialStore.MaxSecretLength + 1);
+
+            var root = new JsonObject();
+            window.ApplySmtpSettings(root, new SettingsValidationErrors());
+
+            Assert.Equal("live.example.invalid", App.SmtpServer);
+            Assert.Equal("live.example.invalid", root["smtp_server"]!.GetValue<string>());
+            Assert.Equal("saved-value", App.GetSmtpPassword());
+
+            window.SmtpPasswordBox.Password = "typed-value";
+            window.ApplySmtpSettings(root, new SettingsValidationErrors());
+            Assert.Equal("other.example.invalid", root["smtp_server"]!.GetValue<string>());
+            Assert.Equal("typed-value", App.GetSmtpPassword());
+        });
+    }
+
+    /// <summary>A save that does not reach the settings file puts the server, login and password back, and the typed password still counts for the next one.</summary>
+    [Fact]
+    public void ASaveThatIsNotWritten_PutsTheWholeMailAccountBack()
+    {
+        WithLiveSmtp(window =>
+        {
+            Assert.Null(App.SaveSmtpPassword("saved-value"));
+            App.SmtpUsername = "ops";
+            window = NewWindow();
+            window.SmtpServerBox.Text = "other.example.invalid";
+            window.SmtpUsernameBox.Text = "other";
+            window.SmtpPasswordBox.Password = "typed-value";
+            window.ApplySmtpSettings(new JsonObject(), new SettingsValidationErrors());
+            Assert.Equal(("other.example.invalid", "other", "typed-value"), (App.SmtpServer, App.SmtpUsername, App.GetSmtpPassword()));
+
+            window.RestoreSmtpAccount();
+            Assert.Equal(("live.example.invalid", "ops", "saved-value"), (App.SmtpServer, App.SmtpUsername, App.GetSmtpPassword()));
+
+            var errors = new SettingsValidationErrors();
+            window.ApplySmtpSettings(new JsonObject(), errors);
+            Assert.Empty(errors.Messages);
+            Assert.Equal(("other.example.invalid", "other", "typed-value"), (App.SmtpServer, App.SmtpUsername, App.GetSmtpPassword()));
+        });
+    }
+
+    /// <summary>After a save that reached the file, a later save that fails keeps that account. While email is off, a changed server asks for no password.</summary>
+    [Fact]
+    public void AFailedSaveAfterAWrittenOne_KeepsTheWrittenMailAccount()
+    {
+        WithLiveSmtp(window =>
+        {
+            Assert.Null(App.SaveSmtpPassword("saved-value"));
+            App.SmtpUsername = "ops";
+            window = NewWindow();
+            window.SmtpServerBox.Text = "other.example.invalid";
+            window.SmtpPasswordBox.Password = "typed-value";
+            window.ApplySmtpSettings(new JsonObject(), new SettingsValidationErrors());
+            window.SettingsWritten();
+
+            window.RestoreSmtpAccount();
+            Assert.Equal(("other.example.invalid", "typed-value"), (App.SmtpServer, App.GetSmtpPassword()));
+
+            window.SmtpServerBox.Text = "third.example.invalid";
+            window.SmtpEnabledCheckBox.IsChecked = false;
+            var whileOff = new SettingsValidationErrors();
+            window.ApplySmtpSettings(new JsonObject(), whileOff);
+            Assert.Empty(whileOff.Messages);
+            Assert.Equal("other.example.invalid", App.SmtpServer);
+        });
+    }
+
+    [Fact]
+    public void ASaveWithAWrongSmtpPort_NamesTheBox_AndKeepsTheStoredPort_ButNotWhileEmailIsOff()
+    {
+        WithLiveSmtp(window =>
+        {
+            window.SmtpServerBox.Text = "typed.example.invalid";
+            window.SmtpPortBox.Text = "2525x";
+            var root = new JsonObject();
+            var errors = new SettingsValidationErrors();
+            window.ApplySmtpSettings(root, errors);
+            Assert.Same(window.SmtpPortBox, Assert.Single(errors.Sources));
+            Assert.Equal(2525, root["smtp_port"]!.GetValue<int>());
+            Assert.Equal("typed.example.invalid", root["smtp_server"]!.GetValue<string>());
+
+            window.SmtpEnabledCheckBox.IsChecked = false;
+            var whileOff = new SettingsValidationErrors();
+            window.ApplySmtpSettings(root, whileOff);
+            Assert.Empty(whileOff.Messages);
+        });
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("")]
+    [InlineData("0")]
+    [InlineData("65536")]
+    public void ATestEmailWithAPortThatIsNone_IsNotSent_AndTheWindowSaysSo(string port)
+    {
+        WithLiveSmtp(window =>
+        {
+            window.SmtpPortBox.Text = port;
+            var sends = 0;
+            _ = window.SendTestEmailFromBoxesAsync(_ =>
+            {
+                sends++;
+                return System.Threading.Tasks.Task.FromResult<string?>(null);
+            });
+
+            Assert.Equal(0, sends);
+            Assert.NotEqual("", window.SmtpStatusText.Text);
+            Assert.Equal(LiveSmtp, Smtp(new AppAlertSettings()));
+        });
+    }
+
     [Fact]
     public void SaveValidation_OpensTheFirstTabHoldingAnInvalidValue_InTabOrder()
     {
@@ -486,6 +882,90 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
             var window = NewWindow(remembered: "NoSuchTab");
             /* Nothing selected yet (the tab strip takes its first tab when it shows) or the first tab: never another. */
             Assert.True(window.SettingsTabs.SelectedIndex <= 0, $"opened on tab {window.SettingsTabs.SelectedIndex}");
+        });
+    }
+
+    /// <summary>#13617: a list typed into a box stays an edit until the file holds it. After that a change made elsewhere stays.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ATypedList_IsTakenAgainByTheNextSave_UntilTheFileWasWritten(bool written)
+    {
+        StaTestThread.Run(() =>
+        {
+            var before = typeof(App)
+                .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(p => p.GetSetMethod() is not null)
+                .ToDictionary(p => p, p => p.GetValue(null));
+            try
+            {
+                var window = NewWindow();
+                string[] names = ["AlertExcludedDatabasesBox", "AlertExcludedVolumesBox", "AlertLrqExcludedLoginsBox", "AlertLrqExcludedProgramNamePrefixesBox"];
+                foreach (var name in names)
+                {
+                    ((TextBox)window.FindName(name)).Text = "typed";
+                }
+
+                window.ApplyAlertSettings(new JsonObject(), new SettingsValidationErrors());
+                if (written)
+                {
+                    window.SettingsWritten();
+                }
+
+                App.AlertExcludedDatabases = ["elsewhere"];
+                App.AlertExcludedVolumes = ["elsewhere"];
+                App.AlertLongRunningQueryExcludedLogins = ["elsewhere"];
+                App.AlertLongRunningQueryExcludedProgramNamePrefixes = ["elsewhere"];
+                window.ApplyAlertSettings(new JsonObject(), new SettingsValidationErrors());
+
+                string[] expected = [written ? "elsewhere" : "typed"];
+                Assert.Equal(expected, App.AlertExcludedDatabases);
+                Assert.Equal(expected, App.AlertExcludedVolumes);
+                Assert.Equal(expected, App.AlertLongRunningQueryExcludedLogins);
+                Assert.Equal(expected, App.AlertLongRunningQueryExcludedProgramNamePrefixes);
+            }
+            finally
+            {
+                foreach (var (setting, value) in before)
+                {
+                    setting.SetValue(null, value);
+                }
+            }
+        });
+    }
+
+    [Fact]
+    public void AnExclusionWithAComma_SurvivesASave()
+    {
+        StaTestThread.Run(() =>
+        {
+            var before = typeof(App)
+                .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(p => p.GetSetMethod() is not null)
+                .ToDictionary(p => p, p => p.GetValue(null));
+            try
+            {
+                var window = NewWindow();
+                var logins = (TextBox)window.FindName("AlertLrqExcludedLoginsBox");
+                var prefixes = (TextBox)window.FindName("AlertLrqExcludedProgramNamePrefixesBox");
+                logins.Text = "svc, etl";
+                prefixes.Text = "ETL, Nightly\r\nLoader";
+                window.ApplyAlertSettings(new JsonObject(), new SettingsValidationErrors());
+                Assert.Equal(new[] { "svc, etl" }, App.AlertLongRunningQueryExcludedLogins);
+                Assert.Equal(new[] { "ETL, Nightly", "Loader" }, App.AlertLongRunningQueryExcludedProgramNamePrefixes);
+
+                var reopened = NewWindow();
+                reopened.ApplyAlertSettings(new JsonObject(), new SettingsValidationErrors());
+                Assert.Equal(new[] { "svc, etl" }, App.AlertLongRunningQueryExcludedLogins);
+                Assert.Equal(new[] { "ETL, Nightly", "Loader" }, App.AlertLongRunningQueryExcludedProgramNamePrefixes);
+            }
+            finally
+            {
+                foreach (var (setting, value) in before)
+                {
+                    setting.SetValue(null, value);
+                }
+            }
         });
     }
 }

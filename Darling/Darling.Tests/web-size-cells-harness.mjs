@@ -73,6 +73,8 @@ const sizes = [
 out.byIndexSize = cells(storage.PG_INDEX_USAGE_COLUMNS, storage.PG_INDEX_USAGE_ROWS(sizes), "Size");
 out.bloatSize = cells(storage.PG_INDEX_BLOAT_COLUMNS, sizes, "Size");
 out.bloatReclaimable = cells(storage.PG_INDEX_BLOAT_COLUMNS, sizes, "Reclaimable");
+const { PG_SLOT_COLUMNS } = await imp("pages/server-tabs/pg-replication.js");
+out.slotSafeWal = cells(PG_SLOT_COLUMNS, [{ safe_wal_size_bytes: 4194304 }, { safe_wal_size_bytes: null }], "Safe WAL");
 
 const tables = [
   { heap_bytes: 466944, heap_mb: 0.45, bloat_bytes_estimate: 8192, bloat_mb_estimate: 0.01 },
@@ -95,6 +97,16 @@ out.indexSizeSortedAsc = sortedSizes(storage.PG_INDEX_USAGE_COLUMNS, storage.PG_
   [{ index_bytes: 22487040 }, { index_bytes: -1 }, { index_bytes: 0 }, { index_bytes: 466944 }], "Size");
 out.heapSortedAsc = sortedSizes(storage.PG_BLOAT_COLUMNS, storage.PG_BLOAT_ROWS, "tables",
   [{ heap_bytes: 466944 }, { heap_bytes: -1 }, { heap_bytes: 0 }], "Heap");
+
+/* A signal grid mixes units: bytes read as a size with no second unit, and the sort is by the raw number. */
+const signals = [{ value: 34359738368, unit: "bytes" }, { value: 40.5, unit: "percent" }, { value: 5000, unit: "count" }];
+out.signalValue = cells(pg.PG_INSTANCE_SIGNAL_COLUMNS, signals, "Value");
+out.signalUnit = cells(pg.PG_INSTANCE_SIGNAL_COLUMNS, signals, "Unit");
+out.signalSortedAsc = sortedSizes(pg.PG_INSTANCE_SIGNAL_COLUMNS, undefined, "instance_signals", signals, "Value");
+
+const rates = [{ value: 12582912, unit: "bytes_per_second" }, { value: 2048, unit: "bytes_per_second" }, { value: 850, unit: "microseconds" }, { value: 12000, unit: "microseconds" }, { value: 350, unit: "milliseconds" }];
+out.signalRateValue = cells(pg.PG_INSTANCE_SIGNAL_COLUMNS, rates, "Value");
+out.signalRateUnit = cells(pg.PG_INSTANCE_SIGNAL_COLUMNS, rates, "Unit");
 
 /* 29 buffers of 8 KB is 0.2% of a small pool and 232 KB; the reply rounds it to 0.2 MB. */
 out.resident = cells(io.PG_BUFFER_USAGE_COLUMNS, [{ buffer_bytes: 29 * 8192, buffer_mb: 0.2 }, { buffer_bytes: 0, buffer_mb: 0 }], "Resident");
@@ -121,13 +133,13 @@ out.r2 = {
   pvsSize: cells(rf("get_pvs_stats"), [{ pvs_size_mb: 0.25 }], "PVS size"),
   pvsData: cells(rf("get_pvs_stats"), [{ database_data_size_mb: 8.5 }], "Data size"),
   growth: cells(rf("get_default_trace_events"), [{ growth_mb: 0.5 }], "Growth"),
-  finopsTotal: cells(dbSizes.COLUMNS, [{ total_size_mb: 0.5 }], "Total"),
-  finopsUsed: cells(dbSizes.COLUMNS, [{ used_size_mb: 0.25 }], "Used"),
-  finopsFree: cells(dbSizes.COLUMNS, [{ free_space_mb: 0.25 }], "Free"),
-  finopsVolumeFree: cells(dbSizes.COLUMNS, [{ volume_free_mb: 0.5 }], "Volume free"),
-  versionStoreData: cells(versionStore.COLUMNS, [{ database_data_size_mb: 4.5 }], "Database data size"),
+  finopsTotal: cells(dbSizes.COLUMNS, [{ total_size_mb: 0.5 }], "Total Size"),
+  finopsUsed: cells(dbSizes.COLUMNS, [{ used_size_mb: 0.25 }], "Used Size"),
+  finopsFree: cells(dbSizes.COLUMNS, [{ free_space_mb: 0.25 }], "Free Space"),
+  finopsVolumeFree: cells(dbSizes.COLUMNS, [{ volume_free_mb: 0.5 }], "Volume Free"),
+  versionStoreData: cells(versionStore.COLUMNS, [{ database_data_size_mb: 4.5 }], "Data Files"),
   /* #7945: the volume's total reads as its free space beside it does; a PostgreSQL byte column reads in bytes, not as a bare count. */
-  finopsVolumeTotal: cells(dbSizes.COLUMNS, [{ volume_total_mb: 500 }, { volume_total_mb: 80000 }], "Volume total"),
+  finopsVolumeTotal: cells(dbSizes.COLUMNS, [{ volume_total_mb: 500 }, { volume_total_mb: 80000 }], "Volume Total"),
   pgTempBytes: cells(pg.PG_DATABASE_COLUMNS, [{ database: "d", temp_bytes: 2 * 1024 * 1024, avg_temp_file_bytes: 1536 }], "Temp Bytes"),
   pgAvgTempFile: cells(pg.PG_DATABASE_COLUMNS, [{ database: "d", temp_bytes: 2 * 1024 * 1024, avg_temp_file_bytes: 1536 }], "Avg Temp File"),
   pgTotalTempBytesStat: util.applyFormat(pg.PG_DATABASE_STATS.find((s) => s.key === "total_temp_bytes").format, 1536),

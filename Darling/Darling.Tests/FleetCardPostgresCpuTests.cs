@@ -341,7 +341,7 @@ public sealed class FleetCardPostgresCpuTests
         Assert.Contains("sample_time >= $1", sql, StringComparison.Ordinal);
 
         /* Ordered on the partition column first, with sample_time as the within-cycle tiebreak - the shape
-           LatestCpuReadShapeSqlTests pins for the SQL Server twin, earning ordered ChunkAppend. */
+           of the SQL Server twin, earning ordered ChunkAppend. */
         Assert.Contains("ORDER BY server_id, collection_time DESC, sample_time DESC", sql, StringComparison.Ordinal);
 
         /* PI returns a data point with a NULL value for a period it has no sample for, and the ingestor

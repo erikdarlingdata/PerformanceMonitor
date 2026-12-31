@@ -200,7 +200,7 @@ public sealed class ViewerQueryStoreRegressionsClientWorkTests
                 else
                 {
                     var end = new DateTime(2026, 9, 15, 6, 0, 0, DateTimeKind.Utc);
-                    var read = Call(tab, "StartQueryStoreComparison", end.AddHours(-1), end, null);
+                    var read = Call(tab, "StartQueryStoreComparison", end.AddHours(-1), end, null, null);
                     await Assert.ThrowsAsync<InvalidOperationException>(() => (Task)Call(tab, "ApplyQueryStoreComparisonAsync", read, new PerformanceMonitor.Ui.StripGridReads().BeginPick())!);
                 }
 

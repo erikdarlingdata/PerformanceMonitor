@@ -57,6 +57,9 @@ public static class QueryStoreIntervalPartitions
     /// <summary>The lock wait of every DDL step, in seconds.</summary>
     public const int LockTimeoutSeconds = 5;
 
+    /// <summary>Test seam: a shorter lock wait, in seconds, for the calling async flow only.</summary>
+    internal static readonly System.Threading.AsyncLocal<int?> LockTimeoutSecondsForTests = new();
+
     /// <summary>How many times an arm that hit a lock timeout is retried, and how far apart.</summary>
     public const int ArmRetries = 3;
 
@@ -538,7 +541,7 @@ SELECT COALESCE
     /* ANALYZE of the parent; ONLY (PostgreSQL 18+) leaves the partitions to autovacuum. */
     internal static string AnalyzeSql(IntervalTable table, bool only) => only ? $"ANALYZE ONLY {table.Parent};" : $"ANALYZE {table.Parent};";
 
-    private static string LockTimeoutSql => $"SET LOCAL lock_timeout = '{LockTimeoutSeconds}s';";
+    private static string LockTimeoutSql => $"SET LOCAL lock_timeout = '{LockTimeoutSecondsForTests.Value ?? LockTimeoutSeconds}s';";
 
     internal static string AddCheckSql(IntervalTable table, DateTime s) =>
         $"ALTER TABLE {table.Legacy} ADD CONSTRAINT {table.CheckName} CHECK ({table.KeyColumn} < '{table.Bound(s)}'::{table.KeyType}) NOT VALID;";
@@ -583,10 +586,18 @@ SELECT COALESCE
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Makes the session write dates as ISO, the only form <see cref="TryParseTimestamp"/> reads: <c>pg_get_constraintdef</c> and
+    /// <c>pg_get_expr</c> print a bound in the session's <c>DateStyle</c> (#13436). Runs before every read of a bound.
+    /// </summary>
+    internal static Task UseIsoDatesAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, CancellationToken cancellationToken) =>
+        ExecuteAsync(connection, "SET DateStyle TO 'ISO';", ShortTimeoutSeconds, transaction, cancellationToken);
+
     /// <summary>Reads the catalogs for one table. <paramref name="connection"/> must be open.</summary>
     public static async Task<PartitionState> ReadStateAsync(
         NpgsqlConnection connection, IntervalTable table, CancellationToken cancellationToken, NpgsqlTransaction? transaction = null)
     {
+        await UseIsoDatesAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
         await using var command = Command(connection, StateSql, ShortTimeoutSeconds, transaction);
         AddText(command, table.Parent);
         AddText(command, table.Legacy);
@@ -613,11 +624,15 @@ SELECT COALESCE
         return new PartitionState(kind, legacyExists, checkPresent, checkValid, checkBound, legacyUnbounded, legacyUpper, reader.GetBoolean(5));
     }
 
-    /// <summary>Every partition directly under the parent.</summary>
+    /// <summary>
+    /// Every partition directly under the parent whose bound can be read. One whose bound cannot is left out, with a warning when
+    /// <paramref name="logger"/> is given.
+    /// </summary>
     public static async Task<IReadOnlyList<PartitionInfo>> ReadPartitionsAsync(
-        NpgsqlConnection connection, IntervalTable table, CancellationToken cancellationToken)
+        NpgsqlConnection connection, IntervalTable table, CancellationToken cancellationToken, ILogger? logger = null)
     {
         var partitions = new List<PartitionInfo>();
+        await UseIsoDatesAsync(connection, null, cancellationToken).ConfigureAwait(false);
         await using var command = Command(connection, PartitionsSql, ShortTimeoutSeconds);
         AddText(command, table.Parent);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -628,10 +643,24 @@ SELECT COALESCE
             {
                 partitions.Add(new PartitionInfo(reader.GetString(0), isDefault, lower, upper, upperUnbounded));
             }
+            else
+            {
+                logger?.LogWarning(
+                    "{Label} {Table}: the bound of partition {Partition} cannot be read ({Bound}), so the partition is skipped.",
+                    table.Label, table.Parent, reader.GetString(0), reader.IsDBNull(1) ? "none" : reader.GetString(1));
+            }
         }
 
         return partitions;
     }
+
+    private static string UnreadableCheckDetail(IntervalTable table) => $"the bound of {table.CheckName} cannot be read";
+
+    private static void WarnUnreadableCheck(ILogger logger, IntervalTable table) =>
+        logger.LogWarning(
+            "{Label} {Table}: the date in the CHECK {Check} on {Legacy} cannot be read, so the bound is not moved. Once that date passes, "
+            + "PostgreSQL refuses new rows. Drop the CHECK and the next hourly pass adds it again.",
+            table.Label, table.Parent, table.CheckName, table.Legacy);
 
     /// <summary>
     /// What <see cref="ArmCoreAsync"/> does with the state it read: an early result (nothing to arm, or not ready), or
@@ -649,6 +678,11 @@ SELECT COALESCE
         if (!state.ParentIsPartitioned || !state.LegacyExists)
         {
             return (new StepResult(StepOutcome.NotReady, $"{table.Parent} is not a partitioned table with a legacy table yet"), false);
+        }
+
+        if (state.CheckPresent && !state.CheckBound.HasValue)
+        {
+            return (new StepResult(StepOutcome.Refused, UnreadableCheckDetail(table)), false);
         }
 
         var reArm = state.CheckPresent && state.CheckBound.HasValue
@@ -768,6 +802,11 @@ SELECT COALESCE
             var (early, _) = DecideArm(table, state, utcNow, reArmValid);
             if (early is { } decided)
             {
+                if (decided.Outcome == StepOutcome.Refused)
+                {
+                    WarnUnreadableCheck(logger, table);
+                }
+
                 return decided;
             }
 
@@ -915,7 +954,13 @@ SELECT COALESCE
             }
         }
 
-        if (state.CheckBound.HasValue && ShouldReArm(state.CheckBound.Value, utcNow))
+        if (!state.CheckBound.HasValue)
+        {
+            WarnUnreadableCheck(logger, table);
+            return new StepResult(StepOutcome.Refused, UnreadableCheckDetail(table));
+        }
+
+        if (ShouldReArm(state.CheckBound.Value, utcNow))
         {
             return await ArmCoreAsync(connection, table, utcNow, logger, TimeSpan.Zero, 0, reArmValid: true, cancellationToken).ConfigureAwait(false);
         }
@@ -1545,7 +1590,7 @@ WHERE s.relid = to_regclass($1);";
         CancellationToken cancellationToken)
     {
         var arm = await ArmAsync(connection, table, utcNow, logger, armRetryDelay, cancellationToken).ConfigureAwait(false);
-        if (arm.Outcome is StepOutcome.RetryLater or StepOutcome.NotReady)
+        if (arm.Outcome is StepOutcome.RetryLater or StepOutcome.NotReady or StepOutcome.Refused)
         {
             return arm;
         }
@@ -1613,7 +1658,7 @@ WHERE s.relid = to_regclass($1);";
             return new StepResult(StepOutcome.NotReady, $"{table.Parent} is not promoted yet");
         }
 
-        var partitions = await ReadPartitionsAsync(connection, table, cancellationToken).ConfigureAwait(false);
+        var partitions = await ReadPartitionsAsync(connection, table, cancellationToken, logger).ConfigureAwait(false);
         var existing = new HashSet<string>(partitions.Select(p => p.Name), StringComparer.Ordinal);
         var created = 0;
         var drainedTotal = 0;

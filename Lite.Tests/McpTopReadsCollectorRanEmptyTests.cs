@@ -80,7 +80,7 @@ public sealed class McpTopReadsCollectorRanEmptyTests : IClassFixture<SharedDuck
         var root = await TopQueriesAsync(hoursBack: 1);
 
         Assert.Equal("unavailable", root.GetProperty("status").GetString());
-        Assert.Equal("No query stats available for the specified time range.", root.GetProperty("message").GetString());
+        Assert.Equal("every_run_failed", root.GetProperty("hints").GetProperty("window_state").GetString());
     }
 
     [Fact]

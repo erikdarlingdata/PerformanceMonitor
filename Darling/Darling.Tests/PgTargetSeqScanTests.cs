@@ -602,7 +602,7 @@ public sealed class PgTargetSeqScanTests
             await PlantBloatAsync(connection, windowEnd.AddMinutes(-20), "appdb", "public", "big", GiB, ct);
             await PlantBloatAsync(connection, windowEnd.AddMinutes(-20), "appdb", "public", "small", 40L * 1024 * 1024, ct);
             await PlantPredicateAsync(connection, windowEnd.AddMinutes(-40), ScanQueryId, "appdb", "public", "big", "customer_id", 1_000_000, 990_000, 8.4, ct);
-            await PlantPredicateAsync(connection, windowEnd.AddMinutes(-40), ScanQueryId, "appdb", "public", "big", "region", 1_000_000, 300_000, 1.1, ct);
+            await PlantPredicateAsync(connection, windowEnd.AddMinutes(-40), ScanQueryId, "appdb", "public", "big", "Region", 1_000_000, 300_000, 1.1, ct);
             await PlantReadinessAsync(connection, windowStart.AddMinutes(-30), "library_loaded", true, ct);
             await PlantExtensionAsync(connection, windowStart.AddHours(-1), "appdb", "pg_qualstats", "installed", ct);
 
@@ -614,7 +614,7 @@ public sealed class PgTargetSeqScanTests
 
             var scan = Assert.Single(facts, f => f.Source == PgTargetSources.PlansSource);
             Assert.Equal(PgTargetFactKeys.SeqScanAdvisory, scan.Key);
-            Assert.Equal("public.big (customer_id, region)", scan.ObjectName);
+            Assert.Equal("public.big (customer_id, Region)", scan.ObjectName);
             Assert.Equal("appdb", scan.DatabaseName);
             Assert.Equal(2, scan.Metadata[PgTargetScorer.SeqScanPairsKey]);
             Assert.Equal(2, scan.Metadata[PgTargetScorer.SeqScanCandidatePairsKey]);
@@ -654,11 +654,11 @@ public sealed class PgTargetSeqScanTests
                 Assert.Equal($"Statement queryid {ScanQueryId} scans public.big (1 GB) sequentially at least 5× per hour, keeping 1% of the rows it reads", advice.GetProperty("headline").GetString());
                 var investigation = advice.GetProperty("investigation").GetString()!;
                 Assert.Contains("was captured 20 times in 4 observed hours (5 per hour, a lower bound", investigation, StringComparison.Ordinal);
-                Assert.Contains("(columns: customer_id, region) filtered 99% of the rows it evaluated (990,000 of 1,000,000, sampled at 0.01", investigation, StringComparison.Ordinal);
+                Assert.Contains("(columns: customer_id, Region) filtered 99% of the rows it evaluated (990,000 of 1,000,000, sampled at 0.01", investigation, StringComparison.Ordinal);
                 Assert.Contains("All three gates hold", investigation, StringComparison.Ordinal);
                 Assert.Contains($"queryid {OtherQueryId} at 1 per hour, heap 40 MB (under the bars)", investigation, StringComparison.Ordinal);
                 var remediation = advice.GetProperty("remediation").GetString()!;
-                Assert.Contains("CREATE INDEX CONCURRENTLY ON public.big (customer_id, region);", remediation, StringComparison.Ordinal);
+                Assert.Contains("CREATE INDEX CONCURRENTLY ON public.big (customer_id, \"Region\");", remediation, StringComparison.Ordinal);
                 Assert.Contains("Its cost: every insert, update and delete on public.big maintains it from then on", remediation, StringComparison.Ordinal);
                 Assert.Contains("off by 8.4×, so ANALYZE public.big first", remediation, StringComparison.Ordinal);
                 Assert.Contains("A new index can cause regressions elsewhere: plan changes on other statements that read public.big", remediation, StringComparison.Ordinal);

@@ -57,8 +57,8 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
     /// <summary>The Viewer's saved connection timeout default (<c>ViewerAppSettings.ConnectionTimeoutSeconds</c>), which MainWindow hands the service.</summary>
     private const int ConnectionTimeoutSeconds = 5;
 
-    /// <summary>The Wait Stats tab plots at most this many of the picked waits (<c>UpdateWaitStatsChartFromPickerAsync</c>: <c>Take(20)</c>).</summary>
-    internal const int MaxPickedWaits = 20;
+    /// <summary>The Wait Stats tab plots at most this many of the picked waits (<c>UpdateWaitStatsChartFromPickerAsync</c>: <c>PickerLimits.WaitTypes</c>).</summary>
+    internal const int MaxPickedWaits = PerformanceMonitor.Common.PickerLimits.WaitTypes;
 
     /// <summary>The Query Store comparison's "Compare to" pick: the box opens on None, which reads nothing, so the first real pick, Yesterday.</summary>
     internal const int CompareToYesterday = 1;
@@ -77,7 +77,7 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
 
     /* ═══════════════════════════ the read list ═══════════════════════════ */
 
-    /// <summary>The waits the Wait Stats tab ticks by default and plots: <see cref="ViewerServerTab.GetDefaultWaitTypes"/>, checked items first and by name, at most 20.</summary>
+    /// <summary>The waits the Wait Stats tab ticks by default and plots: <see cref="ViewerServerTab.GetDefaultWaitTypes"/>, checked items first and by name, at most <see cref="MaxPickedWaits"/>.</summary>
     internal static List<string> PickWaits(List<string> available) =>
         ViewerServerTab.GetDefaultWaitTypes(available).OrderBy(w => w, StringComparer.CurrentCulture).Take(MaxPickedWaits).ToList();
 
@@ -88,6 +88,7 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
         {
             new(EveryTab, nameof(ViewerDataService.GetServerClockAsync)),
             new(EveryTab, nameof(ViewerDataService.GetServerDataStartAsync)),
+            new(EveryTab, nameof(ViewerDataService.GetPickerDataStartAsync)),
             new(EveryTab, nameof(ViewerDataService.GetServerCollectionStateAsync)),
             new(EveryTab, nameof(ViewerDataService.GetPermissionDeniedCollectorCountAsync)),
             new(EveryTab, nameof(ViewerDataService.GetCollectorSchedulesWithRunTimesAsync), "the schedule overrides"),
@@ -160,6 +161,7 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
         {
             nameof(ViewerDataService.GetServerClockAsync) => await data.GetServerClockAsync(serverId, ct),
             nameof(ViewerDataService.GetServerDataStartAsync) => await data.GetServerDataStartAsync(serverId, isPostgres: false, ct),
+            nameof(ViewerDataService.GetPickerDataStartAsync) => await data.GetPickerDataStartAsync(serverId, isPostgres: false, dataStart: null, ct),
             nameof(ViewerDataService.GetServerCollectionStateAsync) => await data.GetServerCollectionStateAsync(ct),
             nameof(ViewerDataService.GetPermissionDeniedCollectorCountAsync) => new[] { await data.GetPermissionDeniedCollectorCountAsync(serverId, ct) },
             nameof(ViewerDataService.GetCollectorSchedulesWithRunTimesAsync) => await data.GetCollectorSchedulesWithRunTimesAsync(ct),
@@ -505,12 +507,12 @@ public sealed class DarlingFirstCallBudgetHarnessViewer
     }
 
     [Fact]
-    public void ThePickedWaits_AreTheTabsDefaultsByNameAtMostTwenty_AndAShortListKeepsAllItsDefaults()
+    public void ThePickedWaits_AreTheTabsDefaultsByNameWithinTheLimit_AndAShortListKeepsAllItsDefaults()
     {
         var available = new List<string> { "THREADPOOL", "WRITELOG", "ASYNC_NETWORK_IO" };
-        available.AddRange(Enumerable.Range(0, 25).Select(i => "PAGELATCH_" + i.ToString("00", CultureInfo.InvariantCulture)));
+        available.AddRange(Enumerable.Range(0, 40).Select(i => "PAGELATCH_" + i.ToString("00", CultureInfo.InvariantCulture)));
         var defaults = ViewerServerTab.GetDefaultWaitTypes(available);
-        Assert.True(defaults.Count > MaxPickedWaits);
+        Assert.Equal(MaxPickedWaits, defaults.Count);
         var picked = PickWaits(available);
         Assert.Equal(MaxPickedWaits, picked.Count);
         Assert.All(picked, w => Assert.Contains(w, defaults));

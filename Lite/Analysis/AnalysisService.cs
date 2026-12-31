@@ -107,6 +107,9 @@ public class AnalysisService
     /// by the collector from its own type (#3691). 0 when the pass never reached collection.</summary>
     public int LastCollectionFamilyCount { get; private set; }
 
+    /// <summary>#13879: the last pass could not read more than half of its fact families, so it stored no finding and ended none.</summary>
+    public bool LastPassMostlyUnread { get; private set; }
+
     /// <summary>
     /// How many facts the last pass handed to the scorer (the collector's plus the anomaly detector's, #3691) and how many
     /// scored above zero. Both null when the pass never reached scoring. Beside <see cref="LastCollectionFailures"/> they let an
@@ -155,6 +158,9 @@ public class AnalysisService
         _baselineProvider = new BaselineProvider(duckDb, baselineCache);
         _anomalyDetector = new AnomalyDetector(duckDb, _baselineProvider);
     }
+
+    /// <summary>The engine edition the connection check read, by storage server id, for a server with no stored edition (#13645).</summary>
+    internal Func<int, int>? LiveEngineEditionLookup { init => _drillDown.LiveEngineEditionLookup = value; }
 
     /// <summary>A test seam: the clock an unanchored read ends its window at (#9957). Null reads the system clock.</summary>
     internal Func<DateTime>? UtcNowForTests { get; set; }
@@ -292,6 +298,7 @@ public class AnalysisService
         LastRawDataClips = [];
         LastCollectionFailures = [];
         LastCollectionFamilyCount = 0;
+        LastPassMostlyUnread = false;
         LastFactCount = null;
         LastFactsScored = null;
         LastSecondaryReplicaNote = null;
@@ -375,6 +382,8 @@ public class AnalysisService
             LastRawDataClips = RawDataClips.For(context); /* #11406 */
             LastCollectionFailures = context.CollectionFailures;
             LastCollectionFamilyCount = context.CollectionFamilyCount;
+            context.MostFamiliesUnread = CollectionCaveats.MostFamiliesUnread(context.CollectionFailures, context.CollectionFamilyCount);
+            LastPassMostlyUnread = context.MostFamiliesUnread;
 
             /* #3691 lane 45: the same two facts into the PROCESS-WIDE ledger, the twin of Darling's write.
                This SKU keeps one analysis service for the app's life, so the instance properties above are
@@ -582,8 +591,9 @@ public class AnalysisService
             }
 
             // 7. Insert the survivors in one batched pass, unless the window was anchored at a past instant (#2506):
-            //    the pass is exploratory and the row would claim a current observation. See AnalysisContext.PersistFindings.
-            if (context.PersistFindings)
+            //    the pass is exploratory and the row would claim a current observation. #13879: nor when most fact families could not be read,
+            //    because the batch would replace the findings of those families. See AnalysisContext.StoresFindings.
+            if (context.StoresFindings)
             {
                 await _findingStore.InsertFindingsAsync(findings, context);
             }
@@ -592,10 +602,27 @@ public class AnalysisService
             phases.ReachedFindings = true;
             LastAnalysisTime = DateTime.UtcNow;
 
-            // 8. Notify listeners. Gated with the insert for the same reason and not a weaker one:
-            //    this event is how findings reach notification, and an alert about last Tuesday
-            //    delivered today is the persistence problem with a shorter fuse.
-            if (context.PersistFindings)
+            if (context.PersistFindings && context.MostFamiliesUnread)
+            {
+                QuietPasses.For(_duckDb).RecordUnread(context.ServerId, WindowCoverage.NotAllClearNote(
+                    context.Coverage, CollectionCaveats.Describe(context.CollectionFailures, LastCollectionFamilyCount)));
+            }
+            else if (context.StoresFindings && findings.Count > 0)
+            {
+                QuietPasses.For(_duckDb).ReadAgain(context.ServerId);
+            }
+            /* #13771: nothing is stored for a pass with no finding, so the tab learns here that the stored batch is out of date. */
+            else if (context.StoresFindings
+                && context.TimeRangeEnd - context.TimeRangeStart >= TimeSpan.FromHours(QuietPasses.WindowHours)
+                && context.Coverage?.ReachesEnd(context.TimeRangeEnd) == true)
+            {
+                QuietPasses.For(_duckDb).Record(context.ServerId, context.TimeRangeEnd, WindowCoverage.NotAllClearNote(
+                    context.Coverage, CollectionCaveats.Describe(context.CollectionFailures, LastCollectionFamilyCount)));
+            }
+
+            // 8. Notify listeners, only for a pass that stored its findings. Alerts do not come from
+            //    this event: the collection service sends them from the pass's return value.
+            if (context.StoresFindings)
             {
                 AnalysisCompleted?.Invoke(this, new AnalysisCompletedEventArgs
                 {
@@ -609,7 +636,9 @@ public class AnalysisService
             AppLogger.Info("AnalysisService",
                 $"Analysis complete for {context.ServerName}: {findings.Count} finding(s), " +
                 $"highest severity {(findings.Count > 0 ? findings.Max(f => f.Severity) : 0):F2}" +
-                (context.PersistFindings ? string.Empty : " (anchored window, exploratory, not persisted)"));
+                (context.StoresFindings ? string.Empty
+                    : context.PersistFindings ? " (most fact families could not be read, not persisted)"
+                    : " (anchored window, exploratory, not persisted)"));
 
             _passFailures.Succeeded(context.ServerId);
             return findings;
@@ -810,10 +839,9 @@ public class AnalysisService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            /* #4203: cancellation (an abandoned MCP read) must reach the caller as OperationCanceledException,
-               not be swallowed into an empty result and logged as a fault. */
+            /* #13508: the caller words the failure. No facts would read as nothing to audit. */
             AppLogger.Error("AnalysisService", $"Config-audit fact collection failed for {serverName}: {ex.Message}");
-            return [];
+            throw;
         }
     }
 
@@ -1441,6 +1469,7 @@ ORDER BY event_time";
     /// </summary>
     internal async Task<double?> TryGetTotalDataSpanHoursAsync(int serverId, DateTime? windowEndUtc = null, CancellationToken cancellationToken = default)
     {
+        cancellationToken = ReadScope.Effective(cancellationToken);
         try
         {
             using var readLock = _duckDb.AcquireReadLock(cancellationToken);
@@ -1524,6 +1553,10 @@ AND   collection_time <= $2" : "");
         int serverId, IEnumerable<AnalysisFinding> findings, CancellationToken cancellationToken = default) =>
         ReadForcePlanTargetStatesAsync(_duckDb, serverId, findings, cancellationToken);
 
+    /// <summary>The server's stored engine edition, or unknown when the store has none or the read fails.</summary>
+    internal Task<int> GetEngineEditionAsync(int serverId) =>
+        Mcp.McpEngineCapability.EngineEditionAsync(new LocalDataService(_duckDb), serverId);
+
     /// <summary>
     /// The same read for a caller that holds the store and no analysis service: the Recommendations
     /// cards, through <see cref="FindingStore.TryGetForcePlanTargetStatesAsync"/> (#8542).
@@ -1531,6 +1564,7 @@ AND   collection_time <= $2" : "");
     internal static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason)> ReadForcePlanTargetStatesAsync(
         DuckDbInitializer duckDb, int serverId, IEnumerable<AnalysisFinding> findings, CancellationToken cancellationToken = default)
     {
+        cancellationToken = ReadScope.Effective(cancellationToken);
         var targets = new List<ForcePlanTarget>();
         foreach (var finding in findings)
         {

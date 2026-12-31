@@ -74,7 +74,7 @@ internal static class DiagnosticsBundle
     /// </summary>
     internal static readonly string[] ConfigShapeProjected =
     {
-        "DarlingConfig.Postgres", "DarlingConfig.Servers", "DarlingConfig.AzureMonitor", "AzureMonitorConfig.Credential", "AzureMonitorConfig.AllowedAzureSubscriptions", "MonitoredServer.AzureResourceId", "DarlingConfig.Analyzer", "DarlingConfig.CapturePlans",
+        "DarlingConfig.Postgres", "DarlingConfig.Servers", "DarlingConfig.AzureMonitor", "AzureMonitorConfig.Credential", "AzureMonitorConfig.AllowedAzureSubscriptions", "MonitoredServer.AzureResourceId", "DarlingConfig.GoogleCloud", "GoogleCloudConfig.CredentialFile", "GoogleCloudConfig.AllowedProjects", "MonitoredServer.GoogleResourceName", "MonitoredServer.PatroniUrls", "DarlingConfig.Analyzer", "DarlingConfig.CapturePlans",
         "DarlingConfig.Mcp", "DarlingConfig.Web", "DarlingConfig.Reads", "ReadsConfig.MaxHeavyReads", "DarlingConfig.QueryStatsDeferredPlanFetch", "DarlingConfig.QueryTextTrigramIndexEnabled", "DarlingConfig.QueryStoreTextTrigramIndexEnabled", "DarlingConfig.ProcedureStatsDeferredPlanFetch", "PostgresConfig.Managed", "PostgresConfig.ConnectionString",
         "PostgresConfig.Network", "McpConfig.Enabled", "McpConfig.Network", "McpConfig.AllowWrites", "McpConfig.AllowServerAdmin", "McpConfig.AllowInvestigations", "McpConfig.AllowAgentMuteRules", "McpConfig.AllowEvents", "McpConfig.AllowWindowsAuthOverUnverifiedTls", "McpConfig.DataDetail", "McpConfig.AllowTokenlessLoopback", "McpConfig.RequestTimingLog", "McpConfig.PersonalTokens", "WebConfig.Enabled", "WebConfig.Network", "WebConfig.AllowTokenlessLoopback", "WebConfig.AllowAdminWrites", "WebConfig.AllowWindowsAuthOverUnverifiedTls",
         /* #8184: the health port is projected as its on/off flag, like mcp_enabled; its port and address stay out, like McpConfig.Port. */
@@ -156,6 +156,11 @@ internal static class DiagnosticsBundle
            into the name set instead of projecting either. */
         "MonitoredServer.HypotheticalIndexUsername",
         "MonitoredServer.HypotheticalIndexEncryptedPassword",
+        /* #12844: PgBouncer addresses are host names and its login a name, both seeded into the name set, and the password slot is a reference. */
+        "MonitoredServer.PgBouncer",
+        "MonitoredServer.PgBouncerUsername",
+        "MonitoredServer.PgBouncerEncryptedPassword",
+        "MonitoredServer.PgBouncerEncryptMode",
         /* #5452: the AWS roles a deployment may use, the role a server assumes and its external ID are an account's
            identifiers and a secret. The bundle seeds all three into the name set instead of projecting them. */
         "DarlingConfig.AllowedAwsRoles",
@@ -208,6 +213,11 @@ internal static class DiagnosticsBundle
             ["azure_monitor_secret_set"] = !string.IsNullOrWhiteSpace(config.AzureMonitor?.Secret),
             ["azure_allowed_subscription_count"] = config.AzureMonitor?.AllowedAzureSubscriptions?.Count ?? 0,
             ["azure_resource_id_server_count"] = config.Servers.Count(s => !string.IsNullOrWhiteSpace(s.AzureResourceId)),
+            /* #13213: never the credential file's path, a project or a resource name. */
+            ["google_credential_file_set"] = !string.IsNullOrWhiteSpace(config.GoogleCloud?.CredentialFile),
+            ["google_allowed_project_count"] = config.GoogleCloud?.AllowedProjects?.Count ?? 0,
+            ["google_resource_name_server_count"] = config.Servers.Count(s => !string.IsNullOrWhiteSpace(s.GoogleResourceName)),
+            ["patroni_urls_server_count"] = config.Servers.Count(s => !string.IsNullOrWhiteSpace(s.PatroniUrls)),
             ["mcp_enabled"] = config.Mcp?.Enabled ?? false,
             ["mcp_network_exposed"] = McpNetworkExposed(config),
             ["mcp_allow_writes"] = config.Mcp?.AllowWrites ?? false,
@@ -500,6 +510,12 @@ internal static class DiagnosticsBundle
             aliaser.AddName(AliasKind.Login, server.Username);
             aliaser.AddName(AliasKind.Login, server.RemediationUsername);
             aliaser.AddName(AliasKind.Login, server.HypotheticalIndexUsername);
+            aliaser.AddName(AliasKind.Login, server.PgBouncerUsername);
+            foreach (var address in Targets.PgBouncerSettings.Parse(server.PgBouncer) ?? [])
+            {
+                aliaser.AddName(AliasKind.Host, address.Host);
+            }
+
             foreach (var listed in server.XeSessionDatabases ?? new List<string>())
             {
                 aliaser.AddName(AliasKind.Database, listed);
@@ -512,11 +528,18 @@ internal static class DiagnosticsBundle
 
             SeedAwsRole(aliaser, server.AwsRoleArn, server.AwsExternalId);
             SeedAzureResourceId(aliaser, server.AzureResourceId);
+            SeedGoogleResourceName(aliaser, server.GoogleResourceName);
+            SeedPatroniUrls(aliaser, server.PatroniUrls);
         }
 
         foreach (var subscription in config.AzureMonitor?.AllowedAzureSubscriptions ?? new List<string>())
         {
             aliaser.AddName(AliasKind.Role, subscription?.Trim());
+        }
+
+        foreach (var project in config.GoogleCloud?.AllowedProjects ?? new List<string>())
+        {
+            SeedGoogleProject(aliaser, project);
         }
 
         aliaser.AddName(AliasKind.Role, config.AzureMonitor?.TenantId?.Trim());
@@ -805,7 +828,7 @@ internal static class DiagnosticsBundle
     }
 
     /// <summary>
-    /// Registers an Azure resource id for the name set (#12299): the id, its subscription and its server name, so each is replaced wherever it
+    /// Registers an Azure resource id for the name set (#12299): the id, its subscription, resource group and server name, so each is replaced wherever it
     /// turns up. The id is an identifier, not a secret, but it names an account's subscription.
     /// </summary>
     internal static void SeedAzureResourceId(BundleAliaser aliaser, string? resourceId)
@@ -818,6 +841,53 @@ internal static class DiagnosticsBundle
 
         aliaser.AddName(AliasKind.Role, id);
         aliaser.AddName(AliasKind.Role, AzureResourceSettings.SubscriptionOf(id));
+        aliaser.AddName(AliasKind.Role, AzureResourceSettings.ResourceGroupOf(id));
+        aliaser.AddName(AliasKind.Host, AzureResourceSettings.ServerNameOf(id));
+    }
+
+    /// <summary>Registers a Google resource name, its project, cluster and instance for the name set (#13213), so each is replaced
+    /// wherever it turns up. The region names no one and stays readable.</summary>
+    internal static void SeedGoogleResourceName(BundleAliaser aliaser, string? resourceName)
+    {
+        var name = GoogleResourceSettings.Normalize(resourceName);
+        if (name is null)
+        {
+            return;
+        }
+
+        aliaser.AddName(AliasKind.Role, name);
+        if (GoogleResourceSettings.Parse(name) is { } parts)
+        {
+            SeedGoogleProject(aliaser, parts.Project);
+            aliaser.AddName(AliasKind.Host, parts.Cluster);
+            aliaser.AddName(AliasKind.Host, parts.Instance);
+        }
+    }
+
+    /// <summary>Registers a Google project id, and for one that carries its organization's domain (<c>example.com:my-project</c>)
+    /// the domain and the bare id too.</summary>
+    private static void SeedGoogleProject(BundleAliaser aliaser, string? project)
+    {
+        var id = project?.Trim();
+        var colon = id?.IndexOf(':', StringComparison.Ordinal) ?? -1;
+        aliaser.AddName(AliasKind.Role, id);
+        if (colon > 0)
+        {
+            aliaser.AddDomain(id![..colon]);
+            aliaser.AddName(AliasKind.Role, id[(colon + 1)..]);
+        }
+    }
+
+    /// <summary>Registers the host of each Patroni address (#12875), masked as a server host is.</summary>
+    internal static void SeedPatroniUrls(BundleAliaser aliaser, string? urls)
+    {
+        foreach (var part in (urls ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (Uri.TryCreate(part, UriKind.Absolute, out var address))
+            {
+                aliaser.AddName(AliasKind.Host, address.DnsSafeHost);
+            }
+        }
     }
 
     private static readonly System.Text.RegularExpressions.Regex s_awsRoleAccount = new(
@@ -826,7 +896,7 @@ internal static class DiagnosticsBundle
         TimeSpan.FromSeconds(1));
 
     /// <summary>
-    /// Registers an AWS role for the name set (#5452): the role ARN and its 12-digit account id, or the account id alone, and
+    /// Registers an AWS role for the name set (#5452): the role ARN, its name and its 12-digit account id, or the account id alone, and
     /// the external ID as a secret. The ID is never printed, only found and removed wherever it turns up.
     /// </summary>
     internal static void SeedAwsRole(BundleAliaser aliaser, string? roleOrAccount, string? externalId)
@@ -855,6 +925,8 @@ internal static class DiagnosticsBundle
             {
                 /* The ARN itself is already registered; an account id that could not be read adds nothing more. */
             }
+
+            aliaser.RegisterArns(role);
         }
 
         aliaser.AddSecret(externalId?.Trim());

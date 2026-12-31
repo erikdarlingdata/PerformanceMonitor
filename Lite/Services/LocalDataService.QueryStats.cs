@@ -110,6 +110,63 @@ ORDER BY bucket";
         }
 
     /// <summary>
+    /// The rows and groups the Top Queries grid ranks. <see cref="CpuByDatabaseForGridSql"/> adds up the same ones (#13956). $1 server, $2 and $3 the
+    /// window, <paramref name="clock"/> the parameter that shifts its start into the server's clock.
+    /// </summary>
+    private static string TopQueriesGroupsSql(string dbClause, string clock) => @"
+    FROM v_query_stats
+    WHERE server_id = $1
+    AND   collection_time > $2
+    AND   collection_time <= $3
+    AND   last_execution_time >= $2 + " + clock + @" * INTERVAL '1' MINUTE" + dbClause + @"
+    GROUP BY database_name, query_hash, host_object_name
+    HAVING (SUM(delta_execution_count) > 0 OR SUM(delta_elapsed_time) > 0)";
+
+    internal static string CpuByDatabaseForGridSql(string dbClause) => @"
+SELECT COALESCE(g.database_name, '') AS database_name, CAST(SUM(g.cpu) AS DOUBLE) AS total_cpu_us
+FROM (
+    SELECT database_name, SUM(delta_worker_time) AS cpu" + TopQueriesGroupsSql(dbClause, "$4") + @"
+) AS g
+GROUP BY COALESCE(g.database_name, '')";
+
+    /// <summary>
+    /// #13956: the CPU of each database over the window and filters of a <see cref="GetTopQueriesByCpuAsync"/> read, from every group the grid ranks and
+    /// not the listed ones. Databases the server dropped are counted too. A WAITFOR shell, which the grid leaves out, is counted: it uses almost no CPU.
+    /// </summary>
+    public async Task<IReadOnlyList<PerformanceMonitor.Ui.DatabaseCpu>> GetCpuByDatabaseForGridAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, ServerClock? serverClock = null, IReadOnlyList<string>? databaseNames = null, QueryTagReadScope? tags = null)
+    {
+        using var _q = TimeQuery("GetCpuByDatabaseForGridAsync", "v_query_stats CPU per database");
+        return await ReadWindowSkippingEmptyArchiveAsync("query_stats", "collection_time", startUtc, ReadAsync, CancellationToken.None);
+
+        async Task<List<PerformanceMonitor.Ui.DatabaseCpu>> ReadAsync(string relation)
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+            var dbClause = BuildDbInClause(databaseNames, "database_name", 5, out var dbValues);
+            var sql = CpuByDatabaseForGridSql(tags is null ? dbClause : dbClause + QueryTagReadScope.HashToken("query_hash"));
+            command.CommandText = SwapArchiveView(tags?.Apply(sql, 5 + dbValues.Count) ?? sql, "query_stats", relation);
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = startUtc });
+            command.Parameters.Add(new DuckDBParameter { Value = endUtc });
+            command.Parameters.Add(new DuckDBParameter { Value = (serverClock ?? ServerClock.Utc).OffsetMinutesAt(startUtc) });
+            foreach (var value in dbValues)
+                command.Parameters.Add(new DuckDBParameter { Value = value });
+            foreach (var value in tags?.ParameterValues ?? [])
+                command.Parameters.Add(new DuckDBParameter { Value = value });
+
+            var rows = new List<PerformanceMonitor.Ui.DatabaseCpu>();
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                rows.Add(new(reader.GetString(0), reader.IsDBNull(1) ? 0 : reader.GetDouble(1) / 1000.0));
+            }
+
+            return rows;
+        }
+    }
+
+    /// <summary>
     /// The statement behind <see cref="GetTopQueriesByCpuAsync"/>, separate so a test can run it beside the pre-#5381 statement.
     /// <paramref name="dbClause"/> is the <see cref="BuildDbInClause"/> predicate (or empty). <paramref name="candidates"/> is the
     /// ranking cut TopFill asked for.
@@ -124,14 +181,7 @@ WITH winners AS (
     SELECT
         database_name AS win_database_name,
         query_hash AS win_query_hash,
-        host_object_name AS win_host_object_name
-    FROM v_query_stats
-    WHERE server_id = $1
-    AND   collection_time > $2
-    AND   collection_time <= $3
-    AND   last_execution_time >= $2 + $5 * INTERVAL '1' MINUTE" + dbClause + @"
-    GROUP BY database_name, query_hash, host_object_name
-    HAVING (SUM(delta_execution_count) > 0 OR SUM(delta_elapsed_time) > 0)
+        host_object_name AS win_host_object_name" + TopQueriesGroupsSql(dbClause, "$5") + @"
     /* #3541 A13: the parallelism floor is part of the QUERY, on the grouped population before the ranking
        and the cap - see the method's note. $6 = 0 admits every group; NULL max_dop (never captured) reads
        as 0 and stays out of a filtered page, as the C# arm it replaces did. */
@@ -298,7 +348,7 @@ LEFT JOIN texts t
        AND t.query_hash = r.query_hash
        AND t.host_object_name IS NOT DISTINCT FROM r.host_object_name
 LEFT JOIN module m ON m.sql_handle = r.sql_handle
-WHERE t.query_text IS NULL OR t.query_text NOT LIKE 'WAITFOR%'
+WHERE t.query_text IS NULL OR " + PerformanceMonitor.Common.WaitForText.Before + "t.query_text" + PerformanceMonitor.Common.WaitForText.After + @"
 ORDER BY r.total_cpu_us DESC, r.database_name, r.query_hash, r.host_object_name
 LIMIT $4
 )
@@ -449,8 +499,9 @@ SELECT
                 WorkerTimePerSecond = reader.IsDBNull(39) ? 0 : ToDouble(reader.GetValue(39)),
                 DistinctTexts = reader.IsDBNull(40) ? 0 : reader.GetInt64(40),
                 HostObjectName = reader.IsDBNull(41) ? null : reader.GetString(41),
-                QueryText = reader.IsDBNull(42) ? "" : reader.GetString(42),
-                QueryPlan = reader.IsDBNull(43) ? null : reader.GetString(43),
+                QueryText = QueryHashIdentity.TextFor(reader.IsDBNull(1) ? "" : reader.GetString(1), reader.IsDBNull(42) ? "" : reader.GetString(42)),
+                /* #13865: a plan of one statement is not the row's plan when the row is several. */
+                QueryPlan = reader.IsDBNull(43) || QueryHashIdentity.IsUnknown(reader.IsDBNull(1) ? "" : reader.GetString(1)) ? null : reader.GetString(43),
                 ModuleObjectName = reader.IsDBNull(44) ? "" : reader.GetString(44),
                 ModuleSchemaName = reader.IsDBNull(45) ? "" : reader.GetString(45),
                 ModuleDatabaseName = reader.IsDBNull(46) ? "" : reader.GetString(46)
@@ -472,17 +523,21 @@ SELECT
         int serverId,
         DateTime currentStart, DateTime currentEnd,
         DateTime baselineStart, DateTime baselineEnd,
-        IReadOnlyList<string>? databaseNames = null)
+        IReadOnlyList<string>? databaseNames = null,
+        QueryTagReadScope? tags = null)
     {
         using var _q = TimeQuery("GetQueryStatsComparisonAsync", "v_query_stats comparison");
         /* #7256: a window that starts after the newest archived row reads the hot table alone. */
-        return await ReadWindowSkippingEmptyArchiveAsync("query_stats", "collection_time", currentStart < baselineStart ? currentStart : baselineStart, ReadAsync, CancellationToken.None);
+        return await ComparisonTop.ReadAsync(candidates => ReadWindowSkippingEmptyArchiveAsync(
+            "query_stats", "collection_time", currentStart < baselineStart ? currentStart : baselineStart, relation => ReadAsync(relation, candidates), CancellationToken.None));
 
-        async Task<List<QueryStatsComparisonItem>> ReadAsync(string relation)
+        async Task<List<QueryStatsComparisonItem>> ReadAsync(string relation, int candidates)
         {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
         var dbClause = BuildDbInClause(databaseNames, "database_name", 6, out var dbValues);
+        /* #13522: the tag cuts both windows before their first 100 are picked. */
+        dbClause += QueryTagReadScope.HashToken("query_hash");
 
         command.CommandText = @"
 WITH top_current AS (
@@ -492,7 +547,7 @@ WITH top_current AS (
     AND   collection_time > $2 AND collection_time <= $3" + dbClause + @"
     AND   delta_execution_count > 0
     GROUP BY query_hash, database_name
-    ORDER BY SUM(delta_execution_count) DESC
+    ORDER BY SUM(delta_execution_count) DESC, query_hash, database_name
     LIMIT 100
 ),
 top_baseline AS (
@@ -502,7 +557,7 @@ top_baseline AS (
     AND   collection_time > $4 AND collection_time <= $5" + dbClause + @"
     AND   delta_execution_count > 0
     GROUP BY query_hash, database_name
-    ORDER BY SUM(delta_execution_count) DESC
+    ORDER BY SUM(delta_execution_count) DESC, query_hash, database_name
     LIMIT 100
 ),
 top_hashes AS (
@@ -518,7 +573,7 @@ current_period AS (
            SUM(qs.delta_execution_count) AS exec_count,
            SUM(qs.delta_elapsed_time)::DOUBLE PRECISION / NULLIF(SUM(qs.delta_execution_count), 0) / 1000.0 AS avg_duration_ms,
            SUM(qs.delta_worker_time)::DOUBLE PRECISION / NULLIF(SUM(qs.delta_execution_count), 0) / 1000.0 AS avg_cpu_ms,
-           SUM(qs.delta_physical_reads)::DOUBLE PRECISION / NULLIF(SUM(qs.delta_execution_count), 0) AS avg_reads,
+           SUM(qs.delta_logical_reads)::DOUBLE PRECISION / NULLIF(SUM(qs.delta_execution_count), 0) AS avg_reads,
            MAX(qs.query_text) AS query_text
     FROM top_hashes th
     INNER JOIN v_query_stats qs
@@ -534,7 +589,7 @@ baseline_period AS (
            SUM(qs.delta_execution_count) AS exec_count,
            SUM(qs.delta_elapsed_time)::DOUBLE PRECISION / NULLIF(SUM(qs.delta_execution_count), 0) / 1000.0 AS avg_duration_ms,
            SUM(qs.delta_worker_time)::DOUBLE PRECISION / NULLIF(SUM(qs.delta_execution_count), 0) / 1000.0 AS avg_cpu_ms,
-           SUM(qs.delta_physical_reads)::DOUBLE PRECISION / NULLIF(SUM(qs.delta_execution_count), 0) AS avg_reads,
+           SUM(qs.delta_logical_reads)::DOUBLE PRECISION / NULLIF(SUM(qs.delta_execution_count), 0) AS avg_reads,
            MAX(qs.query_text) AS query_text
     FROM top_hashes th
     INNER JOIN v_query_stats qs
@@ -557,7 +612,9 @@ FROM current_period c
 FULL OUTER JOIN baseline_period b
   ON  c.database_name IS NOT DISTINCT FROM b.database_name
   AND c.query_hash IS NOT DISTINCT FROM b.query_hash;";
+        command.CommandText = ComparisonTop.WithCandidates(command.CommandText, candidates);
 
+        if (tags is not null) command.CommandText = tags.Apply(command.CommandText, 6 + dbValues.Count);
         command.CommandText = SwapArchiveView(command.CommandText, "query_stats", relation);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = currentStart });
@@ -566,6 +623,8 @@ FULL OUTER JOIN baseline_period b
         command.Parameters.Add(new DuckDBParameter { Value = baselineEnd });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        foreach (var id in tags?.ParameterValues ?? [])
+            command.Parameters.Add(new DuckDBParameter { Value = id });
 
         var items = new List<QueryStatsComparisonItem>();
         using var reader = await command.ExecuteReaderAsync();
@@ -575,7 +634,7 @@ FULL OUTER JOIN baseline_period b
             {
                 DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
                 QueryHash = reader.IsDBNull(1) ? "" : reader.GetString(1),
-                QueryText = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                QueryText = QueryHashIdentity.TextFor(reader.IsDBNull(1) ? "" : reader.GetString(1), reader.IsDBNull(2) ? "" : reader.GetString(2)),
                 ExecutionCount = reader.IsDBNull(3) ? 0 : ToInt64(reader.GetValue(3)),
                 AvgDurationMs = reader.IsDBNull(4) ? 0 : ToDouble(reader.GetValue(4)),
                 AvgCpuMs = reader.IsDBNull(5) ? 0 : ToDouble(reader.GetValue(5)),
@@ -930,15 +989,18 @@ ORDER BY collection_time";
 
     /// <summary>
     /// Looks up a cached query plan from DuckDB by server_id and query_hash.
-    /// Returns the most recently collected plan XML, or null if not found.
+    /// Returns the most recently collected plan XML, or null if not found. With <paramref name="queryPlanHash"/> only that plan counts (#13520),
+    /// and with <paramref name="databaseName"/> only one compiled in that database: two databases can share both hashes.
     /// </summary>
-    public async Task<string?> GetCachedQueryPlanAsync(int serverId, string queryHash)
+    public async Task<string?> GetCachedQueryPlanAsync(int serverId, string queryHash, string? queryPlanHash = null, string? databaseName = null)
     {
         const string query = @"
 SELECT query_plan_xml
 FROM v_query_stats
 WHERE server_id = $1
 AND   query_hash = $2
+AND   (CAST($3 AS VARCHAR) IS NULL OR query_plan_hash = CAST($3 AS VARCHAR))
+AND   (CAST($4 AS VARCHAR) IS NULL OR database_name = CAST($4 AS VARCHAR))
 AND   query_plan_xml IS NOT NULL
 AND   query_plan_xml <> ''
 ORDER BY collection_time DESC
@@ -949,6 +1011,8 @@ LIMIT 1";
         cmd.CommandText = query;
         cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
         cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = queryHash });
+        cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = string.IsNullOrEmpty(queryPlanHash) ? DBNull.Value : queryPlanHash });
+        cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = string.IsNullOrEmpty(databaseName) ? DBNull.Value : databaseName });
         var result = await cmd.ExecuteScalarAsync();
         return result as string;
     }
@@ -975,16 +1039,26 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Fetches a query plan on-demand from the remote server by query hash.
+    /// Fetches a query plan on-demand from the remote server by query hash. With <paramref name="queryPlanHash"/> only that plan counts (#13520).
     /// </summary>
-    public static async Task<string?> FetchQueryPlanOnDemandAsync(string connectionString, string queryHash)
+    public static async Task<string?> FetchQueryPlanOnDemandAsync(string connectionString, string queryHash, string? queryPlanHash = null, string? databaseName = null)
     {
+        /* Azure SQL Database reports dbid 1 for every plan and shows only the connected database, so the database filter is skipped there. */
         const string query = @"
 SELECT TOP (1)
     query_plan_text = tqp.query_plan
 FROM sys.dm_exec_query_stats AS qs
 OUTER APPLY sys.dm_exec_text_query_plan(qs.plan_handle, qs.statement_start_offset, qs.statement_end_offset) AS tqp
 WHERE CONVERT(varchar(64), qs.query_hash, 1) = @query_hash
+AND   (@query_plan_hash IS NULL OR CONVERT(varchar(64), qs.query_plan_hash, 1) = @query_plan_hash)
+AND   (@database_name IS NULL OR CONVERT(integer, SERVERPROPERTY('EngineEdition')) = 5 OR EXISTS
+(
+    SELECT
+        1/0
+    FROM sys.dm_exec_plan_attributes(qs.plan_handle) AS pa
+    WHERE pa.attribute = N'dbid'
+    AND   CONVERT(integer, pa.value) = DB_ID(@database_name)
+))
 AND   tqp.query_plan IS NOT NULL
 ORDER BY
     qs.total_elapsed_time DESC
@@ -994,15 +1068,17 @@ OPTION(RECOMPILE);";
         await connection.OpenAsync();
         using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
         command.Parameters.Add(new SqlParameter("@query_hash", SqlDbType.VarChar, 64) { Value = queryHash });
+        command.Parameters.Add(new SqlParameter("@query_plan_hash", SqlDbType.VarChar, 64) { Value = string.IsNullOrEmpty(queryPlanHash) ? DBNull.Value : queryPlanHash });
+        command.Parameters.Add(new SqlParameter("@database_name", SqlDbType.NVarChar, 128) { Value = string.IsNullOrEmpty(databaseName) ? DBNull.Value : databaseName });
         // #11484: read in chunks, as the batch plan fetch does (#9195).
         return await LivePlanXmlRead.FirstValueAsync(command, CancellationToken.None);
     }
 
     /// <summary>
     /// Fetches a procedure plan on-demand from the remote server by object name.
-    /// Uses three-part naming with sp_executesql for Azure SQL DB compatibility.
+    /// Uses three-part naming with sp_executesql for Azure SQL DB compatibility. With <paramref name="planHandle"/> only that plan counts (#13520).
     /// </summary>
-    public static async Task<string?> FetchProcedurePlanOnDemandAsync(string connectionString, string databaseName, string schemaName, string objectName)
+    public static async Task<string?> FetchProcedurePlanOnDemandAsync(string connectionString, string databaseName, string schemaName, string objectName, string? planHandle = null)
     {
         using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync();
@@ -1031,17 +1107,20 @@ OUTER APPLY sys.dm_exec_text_query_plan(ps.plan_handle, 0, -1) AS tqp
 WHERE ps.database_id = DB_ID()
 AND   OBJECT_NAME(ps.object_id, ps.database_id) COLLATE DATABASE_DEFAULT = @object_name COLLATE DATABASE_DEFAULT
 AND   OBJECT_SCHEMA_NAME(ps.object_id, ps.database_id) COLLATE DATABASE_DEFAULT = @schema_name COLLATE DATABASE_DEFAULT
+AND   (@plan_handle IS NULL OR CONVERT(varchar(130), ps.plan_handle, 1) = @plan_handle)
 AND   tqp.query_plan IS NOT NULL
 ORDER BY
     ps.total_elapsed_time DESC
 OPTION(RECOMPILE);',
-    N'@object_name sysname, @schema_name sysname',
+    N'@object_name sysname, @schema_name sysname, @plan_handle varchar(130)',
     @object_name,
-    @schema_name;";
+    @schema_name,
+    @plan_handle;";
 
         using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
         command.Parameters.Add(new SqlParameter("@object_name", SqlDbType.NVarChar, 128) { Value = objectName });
         command.Parameters.Add(new SqlParameter("@schema_name", SqlDbType.NVarChar, 128) { Value = schemaName });
+        command.Parameters.Add(new SqlParameter("@plan_handle", SqlDbType.VarChar, 130) { Value = string.IsNullOrEmpty(planHandle) ? DBNull.Value : planHandle });
         // #11484: read in chunks, as the batch plan fetch does (#9195).
         return await LivePlanXmlRead.FirstValueAsync(command, CancellationToken.None);
     }
@@ -1064,11 +1143,25 @@ OPTION(RECOMPILE);',
         using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync();
 
-        var quotedDbName = await GetValidatedDatabaseNameAsync(connection, databaseName)
-                           ?? "[master]";
+        var query = PlanBySqlHandleStatement(await GetValidatedDatabaseNameAsync(connection, databaseName));
 
-        var query = $@"
-EXECUTE {quotedDbName}.sys.sp_executesql
+        using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
+        command.Parameters.Add(new SqlParameter("@h", SqlDbType.VarBinary, 64) { Value = handleBytes });
+        command.Parameters.Add(new SqlParameter("@stmt_start", SqlDbType.Int) { Value = statementStartOffset });
+        command.Parameters.Add(new SqlParameter("@stmt_end", SqlDbType.Int) { Value = statementEndOffset });
+        // #11484: read in chunks, as the batch plan fetch does (#9195).
+        return await LivePlanXmlRead.FirstValueAsync(command, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// The plan read of <see cref="FetchPlanBySqlHandleAsync"/>. Without a known database it runs in the connected one: an Azure SQL Database
+    /// refuses a call into any other, <c>master</c> included (#13640).
+    /// </summary>
+    internal static string PlanBySqlHandleStatement(string? quotedDbName)
+    {
+        var prefix = quotedDbName is null ? "" : quotedDbName + ".";
+        return $@"
+EXECUTE {prefix}sys.sp_executesql
     N'
 SELECT TOP (1)
     query_plan_text = tqp.query_plan
@@ -1083,13 +1176,6 @@ ORDER BY
 OPTION(RECOMPILE);',
     N'@h varbinary(64), @stmt_start integer, @stmt_end integer',
     @h, @stmt_start, @stmt_end;";
-
-        using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
-        command.Parameters.Add(new SqlParameter("@h", SqlDbType.VarBinary, 64) { Value = handleBytes });
-        command.Parameters.Add(new SqlParameter("@stmt_start", SqlDbType.Int) { Value = statementStartOffset });
-        command.Parameters.Add(new SqlParameter("@stmt_end", SqlDbType.Int) { Value = statementEndOffset });
-        // #11484: read in chunks, as the batch plan fetch does (#9195).
-        return await LivePlanXmlRead.FirstValueAsync(command, CancellationToken.None);
     }
 
     private static byte[]? HexStringToBytes(string hex)
@@ -1316,7 +1402,7 @@ WITH top_current AS (
     AND   collection_time > $2 AND collection_time <= $3" + dbClause + @"
     AND   delta_execution_count > 0
     GROUP BY database_name, schema_name, object_name
-    ORDER BY SUM(delta_execution_count) DESC
+    ORDER BY SUM(delta_execution_count) DESC, database_name, schema_name, object_name
     LIMIT 100
 ),
 top_baseline AS (
@@ -1326,7 +1412,7 @@ top_baseline AS (
     AND   collection_time > $4 AND collection_time <= $5" + dbClause + @"
     AND   delta_execution_count > 0
     GROUP BY database_name, schema_name, object_name
-    ORDER BY SUM(delta_execution_count) DESC
+    ORDER BY SUM(delta_execution_count) DESC, database_name, schema_name, object_name
     LIMIT 100
 ),
 top_procs AS (
@@ -1342,7 +1428,7 @@ current_period AS (
            SUM(ps.delta_execution_count) AS exec_count,
            SUM(ps.delta_elapsed_time)::DOUBLE PRECISION / NULLIF(SUM(ps.delta_execution_count), 0) / 1000.0 AS avg_duration_ms,
            SUM(ps.delta_worker_time)::DOUBLE PRECISION / NULLIF(SUM(ps.delta_execution_count), 0) / 1000.0 AS avg_cpu_ms,
-           SUM(ps.delta_physical_reads)::DOUBLE PRECISION / NULLIF(SUM(ps.delta_execution_count), 0) AS avg_reads,
+           SUM(ps.delta_logical_reads)::DOUBLE PRECISION / NULLIF(SUM(ps.delta_execution_count), 0) AS avg_reads,
            MAX(ps.sql_handle) AS sql_handle
     FROM top_procs tp
     INNER JOIN v_procedure_stats ps
@@ -1359,7 +1445,7 @@ baseline_period AS (
            SUM(ps.delta_execution_count) AS exec_count,
            SUM(ps.delta_elapsed_time)::DOUBLE PRECISION / NULLIF(SUM(ps.delta_execution_count), 0) / 1000.0 AS avg_duration_ms,
            SUM(ps.delta_worker_time)::DOUBLE PRECISION / NULLIF(SUM(ps.delta_execution_count), 0) / 1000.0 AS avg_cpu_ms,
-           SUM(ps.delta_physical_reads)::DOUBLE PRECISION / NULLIF(SUM(ps.delta_execution_count), 0) AS avg_reads,
+           SUM(ps.delta_logical_reads)::DOUBLE PRECISION / NULLIF(SUM(ps.delta_execution_count), 0) AS avg_reads,
            MAX(ps.sql_handle) AS sql_handle
     FROM top_procs tp
     INNER JOIN v_procedure_stats ps
@@ -1427,7 +1513,8 @@ LEFT JOIN texts t ON t.sql_handle = j.text_handle;";
         int serverId,
         DateTime currentStart, DateTime currentEnd,
         DateTime baselineStart, DateTime baselineEnd,
-        IReadOnlyList<string>? databaseNames = null)
+        IReadOnlyList<string>? databaseNames = null,
+        QueryTagReadScope? tags = null)
     {
         using var _q = TimeQuery("GetProcedureStatsComparisonAsync", "v_procedure_stats comparison");
         /* #7256: the statement reads procedure_stats and query_stats (the text lookup), and each is read as its hot table alone when its own
@@ -1441,7 +1528,8 @@ LEFT JOIN texts t ON t.sql_handle = j.text_handle;";
         using var command = connection.CreateCommand();
         var dbClause = BuildDbInClause(databaseNames, "database_name", 6, out var dbValues);
 
-        command.CommandText = ProcedureStatsComparisonSql(dbClause);
+        command.CommandText = ProcedureStatsComparisonSql(dbClause + QueryTagReadScope.ObjectToken("database_name", "schema_name", "object_name"));
+        if (tags is not null) command.CommandText = tags.Apply(command.CommandText, 6 + dbValues.Count);
 
         command.CommandText = SwapViews(command.CommandText, tables, relationFor);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -1451,6 +1539,8 @@ LEFT JOIN texts t ON t.sql_handle = j.text_handle;";
         command.Parameters.Add(new DuckDBParameter { Value = baselineEnd });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        foreach (var id in tags?.ParameterValues ?? [])
+            command.Parameters.Add(new DuckDBParameter { Value = id });
 
         var items = new List<ProcedureStatsComparisonItem>();
         using var reader = await command.ExecuteReaderAsync();
@@ -2031,7 +2121,10 @@ FROM (
             ELSE 6
         END AS bucket_index,
         COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
-        ARG_MAX({{'query_hash': query_hash, 'query_text': query_text}}, delta_execution_count) AS pick
+        /* #13812: a WAITFOR shell names a cell only when the cell holds nothing else. */
+        COALESCE(
+            ARG_MAX({{'query_hash': query_hash, 'query_text': query_text}}, delta_execution_count) FILTER (WHERE query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After}),
+            ARG_MAX({{'query_hash': query_hash, 'query_text': query_text}}, delta_execution_count)) AS pick
     FROM per_query
     GROUP BY time_bin, bucket_index
 ) AS cells
@@ -2155,9 +2248,9 @@ public class QueryTrendPoint
     /// Null on an unbucketed point, which is its own single collection — unrated or not, per <see cref="HasRate"/>.</summary>
     public long? UnratedInBucket { get; set; }
 
-    /// <summary>#8575: set only on a Query Store point whose interval was still OPEN when it was last captured: the seconds its
-    /// totals cover (the newest snapshot that stored one of its rows, less the interval's start), shorter than the interval's length.
-    /// The rates are over this, not over the whole interval, and are null when it is under 60 seconds. Null on a closed interval and
+    /// <summary>#8575: set only on a Query Store point whose interval no good run has read after its end (#13895) or that holds a part of a skipped range (#13927): the shortest time,
+    /// in seconds, that an open database's totals cover: from the interval's start to the newest stored row or the last read of the running interval,
+    /// whichever is later. Each database is rated over its own time, and the rates are null when this is under 60 seconds. Null on any other interval and
     /// on every other trend. Darling's twin is <c>QueryDurationTrendPoint.PartialCoveredSeconds</c>.</summary>
     public double? PartialCoveredSeconds { get; set; }
 
@@ -2176,7 +2269,7 @@ public class QueryStatsRow
     public bool CanAssignQueryTag => Helpers.QueryTagGrid.TargetOf(this) != null;
 
     /// <summary>Gates "Get Actual Plan (re-run)" — see <see cref="QuerySnapshotRow.CanGetActualPlan"/>.</summary>
-    public bool CanGetActualPlan => !string.IsNullOrEmpty(QueryText);
+    public bool CanGetActualPlan => !string.IsNullOrEmpty(QueryText) && QueryText != QueryHashIdentity.SharedText;
 
     public string DatabaseName { get; set; } = "";
     /// <summary>#7725: true for a row from a database the server no longer lists (the ranking puts the listed databases first and fills what the limit leaves from the dropped ones).</summary>

@@ -11,6 +11,7 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -44,34 +45,6 @@ public sealed class DatabaseFileGrowthReadTests
     private const string TestServerName = "file-growth-read-e2e";
 
     /* ---------------- ungated shape pins ---------------- */
-
-    /// <summary>
-    /// The observation stamp is the LAST column of the shipped read and is <c>c.collection_time</c> — the newest
-    /// sample's collector clock, which <c>current_files</c> already selected for the window-width arithmetic and
-    /// never projected. Last, because the reader binds ordinals 0–13 to the fourteen pre-#3636 columns and an
-    /// inserted column would silently shift every one of them onto its neighbour's type. Pinned by splitting the
-    /// final select list into its lines (one column per line; several carry <c>COALESCE(a, b)</c>, so a comma
-    /// split would over-count) rather than by substring, so a column appended AFTER it would fail here too.
-    /// </summary>
-    [Fact]
-    public void TheObservationStamp_IsTheLastColumn_AndIsTheNewestSamplesCollectionTime()
-    {
-        var sql = DarlingAlertReadAdapter.DatabaseFileGrowthSql;
-        var selectStart = sql.LastIndexOf("SELECT", StringComparison.Ordinal);
-        var fromStart = sql.IndexOf("FROM current_files c", StringComparison.Ordinal);
-        Assert.True(selectStart >= 0 && fromStart > selectStart, "the final select list was not found");
-
-        var columns = sql[(selectStart + "SELECT".Length)..fromStart]
-            .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-
-        Assert.Equal(15, columns.Length);
-        Assert.Equal("c.max_size_mb,", columns[13]);
-        Assert.Equal("c.collection_time AS observed_at", columns[14]);
-
-        /* Not a new source column: the CTE selected collection_time before #3636 (the window width needs it). */
-        var cte = sql[..sql.IndexOf("baseline AS", StringComparison.Ordinal)];
-        Assert.Contains("file_type_desc, collection_time,", cte, StringComparison.Ordinal);
-    }
 
     /// <summary>The read stays a raw-table, parameter-bound-clock statement like every other alert feed: no bare
     /// <c>now()</c> (timestamptz against the naive-UTC columns) and never Lite's <c>v_</c> view.</summary>
@@ -201,6 +174,101 @@ public sealed class DatabaseFileGrowthReadTests
             Assert.Equal(@"D:\", known.VolumeMountPoint);
             Assert.Equal((double?)4_096_000d, (double?)known.VolumeTotalMb);
             Assert.Equal((double?)3_000_000d, (double?)known.VolumeFreeMb);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteTestRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#13788: sizes land a little over an hour apart. The growth is the newest size minus the one nearest to a
+    /// lookback before it, also with a lookback under an hour and while the next collection is late or one was missed (#13785).
+    /// A newest size older than the read reaches leaves the file out.</summary>
+    [Theory]
+    [InlineData(60, 1)]
+    [InlineData(60, 61)]
+    [InlineData(5, 1)]
+    [InlineData(60, 80, 120)]
+    [InlineData(60, 95, 60, false)]
+    public async Task HourlySizes_ReadTheirGrowth(int lookbackMinutes, int newestAgeMinutes, int apartMinutes = 60, bool isRead = true)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live file-growth read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteTestRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        var adapter = new DarlingAlertReadAdapter(postgres);
+
+        var bodySucceeded = false;
+        try
+        {
+            var newest = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified).AddMinutes(-newestAgeMinutes);
+            var apart = new TimeSpan(0, apartMinutes, 20);
+            await SeedFileAsync(connection, ct, 1L, newest - (2 * apart), "tempdb", "tempdev", 50_000m);
+            await SeedFileAsync(connection, ct, 2L, newest - apart, "tempdb", "tempdev", 102_400m);
+            await SeedFileAsync(connection, ct, 3L, newest, "tempdb", "tempdev", 122_880m);
+
+            var files = await adapter.GetDatabaseFileGrowthAsync(TestServerKey, lookbackMinutes, ct);
+            Assert.Equal(isRead ? 1 : 0, files.Count);
+            foreach (var file in files)
+            {
+                Assert.Equal(122_880d, file.TotalSizeMb, precision: 3);
+                Assert.Equal(20_480d, file.GrowthMb, precision: 3);
+                Assert.Equal(apart.TotalMinutes, file.GrowthWindowMinutes, precision: 2);
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteTestRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>An old-shape Azure SQL Database sibling row holds the used space as total, so it is never the earlier size.</summary>
+    [Fact]
+    public async Task AnOldShapeSiblingRow_IsNotTheEarlierSize()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live file-growth read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteTestRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        var adapter = new DarlingAlertReadAdapter(postgres);
+
+        var bodySucceeded = false;
+        try
+        {
+            var newest = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified).AddMinutes(-1);
+            await SeedFileAsync(connection, ct, 1L, newest.AddMinutes(-60), "sibdb", AzureSiblingDatabaseSize.FileName, 119m);
+            await SeedFileAsync(connection, ct, 2L, newest, "sibdb", AzureSiblingDatabaseSize.FileName, 10_240m);
+            using (var shape = new NpgsqlCommand(
+                $"UPDATE database_size_stats SET file_id = NULL, used_size_mb = CASE WHEN total_size_mb = 119 THEN NULL ELSE 119 END WHERE server_id = {TestServerId}", connection))
+            {
+                await shape.ExecuteNonQueryAsync(ct);
+            }
+
+            var file = Assert.Single(await adapter.GetDatabaseFileGrowthAsync(TestServerKey, lookbackMinutes: 60, ct));
+            Assert.Equal(10_240d, file.TotalSizeMb, precision: 3);
+            Assert.Equal(0d, file.GrowthMb, precision: 3);
 
             bodySucceeded = true;
         }

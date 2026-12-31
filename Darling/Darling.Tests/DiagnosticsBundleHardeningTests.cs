@@ -486,6 +486,19 @@ public sealed class DiagnosticsBundleHardeningTests
         return text!;
     }
 
+    /// <summary>#12875: the host in a Patroni address is masked as a server host is.</summary>
+    [Fact]
+    public void PatroniAddressHost_InALogLine_ComesOutAliased()
+    {
+        var config = new DarlingConfig { Servers = [new MonitoredServer { Name = "a", Host = "b", PatroniUrls = "https://node1.sigmacorp.example.test:8008" }] };
+        var aliaser = new BundleAliaser();
+        DiagnosticsBundle.SeedFromConfig(aliaser, config, null);
+
+        var text = BundleOfServiceLogMessages(aliaser, "no answer from https://node1.sigmacorp.example.test:8008/cluster");
+        Assert.DoesNotContain("sigmacorp", text, StringComparison.OrdinalIgnoreCase);
+        Assert.Matches(@"host-\d+", text);
+    }
+
     [Theory]
     [InlineData("gate.kappacorp.example.test", "kappacorp")]
     [InlineData("  Gate.KappaCorp.Example.Test.  ", "kappacorp")]    // the log names it trimmed and without the trailing dot

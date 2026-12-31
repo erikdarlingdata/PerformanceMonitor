@@ -49,7 +49,7 @@ public sealed class StoreMetricsSummaryBudgetLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         var answer = await DarlingMcpStoreMetricsTools.GetStoreMetrics(
@@ -203,7 +203,7 @@ public sealed class StoreMetricsSummaryBudgetLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         var answer = await DarlingMcpStoreMetricsTools.GetStoreMetrics(dataSource, days_back: daysBack, object_name: "ht_00", cancellationToken: ct);
@@ -267,7 +267,7 @@ public sealed class StoreMetricsSummaryBudgetLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         var answer = await DarlingMcpStoreMetricsTools.GetStoreMetrics(dataSource, object_kind: objectKind, limit: 1000, cancellationToken: ct);
@@ -327,7 +327,7 @@ public sealed class StoreMetricsSummaryBudgetLiveTests
         const int daysBack = 14;
         const int walHoursBack = 24;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         using var baseline = JsonDocument.Parse(await DarlingMcpStoreMetricsTools.GetStoreMetrics(

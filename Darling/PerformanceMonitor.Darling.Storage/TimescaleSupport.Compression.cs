@@ -121,6 +121,15 @@ public static partial class TimescaleSupport
     /// </summary>
     public const string QueryStatsOrderBy = "query_hash, collection_time DESC";
 
+    /// <summary>The collector table the Procedure Stats collector writes (the bare name, as <c>hypertable_name</c> spells it).</summary>
+    public const string ProcedureStatsTable = "procedure_stats";
+
+    /// <summary>
+    /// procedure_stats's compression orderby (#14024): name first, so a read of named procedures skips the batches whose min and max
+    /// <c>object_name</c> hold none of them. A chunk compressed in another order keeps it until retention drops it.
+    /// </summary>
+    public const string ProcedureStatsOrderBy = "object_name, collection_time DESC";
+
     /// <summary>
     /// The orderby for <paramref name="table"/>, or <c>null</c> for the default (#11404), spelled as
     /// <see cref="CompressionEnabledStateSql"/> reads it back so the two compare equal.
@@ -128,7 +137,12 @@ public static partial class TimescaleSupport
     public static string? CompressionOrderByFor(string table)
     {
         var bare = table.AsSpan(table.LastIndexOf('.') + 1);
-        return bare.Equals(QueryStatsTable, StringComparison.Ordinal) ? QueryStatsOrderBy : null;
+        if (bare.Equals(QueryStatsTable, StringComparison.Ordinal))
+        {
+            return QueryStatsOrderBy;
+        }
+
+        return bare.Equals(ProcedureStatsTable, StringComparison.Ordinal) ? ProcedureStatsOrderBy : null;
     }
 
     /// <summary>
@@ -552,7 +566,7 @@ public static partial class TimescaleSupport
                     /* #5574: a table with a grouping of its own (perfmon_stats) on a TimescaleDB that cannot change the
                        settings while compressed chunks exist keeps compressing under the ones it has, exactly as
                        collection_log does (#4951); the policy call below still runs. A table with an orderby of its own
-                       (query_stats, #11404) is held back the same way. The other tables all want plain server_id and
+                       (query_stats #11404, procedure_stats #14024) is held back the same way. The other tables all want plain server_id and
                        the default order, so they skip this read and attempt the ALTER as before. */
                 }
                 else
@@ -593,10 +607,10 @@ public static partial class TimescaleSupport
 
     /// <summary>
     /// The sparse entries <c>query_stats</c> compresses with (#11955). An explicit list replaces the derived ones, so the
-    /// index's bloom is named again. <see cref="ConvergeRestartRowSparseIndexAsync"/> checks only for the minmax entry, so
-    /// a change to this list or <see cref="ProcedureStatsSparseIndex"/> needs its own step to reach an existing store.
+    /// blooms the hash index and the text search's sample index give are named again (#14120: a text search opens nearly every
+    /// batch without the digest's). An entry added here goes into <see cref="RestartRowSparseIndexStateSql"/> too, or a store with the older list never gets it.
     /// </summary>
-    public const string QueryStatsSparseIndex = "minmax(sample_interval_seconds), bloom(query_hash, collection_time)";
+    public const string QueryStatsSparseIndex = "minmax(sample_interval_seconds), bloom(query_hash, collection_time), bloom(query_text_digest)";
 
     /// <summary>
     /// #11955: <c>collect.procedure_stats</c>'s list, for the reason <see cref="QueryStatsSparseIndex"/> gives, with the two blooms TimescaleDB
@@ -613,7 +627,7 @@ public static partial class TimescaleSupport
             return QueryStatsSparseIndex;
         }
 
-        return bare.Equals("procedure_stats", StringComparison.Ordinal) ? ProcedureStatsSparseIndex : null;
+        return bare.Equals(ProcedureStatsTable, StringComparison.Ordinal) ? ProcedureStatsSparseIndex : null;
     }
 
     /// <summary>
@@ -630,26 +644,32 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// #11955: the <c>collect</c> hypertables of <see cref="RestartRowSparseIndexFor"/> whose settings carry the restart-row
-    /// entry. TimescaleDB keeps explicit entries in <c>_timescaledb_catalog.compression_settings.index</c>, which only releases
+    /// #11955: the <c>collect</c> hypertables of <see cref="RestartRowSparseIndexFor"/>, and whether their settings carry the
+    /// entries named below: each table's <c>minmax</c>, and the digest bloom a 3.16.0 list lacks (#14120). TimescaleDB keeps explicit entries in <c>_timescaledb_catalog.compression_settings.index</c>, which only releases
     /// from <see cref="RestartRowSparseIndexMinVersion"/> have, so the caller reads the version first.
     /// </summary>
     public const string RestartRowSparseIndexStateSql = @"
 SELECT h.hypertable_name,
-       EXISTS (
+       NOT EXISTS (
            SELECT 1
-           FROM _timescaledb_catalog.compression_settings AS cs
-           CROSS JOIN LATERAL jsonb_array_elements(cs.index) AS e
-           WHERE cs.relid = format('%I.%I', h.hypertable_schema, h.hypertable_name)::regclass
-           AND   e->>'type' = 'minmax'
-           AND   e->>'column' = 'sample_interval_seconds') AS carried
+           FROM (VALUES ('query_stats', 'minmax', 'sample_interval_seconds'),
+                        ('query_stats', 'bloom', 'query_text_digest'),
+                        ('procedure_stats', 'minmax', 'sample_interval_seconds')) AS w(table_name, entry_type, column_name)
+           WHERE w.table_name = h.hypertable_name
+           AND   NOT EXISTS (
+               SELECT 1
+               FROM _timescaledb_catalog.compression_settings AS cs
+               CROSS JOIN LATERAL jsonb_array_elements(cs.index) AS e
+               WHERE cs.relid = format('%I.%I', h.hypertable_schema, h.hypertable_name)::regclass
+               AND   e->>'type' = w.entry_type
+               AND   e->>'column' = w.column_name)) AS carried
 FROM timescaledb_information.hypertables AS h
 WHERE h.hypertable_schema = 'collect'
 AND   h.compression_enabled
 AND   h.hypertable_name = ANY($1)";
 
     /// <summary>
-    /// Adds the restart-row sparse entry (#11955) once, on TimescaleDB from <see cref="RestartRowSparseIndexMinVersion"/>,
+    /// Sets the sparse entries of a table that lacks one of them (#11955, #14120) once, on TimescaleDB from <see cref="RestartRowSparseIndexMinVersion"/>,
     /// because the ALTER takes AccessExclusiveLock. Compressed chunks are not touched. Returns tables applied.
     /// </summary>
     public static async Task<int> ConvergeRestartRowSparseIndexAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -665,7 +685,7 @@ AND   h.hypertable_name = ANY($1)";
             return 0;
         }
 
-        var tables = new[] { QueryStatsTable, "procedure_stats" };
+        var tables = new[] { QueryStatsTable, ProcedureStatsTable };
         var carried = new HashSet<string>(StringComparer.Ordinal);
         var enabled = new HashSet<string>(StringComparer.Ordinal);
         try
@@ -698,7 +718,7 @@ AND   h.hypertable_name = ANY($1)";
 
             var outcome = await TryRunBoundedDdlAsync(
                 connection, new[] { RestartRowSparseIndexSql(table) }, logger,
-                $"the sparse entry on collect.{table}'s restart-row column (#11955)", cancellationToken);
+                $"the sparse entries of collect.{table} (#11955, #14120)", cancellationToken);
             if (outcome == BoundedDdlOutcome.Applied)
             {
                 applied++;
@@ -775,7 +795,7 @@ WHERE h.hypertable_schema = 'collect'";
                 /* Both halves, or the ALTER still has to run: a store whose segmentby was changed out from
                    under this product (or created by an older build with a different one) must converge, which
                    is the whole reason this is a settings comparison and not a boolean. A table with an orderby
-                   of its own (query_stats, #11404) also compares it; every other table's comparison is the
+                   of its own (query_stats #11404, procedure_stats #14024) also compares it; every other table's comparison is the
                    segmentby alone, as it was. */
                 if (enabled && string.Equals(segmentBy, CompressionSegmentByFor(table), StringComparison.Ordinal)
                     && (CompressionOrderByFor(table) is not { } wantedOrderBy || string.Equals(orderBy, wantedOrderBy, StringComparison.Ordinal)))

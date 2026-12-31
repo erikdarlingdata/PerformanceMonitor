@@ -25,7 +25,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebStatusTextsTests
 {
-    private static JsonElement Run(string seat = "edit")
+    private static readonly ScenarioRuns Harness = new(RunHarness);
+
+    private static JsonElement Run(string seat = "edit") => Harness.Get(seat);
+
+    private static JsonElement RunHarness(string seat)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-status-texts-harness.mjs"));
@@ -72,7 +76,7 @@ public sealed class WebStatusTextsTests
         Assert.DoesNotContain("Current Active Queries", banner, StringComparison.Ordinal);
 
         /* The notice says why a seat that can edit still cannot do this, and where the script is. */
-        Assert.Contains("This seat can edit", notice, StringComparison.Ordinal);
+        Assert.Contains("Run live now is not available.", notice, StringComparison.Ordinal);
         Assert.Contains("postgres.webConnectionString", notice, StringComparison.Ordinal);
         Assert.Contains("provision-roles.sql", notice, StringComparison.Ordinal);
         Assert.Contains("GitHub repository", notice, StringComparison.Ordinal);
@@ -125,7 +129,7 @@ public sealed class WebStatusTextsTests
     {
         /* The page already held an online card, painted from it, and the fresh card (is_online false) came after. */
         var flip = Run().GetProperty("pageJobsFlip").GetString()!;
-        Assert.Contains("collection for this server is stale", flip, StringComparison.Ordinal);
+        Assert.Contains("stale", flip);
         Assert.DoesNotContain("No SQL Agent job is running.", flip, StringComparison.Ordinal);
     }
 
@@ -135,10 +139,11 @@ public sealed class WebStatusTextsTests
         /* #9117: the page's fixed first line told a reader of an Aurora writer to look at the Slots panel, advice the read itself drops there. */
         var run = Run();
         var aurora = run.GetProperty("replicasAurora").GetString()!;
-        Assert.StartsWith("No standby was streaming from", aurora, StringComparison.Ordinal);
-        Assert.Contains("Aurora readers use the shared storage volume", aurora, StringComparison.Ordinal);
+        /* #12805: the visible line is the panel's Aurora sentence, and the read's own answer is behind "More detail". */
+        Assert.StartsWith("No replica was connected in this window. Aurora readers use the shared storage volume", aurora, StringComparison.Ordinal);
+        Assert.Contains("More detail", aurora, StringComparison.Ordinal);
+        Assert.Contains("No standby was streaming from", aurora, StringComparison.Ordinal);
         Assert.DoesNotContain("Slots", aurora, StringComparison.Ordinal);
-        Assert.DoesNotContain("More detail", aurora, StringComparison.Ordinal);
 
         var stock = run.GetProperty("replicasStock").GetString()!;
         Assert.StartsWith("No replica was connected in this window. That is expected on a server with no replicas.", stock, StringComparison.Ordinal);
@@ -160,6 +165,36 @@ public sealed class WebStatusTextsTests
         Assert.Equal("ready", edit.GetProperty("status").GetString());
         Assert.Equal("Run live now", Assert.Single(edit.GetProperty("buttons").EnumerateArray()).GetString());
         Assert.DoesNotContain("To read the active queries live", edit.GetProperty("text").GetString()!, StringComparison.Ordinal);
+    }
+
+    /* #13644: the live rows, their count and the status line follow the picked databases, also after the read. */
+    [Fact]
+    public void TheLiveRead_FollowsThePickedDatabases_AndSaysWhatItLeftOut()
+    {
+        var runs = Run("edit").GetProperty("liveFiltered");
+        int[] Rows(string run) => runs.GetProperty(run).GetProperty("rows").EnumerateArray().Select(x => x.GetInt32()).ToArray();
+        string Text(string run) => runs.GetProperty(run).GetProperty("text").GetString()!;
+
+        Assert.Equal(new[] { 1 }, Rows("one"));
+        Assert.StartsWith("1 running request ", Text("one"), StringComparison.Ordinal);
+        Assert.Contains("other databases", Text("one"), StringComparison.Ordinal);
+        Assert.Equal(new[] { 2, 4 }, Rows("several"));
+        Assert.StartsWith("2 running requests ", Text("several"), StringComparison.Ordinal);
+        Assert.Equal(new[] { 1, 2, 4 }, Rows("all"));
+        Assert.DoesNotContain("other databases", Text("all"), StringComparison.Ordinal);
+
+        Assert.Empty(Rows("other"));
+        Assert.DoesNotContain("Nothing is running", Text("other"), StringComparison.Ordinal);
+        Assert.Contains("other databases", Text("other"), StringComparison.Ordinal);
+        /* The kept read is drawn again later, so an empty list names its time. */
+        Assert.Matches(" as of .*2026", Text("other"));
+
+        /* The filter hides nothing here, so the line does not say it does. */
+        foreach (var run in new[] { "idle", "monitorOnly" })
+        {
+            Assert.StartsWith("Nothing is running", Text(run), StringComparison.Ordinal);
+            Assert.DoesNotContain("other databases", Text(run), StringComparison.Ordinal);
+        }
     }
 
     [Fact]

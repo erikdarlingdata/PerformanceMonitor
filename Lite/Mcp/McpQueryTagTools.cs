@@ -767,7 +767,7 @@ public sealed class McpQueryTagTools
             {
                 ["status"] = keys == 0 && !truncated ? "empty" : "ok",
                 ["message"] = keys == 0 && !truncated
-                    ? "No query sightings in the window, so there is nothing to test against. Sightings are recorded by the collectors as they see queries." + widenedNote
+                    ? "No query sightings in the window, so no SQL Server query was tested. Sightings are recorded by the collectors as they see queries." + widenedNote
                     : "Nothing was written. Saving the rule changes the tag map on the next map pass." + cutNote + widenedNote,
                 ["draft"] = draft,
                 ["rule"] = ruleNode,

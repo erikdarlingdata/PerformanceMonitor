@@ -159,7 +159,9 @@ AND   vfs.database_id <> ISNULL(DB_ID(N'PerformanceMonitor'), 0)
             return new CollectorQuery(AzureSqlDbQueryText);
         }
 
-        var (exclusionClause, exclusionParameters) = DatabaseExclusionFilter.Build(context.ExcludedDatabases, "d.name");
+        /* The filter reads the name the row is stored with. A database whose name the login cannot see is kept (#13835). */
+        var (exclusionClause, exclusionParameters) = DatabaseExclusionFilter.BuildKeepingUnnamed(
+            context.ExcludedDatabases, "ISNULL(d.name, DB_NAME(vfs.database_id))");
 
         /* #9539: the text with no excluded databases has no parameters and carries no OPTION(RECOMPILE), the one
            exception the rule in CONTRIBUTING.md allows. Its row count follows the server's file layout, which does
@@ -211,8 +213,9 @@ AND   vfs.database_id <> ISNULL(DB_ID(N'PerformanceMonitor'), 0)
 
         while (await reader.ReadAsync(cancellationToken))
         {
+            var databaseId = reader.IsDBNull(13) ? 0 : Convert.ToInt32(reader.GetValue(13), CultureInfo.InvariantCulture);
             rows.Add(new Row(
-                reader.IsDBNull(0) ? "Unknown" : reader.GetString(0),
+                reader.IsDBNull(0) ? UnnamedDatabase(databaseId) : reader.GetString(0),
                 reader.IsDBNull(1) ? "Unknown" : reader.GetString(1),
                 reader.IsDBNull(2) ? "Unknown" : reader.GetString(2),
                 reader.IsDBNull(3) ? "" : reader.GetString(3),
@@ -225,12 +228,17 @@ AND   vfs.database_id <> ISNULL(DB_ID(N'PerformanceMonitor'), 0)
                 reader.IsDBNull(10) ? 0L : reader.GetInt64(10),
                 reader.IsDBNull(11) ? 0L : reader.GetInt64(11),
                 reader.IsDBNull(12) ? 0L : reader.GetInt64(12),
-                reader.IsDBNull(13) ? 0 : Convert.ToInt32(reader.GetValue(13), CultureInfo.InvariantCulture),
+                databaseId,
                 reader.IsDBNull(14) ? 0 : Convert.ToInt32(reader.GetValue(14), CultureInfo.InvariantCulture)));
         }
 
         return DeltaBaselineRollbackRows.Capture(KeepOneRowPerDeltaKey(rows, context.Target.IsAzureSqlDb), context, BaselineGroups, DeltaKey);
     }
+
+    /* The stored name of a database whose name the login cannot see. It carries the id, because the delta key, the restart
+       seed and every reader tell databases apart by the stored name alone (#13835). */
+    private static string UnnamedDatabase(int databaseId) =>
+        databaseId == 0 ? "Unknown" : string.Create(CultureInfo.InvariantCulture, $"Unknown (database_id {databaseId})");
 
     /* The delta groups WritePayload advances for each row, captured at the end of the read so a write that fails
        before the rows are stored can hand them back (DeltaBaselineRollbackRows). */

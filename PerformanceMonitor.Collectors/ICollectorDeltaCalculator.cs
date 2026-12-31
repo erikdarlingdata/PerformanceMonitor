@@ -87,7 +87,7 @@ public interface ICollectorDeltaCalculator
 
     /// <summary>
     /// #4428: rolls a caller-named pass window forward when <paramref name="observedTime"/> is new and returns the
-    /// previous value, for a restart placed on a source's own clock. <paramref name="group"/> must not collide with any
+    /// previous value. The time is the caller's: the collection time or a source's own clock. <paramref name="group"/> must not collide with any
     /// <c>collectorName</c>. The default returns null.
     /// </summary>
     DateTime? PreviousPass(int serverId, string group, DateTime observedTime)
@@ -162,7 +162,7 @@ public interface ICollectorDeltaCalculator
         => null;
 
     /// <summary>
-    /// #7782: captures one pass window that moves on a clock other than the collection time, as it stands before the run rolls
+    /// #7782: captures one pass window that the caller moves with <see cref="PreviousPass"/>, as it stands before the run rolls
     /// it forward to <paramref name="observedTime"/>. Default-implemented to return null, like <see cref="CaptureBaselines"/>.
     /// </summary>
     IDeltaBaselineSnapshot? CapturePass(int serverId, string group, DateTime observedTime)

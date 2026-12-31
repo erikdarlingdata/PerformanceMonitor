@@ -47,6 +47,9 @@ public interface ITargetProvider
     /// </summary>
     string WithDatabase(string connectionString, string databaseName);
 
+    /// <summary>The same connection string without the driver's own retry of a failed open (#13722). Unchanged for a driver that has none.</summary>
+    string WithoutOpenRetry(string connectionString) => connectionString;
+
     /// <summary>
     /// The connection string and query that list the fan-out databases: SQL Server reads <c>sys.databases</c> from
     /// <c>master</c>, PostgreSQL reads <c>pg_database</c> from any database.

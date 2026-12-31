@@ -702,8 +702,7 @@ public sealed class QueryStoreClutterTests
     {
         var sql = DarlingQueryStoreClutterReader.QueryStoreClerkSql;
         Assert.Contains("FROM v_memory_clerks", sql, StringComparison.Ordinal);
-        Assert.Contains("clerk_type = $4", sql, StringComparison.Ordinal);
-        Assert.Equal("MEMORYCLERK_QUERYDISKSTORE", DarlingQueryStoreClutterReader.QueryStoreMemoryClerk);
+        Assert.Contains("clerk_type = ANY($4)", sql, StringComparison.Ordinal);
         Assert.Contains("MAX(collection_time) AS latest_capture", sql, StringComparison.Ordinal);
         /* the raw literal strips the common indent, so the CTE body sits four in */
         Assert.Contains("ORDER BY collection_time DESC\n    LIMIT 1", sql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);

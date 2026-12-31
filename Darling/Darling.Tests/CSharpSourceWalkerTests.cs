@@ -28,7 +28,7 @@ namespace Darling.Tests;
 /// paraphrased, so each witness states its claim as a DIFFERENCE: the legacy walk sees nothing here, this
 /// one sees the call. A comment saying "holes are now preserved" cannot fail. These can, and they go red
 /// the moment the walker stops preserving them — which is the whole reason the discarded form is kept here
-/// instead of deleted. Same shape as <see cref="IlCallSiteScannerTests"/> for #2898's IL walk.</para>
+/// instead of deleted.</para>
 ///
 /// <para><b>The fixtures are arranged, not borrowed.</b> #2913 is explicit about that and it is the right
 /// call: a witness that leans on a real source file happening to contain the shape stops testing anything

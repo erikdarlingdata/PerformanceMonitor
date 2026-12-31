@@ -37,6 +37,9 @@ public partial class MuteRuleEditDialog : Window
 
     private readonly DialogSave _saver;
 
+    private readonly CustomTimeEntry _customExpiry;
+    private readonly CustomTimeEntry _customStart;
+
     /// <summary>The schedule fields, Monday first, one box per day. Each box's tag is its <see cref="DayOfWeek"/>.</summary>
     private readonly List<CheckBox> _dayBoxes = new();
 
@@ -50,6 +53,10 @@ public partial class MuteRuleEditDialog : Window
     {
         InitializeComponent();
         _saver = new DialogSave(this, SaveButton, StatusText);
+        _customExpiry = new CustomTimeEntry(ExpirationCombo, ExpirationCustom, ExpirationCustomPanel, ExpirationCustomHint, ExpirationCustomBox,
+            index => ExpiryFromSelection(index, _keptExpiry, DateTime.UtcNow) ?? _keptExpiry);
+        _customStart = new CustomTimeEntry(StartCombo, StartCustom, StartCustomPanel, StartCustomHint, StartCustomBox,
+            index => StartFromSelection(index, _keptStart, DateTime.UtcNow) ?? DateTime.UtcNow);
         /* The form scrolls above its pinned buttons when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
@@ -69,7 +76,13 @@ public partial class MuteRuleEditDialog : Window
         {
             Rule = new MuteRule();
             ApplyDefaultExpiration();
+            _defaultExpiry = ExpirationCombo.SelectedIndex;
         }
+
+        ExpirationCombo.SelectionChanged += (_, _) =>
+        {
+            if (!_followingSchedule) _defaultExpiry = null;
+        };
     }
 
     /// <summary>Selects the operator's default-expiration preference for a new rule; unknown values fall back to
@@ -81,8 +94,27 @@ public partial class MuteRuleEditDialog : Window
             "1 hour" => 0,
             "24 hours" => 1,
             "7 days" => 2,
-            _ => 3
+            _ => NeverIndex
         };
+    }
+
+    /// <summary>The "Never (permanent)" entry of a new rule's Expires After combo.</summary>
+    private const int NeverIndex = 3;
+
+    /// <summary>The entry a new rule's expiry started on, or null once the person picks one and for an edited rule.</summary>
+    private int? _defaultExpiry;
+
+    private bool _followingSchedule;
+
+    /// <summary>#13395: a repeating rule has no default expiry, since it could pass before the first window opens. A picked one stays.</summary>
+    private void FollowSchedule()
+    {
+        if (_defaultExpiry is not { } preset) return;
+        var repeats = _dayBoxes.Any(b => b.IsChecked == true)
+            || !string.IsNullOrWhiteSpace(RecurStartBox.Text) || !string.IsNullOrWhiteSpace(RecurEndBox.Text);
+        _followingSchedule = true;
+        ExpirationCombo.SelectedIndex = repeats ? NeverIndex : preset;
+        _followingSchedule = false;
     }
 
     /// <summary>Creates a dialog pre-populated for muting from an alert context (Lite parity).</summary>
@@ -131,9 +163,14 @@ public partial class MuteRuleEditDialog : Window
                 Tag = day,
                 Margin = new Thickness(0, 0, 12, 0),
             };
+            box.Checked += (_, _) => FollowSchedule();
+            box.Unchecked += (_, _) => FollowSchedule();
             _dayBoxes.Add(box);
             DaysPanel.Children.Add(box);
         }
+
+        RecurStartBox.TextChanged += (_, _) => FollowSchedule();
+        RecurEndBox.TextChanged += (_, _) => FollowSchedule();
 
         /* The zone starts as this computer's, as an IANA id, the same default the service gives a schedule with no zone. */
         RecurZoneBox.Text = MuteRecurrence.HostZoneIana();
@@ -205,6 +242,7 @@ public partial class MuteRuleEditDialog : Window
         PopulateSchedule(rule);
         ReasonBox.Text = rule.Reason ?? "";
         ServerNameBox.Text = rule.ServerName ?? "";
+        ExternalSourceBox.Text = rule.ExternalSource ?? "";
         DatabasePatternBox.Text = rule.DatabasePattern ?? "";
         QueryTextPatternBox.Text = rule.QueryTextPattern ?? "";
         WaitTypePatternBox.Text = rule.WaitTypePattern ?? "";
@@ -321,9 +359,20 @@ public partial class MuteRuleEditDialog : Window
 
     private void Save_Click(object sender, RoutedEventArgs e)
     {
+        _saver.ClearRefusal();
+        ExpirationRefusal.Visibility = Visibility.Collapsed;
         Rule.Reason = string.IsNullOrWhiteSpace(ReasonBox.Text) ? null : ReasonBox.Text.Trim();
         Rule.Action = ActionBox.SelectedIndex == 1 ? MuteRuleActions.Digest : MuteRuleActions.Mute;
         Rule.ServerName = string.IsNullOrWhiteSpace(ServerNameBox.Text) ? null : ServerNameBox.Text.Trim();
+        /* #12805: the registry holds lower-case names only, so a name it could never hold is refused, as the web does. */
+        var source = ExternalSourceBox.Text.Trim();
+        if (source.Length > 0 && !MuteRule.IsValidExternalSource(source))
+        {
+            MessageBox.Show(MuteRule.InvalidExternalSourceMessage(source), "Mute Rule", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        Rule.ExternalSource = source.Length == 0 ? null : source;
 
         Rule.DatabasePattern = !string.IsNullOrWhiteSpace(DatabasePatternBox.Text)
             ? DatabasePatternBox.Text.Trim() : null;
@@ -347,12 +396,43 @@ public partial class MuteRuleEditDialog : Window
             return;
         }
 
-        Rule.ExpiresAtUtc = ExpiryFromSelection(ExpirationCombo.SelectedIndex, _keptExpiry, DateTime.UtcNow);
+        var nowUtc = DateTime.UtcNow;
+        if (_customExpiry.IsChosen)
+        {
+            var (expiry, problem) = _customExpiry.Resolve("Expires After");
+            problem ??= CustomTimeEntry.PastRefusal(expiry, "Expires After", nowUtc);
+            if (problem is not null)
+            {
+                _saver.Refuse(problem);
+                return;
+            }
 
-        Rule.StartsAtUtc = StartFromSelection(StartCombo.SelectedIndex, _keptStart, DateTime.UtcNow);
+            Rule.ExpiresAtUtc = expiry;
+        }
+        else
+        {
+            Rule.ExpiresAtUtc = ExpiryFromSelection(ExpirationCombo.SelectedIndex, _keptExpiry, nowUtc);
+        }
+
+        if (_customStart.IsChosen)
+        {
+            var (start, problem) = _customStart.Resolve("Starts");
+            if (problem is not null)
+            {
+                _saver.Refuse(problem);
+                return;
+            }
+
+            Rule.StartsAtUtc = start;
+        }
+        else
+        {
+            Rule.StartsAtUtc = StartFromSelection(StartCombo.SelectedIndex, _keptStart, nowUtc);
+        }
+
         if (WindowRefusal(Rule.StartsAtUtc, Rule.ExpiresAtUtc) is { } windowProblem)
         {
-            MessageBox.Show(windowProblem, "Mute Rule", MessageBoxButton.OK, MessageBoxImage.Warning);
+            _saver.Refuse(windowProblem);
             return;
         }
 
@@ -366,11 +446,19 @@ public partial class MuteRuleEditDialog : Window
                 MessageBox.Show(scheduleProblem, "Mute Rule", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
+
+            if (Rule.ExpiresBeforeAnyWindow(nowUtc, _stored))
+            {
+                ExpirationRefusal.Text = "This comes before the next repeat window opens. Pick a later time, or Never.";
+                ExpirationRefusal.Visibility = Visibility.Visible;
+                ExpirationRefusal.BringIntoView();
+                return;
+            }
         }
 
         if (Rule.ServerName == null && Rule.MetricName == null && Rule.DatabasePattern == null
             && Rule.QueryTextPattern == null && Rule.WaitTypePattern == null && Rule.JobNamePattern == null
-            && Rule.ClientAppPattern == null)
+            && Rule.ClientAppPattern == null && Rule.ExternalSource == null)
         {
             var result = MessageBox.Show(
                 MuteRuleDialogText.NoFilterConfirmation(Rule.IsDigestAction), MuteRuleDialogText.NoFilterCaption(Rule.IsDigestAction),
@@ -390,11 +478,12 @@ public partial class MuteRuleEditDialog : Window
             return keptStart;
         return offset switch
         {
+            0 => null,
             1 => nowUtc.AddHours(1),
             2 => nowUtc.AddHours(4),
             3 => nowUtc.AddHours(12),
             4 => nowUtc.AddHours(24),
-            _ => null
+            _ => throw new ArgumentOutOfRangeException(nameof(selectedIndex), "Only a preset has a fixed start.") /* "Custom" is not "Now" (#12805) */
         };
     }
 
@@ -421,7 +510,8 @@ public partial class MuteRuleEditDialog : Window
             0 => nowUtc.AddHours(1),
             1 => nowUtc.AddHours(24),
             2 => nowUtc.AddDays(7),
-            _ => null
+            3 => null,
+            _ => throw new ArgumentOutOfRangeException(nameof(selectedIndex), "Only a preset has a fixed expiry.") /* "Custom" is not "Never" (#12805) */
         };
     }
 
@@ -479,12 +569,11 @@ public partial class MuteRuleEditDialog : Window
 internal static class MuteRuleDialogText
 {
     public static string Intro(bool digest) => digest
-        ? "Alerts matching all specified fields are recorded and sent to the Daily Digest instead of paging."
-        : "Alerts matching all specified fields will be suppressed from notifications.";
+        ? "Matching alerts go to the Daily Digest instead of paging."
+        : "Matching alerts are muted.";
 
     public static string Window(bool digest) => (digest ? "Send to the daily digest" : "Mute")
-        + " only inside a daily window. Leave the times blank for a one-off rule. With no day ticked, every day counts."
-        + " A window that ends before it starts crosses midnight and belongs to the day it starts.";
+        + " only inside a daily window.";
 
     public static string NoFilterConfirmation(bool digest) => digest
         ? "This rule has no filters and will send ALL alerts to the Daily Digest. Are you sure?"

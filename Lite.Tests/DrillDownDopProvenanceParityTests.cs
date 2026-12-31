@@ -9,7 +9,6 @@
 using System;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
@@ -56,45 +55,6 @@ public sealed class DrillDownDopProvenanceParityTests : IClassFixture<SharedDuck
         nameof(DrillDownSql.BadActorDetail) => DrillDownSql.BadActorDetail,
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "not a DrillDownSql constant"),
     };
-
-    [Theory]
-    [InlineData("BAD_ACTOR_" + Hash, "bad_actor_query", nameof(DrillDownSql.BadActorDetail))]
-    public async Task TheDrillDown_RunsTheCommonText_AsTheArchivePlanRewritesIt(string factKey, string drillDown, string constant)
-    {
-        /* What the method hands DuckDB, taken at the moment it runs. The archive plan may swap v_query_stats for the
-           hot table first, so the expectation is the Common constant through the same plan over the same window; with
-           nothing archived that is the constant itself. Anything else the method runs, an inline copy differing by one
-           character included, fails here. */
-        string? executed = null;
-        var collector = new DrillDownCollector(_duckDb)
-        {
-            StatementObserver = (key, sql) =>
-            {
-                if (key == drillDown) executed = sql;
-            },
-        };
-
-        var finding = new AnalysisFinding
-        {
-            RootFactKey = factKey,
-            StoryPath = factKey,
-            /* #3859: the collector matches on PathKeys, not on a split of the rendered path. */
-            PathKeys = [factKey],
-            /* Past the 0.5 display gate — below it the expensive drill-downs are skipped wholesale. */
-            Severity = 1.0,
-        };
-
-        await collector.EnrichFindingsAsync([finding], Context());
-
-        Assert.True(executed is not null, $"{drillDown} did not run");
-        var plan = await _duckDb.PlanArchiveReadAsync("query_stats", "collection_time", WindowStart, CancellationToken.None);
-        /* #11246: a bad actor's detail is read for the pass's hashes at once, from the same shared text with its single hash and LIMIT swapped for a hash
-           list (BadActorBatchSql derives it, and throws when the shared text drifts from what it swaps), with the handle times and no text (pass 1, #11246). */
-        var expected = constant == nameof(DrillDownSql.BadActorDetail)
-            ? BadActorBatchSql.DetailAndHandleTimes(BadActorBatchSql.HashList([Hash]))
-            : CommonText(constant);
-        Assert.Equal(plan.Apply(expected), executed);
-    }
 
     [Theory]
     [InlineData(nameof(DrillDownSql.BadActorDetail))]

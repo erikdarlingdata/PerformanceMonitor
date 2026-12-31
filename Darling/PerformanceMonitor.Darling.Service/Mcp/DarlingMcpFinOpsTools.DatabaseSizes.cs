@@ -26,7 +26,7 @@ public sealed partial class DarlingMcpFinOpsTools
        Valid list and described in the guide tail only. */
 
     internal const string DatabaseSizesViewGuide =
-        "database_sizes gives one row per database file from the latest size snapshot (captured_at, a time, not a window; hours_back is ignored), biggest first, with the volume it sits on. free_space_mb is total minus used and used_pct is used over total to 0.1; both are null when the file has no used size. auto_growth_mb is the growth step in MB when is_percent_growth is false, 0 meaning growth is off; when it is true, growth_pct is the step. vlf_count and recovery_model apply to log files and databases; vlf_count is null on a data file. monthly_cost_usd is the file's share of the server's registered monthly cost by allocated size, as the desktop shows it, rounded to 0.01; null for every row when no cost is set or it is 0 or less, and for a file with no allocated size. monthly_cost_usd is a share of the whole snapshot, so it still sums to the monthly cost when rows is cut. rows lists 70 files by default; limit 11 to 500 lists that many (the default 10 means 70); file_count is the number of files and truncated says when there were more. size_note carries the Azure SQL notes, as get_database_sizes.";
+        "database_sizes gives one row per database file from the latest size snapshot (captured_at, a time, not a window; hours_back is ignored), biggest first, with the volume it sits on. fixed_drives, when present, lists the fixed drives with no database files: free_mb only, their size is not known. free_space_mb is total minus used and used_pct is used over total to 0.1; both are null when the file has no used size. auto_growth_mb is the growth step in MB when is_percent_growth is false, 0 meaning growth is off; when it is true, growth_pct is the step. vlf_count and recovery_model apply to log files and databases; vlf_count is null on a data file. monthly_cost_usd is the file's share of the server's registered monthly cost by allocated size, as the desktop shows it, rounded to 0.01; null for every row when no cost is set or it is 0 or less, and for a file with no allocated size. monthly_cost_usd is a share of the whole snapshot, so it still sums to the monthly cost when rows is cut. rows lists 70 files by default; limit 11 to 500 lists that many (the default 10 means 70); file_count is the number of files and truncated says when there were more. size_note carries the Azure SQL notes, as get_database_sizes.";
 
     /// <summary>How many files <c>rows</c> lists when the caller leaves <c>limit</c> at its default. Sized so a default
     /// call stays under the response target.</summary>
@@ -60,7 +60,8 @@ public sealed partial class DarlingMcpFinOpsTools
 
         var monthly = await FinOpsUtilizationFigures.GetMonthlyCostUsdAsync(postgres, resolved.ServerId, McpCommandDeadlines.ReadSeconds, ct);
         var serverIsHyperscale = await DarlingEngineCapability.IsHyperscaleAsync(postgres, resolved.ServerId, ct);
-        return DatabaseSizesPayload(resolved.DisplayName, files, monthly, DatabaseSizeRowCap(limit), serverIsHyperscale);
+        var payload = DatabaseSizesPayload(resolved.DisplayName, files, monthly, DatabaseSizeRowCap(limit), serverIsHyperscale);
+        return await FixedDrivesSection.AddAsync(payload, postgres, resolved.ServerId, ct);
     }
 
     /// <summary>The database_sizes payload, shaped apart from the read so it can be pinned without a store.</summary>

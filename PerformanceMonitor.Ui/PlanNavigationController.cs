@@ -30,7 +30,8 @@ public sealed class PlanNavigationController
     private readonly Func<string, string, string?, string?, CancellationToken, Task<string?>> _executeActual;
     private readonly string _serverName;
     private readonly Action<string>? _setStatus;
-    private CancellationTokenSource? _actualPlanCts;
+    private readonly Func<Exception, string> _describeError;
+    private BackgroundCancelSource? _actualPlanCts;
     private bool _actualPlanInProgress;
 
     /// <param name="owner">Host window, owns the dialogs and cancels a running capture when closed.</param>
@@ -38,18 +39,21 @@ public sealed class PlanNavigationController
     /// <param name="executeActual">(databaseName, queryText, estimatedPlanXml, isolationLevel, ct) =&gt; captured actual-plan XML.</param>
     /// <param name="serverName">The server the confirm dialog names (#5639). A host whose server can change between clicks passes the per-click server in <see cref="ActualPlanRunTarget"/> instead.</param>
     /// <param name="setStatus">Optional status-text callback for hosts that have a status line.</param>
+    /// <param name="describeError">Words a failed plan read. Null uses the exception's own message.</param>
     public PlanNavigationController(
         Window owner,
         Func<string, string, string?, Task> showPlan,
         Func<string, string, string?, string?, CancellationToken, Task<string?>> executeActual,
         string serverName,
-        Action<string>? setStatus = null)
+        Action<string>? setStatus = null,
+        Func<Exception, string>? describeError = null)
     {
         _owner = owner;
         _showPlan = showPlan;
         _executeActual = executeActual;
         _serverName = serverName;
         _setStatus = setStatus;
+        _describeError = describeError ?? (static ex => ex.Message);
 
         // Closing the host cancels any in-flight actual-plan capture.
         _owner.Closed += (_, _) => _actualPlanCts?.Cancel();
@@ -59,7 +63,8 @@ public sealed class PlanNavigationController
     /// Fetches a collected/cached plan via <paramref name="fetchPlanXml"/> and opens it in the viewer.
     /// Shows a friendly message when no plan is available.
     /// </summary>
-    public async Task ViewPlanAsync(Func<Task<string?>> fetchPlanXml, string label, string? queryText)
+    /// <param name="labelNote">Read after the fetch and added to the label: what the fetch found out about the plan (#13520).</param>
+    public async Task ViewPlanAsync(Func<Task<string?>> fetchPlanXml, string label, string? queryText, Func<string?>? labelNote = null)
     {
         string? planXml;
         try
@@ -70,9 +75,19 @@ public sealed class PlanNavigationController
         }
         catch (Exception ex)
         {
+            if (_owner.IsGone())
+            {
+                return;
+            }
+
             _setStatus?.Invoke("Error fetching query plan.");
-            MessageBox.Show(_owner, $"Error fetching the query plan:\n\n{ex.Message}",
+            MessageBox.Show(_owner, $"Error fetching the query plan:\n\n{_describeError(ex)}",
                 "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        if (_owner.IsGone())
+        {
             return;
         }
 
@@ -85,7 +100,8 @@ public sealed class PlanNavigationController
         }
 
         _setStatus?.Invoke("Ready");
-        await _showPlan(planXml, label, queryText);
+        var note = labelNote?.Invoke();
+        await _showPlan(planXml, string.IsNullOrEmpty(note) ? label : $"{label} - {note}", queryText);
     }
 
     /// <summary>
@@ -94,7 +110,7 @@ public sealed class PlanNavigationController
     /// warning when the stored plan writes data or is missing or unreadable (#5639).
     /// </summary>
     /// <param name="fetchPlanXml">Reads the stored plan for that check BEFORE the prompt. Null, a null result or a
-    /// failed read count as "no plan" and show the warning.</param>
+    /// failed read count as "no plan" and show the warning. A failed read is said before the prompt (#13796).</param>
     /// <param name="databaseCount">How many databases the row's figures cover (FinOps High Impact, #7695). Above 1, the
     /// prompt says the query also ran in the others.</param>
     /// <param name="target">The server clicked, when the host can change server between clicks (shared FinOps tab).
@@ -102,7 +118,7 @@ public sealed class PlanNavigationController
     public async Task GetActualPlanAsync(string? queryText, string databaseName, string label,
         Func<Task<string?>>? fetchPlanXml = null, string? isolationLevel = null, ActualPlanRunTarget? target = null, int databaseCount = 1)
     {
-        if (string.IsNullOrWhiteSpace(queryText))
+        if (string.IsNullOrWhiteSpace(queryText) || queryText == Common.QueryHashIdentity.SharedText)
         {
             MessageBox.Show(_owner, "No query text is available for this row.", "No Query Text",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -116,6 +132,7 @@ public sealed class PlanNavigationController
         try
         {
             string? estimatedPlanXml = null;
+            Exception? planNotRead = null;
             if (fetchPlanXml != null)
             {
                 try
@@ -124,10 +141,22 @@ public sealed class PlanNavigationController
                     using (SetBusy())
                         estimatedPlanXml = await fetchPlanXml();
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
-                    estimatedPlanXml = null; /* a failed lookup is the same as no plan: the warning shows */
+                    planNotRead = ex; /* a failed lookup is the same as no plan: the warning shows */
                 }
+            }
+
+            if (planNotRead is not null && !_owner.IsGone() && target?.IsCurrent() != false)
+            {
+                InAppMessage.Show(_owner, "Plan Not Read",
+                    $"The plan of this row could not be read, so whether the query changes data is judged without it: {_describeError(planNotRead)}");
+            }
+
+            /* A closed window asks nothing and runs nothing (#13503). */
+            if (_owner.IsGone())
+            {
+                return;
             }
 
             if (target != null && !target.IsCurrent())
@@ -171,7 +200,7 @@ public sealed class PlanNavigationController
             }
 
             _actualPlanCts?.Dispose();
-            _actualPlanCts = new CancellationTokenSource();
+            _actualPlanCts = new BackgroundCancelSource();
 
             string? actualPlanXml;
             try
@@ -186,6 +215,10 @@ public sealed class PlanNavigationController
                 using (SetBusy())
                     actualPlanXml = await executeActual(databaseName ?? "", queryText, estimatedPlanXml, isolationLevel, _actualPlanCts.Token);
             }
+            catch (Exception) when (_owner.IsGone())
+            {
+                return; /* the close cancelled the run */
+            }
             catch (OperationCanceledException)
             {
                 _setStatus?.Invoke("Actual plan capture cancelled.");
@@ -198,6 +231,11 @@ public sealed class PlanNavigationController
                 _setStatus?.Invoke("Actual plan capture failed.");
                 MessageBox.Show(_owner, $"Failed to get the actual plan:\n\n{ex.Message}", "Error",
                     MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+
+            if (_owner.IsGone())
+            {
                 return;
             }
 

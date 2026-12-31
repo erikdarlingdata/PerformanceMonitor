@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using PerformanceMonitor.Common;
 
@@ -376,6 +377,8 @@ public static partial class PgTargetAdvice
     private static AdviceBlock ComposeSeqScanAdvisory(Fact fact, IReadOnlyDictionary<string, Fact> factsByKey)
     {
         var (relation, columns) = SeqScanRelationAndColumns(fact);
+        var target = CommandName(relation, fact.Relation) ?? "<schema>.<table>";
+        var targetColumns = fact.Relation?.Columns ?? string.Join(", ", (columns ?? string.Empty).Split(", ").Select(PgCommandName.Quote));
         var topId = PgTargetScorer.SeqScanQueryId(fact, 1);
         var queryId = topId?.ToString(CultureInfo.InvariantCulture) ?? "?";
 
@@ -492,12 +495,12 @@ public static partial class PgTargetAdvice
                pg_qualstats' own, never read off the plan's redacted Filter. The maintainer's 2026-09-20 discipline:
                impact is an ESTIMATE from the plan's numbers, never a promised improvement; counts are labelled sampled
                and captures bounded by the log threshold; "a new index can cause regressions elsewhere — test it". */
-            rem.Append(CultureInfo.InvariantCulture, $"If the answers favour it, the candidate the evidence supports is CREATE INDEX CONCURRENTLY ON {relation} ({columns}); the columns are in pg_qualstats' order of selectivity, which is the order to verify against the statement's text before running it. ");
+            rem.Append(CultureInfo.InvariantCulture, $"If the answers favour it, the candidate the evidence supports is CREATE INDEX CONCURRENTLY ON {target} ({targetColumns}); the columns are in pg_qualstats' order of selectivity, which is the order to verify against the statement's text before running it. ");
             rem.Append(CultureInfo.InvariantCulture, $"A new index can cause regressions elsewhere: plan changes on other statements that read {relation}, write amplification on every insert, update and delete to it, and storage, so test it against the workload before it reaches production. ");
             rem.Append(CultureInfo.InvariantCulture, $"Its cost: every insert, update and delete on {relation} maintains it from then on; storage in proportion to the relation's row count and the key width (measure with pg_relation_size once built, {(heapBytes is { } hb ? KnobBytes(hb) + " of heap is the upper bound a single-column btree stays well under" : "the heap size is not known here")}); CONCURRENTLY takes no write lock but runs longer, cannot run inside a transaction, and leaves an INVALID index behind if it fails. ");
             rem.Append(CultureInfo.InvariantCulture, $"What it might save is an ESTIMATE from the plan's own numbers, not a promise: the captured scans read the whole heap to keep {(1 - (selectivity ?? 0)) * 100:#,##0.#}% of the rows evaluated, and the predicate figures are pg_qualstats' SAMPLE (sample_rate {sampleRate ?? 1:#,##0.####}), not the full count. ");
             if (estimateError is { } e && e > 1)
-                rem.Append(CultureInfo.InvariantCulture, $"The planner's estimate on the predicate was off by {FactAdvice.RatioText(e)}×, so ANALYZE {relation} first (one sample read): an index built on a misjudged column may not be chosen. ");
+                rem.Append(CultureInfo.InvariantCulture, $"The planner's estimate on the predicate was off by {FactAdvice.RatioText(e)}×, so ANALYZE {target} first (one sample read): an index built on a misjudged column may not be chosen. ");
             rem.Append("Only executions slower than auto_explain.log_min_duration were captured, so the scan rate above is the floor of what the scan costs, not its size.");
         }
         else if (cleared)

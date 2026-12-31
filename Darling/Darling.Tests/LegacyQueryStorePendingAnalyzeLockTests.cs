@@ -86,7 +86,8 @@ public sealed class LegacyQueryStorePendingAnalyzeLockTests
         });
 
     /// <summary>
-    /// The skip Warning is logged once its marker write lands. Another session holds the oldest pending chunk on three passes. On the
+    /// The skip Warning is logged once its marker write lands. Another session holds the oldest pending chunk on three passes, and
+    /// the lock timeout cuts the first and the third. On the
     /// second, the one that skips the chunk, a third session holds the marker row past the short write timeout, so the write is cut:
     /// the cut stays recorded as it was and nothing is warned. On the third the write lands, the chunk is skipped and the Warning is
     /// logged once.
@@ -100,7 +101,7 @@ public sealed class LegacyQueryStorePendingAnalyzeLockTests
             await using (var holder = await HoldChunkAsync(connectionString, chunks[0].Name, ct))
             {
                 Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
-                    connection, null, Reached, ct, finishBudget: ShortBudgetBelowTheLockTimeout));
+                    connection, null, Reached, ct, finishBudget: TimeSpan.FromMinutes(10), lockTimeout: HeldChunkLockTimeout));
                 Assert.Equal(chunks[0].Start, (await MarkerAsync(connection, ct))!.AnalyzeCut);
 
                 await using (var row = await HoldMarkerRowAsync(connectionString, ct))
@@ -116,7 +117,7 @@ public sealed class LegacyQueryStorePendingAnalyzeLockTests
                 Assert.Equal(0, warned.CountAtLevel(LogLevel.Warning));
 
                 Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
-                    connection, warned, Reached, ct, finishBudget: ShortBudgetBelowTheLockTimeout));
+                    connection, warned, Reached, ct, finishBudget: TimeSpan.FromMinutes(10), lockTimeout: HeldChunkLockTimeout));
             }
 
             var skipped = (await MarkerAsync(connection, ct))!;

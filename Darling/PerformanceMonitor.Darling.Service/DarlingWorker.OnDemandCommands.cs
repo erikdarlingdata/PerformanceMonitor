@@ -42,7 +42,7 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// The <c>fetch_plan</c> handler: reads a plan from the target's LIVE plan cache by sql_handle (deadlock or blocked-process
     /// processes) or plan_handle (query-grid rows), neither of which the store holds. Delegates to <see cref="PgPlanFetcher"/>
-    /// (<see cref="PgPlanFetcher.FetchPlanXmlAsync"/>, <see cref="PgPlanFetcher.FetchPlanBySqlHandleAsync"/>). Takes no collection
+    /// (<see cref="PgPlanFetcher.FetchPlanXmlAsync(int, string?, string, CancellationToken)"/>, <see cref="PgPlanFetcher.FetchPlanBySqlHandleAsync"/>). Takes no collection
     /// gate: a DMV plan read writes nothing. A plan aged out of the cache, or a fetch error the fetcher swallows, is a clean "not in cache".
     /// </summary>
     private async Task<CommandOutcome> RunFetchPlanAsync(
@@ -77,7 +77,7 @@ public sealed partial class DarlingWorker
            by-plan_handle arm did not, so a cancelled fetch_plan command kept a session open on the
            monitored server for whichever key the caller happened to use. */
         var planXml = request.UsePlanHandle
-            ? await planFetcher.FetchPlanXmlAsync(serverId, request.PlanHandle!, cancellationToken)
+            ? await planFetcher.FetchPlanXmlAsync(serverId, request.DatabaseName, request.PlanHandle!, cancellationToken)
             : await planFetcher.FetchPlanBySqlHandleAsync(
                 serverId, request.DatabaseName, request.SqlHandle!,
                 request.StatementStartOffset, request.StatementEndOffset, cancellationToken);
@@ -565,17 +565,17 @@ public sealed partial class DarlingWorker
 
         try
         {
-            var rows = await runner.FetchRowsAsync(
-                QuerySnapshotsCollector.Instance, runtime, ActiveQueriesFetchTimeoutSeconds, cancellationToken);
+            var (rows, note) = await runner.FetchActiveQueriesAsync(
+                runtime, TimeSpan.FromSeconds(ActiveQueriesFetchTimeoutSeconds), cancellationToken);
             _logger.LogInformation("[{Server}] fetch_active_queries returned {Count} running request(s)", displayName, rows.Count);
-            return new CommandOutcome(true, "active queries fetched", ActiveQueriesLivePayload.Serialize(rows, DateTime.UtcNow));
+            return new CommandOutcome(true, "active queries fetched", ActiveQueriesLivePayload.Serialize(rows, DateTime.UtcNow, note));
         }
         catch (OperationCanceledException)
         {
             /* Service shutdown mid-read — let the poller's catch stop the loop cleanly. */
             throw;
         }
-        catch (SqlException ex) when (ex.Number == -2)
+        catch (Exception ex) when (ex is TimeoutException or SqlException { Number: -2 })
         {
             return new CommandOutcome(false, "timed out",
                 JsonError($"reading the live active queries on '{displayName}' did not finish within the {ActiveQueriesFetchTimeoutSeconds}s budget and was cancelled"));

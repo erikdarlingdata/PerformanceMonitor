@@ -75,8 +75,9 @@ public sealed class AutomaticTuningEmptyHarnessTests
         for (var i = 0; i < Sentences.Length; i++)
         {
             var planCorrections = shown[i].GetProperty("planCorrections");
-            Assert.Equal(Sentences[i], planCorrections.GetProperty("text").GetString());
-            Assert.Equal(0, planCorrections.GetProperty("details").GetInt32());
+            var text = planCorrections.GetProperty("text").GetString()!;
+            Assert.Contains(Sentences[i], text, StringComparison.Ordinal);
+            Assert.DoesNotContain("No tuning recommendations", text, StringComparison.Ordinal);
 
             var automaticTuning = shown[i].GetProperty("automaticTuning");
             Assert.Equal("Empty for the same reason as Plan Corrections.", automaticTuning.GetProperty("text").GetString());
@@ -90,6 +91,6 @@ public sealed class AutomaticTuningEmptyHarnessTests
         Assert.NotEqual(Sentences[0], Sentences[1]);
         Assert.Contains("has no automatic tuning", Sentences[0], StringComparison.Ordinal);
         Assert.Contains("has not stored a cycle", Sentences[1], StringComparison.Ordinal);
-        Assert.Contains("ollection health", Sentences[1], StringComparison.Ordinal);
+        Assert.Contains("Collection health", Sentences[1], StringComparison.OrdinalIgnoreCase);
     }
 }

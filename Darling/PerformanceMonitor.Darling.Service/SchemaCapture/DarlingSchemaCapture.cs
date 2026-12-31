@@ -493,6 +493,7 @@ public static class DarlingSchemaCapture
                 MovedFrom = string.Equals(plan.Reason, "history_key_changed", StringComparison.Ordinal) && existing is not null
                     ? new SchemaHistoryKey(existing.HistoryServerId, existing.HistoryAgGroupId, null)
                     : null,
+                SameGroup = existing?.HistoryAgGroupId is { } stored && stored == probe.AgGroupId,
             };
             var counts = await TimedStore(() => SchemaVersionStore.ApplyAsync(Store, write, _ct));
 
@@ -586,7 +587,7 @@ public static class DarlingSchemaCapture
                 Add(string.Create(CultureInfo.InvariantCulture, $"{CountText.Plural(names.Count, "database")} not read ({reason.TrimEnd('.').ToLowerInvariant()}): {NoDatabaseAccessNote.NamedList(names)}"));
             }
 
-            Add(NoDatabaseAccessNote.Sentence(_noAccess, _server.Target.IsAwsRds));
+            Add(NoDatabaseAccessNote.Sentence(_noAccess, CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(_server.Target)));
             if (_overCap.Count > 0)
             {
                 Add(string.Create(CultureInfo.InvariantCulture, $"more than {SchemaCatalogQueries.MaxObjectsPerRead} tables and views in {NoDatabaseAccessNote.NamedList(_overCap)}: only the first were read and no drops are recorded there"));

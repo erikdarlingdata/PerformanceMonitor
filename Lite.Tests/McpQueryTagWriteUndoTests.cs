@@ -16,6 +16,7 @@ using Darling.Tests;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Services;
+using PerformanceMonitorLite.Tests;
 using Xunit;
 
 namespace Lite.Tests;
@@ -46,7 +47,7 @@ public sealed class McpQueryTagWriteUndoTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "QueryTagUndo_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "undo.duckdb"));
-        _duckDb.InitializeAsync().GetAwaiter().GetResult();
+        _duckDb.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _data = new LocalDataService(_duckDb);
     }
 

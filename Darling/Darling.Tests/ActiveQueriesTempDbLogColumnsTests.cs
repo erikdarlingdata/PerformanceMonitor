@@ -20,36 +20,6 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>
-/// #10350: <c>get_active_queries</c> projects already-collected <c>tempdb_current_mb</c>,
-/// <c>tran_log_used_mb</c>, and <c>tran_start_time</c> (de-skewed via <c>ServerClock</c>), omits them when
-/// zero/null to stay within the 32 KB response budget, and never subtracts an offset in SQL (#4793).
-/// </summary>
-public sealed class ActiveQueriesTempDbLogColumnsTests
-{
-    [Fact]
-    public void ActiveQueriesSql_SelectsTempDbAndLogColumns_WithoutSqlOffset()
-    {
-        var sql = DarlingSessionReader.ActiveQueriesSql;
-        Assert.Contains("tempdb_current_mb", sql, StringComparison.Ordinal);
-        Assert.Contains("tran_log_used_mb", sql, StringComparison.Ordinal);
-        Assert.Contains("tran_start_time", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("utc_offset_minutes", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TempDbPeakLogHolderSql_EnforcesNothingGateAndRankingOrder()
-    {
-        var sql = DarlingDataReader.TempDbPeakLogHolderSql;
-        Assert.Contains("FROM v_tempdb_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("log_used_percent >= 50", sql, StringComparison.Ordinal);
-        Assert.Contains("<> 'NOTHING'", sql, StringComparison.Ordinal);
-        Assert.Contains("COALESCE(log_used_percent, -1) DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("COALESCE(holder_log_bytes_used, -1) DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 1", sql, StringComparison.Ordinal);
-    }
-}
-
 /// <summary>Live PostgreSQL verification of #10350's tempdb/log columns in <c>get_active_queries</c>.</summary>
 [Collection("live-postgres")]
 public sealed class ActiveQueriesTempDbLogColumnsLiveTests

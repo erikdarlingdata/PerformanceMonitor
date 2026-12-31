@@ -33,7 +33,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// <summary>
 /// <c>get_plan_force_precheck</c>, a store-only read of whether a Query Store plan can be forced and what to check first (#5632).
 /// It writes nothing and never connects to the monitored server.
-/// <para>The verdict is <c>blocked</c> only for <c>plan_not_found</c> or <c>plan_already_forced</c>, else <c>not_blocked</c>. Other
+/// <para>The verdict is <c>blocked</c> only for <c>plan_not_found</c> or <c>plan_already_forced</c>, <c>not_in_window</c> for a stored plan with no row in the window, else <c>not_blocked</c>. Other
 /// facts are <c>warning</c>s, because the product sets no limit on a force, and the read never says a force is safe. A check the
 /// store cannot answer is listed in <c>unknown</c>.</para>
 /// <para>Compiled parameter values are customer values: they go only under <c>compiled_value</c>, which <c>mcp.dataDetail</c>
@@ -51,6 +51,9 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
     internal const string VerdictBlocked = "blocked";
     internal const string VerdictNotBlocked = "not_blocked";
+
+    /// <summary>#13445: the store holds the plan and none of its rows is in the window, so nothing was checked and nothing blocks the force.</summary>
+    internal const string VerdictNotInWindow = "not_in_window";
 
     /// <summary>The only two blockers: a force that cannot do anything.</summary>
     internal const string BlockerPlanNotFound = "plan_not_found";
@@ -75,20 +78,119 @@ public sealed class DarlingMcpPlanForcePrecheckTools
         last_execution_time, is_forced_plan, force_failure_count, last_force_failure_reason, plan_forcing_type, query_plan_hash
         """;
 
-    /// <summary>The raw tier: the history tool's own dedupe (#1841), then the columns this read folds.</summary>
-    internal static readonly string RawPlanRowsSql =
-        DarlingMcpQueryStoreHistoryTools.HistoryDedupeCte + "\n" + "SELECT " + s_planColumns + "\nFROM deduped WHERE rn = 1 "
+    /// <summary>
+    /// The raw tier: the newest snapshot per interval (#1841) of the rows collected in the window, then the columns this read folds. The verdict is
+    /// about the plan at <c>as_of</c>, so a row collected after it never answers here. The history and the grid count whole intervals instead (#13341).
+    /// </summary>
+    internal static readonly string RawPlanRowsSql = """
+        WITH deduped AS (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+                                         ORDER BY collection_time DESC, execution_count DESC) AS rn
+            FROM query_store_stats
+            WHERE server_id = $1 AND database_name = $2 AND query_id = $3
+            AND collection_time > $4 AND collection_time <= $5)
+        """ + "\n" + "SELECT " + s_planColumns + "\nFROM deduped WHERE rn = 1 "
         + DarlingMcpQueryStoreHistoryTools.HistoryOrder;
 
-    /// <summary>The interval table: the history tool's own FROM and WHERE (one row per interval identity, #5300).</summary>
-    internal static readonly string TablePlanRowsSql =
-        "SELECT " + s_planColumns + "\n" + DarlingMcpQueryStoreHistoryTools.HistoryTableFromWhere + " " + DarlingMcpQueryStoreHistoryTools.HistoryOrder;
+    /// <summary>
+    /// The interval-table read's FROM and WHERE, by collection time as <see cref="RawPlanRowsSql"/>. Predicates stay on the bare columns, for
+    /// <see cref="QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec"/> and partition pruning (#5807, #5523).
+    /// </summary>
+    private static readonly string CollectedTableFromWhere = $$"""
+        FROM query_store_interval_wide
+        WHERE server_id = $1 AND database_name = $2 AND query_id = $3
+        AND collection_time > $4 AND collection_time <= $5
+        AND first_execution_time >= $4 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+        AND first_execution_time <= $5 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
+        """;
 
-    /// <summary>#13005: <see cref="TablePlanRowsSql"/> for an <c>as_of</c> before the table's applied point: the history tool's own as-of read, so an interval
+    /// <summary>The interval table, one row per interval identity (#5300).</summary>
+    internal static readonly string TablePlanRowsSql =
+        "SELECT " + s_planColumns + "\n" + CollectedTableFromWhere + " " + DarlingMcpQueryStoreHistoryTools.HistoryOrder;
+
+    /// <summary>#13005: <see cref="TablePlanRowsSql"/> for an <c>as_of</c> before the table's applied point, so an interval
     /// collected again after <c>as_of</c> answers with its snapshot as of then, or is marked where raw no longer holds that.</summary>
-    internal static readonly string TablePlanRowsAsOfSql = DarlingMcpQueryStoreHistoryTools.HistoryTableAsOfSqlFor(
+    internal static readonly string TablePlanRowsAsOfSql = CollectedTableAsOfSqlFor(
         s_planColumns + ", runtime_stats_interval_id, from_after_end",
         "avg_rowcount", "force_failure_count", "last_force_failure_reason", "plan_forcing_type", "query_plan_hash");
+
+    /// <summary>
+    /// #11340: the interval-table read for an <c>as_of</c> end before the table's applied point. The table keeps an interval's newest
+    /// snapshot, so a row collected after the end must not answer. <c>asof_late</c> reads each such interval at its newest raw snapshot in
+    /// $4 to $5.
+    /// Where raw holds none, the table row stands, marked <c>from_after_end</c>, unless raw reaches the end and also reaches back before the
+    /// interval's start (#13435): then the interval is left out, as in the raw read. Same rules as
+    /// <see cref="QueryStoreRegressionBaseline.AsOfLateSetSql"/>, with a raw probe per row, since one query has few late rows. The probe has a literal and a per-row floor (both
+    /// less <c>AsOfProbeClockSlack</c>). The per-row one excludes raw chunks at run time. Both clocks are UTC, so the
+    /// slack is far smaller than the wide gate's. <paramref name="moreColumns"/> are the snapshot columns <paramref name="selectList"/>
+    /// names beyond the CTE's own.
+    /// </summary>
+    private static string CollectedTableAsOfSqlFor(string selectList, params string[] moreColumns)
+    {
+        var late = string.Concat(moreColumns.Select(c => $"\n                   CASE WHEN r.found THEN r.{c} ELSE w.{c} END AS {c},"));
+        var probe = string.Concat(moreColumns.Select(c => $", s.{c}"));
+        var more = string.Concat(moreColumns.Select(c => $", {c}"));
+        return $$"""
+        WITH asof_late AS MATERIALIZED (
+            SELECT w.plan_id,
+                   CASE WHEN r.found THEN r.collection_time ELSE w.collection_time END AS collection_time,
+                   CASE WHEN r.found THEN r.execution_count ELSE w.execution_count END AS execution_count,
+                   CASE WHEN r.found THEN r.avg_duration_us ELSE w.avg_duration_us END AS avg_duration_us,
+                   CASE WHEN r.found THEN r.avg_cpu_time_us ELSE w.avg_cpu_time_us END AS avg_cpu_time_us,
+                   w.first_execution_time,
+                   CASE WHEN r.found THEN r.last_execution_time ELSE w.last_execution_time END AS last_execution_time,
+                   CASE WHEN r.found THEN r.is_forced_plan ELSE w.is_forced_plan END AS is_forced_plan,{{late}}
+                   w.runtime_stats_interval_id, w.execution_type_desc, w.replica_role,
+                   NOT COALESCE(r.found, FALSE) AS from_after_end
+            FROM query_store_interval_wide AS w
+            CROSS JOIN (
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM query_store_stats AS h
+                    WHERE h.server_id = $1
+                    AND   h.collection_time <= $5
+                    AND   h.collection_time > $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+                ) AS covers,
+                {{QueryStoreIntervalWide.AsOfRawFloorSql("query_store_stats", "$1", "$5")}} AS raw_floor
+            ) AS c
+            LEFT JOIN LATERAL (
+                SELECT TRUE AS found, s.collection_time, s.execution_count, s.avg_duration_us, s.avg_cpu_time_us, s.last_execution_time, s.is_forced_plan{{probe}}
+                FROM query_store_stats AS s
+                WHERE s.server_id = w.server_id
+                AND   s.database_name = w.database_name
+                AND   s.query_id = w.query_id
+                AND   s.plan_id = w.plan_id
+                AND   s.runtime_stats_interval_id IS NOT DISTINCT FROM w.runtime_stats_interval_id
+                AND   s.first_execution_time IS NOT DISTINCT FROM w.first_execution_time
+                AND   s.execution_type_desc IS NOT DISTINCT FROM w.execution_type_desc
+                AND   s.replica_role IS NOT DISTINCT FROM w.replica_role
+                AND   s.collection_time > $4
+                AND   s.collection_time >= $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}} - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
+                AND   s.collection_time >= w.first_execution_time - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
+                AND   s.collection_time <= $5
+                ORDER BY s.collection_time DESC, s.execution_count DESC
+                LIMIT 1
+            ) AS r ON TRUE
+            WHERE w.server_id = $1 AND w.database_name = $2 AND w.query_id = $3
+            AND   w.collection_time > $5
+            AND   w.first_execution_time >= $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   w.first_execution_time <= $5 + {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
+            AND   (r.found OR (w.first_execution_time <= $5
+                               AND NOT (c.covers AND COALESCE(c.raw_floor <= w.first_execution_time - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}, FALSE))))
+        )
+        SELECT {{selectList}}
+        FROM (
+            SELECT plan_id, collection_time, execution_count, avg_duration_us, avg_cpu_time_us, first_execution_time, last_execution_time,
+                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role{{more}}, FALSE AS from_after_end
+        """ + "\n" + CollectedTableFromWhere + $$"""
+
+            UNION ALL
+            SELECT plan_id, collection_time, execution_count, avg_duration_us, avg_cpu_time_us, first_execution_time, last_execution_time,
+                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role{{more}}, from_after_end
+            FROM asof_late
+        ) AS served
+        """ + " " + DarlingMcpQueryStoreHistoryTools.HistoryOrder;
+    }
 
     /// <summary>$1 server, $2 database, $3 query, $4 window start, $5 window end. The statement text, the text dimension first and the newest inline text second, as the grid resolves it.</summary>
     internal const string QueryTextSql = """
@@ -268,9 +370,9 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_plan_force_precheck"), Description(
-        "Reads one Query Store plan before anyone forces it. This read blocks only a force that cannot work: verdict blocked when the plan is not among the query's Query Store rows (plan_not_found) or is already the query's forced plan (plan_already_forced), else not_blocked, which never means the force is safe or will help. " +
+        "Reads one Query Store plan before anyone forces it. This read blocks only a force that cannot work: verdict blocked when the store holds no Query Store row of the plan (plan_not_found) or it is already the query's forced plan (plan_already_forced), not_in_window when the plan has rows only outside the window (nothing was checked), else not_blocked, which never means the force is safe or will help. " +
         "Everything else that fired is a warning, never a block: the agent's own instructions decide what to do with it. Each warning carries a stable code, one sentence and the evidence. <<GUIDE>> " +
-        "shown holds what a person reads first; unknown lists checks the store could not answer, which are neither blockers nor warnings. Store-only and read-only. " +
+        "A not_in_window answer names the call that can check the plan, in hours_back_needed or as_of_needed; both are null when no window reaches the plan's stored rows, and its sentence then says when the plan was last collected. shown holds what a person reads first; unknown lists checks the store could not answer, which are neither blockers nor warnings. Store-only and read-only. " +
         "Warning codes: the force gate's own findings by name (parameter_sensitivity_cofired, secondary_replica_evidence, apc_owns_it, already_forced (another plan of the query is forced; forcing this one replaces it), forcing_failed_on_this_plan, apc_withdrew_it, apc_resolved_differently, " +
         "state_unavailable, apc_enabled_for_database, apc_names_this_plan_as_regressed, apc_enablement_unknown), recompile_hint (OPTION RECOMPILE), temp_table (the plan names a #temp table; a @table variable does not count), query_store_read_only (newest health row not READ_WRITE) and psp_variant (either plan is a Parameter Sensitive Plan variant). " +
         "plan_id_two_hashes is a warning too: Darling collected that plan_id under two different plans (Query Store reuses an id after its ids restart), each plan is shown on its own under query_plan_hashes, and force_query_store_plan then needs expected_plan_hash. " +
@@ -299,43 +401,20 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
         try
         {
-            /* #13005: raw may have dropped a window this old, so its end before the applied point does not send it to raw. */
-            var table = await DarlingMcpQueryStoreHistoryTools.TryReadFromTableAsync(
-                postgres, resolved.ServerId, database_name, query_id, start, windowEnd, TablePlanRowsSql, ReadPlanRowsAsync, cancellationToken,
-                QueryStoreIntervalWide.StartIsOlderThanRaw(start) ? TablePlanRowsAsOfSql : null);
-            List<PlanRow> rows;
-            DateTime effectiveStart;
-            if (table is { } served)
-            {
-                rows = served.Rows;
-                effectiveStart = served.Plan.ReadStart;
-            }
-            else
-            {
-                await using var command = postgres.CreateCommand(RawPlanRowsSql);
-                command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-                command.Parameters.AddWithValue(resolved.ServerId);
-                command.Parameters.AddWithValue(database_name);
-                command.Parameters.AddWithValue(query_id);
-                command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
-                command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified));
-                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-                rows = await ReadPlanRowsAsync(reader, cancellationToken);
-                ReadScope.NoteSource(ReadScope.SourceRaw);
-                effectiveStart = start;
-            }
+            var (rows, tablePlan) = await ReadWindowAsync(postgres, resolved.ServerId, database_name, query_id, start, windowEnd, cancellationToken);
+            var effectiveStart = tablePlan?.ReadStart ?? start;
 
             /* #7010: where the window's coverage starts, as get_query_store_query_history says it: the interval table's own plan when it served the
                read (the raw floor describes a tier that did not answer), else the raw tier's floor. An unmet engine answer below stays bare, so a
                collector that never ran here is not read as a window past the data. A failed probe costs the notice, never the answer. */
             McpWindowNotice notice;
             string? forcedAfterEndNote = null;
-            if (table is { } tableServed)
+            if (tablePlan is { } servedPlan)
             {
                 var tableTruncated = RawWindowFloor.IsTruncated(effectiveStart, start);
                 notice = new McpWindowNotice(
                     McpHelpers.FormatEffectiveStart(effectiveStart), tableTruncated,
-                    tableTruncated ? DarlingMcpDataTools.QueryStoreTableNote(effectiveStart, tableServed.Plan.StartBound) : null);
+                    tableTruncated ? DarlingMcpDataTools.QueryStoreTableNote(effectiveStart, servedPlan.StartBound) : null);
                 var afterEnd = rows.Where(r => r.FromAfterEnd).Select(r => r.IntervalId).Distinct().Count();
                 if (afterEnd > 0)
                 {
@@ -354,12 +433,12 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
             if (rows.Count == 0)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
-                    ?? PlanNotFound(resolved.DisplayName, database_name, query_id, plan_id, compare_plan_id, hours_back, windowEnd, notice, new List<PlanFold>());
+                    ?? await PlanNotInWindowAsync(postgres, resolved.ServerId, resolved.DisplayName, database_name, query_id, plan_id, compare_plan_id, hours_back, windowEnd, notice, new List<PlanFold>(), cancellationToken);
 
             var plans = Fold(rows);
             var candidate = plans.FirstOrDefault(p => p.PlanId == plan_id);
             if (candidate is null)
-                return PlanNotFound(resolved.DisplayName, database_name, query_id, plan_id, compare_plan_id, hours_back, windowEnd, notice, plans);
+                return await PlanNotInWindowAsync(postgres, resolved.ServerId, resolved.DisplayName, database_name, query_id, plan_id, compare_plan_id, hours_back, windowEnd, notice, plans, cancellationToken);
 
             PlanFold? compare;
             if (compare_plan_id is long wanted)
@@ -518,7 +597,172 @@ public sealed class DarlingMcpPlanForcePrecheckTools
         }
     }
 
-    /// <summary>The blocked answer for a plan that is not among the query's Query Store rows in the window: nothing else is read, because there is nothing to force.</summary>
+    /// <summary>
+    /// $1 server, $2 database, $3 query, $4 plan, $5 as_of. Whether the interval table holds the plan at all, the last run and the
+    /// newest collection at or before as_of, and the first collection after it (#13445). It keeps <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/> days.
+    /// </summary>
+    internal const string HeldPlanTableSql = """
+        SELECT COUNT(*) > 0, MAX(last_execution_time) FILTER (WHERE collection_time <= $5),
+               MAX(collection_time) FILTER (WHERE collection_time <= $5), MIN(collection_time) FILTER (WHERE collection_time > $5)
+        FROM query_store_interval_wide
+        WHERE server_id = $1 AND database_name = $2 AND query_id = $3 AND plan_id = $4
+        """;
+
+    /// <summary><see cref="HeldPlanTableSql"/> over the raw rows, for a store whose interval table does not hold the plan.</summary>
+    internal const string HeldPlanRawSql = """
+        SELECT COUNT(*) > 0, MAX(last_execution_time) FILTER (WHERE collection_time <= $5),
+               MAX(collection_time) FILTER (WHERE collection_time <= $5), MIN(collection_time) FILTER (WHERE collection_time > $5)
+        FROM query_store_stats
+        WHERE server_id = $1 AND database_name = $2 AND query_id = $3 AND plan_id = $4
+        """;
+
+    /// <summary>The rows of one query this read serves for a window, and the interval table's plan when that table served them, else null for raw.</summary>
+    private static async Task<(List<PlanRow> Rows, QueryStoreIntervalWide.WideReadPlan? Plan)> ReadWindowAsync(
+        NpgsqlDataSource postgres, int serverId, string database, long queryId, DateTime start, DateTime windowEnd, CancellationToken cancellationToken)
+    {
+        /* #13005: raw may have dropped a window this old, so its end before the applied point does not send it to raw. */
+        var table = await DarlingMcpQueryStoreHistoryTools.TryReadFromTableAsync(
+            postgres, serverId, database, queryId, start, windowEnd, TablePlanRowsSql, ReadPlanRowsAsync, cancellationToken,
+            QueryStoreIntervalWide.StartIsOlderThanRaw(start) ? TablePlanRowsAsOfSql : null);
+        if (table is { } served) return (served.Rows, served.Plan);
+
+        await using var command = postgres.CreateCommand(RawPlanRowsSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(database);
+        command.Parameters.AddWithValue(queryId);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var rows = await ReadPlanRowsAsync(reader, cancellationToken);
+        ReadScope.NoteSource(ReadScope.SourceRaw);
+        return (rows, null);
+    }
+
+    /// <summary>What <see cref="HeldPlanTableSql"/> or <see cref="HeldPlanRawSql"/> says of a plan. Null when that tier holds no row of it.</summary>
+    private sealed record HeldPlan(DateTime? LastRun, DateTime? CollectedBefore, DateTime? CollectedAfter);
+
+    private static async Task<HeldPlan?> ReadHeldPlanAsync(
+        NpgsqlDataSource postgres, string sql, int serverId, string database, long queryId, long planId, DateTime asOf, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(sql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(database);
+        command.Parameters.AddWithValue(queryId);
+        command.Parameters.AddWithValue(planId);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(asOf, DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        return reader.GetBoolean(0)
+            ? new HeldPlan(reader.IsDBNull(1) ? null : reader.GetDateTime(1), reader.IsDBNull(2) ? null : reader.GetDateTime(2), reader.IsDBNull(3) ? null : reader.GetDateTime(3))
+            : null;
+    }
+
+    /// <summary>The answer for a plan with no row in the window: blocked when the store holds none at all, else not_in_window (#13445). It names a
+    /// call only when <see cref="ReadWindowAsync"/> serves the plan for that call's window, because the store also holds rows that no window serves.</summary>
+    private static async Task<string> PlanNotInWindowAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string database, long queryId, long planId, long? comparePlanId, int hoursBack, DateTime windowEnd,
+        McpWindowNotice notice, List<PlanFold> plans, CancellationToken cancellationToken)
+    {
+        async Task<bool> ServesAsync(int hours, DateTime end)
+        {
+            /* The answer's source stays the one of the window asked for. */
+            ReadScope.CaptureSources();
+            if (McpHelpers.ParseWindowBound("as_of", McpHelpers.FormatUtcInstant(end), out _) is not null) return false;
+            var (rows, _) = await ReadWindowAsync(postgres, serverId, database, queryId, end.AddHours(-hours), end, cancellationToken);
+            return rows.Exists(r => r.PlanId == planId);
+        }
+
+        int? hoursNeeded = null;
+        DateTime? asOfNeeded = null;
+        HeldPlan? held = null;
+        DateTime? newest = null;
+        var onlyInRaw = false;
+        foreach (var sql in new[] { HeldPlanTableSql, HeldPlanRawSql })
+        {
+            var tier = await ReadHeldPlanAsync(postgres, sql, serverId, database, queryId, planId, windowEnd, cancellationToken);
+            if (tier is null) continue;
+            onlyInRaw = held is null && sql == HeldPlanRawSql;
+            held ??= tier;
+
+            if (tier.CollectedBefore is { } before)
+            {
+                var hours = (int)Math.Floor((windowEnd - before).TotalHours) + 1;
+                if (hours > hoursBack && hours <= McpHelpers.MaxHoursBack && await ServesAsync(hours, windowEnd))
+                    hoursNeeded = hours;
+                else if (await ServesAsync(hoursBack, WholeSecondAfter(before)))
+                    asOfNeeded = WholeSecondAfter(before);
+            }
+
+            if (hoursNeeded is null && asOfNeeded is null && tier.CollectedAfter is { } after)
+            {
+                /* The first row after as_of can be out of reach where the newest one is not. */
+                var last = (await ReadHeldPlanAsync(postgres, sql, serverId, database, queryId, planId, DateTime.MaxValue, cancellationToken))?.CollectedBefore ?? after;
+                foreach (var at in new[] { after, last }.Distinct())
+                {
+                    if (!await ServesAsync(hoursBack, WholeSecondAfter(at))) continue;
+                    asOfNeeded = WholeSecondAfter(at);
+                    break;
+                }
+
+                if (newest is null || last > newest) newest = last;
+            }
+            else if (newest is null || tier.CollectedBefore > newest)
+            {
+                newest = tier.CollectedBefore;
+            }
+
+            if (hoursNeeded is not null || asOfNeeded is not null)
+            {
+                held = tier;
+                break;
+            }
+        }
+
+        if (held is null)
+            return PlanNotFound(serverName, database, queryId, planId, comparePlanId, hoursBack, windowEnd, notice, plans);
+
+        var lastRun = held.LastRun;
+        var ran = lastRun is null ? "and its first row was collected after as_of. " : $"and it last ran at {FormatTime(lastRun)}. ";
+        string advice;
+        if (hoursNeeded is not null)
+            advice = ran + $"Ask again with hours_back {hoursNeeded} to check it.";
+        else if (asOfNeeded is not null)
+            advice = ran + $"Ask again with as_of {FormatTime(asOfNeeded)} to check it.";
+        else if (onlyInRaw)
+            advice = $"and it was last collected at {FormatTime(newest)}. That row is in the raw rows and not in the interval table such a window is read from, so it cannot be checked now.";
+        else
+            advice = $"and it was last collected at {FormatTime(newest)}. The store still holds that row, but no window this read accepts reaches it, so it cannot be checked now.";
+
+        var sentence = $"plan_id {planId} of query_id {queryId} in database '{database}' has no Query Store row in the {hoursBack}-hour window searched, " + advice;
+        return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["server"] = serverName,
+            ["database_name"] = database,
+            ["query_id"] = queryId,
+            ["plan_id"] = planId,
+            ["compare_plan_id"] = comparePlanId,
+            ["as_of"] = FormatTime(windowEnd),
+            ["hours_back"] = hoursBack,
+            ["effective_start"] = notice.EffectiveStart,
+            ["window_truncated"] = notice.WindowTruncated,
+            ["truncation_note"] = notice.TruncationNote,
+            ["verdict"] = VerdictNotInWindow,
+            ["last_execution_time"] = FormatTime(lastRun),
+            ["hours_back_needed"] = hoursNeeded,
+            ["as_of_needed"] = FormatTime(asOfNeeded),
+            ["blockers"] = Array.Empty<object>(),
+            ["warnings"] = Array.Empty<object>(),
+            ["shown"] = new Dictionary<string, object?>(),
+            ["unknown"] = new[] { new { check = VerdictNotInWindow, reason = sentence } },
+            ["note"] = "not_in_window means that no check was run. It does not mean that the force cannot work, or that it is safe.",
+        }, McpHelpers.JsonOptions), notice);
+    }
+
+    private static DateTime WholeSecondAfter(DateTime at) => new DateTime(at.Ticks - at.Ticks % TimeSpan.TicksPerSecond, at.Kind).AddSeconds(1);
+
+    /// <summary>The blocked answer for a plan the store holds no Query Store row of: nothing else is read, because there is nothing to force.</summary>
     private static string PlanNotFound(
         string serverName, string database, long queryId, long planId, long? comparePlanId, int hoursBack, DateTime windowEnd, McpWindowNotice notice, List<PlanFold> plans) =>
         DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new Dictionary<string, object?>
@@ -539,14 +783,14 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                 new
                 {
                     code = BlockerPlanNotFound,
-                    sentence = $"plan_id {planId} is not among query_id {queryId}'s Query Store rows in database '{database}' in the {hoursBack}-hour window searched, so there is no plan to force.",
+                    sentence = $"The store holds no Query Store row of plan_id {planId} for query_id {queryId} in database '{database}', in the {hoursBack}-hour window searched or outside it, so Darling has no plan to force. It keeps those rows for about {QueryStoreIntervalPartitions.WideHorizonDays} days after a plan was last collected.",
                     evidence = (object)new { plans_in_window = plans.Count, plan_ids_in_window = plans.Select(p => p.PlanId).Take(MaxListed).ToList() },
                 },
             },
             ["warnings"] = Array.Empty<object>(),
             ["shown"] = new Dictionary<string, object?>(),
             ["unknown"] = Array.Empty<object>(),
-            ["note"] = "blocked means the force cannot work; the other checks were not run. not_blocked would not mean the force is safe or will help.",
+            ["note"] = "blocked means that Darling cannot force this plan. The other checks were not run. not_blocked would not mean the force is safe or will help.",
         }, McpHelpers.JsonOptions), notice);
 
     private static string? FormatTime(DateTime? t) => McpHelpers.FormatUtcInstant(t);
@@ -669,7 +913,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                 .Where(f => string.Equals(f.RootFactKey, "PLAN_REGRESSION", StringComparison.Ordinal) && f.Remediation?.Targets is { Count: > 0 })
                 .OrderByDescending(f => f.AnalysisTime)
                 .SelectMany(f => f.Remediation!.Targets)
-                .FirstOrDefault(t => t.QueryId == queryId && string.Equals(t.Database, database, StringComparison.OrdinalIgnoreCase));
+                /* #13608: the plan's own rows were found under this exact name, so another letter case is another database. */
+                .FirstOrDefault(t => t.QueryId == queryId && string.Equals(t.Database, database, StringComparison.Ordinal));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

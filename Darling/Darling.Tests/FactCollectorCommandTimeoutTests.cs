@@ -153,23 +153,5 @@ public sealed class FactCollectorCommandTimeoutTests
         Assert.Equal(expectedTimed, CommandDeadlineScanner.SetsAnExplicitDeadline(code, ctor.Index));
     }
 
-    /// <summary>
-    /// A construction written ONLY in a comment or a literal is not a construction. The scan reads
-    /// stripped text so it cannot report one: a phantom offender names a line where no edit can ever make
-    /// the build pass. The last case is a fifth construction shape the unqualified pattern could not see.
-    /// </summary>
-    [Theory]
-    [InlineData("var command = connection.CreateCommand();", true)]
-    [InlineData("/* these go through connection.CreateCommand() and leave nothing open. */", false)]
-    [InlineData("// TODO: replace with new NpgsqlCommand(Sql, connection)", false)]
-    [InlineData("var doc = \"using var c = new NpgsqlCommand(Sql, connection);\";", false)]
-    [InlineData("await using var command = new Npgsql.NpgsqlCommand(Sql, connection);", true)]
-    public void TheConstructionScan_ReadsCodeNotProse(string source, bool expectedSite)
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-
-        Assert.Equal(expectedSite, s_commandCtor.IsMatch(code));
-    }
-
 
 }

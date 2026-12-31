@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -27,10 +28,22 @@ public partial class AgentChangesTab : UserControl
     private bool _enabled = true;
     private bool _readOnly;
 
+    /* #13634: only the newest read of each list is shown. */
+    private readonly ReloadOrder _changesOrder = new();
+    private readonly ReloadOrder _proposalsOrder = new();
+
     public AgentChangesTab()
     {
         InitializeComponent();
+        ReadChanges = () => _dataService!.ReadAgentChangesAsync();
+        ReadProposals = () => _dataService!.ReadProposalsAsync(_login);
     }
+
+    /// <summary>The changes read. Settable for tests.</summary>
+    internal Func<Task<AgentChangesRead>> ReadChanges { get; set; }
+
+    /// <summary>The proposals read. Settable for tests.</summary>
+    internal Func<Task<System.Collections.Generic.IReadOnlyList<ProposalViewRow>?>> ReadProposals { get; set; }
 
     /// <summary>The sentence of the last command, for the host's status line.</summary>
     public event Action<string>? Status;
@@ -55,19 +68,28 @@ public partial class AgentChangesTab : UserControl
     {
         if (_dataService is null)
             return;
+        var load = _changesOrder.Begin();
         var timer = new ViewerLoadTimer();
         try
         {
-            var read = await ViewerServerTab.Timed(timer, "agent changes read", _dataService.ReadAgentChangesAsync());
+            var read = await ViewerServerTab.Timed(timer, "agent changes read", ReadChanges());
+            if (!_changesOrder.IsNewest(load))
+                return;
             _enabled = read.Enabled;
-            ChangesGrid.ItemsSource = read.Changes.Select(c => new AgentChangeViewRow(c)).ToList();
-            RefusalsGrid.ItemsSource = AgentRefusalViewRow.From(read.Refusals);
+            var names = _dataService.SharedNames;
+            ChangesGrid.ItemsSource = read.Changes.Select(c => new AgentChangeViewRow(c, names)).ToList();
+            RefusalsGrid.ItemsSource = AgentRefusalViewRow.From(read.Refusals, names);
+            EmptyState.Show(ChangesGrid, read.Changes.Count == 0, "No agent has changed anything.");
+            EmptyState.Show(RefusalsGrid, read.Refusals.Count == 0, "No agent change was refused.");
             ShowSwitch();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            Status?.Invoke(ViewerRefreshFailure.Report("Agent Changes", timer, ex));
+            var line = ViewerRefreshFailure.Report("Agent Changes", timer, ex);
+            if (!_changesOrder.IsNewest(load))
+                return;
+            Status?.Invoke(line);
         }
 
         await LoadProposalsAsync();
@@ -78,19 +100,29 @@ public partial class AgentChangesTab : UserControl
     {
         if (_dataService is null || _readOnly)
             return;
+        var load = _proposalsOrder.Begin();
         var timer = new ViewerLoadTimer();
         try
         {
-            var rows = await ViewerServerTab.Timed(timer, "proposals read", _dataService.ReadProposalsAsync(_login));
+            var rows = await ViewerServerTab.Timed(timer, "proposals read", ReadProposals());
+            if (!_proposalsOrder.IsNewest(load))
+                return;
             if (rows is null)
+            {
                 Status?.Invoke("The service has not listed the proposals yet. Reload the tab to read them again.");
-            else
-                ProposalsGrid.ItemsSource = rows;
+                return;
+            }
+
+            foreach (var row in rows)
+                row.Server = _dataService.SharedNames.LabelOf(row.ServerId, row.Server);
+            ProposalsGrid.ItemsSource = rows;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            Status?.Invoke(ViewerRefreshFailure.Report("Agent Changes", timer, ex));
+            var line = ViewerRefreshFailure.Report("Agent Changes", timer, ex);
+            if (_proposalsOrder.IsNewest(load))
+                Status?.Invoke(line);
         }
     }
 
@@ -99,6 +131,9 @@ public partial class AgentChangesTab : UserControl
         first.Message + Environment.NewLine + Environment.NewLine + row.Kind + " on " + row.Server + Environment.NewLine
         + (row.Target.Length > 0 ? row.Target + Environment.NewLine : "")
         + (first.FactsText.Length > 0 ? first.FactsText + Environment.NewLine : "") + Environment.NewLine
+        + "The facts the agent saw when it proposed:" + Environment.NewLine
+        + (row.BindingText.Length > 0 ? row.BindingText : ProposalViewRow.NotRecorded) + Environment.NewLine + Environment.NewLine
+        + "Investigation request: " + (string.IsNullOrEmpty(row.RequestId) ? ProposalViewRow.NotRecorded : row.RequestId) + Environment.NewLine + Environment.NewLine
         + "The agent's reason (the agent's own words): " + (row.Reason.Length > 0 ? row.Reason : "none given") + Environment.NewLine + Environment.NewLine
         + "Run this action on the monitored server?";
 
@@ -125,8 +160,12 @@ public partial class AgentChangesTab : UserControl
                 return;
             }
 
-            var ask = MessageBox.Show(Window.GetWindow(this), ApproveConfirmText(selected, first), "Approve agent action", MessageBoxButton.OKCancel, MessageBoxImage.Question);
-            if (ask != MessageBoxResult.OK)
+            if (Window.GetWindow(this).IsGone())
+            {
+                return;
+            }
+
+            if (!AskApprove(ApproveConfirmText(selected, first)))
             {
                 Status?.Invoke("Not approved. The proposal is still waiting.");
                 return;
@@ -141,6 +180,41 @@ public partial class AgentChangesTab : UserControl
         {
             Status?.Invoke("Could not approve the proposal: " + ex.Message);
         }
+    }
+
+    /// <summary>The confirm question in a window that scrolls: a message box cuts a long list of facts off at the screen's edge (#12805).
+    /// Cancel is the default button.</summary>
+    private bool AskApprove(string question)
+    {
+        var dialog = new Window
+        {
+            Title = "Approve agent action",
+            Width = 640,
+            Height = 520,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = Window.GetWindow(this),
+            ShowInTaskbar = false,
+        };
+        dialog.SetResourceReference(BackgroundProperty, "BackgroundBrush");
+        var text = new TextBox
+        {
+            Text = question,
+            IsReadOnly = true,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        };
+        System.Windows.Automation.AutomationProperties.SetName(text, "What you are approving");
+        var approve = new Button { Content = "Approve", Width = 90, Height = 26, Margin = new Thickness(0, 0, 8, 0) };
+        approve.Click += (_, _) => dialog.DialogResult = true;
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
+        buttons.Children.Add(approve);
+        buttons.Children.Add(new Button { Content = "Cancel", Width = 90, Height = 26, IsCancel = true, IsDefault = true });
+        var panel = new DockPanel { Margin = new Thickness(12) };
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        panel.Children.Add(buttons);
+        panel.Children.Add(text);
+        dialog.Content = panel;
+        return dialog.ShowDialog() == true;
     }
 
     private void ShowSwitch()
@@ -160,10 +234,10 @@ public partial class AgentChangesTab : UserControl
         : !selected.CanUndo ? "This change cannot be undone (it failed, is not a kind that has an undo, or is older than 365 days)."
         : null;
 
-    /// <summary>The words of a plan undo's confirm step: what the service read, the exact statement, and the question.</summary>
-    internal static string ConfirmText(PerformanceMonitor.Darling.Storage.PlanUndoAnswer answer) =>
+    /// <summary>The words of a plan undo's confirm step: what the service read, the exact statement, and the question with the server's label.</summary>
+    internal static string ConfirmText(PerformanceMonitor.Darling.Storage.PlanUndoAnswer answer, string server) =>
         answer.Message + Environment.NewLine + Environment.NewLine + StateText(answer.State) + Environment.NewLine + Environment.NewLine
-        + (answer.Statement ?? "") + Environment.NewLine + Environment.NewLine + "Run this statement on the monitored server?";
+        + (answer.Statement ?? "") + Environment.NewLine + Environment.NewLine + "Run this statement on " + server + "?";
 
     /// <summary>The state the service read, in a line: the plan forced now, or that none is.</summary>
     internal static string StateText(System.Text.Json.Nodes.JsonNode? state)
@@ -189,7 +263,7 @@ public partial class AgentChangesTab : UserControl
         {
             if (selected!.Row.IsPlanChange)
             {
-                await UndoPlanChangeAsync(selected.CalledId);
+                await UndoPlanChangeAsync(selected.CalledId, selected.Server);
                 return;
             }
 
@@ -204,7 +278,7 @@ public partial class AgentChangesTab : UserControl
     }
 
     /// <summary>The first command reads the server and answers the statement; the second runs only after the person confirms it.</summary>
-    private async Task UndoPlanChangeAsync(long calledId)
+    private async Task UndoPlanChangeAsync(long calledId, string server)
     {
         Status?.Invoke("Asking the service to read the server...");
         var shown = await _dataService!.UndoPlanChangeAsync(calledId, _login, confirm: false, statement: null);
@@ -215,7 +289,12 @@ public partial class AgentChangesTab : UserControl
             return;
         }
 
-        var ask = MessageBox.Show(Window.GetWindow(this), ConfirmText(shown), "Undo plan change", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+        if (Window.GetWindow(this).IsGone())
+        {
+            return;
+        }
+
+        var ask = MessageBox.Show(Window.GetWindow(this), ConfirmText(shown, server), "Undo plan change", MessageBoxButton.OKCancel, MessageBoxImage.Question);
         if (ask != MessageBoxResult.OK)
         {
             Status?.Invoke("Not undone.");

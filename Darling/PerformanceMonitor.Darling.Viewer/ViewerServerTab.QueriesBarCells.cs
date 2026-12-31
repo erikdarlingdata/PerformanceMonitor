@@ -12,15 +12,14 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
-using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// Column maxima for the in-grid <see cref="PerformanceMonitor.Ui.BarChartCell"/>s on the Top Queries grid and the
-/// CPU-by-database bar-cards, the viewer copy of Lite's <c>ServerTab.BarCells.cs</c>. Each bar fills to <c>value / max</c>.
+/// read of the CPU-by-database bars, the viewer copy of Lite's <c>ServerTab.BarCells.cs</c>. Each bar fills to <c>value / max</c>.
 /// Maxima are recomputed when the grid's ItemsSource changes (the <see cref="DataGridFilterManager{T}"/> re-assigns it on every
 /// filter) via a DependencyPropertyDescriptor, watched only while the tab is loaded (#8566). Each load recomputes, so rows a
 /// refresh set while the tab was switched away are counted when it is selected again.
@@ -65,6 +64,9 @@ public partial class ViewerServerTab
     {
         _barCellMaxesWatch = LoadedValueWatch.Attach(
             this, QueryStatsGrid, ItemsControl.ItemsSourceProperty, typeof(DataGrid), RecomputeBarCellMaxes, runAtLoad: true);
+        QueryStatsByDbCards.Follow(QueryStatsGrid);
+        _cpuByDatabase = QueryStatsByDbCards.ReadWhileOpen(QueryStatsByDbPanel,
+            ex => ViewerLogger.Warn("CpuByDatabase", $"{_server.DisplayName}: Queries > Top Queries by Duration > CPU by database did not load: {ex.Message}"));
     }
 
     private void RecomputeBarCellMaxes()
@@ -73,7 +75,6 @@ public partial class ViewerServerTab
         if (items == null || items.Count == 0)
         {
             BarMaxExecutions = BarMaxTotalCpu = BarMaxTotalElapsed = BarMaxTotalReads = 1.0;
-            if (QueryStatsByDbCards != null) QueryStatsByDbCards.Items = null;
             return;
         }
 
@@ -82,52 +83,15 @@ public partial class ViewerServerTab
         BarMaxTotalCpu = Math.Max(1.0, items.Max(i => i.TotalCpuMs));
         BarMaxTotalElapsed = Math.Max(1.0, items.Max(i => i.TotalElapsedMs));
         BarMaxTotalReads = Math.Max(1.0, items.Max(i => (double)(i.TotalLogicalReads ?? 0)));
-
-        RefreshByDbCards(items);
     }
+
+    private OpenPanelRead<IReadOnlyList<DatabaseCpu>>? _cpuByDatabase;
 
     /// <summary>
-    /// Builds the per-database CPU bar-cards from the displayed query rows, with no new query. A database's color is a STABLE
-    /// alphabetical index so it keeps its color whatever the ranking, and the bars are ordered by value. Mirror of Lite's RefreshByDbCards.
+    /// #13956: the grid took the rows of this range and these filters, so an open "Show CPU by database" reads its bars for the same. A closed one
+    /// reads when it is opened. <paramref name="choice"/> says which range and filters the bars are for.
     /// </summary>
-    private void RefreshByDbCards(List<ViewerQueryStatsRow> items)
-    {
-        if (QueryStatsByDbCards == null) return;
-
-        var byDb = items
-            .GroupBy(i => i.DatabaseName ?? string.Empty)
-            .Select(g => new { Db = g.Key, Cpu = g.Sum(x => x.TotalCpuMs) })
-            .Where(x => x.Cpu > 0)
-            .ToList();
-
-        if (byDb.Count == 0)
-        {
-            QueryStatsByDbCards.Items = null;
-            return;
-        }
-
-        var sortedNames = byDb.Select(x => x.Db)
-            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        double max = byDb.Max(x => x.Cpu);
-
-        QueryStatsByDbCards.Items = byDb
-            .OrderByDescending(x => x.Cpu)
-            .Select(x => new MetricBarItem
-            {
-                Label = string.IsNullOrEmpty(x.Db) ? "(unknown)" : x.Db,
-                Value = x.Cpu,
-                Maximum = max,
-                ValueText = x.Cpu.ToString("N0"),
-                BarBrush = BrushFromHex(ChartPalette.CyclingColor(sortedNames.IndexOf(x.Db))),
-            })
-            .ToList();
-    }
-
-    private static SolidColorBrush BrushFromHex(string hex)
-    {
-        var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
-        b.Freeze();
-        return b;
-    }
+    private void RenewCpuByDatabase(object choice, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databases, QueryTagFilter tags) =>
+        _ = _cpuByDatabase?.Renew(choice, stop => QueriesReadsOverride?.TopQueriesCpuByDatabase?.Invoke(startUtc, endUtc)
+            ?? _dataService.GetCpuByDatabaseAsync(_server.ServerId, startUtc, endUtc, databases, tags, stop));
 }

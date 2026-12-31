@@ -377,7 +377,7 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
     /// <inheritdoc />
     ///
     /// <para>#4428: exposes the private window machinery <see cref="PreviousPass(int, string, DateTime?)"/> for a
-    /// caller that tracks a different clock. <paramref name="group"/> shares its dictionary, which is safe because
+    /// caller that keeps a pass window of its own. <paramref name="group"/> shares its dictionary, which is safe because
     /// a group name never collides with a <c>collectorName</c> an ordinary delta call passes.</para>
     public DateTime? PreviousPass(int serverId, string group, DateTime observedTime)
         => PreviousPass(serverId, group, (DateTime?)observedTime);
@@ -636,8 +636,8 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
 
     /// <summary>
     /// Captures one pass window of <paramref name="group"/> on <paramref name="serverId"/> before a run rolls it forward to
-    /// <paramref name="observedTime"/>, for a window on a clock other than the collection time (pg_statement_stats' target
-    /// clock). The restore applies only while the window still holds <paramref name="observedTime"/>.
+    /// <paramref name="observedTime"/>, for a window the caller moves itself: pg_statement_stats on the target's clock,
+    /// procedure_stats on the collection time. The restore applies only while the window still holds <paramref name="observedTime"/>.
     /// </summary>
     public IDeltaBaselineSnapshot? CapturePass(int serverId, string group, DateTime observedTime)
         => new PassSnapshot(this, serverId, group, observedTime);

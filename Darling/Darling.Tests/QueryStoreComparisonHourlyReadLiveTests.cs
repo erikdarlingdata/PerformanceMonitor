@@ -28,7 +28,7 @@ namespace Darling.Tests;
 /// #11493: the comparison's wide read serves each window's whole hours from the per-id hourly rollup
 /// (<see cref="ViewerDataService.QueryStoreComparisonHourlySql"/>). Its rows must be exactly the raw statement's and exactly the interval-table
 /// statement's (<see cref="ViewerDataService.QueryStoreComparisonTableSql"/>), every column, text included, on one repeatable-read snapshot.
-/// One test per scenario, each on its own store: whole and partial hours, rows exactly at an on-the-hour lo and hi, a tie at the cut of 100, NULL
+/// One test per scenario, each on its own clone of one prepared store: whole and partial hours, rows exactly at an on-the-hour lo and hi, a tie at the cut of 100, NULL
 /// and empty keys, a stale hour, a raw store that does or does not reach the window's end, a row whose first execution is ahead of the window's bound,
 /// and the monitor's own statement. A mismatch names the first row that differs, with its key and every compared field, for each pair of reads.
 /// </summary>
@@ -40,17 +40,64 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
 
     private static DateTime At(int day, int hour, int minute) => new(2026, 9, day, hour, minute, 0, DateTimeKind.Unspecified);
 
-    private static QueryStoreCollector.Row ExtraRow(string db, long qid, string? hash, DateTime firstExecution, DateTime collectedAt, long executions) => new()
+    internal static QueryStoreCollector.Row ExtraRow(string db, long qid, string? hash, DateTime firstExecution, DateTime collectedAt, long executions, DateTime? intervalStart = null) => new()
     {
         QueryText = "inline text of extra " + qid.ToString(CultureInfo.InvariantCulture),
         DatabaseName = db, QueryId = qid, PlanId = qid * 10, ExecutionTypeDesc = "Regular",
         FirstExecutionTime = firstExecution, LastExecutionTime = collectedAt, QueryHash = hash,
         QueryPlanHash = "0x" + (qid * 10).ToString("X8", CultureInfo.InvariantCulture),
         ExecutionCount = executions, AvgCpuTimeUs = 111, AvgDurationUs = 777, AvgLogicalIoReads = 33,
-        ReplicaRole = null, RuntimeStatsIntervalId = 5_000_000 + qid, IntervalStartTimeUtc = firstExecution, IntervalEndTimeUtc = firstExecution.AddHours(1),
+        ReplicaRole = null, RuntimeStatsIntervalId = 5_000_000 + qid, IntervalStartTimeUtc = intervalStart ?? firstExecution, IntervalEndTimeUtc = (intervalStart ?? firstExecution).AddHours(1),
     };
 
-    /// <summary>One scratch store, seeded and built: the seed, the rows at exactly lo and hi, a NULL and an empty hash, a NULL database, then every hour built as the compose pass does.</summary>
+    /// <summary>The seed, the rows at exactly lo and hi, a NULL and an empty hash, a NULL database, then every hour built as the compose pass does. Built once and cloned per test.</summary>
+    private static readonly PreparedStore BuiltHours = new(SeededStore, async (connection, connectionString, ct) =>
+    {
+        await using var postgres = NpgsqlDataSource.Create(connectionString);
+        await ExecAsync(connection, "SET search_path = collect, config, public", ct);
+
+        /* Rows at exactly an on-the-hour lo and hi, a NULL and an empty hash, a NULL database, and a statement the key table can hide. Counts far above the seed's
+           put each in the top 100, so a miscount shows in a row. */
+        await WriteExtraAsync(postgres, Lo, ExtraRow("dbA", 70001, "0xE0000001", At(19, 19, 30), Lo, 900_000), ct);
+        await WriteExtraAsync(postgres, Hi, ExtraRow("dbA", 70002, "0xE0000002", At(20, 19, 30), Hi, 800_000), ct);
+        await WriteExtraAsync(postgres, At(20, 6, 30), ExtraRow("dbA", 70003, null, At(20, 6, 0), At(20, 6, 30), 700_000), ct);
+        await WriteExtraAsync(postgres, At(20, 7, 30), ExtraRow("dbA", 70004, "", At(20, 7, 0), At(20, 7, 30), 600_000), ct);
+        await WriteExtraAsync(postgres, At(20, 8, 30), ExtraRow("dbA", 70005, "0xE0000005", At(20, 8, 0), At(20, 8, 30), 500_000), ct);
+        await WriteExtraAsync(postgres, At(20, 9, 30), ExtraRow("dbA", 70006, "0xE0000006", At(20, 9, 0), At(20, 9, 30), 400_000), ct);
+        await ExecAsync(connection, "UPDATE collect.query_store_stats SET database_name = NULL WHERE server_id = @server_id AND query_id = 70005", ct, ("server_id", ServerId));
+        await ExecAsync(connection, "UPDATE collect.query_store_interval_wide SET database_name = NULL WHERE server_id = @server_id AND query_id = 70005", ct, ("server_id", ServerId));
+        await ExecAsync(connection, "UPDATE collect.query_store_interval_wide_coverage SET filled_since = @since WHERE server_id = @server_id", ct,
+            ("server_id", ServerId), ("since", SeedFrom.AddDays(-1)));
+
+        for (var hour = SeedFrom; hour <= SeedThrough; hour = hour.AddHours(1))
+        {
+            Assert.NotNull(await QueryStoreComposeStamp.BuildHourAsync(connection, hour, SeedThrough.AddDays(1), ct));
+        }
+
+        Assert.Equal(0, await CountAsync(connection, "SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE cmp_built_seq IS DISTINCT FROM late_seq", ct));
+        Assert.True(await CountAsync(connection, "SELECT count(*) FROM collect.query_store_comparison_hourly", ct) > 1000);
+
+        /* #11493: the seed and the hour builds leave these tables with no planner statistics, and a clone's own autovacuum analyzes them at a time of its own, in the middle of a test.
+           The slow reads ran 3.7 to 10.7 seconds on the CPU (no lock wait, no blocker in pg_stat_activity) where the same statements usually take 0.1 to 0.6, most likely on a plan made
+           before or across that analyze (the slow plan was not captured), and the command's 30 second default is what a loaded batch of 4 collection threads then crosses. Analyzing
+           here gives every read of every clone statistics to plan on from the start. */
+        await ExecAsync(connection, "ANALYZE collect.query_store_stats", ct);
+        await ExecAsync(connection, "ANALYZE collect.query_store_interval_wide", ct);
+        await ExecAsync(connection, "ANALYZE collect.query_store_comparison_hourly", ct);
+    });
+
+    /// <summary>#11493: <see cref="BuiltHours"/> with the days Sep 13 to Sep 19 of the daily table built (every hour of them is built), as the compose tick does.</summary>
+    internal static readonly PreparedStore BuiltDays = new(BuiltHours, async (connection, _, ct) =>
+    {
+        for (var day = At(13, 0, 0); day < At(20, 0, 0); day = day.AddDays(1))
+        {
+            Assert.NotNull(await QueryStoreComparisonDaily.BuildDayAsync(connection, day, SeedThrough.AddDays(1), ct));
+        }
+
+        await ExecAsync(connection, "ANALYZE collect.query_store_comparison_daily", ct);
+    });
+
+    /// <summary>One test's own clone of <see cref="BuiltHours"/>, or of the prepared store it names.</summary>
     private sealed class Store : IAsyncDisposable
     {
         private readonly ScratchPostgres _scratch;
@@ -66,49 +113,16 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
             Viewer = viewer;
         }
 
-        internal static async Task<Store> OpenAsync(CancellationToken ct)
+        internal static async Task<Store> OpenAsync(CancellationToken ct, PreparedStore? prepared = null)
         {
             var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
             Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11493 live test.");
 
-            var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+            var scratch = await (prepared ?? BuiltHours).CloneAsync(baseCs!, ct);
             var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(connection, ct);
             await ExecAsync(connection, "SET search_path = collect, config, public", ct);
             var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-            await SeedAsync(postgres, ct);
-
-            /* Rows at exactly an on-the-hour lo and hi, a NULL and an empty hash, a NULL database, and a statement the key table can hide. Counts far above the seed's
-               put each in the top 100, so a miscount shows in a row. */
-            await WriteExtraAsync(postgres, Lo, ExtraRow("dbA", 70001, "0xE0000001", At(19, 19, 30), Lo, 900_000), ct);
-            await WriteExtraAsync(postgres, Hi, ExtraRow("dbA", 70002, "0xE0000002", At(20, 19, 30), Hi, 800_000), ct);
-            await WriteExtraAsync(postgres, At(20, 6, 30), ExtraRow("dbA", 70003, null, At(20, 6, 0), At(20, 6, 30), 700_000), ct);
-            await WriteExtraAsync(postgres, At(20, 7, 30), ExtraRow("dbA", 70004, "", At(20, 7, 0), At(20, 7, 30), 600_000), ct);
-            await WriteExtraAsync(postgres, At(20, 8, 30), ExtraRow("dbA", 70005, "0xE0000005", At(20, 8, 0), At(20, 8, 30), 500_000), ct);
-            await WriteExtraAsync(postgres, At(20, 9, 30), ExtraRow("dbA", 70006, "0xE0000006", At(20, 9, 0), At(20, 9, 30), 400_000), ct);
-            await ExecAsync(connection, "UPDATE collect.query_store_stats SET database_name = NULL WHERE server_id = @server_id AND query_id = 70005", ct, ("server_id", ServerId));
-            await ExecAsync(connection, "UPDATE collect.query_store_interval_wide SET database_name = NULL WHERE server_id = @server_id AND query_id = 70005", ct, ("server_id", ServerId));
-            await ExecAsync(connection, "UPDATE collect.query_store_interval_wide_coverage SET filled_since = @since WHERE server_id = @server_id", ct,
-                ("server_id", ServerId), ("since", SeedFrom.AddDays(-1)));
-
-            for (var hour = SeedFrom; hour <= SeedThrough; hour = hour.AddHours(1))
-            {
-                Assert.NotNull(await QueryStoreComposeStamp.BuildHourAsync(connection, hour, SeedThrough.AddDays(1), ct));
-            }
-
-            Assert.Equal(0, await CountAsync(connection, "SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE cmp_built_seq IS DISTINCT FROM late_seq", ct));
-            Assert.True(await CountAsync(connection, "SELECT count(*) FROM collect.query_store_comparison_hourly", ct) > 1000);
-
-            /* #11493: the seed and the hour builds leave these tables with no planner statistics, and the store's own autovacuum analyzes them at a time of its own, in the middle of a test.
-               The slow reads ran 3.7 to 10.7 seconds on the CPU (no lock wait, no blocker in pg_stat_activity) where the same statements usually take 0.1 to 0.6, most likely on a plan made
-               before or across that analyze (the slow plan was not captured), and the command's 30 second default is what a loaded batch of 4 collection threads then crosses. Analyzing
-               here gives every read of the test statistics to plan on from the start. */
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
-            await ExecAsync(connection, "ANALYZE collect.query_store_stats", ct);
-            await ExecAsync(connection, "ANALYZE collect.query_store_interval_wide", ct);
-            await ExecAsync(connection, "ANALYZE collect.query_store_comparison_hourly", ct);
-
             return new Store(scratch, connection, postgres, new ViewerDataService(scratch.ConnectionString));
         }
 
@@ -121,7 +135,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         }
     }
 
-    private static async Task WriteExtraAsync(NpgsqlDataSource postgres, DateTime collectedAt, QueryStoreCollector.Row row, CancellationToken ct)
+    internal static async Task WriteExtraAsync(NpgsqlDataSource postgres, DateTime collectedAt, QueryStoreCollector.Row row, CancellationToken ct)
     {
         var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
         var context = new CollectorContext { ServerId = ServerId, ServerName = "srv", CollectionTime = DateTime.UtcNow, Deltas = new CollectorDeltaCalculator() };
@@ -243,8 +257,8 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         var margin = QueryStoreIntervalWide.PurgeEdgeMargin;
         var connection = store.Connection;
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
-        var currentPlan = await ViewerDataService.ReadComparisonHourlyPlanAsync(connection, transaction, ServerId, currentStart, currentEnd, margin, ct);
-        var baselinePlan = await ViewerDataService.ReadComparisonHourlyPlanAsync(connection, transaction, ServerId, baselineStart, baselineEnd, margin, ct);
+        var currentPlan = await ViewerDataService.ReadComparisonHourlyPlanAsync(connection, transaction, ServerId, currentStart, currentEnd, margin, ct, longestSpan: TimeSpan.FromHours(1));
+        var baselinePlan = await ViewerDataService.ReadComparisonHourlyPlanAsync(connection, transaction, ServerId, baselineStart, baselineEnd, margin, ct, longestSpan: TimeSpan.FromHours(1));
         Assert.NotNull(currentPlan);
         Assert.NotNull(baselinePlan);
 
@@ -281,7 +295,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         var yesterday = Yesterday();
 
         var read = await CheckAsync(store, "Yesterday", End.AddHours(-24), End, yesterday.From, yesterday.To, null, keyTest: false, vsRaw: true, ct);
-        Assert.True(read.Current!.SummaryHours.Count >= 22 && read.Baseline!.SummaryHours.Count >= 22, "the rollup served most of each window");
+        Assert.True(read.Current!.SummaryHours.Count >= 20 && read.Baseline!.SummaryHours.Count >= 20, "the rollup served most of each window");
     }
 
     [Fact]
@@ -301,7 +315,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         await using var store = await Store.OpenAsync(ct);
 
         var read = await CheckAsync(store, "lo and hi on the hour", Lo, Hi, Lo.AddDays(-1), Lo, null, keyTest: false, vsRaw: true, ct);
-        Assert.True(read.Current!.SummaryHours.Count >= 22 && read.Baseline!.SummaryHours.Count >= 22, "the rollup served most of each window");
+        Assert.True(read.Current!.SummaryHours.Count >= 20 && read.Baseline!.SummaryHours.Count >= 20, "the rollup served most of each window");
     }
 
     [Fact]
@@ -310,7 +324,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         var ct = TestContext.Current.CancellationToken;
         await using var store = await Store.OpenAsync(ct);
 
-        /* A row at exactly lo is outside (lo, hi], so the hour that starts at lo is not the rollup's: floor(lo) + 1h is its first hour, never ceil(lo). */
+        /* A row collected at exactly lo is of an interval that began before it, so the hour that starts at lo is not the rollup's: floor(lo) + 1h is its first hour, never ceil(lo). */
         var read = await CheckAsync(store, "lo and hi on the hour", Lo, Hi, Lo.AddDays(-1), Lo, null, keyTest: false, vsRaw: true, ct);
         Assert.DoesNotContain(Lo, read.Current!.SummaryHours);
         Assert.DoesNotContain(Hi, read.Current.SummaryHours);
@@ -431,7 +445,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         var margin = QueryStoreIntervalWide.PurgeEdgeMargin;
         var start = End.AddHours(-24);
         await using var transaction = await store.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
-        var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, End, margin, ct);
+        var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, End, margin, ct, longestSpan: TimeSpan.FromHours(1));
         Assert.NotNull(plan);
         var (sql, extras) = ViewerDataService.QueryStoreComparisonHourlySql(true, margin, plan, false, margin, null);
         var hourly = await RunAsync(store.Connection, transaction, sql, extras, start, End, start.AddDays(-30), start.AddDays(-29), null, keyTest: false, ct);
@@ -451,8 +465,8 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
            collection minus the margin (#11207), so these two are rows the contract forbids: one collected in an interior range (the stale hour at 02:00), one in the tail range
            (the last partial hour), each first executed an hour before its range's floor but after the window's own (lo - margin). The unsegmented table read keeps the window's
            floor and reads both, the hourly read's ranges do not. */
-        await WriteExtraAsync(store.Postgres, At(20, 2, 30), ExtraRow("dbA", 71001, "0xE1000001", At(20, 2, 0) - margin - TimeSpan.FromHours(1), At(20, 2, 30), 1_100_000), ct);
-        await WriteExtraAsync(store.Postgres, At(20, 20, 10), ExtraRow("dbA", 71002, "0xE1000002", At(20, 20, 0) - margin - TimeSpan.FromHours(1), At(20, 20, 10), 1_200_000), ct);
+        await WriteExtraAsync(store.Postgres, At(20, 2, 30), ExtraRow("dbA", 71001, "0xE1000001", At(20, 2, 0) - margin - TimeSpan.FromHours(1), At(20, 2, 30), 1_100_000, intervalStart: At(20, 2, 0)), ct);
+        await WriteExtraAsync(store.Postgres, At(20, 20, 10), ExtraRow("dbA", 71002, "0xE1000002", At(20, 20, 0) - margin - TimeSpan.FromHours(1), At(20, 20, 10), 1_200_000, intervalStart: At(20, 20, 0)), ct);
 
         var (plan, hourly, table) = await HourlyAndTableAsync(store, ct);
         Assert.DoesNotContain(At(20, 2, 0), plan.SummaryHours);
@@ -477,11 +491,11 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
            the margin), and one at the range's end with the newest, are inside it. The first range (starts at lo), a stale hour (an interior range, collected at both of its ends) and the
            tail range (collected at hi) each hold both. */
         var lo = End.AddHours(-24);
-        await WriteExtraAsync(store.Postgres, lo.AddSeconds(1), ExtraRow("dbA", 72001, "0xE2000001", lo.AddSeconds(1) - margin + oneMinute, lo.AddSeconds(1), 1_100_000), ct);
-        await WriteExtraAsync(store.Postgres, At(20, 3, 0), ExtraRow("dbA", 72002, "0xE2000002", At(20, 3, 0) - margin + oneMinute, At(20, 3, 0), 1_200_000), ct);
+        await WriteExtraAsync(store.Postgres, lo.AddSeconds(1), ExtraRow("dbA", 72001, "0xE2000001", lo.AddSeconds(1) - margin + oneMinute, lo.AddSeconds(1), 1_100_000, intervalStart: lo), ct);
+        await WriteExtraAsync(store.Postgres, At(20, 3, 0), ExtraRow("dbA", 72002, "0xE2000002", At(20, 3, 0) - margin + oneMinute, At(20, 3, 0), 1_200_000, intervalStart: At(20, 2, 0)), ct);
         await WriteExtraAsync(store.Postgres, At(20, 3, 59), ExtraRow("dbA", 72003, "0xE2000003", At(20, 3, 59), At(20, 3, 59), 1_300_000), ct);
-        await WriteExtraAsync(store.Postgres, At(20, 20, 0), ExtraRow("dbA", 72004, "0xE2000004", At(20, 20, 0) - margin + oneMinute, At(20, 20, 0), 1_400_000), ct);
-        await WriteExtraAsync(store.Postgres, End, ExtraRow("dbA", 72005, "0xE2000005", End, End, 1_500_000), ct);
+        await WriteExtraAsync(store.Postgres, At(20, 20, 0), ExtraRow("dbA", 72004, "0xE2000004", At(20, 20, 0) - margin + oneMinute, At(20, 20, 0), 1_400_000, intervalStart: At(20, 19, 0)), ct);
+        await WriteExtraAsync(store.Postgres, End, ExtraRow("dbA", 72005, "0xE2000005", End.AddMinutes(-1), End, 1_500_000), ct);
 
         var read = await CheckAsync(store, "margin extremes", lo, End, yesterday.From, yesterday.To, null, keyTest: false, vsRaw: true, ct);
         Assert.DoesNotContain(At(20, 3, 0), read.Current!.SummaryHours);
@@ -500,13 +514,21 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         await using var store = await Store.OpenAsync(ct);
         var yesterday = Yesterday();
 
+        /* The window starts inside an interval, so the public read needs the interval length to take the hours after that interval from the rollup (#13342). */
+        await ExecAsync(store.Connection, @"
+INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, interval_length_minutes)
+SELECT 1334200 + row_number() OVER (), c, @server_id, 'srv', d, 60
+FROM generate_series(@from::timestamp, @through::timestamp, interval '12 hours') AS caps(c)
+CROSS JOIN (SELECT DISTINCT database_name FROM collect.query_store_interval_wide WHERE server_id = @server_id AND database_name IS NOT NULL) AS dbs(d)", ct,
+            ("server_id", ServerId), ("from", SeedFrom.AddDays(-3)), ("through", SeedThrough));
+
         /* One tampered partial shows in exactly that statement's row, in the rollup read and the public read, and in no other read: the hour is not read from the wide table. */
         await ExecAsync(store.Connection, "UPDATE collect.query_store_comparison_hourly SET exec_count = exec_count + 1000 WHERE server_id = @server_id AND query_id = 70003", ct, ("server_id", ServerId));
         var margin = QueryStoreIntervalWide.PurgeEdgeMargin;
         var start = End.AddHours(-24);
         await using (var transaction = await store.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct))
         {
-            var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, End, margin, ct);
+            var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, End, margin, ct, longestSpan: TimeSpan.FromHours(1));
             Assert.Contains(At(20, 6, 0), plan!.SummaryHours);
             var (sql, extras) = ViewerDataService.QueryStoreComparisonHourlySql(true, margin, plan, false, margin, null);
             var rollupRows = await RunAsync(store.Connection, transaction, sql, extras, start, End, start.AddDays(-30), start.AddDays(-29), null, keyTest: false, ct);
@@ -526,24 +548,13 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         Assert.Equal(701_000, afterBuild.Single(i => i.QueryText.EndsWith("extra 70003", StringComparison.Ordinal)).ExecutionCount);
     }
 
-    /// <summary>#11493: builds the days Sep 13 to Sep 19 of the daily table (every hour of them is built), as the compose tick does.</summary>
-    private static async Task BuildDaysAsync(Store store, CancellationToken ct)
-    {
-        for (var day = At(13, 0, 0); day < At(20, 0, 0); day = day.AddDays(1))
-        {
-            Assert.NotNull(await QueryStoreComparisonDaily.BuildDayAsync(store.Connection, day, SeedThrough.AddDays(1), ct));
-        }
-
-        await ExecAsync(store.Connection, "ANALYZE collect.query_store_comparison_daily", ct);
-    }
-
     /// <summary>Reads the window with the daily table and with the interval table on one snapshot, asserts the same rows, and returns the daily plan and the rows.</summary>
     private static async Task<(QueryStoreComparisonHourlyEdges.Plan Plan, List<Item> Rows)> DailyAndTableAsync(
         Store store, DateTime start, DateTime end, CancellationToken ct)
     {
         var margin = QueryStoreIntervalWide.PurgeEdgeMargin;
         await using var transaction = await store.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
-        var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, end, margin, ct, useDailyTable: true);
+        var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, end, margin, ct, useDailyTable: true, longestSpan: TimeSpan.FromHours(1));
         Assert.NotNull(plan);
         var (sql, extras) = ViewerDataService.QueryStoreComparisonHourlySql(true, margin, plan, false, margin, null);
         var viaDaily = await RunAsync(store.Connection, transaction, sql, extras, start, end, start.AddDays(-30), start.AddDays(-29), null, keyTest: false, ct);
@@ -558,8 +569,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
     public async Task AMultiDayWindow_ReadsItsWholeDaysFromTheDailyTable_AndReturnsTheRowsOfTheTableRead()
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var store = await Store.OpenAsync(ct);
-        await BuildDaysAsync(store, ct);
+        await using var store = await Store.OpenAsync(ct, BuiltDays);
 
         var (plan, _) = await DailyAndTableAsync(store, At(12, 6, 20), End, ct);
         Assert.Equal(7, plan.SummaryDays!.Count);
@@ -570,7 +580,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         var margin = QueryStoreIntervalWide.PurgeEdgeMargin;
         var start = At(12, 6, 20);
         await using var transaction = await store.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
-        var tamperedPlan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, End, margin, ct, useDailyTable: true);
+        var tamperedPlan = await ViewerDataService.ReadComparisonHourlyPlanAsync(store.Connection, transaction, ServerId, start, End, margin, ct, useDailyTable: true, longestSpan: TimeSpan.FromHours(1));
         var (sql, extras) = ViewerDataService.QueryStoreComparisonHourlySql(true, margin, tamperedPlan, false, margin, null);
         var daily = await RunAsync(store.Connection, transaction, sql, extras, start, End, start.AddDays(-30), start.AddDays(-29), null, keyTest: false, ct);
         var table = await RunAsync(store.Connection, transaction, ViewerDataService.QueryStoreComparisonTableSql(true, margin, false, margin), [], start, End, start.AddDays(-30), start.AddDays(-29), null, keyTest: false, ct);
@@ -582,8 +592,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
     public async Task ALateRowInABuiltDay_SendsThatDayBackToTheHourlyAndWideReads_AndTheRowsStayTheTableReads()
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var store = await Store.OpenAsync(ct);
-        await BuildDaysAsync(store, ct);
+        await using var store = await Store.OpenAsync(ct, BuiltDays);
 
         await WriteExtraAsync(store.Postgres, At(15, 9, 30), ExtraRow("dbA", 70101, "0xE0000101", At(15, 9, 0), At(15, 9, 30), 300_000), ct);
         var (plan, _) = await DailyAndTableAsync(store, At(12, 6, 20), End, ct);

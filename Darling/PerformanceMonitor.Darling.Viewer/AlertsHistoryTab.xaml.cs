@@ -38,6 +38,9 @@ public partial class AlertsHistoryTab : UserControl
     public static bool LogDismissals { get; set; } = true;
 
     private ViewerDataService? _dataService;
+
+    /// <summary>The registered servers' names and addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
+    internal Func<IReadOnlyDictionary<int, (string Name, string Address)>>? RegisteredServers { get; set; }
     private DataGridFilterManager<ViewerAlertRow>? _filterManager;
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
@@ -200,6 +203,15 @@ public partial class AlertsHistoryTab : UserControl
             }
         }
 
+        var (servers, labels) = ServerChoices(alerts);
+
+        /* A row whose own name is not the choice's name keeps its own. */
+        var labelOf = servers.Zip(labels).ToDictionary(p => p.First, p => p.Second);
+        foreach (var row in alerts)
+        {
+            row.ServerLabel = labelOf.GetValueOrDefault(new JobHistoryFilterChoices.ServerChoice(row.ServerId, row.ServerName), row.ServerName);
+        }
+
         if (_filterManager != null)
         {
             _filterManager.UpdateData(alerts);
@@ -213,6 +225,7 @@ public partial class AlertsHistoryTab : UserControl
         NoAlertsMessage.Visibility = displayCount == 0 ? Visibility.Visible : Visibility.Collapsed;
         DismissAllButton.IsEnabled = displayCount > 0 && _dataService?.IsReadOnly != true;
         AlertTimeHeaderText.Text = TimeColumnTitle.For("Time", ViewerTimeHelper.CurrentDisplayMode, ListSpansServers); // D5: the column names its clock
+        NewestSampleHeaderText.Text = TimeColumnTitle.For("Newest Sample", ViewerTimeHelper.CurrentDisplayMode, ListSpansServers);
         TimeRangePickerControl.Refresh(); // the range label names the same clock
         DataGridHeaderFit.Apply(AlertsDataGrid); // #6136: a longer title widens its column
         /* D7: the cap applies to the READ (alerts.Count), not to what a column filter leaves on screen. */
@@ -273,6 +286,22 @@ public partial class AlertsHistoryTab : UserControl
         }
     }
 
+    /// <summary>The servers already on offer in the Server filter plus those in the read, and what each is shown as.</summary>
+    private (List<JobHistoryFilterChoices.ServerChoice> Servers, IReadOnlyList<string> Labels) ServerChoices(List<ViewerAlertRow> alerts)
+    {
+        /* The item keeps the plain name in DataContext, because the next read merges by it. */
+        var offered = ServerFilterComboBox.Items
+            .OfType<ComboBoxItem>()
+            .Skip(1)
+            .Where(i => int.TryParse(i.Tag?.ToString(), out _))
+            .Select(i => new JobHistoryFilterChoices.ServerChoice(int.Parse(i.Tag!.ToString()!), (i.DataContext ?? i.Content)?.ToString() ?? string.Empty));
+        var servers = JobHistoryFilterChoices.MergeServers(
+            offered,
+            [],
+            alerts.Select(a => new JobHistoryFilterChoices.ServerChoice(a.ServerId, a.ServerName ?? string.Empty)));
+        return (servers, JobHistoryFilterChoices.ServerLabels(servers, RegisteredServers?.Invoke()));
+    }
+
     /// <summary>
     /// Brings the Server filter combo up to date after a read (#7211): "All Servers" first, then every server already on offer
     /// plus those in the read. The list only grows (<see cref="JobHistoryFilterChoices.MergeServers"/>, #5703), so a read
@@ -281,25 +310,15 @@ public partial class AlertsHistoryTab : UserControl
     /// </summary>
     internal void PopulateServerFilter(List<ViewerAlertRow> alerts)
     {
-        var offered = ServerFilterComboBox.Items
-            .OfType<ComboBoxItem>()
-            .Skip(1)
-            .Where(i => int.TryParse(i.Tag?.ToString(), out _))
-            .Select(i => new JobHistoryFilterChoices.ServerChoice(int.Parse(i.Tag!.ToString()!), i.Content?.ToString() ?? string.Empty))
-            .ToList();
-
         var currentSelection = ServerFilterComboBox.SelectedIndex > 0
             ? (ServerFilterComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString()
             : null;
 
-        var servers = JobHistoryFilterChoices.MergeServers(
-            offered,
-            [],
-            alerts.Select(a => new JobHistoryFilterChoices.ServerChoice(a.ServerId, a.ServerName ?? string.Empty)));
-
+        var (servers, labels) = ServerChoices(alerts);
         var newIds = servers.Select(s => s.ServerId.ToString()).ToList();
-        var existingIds = offered.Select(o => o.ServerId.ToString()).ToList();
-        if (newIds.SequenceEqual(existingIds) && ServerFilterComboBox.SelectedIndex >= 0)
+        var existingIds = ServerFilterComboBox.Items.OfType<ComboBoxItem>().Skip(1).Select(i => i.Tag?.ToString()).ToList();
+        if (newIds.SequenceEqual(existingIds) && ServerFilterComboBox.SelectedIndex >= 0
+            && labels.SequenceEqual(ServerFilterComboBox.Items.OfType<ComboBoxItem>().Skip(1).Select(i => i.Content)))
         {
             return;
         }
@@ -311,11 +330,12 @@ public partial class AlertsHistoryTab : UserControl
             ServerFilterComboBox.Items.RemoveAt(1);
         }
 
-        foreach (var (serverId, serverName) in servers)
+        foreach (var ((serverId, serverName), label) in servers.Zip(labels))
         {
             ServerFilterComboBox.Items.Add(new ComboBoxItem
             {
-                Content = serverName,
+                Content = label,
+                DataContext = serverName,
                 Tag = serverId.ToString()
             });
         }
@@ -393,7 +413,7 @@ public partial class AlertsHistoryTab : UserControl
         _filterPopup.IsOpen = true;
     }
 
-    private void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
+    internal void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
     {
         if (_filterPopup != null)
         {
@@ -657,12 +677,13 @@ public partial class AlertsHistoryTab : UserControl
             }
         }
 
-        var detailWindow = new AlertDetailWindow(item, FullChainOpener?.Invoke(item), DetailWindowSizeStore, attached);
         var owner = Window.GetWindow(this);
-        if (owner != null)
+        if (owner.IsGone())
         {
-            detailWindow.Owner = owner;
+            return;
         }
+
+        var detailWindow = new AlertDetailWindow(item, FullChainOpener?.Invoke(item), DetailWindowSizeStore, attached) { Owner = owner };
         ShowDetailDialog(detailWindow, Dispatcher);
     }
 
@@ -725,7 +746,14 @@ public partial class AlertsHistoryTab : UserControl
             return;
         }
 
-        var dialog = new MuteRuleEditDialog(context, await _dataService.SupportsMuteRecurrenceAsync()) { Owner = Window.GetWindow(this) };
+        var recurrence = await _dataService.SupportsMuteRecurrenceAsync();
+        var owner = Window.GetWindow(this);
+        if (owner.IsGone())
+        {
+            return;
+        }
+
+        var dialog = new MuteRuleEditDialog(context, recurrence) { Owner = owner };
         dialog.Save = () =>
         {
             ScopeToRowServer(dialog.Rule, context);

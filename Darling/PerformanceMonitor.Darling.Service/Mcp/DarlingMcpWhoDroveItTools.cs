@@ -14,6 +14,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Common;
@@ -49,8 +50,9 @@ public sealed class DarlingMcpWhoDroveItTools
         [Description("Hours of history ending at as_of. Default 24.")] int hours_back = 24,
         [Description("Number of databases to list. Default 20, at most 100.")] int top = DefaultTop,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetCpuByDatabaseCore(postgres, server_name, hours_back, top, as_of, cancellationToken);
+        GetCpuByDatabaseCore(postgres, server_name, hours_back, top, as_of, cancellationToken, logger);
 
     /// <summary>#7010: the window-floor notice of the raw query_stats table for get_cpu_by_database; the hourly tier answers <see cref="McpWindowNotice.Unavailable"/> (no raw verdict, see the call).
     /// #11808: <paramref name="midFrom"/> is the first hour the statement read took from the io hourly rollup, which counts hours whose raw rows are gone, so the
@@ -64,7 +66,7 @@ public sealed class DarlingMcpWhoDroveItTools
                 start, end, "query_stats", emptyAnswer: emptyAnswer, cancellationToken: cancellationToken);
 
     internal static async Task<string> GetCpuByDatabaseCore(
-        NpgsqlDataSource postgres, string? server_name, int hours_back, int top, string? as_of, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string? server_name, int hours_back, int top, string? as_of, CancellationToken cancellationToken, ILogger? logger = null)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -101,7 +103,7 @@ public sealed class DarlingMcpWhoDroveItTools
                 if (notCollected is not null) return notCollected;
 
                 /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
-                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken) is { } precondition)
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", (start, windowEnd), cancellationToken) is { } precondition)
                 {
                     return precondition;
                 }
@@ -123,12 +125,15 @@ public sealed class DarlingMcpWhoDroveItTools
 
             /* #8570: the window notice, the procedure CPU and the statement texts each need only the page, so they run together, each its own
                command on its own pooled connection, and the call waits on the slowest of the three rather than their sum. All three are
-               awaited before any is used, so a failed read never leaves another running past the call. */
+               awaited before any is used, so a failed read never leaves another running past the call. The procedures and the texts only explain
+               the databases, so either is null when its read failed (#13660). */
             var noticeRead = CpuNoticeAsync(postgres, resolved.ServerName, planRoute.Hourly, start, windowEnd, emptyAnswer: false, midFrom: statementMid?.From, cancellationToken);
-            var proceduresRead = DarlingWhoDroveItReader.ReadProcedureCpuAsync(
-                postgres, resolved.ServerId, start, windowEnd, page.Select(r => r.DatabaseName).ToArray(), procRoute.Hourly, procRoute.Ceiling, midCoverage, cancellationToken);
-            var textsRead = DarlingWhoDroveItReader.ReadStatementTextAsync(
-                postgres, resolved.ServerId, start, windowEnd, page.Where(r => r.TopQueryHash != null).Select(r => (r.DatabaseName, r.TopQueryHash!)).Distinct().ToArray(), cancellationToken);
+            var proceduresRead = ExplainingRead.OrElseAsync<Dictionary<string, DarlingWhoDroveItReader.DatabaseProcedureRow>?>(async ct => await DarlingWhoDroveItReader.ReadProcedureCpuAsync(
+                postgres, resolved.ServerId, start, windowEnd, page.Select(r => r.DatabaseName).ToArray(), procRoute.Hourly, procRoute.Ceiling, midCoverage, ct),
+                null, ex => logger?.LogWarning(ex, "The procedure CPU could not be read, so {Tool} answers without it.", "get_cpu_by_database"), cancellationToken);
+            var textsRead = ExplainingRead.OrElseAsync<Dictionary<(string Database, string Hash), string>?>(async ct => await DarlingWhoDroveItReader.ReadStatementTextAsync(
+                postgres, resolved.ServerId, start, windowEnd, page.Where(r => r.TopQueryHash != null).Select(r => (r.DatabaseName, r.TopQueryHash!)).Distinct().ToArray(), ct),
+                null, ex => logger?.LogWarning(ex, "The statement texts could not be read, so {Tool} answers without them.", "get_cpu_by_database"), cancellationToken);
             await Task.WhenAll(noticeRead, proceduresRead, textsRead);
             var notice = await noticeRead;
             var procedures = await proceduresRead;
@@ -140,8 +145,8 @@ public sealed class DarlingMcpWhoDroveItTools
 
             var databases = page.Select(r =>
             {
-                procedures.TryGetValue(r.DatabaseName, out var proc);
-                string? text = r.TopQueryHash != null && texts.TryGetValue((r.DatabaseName, r.TopQueryHash), out var found) ? found : null;
+                var proc = procedures?.GetValueOrDefault(r.DatabaseName);
+                string? text = r.TopQueryHash != null && texts is not null && texts.TryGetValue((r.DatabaseName, r.TopQueryHash), out var found) ? found : null;
                 return new
                 {
                     database_name = r.DatabaseName.Length == 0 ? null : r.DatabaseName,
@@ -157,7 +162,7 @@ public sealed class DarlingMcpWhoDroveItTools
                         share_of_database = Share(r.TopCpuUs ?? 0, r.CpuUs),
                         executions = r.TopExecutions,
                         query_text = McpHelpers.TruncateStatement(text, QueryTextPreviewLength),
-                        query_text_truncated = text != null && text.Length > QueryTextPreviewLength,
+                        query_text_truncated = texts is null ? (bool?)null : text != null && text.Length > QueryTextPreviewLength,
                     },
                     procedure_cpu_ms = proc is null ? (double?)null : Math.Round(proc.CpuUs / 1000.0, 1),
                     top_procedure = proc?.TopProcedure is null ? null : new
@@ -183,6 +188,9 @@ public sealed class DarlingMcpWhoDroveItTools
                 overlap_note = "cpu_ms counts every statement the plan cache sampled, including the statements inside procedures. procedure_cpu_ms is the procedures' own total for the same work: read it beside cpu_ms, never added to it.",
                 coverage_note = QueryStatsCoverage.StoredRowsNote,
                 share_note = "share is a database's cpu_ms over server_cpu_ms, the CPU of every database in the window, so it does not change with top.",
+                /* True when the read failed: a null procedure or text below is then not known, not absent. */
+                procedures_read_failed = procedures is null,
+                query_text_read_failed = texts is null,
                 databases_returned = databases.Count,
                 truncated = cut,
                 databases,
@@ -246,7 +254,7 @@ public sealed class DarlingMcpWhoDroveItTools
             {
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", cancellationToken)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", (start, windowEnd), cancellationToken)
                     /* #10204: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots",
                         await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.Status("empty",
@@ -370,7 +378,7 @@ public sealed class DarlingMcpWhoDroveItTools
                 var anySnapshots = notice.EffectiveStart is not null || notice.WindowTruncated;
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", cancellationToken)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", (start, windowEnd), cancellationToken)
                     /* #10204: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots",
                         await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.Status("empty",
@@ -466,6 +474,7 @@ public sealed class DarlingMcpWhoDroveItTools
     /// <summary>
     /// The head blocker of one blocking snapshot: a blocking spid that is not itself blocked in the snapshot. With several, the one with the most sessions
     /// behind it (directly or through a chain), then the longest wait, then the lowest spid, so the choice is the same every read.
+    /// A session is its spid within its <c>Scope</c>.
     /// </summary>
     internal static object? HeadBlocker(IReadOnlyList<DarlingWhoDroveItReader.BlockingPair> pairs)
     {
@@ -474,19 +483,19 @@ public sealed class DarlingMcpWhoDroveItTools
             return null;
         }
 
-        var blocked = pairs.Select(p => p.BlockedSpid).ToHashSet();
-        var heads = pairs.Where(p => p.BlockingSpid != 0 && !blocked.Contains(p.BlockingSpid)).GroupBy(p => p.BlockingSpid).ToList();
+        var blocked = pairs.Select(p => (p.Scope, p.BlockedSpid)).ToHashSet();
+        var heads = pairs.Where(p => p.BlockingSpid != 0 && !blocked.Contains((p.Scope, p.BlockingSpid))).GroupBy(p => (p.Scope, Spid: p.BlockingSpid)).ToList();
         if (heads.Count == 0)
         {
             return null;
         }
 
-        var byBlocker = pairs.GroupBy(p => p.BlockingSpid).ToDictionary(g => g.Key, g => g.Select(p => p.BlockedSpid).Distinct().ToList());
-        int Behind(int spid)
+        var byBlocker = pairs.GroupBy(p => (p.Scope, Spid: p.BlockingSpid)).ToDictionary(g => g.Key, g => g.Select(p => (p.Scope, Spid: p.BlockedSpid)).Distinct().ToList());
+        int Behind((string Scope, int Spid) session)
         {
-            var seen = new HashSet<int>();
-            var stack = new Stack<int>();
-            stack.Push(spid);
+            var seen = new HashSet<(string Scope, int Spid)>();
+            var stack = new Stack<(string Scope, int Spid)>();
+            stack.Push(session);
             while (stack.Count > 0)
             {
                 if (byBlocker.TryGetValue(stack.Pop(), out var next))
@@ -505,13 +514,13 @@ public sealed class DarlingMcpWhoDroveItTools
         }
 
         var best = heads
-            .Select(g => (Spid: g.Key, Rows: g.ToList(), Behind: Behind(g.Key)))
-            .OrderByDescending(h => h.Behind).ThenByDescending(h => h.Rows.Max(r => r.WaitTimeMs)).ThenBy(h => h.Spid)
+            .Select(g => (Session: g.Key, Rows: g.ToList(), Behind: Behind(g.Key)))
+            .OrderByDescending(h => h.Behind).ThenByDescending(h => h.Rows.Max(r => r.WaitTimeMs)).ThenBy(h => h.Session.Spid).ThenBy(h => h.Session.Scope, StringComparer.Ordinal)
             .First();
         var row = best.Rows.OrderByDescending(r => r.WaitTimeMs).First();
         return new
         {
-            spid = best.Spid,
+            spid = best.Session.Spid,
             blocked_sessions = best.Behind,
             wait_time_ms = best.Rows.Max(r => r.WaitTimeMs),
             login_name = row.BlockingLogin,

@@ -281,6 +281,8 @@ public static class ReadRoute
     /// <summary>The count guard threw something other than a timeout.</summary>
     public const string GuardFaulted = "count guard faulted";
 
-    /// <summary>The server's max degree of parallelism is above the floor, the one case where the rollup's per-hour maximum differs from the per-row test.</summary>
+    /// <summary>The server's max degree of parallelism is above the floor, one of the two cases where the rollup's per-hour maximum can differ from the per-row test.</summary>
     public const string MaxDopAboveFloor = "max degree of parallelism above the floor";
+    /// <summary>Max degree of parallelism is 0 and the rollup holds a reading above the scheduler count, the other case (#13799).</summary>
+    public const string MaxDopAboveSchedulers = "a max_dop above the scheduler count in the rollup";
 }

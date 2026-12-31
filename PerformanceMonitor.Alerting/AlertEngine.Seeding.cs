@@ -100,8 +100,6 @@ public sealed partial class AlertEngine
     /// </summary>
     private async Task EnsureWatermarksSeededAsync(string key, CancellationToken ct)
     {
-        await EnsureCountWatermarksSeededAsync(key, ct);
-
         /* #7295: each of these seeds is marked done only after its own load worked (a row or no row). A load that cannot read the
            store leaves its step open, the check that depends on it skips this sweep, and the load is tried again on the next. */
         await SeedStepAsync(key, FailedJobSeedStep, "failed-job watermark", async () =>
@@ -225,6 +223,9 @@ public sealed partial class AlertEngine
                 _blockingWaitPersistence[key] = blockingWaitPersistence.Value;
                 if (blockingWaitPersistence.Value.State.Firing)
                 {
+                    /* Its databases are not saved. */
+                    _openEventSources[(key, BlockingWaitPersistenceMetric)] =
+                        [new AlertEventSource([], 1, DateTime.MinValue, _utcNow(), WorstWaitMs: long.MaxValue, Unknown: true)];
                     _lastBlockingWaitAlert[key] = _utcNow();
                 }
             }
@@ -299,6 +300,10 @@ public sealed partial class AlertEngine
                 _pagedBlockingCountWait[key] = countWait.Value;
             }
 
+            readClock.Restart();
+            var blockingWaiting = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, BlockingClearWaitingMetric) > 0;
+            readClock.Restart();
+            var deadlockWaiting = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, DeadlockClearWaitingMetric) > 0;
             if (blocking.HasValue)
             {
                 _lastAlertedBlockingCount[key] = blocking.Value;
@@ -308,6 +313,9 @@ public sealed partial class AlertEngine
             {
                 _lastAlertedDeadlockCount[key] = deadlock.Value;
             }
+
+            ReopenEventAlert(_activeBlockingAlert, key, BlockingWatermarkMetric, blocking ?? 0, BlockingClearWaitingMetric, blockingWaiting);
+            ReopenEventAlert(_activeDeadlockAlert, key, DeadlockWatermarkMetric, deadlock ?? 0, DeadlockClearWaitingMetric, deadlockWaiting);
 
             _countWatermarksSeeded[key] = true;
         }

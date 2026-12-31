@@ -49,7 +49,7 @@ public sealed class NotificationRouteSecretSaveTests : IDisposable
         Directory.CreateDirectory(_tempDir);
         _dbPath = Path.Combine(_tempDir, "lite.duckdb");
         _initializer = new DuckDbInitializer(_dbPath);
-        _initializer.InitializeAsync().GetAwaiter().GetResult();
+        _initializer.InitializeFromTemplateAsync().GetAwaiter().GetResult();
         _store = new DuckDbNotificationRouteStore(
             _initializer,
             () => new[] { 7101, 7102 },

@@ -71,7 +71,8 @@ public sealed partial class AlertEngine
                             key, serverName, RunnableQueueEvaluator.MetricName,
                             EscalationSeed.RunnableQueueClearedTitle,
                             string.Create(CultureInfo.InvariantCulture,
-                                $"{serverName}: Runnable Queue alert resolved - no fresh scheduler data for {RunnableQueueEvaluator.StaleIncidentMinutes} minutes, so the queue could not be re-checked (the cpu_scheduler_stats collector may be disabled, slow or failing)")), ct);
+                                $"{serverName}: Runnable Queue alert resolved - no fresh scheduler data for {RunnableQueueEvaluator.StaleIncidentMinutes} minutes, so the queue could not be re-checked (the cpu_scheduler_stats collector may be disabled, slow or failing)"),
+                            NotRechecked: true), ct);
                         readClock.Restart();
                     }
                 }
@@ -251,6 +252,8 @@ public sealed partial class AlertEngine
     /// <see cref="WaitPileupEvaluator.StaleIncidentMinutes"/> resolves with the reason, and a fire waits for a newer collector
     /// run. There is no <see cref="TierEscalation"/> (#5641, #5715), so a worsened Warning waits for the cooldown.</para>
     ///
+    /// <para>A database the runs could not read keeps its share of a standing alert open (#13775), up to the same limit.</para>
+    ///
     /// <para>Turning the alert off forgets its state, so turning it on cannot announce a resolution for an incident it stopped
     /// watching. The cooldown stamp is kept.</para>
     /// </summary>
@@ -259,7 +262,7 @@ public sealed partial class AlertEngine
     {
         if (!_settings.WaitPileupEnabled)
         {
-            _activeWaitPileupAlert.TryRemove(key, out _);
+            _openWaitPileup.TryRemove(key, out _);
             _lastWaitPileupEvaluation.TryRemove(key, out _);
             _lastWaitPileupRunTime.TryRemove(key, out _);
             return;
@@ -278,19 +281,22 @@ public sealed partial class AlertEngine
             {
                 /* Not an observation: no fire and no clear, except a standing alert that has gone unevaluated for the stale limit
                    (the collector was disabled, slowed past the window or keeps failing), which resolves with the reason stated. */
-                if (_activeWaitPileupAlert.TryGetValue(key, out var standing) && standing
+                if (_openWaitPileup.TryGetValue(key, out var standing)
                     && _lastWaitPileupEvaluation.TryGetValue(key, out var lastEvaluated)
-                    && now - lastEvaluated >= TimeSpan.FromMinutes(WaitPileupEvaluator.StaleIncidentMinutes))
+                    && !WaitPileupEvaluator.StaysOpen(standing, null, 0, now))
                 {
-                    _activeWaitPileupAlert[key] = false;
+                    _openWaitPileup.TryRemove(key, out _);
                     _lastWaitPileupEvaluation.TryRemove(key, out _);
                     if (!suppressed)
                     {
+                        /* Runs evaluated inside the limit did not read the database, so the missing snapshots are not the whole reason. */
+                        var noSnapshots = now - lastEvaluated >= TimeSpan.FromMinutes(WaitPileupEvaluator.StaleIncidentMinutes);
                         await NotifyResolutionAsync(new AlertResolution(
                             key, serverName, WaitPileupEvaluator.MetricName,
                             WaitPileupEvaluator.ClearedTitle,
-                            string.Create(CultureInfo.InvariantCulture,
-                                $"{serverName}: Wait Pile-up alert resolved - no fresh active query snapshots for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits could not be re-checked (the query_snapshots collector may be disabled, slow or failing)")), ct);
+                            !noSnapshots ? UnreadWaitPileupMessage(serverName, standing, now) : string.Create(CultureInfo.InvariantCulture,
+                                $"{serverName}: Wait Pile-up alert resolved - no fresh active query snapshots for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits could not be re-checked (the query_snapshots collector may be disabled, slow or failing)"),
+                            NotRechecked: true), ct);
                         readClock.Restart();
                     }
                 }
@@ -301,12 +307,15 @@ public sealed partial class AlertEngine
 
             _lastWaitPileupEvaluation[key] = now;
 
-            var findings = WaitPileupEvaluator.Evaluate(
-                reading, Threshold(AlertThresholdKey.WaitPileupWarningRequests, key), Threshold(AlertThresholdKey.WaitPileupCriticalRequests, key));
+            var warningRequests = Threshold(AlertThresholdKey.WaitPileupWarningRequests, key);
+            var findings = WaitPileupEvaluator.Evaluate(reading, warningRequests, Threshold(AlertThresholdKey.WaitPileupCriticalRequests, key));
+
+            var wasOpen = _openWaitPileup.TryGetValue(key, out var openBefore);
+            var open = WaitPileupEvaluator.OpenShares(openBefore ?? [], reading, findings, warningRequests, now);
 
             if (findings.Count > 0)
             {
-                _activeWaitPileupAlert[key] = true;
+                _openWaitPileup[key] = open;
 
                 /* A cooldown-elapsed re-ask against an unrefreshed store hands back the same newest run: a fire waits for a newer one. */
                 bool hasFreshRun = !_lastWaitPileupRunTime.TryGetValue(key, out var lastRunTime) || reading.NewestRunTime > lastRunTime;
@@ -355,16 +364,22 @@ public sealed partial class AlertEngine
                     readClock.Restart();
                 }
             }
-            else if (_activeWaitPileupAlert.TryGetValue(key, out var wasActive) && wasActive)
+            else if (wasOpen && WaitPileupEvaluator.StaysOpen(open, reading, warningRequests, now))
             {
-                _activeWaitPileupAlert[key] = false;
+                /* #13775: the pile-up was in a database these runs could not read, so nobody saw it end. */
+                _openWaitPileup[key] = open;
+            }
+            else if (wasOpen)
+            {
+                _openWaitPileup.TryRemove(key, out _);
                 if (!suppressed)
                 {
                     await NotifyResolutionAsync(new AlertResolution(
                         key, serverName, WaitPileupEvaluator.MetricName,
                         WaitPileupEvaluator.ClearedTitle,
-                        string.Create(CultureInfo.InvariantCulture,
-                            $"{serverName}: No wait type held the Wait Pile-up bar in every one of the last {reading.RunCount} collections")), ct);
+                        open.Count > 0 ? UnreadWaitPileupMessage(serverName, open, now) : string.Create(CultureInfo.InvariantCulture,
+                            $"{serverName}: No wait type held the Wait Pile-up bar in every one of the last {reading.RunCount} collections"),
+                        NotRechecked: open.Count > 0), ct);
                     readClock.Restart();
                 }
             }
@@ -383,24 +398,68 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
-    /// The Wait Pile-up card's requests (#10153): those on the firing wait types in the collection matched to the newest judged
-    /// run (<see cref="WaitPileupReading.NewestCollectionTime"/>). Annotation only: a failed read is logged, counted on the
-    /// #3013 surface and returns null.
+    /// The resolution text of an alert that unread databases held open up to the stale limit (#13775). It names those unread for all of it,
+    /// and none when they took turns.
+    /// </summary>
+    private static string UnreadWaitPileupMessage(string serverName, IReadOnlyList<WaitPileupShare> shares, DateTime now)
+    {
+        static string Names(IEnumerable<string> names)
+        {
+            var all = names.Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var more = all.Count - WaitPileupEvaluator.DetailTopCount;
+            return string.Join(", ", all.Take(WaitPileupEvaluator.DetailTopCount))
+                + (more > 0 ? string.Create(CultureInfo.InvariantCulture, $" and {more} more") : "");
+        }
+
+        var largest = shares.OrderByDescending(s => s.Requests).ToList();
+        var unread = largest.Where(s => now - s.ReadAt >= TimeSpan.FromMinutes(WaitPileupEvaluator.StaleIncidentMinutes)).ToList();
+        if (unread.Count == 0)
+        {
+            return string.Create(CultureInfo.InvariantCulture,
+                $"{serverName}: Wait Pile-up alert resolved - too few active query snapshots read every database for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits on {Names(largest.Select(s => s.WaitType))} could not be re-checked");
+        }
+
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{serverName}: Wait Pile-up alert resolved - too few active query snapshots read {Names(unread.Select(s => s.DatabaseName))} for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits on {Names(unread.Select(s => s.WaitType))} could not be re-checked");
+    }
+
+    /// <summary>
+    /// The Wait Pile-up card's requests (#10153): those of the newest judged run's collection, and those of a database that run did
+    /// not read in its own last capture (#13698). Annotation only: a failed read is logged, counted on the #3013 surface and ends the
+    /// list with what is read, null when nothing is.
     /// </summary>
     private async Task<IReadOnlyList<WaitPileupRequest>?> ReadWaitPileupRequestsAsync(
         string key, string serverName, WaitPileupReading reading, IReadOnlyList<WaitPileupEvaluator.Finding> findings, CancellationToken ct)
     {
-        /* A finding needs requests in every judged run, the newest included, so the newest run always has its collection here. */
+        /* A finding needs requests in every judged run, the newest included, so the newest run has its collection here, its own or its record. */
         if (reading.NewestCollectionTime is not { } collectionTime)
         {
             return null;
         }
 
+        IReadOnlyList<WaitPileupRequest>? requests = null;
         var requestClock = Stopwatch.StartNew();
         try
         {
-            return await _readAdapter.GetWaitPileupRequestsAsync(
-                key, collectionTime, findings.Select(f => f.WaitType).ToList(), _settings.ExcludedDatabases, WaitPileupEvaluator.DetailMaxRows, ct);
+            var waitTypes = findings.Select(f => f.WaitType).ToList();
+            requests = await _readAdapter.GetWaitPileupRequestsAsync(
+                key, collectionTime, waitTypes, _settings.ExcludedDatabases, WaitPileupEvaluator.DetailMaxRows, ct);
+            requestClock.Restart();
+
+            /* An older capture gives only the database and wait type pairs that were counted from it (#13775). */
+            foreach (var capture in reading.LastCaptures
+                .SelectMany(c => c.WaitTypes
+                    .Where(w => waitTypes.Contains(w, StringComparer.OrdinalIgnoreCase))
+                    .Select(w => (c.CollectionTime, Pair: new WaitPileupPair(w, c.DatabaseName))))
+                .GroupBy(c => c.CollectionTime, c => c.Pair))
+            {
+                var earlier = await _readAdapter.GetWaitPileupCaptureRequestsAsync(
+                    key, capture.Key, capture.ToList(), WaitPileupEvaluator.DetailMaxRows, ct);
+                requestClock.Restart();
+                requests = [.. requests, .. earlier];
+            }
+
+            return requests;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -408,10 +467,10 @@ public sealed partial class AlertEngine
         }
         catch (Exception ex)
         {
-            _logger?.LogWarning("Could not read the requests for the Wait Pile-up card on {Server} after {ElapsedMs} ms - the alert fires without them: {Message}",
+            _logger?.LogWarning("Could not read all requests for the Wait Pile-up card on {Server} after {ElapsedMs} ms - the alert fires without them: {Message}",
                 serverName, requestClock.ElapsedMilliseconds, ex.Message);
             _readFailures?.RecordReadFailure(key, "wait pile-up requests", requestClock.ElapsedMilliseconds);
-            return null;
+            return requests;
         }
     }
 
@@ -447,10 +506,15 @@ public sealed partial class AlertEngine
             var reading = AttentionEvaluator.Read(window, now);
             if (reading is null)
             {
+                /* #13784: a clear that already waits for an unread database keeps its own limit when the runs stop too. */
+                var overdue = _eventClearDueSince.ContainsKey((key, AttentionEvaluator.MetricName))
+                    ? JudgeEventClear(key, AttentionEvaluator.MetricName, [AttentionWindowSql.CollectorName], now, "client timeouts", _ => true, _ => true).Reason
+                    : null;
                 if (_activeAttentionAlert.TryGetValue(key, out var standing) && standing
                     && _lastAttentionEvaluation.TryGetValue(key, out var lastEvaluated)
-                    && now - lastEvaluated >= TimeSpan.FromMinutes(AttentionEvaluator.StaleIncidentMinutes))
+                    && (now - lastEvaluated >= TimeSpan.FromMinutes(AttentionEvaluator.StaleIncidentMinutes) || overdue is not null))
                 {
+                    ForgetEventAlert(key, AttentionEvaluator.MetricName);
                     /* The collector was disabled, slowed past the window, or keeps failing while the alert stood, so no
                        reading can ever clear it. It resolves through the normal resolve path with the reason in the text. */
                     _activeAttentionAlert[key] = false;
@@ -461,8 +525,9 @@ public sealed partial class AlertEngine
                         await NotifyResolutionAsync(new AlertResolution(
                             key, serverName, AttentionEvaluator.MetricName,
                             EscalationSeed.ClientTimeoutsClearedTitle,
-                            string.Create(CultureInfo.InvariantCulture,
-                                $"{serverName}: Client Timeouts alert resolved - no fresh attention collector runs for {AttentionEvaluator.StaleIncidentMinutes} minutes, so the rate could not be re-checked (the attention collector may be disabled, slow or failing)")), ct);
+                            overdue is not null ? $"{serverName}: Client Timeouts alert resolved - {overdue}" : string.Create(CultureInfo.InvariantCulture,
+                                $"{serverName}: Client Timeouts alert resolved - no fresh attention collector runs for {AttentionEvaluator.StaleIncidentMinutes} minutes, so the rate could not be re-checked (the attention collector may be disabled, slow or failing)"),
+                            NotRechecked: true), ct);
                         readClock.Restart();
                     }
                 }
@@ -499,18 +564,19 @@ public sealed partial class AlertEngine
                else the fire is a digest row. */
             var attentionMuteSeen = false;
             AlertHold? attentionWindowHold = null;
+            MuteJudgment JudgeGroup(string? database, string? app) => JudgeMute(new AlertMuteContext
+            {
+                ServerName = serverName,
+                ServerId = serverId,
+                MetricName = AttentionEvaluator.MetricName,
+                DatabaseName = database,
+                ClientAppName = app,
+            });
             var finding = AttentionEvaluator.Evaluate(
                 reading, warningFloor, criticalFloor,
                 (database, app) =>
                 {
-                    var groupJudgment = JudgeMute(new AlertMuteContext
-                    {
-                        ServerName = serverName,
-                        ServerId = serverId,
-                        MetricName = AttentionEvaluator.MetricName,
-                        DatabaseName = database,
-                        ClientAppName = app,
-                    });
+                    var groupJudgment = JudgeGroup(database, app);
                     attentionMuteSeen |= groupJudgment.Muted;
                     attentionWindowHold ??= groupJudgment.Hold;
                     return groupJudgment.Silenced;
@@ -527,6 +593,14 @@ public sealed partial class AlertEngine
             if (finding is not null)
             {
                 _activeAttentionAlert[key] = true;
+                _attentionStandingRate[key] = finding.RatePerMinute;
+
+                /* #13784: the judged samples of the covered span, each group at its own newest run. */
+                EventAlertStands(key, AttentionEvaluator.MetricName, AttentionEvaluator.JudgedSamples(window, reading)
+                    .GroupBy(g => (g.DatabaseName, g.ClientAppName))
+                    .Select(g => new AlertEventSource(
+                        string.IsNullOrEmpty(g.Key.DatabaseName) ? [] : [g.Key.DatabaseName],
+                        g.Sum(x => x.Samples), g.Max(x => x.CollectionTime), g.Max(x => x.CollectionTime), ClientApp: g.Key.ClientAppName)), now);
 
                 /* The rate is a rolling reading, so a cooldown-elapsed re-ask against an unrefreshed store hands back the same
                    newest run: a fire waits for a run newer than the one last fired on (Runnable Queue's guard).
@@ -601,6 +675,16 @@ public sealed partial class AlertEngine
             }
             else if (_activeAttentionAlert.TryGetValue(key, out var wasActive) && wasActive)
             {
+                var clear = JudgeEventClear(key, AttentionEvaluator.MetricName, [AttentionWindowSql.CollectorName], now, "client timeouts",
+                    s => !JudgeGroup(s.Databases.Count == 0 ? null : s.Databases[0], s.ClientApp).Silenced,
+                    _ => _attentionStandingRate.GetValueOrDefault(key) >= warningFloor);
+                if (clear.StaysOpen)
+                {
+                    _checkFailures.Succeeded((key, "client timeouts"));
+                    return;
+                }
+
+                ForgetEventAlert(key, AttentionEvaluator.MetricName);
                 _activeAttentionAlert[key] = false;
                 _attentionEscalation.Close(key);
                 if (!suppressed)
@@ -608,8 +692,11 @@ public sealed partial class AlertEngine
                     await NotifyResolutionAsync(new AlertResolution(
                         key, serverName, AttentionEvaluator.MetricName,
                         EscalationSeed.ClientTimeoutsClearedTitle,
-                        string.Create(CultureInfo.InvariantCulture,
-                            $"{serverName}: Client timeouts over the last {reading.CoveredMinutes:N0} minutes are back below threshold")), ct);
+                        clear.Reason is { } unread
+                            ? $"{serverName}: Client Timeouts alert resolved - {unread}"
+                            : string.Create(CultureInfo.InvariantCulture,
+                                $"{serverName}: Client timeouts over the last {reading.CoveredMinutes:N0} minutes are back below threshold"),
+                        NotRechecked: clear.Reason is not null), ct);
                     readClock.Restart();
                 }
             }

@@ -152,6 +152,12 @@ public sealed class DarlingWorkerTests
         excludedChanged.ExcludedDatabases = new List<string> { "tempdb", "reporting" };
         Assert.False(DarlingWorker.ServerDefinitionEquals(original, excludedChanged), "an excluded-databases change must reconnect");
 
+        var databaseCaseChanged = SampleServer();
+        original.Database = "Orders";
+        databaseCaseChanged.Database = "orders";
+        Assert.False(DarlingWorker.ServerDefinitionEquals(original, databaseCaseChanged), "a changed case of the database can name another database (#13444)");
+        original.Database = SampleServer().Database;
+
         var portChanged = SampleServer();
         portChanged.Port = 5433;
         Assert.False(DarlingWorker.ServerDefinitionEquals(original, portChanged), "a port-only change must reconnect: the connection is built from it");
@@ -189,6 +195,23 @@ public sealed class DarlingWorkerTests
         var blank = SampleServer();
         blank.AzureResourceId = "  ";
         Assert.True(DarlingWorker.ServerDefinitionEquals(none, blank), "a blank id is no id");
+    }
+
+    /// <summary>#12875: the Patroni addresses reach the collector target only at connect, so an edit reconnects.</summary>
+    [Fact]
+    public void ServerDefinitionEquals_PatroniUrlsDelta_IsNotEqual_SoReconnects()
+    {
+        var none = SampleServer();
+        var withA = SampleServer();
+        withA.PatroniUrls = "https://pg1:8008";
+        var withB = SampleServer();
+        withB.PatroniUrls = "https://pg2:8008";
+        var spaced = SampleServer();
+        spaced.PatroniUrls = " https://pg1:8008 ";
+
+        Assert.False(DarlingWorker.ServerDefinitionEquals(none, withA), "setting the addresses must reconnect");
+        Assert.False(DarlingWorker.ServerDefinitionEquals(withA, withB), "changing the addresses must reconnect");
+        Assert.True(DarlingWorker.ServerDefinitionEquals(withA, spaced), "stray spaces are not a change");
     }
 
     /// <summary>

@@ -61,7 +61,7 @@ public sealed class FinOpsDisplayDetailsBehaviourTests
     public void TheVerdictTileUsesTheSmallSize_SoUnderProvisionedIsNotBrokenBeforeItsLastLetter()
     {
         var tile = Result.Value.GetProperty("verdictTile");
-        Assert.Equal("UNDER PROVISIONED", tile[1].GetString());
+        Assert.Equal("Under provisioned", tile[1].GetString());
         Assert.Contains("small", tile[0].GetString());
     }
 
@@ -84,11 +84,24 @@ public sealed class FinOpsDisplayDetailsBehaviourTests
     {
         var run = Result.Value;
         var headers = run.GetProperty("dbSizeHeaders").EnumerateArray().Select(e => e.GetString()).ToArray();
-        Assert.Contains("Free", headers);
+        Assert.Contains("Free Space", headers);
         Assert.DoesNotContain("Free MB", headers);
         var cells = run.GetProperty("maxSizeCells").EnumerateArray().Select(e => e.GetString()).ToArray();
         Assert.Contains("2.0 TB", cells);
         Assert.DoesNotContain("2,048.0 GB", cells);
+    }
+
+    /// <summary>#13309: a drive with no database files shows its free space and no size or percent. A failed read of the drives keeps the files.</summary>
+    [Fact]
+    public void ADriveWithNoDatabaseFiles_ShowsFreeSpaceAndNoSize_AndAServerWithNoneShowsNoSection()
+    {
+        var run = Result.Value;
+        Assert.False(run.GetProperty("drivesHeadingWhenNone").GetBoolean());
+        var drives = run.GetProperty("drives").EnumerateArray().Select(r => r.EnumerateArray().Select(c => c.GetString()).ToArray()).ToArray();
+        Assert.Equal(2, drives.Length);
+        Assert.All(drives, d => Assert.Equal((3, "Not reported"), (d.Length, d[2])));
+        Assert.Equal(new[] { "0 MB", "2.0 GB" }, drives.Select(d => d[1]));
+        Assert.All(run.GetProperty("failedDrives").EnumerateArray(), e => Assert.True(e.GetBoolean()));
     }
 
     [Fact]

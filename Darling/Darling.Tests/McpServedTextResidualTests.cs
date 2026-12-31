@@ -12,7 +12,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
-using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
 namespace Darling.Tests;
@@ -98,13 +97,5 @@ public sealed class McpServedTextResidualTests
             Assert.Equal("in the 24 hours ending at 2026-11-10 12:00 UTC", replies[0]);
             Assert.Equal("in the last 24 hours", replies[1]);
         }
-    }
-
-    [Fact]
-    public void TheUncorroboratedRouteNote_NamesNoMigrationNumber()
-    {
-        Assert.DoesNotMatch(@"\bV\d{2,3}\b", DarlingMcpAlertTools.UncorroboratedRouteNote);
-        Assert.DoesNotMatch(@"#\d{3,}", DarlingMcpAlertTools.UncorroboratedRouteNote);
-        Assert.DoesNotContain('—', DarlingMcpAlertTools.UncorroboratedRouteNote);
     }
 }

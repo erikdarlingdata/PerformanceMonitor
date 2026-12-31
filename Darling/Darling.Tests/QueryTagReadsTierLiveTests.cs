@@ -48,7 +48,7 @@ public sealed class QueryTagReadsTierLiveTests
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task TagAsync(NpgsqlConnection connection, int serverId, string kind, string tagName, string[] keys, CancellationToken ct)
+    internal static async Task TagAsync(NpgsqlConnection connection, int serverId, string kind, string tagName, string[] keys, CancellationToken ct)
     {
         await ExecAsync(connection, "INSERT INTO config.query_tags (name) VALUES ($1)", ct, tagName);
         foreach (var key in keys)
@@ -75,7 +75,7 @@ public sealed class QueryTagReadsTierLiveTests
         Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The hourly tier needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, serverId, serverName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
         await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);

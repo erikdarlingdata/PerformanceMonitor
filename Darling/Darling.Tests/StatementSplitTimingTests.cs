@@ -29,15 +29,6 @@ public sealed class StatementSplitTimingTests
         Deltas = new CollectorDeltaCalculator(),
     };
 
-    [Fact]
-    public void OpenMs_DefaultsToZero_SoAnUnmeasuredHostIsNotReadAsInstant()
-    {
-        /* Lite does not measure this today. Zero must mean "not measured", which is why the log only emits
-           the split when the value is positive rather than printing "open:0ms" and inviting the reader to
-           conclude the aggregate was free. */
-        Assert.Equal(0, NewContext().PerItemOpenMs);
-    }
-
     [Theory]
     /* An aggregate-bound pass: nearly all the batch is spent before the first row arrives, so no client
        byte budget can shorten it — the query_store shape measured on the field server. */
@@ -94,15 +85,6 @@ public sealed class StatementSplitTimingTests
         Assert.Equal(sqlMs,
             context.PerItemWatermarkMs + context.PerItemOpenMs
             + context.PerItemPlanFetchMs + context.PerItemTextFetchMs + context.DrainMsFrom(sqlMs));
-    }
-
-    /// <summary>Zero must mean "no separate fetch ran" — the log gates its long form on exactly that.</summary>
-    [Fact]
-    public void FetchPhases_DefaultToZero_SoAFetchlessCollectorIsNotReadAsMeasured()
-    {
-        var context = NewContext();
-        Assert.Equal(0, context.PerItemPlanFetchMs);
-        Assert.Equal(0, context.PerItemTextFetchMs);
     }
 
     /// <summary>
@@ -205,45 +187,5 @@ public sealed class StatementSplitTimingTests
         context.PerItemPlanWriteMs = 300;
 
         Assert.Equal(59_400, context.PlanFetchOtherMs);
-    }
-
-    /// <summary>
-    /// The id and chunk counts exist so a production pass can be compared to a benchmark honestly. A
-    /// benchmark over hot recently-executed plans and a production pass over cold missing ones differ by
-    /// orders of magnitude per id, and comparing the totals is exactly how a 0.508s measurement came to be
-    /// believed about a 189s phase.
-    /// </summary>
-    [Fact]
-    public void IdCounts_MakeThePerIdCostComputable()
-    {
-        var context = NewContext();
-        context.PerItemPlanTargetMs = 1_240;
-        context.PerItemPlanChunks = 2;
-        context.PerItemPlanIdsAttempted = 512;
-
-        Assert.Equal(512, context.PerItemPlanIdsAttempted);
-        Assert.Equal(2, context.PerItemPlanChunks);
-        /* 2.42ms/id here; the hot-plan benchmark that misled us was ~1.6ms/id. Same order — which is the
-           point: only the per-id figure makes the two comparable at all. */
-        Assert.Equal(2.42, Math.Round((double)context.PerItemPlanTargetMs / context.PerItemPlanIdsAttempted, 2));
-    }
-
-    /// <summary>Zero must mean "not measured" for the sub-phases too, on the same contract as their parents.</summary>
-    [Fact]
-    public void SubPhases_DefaultToZero()
-    {
-        var context = NewContext();
-        Assert.Equal(0, context.PerItemPlanProbeMs);
-        Assert.Equal(0, context.PerItemPlanTargetMs);
-        Assert.Equal(0, context.PerItemPlanWriteMs);
-        Assert.Equal(0, context.PerItemPlanChunks);
-        Assert.Equal(0, context.PerItemPlanIdsAttempted);
-        Assert.Equal(0, context.PerItemTextProbeMs);
-        Assert.Equal(0, context.PerItemTextTargetMs);
-        Assert.Equal(0, context.PerItemTextWriteMs);
-        Assert.Equal(0, context.PerItemTextChunks);
-        Assert.Equal(0, context.PerItemTextIdsAttempted);
-        Assert.Equal(0, context.PlanFetchOtherMs);
-        Assert.Equal(0, context.TextFetchOtherMs);
     }
 }

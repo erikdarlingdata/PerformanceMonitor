@@ -122,7 +122,7 @@ FROM generate_series(1, $3) AS n;";
         Assert.Equal(gateCase.Expected, Reference(gateCase));
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = await MigratedConnectionAsync(scratch, ct);
         const int server = 5001;
         await RegisterServersAsync(connection, [server, ForeignServer], ct);
@@ -164,7 +164,7 @@ FROM generate_series(1, $3) AS n;";
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #9452 plan test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = await MigratedConnectionAsync(scratch, ct);
         const int server = 5001;
         var others = new[] { 5002, 5003, 5004, 5005 };
@@ -309,7 +309,7 @@ FROM generate_series(1, $3) AS n;";
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #9452 heap-only test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = await MigratedConnectionAsync(scratch, ct);
         const int server = 5001;
         const int resighted = 5;
@@ -353,7 +353,7 @@ FROM generate_series(1, $3) AS n;";
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #9452 rung test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = await MigratedConnectionAsync(scratch, ct);
 
         var index = await ReadIndexAsync(connection, ct);

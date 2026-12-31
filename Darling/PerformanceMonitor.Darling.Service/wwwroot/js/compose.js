@@ -328,7 +328,7 @@ export async function renderComposedInto(body, panelSpec, scope, opts = {}) {
     /* The run endpoint's partial-window notice (#1665, #4953): a caveat that the panel did not cover the whole
        requested window. The chosen tier's retention could not cover it, OR the panel's own data starts after
        the window does, OR the row cap truncated the result. Good data, honestly caveated, above the chart.
-       No notice means the window was served whole. */
+       No notice means no gap. */
     /* #7668: the validator's warnings for this panel (a /sec perfmon counter charted as its running total), the same sentences a save shows (#7565). They
        are advice about the definition, drawn as a note on the panel; the stored definition is never changed. A panel with none draws nothing extra. */
     for (const warning of savedViewWarnings(data).reverse()) nodes.unshift(noticeStrip(warning));
@@ -516,6 +516,8 @@ export function renderComposedResult(result, panelSpec, opts = {}) {
           /* #7488: a kb / mb / gb / tb measure picks its ticks in the unit its labels step up to; any other unit is ignored by the chart. */
           sizeUnit: unit,
           mode: panelSpec.viz,
+          /* #13897: the reply's bucket sizes a stacked bar. A line or area judges its gaps by the rows' own steps. */
+          bucketMs: panelSpec.viz === "stacked-bar" && result.bucket_minutes > 0 ? result.bucket_minutes * 60000 : null,
           thresholds,
           annotations: annotationLayers(result.annotations, opts.annotationMeta),
           onSelect,
@@ -559,7 +561,9 @@ export function renderComposedResult(result, panelSpec, opts = {}) {
       nodes.push(renderBarChart({ items: rankedItems(rows, groupDims), formatValue: fmt, unit: axisUnit(unit), thresholds, onSelect, widthKey: widthId }));
       break;
     case "pie":
-      nodes.push(renderPieChart({ items: rankedItems(rows, groupDims), formatValue: fmt, onSelect }));
+      /* #13995: the server caps topN at 1000, and says additive:false when the values do not add up. */
+      nodes.push(renderPieChart({ items: rankedItems(rows, groupDims), formatValue: fmt, onSelect,
+        topN: Number(panelSpec.topN) > 0 ? Math.min(Number(panelSpec.topN), 1000) : null, additive: result.additive !== false }));
       break;
     case "scatter": {
       /* Two-measure scatter (#1606): x = the primary (ranked) value, y = the overlay's value2, one point
@@ -587,6 +591,10 @@ export function renderComposedResult(result, panelSpec, opts = {}) {
     default:
       nodes.push(renderComposedTable(rows, unit, panelSpec, opts.scope, opts.panelSlot));
       break;
+  }
+
+  if (typeof result.partial_bucket_note === "string" && result.partial_bucket_note) {
+    nodes.push(el("div", { class: "chart-note", text: result.partial_bucket_note }));
   }
 
   const partial = partialFleetNote(groupDims);

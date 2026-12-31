@@ -48,12 +48,18 @@ INSERT INTO config_mute_rules
      query_text_pattern, wait_type_pattern, job_name_pattern, server_id, client_app_pattern, external_source, starts_at_utc)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
 
+    /// <summary>The id an edit stores: an id-keyed rule whose server name changed takes the id of the server with the new name, or none.
+    /// Any other edit keeps the id the caller sent. The unqualified columns are the row before the edit.</summary>
+    private const string EditedServerIdSql = "CASE WHEN server_id IS NULL OR lower(server_name) IS NOT DISTINCT FROM lower($4) THEN $10 "
+        + "ELSE (SELECT (" + MuteRuleServerId.ByNameSql + ") FROM (SELECT $4::text AS name) AS n) END";
+
+    /// <summary>The edit's write. It leaves <c>enabled</c> out: only <see cref="MuteRuleSetEnabledSql"/> writes it.</summary>
     public const string MuteRuleUpdateSql = @"
 UPDATE config_mute_rules SET
-    enabled = $2, expires_at_utc = $3, reason = $4,
-    server_name = $5, metric_name = $6, database_pattern = $7,
-    query_text_pattern = $8, wait_type_pattern = $9, job_name_pattern = $10, server_id = $11, client_app_pattern = $12,
-    external_source = $13, starts_at_utc = $14
+    expires_at_utc = $2, reason = $3,
+    server_name = $4, metric_name = $5, database_pattern = $6,
+    query_text_pattern = $7, wait_type_pattern = $8, job_name_pattern = $9, server_id = " + EditedServerIdSql + @", client_app_pattern = $11,
+    external_source = $12, starts_at_utc = $13
 WHERE id = $1";
 
     /// <summary>The store version that added the recurring schedule columns on <c>config_mute_rules</c> (V231, #7040). A store below it
@@ -79,11 +85,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
 
     public const string MuteRuleUpdateWithRecurrenceSql = @"
 UPDATE config_mute_rules SET
-    enabled = $2, expires_at_utc = $3, reason = $4,
-    server_name = $5, metric_name = $6, database_pattern = $7,
-    query_text_pattern = $8, wait_type_pattern = $9, job_name_pattern = $10, server_id = $11, client_app_pattern = $12,
-    external_source = $13, starts_at_utc = $14,
-    recur_days = $15, recur_start_time = $16, recur_end_time = $17, recur_time_zone = $18
+    expires_at_utc = $2, reason = $3,
+    server_name = $4, metric_name = $5, database_pattern = $6,
+    query_text_pattern = $7, wait_type_pattern = $8, job_name_pattern = $9, server_id = " + EditedServerIdSql + @", client_app_pattern = $11,
+    external_source = $12, starts_at_utc = $13,
+    recur_days = $14, recur_start_time = $15, recur_end_time = $16, recur_time_zone = $17
 WHERE id = $1";
 
     /// <summary>The store version that added the rule's action on <c>config_mute_rules</c> (V236, #7083). A store below it has no action column,
@@ -109,11 +115,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
 
     public const string MuteRuleUpdateWithActionSql = @"
 UPDATE config_mute_rules SET
-    enabled = $2, expires_at_utc = $3, reason = $4,
-    server_name = $5, metric_name = $6, database_pattern = $7,
-    query_text_pattern = $8, wait_type_pattern = $9, job_name_pattern = $10, server_id = $11, client_app_pattern = $12,
-    external_source = $13, starts_at_utc = $14,
-    recur_days = $15, recur_start_time = $16, recur_end_time = $17, recur_time_zone = $18, action = $19
+    expires_at_utc = $2, reason = $3,
+    server_name = $4, metric_name = $5, database_pattern = $6,
+    query_text_pattern = $7, wait_type_pattern = $8, job_name_pattern = $9, server_id = " + EditedServerIdSql + @", client_app_pattern = $11,
+    external_source = $12, starts_at_utc = $13,
+    recur_days = $14, recur_start_time = $15, recur_end_time = $16, recur_time_zone = $17, action = $18
 WHERE id = $1";
 
     public const string MuteRuleSetEnabledSql = "UPDATE config_mute_rules SET enabled = $2 WHERE id = $1";
@@ -470,7 +476,6 @@ WHERE id = $1";
         await using var command = _dataSource.CreateCommand(hasAction ? MuteRuleUpdateWithActionSql : hasRecurrence ? MuteRuleUpdateWithRecurrenceSql : MuteRuleUpdateSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = rule.Id });
-        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = rule.Enabled });
         AddNullableTimestamp(command, rule.ExpiresAtUtc);
         AddNullableText(command, rule.Reason);
         AddNullableText(command, rule.ServerName);

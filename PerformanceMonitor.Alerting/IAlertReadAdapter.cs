@@ -66,6 +66,12 @@ public interface IAlertReadAdapter
         string serverKey, int lookbackMinutes, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// What each of <paramref name="collectors"/> last read on the server (#13784), from the record its runs keep in this process, so it costs
+    /// no store read. A collector that has not run since the start has no newest run.
+    /// </summary>
+    IReadOnlyList<CollectorReads> GetCollectorReads(string serverKey, IReadOnlyList<string> collectors);
+
+    /// <summary>
     /// Client Timeouts read (#5640) over <c>attention_events</c> and the collection log. Returns successful
     /// <c>attention</c> run times (a quiet run writes no event row), <c>count</c> rows (exact totals), <c>sample</c>
     /// rows (detail only) and top 5 statements, databases and apps. Returns <see cref="AttentionWindow.Empty"/>, never
@@ -106,6 +112,25 @@ public interface IAlertReadAdapter
         IReadOnlyList<string> excludedDatabases,
         LongRunningQueryExclusions exclusions,
         bool orderByCpu = false,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// What the last captures of an open Long-Running Query alert showed (#13779): the sessions <see cref="GetLongRunningQueriesAsync"/> would
+    /// return if a capture had no age limit, from captures at or after <paramref name="openSince"/>, and the successful runs before
+    /// <paramref name="now"/>. Asked only when an alert is open and that read is empty.
+    /// </summary>
+    Task<LongRunningQueryLastCaptures> GetLongRunningQueryLastCapturesAsync(
+        string serverKey,
+        DateTime openSince,
+        DateTime now,
+        int thresholdMinutes,
+        bool excludeSpServerDiagnostics,
+        bool excludeWaitFor,
+        bool excludeBackups,
+        bool excludeMiscWaits,
+        bool excludeCdc,
+        IReadOnlyList<string> excludedDatabases,
+        LongRunningQueryExclusions exclusions,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -194,6 +219,13 @@ public interface IAlertReadAdapter
         string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// The default trace's severity 19 errors (#14009) first stored at or after <paramref name="collectedSinceUtc"/>. A read of its own, so
+    /// its failure cannot hold back an error of <see cref="GetSevereErrorsAsync"/>.
+    /// </summary>
+    Task<List<SevereErrorEventInfo>> GetSevereTraceErrorsAsync(
+        string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Wait Pile-up read (#10153): successful <c>query_snapshots</c> run times (an idle run writes no row) and waiting
     /// rows counted per time, wait type and database, without the monitor's sessions. Counts start at
     /// <see cref="WaitPileupEvaluator.CountsFloor"/>, none when null. Returns <see cref="WaitPileupWindow.Empty"/>,
@@ -210,4 +242,11 @@ public interface IAlertReadAdapter
     Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
         string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The same rows (#13775) for only the wait type and database <paramref name="pairs"/> of an older collection, filtered
+    /// inside the read so the cap counts no other database.
+    /// </summary>
+    Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupCaptureRequestsAsync(
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<WaitPileupPair> pairs, int maxRows, CancellationToken cancellationToken = default);
 }

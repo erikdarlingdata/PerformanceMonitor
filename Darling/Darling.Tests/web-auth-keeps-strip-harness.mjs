@@ -180,7 +180,7 @@ try {
       answer = (p) => (p === "/api/session" ? ok({ can_edit: true }) : p === "/api/admin/servers" ? ok({ servers: [] }) : EXPIRED);
       await renderKnownPatterns(main);
       await settle();
-      return report("No known patterns are recorded.");
+      return report("No known patterns yet.");
     },
     /* The Recommendations tab of a server page: its findings read answers 401. The body it was filling is left as it was. */
     recommendations: async () => {

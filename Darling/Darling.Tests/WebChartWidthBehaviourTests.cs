@@ -33,7 +33,16 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebChartWidthBehaviourTests
 {
+    /* Every test reads the same output, so the harness runs once. Null when Node is not installed. */
+    private static readonly Lazy<JsonElement?> Output = new(RunHarness);
+
     private static JsonElement Run()
+    {
+        Assert.SkipWhen(Output.Value is null, "Node is not installed, so the shipped chart script cannot be run.");
+        return Output.Value!.Value;
+    }
+
+    private static JsonElement? RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         // The labels are local wall-clock times: pin the zone so a run does not depend on the machine's (the harness sets
@@ -49,8 +58,7 @@ public sealed class WebChartWidthBehaviourTests
         }
         catch (Win32Exception)
         {
-            Assert.Skip("Node is not installed, so the shipped chart script cannot be run.");
-            return default;
+            return null;
         }
 
         using (proc)

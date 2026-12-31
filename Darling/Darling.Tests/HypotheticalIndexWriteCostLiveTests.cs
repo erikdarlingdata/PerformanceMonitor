@@ -30,6 +30,28 @@ public sealed class HypotheticalIndexWriteCostLiveTests
     private const int ServerId = 912330;
     private const string ServerName = "idxwrite-srv";
 
+    /* #13643: the composed statement, run against a real server, indexes the table and columns as they are spelled. */
+    [Fact]
+    public async Task TheComposedStatement_IndexesTheTableSpelledAsAsked()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the composed statement live test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "CREATE TABLE public.\"Orders\" (\"order\" int, \"Amount\" int); CREATE TABLE public.orders (\"order\" int, amount int)");
+
+        var request = new HypotheticalIndexRequest("1", "public", "Orders", ["order", "Amount"], null);
+        await DarlingMcpTestData.ExecAsync(connection, ct, request.BuildCreateIndexStatement());
+
+        await using var command = new NpgsqlCommand(
+            "SELECT string_agg(tablename, ',') FROM pg_indexes WHERE schemaname = 'public'", connection);
+        Assert.Equal("Orders", await command.ExecuteScalarAsync(ct));
+    }
+
     [Fact]
     public async Task TheWriteCostNote_ReportsEachSeededCounterOnItsOwn_AndNullsForATableWithNoSamples()
     {

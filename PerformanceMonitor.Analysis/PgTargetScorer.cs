@@ -19,8 +19,7 @@ namespace PerformanceMonitor.Analysis;
 /// <para>Bars inherit the SQL Server scorer's method, not its numbers (#3605). Every numeric bar in a <c>PgTargetScorer*.cs</c>
 /// partial carries, within the six lines above it, a lineage marker: <c>measured</c> (pNN over N days x M servers, dated),
 /// <c>engine-defined</c> (the engine line, named), or <c>unmeasured</c> ("chosen, not measured, calibrate against &lt;table&gt;
-/// before the next release", with <c>threshold_lineage = 0</c>). <c>PgTargetThresholdLineageTests</c> scans for a bar without
-/// one. No bar reuses a SQL Server constant by value, and no gate is an absolute-ms total: gates scale with <c>hours_back</c>.</para>
+/// before the next release", with <c>threshold_lineage = 0</c>). No bar reuses a SQL Server constant by value, and no gate is an absolute-ms total: gates scale with <c>hours_back</c>.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {

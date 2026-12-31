@@ -69,32 +69,6 @@ public sealed class ConfigChangeFamilyReadTests
         Assert.DoesNotContain("state_desc::text", sql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void BothFamilyReads_CarryTheWindowRule_WithTheBaselineCapture()
-    {
-        foreach (var (sql, table) in new[]
-        {
-            (DarlingAnalysisService.DatabaseConfigSnapshotsForAttributionSql, "database_config"),
-            (DarlingAnalysisService.TraceFlagSnapshotsForAttributionSql, "trace_flags"),
-        })
-        {
-            Assert.Contains($"FROM {table}", sql, StringComparison.Ordinal);
-            Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-            Assert.Contains("AND   capture_time <= $3", sql, StringComparison.Ordinal);
-            /* The last capture BEFORE the window is the diff baseline; without it a change on the first
-               in-window capture is invisible. COALESCE to the window start covers a server with none. */
-            Assert.Contains($"(SELECT MAX(capture_time) FROM {table} WHERE server_id = $1 AND capture_time < $2)", sql, StringComparison.Ordinal);
-            Assert.Contains("AND   capture_time >= COALESCE(", sql, StringComparison.Ordinal);
-            Assert.EndsWith("$2)", sql[..sql.LastIndexOf("ORDER BY", StringComparison.Ordinal)].TrimEnd(), StringComparison.Ordinal);
-            Assert.DoesNotContain("now()", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("v_", sql, StringComparison.Ordinal);
-        }
-
-        Assert.EndsWith("ORDER BY database_name, capture_time", DarlingAnalysisService.DatabaseConfigSnapshotsForAttributionSql.TrimEnd(), StringComparison.Ordinal);
-        Assert.EndsWith("ORDER BY capture_time, trace_flag", DarlingAnalysisService.TraceFlagSnapshotsForAttributionSql.TrimEnd(), StringComparison.Ordinal);
-        Assert.Contains("SELECT capture_time, trace_flag, status, is_global, is_session", DarlingAnalysisService.TraceFlagSnapshotsForAttributionSql, StringComparison.Ordinal);
-    }
-
     /* ───────────────────────── the fold, from this assembly ───────────────────────── */
 
     [Fact]

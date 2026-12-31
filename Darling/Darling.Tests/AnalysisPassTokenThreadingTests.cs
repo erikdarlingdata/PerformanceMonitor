@@ -76,7 +76,6 @@ public sealed class AnalysisPassTokenThreadingTests
     private static readonly Dictionary<string, string> s_exempt = new(StringComparer.Ordinal)
     {
         ["GetStoryPathsAsync"] = "read-back: the analysis page hold's wider-path seed (#8012), no pass to abandon",
-        ["GetMutedStoriesAsync"] = "read-back: the viewer's mute registry read, no pass to abandon",
         ["MuteStoryAsync"] = "off-pass write: the MCP/viewer mute verb, no pass to abandon",
         ["UnmuteStoryAsync"] = "off-pass write: the viewer's unmute verb, no pass to abandon",
         ["CleanupOldFindingsAsync"] = "off-pass write: the worker's retention sweep, its own lifetime",

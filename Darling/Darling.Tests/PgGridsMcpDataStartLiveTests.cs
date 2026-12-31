@@ -177,10 +177,9 @@ VALUES ($1, $2, $3, $4, 'work_mem', $5, NULL, 'Resource Usage / Memory', 'user',
 
             if (tool == "get_pg_wait_stats")
             {
-                /* The read's empty answer is "unavailable", which stays bare. */
+                /* The range ends before the server was added, so the answer says that nothing watched it (#13734). */
                 Assert.Equal("unavailable", root.GetProperty("status").GetString());
-                Assert.False(root.TryGetProperty("hints", out _));
-                return;
+                Assert.Equal("not_watched", root.GetProperty("hints").GetProperty("window_state").GetString());
             }
 
             var hints = root.GetProperty("hints");

@@ -82,7 +82,7 @@ internal static class AddServerCommand
 
     /// <summary>One server a run added or updated (#9640), as the run reports it: the MCP <c>add_servers</c> tool answers with these rows.</summary>
     /// <remarks>#9780: <paramref name="UnreadKeys"/> are the keys of the entry the parse did not read, so the answer names them beside the row.</remarks>
-    internal sealed record Saved(string DisplayName, string Host, string? Database, bool Updated, IReadOnlyList<UnreadServerKey>? UnreadKeys = null);
+    internal sealed record Saved(string DisplayName, string Host, string? Database, bool Updated, IReadOnlyList<UnreadServerKey>? UnreadKeys = null, int EngineEdition = 0);
 
     /// <summary>The rows a run saved, with the path of the server list it wrote them to.</summary>
     internal sealed class SaveLog : List<Saved>
@@ -754,7 +754,7 @@ internal static class AddServerCommand
                 return ExitRefused;
             }
 
-            saved.Add(new Saved(server.DisplayName, server.ServerName, server.DatabaseName, exists, entry.UnreadKeys));
+            saved.Add(new Saved(server.DisplayName, server.ServerName, server.DatabaseName, exists, entry.UnreadKeys, server.TestedEngineEdition));
         }
 
         /* The manager reports a failed write of the host record instead of throwing, and the run would then say Added. */

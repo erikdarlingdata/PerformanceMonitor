@@ -147,6 +147,7 @@ DECLARE
    v_reference_main boolean;
    v_reference_remediation boolean;
    v_reference_hypothetical boolean;
+   v_reference_pgbouncer boolean;
    v_held boolean;
    v_moved boolean;
 BEGIN
@@ -164,11 +165,14 @@ BEGIN
    -- yet (a script run before the service migrated it): the value is then NULL and these checks do nothing.
    v_reference_hypothetical := COALESCE(left((to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password'), 4) = 'env:' OR left((to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password'), 5) = 'file:', false);
 
+   -- #12844: the PgBouncer password, read through to_jsonb for the same reason.
+   v_reference_pgbouncer := COALESCE(left((to_jsonb(NEW) ->> 'pgbouncer_encrypted_password'), 4) = 'env:' OR left((to_jsonb(NEW) ->> 'pgbouncer_encrypted_password'), 5) = 'file:', false);
+
    IF TG_OP = 'INSERT' THEN
       -- A new row never holds a reference. The one pass: an upsert's proposed row for a server whose stored value is
       -- already that exact reference (the row is locked, so it cannot go away before the write), which then meets the
       -- UPDATE rules below. A role that cannot read or lock the row (viewer, mcp) gets the refusal.
-      IF v_reference_main OR v_reference_remediation OR v_reference_hypothetical THEN
+      IF v_reference_main OR v_reference_remediation OR v_reference_hypothetical OR v_reference_pgbouncer THEN
          v_held := false;
          BEGIN
             PERFORM 1
@@ -177,6 +181,7 @@ BEGIN
               AND (NOT v_reference_main OR s.encrypted_password = NEW.encrypted_password)
               AND (NOT v_reference_remediation OR s.remediation_encrypted_password = NEW.remediation_encrypted_password)
               AND (NOT v_reference_hypothetical OR (to_jsonb(s) ->> 'hypothetical_index_encrypted_password') = (to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password'))
+              AND (NOT v_reference_pgbouncer OR (to_jsonb(s) ->> 'pgbouncer_encrypted_password') = (to_jsonb(NEW) ->> 'pgbouncer_encrypted_password'))
             FOR UPDATE OF s;
             v_held := FOUND;
          EXCEPTION WHEN insufficient_privilege THEN
@@ -194,7 +199,8 @@ BEGIN
    -- An update never sets a reference.
    IF (v_reference_main AND NEW.encrypted_password IS DISTINCT FROM OLD.encrypted_password)
       OR (v_reference_remediation AND NEW.remediation_encrypted_password IS DISTINCT FROM OLD.remediation_encrypted_password)
-      OR (v_reference_hypothetical AND (to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password') IS DISTINCT FROM (to_jsonb(OLD) ->> 'hypothetical_index_encrypted_password')) THEN
+      OR (v_reference_hypothetical AND (to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password') IS DISTINCT FROM (to_jsonb(OLD) ->> 'hypothetical_index_encrypted_password'))
+      OR (v_reference_pgbouncer AND (to_jsonb(NEW) ->> 'pgbouncer_encrypted_password') IS DISTINCT FROM (to_jsonb(OLD) ->> 'pgbouncer_encrypted_password')) THEN
       RAISE EXCEPTION '%', 'Enter the password itself. References (env: or file:) can only be set in the configuration file.' USING ERRCODE = 'PW001';
    END IF;
 
@@ -224,7 +230,19 @@ BEGIN
       OR (COALESCE((to_jsonb(OLD) ->> 'hypothetical_index_encrypted_password'), '') <> ''
        AND (to_jsonb(NEW) ->> 'hypothetical_index_encrypted_password') IS NOT DISTINCT FROM (to_jsonb(OLD) ->> 'hypothetical_index_encrypted_password')
        AND (v_moved OR (to_jsonb(NEW) ->> 'hypothetical_index_username') IS DISTINCT FROM (to_jsonb(OLD) ->> 'hypothetical_index_username'))) THEN
-      RAISE EXCEPTION '%', 'This server has a remediation or hypothetical-index login stored. Change how it is reached on the service host, in the configuration file or with --add-server.' USING ERRCODE = 'PW003';
+      RAISE EXCEPTION '%', 'This server has a remediation, hypothetical-index or PgBouncer login stored. Change how it is reached on the service host, in the configuration file or with --add-server.' USING ERRCODE = 'PW003';
+   END IF;
+
+   -- A kept PgBouncer password (#12844) goes only where it was saved for: the addresses, the login, the TLS mode (the entry's
+   -- when PgBouncer's is blank) and the certificate trust. The main host is not one of them.
+   IF COALESCE((to_jsonb(OLD) ->> 'pgbouncer_encrypted_password'), '') <> ''
+      AND (to_jsonb(NEW) ->> 'pgbouncer_encrypted_password') IS NOT DISTINCT FROM (to_jsonb(OLD) ->> 'pgbouncer_encrypted_password')
+      AND ((to_jsonb(NEW) ->> 'pgbouncer_addresses') IS DISTINCT FROM (to_jsonb(OLD) ->> 'pgbouncer_addresses')
+        OR (to_jsonb(NEW) ->> 'pgbouncer_username') IS DISTINCT FROM (to_jsonb(OLD) ->> 'pgbouncer_username')
+        OR lower(to_jsonb(NEW) ->> 'pgbouncer_encrypt_mode') IS DISTINCT FROM lower(to_jsonb(OLD) ->> 'pgbouncer_encrypt_mode')
+        OR (COALESCE(btrim(to_jsonb(NEW) ->> 'pgbouncer_encrypt_mode'), '') = '' AND lower(NEW.encrypt_mode) IS DISTINCT FROM lower(OLD.encrypt_mode))
+        OR NEW.trust_server_certificate IS DISTINCT FROM OLD.trust_server_certificate) THEN
+      RAISE EXCEPTION '%', 'This server has a remediation, hypothetical-index or PgBouncer login stored. Change how it is reached on the service host, in the configuration file or with --add-server.' USING ERRCODE = 'PW003';
    END IF;
 
    IF v_moved
@@ -465,14 +483,72 @@ END;
 $fn$;
 REVOKE ALL ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzureResourceIdSignature}) FROM PUBLIC;";
 
+    /// <summary>The argument list of <c>config.set_monitored_server_google_resource_name</c> (#13213).</summary>
+    internal const string SetGoogleResourceNameSignature = "integer, text";
+
     /// <summary>
-    /// All three <c>config.edit_monitored_server</c> overloads (#5240, #5452, #6254), the 18-argument function first, plus the Azure resource id
-    /// function. A self-managed store replaces these on every start (<see cref="EnsureServerPasswordRulesAsync"/>) because
+    /// <c>config.set_monitored_server_google_resource_name</c> (#13213): sets or clears one server's Google resource name, with the shape and
+    /// answers of the Azure resource id function. The rules are <c>GoogleResourceSettings</c>'s, applied before the call.
+    /// </summary>
+    internal static string BuildSetGoogleResourceNameFunctionSql(string config) => $@"
+CREATE OR REPLACE FUNCTION {config}.set_monitored_server_google_resource_name(
+   p_server_id integer,
+   p_google_resource_name text)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+   UPDATE {config}.config_monitored_servers AS s
+      SET google_resource_name = NULLIF(btrim(p_google_resource_name), '')
+    WHERE s.server_id = p_server_id;
+   RETURN 'saved';
+EXCEPTION WHEN integrity_constraint_violation THEN
+   -- The table's own error text is not passed on: its DETAIL names the whole row, built with the owner's rights (#12315).
+   RETURN 'invalid_value';
+END;
+$fn$;
+REVOKE ALL ON FUNCTION {config}.set_monitored_server_google_resource_name({SetGoogleResourceNameSignature}) FROM PUBLIC;";
+
+    /// <summary>The argument list of <c>config.set_monitored_server_patroni_urls</c> (#12875).</summary>
+    internal const string SetPatroniUrlsSignature = "integer, text";
+
+    /// <summary>
+    /// <c>config.set_monitored_server_patroni_urls</c> (#12875): sets or clears one server's Patroni addresses, with the shape and
+    /// answers of the Azure resource id function. The rules are <c>PatroniUrlsSetting</c>'s, applied before the call.
+    /// </summary>
+    internal static string BuildSetPatroniUrlsFunctionSql(string config) => $@"
+CREATE OR REPLACE FUNCTION {config}.set_monitored_server_patroni_urls(
+   p_server_id integer,
+   p_patroni_urls text)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+   UPDATE {config}.config_monitored_servers AS s
+      SET patroni_urls = NULLIF(btrim(p_patroni_urls), '')
+    WHERE s.server_id = p_server_id;
+   RETURN 'saved';
+EXCEPTION WHEN integrity_constraint_violation THEN
+   -- The table's own error text is not passed on: its DETAIL names the whole row, built with the owner's rights (#12315).
+   RETURN 'invalid_value';
+END;
+$fn$;
+REVOKE ALL ON FUNCTION {config}.set_monitored_server_patroni_urls({SetPatroniUrlsSignature}) FROM PUBLIC;";
+
+    /// <summary>
+    /// All three <c>config.edit_monitored_server</c> overloads (#5240, #5452, #6254), the 18-argument function first, plus the Azure resource id,
+    /// Google resource name and Patroni addresses functions. A self-managed store replaces these on every start (<see cref="EnsureServerPasswordRulesAsync"/>) because
     /// <c>CREATE OR REPLACE</c> keeps the script's grants. The same text is in <c>tools/provision-roles.sql</c>.
     /// </summary>
     internal static string BuildEditMonitoredServerFunctionsSql(string config) =>
         BuildEditMonitoredServerFunctionSql(config) + BuildEditMonitoredServerSeventeenWrapperSql(config) + BuildEditMonitoredServerLegacyWrapperSql(config)
-        + BuildSetAzureResourceIdFunctionSql(config);
+        + BuildSetAzureResourceIdFunctionSql(config)
+        + BuildSetGoogleResourceNameFunctionSql(config)
+        + BuildSetPatroniUrlsFunctionSql(config);
 
     /// <summary>
     /// Whether the <c>config.edit_monitored_server</c> overloads are the ones this build writes (#6170): body text (full-line comments and
@@ -492,6 +568,8 @@ REVOKE ALL ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzure
                 ("edit_monitored_server", EditMonitoredServerSeventeenSignature, BuildEditMonitoredServerSeventeenWrapperSql),
                 ("edit_monitored_server", EditMonitoredServerLegacySignature, BuildEditMonitoredServerLegacyWrapperSql),
                 ("set_monitored_server_azure_resource_id", SetAzureResourceIdSignature, BuildSetAzureResourceIdFunctionSql),
+                ("set_monitored_server_google_resource_name", SetGoogleResourceNameSignature, BuildSetGoogleResourceNameFunctionSql),
+                ("set_monitored_server_patroni_urls", SetPatroniUrlsSignature, BuildSetPatroniUrlsFunctionSql),
             })
             {
                 await using var read = new NpgsqlCommand(
@@ -528,7 +606,7 @@ REVOKE ALL ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzure
                 }
             }
 
-            return present is 0 or 4;
+            return present is 0 or 6;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

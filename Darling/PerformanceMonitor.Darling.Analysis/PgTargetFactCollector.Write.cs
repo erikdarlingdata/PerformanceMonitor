@@ -46,6 +46,8 @@ WITH differenced AS (
         (ROW_NUMBER() OVER series > 1
          AND wal_stats_reset IS DISTINCT FROM LAG(wal_stats_reset) OVER series) AS wal_reset_here,
         (wal_bytes IS NOT NULL) AS wal_tracked,
+        {PostmasterRestart.OtherNodeCheckpointerSql} AS ck_other_node,
+        {PostmasterRestart.OtherNodeWalSql} AS wal_other_node,
         {PostmasterRestart.SpansSql} AS restart_here
     FROM pg_write_stats
     WHERE server_id = $1
@@ -55,21 +57,21 @@ WITH differenced AS (
 ),
 sampled AS (
     /* #8156: a difference across an interval longer than the gap policy ($4) spans a collector outage and is left
-       out, as the coverage witness leaves its seconds out of the observed time. */
+       out, as the coverage witness leaves its seconds out of the observed time. So is a step to another node (#13421). */
     SELECT
         collection_time,
         ck_reset_here,
         wal_reset_here,
         wal_tracked,
         restart_here,
-        CASE WHEN interval_sec <= $4 THEN raw_requested    END AS raw_requested,
-        CASE WHEN interval_sec <= $4 THEN raw_timed        END AS raw_timed,
-        CASE WHEN interval_sec <= $4 THEN raw_write_ms     END AS raw_write_ms,
-        CASE WHEN interval_sec <= $4 THEN raw_sync_ms      END AS raw_sync_ms,
-        CASE WHEN interval_sec <= $4 THEN raw_ckpt_buffers END AS raw_ckpt_buffers,
-        CASE WHEN interval_sec <= $4 THEN raw_wal_bytes    END AS raw_wal_bytes,
-        CASE WHEN interval_sec <= $4 THEN raw_wal_fpi      END AS raw_wal_fpi,
-        CASE WHEN interval_sec <= $4 THEN raw_wal_records  END AS raw_wal_records
+        CASE WHEN interval_sec <= $4 AND NOT ck_other_node THEN raw_requested    END AS raw_requested,
+        CASE WHEN interval_sec <= $4 AND NOT ck_other_node THEN raw_timed        END AS raw_timed,
+        CASE WHEN interval_sec <= $4 AND NOT ck_other_node THEN raw_write_ms     END AS raw_write_ms,
+        CASE WHEN interval_sec <= $4 AND NOT ck_other_node THEN raw_sync_ms      END AS raw_sync_ms,
+        CASE WHEN interval_sec <= $4 AND NOT ck_other_node THEN raw_ckpt_buffers END AS raw_ckpt_buffers,
+        CASE WHEN interval_sec <= $4 AND NOT wal_other_node THEN raw_wal_bytes    END AS raw_wal_bytes,
+        CASE WHEN interval_sec <= $4 AND NOT wal_other_node THEN raw_wal_fpi      END AS raw_wal_fpi,
+        CASE WHEN interval_sec <= $4 AND NOT wal_other_node THEN raw_wal_records  END AS raw_wal_records
     FROM differenced
 )
 SELECT
@@ -98,8 +100,8 @@ FROM sampled";
 WITH sampled AS (
     SELECT
         collection_time,
-        wal_bytes   - LAG(wal_bytes)   OVER series AS raw_wal_bytes,
-        wal_records - LAG(wal_records) OVER series AS raw_wal_records,
+        CASE WHEN NOT " + PostmasterRestart.OtherNodeWalSql + @" THEN wal_bytes   - LAG(wal_bytes)   OVER series END AS raw_wal_bytes,
+        CASE WHEN NOT " + PostmasterRestart.OtherNodeWalSql + @" THEN wal_records - LAG(wal_records) OVER series END AS raw_wal_records,
         extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER series))) AS interval_sec,
         (ROW_NUMBER() OVER series > 1
          AND wal_stats_reset IS DISTINCT FROM LAG(wal_stats_reset) OVER series) AS wal_reset_here,
@@ -135,7 +137,10 @@ SELECT
     /// <para><c>PG_WAL_VOLUME_SHIFT</c> is a base-0 context fact, graded only via <c>ANOMALY_PG_WAL_VOLUME</c>. Unreported WAL
     /// is <c>unavailable</c> with a reason flag (#7457).</para>
     /// </summary>
-    private async partial Task CollectWriteFactsAsync(AnalysisContext context, List<Fact> facts)
+    private partial Task CollectWriteFactsAsync(AnalysisContext context, List<Fact> facts) => AddWriteFactsAsync(context, facts);
+
+    /// <param name="checkpointOnly">Leaves out the WAL volume, WAL pressure and SLRU reads.</param>
+    private async Task AddWriteFactsAsync(AnalysisContext context, List<Fact> facts, bool checkpointOnly = false)
     {
         if (context.ObservedDurationMs <= 0) return;
 
@@ -148,15 +153,16 @@ SELECT
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
             var checkpointBuffers = await ReadCheckpointPressureAsync(context, facts, connection, isAurora, major);
+            if (checkpointOnly) return;
             await ReadWalVolumeAsync(context, facts, connection, isAurora, major, checkpointBuffers);
-            await ReadWalPressureAsync(context, facts, connection, major);
+            await ReadWalPressureAsync(context, facts, connection, isAurora, major);
             await ReadSlruMissAsync(context, facts, connection, major);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
             /* pg_write_stats arrived in V88; a pre-migration store raises 42P01 here, which the reporter
                classifies quiet. An abandonment is NOT swallowed (#2443). */
-            ReportCollectionFailure(ex, context);
+            ReportCollectionFailure(ex, context, nameof(CollectWriteFactsAsync));
         }
     }
 
@@ -165,6 +171,8 @@ SELECT
     /// <see cref="PgTargetCheckpointSql"/>. Reset, restart and over-gap ($4) intervals contribute nothing, so sums are a floor.
     /// <para><c>full_reported</c>, <c>fsync_reported</c> and <c>timing_reported</c> say whether any row carried the column: NULL
     /// means the major lacks it, never zero.</para>
+    /// <para><c>timed_*</c> (#13615) hold only steps with a recorded sync time inside the stretches <c>$5</c>/<c>$6</c>
+    /// (<see cref="DarlingPgIoTiming.TimedSpans"/>), because <c>pg_stat_wal</c> counts a sync whether it is timed or not.</para>
     /// </summary>
     public const string PgTargetWalPressureSql = $@"
 WITH differenced AS (
@@ -176,12 +184,14 @@ WITH differenced AS (
         wal_sync              - LAG(wal_sync)              OVER series AS raw_sync,
         wal_sync_time_ms      - LAG(wal_sync_time_ms)      OVER series AS raw_sync_ms,
         wal_write_time_ms     - LAG(wal_write_time_ms)     OVER series AS raw_write_ms,
+        LAG(collection_time) OVER series AS previous_time,
         extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS interval_sec,
         (ROW_NUMBER() OVER series > 1
          AND wal_stats_reset IS DISTINCT FROM LAG(wal_stats_reset) OVER series) AS wal_reset_here,
         (ROW_NUMBER() OVER series > 1
          AND bgwriter_stats_reset IS DISTINCT FROM LAG(bgwriter_stats_reset) OVER series) AS bg_reset_here,
-        {PostmasterRestart.SpansSql} AS restart_here
+        {PostmasterRestart.SpansSql} AS restart_here,
+        {PostmasterRestart.OtherNodeWalSql} AS other_node
     FROM pg_write_stats
     WHERE server_id = $1
     AND   collection_time >= $2
@@ -190,10 +200,17 @@ WITH differenced AS (
 ),
 sampled AS (
     SELECT
+        collection_time,
+        previous_time,
+        other_node,
         wal_reset_here,
         bg_reset_here,
         restart_here,
         interval_sec <= $4 AS in_gap_policy,
+        EXISTS (
+            SELECT 1
+            FROM unnest($5::timestamp[], $6::timestamp[]) AS span(from_time, to_time)
+            WHERE {DarlingPgIoTiming.StepInSpanSql}) AS time_counts,
         raw_full, raw_fsync, raw_records, raw_sync, raw_sync_ms, raw_write_ms
     FROM differenced
 )
@@ -212,11 +229,14 @@ SELECT
     CAST(count(*) FILTER (WHERE wal_reset_here) AS integer)  AS wal_reset_count,
     CAST(count(*) FILTER (WHERE bg_reset_here) AS integer)   AS bgwriter_reset_count,
     CAST(count(*) FILTER (WHERE restart_here) AS integer)    AS postmaster_restart_count,
-    CAST(count(*) AS integer)                                AS sample_count
+    CAST(count(*) AS integer)                                AS sample_count,
+    CAST(coalesce(SUM(GREATEST(raw_sync, 0)) FILTER (WHERE in_gap_policy AND NOT wal_reset_here AND NOT restart_here AND raw_sync_ms > 0 AND time_counts), 0) AS bigint) AS timed_sync_count,
+    coalesce(SUM(raw_sync_ms) FILTER (WHERE in_gap_policy AND NOT wal_reset_here AND NOT restart_here AND raw_sync_ms > 0 AND time_counts), 0) AS timed_sync_ms,
+    array_agg(DISTINCT ARRAY[previous_time, collection_time]) FILTER (WHERE other_node) AS node_steps
 FROM sampled";
 
     /// <summary>
-    /// #12136: the newest <c>pg_server_config</c> snapshot values for the wal-buffers fact and the backend-fsync advice
+    /// #12136: the newest <c>pg_server_config</c> snapshot values for the wal-buffers fact, the backend-fsync advice and the WAL directory fact
     /// (<c>$1</c> server, <c>$2</c> window end, <c>$3</c> the <see cref="ConfigSnapshotLowerBounds"/> lower bound, #3928).
     /// <c>collection_time</c> is projected so the fact can say how old the snapshot is.
     /// </summary>
@@ -236,27 +256,36 @@ AND   c.collection_time = (
           AND   collection_time >= $3
           AND   collection_time <= $2)
 AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+AND   coalesce(c.source, '') NOT IN ('user', 'database', 'database user')
 AND   c.database_name IS NULL
 AND   c.role_name IS NULL
-AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_target', 'checkpoint_flush_after', 'bgwriter_flush_after')";
+AND   c.name IN ('wal_buffers', 'shared_buffers', 'track_wal_io_timing', 'checkpoint_completion_target', 'checkpoint_flush_after', 'bgwriter_flush_after', 'wal_keep_size', 'max_wal_size')";
 
     /// <summary>
     /// <c>PG_WAL_BUFFERS_FULL</c> and <c>PG_BACKEND_FSYNC</c> (#12136), emitted only when the counter rose with two samples.
     /// WAL buffers also needs <c>wal_buffers</c> below the 16 MB auto-tune cap: at the cap healthy servers fill it routinely.
-    /// Sync time is stated only when measured: <c>wal_io_timing_off</c>, or <c>wal_io_timing_in_pg_stat_io</c> on PG 18+.
+    /// Sync time is stated over the timed syncs only, and only when measured: <c>wal_io_timing_off</c>, or <c>wal_io_timing_in_pg_stat_io</c> on PG 18+.
     /// </summary>
-    private async Task ReadWalPressureAsync(AnalysisContext context, List<Fact> facts, NpgsqlConnection connection, int major)
+    private async Task ReadWalPressureAsync(AnalysisContext context, List<Fact> facts, NpgsqlConnection connection, bool isAurora, int major)
     {
+        /* 18+ and Aurora have no sync time in this table, so they need no settings history. */
+        var history = isAurora || major >= 18
+            ? new DarlingPgIoTiming([], DarlingPgIoTiming.TrackWalIoTiming)
+            : await ReadTimingHistoryAsync(context, connection, DarlingPgIoTiming.TrackWalIoTiming, nameof(CollectWriteFactsAsync));
+        var timing = history.Over(AsNaive(context.TimeRangeStart), AsNaive(context.TimeRangeEnd));
+
         using var cmd = new NpgsqlCommand(PgTargetWalPressureSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
         cmd.Parameters.AddWithValue(context.ServerId);
         cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
         cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
         cmd.Parameters.AddWithValue(CollectorDeltaCalculator.DefaultMaxGapSeconds);
+        history.AddTimedSpans(cmd.Parameters);
 
-        long fullTotal, records, fsyncTotal, syncCount;
+        long fullTotal, records, fsyncTotal, syncCount, timedSyncs;
         int fullIntervals, fsyncIntervals, walResets, bgResets, restarts, sampleCount;
-        double syncMs, writeMs;
+        double syncMs, writeMs, timedSyncMs;
         bool fullReported, fsyncReported, timingReported;
+        DateTime[,]? nodeSteps;
         using (var reader = await cmd.ExecuteReaderAsync(context.CancellationToken))
         {
             if (!await reader.ReadAsync(context.CancellationToken)) return;
@@ -275,6 +304,9 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_ta
             bgResets = Convert.ToInt32(reader.GetValue(12));
             restarts = Convert.ToInt32(reader.GetValue(13));
             sampleCount = Convert.ToInt32(reader.GetValue(14));
+            timedSyncs = ToInt64(reader.GetValue(15));
+            timedSyncMs = Convert.ToDouble(reader.GetValue(16));
+            nodeSteps = reader.IsDBNull(17) ? null : reader.GetFieldValue<DateTime[,]>(17);
         }
 
         if (sampleCount < 2) return;
@@ -283,7 +315,9 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_ta
         if (!emitFull && !emitFsync) return;
 
         var observedHours = context.ObservedDurationMs / 1000.0 / 3600.0;
-        var (settings, snapshotAgeMinutes) = await ReadWalSettingsAsync(context, connection);
+        /* The fsync fact stands without the settings, its advice treats a missing one as unknown (#13660). */
+        var (settings, snapshotAgeMinutes) = await ReadOrElseAsync(context, connection, nameof(CollectWriteFactsAsync),
+            ([], null), _ => ReadWalSettingsAsync(context, connection));
 
         /* Only a wal_buffers below the auto-tune cap is graded: at the cap healthy servers fill it routinely under heavy WAL, so
            the fact is not emitted there, nor when the snapshot has no value to compare. */
@@ -316,7 +350,9 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_ta
 
             if (snapshotAgeMinutes is { } fullSnapshotAge) fact.Metadata["snapshot_age_minutes"] = fullSnapshotAge;
             fact.Metadata["wal_buffers_bytes"] = walBuffersBytes!.Value;
-            bool? timingOn = settings.TryGetValue("track_wal_io_timing", out var track) && track.Setting is { } trackText
+            if (settings.TryGetValue("shared_buffers", out var shared) && PgSettingValue.ToBytes(shared.Setting, shared.Unit) is { } sharedBytes && sharedBytes > 0)
+                fact.Metadata["shared_buffers_bytes"] = sharedBytes;
+            bool? timingOn = settings.TryGetValue(DarlingPgIoTiming.TrackWalIoTiming, out var track) && track.Setting is { } trackText
                 ? string.Equals(trackText, "on", StringComparison.OrdinalIgnoreCase) : null;
 
             /* The sync time per WAL sync is evidence only where the server timed it. 18+ moved the times to pg_stat_io. */
@@ -325,13 +361,19 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_ta
             else if (timingReported && syncCount > 0)
             {
                 fact.Metadata["wal_sync_count"] = syncCount;
-                if (timingOn == false || (timingOn is null && syncMs <= 0 && writeMs <= 0))
-                    fact.Metadata["wal_io_timing_off"] = 1;
-                else
+                if (timing.ReadFailed)
+                    fact.Metadata[PgTargetScorer.IoReasonTimingUnreadKey] = 1;
+                else if (timedSyncs > 0)
                 {
-                    fact.Metadata["wal_sync_time_ms"] = syncMs;
-                    fact.Metadata["avg_wal_sync_ms"] = syncMs / syncCount;
+                    fact.Metadata["timed_wal_sync_count"] = timedSyncs;
+                    fact.Metadata["wal_sync_time_ms"] = timedSyncMs;
+                    fact.Metadata["avg_wal_sync_ms"] = timedSyncMs / timedSyncs;
                 }
+                else if (timingOn == false || (timingOn is null && syncMs <= 0 && writeMs <= 0))
+                    fact.Metadata["wal_io_timing_off"] = 1;
+
+                if (!timing.ReadFailed && timedSyncs == 0 && syncMs > 0) fact.Metadata[PgTargetScorer.IoUncountedTimeMsKey] = syncMs;
+                if (syncMs > 0) StampTimingHistory(fact, timing, nodeSteps);
             }
             else if (timingReported && timingOn == false)
                 fact.Metadata["wal_io_timing_off"] = 1;
@@ -602,6 +644,10 @@ AND   c.name IN ('subtransaction_buffers', 'multixact_member_buffers', 'multixac
                 fact.Metadata["checkpoint_timeout_s"] = timeoutSeconds;
                 fact.Metadata["expected_timed_checkpoints"] = observedSeconds / timeoutSeconds;
             }
+            /* The scorer reads one fact at a time, so the knob carries the answer (#13290). */
+            if ((fact.Value < PgTargetScorer.CheckpointRequestedShareConcerning || total < PgTargetScorer.CheckpointShareMinimumCheckpoints)
+                && PgConfigSizing.MaxWalSizeHoldsMeasuredWal(maxWalSize, fact) == true)
+                maxWalSize.Metadata["holds_measured_wal"] = 1;
         }
 
         /* #7457: an untracked window says WHY, so the advice names the cause that is true of THIS server instead of

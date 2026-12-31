@@ -104,6 +104,11 @@ public sealed class ViewerQueryTabLoadTests
         var line = Assert.Single(warned);
         Assert.Contains("check boom", line, StringComparison.Ordinal);
         Assert.Contains("left as it was", line, StringComparison.Ordinal);
+
+        /* #13606: the check of a load that the reader left is cancelled, not failed. */
+        ViewerReadScope.Enter(new System.Threading.CancellationToken(canceled: true));
+        Assert.Null(await ViewerServerTab.TraceEnabledOrNullAsync(Task.FromException<bool>(new OperationCanceledException()), (_, m) => warned.Add(m)));
+        Assert.Single(warned);
     }
 
     [Theory]

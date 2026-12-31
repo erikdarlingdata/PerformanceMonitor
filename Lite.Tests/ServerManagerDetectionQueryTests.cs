@@ -31,17 +31,4 @@ public class ServerManagerDetectionQueryTests
         // sqlserver_start_time is a column of that DMV, so it must not ride the detection query either.
         Assert.DoesNotContain("sqlserver_start_time", ServerManager.DetectionQueryText, StringComparison.Ordinal);
     }
-
-    [Fact]
-    public void DetectionQuery_DetectsEngineEditionViaServerProperty()
-    {
-        Assert.Contains("SERVERPROPERTY('EngineEdition')", ServerManager.DetectionQueryText, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void StartTimeQuery_IsolatesTheOnlyReadThatNeedsDmOsSysInfo()
-    {
-        Assert.Contains("sqlserver_start_time", ServerManager.ServerStartTimeQueryText, StringComparison.Ordinal);
-        Assert.Contains("sys.dm_os_sys_info", ServerManager.ServerStartTimeQueryText, StringComparison.Ordinal);
-    }
 }

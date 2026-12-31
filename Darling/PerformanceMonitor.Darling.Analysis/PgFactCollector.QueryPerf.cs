@@ -26,11 +26,11 @@ public sealed partial class PgFactCollector
     /* #2705: max_dop on v_query_stats is sys.dm_exec_query_stats' lifetime-max for the plan's time in cache (QueryStatExtremes.cs),
        so a plan compiled before 'max degree of parallelism' was lowered keeps reporting the old higher DOP until evicted or
        recompiled. current_maxdop applies QueryStatExtremes' provable-tell reasoning: a max_dop that EXCEEDS what the current setting
-       can produce predates the change and is not counted. A current_maxdop of 0 (unlimited) or unknown (no server_config row)
-       makes no reading impossible, so the count is unchanged. The setting is the newest capture at or before $3, the window's end. */
+       can produce predates the change and is not counted. A current_maxdop of 0 (unlimited) is held to the scheduler count
+       (#13799), and an unknown setting or scheduler count leaves the count unchanged. The setting is the newest capture at or before $3, the window's end. */
     public static string QueryStatsSql => QueryStatsStatement(hostHourly: false);
 
-    /// <summary>#11356: <see cref="QueryStatsSql"/> with the whole hours <c>[$4, $5)</c> read from <c>query_stats_host_hourly</c> and every other row of the window read from raw. Same five columns.
+    /// <summary>#11356: <see cref="QueryStatsSql"/> (whose $4 is the scheduler limit, here $6) with the whole hours <c>[$4, $5)</c> read from <c>query_stats_host_hourly</c> and every other row of the window read from raw. Same five columns.
     /// Not in <see cref="AllSql"/>: that list holds the statements the ungated pins run against the V4 views, and this one reads the rollup table.</summary>
     internal static string QueryStatsHostHourlySql => QueryStatsStatement(hostHourly: true);
 
@@ -64,8 +64,8 @@ public sealed partial class PgFactCollector
 
     /// <summary>
     /// #11356: the current max degree of parallelism the high-DOP test is held to, $1 server, $2 the window's end. The hourly rollup keeps one
-    /// <c>max_dop</c> per hour, and a test against that maximum differs from the per-row test only when the setting is above the floor, so a
-    /// read for such a server stays on raw. An unlimited or unknown setting caps nothing.
+    /// <c>max_dop</c> per hour, and a test against that maximum can differ from the per-row test when the setting is above the floor, so a
+    /// read for such a server stays on raw. An unlimited setting is the other case, see <see cref="HostHourlyMaxDopSql"/>.
     /// </summary>
     internal const string CurrentMaxDopSql = @"
 SELECT value_in_use
@@ -75,6 +75,39 @@ AND   configuration_name = 'max degree of parallelism'
 AND   capture_time <= $2
 ORDER BY capture_time DESC
 LIMIT 1";
+
+    /// <summary>
+    /// #13799: the schedulers an unlimited setting is held to, $1 server, $2 the scheduler stats lookback start, $3 the window's end: the newest
+    /// online count, else the CPU count, which affinity and edition limits do not lower.
+    /// </summary>
+    internal const string SchedulerLimitSql = @"
+SELECT COALESCE(
+    (SELECT scheduler_count
+     FROM cpu_scheduler_stats
+     WHERE server_id = $1
+     AND   collection_time >= $2
+     AND   collection_time <= $3
+     AND   scheduler_count > 0
+     ORDER BY collection_time DESC
+     LIMIT 1),
+    (SELECT CASE WHEN cpu_count >= 1 THEN cpu_count END
+     FROM server_properties
+     WHERE server_id = $1
+     AND   collection_time <= $3
+     ORDER BY collection_time DESC
+     LIMIT 1))";
+
+    /// <summary>
+    /// #13799: the highest <c>max_dop</c> the rollup holds in <c>[$2, $3)</c>. Above the scheduler count, one hour's maximum can hide a real
+    /// reading beside an impossible one, so that read stays on raw.
+    /// </summary>
+    internal const string HostHourlyMaxDopSql = @"
+SELECT MAX(max_dop)
+FROM collect.query_stats_host_hourly
+WHERE server_id = $1
+AND   bucket >= $2
+AND   bucket < $3
+AND   raw_rows > 0";
 
     private static string QueryStatsStatement(bool hostHourly) => FormattableString.Invariant($@"
 WITH current_maxdop AS
@@ -93,8 +126,8 @@ WITH current_maxdop AS
    N-queries text, and v_query_stats holds one row per query per snapshot, so one high-DOP query seen in 20 collections scored at full
    severity as 20 queries. A NULL hash collapses to one per database, as for spilling_queries. The concatenated key is kept: a
    database name that contains '/' makes a two-column key count differently. bool_or ignores a NULL test, as the CASE did, and the
-   current setting is read once as a scalar, with the same rule as QueryHighDopSignature.HighDopQueriesCountSql (a missing row and 0
-   make no claim). */
+   current setting is read once as a scalar, with the same rule as QueryHighDopSignature.HighDopQueriesCountSql (a missing row
+   makes no claim, 0 is held to the scheduler count, bound as the last parameter, when one is known). */
 SELECT
     SUM(g.spills) AS total_spills,
     COUNT(*) FILTER (WHERE g.high_dop) AS high_dop_queries,
@@ -107,7 +140,8 @@ FROM
         SUM(v.spills) AS spills,
         bool_or(v.max_dop > {FactThresholds.QueryHighDop.DopFloor}
                 AND ((SELECT value_in_use FROM current_maxdop) IS NULL
-                     OR (SELECT value_in_use FROM current_maxdop) = {FactThresholds.QueryHighDop.MaxDopUnlimited}
+                     OR ((SELECT value_in_use FROM current_maxdop) = {FactThresholds.QueryHighDop.MaxDopUnlimited}
+                         AND ({(hostHourly ? "$6" : "$4")}::bigint IS NULL OR v.max_dop <= {(hostHourly ? "$6" : "$4")}::bigint))
                      OR v.max_dop <= (SELECT value_in_use FROM current_maxdop))) AS high_dop,
         bool_or(v.spills > 0) AS spilled,
         SUM(v.executions) AS executions,
@@ -235,18 +269,20 @@ AND   collection_time <= $3";
                     await settings.ExecuteNonQueryAsync(context.CancellationToken);
                 }
 
-                /* #11356: whole hours the host hourly rollup holds are read from it. A server whose max DOP setting is above the high-DOP floor
-                   stays on raw, because the rollup's per-hour maximum can pass a reading the per-row test against that setting would not. */
+                /* #11356: whole hours the host hourly rollup holds are read from it. It keeps one max_dop per hour, so a server whose DOP limit is
+                   above the high-DOP floor stays on raw where that maximum could hide a reading within the limit. */
                 var queryStatsFamily = CollectionFailure.FamilyOf(nameof(CollectQueryStatsFactsAsync));
                 var maxDopCheckStart = System.Diagnostics.Stopwatch.GetTimestamp();
-                if (await MaxDopCapsAboveFloorAsync(connection, transaction, context))
+                var (capsAboveFloor, schedulerLimit) = await ReadDopLimitAsync(connection, transaction, context);
+                if (capsAboveFloor)
                 {
                     statsMid = null;
                     NoteRoute(context, queryStatsFamily, "totals", ReadRoute.Raw, ReadRoute.MaxDopAboveFloor, maxDopCheckStart);
                 }
                 else
                 {
-                    statsMid = await UsableHostHourlyMidAsync(connection, transaction, context, queryStatsFamily, "totals");
+                    statsMid = await UsableHostHourlyMidAsync(connection, transaction, context, queryStatsFamily, "totals",
+                        schedulerLimit > FactThresholds.QueryHighDop.DopFloor ? schedulerLimit : null);
                 }
 
                 /* #11406: the stamp is read here, on this snapshot, for the span this read takes from raw. */
@@ -260,6 +296,8 @@ AND   collection_time <= $3";
                 {
                     AddMidParameters(cmd, statsSpan);
                 }
+
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = (object?)schedulerLimit ?? DBNull.Value });
 
                 using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
                 if (!await reader.ReadAsync(context.CancellationToken)) return;
@@ -424,6 +462,7 @@ latest AS
     AND   collection_time >= $2
     AND   collection_time <= $3
     AND   delta_execution_count > 0
+    AND   " + QueryHashIdentity.KnownSql("query_hash") + @"
     GROUP BY database_name, query_hash, query_plan_hash
 ),
 newest_rows AS
@@ -825,8 +864,12 @@ WITH ";
         + "        UNION ALL\n        SELECT " + string.Join(", ", s_planRegressionLateColumns) + "\n        FROM late\n    ) AS q\n"
         + PlanRegressionTableTail + PlanRegressionSuffix;
 
-    /// <summary>The caveat read's first half (#11347): whether raw holds a snapshot in the margin before the window's end ($1 server, $2 end).</summary>
-    internal static readonly string PlanRegressionRawReachesTheEndSql = "SELECT " + QueryStoreAsOfSplit.ReachesTheEnd("v_query_store_stats", "$1", "$2");
+    /// <summary>The caveat read's first half (#11347): raw's floor, NULL where raw does not reach the window's end ($1 server, $2 end).</summary>
+    internal static readonly string PlanRegressionRawFloorSql = QueryStoreAsOfSplit.RawFloor("v_query_store_stats", "$1", "$2");
+
+    /// <summary><see cref="PlanRegressionLateRowsSql"/> where raw reaches the end but its floor is near it (#13435). Same parameters.</summary>
+    internal static readonly string PlanRegressionLateRowsNearFloorSql = QueryStoreAsOfSplit.LateRowsExistNearFloor(
+        "v_query_store_stats", "query_store_interval_latest", "$1", "$3", "last_execution_time >= $2 AND first_execution_time >= $4", "s.execution_type_desc = 'Regular'");
 
     /// <summary>The caveat read's second half (#11347): whether the table holds a row stored after the window's end that the late set carries ($1 server, $2 window start, $3 end, $4 first-execution bound).</summary>
     internal static readonly string PlanRegressionLateRowsSql = QueryStoreAsOfSplit.LateRowsExist(
@@ -1022,7 +1065,7 @@ WITH statement_split AS
 
     /// <summary>
     /// Work memory for every PLAN_REGRESSION read, via <c>SET LOCAL</c> in its transaction (#5812, #8570). The hash
-    /// aggregates spill at the default 4MB (<c>PlanRegressionDailyNoSpillRig</c>). It is per node, so one read may take
+    /// aggregates spill at the default 4MB. It is per node, so one read may take
     /// several multiples of it. Size <c>MaxConcurrentSweeps</c> (plus on-demand analysis reads outside the sweep gate)
     /// against store memory before raising it.
     /// </summary>
@@ -1418,34 +1461,38 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
     /// run only then). Best effort: a timeout or transient error logs it, a shutdown's abandonment is not swallowed.
     /// </summary>
     private async Task RecordLateSnapshotCaveatAsync(
-        NpgsqlConnection connection, AnalysisContext context, string reachSql, string lateSql, DateTime windowStart, DateTime? firstBound, string read)
+        NpgsqlConnection connection, AnalysisContext context, string floorSql, string lateSql, string nearFloorSql, DateTime windowStart, DateTime? firstBound, string read)
     {
         try
         {
             var end = AsNaive(context.TimeRangeEnd);
-            bool reaches;
-            await using (var reach = new NpgsqlCommand(reachSql, connection) { CommandTimeout = FactCommandTimeoutSeconds })
+            DateTime? rawFloor;
+            await using (var reach = new NpgsqlCommand(floorSql, connection) { CommandTimeout = FactCommandTimeoutSeconds })
             {
                 reach.Parameters.AddWithValue(context.ServerId);
                 reach.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, end);
-                reaches = (bool)(await reach.ExecuteScalarAsync(context.CancellationToken))!;
+                rawFloor = await reach.ExecuteScalarAsync(context.CancellationToken) as DateTime?;
             }
 
-            if (reaches)
+            /* A late row's interval began after the end less the margin, so raw that starts before that lost no snapshot of it (#13435). */
+            if (rawFloor <= end - QueryStoreIntervalWide.PurgeEdgeMargin - 2 * QueryStoreIntervalWide.AsOfProbeClockSlack)
                 return;
 
-            await using var late = new NpgsqlCommand(lateSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            await using var late = new NpgsqlCommand(rawFloor is null ? lateSql : nearFloorSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
             late.Parameters.AddWithValue(context.ServerId);
             late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, windowStart);
             late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, end);
             if (firstBound is { } bound)
                 late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, bound);
 
+            /* The fact's own read leaves these databases out, so their late rows are not counted (#5558). */
+            PgSecondaryReplicaScope.Apply(late, context, "PLAN_REGRESSION", "database_name");
+
             if ((bool)(await late.ExecuteScalarAsync(context.CancellationToken))!)
             {
                 context.RecordCollectionCaveat(
                     CollectionFailure.FamilyOf(nameof(CollectPlanRegressionFactsAsync)), read,
-                    "Some intervals were counted from a snapshot stored after the window's end, because raw Query Store history no longer reaches the end.");
+                    "Some intervals were counted from a snapshot stored after the window's end, because raw Query Store history no longer holds the one from before it.");
             }
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
@@ -1512,8 +1559,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 connection, context.ServerId, collectionBound, FactCommandTimeoutSeconds, _logger, context.CancellationToken);
             if (decisionError is not null)
             {
-                await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(
-                    decisionError, _postgres, [context.ServerId], AsNaive(context.TimeRangeEnd), FactCommandTimeoutSeconds, context.CancellationToken);
+                await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(
+                    decisionError, connection, aborted: null, [context.ServerId], AsNaive(context.TimeRangeEnd), FactCommandTimeoutSeconds, context.CancellationToken);
             }
 
             context.PlanRegressionReadsIntervalTable = readsTable;
@@ -1776,7 +1823,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             if (anchored && readsTable)
             {
                 await RecordLateSnapshotCaveatAsync(
-                    connection, context, PlanRegressionRawReachesTheEndSql, PlanRegressionLateRowsSql,
+                    connection, context, PlanRegressionRawFloorSql, PlanRegressionLateRowsSql, PlanRegressionLateRowsNearFloorSql,
                     readsDays ? windowFloor : rawWindowStart, readsDays ? liveFloor : collectionBound, nameof(CollectPlanRegressionFactsAsync));
             }
 
@@ -1945,6 +1992,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 fact.Metadata["latest_cpu_per_exec_us"] = worstLatestCpu;
                 fact.Metadata["best_cpu_per_exec_us"] = worstBestCpu;
                 fact.Metadata["regressed_dimension"] = worstDimension;
+                PlanRegressionRanking.AddLargestOtherFactor(fact, kept.Select(k => (k.DatabaseName, k.QueryId, k.Factor)));
             }
 
             /* #6267: the failure figures, and the larger of the two values. */

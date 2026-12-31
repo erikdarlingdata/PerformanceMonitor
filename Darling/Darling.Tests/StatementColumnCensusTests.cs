@@ -63,6 +63,7 @@ public sealed class StatementColumnCensusTests
     /// <summary>Keyed "definition.column" (the definition's Name, which is what schedules and logs call it).</summary>
     private static readonly Dictionary<string, Entry> Listed = new(StringComparer.Ordinal)
     {
+        ["instance_cloud_events.message"] = Exempt("this service's own sentence for a cloud provider's operation, no statement text"),
         /* Rows 1-4: query_stats and procedure_stats text and plans, inline and deferred fetch (R2). */
         ["query_stats.query_text"] = Hooked("1", "R2", pending: false),
         ["query_stats.query_plan_xml"] = Hooked("2 and 3 (deferred plan fetch)", "R2", pending: false),
@@ -100,6 +101,7 @@ public sealed class StatementColumnCensusTests
         ["dmv_blocking_snapshot.blocking_sql_text"] = Hooked("15", "R4", pending: false),
 
         /* Rows 16-18 and 21: the event and history collectors (R5). */
+        ["agent_activity.statement_text"] = Hooked("14086", "R5", pending: false),
         ["long_query_completions.statement_text"] = Hooked("16", "R5", pending: false),
         ["attention.statement_text"] = Hooked("16", "R5", pending: false),
         ["default_trace_events.text_data"] = Hooked("17", "R5", pending: false),

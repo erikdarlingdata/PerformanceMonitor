@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -113,7 +114,7 @@ SELECT /* PerformanceMonitorLite */ TOP (60)
        sub-second remainder of the elapsed-ticks offset, and that remainder is different on every poll
        (SYSDATETIME() keeps moving while a given ring-buffer entry's own timestamp does not). Since this
        query re-reads the ring buffer's whole retained history every cycle and dedups client-side on this
-       COMPUTED value (the store keeps no column for the record id; see RingBufferResampleTolerance), a recomputed sample_time that drifts forward
+       COMPUTED value (the store keeps no column for the record id; see RingBufferResampleTolerance and RingPositionStateKey), a recomputed sample_time that drifts forward
        by a fraction of a second on a later poll can land just above the watermark and re-insert the same
        entry as a fresh row - a near-duplicate a moment after the original. Issue #2749: this duplicate
        pattern (two samples ~200ms-1s apart, then a real ~60s gap to the next) collapses
@@ -150,7 +151,9 @@ SELECT /* PerformanceMonitorLite */ TOP (60)
        where it is NULL. */
     sample_time_utc = DATEADD(
         MILLISECOND, -((@ms_ticks - t.timestamp) % 1000),
-        DATEADD(SECOND, -((@ms_ticks - t.timestamp) / 1000), SYSUTCDATETIME()))
+        DATEADD(SECOND, -((@ms_ticks - t.timestamp) / 1000), SYSUTCDATETIME())),
+    /* #13645: the record's own tick stamp, which no clock change moves. Read for RingPositionStateKey, not stored. */
+    ring_timestamp = t.timestamp
 FROM
 (
     /* #9530: cut to the newest records BEFORE the xml convert. The ring holds up to 256 one-minute records
@@ -249,7 +252,65 @@ SELECT /* PerformanceMonitorLite */
         /* #8884: the memory dump stamp, and the one a rise replaced. Same change-only discipline as the pair above. */
         InstanceEvents.MemoryDumpsStateKey,
         InstanceEvents.MemoryDumpsPreviousStateKey,
+        RingPositionStateKey,
     };
+
+    /// <summary>#13645: the newest ring-buffer record stored, as <see cref="RingPosition"/>. When the server's clock moves forward every
+    /// record gets a stamp past the watermark, and only the record's own ticks tell a stored one from a new one.</summary>
+    internal const string RingPositionStateKey = "cpu_ring_position";
+
+    /// <summary>The instance start, the newest stored record's <c>ms_ticks</c> stamp and the UTC time it was stored with. A restart can
+    /// reset the ticks, and a stored time that is not the watermark means the store does not end at this record.</summary>
+    internal readonly record struct RingPosition(DateTime InstanceStart, long RingTimestamp, DateTime SampleTimeUtc)
+    {
+        public string Serialize() => string.Create(CultureInfo.InvariantCulture, $"{InstanceStart.Ticks}|{RingTimestamp}|{SampleTimeUtc.Ticks}");
+
+        public static RingPosition? Parse(string? text)
+        {
+            var parts = text?.Split('|');
+            return parts is { Length: 3 }
+                && TryTime(parts[0], out var start)
+                && long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var ring)
+                && TryTime(parts[2], out var sample)
+                    ? new RingPosition(start, ring, sample)
+                    : null;
+        }
+
+        private static bool TryTime(string text, out DateTime value)
+        {
+            var valid = long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ticks)
+                && ticks >= DateTime.MinValue.Ticks && ticks <= DateTime.MaxValue.Ticks;
+            value = valid ? new DateTime(ticks) : default;
+            return valid;
+        }
+    }
+
+    /// <summary>
+    /// Drops the records the store already holds by their ticks, then stages the newest kept one. The stored position counts only for
+    /// the same instance start and when its time is the store's watermark (the store keeps microseconds, so within a millisecond).
+    /// </summary>
+    private static void ApplyRingPosition(List<Row> rows, List<long> ringTimestamps, DateTime instanceStart, CollectorContext context)
+    {
+        context.State.TryGetValue(RingPositionStateKey, out var text);
+        if (context.WatermarkFromUtcColumn
+            && context.Watermark is { } watermark
+            && RingPosition.Parse(text) is { } stored
+            && stored.InstanceStart == instanceStart
+            && (stored.SampleTimeUtc - watermark).Duration() < TimeSpan.FromMilliseconds(1))
+        {
+            /* The query returns the newest record first, so the stored ones are the tail. */
+            var kept = ringTimestamps.FindIndex(ring => ring <= stored.RingTimestamp);
+            if (kept >= 0)
+            {
+                rows.RemoveRange(kept, rows.Count - kept);
+            }
+        }
+
+        if (rows.Count > 0 && rows[0].SampleTimeUtc is { } newest)
+        {
+            context.StagedItemState[RingPositionStateKey] = new RingPosition(instanceStart, ringTimestamps[0], newest).Serialize();
+        }
+    }
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -281,7 +342,7 @@ SELECT /* PerformanceMonitorLite */
     /// <summary>
     /// #5644: how far past the watermark a ring-buffer stamp may be and still be the same record. <c>sample_time</c> is
     /// recomputed each poll from <c>SYSDATETIME()</c> and <c>ms_ticks</c>, which drift, so a re-read can land just above
-    /// its stored stamp. Records are 60 s apart and have no id, so this separates drift from a new record.
+    /// its stored stamp. Records are 60 s apart, so this separates drift from a new record.
     /// </summary>
     internal static readonly TimeSpan RingBufferResampleTolerance = TimeSpan.FromSeconds(20);
 
@@ -291,6 +352,7 @@ SELECT /* PerformanceMonitorLite */
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
         var rows = new List<Row>();
+        var ringTimestamps = new List<long>();
 
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -324,6 +386,11 @@ SELECT /* PerformanceMonitorLite */
                 /* NULL = host/other CPU not derivable (SystemIdle reported 0, Issue #1048) */
                 reader.IsDBNull(2) ? (int?)null : reader.GetInt32(2),
                 sampleTimeUtc));
+
+            if (reader.FieldCount > 4 && !reader.IsDBNull(4))
+            {
+                ringTimestamps.Add(reader.GetInt64(4));
+            }
         }
 
         /* #3653 A5: the batch's SECOND result set — the instance identity. Read off the payload and after
@@ -344,6 +411,11 @@ SELECT /* PerformanceMonitorLite */
                 new ServerEpoch.Stamp(
                     reader.IsDBNull(0) ? null : reader.GetDateTime(0),
                     reader.IsDBNull(1) ? null : reader.GetString(1)));
+
+            if (!reader.IsDBNull(0) && ringTimestamps.Count == rows.Count)
+            {
+                ApplyRingPosition(rows, ringTimestamps, reader.GetDateTime(0), context);
+            }
 
             /* #8884: the memory dumps ride the same row. A NULL total is a failed or refused read (the batch's TRY/CATCH) and observes
                nothing; a reader with only the two identity columns (an older query text) observes nothing either. */

@@ -133,6 +133,34 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
         });
     }
 
+    /// <summary>#13751: five flagged queries pass the plan risk section's share of an MCP answer. The web page's route lists them all.</summary>
+    [Fact]
+    public async Task ThePagesRoute_ListsEveryFlaggedQuery_TheToolsAnswerCuts()
+    {
+        await WithStoreAsync(async (postgres, _, ct) =>
+        {
+            await using (var connection = await postgres.OpenConnectionAsync(ct))
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds, query_plan_xml, max_grant_kb)
+SELECT n, $3, $1, $2, 'db', '0xE0' || n, '0xE0' || n, 30000000 - n, 30000000, 10, 3600, $4, 2048 FROM generate_series(3, 5) AS n",
+                    BoxId, BoxServer, DarlingMcpTestData.Naive(Matched.AddMinutes(30)), HeadroomPlanRiskTestData.CrossingPlanXml);
+            }
+
+            var tool = JsonDocument.Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(
+                    postgres, BoxServer, lookback_days: LookbackDays, include_hours: true, as_of: HeadroomCeilingsReadLiveTests.AsOfText, cancellationToken: ct))
+                .RootElement.GetProperty("plan_risk");
+            Assert.True(tool.GetProperty("queries_left_off").GetInt32() > 0, "the seed no longer passes the section's share");
+
+            var (status, body) = await FinOpsWebReadParityLiveTests.GetAsync(postgres,
+                $"/api/read/get_headroom_projection?server={BoxServer}&lookback_days={LookbackDays}&include_hours=true&as_of={HeadroomCeilingsReadLiveTests.AsOfText}", ct);
+            Assert.Equal(200, status);
+            var page = JsonDocument.Parse(body).RootElement.GetProperty("plan_risk");
+            Assert.Equal(5, page.GetProperty("queries").GetArrayLength());
+            Assert.Equal(0, page.GetProperty("queries_left_off").GetInt32());
+        });
+    }
+
     [Fact]
     public async Task TheTabsRead_ParsesThePlansOffTheCallersSynchronizationContext()
     {

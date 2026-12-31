@@ -25,7 +25,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #8225: the Viewer's empty, count and note text reads the way the refreshed views do. A count label on a tab's toolbar is the
-/// muted subtitle under a card title, not blue bold italic, and a count reads as a natural plural ("3 events", "1 recommendation");
+/// muted subtitle under a card title, not blue bold italic, and a count reads as a natural plural ("3 events", "1 recommendation, High severity first.");
 /// an advice sentence or a footnote is muted and upright; an empty grid says one muted, upright sentence, centred in the grid, in the
 /// words the other empty grids use, wrapping to the grid's width and never narrower; and the sentence sits inside its grid, not under
 /// it. Every rendered fact builds the real tab on the shared STA thread, themed as the app themes it, shows it at the width a tab has
@@ -45,7 +45,7 @@ public sealed class ViewerEmptyAndCountTextTests
     private static int PaneWidth(int windowWidth) => windowWidth - 280;
 
     /* The longest sentence an empty System Events grid says: wider than the 900x600 pane and narrower than the 1280x800 one. */
-    private const string LongSentence = "No significant scheduler-monitor samples (SQL CPU, other-process CPU, or memory utilization outside the warning thresholds) in the selected time window.";
+    private const string LongSentence = "No significant scheduler-monitor samples (SQL CPU, other-process CPU, or memory utilization outside the warning thresholds) in this window.";
 
     private static readonly string[] ServerTabCounts =
     {
@@ -69,8 +69,8 @@ public sealed class ViewerEmptyAndCountTextTests
     };
 
     [Theory]
-    [InlineData(1, "1 recommendation")]
-    [InlineData(3, "3 recommendations")]
+    [InlineData(1, "1 recommendation, High severity first.")]
+    [InlineData(3, "3 recommendations, High severity first.")]
     public void RecommendationsCount_ReadsAsANaturalPlural(int count, string expected)
     {
         Assert.Equal(expected, FinOpsRecommendationsCountText.For(count));
@@ -217,9 +217,9 @@ public sealed class ViewerEmptyAndCountTextTests
                 Settle(window);
                 var sentence = EmptyText(tab, grid);
                 found.AddRange(Muted(sentence, tab, muted, at, weight: false));
-                if (sentence.Text != "No plan corrections in the selected time window.")
+                if (sentence.Text != "No plan corrections in this window.")
                 {
-                    found.Add($"{at}: the sentence is \"{sentence.Text}\", not \"No plan corrections in the selected time window.\"");
+                    found.Add($"{at}: the sentence is \"{sentence.Text}\", not \"No plan corrections in this window.\"");
                 }
 
                 if (Lines(sentence) != 1)
@@ -373,7 +373,7 @@ public sealed class ViewerEmptyAndCountTextTests
                 var window = Open(host, PaneWidth(width), height);
                 try
                 {
-                    slicer.ShowEmpty("No active queries in the selected time window.");
+                    slicer.ShowEmpty("No active queries in this window.");
                     Settle(window);
                     var text = Find<Canvas>(slicer, "SlicerCanvas").Children.OfType<TextBlock>().FirstOrDefault(t => t.Text == slicer.EmptyText);
                     if (text is null)
@@ -400,6 +400,32 @@ public sealed class ViewerEmptyAndCountTextTests
             }
 
             return found;
+        }));
+
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
+    /// <summary>#13694: a first load can answer before WPF has resolved the strips' message hosts by name. Each sentence still reaches its host.</summary>
+    [Fact]
+    public void AnEmptyAnswerRightAfterTheTabIsBuilt_ReachesEveryStripsMessageHost()
+    {
+        const string sentence = "Nothing ran in this window.";
+        var problems = StaTestThread.Run(() => WithTheme("DarkTheme", _ =>
+        {
+            var tab = new ViewerServerTab(
+                new ViewerDataService("Host=127.0.0.1;Port=1;Database=darling;Username=darling"),
+                new DarlingServer(1, "empty-text-test", "empty-text-test", true, null));
+            typeof(ViewerServerTab).GetField("_refreshInFlight", Instance)!.SetValue(tab, true);
+            var strips = new[] { "ActiveQueries", "QueryStats", "ProcStats", "QueryStore", "Blocking", "Deadlock" };
+            foreach (var name in strips)
+            {
+                Find<TimeRangeSlicerControl>(tab, name + "Slicer").ShowEmpty(sentence);
+            }
+
+            tab.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded); // the bindings land
+            return strips.Select(name => (name, host: Find<TextBlock>(tab, name + "EmptyMessage"), slicer: Find<TimeRangeSlicerControl>(tab, name + "Slicer")))
+                .Where(s => s.host.Text != sentence || s.host.Visibility != Visibility.Visible || s.slicer.Visibility != Visibility.Collapsed)
+                .Select(s => $"{s.name}: host {s.host.Visibility} '{s.host.Text}', strip {s.slicer.Visibility}").ToList();
         }));
 
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));

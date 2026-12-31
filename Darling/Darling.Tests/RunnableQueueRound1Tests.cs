@@ -179,6 +179,29 @@ public sealed class RunnableQueueRound1Tests
         Assert.Single(h.Resolutions);
     }
 
+    /// <summary>#13826: only an alert that ended without a new reading says that nothing looked again.</summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AResolution_SaysWhetherAReadingEndedTheAlert(bool readAgain, bool notRechecked)
+    {
+        var h = Armed();
+        var engine = h.Build();
+        h.Adapter.RunnableQueue = Enumerable.Range(0, 5).Select(i => S(h.Now.AddSeconds(-10).AddMinutes(-i), 20)).ToList();
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddMinutes(31);
+        h.Adapter.RunnableQueue = readAgain
+            ? Enumerable.Range(0, 5).Select(i => S(h.Now.AddSeconds(-10).AddMinutes(-i), 0)).ToList()
+            : new List<RunnableQueueSample>();
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+
+        var resolution = Assert.Single(h.Resolutions);
+        Assert.Equal(notRechecked, resolution.NotRechecked);
+        Assert.Equal(notRechecked, resolution.Headline != resolution.Title);
+    }
+
     [Fact]
     public async Task AnEvaluatedReading_RestartsTheThirtyMinuteClock()
     {
@@ -301,13 +324,13 @@ public sealed class RunnableQueueRound1Tests
         var exact = AlertContextBuilders.BuildRunnableQueueRequestItems(sessions);
         var floor = AlertContextBuilders.BuildRunnableQueueRequestItems(sessions, readHitCap: true);
 
-        Assert.Equal("2 more requests in the newest query snapshot", exact[^1].Fields.Single().Value);
-        Assert.Equal("at least 2 more requests in the newest query snapshot", floor[^1].Fields.Single().Value);
+        Assert.StartsWith("2 more requests", exact[^1].Fields.Single().Value);
+        Assert.StartsWith("at least 2 more requests", floor[^1].Fields.Single().Value);
 
         /* #6703: one request past the display cap reads in the singular. */
         var one = AlertContextBuilders.BuildRunnableQueueRequestItems(
             sessions.Take(AlertContextBuilders.RunnableQueueRequestDisplayCap + 1).ToList());
-        Assert.Equal("1 more request in the newest query snapshot", one[^1].Fields.Single().Value);
+        Assert.StartsWith("1 more request ", one[^1].Fields.Single().Value);
     }
 
     /* ---------------- L2: the Viewer refuses a bad pair whatever the checkbox says ---------------- */

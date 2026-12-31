@@ -83,15 +83,17 @@ public partial class ViewerServerTab
 
         _chartHelper.ForgetUserViews(); // #10090: a new range is not a refresh of the view the user zoomed
 
-        /* #8549: the picker already names the new range, but the grid and the slicer keep the old range's rows until the read returns
-           (half a minute on Query Store by Duration over 30 days), and a pick made while a refresh is reading is only queued. Say so. */
+        /* #8549: a read can take half a minute (Query Store by Duration over 30 days), and a pick made while a refresh is reading is only
+           queued. The status line names the range that loads. */
         StatusChanged?.Invoke(ViewerRangeRefreshStatus.Loading(_server.DisplayName, e.Spec));
         /* A PostgreSQL tab draws section by section, so a load for the old range is cancelled and draws nothing more. */
         if (_server.IsPostgres)
         {
             _loadPass?.Cancel();
+            _pgActivityPass?.Cancel();
         }
 
+        ShowPickedChoice();
         await RefreshActiveInnerTabAsync();
     }
 
@@ -111,6 +113,40 @@ public partial class ViewerServerTab
            that thread for the life of the process. Unloaded cannot tell that apart from a tab switch (a TabControl unloads the
            tab it switches away from, and the tab stays in its window), so the window's own Closed event is what stops it. */
         Loaded += HookHostWindowClosed;
+        /* A rebuild of the layout hides the tab for a moment, so the check waits until that has ended. */
+        IsVisibleChanged += (_, _) => _ = Dispatcher.InvokeAsync(OnShownOrHidden);
+    }
+
+    /* #13891: the tab was left and nothing has asked for a load since. A refresh that is between two reads then starts no load. */
+    private bool _left;
+    private bool _stoppedLoad;
+
+    /// <summary>The page went to the tray between its trigger and its load. The load is then due on the return, and none starts now.</summary>
+    internal bool OweWhileLeft() => _left && (_stoppedLoad = true);
+
+    /// <summary>#13891: the tab is on screen again and hiding it stopped a load. A selection of the tab does not raise this, since the shell loads the
+    /// tab then. A window that comes back from the tray does.</summary>
+    internal event Action? StoppedLoadDue;
+
+    private void OnShownOrHidden()
+    {
+        if (IsVisible)
+        {
+            _left = false;
+            if (_stoppedLoad)
+            {
+                _stoppedLoad = false;
+                StoppedLoadDue?.Invoke();
+            }
+
+            return;
+        }
+
+        _left = true;
+        _stoppedLoad |= _refreshRequested || _loadPass is not null || _pgActivityPass is not null;
+        _refreshRequested = false;
+        _loadPass?.Cancel();
+        _pgActivityPass?.Cancel();
     }
 
     /* #8367: Loaded fires again on every switch back to this tab, so the window is hooked once; a tab that moves to another
@@ -252,6 +288,7 @@ public partial class ViewerServerTab
     private async void RefreshDataButton_Click(object sender, RoutedEventArgs e)
     {
         RefreshDataButton.IsEnabled = false;
+        _alertReadsAsked = false; // #12805: the automatic refresh leaves it set
         try
         {
             await RefreshActiveInnerTabAsync();
@@ -360,8 +397,9 @@ public partial class ViewerServerTab
 
     private DateTime? _serverDataStartUtc;
 
-    /// <summary>When the server was first collected (#7386), the start the charts' X axis may not go before, and what the picker's
-    /// "Data starts" note names: the note previews whatever range a reader types, so it takes the server's oldest row, not the
+    /// <summary>When the server was first collected (#7386), the start the charts' X axis may not go before. The picker's
+    /// "Data starts" note names it too, or an older hourly row (<see cref="ViewerDataService.GetPickerDataStartAsync"/>, #13313): the note
+    /// previews whatever range a reader types, so it takes the server's oldest row, not the
     /// floor a surface's window probe found (a probe is bounded to the window it was asked about, which for a covered window
     /// is the window's own start). Null until the first read, or when the server has no row yet, and then the note is hidden.</summary>
     internal DateTime? ServerDataStartUtc
@@ -391,9 +429,23 @@ public partial class ViewerServerTab
 
         try
         {
-            ServerDataStartUtc = await _dataService.GetServerDataStartAsync(_server.ServerId, _server.IsPostgres);
+            var start = await _dataService.GetServerDataStartAsync(_server.ServerId, _server.IsPostgres);
+            DateTime? pickerStart = null;
+            try
+            {
+                pickerStart = await _dataService.GetPickerDataStartAsync(_server.ServerId, _server.IsPostgres, start);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                /* The charts keep their start. The note is left out, because an older row may be stored. The next read waits its turn, so a read
+                   that times out does not hold up every refresh. */
+                ViewerLogger.Warn("Viewer", $"the picker's data start read failed: {ex.Message}");
+            }
+
+            ServerDataStartUtc = start;
+            RangePicker.DataStartUtc = pickerStart;
+            OverviewLanes.ServerDataStartUtc = start;
             _serverDataStartReadUtc = DateTime.UtcNow;
-            OverviewLanes.ServerDataStartUtc = ServerDataStartUtc;
         }
         catch
         {
@@ -540,6 +592,7 @@ public partial class ViewerServerTab
            OnAutoRefreshTick (#4766). */
         if (IsVisible)
         {
+            ShowPickedChoice();
             _ = RefreshActiveInnerTabAsync();
         }
     }
@@ -548,7 +601,8 @@ public partial class ViewerServerTab
     /// Scopes the toolbar to an explicit naive-UTC <c>[from, to)</c> window for the Performance Calendar day drill. Holds
     /// it as a fixed range drawn in the display zone, so <see cref="GetWindowUtc"/> returns exactly that window.
     /// Runs under <see cref="_suppressRangeEvents"/>: no reload, the caller loads the target tab. Like
-    /// <see cref="ApplyExternalTimeRange"/> without the reload.
+    /// <see cref="ApplyExternalTimeRange"/> without the reload. The caller selects its tab and then calls <see cref="ShowPickedChoice"/>,
+    /// because the tab can be on screen already (#13885).
     /// </summary>
     internal void SetToolbarWindowUtc(DateTime fromUtc, DateTime toUtc)
     {

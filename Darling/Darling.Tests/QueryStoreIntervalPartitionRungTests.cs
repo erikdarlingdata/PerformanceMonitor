@@ -102,11 +102,11 @@ CREATE TRIGGER trg_plan_regression_daily_late
     {
         var ct = TestContext.Current.CancellationToken;
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #5571 rung's live facts.");
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await V170Store.CloneAsync(BaseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
-            await using var connection = await ArrangeV170StoreAsync(scratch, ct);
+            await using var connection = await OpenAsync(scratch, ct);
             var wideBefore = await CountAsync(connection, "collect." + Wide, ct);
             var latestBefore = await CountAsync(connection, "collect." + Latest, ct);
             Assert.Equal(RowsPerTable, wideBefore);
@@ -167,11 +167,11 @@ CREATE TRIGGER trg_plan_regression_daily_late
     {
         var ct = TestContext.Current.CancellationToken;
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #5571 rung's live facts.");
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await V170Store.CloneAsync(BaseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
-            await using (var arrange = await ArrangeV170StoreAsync(scratch, ct))
+            await using (var arrange = await OpenAsync(scratch, ct))
             {
                 await FlushStatsAsync(arrange, ct);
             }
@@ -251,12 +251,11 @@ FROM generate_series(1, 50) AS g", ct);
     {
         var ct = TestContext.Current.CancellationToken;
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #5571 rung's live facts.");
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await UpgradedStore.CloneAsync(BaseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
-            await using var connection = await ArrangeV170StoreAsync(scratch, ct);
-            Assert.Equal(LadderCounts.Above(170), await PgMigrations.MigrateAsync(connection, ct));
+            await using var connection = await OpenAsync(scratch, ct);
             var before = await CatalogSnapshotAsync(connection, ct);
             Assert.Contains("p:query_store_interval_wide", before, StringComparison.Ordinal);
 
@@ -296,11 +295,11 @@ FROM generate_series(1, 50) AS g", ct);
     {
         var ct = TestContext.Current.CancellationToken;
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #5571 rung's live facts.");
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await V170Store.CloneAsync(BaseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
-            await using var connection = await ArrangeV170StoreAsync(scratch, ct);
+            await using var connection = await OpenAsync(scratch, ct);
             await ExecAsync(connection, "CREATE INDEX ix_query_store_interval_wide_server_first_exec ON collect.query_store_interval_wide (server_id, first_execution_time)", ct);
             await ExecAsync(connection, "UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'collect.ix_query_store_interval_wide_server_first_exec'::regclass", ct);
             await ExecAsync(connection, "CREATE INDEX ix_query_store_interval_latest_server_first_exec ON collect.query_store_interval_latest (server_id, first_execution_time)", ct);
@@ -348,11 +347,11 @@ FROM generate_series(1, 50) AS g", ct);
     {
         var ct = TestContext.Current.CancellationToken;
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #5571 rung's live facts.");
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await V170Store.CloneAsync(BaseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
-            await using var connection = await ArrangeV170StoreAsync(scratch, ct);
+            await using var connection = await OpenAsync(scratch, ct);
             await ExecAsync(connection, "CREATE INDEX ix_query_store_interval_wide_server_first_exec ON collect.query_store_interval_wide (server_id, first_execution_time)", ct);
             await ExecAsync(connection, "CREATE INDEX ix_query_store_interval_wide_collection_time_brin ON collect.query_store_interval_wide USING brin (collection_time) WITH (autosummarize = on)", ct);
             const string names = "('ux_query_store_interval_wide', 'ix_query_store_interval_wide_server_first_exec', 'ix_query_store_interval_wide_collection_time_brin', 'idx_query_store_interval_wide_first_exec')";
@@ -393,11 +392,11 @@ FROM generate_series(1, 50) AS g", ct);
     {
         var ct = TestContext.Current.CancellationToken;
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #5571 rung's live facts.");
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await V170Store.CloneAsync(BaseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
-            await using var connection = await ArrangeV170StoreAsync(scratch, ct);
+            await using var connection = await OpenAsync(scratch, ct);
             var legacyShape = new Dictionary<string, string>();
             foreach (var table in new[] { Wide, Latest })
             {
@@ -434,13 +433,13 @@ FROM generate_series(1, 50) AS g", ct);
     {
         var ct = TestContext.Current.CancellationToken;
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #5571 rung's live facts.");
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await V170Store.CloneAsync(BaseConnectionString!, ct);
         var role = "qsp_reader_" + Guid.NewGuid().ToString("N")[..12];
         var bodySucceeded = false;
         NpgsqlConnection? connection = null;
         try
         {
-            connection = await ArrangeV170StoreAsync(scratch, ct);
+            connection = await OpenAsync(scratch, ct);
             await ExecAsync(connection, "CREATE ROLE " + role + " NOLOGIN", ct);
             await ExecAsync(connection, "GRANT USAGE ON SCHEMA collect TO " + role, ct);
             await ExecAsync(connection, "GRANT SELECT ON ALL TABLES IN SCHEMA collect TO " + role, ct);
@@ -494,12 +493,11 @@ FROM generate_series(1, 50) AS g", ct);
     {
         var ct = TestContext.Current.CancellationToken;
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #5571 rung's live facts.");
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await UpgradedStore.CloneAsync(BaseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
-            await using var connection = await ArrangeV170StoreAsync(scratch, ct);
-            Assert.Equal(LadderCounts.Above(170), await PgMigrations.MigrateAsync(connection, ct));
+            await using var connection = await OpenAsync(scratch, ct);
             Assert.True(await IndexIsValidAsync(connection, "ux_" + Wide, ct));
             Assert.True(await IndexIsValidAsync(connection, "ux_" + Latest, ct));
 
@@ -570,12 +568,11 @@ FROM generate_series(1, 50) AS g", ct);
     {
         var ct = TestContext.Current.CancellationToken;
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #5571 rung's live facts.");
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await UpgradedStore.CloneAsync(BaseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
-            await using var connection = await ArrangeV170StoreAsync(scratch, ct);
-            Assert.Equal(LadderCounts.Above(170), await PgMigrations.MigrateAsync(connection, ct));
+            await using var connection = await OpenAsync(scratch, ct);
             await ExecAsync(connection, "TRUNCATE collect.plan_regression_daily_built", ct);
 
             const string insert = @"
@@ -603,11 +600,11 @@ SELECT -5571901, 'trg', 900000, 1, NULL, 900000, {0}, {0}, 'ph', 'qh', 1, 1, 1, 
     {
         var ct = TestContext.Current.CancellationToken;
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #5571 rung's live facts.");
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await V170Store.CloneAsync(BaseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
-            await using var connection = await ArrangeV170StoreAsync(scratch, ct);
+            await using var connection = await OpenAsync(scratch, ct);
             Assert.Equal(170, await ProbedVersionAsync(connection, ct));
             Assert.Equal(LadderCounts.Above(170), await PgMigrations.MigrateAsync(connection, ct));
             Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
@@ -622,14 +619,24 @@ SELECT -5571901, 'trg', 900000, 1, NULL, 900000, {0}, {0}, 'ph', 'qh', 1, 1, 1, 
     /* ---- the arrangement ---------------------------------------------------------------------------------- */
 
     /// <summary>
-    /// Migrates a scratch store to the top, rewinds both interval tables to the V170 shape, and seeds each across five days (an
+    /// A migrated store with both interval tables rewound to the V170 shape, each seeded across five days (an
     /// <see cref="RowsPerTable"/>-row table, 20 rows a day, 60 days back so the latest table's trigger window is not touched).
     /// </summary>
-    private static async Task<NpgsqlConnection> ArrangeV170StoreAsync(ScratchPostgres scratch, CancellationToken ct)
+    private static readonly PreparedStore V170Store = new(parent: null, (connection, _, ct) => PrepareV170Async(connection, ct));
+
+    /// <summary>The V170 store after the shipped upgrade, for the tests of what an upgraded store does.</summary>
+    private static readonly PreparedStore UpgradedStore = new(V170Store, async (connection, _, ct) =>
+        Assert.Equal(LadderCounts.Above(170), await PgMigrations.MigrateAsync(connection, ct)));
+
+    private static async Task<NpgsqlConnection> OpenAsync(ScratchPostgres scratch, CancellationToken ct)
     {
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
+        return connection;
+    }
+
+    private static async Task PrepareV170Async(NpgsqlConnection connection, CancellationToken ct)
+    {
         await RewindToV170Async(connection, ct);
 
         await ExecAsync(connection, @"
@@ -648,7 +655,6 @@ SELECT (g % 10) + 1, 'db' || (g % 3), g, g % 1000, NULL, g,
        'ph', 'qh', 1, 1, 1, d + INTERVAL '1 minute', false, 0, 'select 1'
 FROM generate_series(1, " + RowsPerTable.ToString(CultureInfo.InvariantCulture) + @") AS g
 CROSS JOIN LATERAL (SELECT date_trunc('day', now() AT TIME ZONE 'UTC') - interval '60 days' + (g % 5) * interval '1 day' AS d) AS x", ct);
-        return connection;
     }
 
     /// <summary>Puts both tables back to their V170 shape and deletes the rung rows. See <see cref="RewindTableAsync"/>.</summary>

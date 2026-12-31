@@ -65,6 +65,7 @@ public sealed class McpWindowMatrixStore : IAsyncLifetime
         ["get_pg_server_trend"] = "pg_database_stats",
         ["get_pg_checkpoint_trend"] = "pg_write_stats",
         ["get_pg_deadlocks"] = "pg_deadlocks",
+        ["get_pg_deadlock_detail"] = "pg_deadlocks",
         ["get_pg_extensions"] = "pg_extension_availability",
         ["get_pg_index_usage"] = "pg_index_usage_stats",
         ["get_pg_io_stats"] = "pg_io_stats",
@@ -74,6 +75,7 @@ public sealed class McpWindowMatrixStore : IAsyncLifetime
         ["get_pg_connections"] = "pg_connection_stats",
         ["get_pg_connection_trend"] = "pg_connection_stats",
         ["get_pg_log_events"] = "pg_log_events",
+        ["get_pg_log_summary"] = "pg_log_events",
         ["get_pg_plans"] = "pg_plan_capture",
         ["get_pg_predicate_stats"] = "pg_predicate_stats",
         ["get_pg_query_detail"] = "pg_statement_stats",
@@ -136,6 +138,9 @@ public sealed class McpWindowMatrixStore : IAsyncLifetime
                the matrix would never see its window notice on the helper's default of 15. */
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET created_date = $2, sql_major_version = 16 WHERE server_id = $1",
                 ServerId, DarlingMcpTestData.Naive(now - LogFloorBack));
+            /* suggest_agent_identities resolves its server from the definitions, not from the connected-servers registry. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, $2)",
+                ServerId, ServerName);
 
             /* Query Store: a baseline interval at the raw floor and a regressed one 30 minutes back (the 25.9 s of added CPU clears the
                regression gate), three queries each. */
@@ -388,6 +393,7 @@ VALUES ($1, 'TenantDb00', 100, 'dbo', 'Orders', 'U', $2, 'baseline', 'baseline',
 /* Shares the gap-cache collection with the other regressions tests, as QueryStoreRegressionsRetentionCauseLiveTests does: the
    gate's cadence check reads a process-wide cache. */
 [Collection("gap-cache-serial")]
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStore>
 {
     private readonly McpWindowMatrixStore _store;
@@ -417,21 +423,23 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
     {
         /* #7010: not a data window by design. One server: "always 7 days" of collector health read from the collection log (hours_back is ignored). Fleet mode (server_name "*") takes hours_back, but only to read one collector's liveness per server, not a windowed row set. */
         ["get_collection_health"] = NoNotice,
+        /* #14040: the change rows are kept longer than the captures they compare, so where the captures start does not cut the window. */
+        ["get_agent_permission_changes"] = "stored change rows with their own 365 day retention, not a span of the collector's data (#14040)",
         ["get_cpu_scheduler_pressure"] = SnapshotSearch,
         ["get_database_protection"] = SnapshotSearch,
         /* #7010: not a data window by design. The reads are investigation REQUESTS opened in the last hours_back hours (hours_back 1-168, no as_of), the service's own work log of alert-triggered runs, not a span of collected data: a window with no request is a true negative, and the log is not floored by the collector tables. */
         /* #9485: not a data window by design. hours_back is how far back a change window ended, read from the declared windows table, not a span of collected data. */
         ["get_change_windows"] = "declared change windows: hours_back is how far back a window ended, not a collected-data window (#9485)",
+        /* #13241: the SQL Server this fixture seeds is not on Cloud SQL, so the answer is not_collected, which speaks of no window. */
+        ["get_instance_events"] = "the seeded SQL Server is not on Cloud SQL, so the answer is not_collected (#13241)",
         ["get_investigation_reports"] = "investigation request log: hours_back is the age of requests opened, not a collected-data window (#7010)",
         /* #7609: a fleet read of one query_hash across every server (no server_name to probe a collector table for), so it is in the NoNotice group with the other fleet reads. */
         ["get_query_fleet_summary"] = NoNotice,
-        ["get_pg_blocking"] = UnavailableBare,
+        ["get_pg_bouncer"] = NoNotice,
         ["get_pg_buffer_usage"] = SnapshotSearch,
         ["get_pg_column_stats"] = NewestPerKey,
-        ["get_pg_database_stats"] = UnavailableBare,
         ["get_pg_index_bloat"] = NewestPerKey,
         ["get_pg_plan_capture_readiness"] = SnapshotSearch,
-        ["get_pg_session_states"] = UnavailableBare,
         ["get_pg_top_queries"] = UnavailableBare,
         ["get_pg_wait_stats"] = UnavailableBare,
         ["get_pg_xmin_horizon"] = UnavailableBare,
@@ -471,6 +479,12 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
                 yield return new("definition",
                     "{\"metric\":{\"source\":\"query_store_stats\",\"measure\":\"qs_max_duration_us\",\"aggregate\":\"max\",\"hours\":0.25}," +
                     "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":25},\"hysteresis\":{\"breachSamples\":1,\"clearSamples\":1},\"scope\":{\"mode\":\"all\"}}");
+                break;
+            /* Without a published owner connection the tool answers no_owner_source and reads no window. */
+            case "suggest_agent_identities":
+                var ownerSource = new StoreOwnerSource();
+                ownerSource.Publish(postgres);
+                yield return new("ownerSource", ownerSource);
                 break;
             case "get_finops": yield return new("view", "high_impact"); break;
             case "get_server_trend": yield return new("metric", "total_waits"); break;
@@ -736,24 +750,24 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
     /* ═══════════════════════════ get_query_store_regressions: 2 x 3 ═══════════════════════════ */
 
     /// <summary>What the seed says each window of the regressions read is: a regression listed, a recent side with no baseline, or a
-    /// window older than the raw data whose collector was running before it.</summary>
-    public enum Cause { Regression, NoBaseline, AgedOut }
+    /// window that ends before the server was added.</summary>
+    public enum Cause { Regression, NoBaseline, AddedLater }
 
     [Theory]
     [InlineData(24, AsOfCase.None, Cause.Regression)]
     [InlineData(168, AsOfCase.None, Cause.NoBaseline)]
     [InlineData(24, AsOfCase.PartlyInside, Cause.NoBaseline)]
     [InlineData(168, AsOfCase.PartlyInside, Cause.NoBaseline)]
-    [InlineData(24, AsOfCase.WhollyBefore, Cause.AgedOut)]
-    [InlineData(168, AsOfCase.WhollyBefore, Cause.AgedOut)]
+    [InlineData(24, AsOfCase.WhollyBefore, Cause.AddedLater)]
+    [InlineData(168, AsOfCase.WhollyBefore, Cause.AddedLater)]
     public async Task GetQueryStoreRegressions_NamesTheCauseTheSeedHolds(int hours, AsOfCase asOfCase, Cause expected)
     {
         Assert.SkipWhen(_store.DataSource is null, "Set DARLING_TEST_PG to a Postgres connection string to run the live #6984 window matrix.");
         /* Seed (McpWindowMatrixStore): Query Store rows at 3 days back (the floor, 1 ms) and 30 minutes back (the 55 ms regression), the
-           collector's logged runs from 30 days back. Recent window = hours before the end; baseline = the 7 days before that.
+           server added and its collector's first run 3.5 days back. Recent window = hours before the end; baseline = the 7 days before that.
            End now: 24 h holds both rows (baseline = the floor row, recent = the regression); 168 h holds both in the recent
            window, so no baseline. End 2 days 6 h back (inside the raw data): the floor row is the only recent row, no baseline.
-           End 4.5 days back (before the raw data): no row on either side, and the collector ran before, so the data aged out. */
+           End 4.5 days back (before the raw data): no row on either side, and the server was added after it. */
         var asOf = asOfCase == AsOfCase.None ? null
             : AsOfText(DateTime.UtcNow - EndBack(asOfCase) - (asOfCase == AsOfCase.PartlyInside ? TimeSpan.FromHours(6) : TimeSpan.Zero));
 
@@ -764,6 +778,13 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
 
         var truncated = Find(root, "window_truncated");
         Assert.True(truncated is { ValueKind: JsonValueKind.True }, "the baseline starts before the store's rows in every scenario, so window_truncated must be true: " + json);
+        if (expected == Cause.AddedLater)
+        {
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            Assert.Equal("not_watched", root.GetProperty("hints").GetProperty("window_state").GetString());
+            return;
+        }
+
         var effective = Find(root, "effective_start");
         Assert.True(effective is { ValueKind: JsonValueKind.String }, "effective_start must name where the store's rows start: " + json);
         var start = DateTime.Parse(effective!.Value.GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
@@ -778,12 +799,6 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
             case Cause.NoBaseline:
                 Assert.Equal("unavailable", root.GetProperty("status").GetString());
                 Assert.Contains("no Query Store capture in the 7-day baseline window", root.GetProperty("message").GetString(), StringComparison.Ordinal);
-                break;
-            case Cause.AgedOut:
-                Assert.Equal("unavailable", root.GetProperty("status").GetString());
-                var message = root.GetProperty("message").GetString()!;
-                Assert.Contains("is older than this server's raw Query Store data, which starts " + floor.ToString("MMM d", CultureInfo.InvariantCulture), message, StringComparison.Ordinal);
-                Assert.DoesNotContain("No Query Store data has EVER been collected", message, StringComparison.Ordinal);
                 break;
         }
     }

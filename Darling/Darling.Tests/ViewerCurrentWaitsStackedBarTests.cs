@@ -113,6 +113,33 @@ public sealed class ViewerCurrentWaitsStackedBarTests
         Assert.Equal(new[] { (2d, 5d), (0d, 1d) }, bars[1].Bars.Select(b => (b.ValueBase, b.Value)).ToArray());
     }
 
+    /// <summary>#13858: an average below one is a bar with its own height, on an axis with decimals, and its hover and CSV row say 0.2.</summary>
+    [Fact]
+    public void BlockedSessions_AFraction_IsDrawnHoveredAndExportedAsItIs()
+    {
+        var (text, rows, ticks) = StaTestThread.Run(() =>
+        {
+            var chart = new ScottPlot.WPF.WpfPlot();
+            var hover = new ChartHoverHelper(chart, "sessions", displayZone: () => TimeZoneInfo.Utc);
+            ChartStyle.UseCountAxis(chart);
+            var data = new List<BlockedSessionTrendPoint>
+            {
+                new(T0, "Orders", 2),
+                new(T0, "Sales", 0.2),
+                new(T0.AddHours(3), "Sales", 0.2),
+            };
+            var tallest = ViewerServerTab.AddBlockedSessionBars(chart.Plot, hover, data, Oa(T0.AddHours(-1)), Oa(T0.AddHours(4)));
+            chart.Plot.Axes.SetLimits(Oa(T0.AddHours(-1)), Oa(T0.AddHours(4)), 0, tallest);
+            using var render = chart.Plot.GetImage(1000, 400);
+            return (hover.HoverTextAt(chart.Plot.GetPixel(new ScottPlot.Coordinates(Oa(T0), 2.1))),
+                ChartExportRows.Of(chart.Plot), chart.Plot.Axes.Left.TickGenerator.Ticks);
+        });
+
+        Assert.StartsWith("Sales\n" + 0.2.ToString(System.Globalization.CultureInfo.CurrentCulture) + " sessions\n", text, StringComparison.Ordinal);
+        Assert.Equal(new[] { ("Orders", 2.0), ("Sales", 0.2), ("Sales", 0.2) }, rows.Select(r => (r.Series, r.Value)).ToArray());
+        Assert.Contains(ticks, t => t.IsMajor && t.Position > 0 && t.Position < 1);
+    }
+
     [Fact]
     public void HoverOverAStackedSegment_NamesItsWaitTypeItsOwnValueAndTheTime()
     {
@@ -155,5 +182,64 @@ public sealed class ViewerCurrentWaitsStackedBarTests
         var lines = text!.Split('\n');
         Assert.Equal("LATCH_EX", lines[0]);
         Assert.Equal("100 ms", lines[1]);
+    }
+
+    /// <summary>#13512: bars of one plot can differ in width. Each is found over its own width, and a bar drawn beside its hour names the time it was given.</summary>
+    [Fact]
+    public void HoverOverBarsOfTwoWidths_FindsEachOverItsOwnWidth()
+    {
+        var (narrow, wide) = (Oa(T0), Oa(T0.AddHours(2)));
+        var (besideNarrow, inWide, onNarrow) = StaTestThread.Run(() =>
+        {
+            var chart = new ScottPlot.WPF.WpfPlot();
+            var hover = new ChartHoverHelper(chart, "events", displayZone: () => TimeZoneInfo.Utc);
+            hover.Add(chart.Plot.Add.Bars(new[]
+            {
+                new ScottPlot.Bar { Position = narrow, Value = 5, Size = 8 / 1440.0 },
+                new ScottPlot.Bar { Position = wide, Value = 5, Size = 60 / 1440.0 },
+            }), "Pressure", new Dictionary<double, double> { [narrow] = Oa(T0.AddMinutes(9)) });
+            chart.Plot.Axes.SetLimits(Oa(T0.AddHours(-1)), Oa(T0.AddHours(3)), 0, 10);
+            using var render = chart.Plot.GetImage(1000, 400);
+            string? At(DateTime x) => hover.HoverTextAt(chart.Plot.GetPixel(new ScottPlot.Coordinates(Oa(x), 3)));
+            return (At(T0.AddMinutes(25)), At(T0.AddMinutes(120 + 25)), At(T0));
+        });
+
+        Assert.Null(besideNarrow);
+        Assert.Contains("05:00:00", inWide, StringComparison.Ordinal);
+        Assert.Contains("03:09:00", onNarrow, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13821: the CSV rows of a chart with a line, bars and the flat line of an empty chart.</summary>
+    [Fact]
+    public void ExportRows_AreTheLinesPoints_AndEachBarsOwnHeight_WithoutTheFlatLineOfAnEmptyChart()
+    {
+        var plot = new ScottPlot.Plot();
+        var lower = plot.Add.Bars(new[]
+        {
+            new ScottPlot.Bar { Position = 10, ValueBase = 0, Value = 3 },
+            new ScottPlot.Bar { Position = 11, ValueBase = 0, Value = 0 },
+        });
+        lower.LegendText = "A";
+        var upper = plot.Add.Bars(new[] { new ScottPlot.Bar { Position = 10.2, ValueBase = 3, Value = 8 } });
+        upper.LegendText = "B";
+
+        var line = plot.Add.Scatter(new[] { 10.0, 10.5, 11.0 }, new[] { 7.0, double.NaN, 0.0 });
+        line.LegendText = "L";
+        ChartAxisStart.Baseline(plot.Add.Scatter(new[] { 9.0, 12.0 }, new[] { 0.0, 0.0 })).LegendText = "Blocking";
+
+        var rows = ChartExportRows.Of(plot, bars => ReferenceEquals(bars, upper) ? new Dictionary<double, double> { [10.2] = 10 } : null);
+
+        Assert.Equal(new[] { ("L", 10.0, 7.0), ("L", 11.0, 0.0), ("A", 10.0, 3.0), ("B", 10.0, 5.0) }, rows.Select(r => (r.Series, r.X, r.Value)).ToArray());
+    }
+
+    /// <summary>#13821: a heatmap's rows are its drawn cells, with the count and not the scaled colour value.</summary>
+    [Fact]
+    public void HeatmapExportRows_AreTheCellsWithACount()
+    {
+        var counts = new double[,] { { 4, 0 }, { 0, 1 }, { 2, 0 } };
+
+        var rows = ChartExportRows.OfHeatmap(new[] { T0, T0.AddMinutes(5) }, new[] { "0-1ms", "1-10ms", ">10ms" }, counts);
+
+        Assert.Equal(new[] { ("0-1ms", Oa(T0), 4.0), (">10ms", Oa(T0), 2.0), ("1-10ms", Oa(T0.AddMinutes(5)), 1.0) }, rows.Select(r => (r.Series, r.X, r.Value)).ToArray());
     }
 }

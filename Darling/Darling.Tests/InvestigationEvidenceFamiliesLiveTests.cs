@@ -507,6 +507,30 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         });
     }
 
+    /// <summary>#13667: session 60 waits for 50 in both databases, session 50 waits for 70 in d2 only. On Azure SQL Database the head in d1
+    /// is 50 and in d2 70. On every other engine a chain can cross databases, so 70 is the one head.</summary>
+    [Theory]
+    [InlineData(5, "d1|60|50|50,d2|50|70|70,d2|60|50|70", "50|d1|1,70|d2|2")]
+    [InlineData(3, "d2|50|70|70,d2|60|50|70", "70|d2|3")]
+    public async Task BlockingChains_AreOfTheirOwnDatabase_OnlyOnAzureSqlDatabase(int edition, string expectedChains, string expectedHeads)
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(setup.Connection, ct, "UPDATE servers SET sql_engine_edition = $2 WHERE server_id = $1", ServerId, edition);
+            var report = BlockedProcessReport(blockingFrame: null);
+            await PlantBlockedReportAsync(setup.Connection, ct, AlertAt.AddMinutes(-3), report, blockedSpid: 60, blockingSpid: 50, database: "d1");
+            await PlantBlockedReportAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), report, blockedSpid: 60, blockingSpid: 50, database: "d2");
+            await PlantBlockedReportAsync(setup.Connection, ct, AlertAt.AddMinutes(-1), report, blockedSpid: 50, blockingSpid: 70, database: "d2");
+            var requestId = await OpenBlockingAndCaptureAsync(setup, ct);
+
+            var evidence = await setup.Requests.ReadEvidenceAsync(requestId, ct);
+            var chains = Rows(evidence, "blocking_chains").Select(c => $"{c["database_name"]}|{c["blocked_spid"]}|{c["blocking_spid"]}|{c["head_blocker_spid"]}");
+            Assert.Equal(expectedChains, string.Join(',', chains.Order(StringComparer.Ordinal)));
+            var heads = Rows(evidence, "head_blocker").Select(h => $"{h["spid"]}|{h["database_name"]}|{h["reports_in_chain"]}");
+            Assert.Equal(expectedHeads, string.Join(',', heads.Order(StringComparer.Ordinal)));
+        });
+    }
+
     [Fact]
     public async Task ASessionBlockedByTwoBlockersInOneWindow_GetsOneHead_AndTheSectionsFreeze()
     {
@@ -937,13 +961,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         + "</blocked-process-report>";
 
     private static Task PlantBlockedReportAsync(
-        NpgsqlConnection connection, CancellationToken ct, DateTime at, string reportXml, int blockedSpid = 61, int blockingSpid = 62) =>
+        NpgsqlConnection connection, CancellationToken ct, DateTime at, string reportXml, int blockedSpid = 61, int blockingSpid = 62, string? database = null) =>
         DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO blocked_process_reports
     (blocked_report_id, collection_time, server_id, server_name, event_time, wait_time_ms, blocking_spid, blocked_spid,
      blocked_ecid, blocking_ecid, blocking_status, database_name, blocked_sql_text, blocking_sql_text, blocked_process_report_xml)
 VALUES ($1, $2, $3, $4, $5, 12000, $8, $9, 0, 0, NULL, $6, 'SELECT * FROM dbo.Orders WHERE id = 1', 'EXEC dbo.UpdateOrders @id = 1', $7)",
-            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at.AddSeconds(5)), ServerId, ServerName, DarlingMcpTestData.Naive(at), Db, reportXml,
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at.AddSeconds(5)), ServerId, ServerName, DarlingMcpTestData.Naive(at), database ?? Db, reportXml,
             blockingSpid, blockedSpid);
 
     private static Task PlantCachedStatementAsync(
@@ -1102,6 +1126,27 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
             Assert.DoesNotContain("CANARYTEMPDB", masked, StringComparison.Ordinal);
             Assert.DoesNotContain("etl_writer", masked, StringComparison.Ordinal);
             Assert.DoesNotContain("etl-batch-host", masked, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13661: one session id in two databases of an Azure SQL Database server is two of the tempdb users listed.</summary>
+    [Fact]
+    public async Task ATempDbRequest_OneSessionIdInTwoAzureDatabases_ListsBoth()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(setup.Connection, ct, "UPDATE servers SET sql_engine_edition = 5 WHERE server_id = $1", ServerId);
+            await PlantTempDbQuerySnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 72, "etl", "host", "BulkLoader", 1800.0, 620.0, "SELECT 1");
+            await DarlingMcpTestData.ExecAsync(setup.Connection, ct, "UPDATE collect.query_snapshots SET database_name = 'Other' WHERE server_id = $1", ServerId);
+            await PlantTempDbQuerySnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 72, "etl", "host", "BulkLoader", 900.0, 620.0, "SELECT 1");
+            var requestId = (await setup.Requests.OpenOrJoinAsync(
+                Alert(InvestigationFamily.Resources, AlertEngine.TempDbSpacePersistenceMetric, AlertAt), ct)).RequestId!.Value;
+            await PlantRunAsync(setup.Connection, ct, "tempdb_stats", WindowEnd.AddSeconds(5));
+            await PlantRunAsync(setup.Connection, ct, "query_snapshots", WindowEnd.AddSeconds(5));
+            await setup.Capture.CaptureOnceAsync(ct);
+
+            var row = Assert.Single(Rows(await setup.Requests.ReadEvidenceAsync(requestId, ct), "tempdb"));
+            Assert.Equal(new[] { "Other", Db }, row["active_queries"]!.AsArray().Select(q => q!["database_name"]!.GetValue<string>()));
         });
     }
 
@@ -1572,7 +1617,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
             "Set DARLING_TEST_PG to a Postgres connection string to run the investigation evidence family live tests.");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);

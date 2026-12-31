@@ -95,6 +95,41 @@ public sealed class QueryStoreInlineViewTests
         Assert.Equal("View", after.ButtonText);
     }
 
+    /// <summary>#13640: the tab reads a live plan with the edition it knows. An unknown one keeps the registration's connection.</summary>
+    [Theory]
+    [InlineData(5, "AppDb")]
+    [InlineData(3, "master")]
+    [InlineData(0, "master")]
+    public void ALivePlan_IsReadInTheRowsDatabase_OnAzureSqlDatabaseOnly(int engineEdition, string expectedCatalog)
+    {
+        var dir = DialogWalkTestHost.ScratchDir("LivePlanCatalog");
+        try
+        {
+            using var duckDb = new DuckDbInitializer(Path.Combine(dir, "test.duckdb"));
+            string? catalog = null;
+            StaTestThread.Run(() => WithThemeAsync(() =>
+            {
+                var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "live-plan-catalog", DisplayName = "live-plan-catalog", IsEnabled = true };
+                var tab = new ServerTab(server, duckDb, new CredentialResolver(new CredentialService(), null), sqlEngineEdition: engineEdition);
+                try
+                {
+                    catalog = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(tab.LivePlanConnectionString("AppDb")).InitialCatalog;
+                }
+                finally
+                {
+                    tab.StopRefresh();
+                }
+
+                return Task.CompletedTask;
+            }));
+            Assert.Equal(expectedCatalog, catalog);
+        }
+        finally
+        {
+            DialogWalkTestHost.Delete(dir);
+        }
+    }
+
     private sealed record Shown(string Title, string Text, MessageBoxImage Image);
 
     private sealed record AfterClick(
@@ -120,6 +155,8 @@ public sealed class QueryStoreInlineViewTests
             {
                 var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "qs-inline-view", DisplayName = "qs-inline-view", IsEnabled = true };
                 var tab = new ServerTab(server, duckDb, new CredentialResolver(new CredentialService(), null));
+                /* The store has no tables, so a load of its own would fail and empty the grid under the rows set below. */
+                typeof(ServerTab).GetField("_suppressActiveQueriesAutoRefresh", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(tab, true);
                 var messages = new List<Shown>();
                 long fetchedPlanId = 0;
                 tab.QueryStorePlanFetch = row => { fetchedPlanId = row.PlanId; return fetch(row); };

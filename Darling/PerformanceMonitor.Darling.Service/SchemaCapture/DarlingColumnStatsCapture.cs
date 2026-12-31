@@ -293,15 +293,16 @@ public static class DarlingColumnStatsCapture
 
         /* A database this server does not read (read-only, standby, offline, a secondary replica). With no state row yet (a secondary that
            was never primary) one is made under the probe's history key, never fully read, so the group's rows stay while this server
-           still sees the database even after the server that read them is switched off or removed. */
-        private Task StampNotReadAsync(ColumnStatsStateRow? state, SchemaDatabaseProbe probe) =>
-            state is not null
+           still sees the database even after the server that read them is switched off or removed. A group's database whose key changed gets
+           such a row too (#13917). */
+        private Task StampNotReadAsync(ColumnStatsStateRow? state, SchemaDatabaseProbe probe)
+        {
+            var key = DarlingSchemaCapture.KeyText(SchemaWorkPlanner.KeyFor(_server.ServerId, probe));
+            return state is not null && (probe.AgGroupId is null || state.HistoryKey == key)
                 ? StampAsync(state)
                 : TimedStore(() => ColumnStatsStore.SaveStateAsync(
-                    Store,
-                    new ColumnStatsStateRow(
-                        _server.ServerId, probe.Name, DarlingSchemaCapture.KeyText(SchemaWorkPlanner.KeyFor(_server.ServerId, probe)), probe.RecoveryForkGuid, _runTime, null),
-                    _ct));
+                    Store, new ColumnStatsStateRow(_server.ServerId, probe.Name, key, probe.RecoveryForkGuid, _runTime, null), _ct));
+        }
 
         /* Azure SQL Database: the list can be the one-database fallback or online databases only, so a database missing from it is not
            known to be gone. Leaving a scope is configuration, though: a state row whose database either scope (or an exclusion) now leaves

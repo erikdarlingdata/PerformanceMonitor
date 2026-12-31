@@ -83,6 +83,7 @@ public partial class ViewerServerTab : UserControl
     internal const int PgIoInnerTabIndex = 23;
     internal const int PgReplicationInnerTabIndex = 24;
     internal const int PgStorageInnerTabIndex = 25;
+    internal const int PgTimelineInnerTabIndex = 26;
 
     private readonly ViewerDataService _dataService;
     private DarlingServer _server;
@@ -105,7 +106,7 @@ public partial class ViewerServerTab : UserControl
 
     /* #9194: the cancellation of the sub-tab load now running, and that sub-tab's name. Null between loads. A pick of another sub-tab
        cancels it, so the picked tab's read starts at once instead of waiting behind the one being left. */
-    private CancellationTokenSource? _loadPass;
+    private BackgroundCancelSource? _loadPass;
     private string? _loadPassName;
     private string? _loadPassSurface;
 
@@ -121,7 +122,7 @@ public partial class ViewerServerTab : UserControl
     private long _refreshQueuedAt;
 
     /* #1319: per-server global database filter (display-only). Empty set = "All" (unfiltered). */
-    private readonly HashSet<string> _selectedDatabases = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _selectedDatabases = new(StringComparer.Ordinal); // As the reads compare: two databases can differ only by case (#13662).
     private List<SelectableItem> _databaseFilterItems = new();
     private bool _isUpdatingDatabaseFilterSelection;
     private int _databaseFilterTotalCount;
@@ -161,6 +162,13 @@ public partial class ViewerServerTab : UserControl
             ex => ViewerLogger.Warn("ViewerServerTab", $"collector schedule read failed, notes use the shipped cadence | {ex.GetType().Name}: {ex.Message}"));
         _server = server;
         _serverStore = serverStore;
+        /* #13806: a strip drawn under another choice than the one of now takes no pick. */
+        _queryStatsReads = new(() => CurrentComparisonChoice);
+        _procStatsReads = new(() => CurrentComparisonChoice);
+        _queryStoreReads = new(() => CurrentComparisonChoice);
+        _activeQueriesReads = new(() => (CurrentComparisonChoice with { Compare = 0, Tag = null }, ActiveQueriesIncludeMonitor));
+        _blockedProcessReads = new(() => CurrentComparisonChoice with { Compare = 0, Tag = null });
+        _deadlockReads = new(() => CurrentComparisonChoice with { Compare = 0, Tag = null });
         /* #1319: seed the per-server database filter from the viewer registry (viewer-servers.json). */
         if (_serverStore != null)
         {
@@ -193,6 +201,7 @@ public partial class ViewerServerTab : UserControl
            freshness readout to its right is filled on the first (and every) refresh from the shared
            collection-time read (UpdateServerFreshnessLabelAsync). */
         ServerNameText.Text = _server.DisplayName;
+        ShowMasterFiguresNote();
         UpdateDatabaseFilterLabel();
 
         /* Column-filter managers for the Configuration sub-grids (copied from Lite's ServerTab filter
@@ -299,6 +308,7 @@ public partial class ViewerServerTab : UserControl
     /// the first load has begun. The tab's construction time is carried in as the clock's starting stretch.</summary>
     internal void BeginFirstOpen()
     {
+        _left = _stoppedLoad = false; // the selection that calls this loads the tab
         if (_firstOpenTaken)
         {
             return;
@@ -368,15 +378,40 @@ public partial class ViewerServerTab : UserControl
     public DarlingServer Server => _server;
 
     /// <summary>
-    /// Swaps in the reloaded server record after a rename (#7212), so export file names and the Block Chain and Deadlock
+    /// Swaps in the reloaded server record after a rename (#7212) or when the engine became known (#13530), so export file names and the Block Chain and Deadlock
     /// window titles use the new display name without reopening the tab. The id is unchanged, so every read keeps its key.
     /// </summary>
     public void UpdateServer(DarlingServer server)
     {
         ArgumentNullException.ThrowIfNull(server);
+        var becamePostgres = server.IsPostgres && !_server.IsPostgres;
         _server = server;
         ServerNameText.Text = server.DisplayName;
+        ShowMasterFiguresNote();
+        if (becamePostgres)
+        {
+            _loadPass?.Cancel();
+            _serverDataStartReadUtc = DateTime.MinValue;
+            /* The selection this moves starts the refresh of a tab on screen. A tab off screen refreshes when it is shown. */
+            ApplyEngineTabSet();
+        }
+        else
+        {
+            ShowEngineBadge();
+        }
+
         ApplyPlanCorrectionEmptyTexts(PlanCorrectionTarget());
+    }
+
+    /// <summary>#13667: the line under the toolbar on the tabs that show figures of the <c>master</c> database, such as the lock waits on Blocking.</summary>
+    private void ShowMasterFiguresNote()
+    {
+        var tab = InnerTabs.SelectedItem;
+        MasterFiguresNote.Visibility = _server.ShowsMasterFigures
+            && (tab == OverviewTab || tab == WaitStatsTab || tab == CpuTab || tab == MemoryTab || tab == TempDbTab || tab == PerfmonTab
+                || tab == DailySummaryTab || tab == LatchesTab || tab == BlockingTab)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
     }
 
     /// <summary>
@@ -386,6 +421,11 @@ public partial class ViewerServerTab : UserControl
     /// </summary>
     private async void InnerTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (ReferenceEquals(e.OriginalSource, InnerTabs))
+        {
+            ShowMasterFiguresNote();
+        }
+
         if (!ReferenceEquals(e.OriginalSource, InnerTabs) || !IsLoaded)
         {
             return;
@@ -393,6 +433,8 @@ public partial class ViewerServerTab : UserControl
 
         /* Compare works on three Queries sub-tabs only; off everywhere else (walk finding V10b). */
         UpdateCompareDropdownState();
+
+        _alertReadsAsked = false; // #12805: opening a tab asks for the alerting reads again
 
         /* #8647: the sub-tab just picked says "Loading..." where its empty-state sentence goes until its first read returns. */
         ShowFirstPaintLoading();
@@ -404,6 +446,7 @@ public partial class ViewerServerTab : UserControl
             return;
         }
 
+        BeginPickedComparison(); // #13800: the choice can have changed on another tab
         await RefreshAfterSubTabPickAsync();
     }
 
@@ -440,6 +483,8 @@ public partial class ViewerServerTab : UserControl
     /// <summary>The body of <see cref="RefreshActiveInnerTabAsync"/>, entered with the dispatcher's synchronization context current.</summary>
     private async Task RefreshActiveInnerTabUnderDispatcherContextAsync()
     {
+        _left = false;
+        _stoppedLoad = false;
         if (_refreshInFlight)
         {
             /* The pick is served by the load queued below, which has its own clock. */
@@ -520,13 +565,21 @@ public partial class ViewerServerTab : UserControl
                     await Timed(timer, "collection interval read", UpdateSampleIntervalAsync());
                     /* The first pass hands this refresh's clock on, so the sub-tab's reads land in the same line; a second pass
                        (the reader switched tabs mid-load) is an ordinary load on its own clock. */
-                    using (var pass = new CancellationTokenSource())
+                    bool stopped;
+                    using (var pass = new BackgroundCancelSource())
                     {
+                        if (_left)
+                        {
+                            _stoppedLoad = true;
+                            pass.Cancel();
+                        }
+
                         _loadPass = pass;
                         _loadPassSurface = SubTabSurface();
                         _loadPassName = InnerTabLoadName(loadedTab, InnerTabHeaderAt(loadedTab));
                         try
                         {
+                            EnterPickedRead();
                             await LoadInnerTabAsync(loadedTab, timer, pass.Token);
                         }
                         finally
@@ -535,11 +588,15 @@ public partial class ViewerServerTab : UserControl
                             _loadPassName = null;
                             _loadPassSurface = null;
                         }
+
+                        stopped = pass.IsCancellationRequested;
                     }
 
                     timer = null;
                     /* #8647: whatever on the sub-tab still says "Loading..." after its read was never filled; it must not outlive the read. */
-                    if (InnerTabs.SelectedIndex == loadedTab) FirstPaint.Resolve((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject);
+                    /* #13885: a load that is asked for already answers for the newer pick, so its "Loading..." stays. #13891: so does a stopped load's, for the
+                       load of the return. */
+                    if (InnerTabs.SelectedIndex == loadedTab && !_refreshRequested && !stopped) FirstPaint.Resolve((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject);
                 }
                 while (InnerTabs.SelectedIndex != loadedTab);
 
@@ -561,7 +618,8 @@ public partial class ViewerServerTab : UserControl
         {
             /* A failure that escapes the refresh is reported by the shell under this server's name. The sub-tab it was loading is
                still on its loading look: "Loading..." does not outlive the refresh, and the Overview's lanes say they did not load. */
-            FirstPaint.Resolve((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject);
+            EnterPickedRead(); // #13885: a pick made during the load is not read either
+            FirstPaint.Resolve((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject, failed: true);
             ShowOverviewNotLoaded(InnerTabs.SelectedIndex);
             throw;
         }
@@ -667,14 +725,16 @@ public partial class ViewerServerTab : UserControl
 
     /// <param name="tabIndex">The inner tab to load.</param>
     /// <param name="loadTimer">The load's phase clock; null starts a new one. A test hands in its own to read the phases the load booked (#8549).</param>
-    /// <param name="cancel">#9194: cancelled when the reader picks another sub-tab. The store reads the load starts take it (<see cref="ViewerReadScope"/>),
+    /// <param name="cancel">#9194: cancelled when the reader picks another sub-tab or leaves the tab (#13891). The store reads the load starts take it (<see cref="ViewerReadScope"/>),
     /// and a load it cancels ends with no status, no slow-load line and no draw after the cancel.</param>
     internal async Task LoadInnerTabAsync(int tabIndex, ViewerLoadTimer? loadTimer = null, CancellationToken cancel = default)
     {
         var timer = loadTimer ?? new ViewerLoadTimer();
         var cancelled = false;
         _partialFailureText = null;
+        _pgActivityPass?.Cancel();
         ViewerReadScope.Enter(cancel);
+        BeginLoadMarks(tabIndex);
         try
         {
             /* #9426: the slow-load line names the range this load asked for. */
@@ -775,11 +835,19 @@ public partial class ViewerServerTab : UserControl
                 case PgStorageInnerTabIndex:
                     await LoadPgStorageAsync(timer);
                     break;
+                case PgTimelineInnerTabIndex:
+                    await LoadPgTimelineAsync();
+                    break;
 
                 case OverviewInnerTabIndex:
                 default:
                     await LoadOverviewChartsAsync(timer);
                     break;
+            }
+
+            if (!cancel.IsCancellationRequested)
+            {
+                ReleaseEarlierMarks(tabIndex);
             }
 
             /* #9426: wait for the layout and render pass the load's binds queued (the dispatcher's Background priority, behind render and ahead
@@ -805,7 +873,7 @@ public partial class ViewerServerTab : UserControl
         }
         catch (Exception) when (cancel.IsCancellationRequested)
         {
-            /* #9194: the reader picked another sub-tab. Not an error, and the half-read tab is read again when they come back. */
+            /* #9194: the reader picked another sub-tab or left the tab. Not an error, and the half-read tab is read again when they come back. */
             cancelled = true;
         }
         catch (Exception ex)
@@ -815,6 +883,7 @@ public partial class ViewerServerTab : UserControl
             var surface = string.IsNullOrEmpty(timer.Surface) ? InnerTabLoadName(tabIndex, InnerTabHeaderAt(tabIndex)) : timer.Surface;
             StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: {surface}", failed?.Phase, failed?.Ms ?? timer.ElapsedMs, ex, hasRange: true));
             ShowOverviewNotLoaded(tabIndex);
+            MarkPageNotLoaded(tabIndex, surface, failed?.Phase, ex);
         }
         finally
         {

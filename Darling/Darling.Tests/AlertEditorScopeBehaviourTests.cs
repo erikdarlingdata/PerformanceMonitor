@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -23,7 +24,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class AlertEditorScopeBehaviourTests
 {
-    private static JsonElement Run()
+    private static readonly Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "alert-editor-scope-harness.mjs"));
@@ -58,8 +63,8 @@ public sealed class AlertEditorScopeBehaviourTests
     private static string[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString()!).ToArray();
 
     [Theory]
-    [InlineData("breach", "Breach samples must be at least 1.")]
-    [InlineData("clear", "Clear samples must be at least 1.")]
+    [InlineData("breach", "Samples to fire must be at least 1.")]
+    [InlineData("clear", "Samples to resolve must be at least 1.")]
     [InlineData("interval", "The evaluation interval must be at least 30 seconds.")]
     public void TextThatIsNotAWholeNumberInRange_BlocksTheSaveAndThePreview(string box, string message)
     {
@@ -85,7 +90,7 @@ public sealed class AlertEditorScopeBehaviourTests
     public void AnUnreadableThresholdBox_BlocksTheSave()
     {
         // #12950: the browser gives "" for text it cannot read, which would save the rule with no critical threshold.
-        Assert.Equal("The critical threshold must be a number (or leave it blank).", Run().GetProperty("critical").GetString());
+        Assert.Contains("critical threshold", Run().GetProperty("critical").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -103,6 +108,48 @@ public sealed class AlertEditorScopeBehaviourTests
         Assert.Equal(12, preview.GetProperty("rule_id").GetInt32());
         Assert.False(preview.TryGetProperty("definition", out _));
         Assert.True(shape.GetProperty("groupedPreviewChanged").TryGetProperty("definition", out _));
+    }
+
+    [Fact]
+    public void AStoredScopeAndOperator_AreReadAsWhatTheyMean_AndNothingUnknownIsReplaced()
+    {
+        // #13492: a display name one server has becomes its stored name. A shared or unknown name, and an unknown operator, stay.
+        Assert.Equal(new[] { "host-a", "host-d", "Twin", "gone" }, Strings(Run().GetProperty("storedNames")));
+        Assert.Equal(new[] { "lt", "le", "gt", "ge", "near" }, Strings(Run().GetProperty("operators")));
+    }
+
+    [Fact]
+    public void AMeasureNoSqlServerPlatformCollects_IsNamedByItsEngine_AndASqlServerOneIsNot()
+    {
+        // #13761: a PostgreSQL measure listed the four SQL Server platforms it is missing from, on-prem included.
+        foreach (var (key, engine) in new[] { ("platformsPostgres", "PostgreSQL"), ("platformsAurora", "Aurora") })
+        {
+            var shape = Run().GetProperty(key);
+            var texts = Strings(shape.GetProperty("titles")).Append(Assert.Single(Strings(shape.GetProperty("badges"))));
+            Assert.All(texts, t =>
+            {
+                Assert.StartsWith(engine, t, StringComparison.Ordinal);
+                Assert.DoesNotContain("on-prem", t, StringComparison.Ordinal);
+            });
+        }
+
+        Assert.Empty(Strings(Run().GetProperty("platformsSqlServer").GetProperty("badges")));
+        var partial = Assert.Single(Strings(Run().GetProperty("platformsNoAzureDb").GetProperty("badges")));
+        Assert.Contains("Azure SQL DB", partial, StringComparison.Ordinal);
+        Assert.DoesNotContain("PostgreSQL", partial, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ANewRule_StartsWithTheViewersValues_AndAStoredRuleKeepsItsOwn()
+    {
+        var shape = Run();
+        double[] Starts(string key) => shape.GetProperty(key).EnumerateArray().Select(v => v.GetDouble()).ToArray();
+
+        Assert.Equal(new[] { 0.25, 3, 2 }, Starts("startsNew"));
+        Assert.Equal(new[] { 0.25, 3, 2 }, Starts("startsSeeded"));
+        Assert.Equal(new double[] { 6, 5, 4 }, Starts("startsStored"));
+        // A definition that leaves them out runs with the backend's defaults, so the editor shows those.
+        Assert.Equal(new double[] { 1, 1, 1 }, Starts("startsStoredBare"));
     }
 
     [Fact]

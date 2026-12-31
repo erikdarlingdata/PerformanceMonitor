@@ -113,4 +113,15 @@ public static class QueryTagRuleValidator
 
         return rule.TagId is null ? QueryTagRuleError.TagMissing : QueryTagRuleError.None;
     }
+
+    /// <summary>The refusal as the desktop windows show it. The MCP tools word their own, which name parameters.</summary>
+    public static string ScreenText(QueryTagRuleError error) => error switch
+    {
+        QueryTagRuleError.EmptyPattern => "The pattern is empty. Give 1-400 characters; * is the only wildcard.",
+        QueryTagRuleError.PatternTooLong => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"The pattern is longer than {QueryTagLimits.MaxPatternLength} characters."),
+        QueryTagRuleError.TextTagNamesTag => "A text_tag rule reads its tag from the query text, so it cannot have a tag of its own.",
+        QueryTagRuleError.TagMissing => "Pick the tag that this rule applies.",
+        QueryTagRuleError.TraceKeyNotKept => "The collector does not keep per-request trace keys (traceparent, tracestate), so a comment rule naming one would never match. Nothing was written.",
+        _ => "The rule is not valid.",
+    };
 }

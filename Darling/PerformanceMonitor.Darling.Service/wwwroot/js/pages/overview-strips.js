@@ -20,6 +20,7 @@
  * weighted by that file's reads. The reads' times are UTC stamps; the axis and the readout show them in local time. A strip with no samples says so; it is never a zero line.
  */
 import { el, mount, parseUtc, axisTime, windowFromHours, readTool, readToolWithinKeptHistory, getActiveDatabaseFilter, keptWindowStrip, emptyStrip, readErrorStrip, claimBlockedBy, claimLine } from "../util.js";
+import { firstSentence, emptyCaveat } from "../plain-text.js";
 import { chartZoomScope } from "../charts.js";
 import { gapThresholdMs, splitAtGaps, bucketMsOf, xTickIntervals } from "../chart-gaps.js";
 
@@ -152,21 +153,22 @@ export function buildStrips(reads) {
   };
 
   /* #7219: get_blocking_trend counts blocked-process reports, or DMV snapshot rows when the window holds no reports (the AWS RDS case
-     and the database-filter case), and its `source` key says which; a snapshot row is not a report, so the series is named for the arm that answered. */
-  const blockingBySnapshot = !!(reads.blocking && reads.blocking.kind === "data" && reads.blocking.data && reads.blocking.data.source === "DMV snapshot");
+     and the database-filter case), or both on Azure SQL Database (#13667), and its `source` key says which; a snapshot row is not a report. */
+  const blockingSource = reads.blocking && reads.blocking.kind === "data" && reads.blocking.data ? reads.blocking.data.source : null;
+  const blockingLabel = { "DMV snapshot": "Blocking snapshot rows", "blocked-process-report and DMV snapshot": "Blocking rows" }[blockingSource] || "Blocked-process reports";
   const blocking = {
     key: "blocking", title: "Blocking", unit: "per min", event: true, min: 0,
     series: [
-      { label: blockingBySnapshot ? "Blocking snapshot rows" : "Blocked-process reports", color: "#ef5350", points: toTimed(rowsOf(reads.blocking, "trend"), "time", (r) => r.count) },
-      { label: "Deadlocks", color: "#ab47bc", points: toTimed(rowsOf(reads.deadlocks, "trend"), "time", (r) => r.count) },
+      { label: blockingLabel, color: "#2a78d6", points: toTimed(rowsOf(reads.blocking, "trend"), "time", (r) => r.count) },
+      { label: "Deadlocks", color: "#ef5350", points: toTimed(rowsOf(reads.deadlocks, "trend"), "time", (r) => r.count) },
     ],
     note: null,
   };
   /* Blocking and deadlocks are events: a window with none is a true "nothing happened", said on the strip, but a read that FAILED is an error. */
   const blockNote = [reads.blocking, reads.deadlocks].find((r) => r && r.kind === "error");
-  /* #12948: the sentence speaks for both reads, so either one that did not watch the whole range takes its place, named for its series. */
+  /* #12948: the sentence speaks for both reads, so either one that did not watch the whole range, or whose ring buffer may miss events (#14176), takes its place, named for its series. */
   const claims = [["Blocking", reads.blocking], ["Deadlocks", reads.deadlocks]]
-    .map(([label, res]) => [label, claimBlockedBy(res)])
+    .map(([label, res]) => [label, claimBlockedBy(res) || emptyCaveat(res)])
     .filter(([, text]) => text)
     .map(([label, text]) => [label, claimLine(text)]);
   const sayBoth = (part) => (claims.length === 2 && claims[0][1].full === claims[1][1].full ? claims[0][1][part] : claims.map(([label, line]) => label + ": " + line[part]).join(" "));
@@ -381,6 +383,14 @@ export function drawStrips(strips, domain, width, onZoom) {
 
     const title = svg("text", { class: "strip-title", x: plotL, y: top + 12 });
     title.textContent = s.title + " (" + s.unit + ")";
+    /* Two lines in one strip: each name in its line's colour, after the title. */
+    if (s.series.length > 1) {
+      for (const ser of s.series) {
+        const key = svg("tspan", { class: "strip-key", dx: 8, style: "fill:" + ser.color });
+        key.textContent = ser.label;
+        title.appendChild(key);
+      }
+    }
     g.appendChild(title);
     const readout = svg("text", { class: "strip-readout", x: plotL, y: top + 25 });
     readout.textContent = "";
@@ -419,16 +429,20 @@ export function drawStrips(strips, domain, width, onZoom) {
 
     if (!hasData) {
       const none = svg("text", { class: "strip-none", x: plotL + plotW / 2, y: py0 + PLOT_H / 2 + 4, "text-anchor": "middle" });
-      none.textContent = s.note || "No samples in this window.";
+      const text = s.note || "No samples in this window.";
+      const short = text.length > 110 ? firstSentence(text) : text;
+      none.textContent = short;
       /* #12948: the whole sentence behind a shortened line, as the line's tooltip: a drawn text has no room for "More detail". */
-      if (s.noteDetail) {
-        const whole = svg("title", {});
-        whole.textContent = s.noteDetail;
-        none.appendChild(whole);
+      const whole = s.noteDetail || text;
+      if (whole !== short) {
+        const full = svg("title");
+        full.textContent = whole;
+        none.appendChild(full);
       }
       g.appendChild(none);
     } else {
-      for (const c of clipped) {
+      /* CPU draws Total under SQL, so SQL shows where other processes use nothing. `series[0]` stays SQL: the markers read it. */
+      for (const c of s.key === "cpu" ? [...clipped].reverse() : clipped) {
         if (!c.shown.length) continue;
         if (s.event) {
           const barW = Math.max(2, Math.min(8, plotW / 120));
@@ -657,11 +671,12 @@ export function fillOverviewStrips(body, server, ctx) {
     };
     draw();
     mount(body, [keptWindowStrip(results.find((r) => r.keptHours || r.presetHours) || null), host]);
-    /* The baseline arrives after the strips: add the band and markers and draw again, with the held zoom. A read that failed adds its note and no band. */
+    /* The baseline arrives after the strips: add the band and markers and draw again, with the held zoom. A read that failed adds its
+       note and no band. The host can still be off the page, waiting for a refresh to swap it in, so it is drawn there too (#13120). */
     if (!baselineRes) {
       onBaseline = () => {
         onBaseline = null;
-        if (baselineRes.kind === "aborted" || host.isConnected === false) return;
+        if (baselineRes.kind === "aborted") return;
         applyBaselines(strips, baselineRes, window, applyOpts);
         draw();
       };

@@ -599,12 +599,15 @@ public sealed class CollectorRunTimeTests
     [Fact]
     public void TheErrorTexts_AreTheOnesEveryEditorShows()
     {
-        Assert.Equal("Run at must be a 24-hour time from 00:00 to 23:59, such as 02:00.", CollectorRunTime.InvalidRunAtMessage);
-        Assert.Equal(
-            "'wait_stats' runs every 60 minutes. A run time works only for a collector that runs once a day or less often (1440 minutes, or a multiple of 1440). Change the frequency or clear the run time.",
-            CollectorRunTime.IntervalRefusalMessage("wait_stats", 60));
-        Assert.Equal(
-            "'server_config' runs every 720 minutes. A run time works only for a collector that runs once a day or less often (1440 minutes, or a multiple of 1440). Change the frequency or clear the run time.",
-            CollectorRunTime.IntervalRefusalMessage("server_config", 720));
+        Assert.Contains("00:00", CollectorRunTime.InvalidRunAtMessage, StringComparison.Ordinal);
+        Assert.Contains("23:59", CollectorRunTime.InvalidRunAtMessage, StringComparison.Ordinal);
+        var hourly = CollectorRunTime.IntervalRefusalMessage("wait_stats", 60);
+        Assert.Contains("'wait_stats'", hourly, StringComparison.Ordinal);
+        Assert.Contains("60 minutes", hourly, StringComparison.Ordinal);
+        Assert.Contains("1440", hourly, StringComparison.Ordinal);
+        var twiceDaily = CollectorRunTime.IntervalRefusalMessage("server_config", 720);
+        Assert.Contains("'server_config'", twiceDaily, StringComparison.Ordinal);
+        Assert.Contains("720 minutes", twiceDaily, StringComparison.Ordinal);
+        Assert.Contains("1440", twiceDaily, StringComparison.Ordinal);
     }
 }

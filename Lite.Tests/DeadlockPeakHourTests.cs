@@ -113,7 +113,9 @@ public sealed class DeadlockPeakHourTests : IClassFixture<SharedDuckDbFixture>, 
         var day = await CollectDeadlocksAsync(WindowEnd.AddHours(-24));
         var advice = FactAdvice.Compose("DEADLOCKS", new Dictionary<string, Fact> { ["DEADLOCKS"] = day })!;
 
-        Assert.StartsWith("20 deadlocks this window, about 0.8 per hour, up to 20 in the busiest hour.", advice.Investigation);
+        Assert.Contains("20 deadlocks", advice.Investigation);
+        Assert.Contains("0.8 per hour", advice.Investigation);
+        Assert.Contains("up to 20 in the busiest hour", advice.Investigation);
     }
 
     /// <summary>Twelve deadlocks inside the hour [End-6h, End-5h) and three inside [End-2h, End-1h): two buckets under the

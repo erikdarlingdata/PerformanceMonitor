@@ -27,4 +27,16 @@ public interface IPlanFetcher
     /// </summary>
     Task<string?> FetchStatementPlanXmlAsync(
         int serverId, string planHandle, int statementStartOffset, int statementEndOffset, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// <see cref="FetchPlanXmlAsync(int, string, CancellationToken)"/> for a plan of <paramref name="databaseName"/> (#13652). An Azure SQL
+    /// Database shows only the connected database's plans, so a fetcher that opens the connection reads there. Null or blank is not known.
+    /// </summary>
+    Task<string?> FetchPlanXmlAsync(int serverId, string? databaseName, string planHandle, CancellationToken cancellationToken) =>
+        FetchPlanXmlAsync(serverId, planHandle, cancellationToken);
+
+    /// <summary>The statement twin of <see cref="FetchPlanXmlAsync(int, string?, string, CancellationToken)"/> (#13652).</summary>
+    Task<string?> FetchStatementPlanXmlAsync(
+        int serverId, string? databaseName, string planHandle, int statementStartOffset, int statementEndOffset, CancellationToken cancellationToken) =>
+        FetchStatementPlanXmlAsync(serverId, planHandle, statementStartOffset, statementEndOffset, cancellationToken);
 }

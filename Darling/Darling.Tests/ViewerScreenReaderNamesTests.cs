@@ -227,7 +227,7 @@ public sealed class ViewerScreenReaderNamesTests
 
     [Theory]
     [InlineData("FinOpsTab.xaml", "ServerSelector", "PickerLabel")]
-    [InlineData("MainWindow.xaml", "RecommendationsServerSelector", "DisplayName")]
+    [InlineData("MainWindow.xaml", "RecommendationsServerSelector", "PickerName")]
     public void TheServerBox_HasAName_AndItsItemsAreNamedByTheServer(string file, string boxName, string member)
     {
         var text = File.ReadAllText(Path.Combine(ViewerDir(), file));

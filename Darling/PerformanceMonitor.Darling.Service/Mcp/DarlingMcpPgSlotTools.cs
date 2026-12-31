@@ -33,21 +33,7 @@ public sealed class DarlingMcpPgSlotTools
     /// reads as flat, because "flat" is a measured claim (#3535).</para>
     /// </summary>
     internal static string Classify(string? walStatus, bool isActive, bool? retainedWalGrowing) =>
-        walStatus switch
-        {
-            /* The slot is already unusable — its consumer cannot resume and needs recreating. */
-            "lost" => "critical_slot_lost",
-            /* Required WAL has been removed; the consumer is about to find that out. */
-            "unreserved" => "critical_wal_already_removed",
-            /* WAL is being retained BECAUSE of this slot. Inactive and still growing is the disk bomb. */
-            "extended" when !isActive && retainedWalGrowing == true => "critical_orphan_filling_disk",
-            "extended" when !isActive && retainedWalGrowing is null => "warning_retaining_wal_growth_unknown",
-            "extended" => "warning_retaining_wal",
-            _ when !isActive && retainedWalGrowing == true => "warning_inactive_and_growing",
-            _ when !isActive && retainedWalGrowing is null => "info_inactive_growth_unknown",
-            _ when !isActive => "info_inactive",
-            _ => "ok",
-        };
+        PgSeverityGrades.Slot(walStatus, isActive, retainedWalGrowing);
 
     /// <summary>
     /// Rank by how bad the label is, so the headline slot is the worst-CLASSIFIED one, not the fattest. Ranking by retained size let an active 45 GB
@@ -56,7 +42,7 @@ public sealed class DarlingMcpPgSlotTools
     internal static int Rank(string severity) => severity switch
     {
         "critical_slot_lost" => 8,
-        "critical_wal_already_removed" => 7,
+        "critical_wal_removal_due" => 7,
         "critical_orphan_filling_disk" => 6,
         "warning_inactive_and_growing" => 5,
         /* Above the measured-flat warning: this is the orphan shape with its discriminator unmeasured,
@@ -141,7 +127,12 @@ public sealed class DarlingMcpPgSlotTools
                    no row, "not collected" is no run. The all-clear is an empty answer and carries the window floor under hints. */
                 var emptyNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
                     postgres, "get_pg_replication_slots", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: true, logger, cancellationToken);
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, DarlingMcpWindowNotice.FinishEmpty(JsonSerializer.Serialize(new
+                if (omittedSlots.Count > 0)
+                {
+                    emptyNotice = await emptyNotice.OverClearedAsync(postgres, resolved.ServerId, resolved.DisplayName, now.AddHours(-hours_back), now, cancellationToken);
+                }
+
+                var answer = DarlingMcpWindowNotice.FinishEmpty(JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
                     hours_back,
@@ -151,13 +142,17 @@ public sealed class DarlingMcpPgSlotTools
                     omitted_slots_note = omittedNote,
                     finding = emptyNotice.QuietUnlessCut(
                         factual: omittedSlots.Count > 0
-                            ? "This instance has no replication slots in the collector's newest run; the slots in omitted_slots "
-                                + "were present earlier in the window and have been dropped since"
+                            ? "This instance has no replication slots in the collector's newest run; "
+                                + $"{CountText.Names(omittedSlots)} {CountText.WasOrWere(omittedSlots.Count)} present earlier in the window and "
+                                + $"{(omittedSlots.Count == 1 ? "has" : "have")} been dropped since"
                             : "This instance has no replication slots in the captures the store holds for the window",
                         coveredClaim: ", so it is not itself retaining WAL or pinning vacuum through one."),
                     scope = "Per-instance. Slots live on the writer, so if this target is a replica, check "
                           + "the cluster's writer before concluding the cluster has no abandoned slot.",
-                }, McpHelpers.JsonOptions), emptyNotice), cancellationToken, now.AddHours(-hours_back));
+                }, McpHelpers.JsonOptions), emptyNotice);
+                return omittedSlots.Count > 0
+                    ? McpHelpers.WatchedStatus(answer)
+                    : await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, answer, cancellationToken, now.AddHours(-hours_back));
             }
 
             var slots = rows.Select(r =>
@@ -171,14 +166,13 @@ public sealed class DarlingMcpPgSlotTools
                         ? r.RetainedWalBytes - r.FirstRetainedWalBytes
                         : null;
                 var hours = Math.Max((r.MeasuredAt - r.FirstSeenAt).TotalHours, 0);
-                bool? growing = growthBytes is null ? null : growthBytes > 0;
 
                 return new
                 {
                     slot_name = r.SlotName,
                     /* #7910: the sample every figure below comes from. */
                     last_seen = r.MeasuredAt,
-                    severity = Classify(r.WalStatus, r.IsActive, growing),
+                    severity = PgSeverityGrades.Slot(r),
                     slot_type = r.SlotType,
                     plugin = r.Plugin,
                     database_name = r.DatabaseName,

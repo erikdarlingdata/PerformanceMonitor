@@ -23,10 +23,80 @@ namespace PerformanceMonitor.Darling.Viewer;
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Engine plan correction recommendations over the window. The SQL keeps the chronological ORDER BY because the grid sorts by score.
+    /// Engine plan correction recommendations over the window, each once at its newest capture (#13802), keyed as the web page keys it:
+    /// database, name and query id. The SQL keeps the chronological ORDER BY because the grid sorts by score. The first
+    /// scan reads narrow columns only. The page keeps every recommendation of its last capture, so the score decides the cut at 200, rows without one cut first. The
+    /// second scan reads the wide text of the page's rows, and its own time bounds keep it out of the other chunks.
     /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 db filter.
     /// </summary>
     public const string PlanCorrectionsSql = """
+        WITH newest AS (
+            SELECT
+                database_name,
+                recommendation_name,
+                query_id,
+                MAX(collection_time) AS collection_time
+            FROM plan_correction
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time <= $3
+            AND   recommendation_name IS NOT NULL
+            AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            GROUP BY database_name, recommendation_name, query_id
+        ),
+        page AS (
+            SELECT
+                database_name,
+                recommendation_name,
+                query_id,
+                collection_time
+            FROM newest
+            ORDER BY collection_time DESC
+            FETCH FIRST 200 ROWS WITH TIES
+        ),
+        wide AS (
+            SELECT DISTINCT ON (p.database_name, p.recommendation_name, p.query_id)
+                p.recommendation_name,
+                p.collection_time,
+                p.query_text,
+                p.database_name,
+                p.recommendation_state,
+                p.recommendation_state_reason,
+                p.recommendation_reason,
+                p.score,
+                p.estimated_gain_seconds,
+                p.query_id,
+                p.regressed_plan_id,
+                p.last_good_plan_id,
+                p.last_good_plan_forcing_type,
+                p.last_good_plan_is_forced,
+                p.last_good_plan_force_failure_reason,
+                p.regressed_plan_execution_count,
+                p.regressed_plan_cpu_time_average_ms,
+                p.last_good_plan_execution_count,
+                p.last_good_plan_cpu_time_average_ms,
+                p.valid_since,
+                p.last_refresh,
+                p.is_executable_action,
+                p.is_revertable_action,
+                p.execute_action_initiated_by,
+                p.execute_action_initiated_time,
+                p.revert_action_initiated_by,
+                p.revert_action_initiated_time,
+                p.implementation_script
+            FROM plan_correction AS p
+            JOIN page
+              ON  page.collection_time = p.collection_time
+              AND page.recommendation_name = p.recommendation_name
+              AND page.database_name IS NOT DISTINCT FROM p.database_name
+              AND page.query_id IS NOT DISTINCT FROM p.query_id
+            WHERE p.server_id = $1
+            AND   p.collection_time > $2
+            AND   p.collection_time <= $3
+            AND   p.recommendation_name IS NOT NULL
+            AND   p.collection_time = ANY (ARRAY(SELECT collection_time FROM page))
+            ORDER BY p.database_name, p.recommendation_name, p.query_id, p.score DESC NULLS LAST, p.regressed_plan_id DESC NULLS LAST, p.last_refresh DESC NULLS LAST
+        )
         SELECT
             collection_time,
             query_text,
@@ -55,13 +125,8 @@ public sealed partial class ViewerDataService
             revert_action_initiated_by,
             revert_action_initiated_time,
             implementation_script
-        FROM plan_correction
-        WHERE server_id = $1
-        AND   collection_time > $2
-        AND   collection_time <= $3
-        AND   recommendation_name IS NOT NULL
-        AND   ($4::text[] IS NULL OR database_name = ANY($4))
-        ORDER BY collection_time DESC, score DESC, recommendation_name
+        FROM wide
+        ORDER BY collection_time DESC, score DESC NULLS LAST, recommendation_name, database_name, query_id
         LIMIT 200
         """;
 
@@ -91,13 +156,11 @@ public sealed partial class ViewerDataService
         ORDER BY lower(database_name), database_name
         """;
 
-    /// <summary>The grid's row cap: the newest 200 recommendations by collection time. <see cref="PlanCorrectionsSql"/>'s LIMIT is the same number.</summary>
+    /// <summary>The most recommendations the grid lists, the 200 seen last. <see cref="PlanCorrectionsSql"/>'s LIMIT is the same number.</summary>
     public const int PlanCorrectionsRowCap = 200;
 
     /// <summary>
     /// Where this server's plan_correction coverage starts for the window (#4966), through <see cref="DataWindowFloor"/>.
-    /// The collector re-captures every open recommendation each cycle, so a few of them fill <see cref="PlanCorrectionsRowCap"/>
-    /// within hours: the caller names the oldest row when the read hit the cap (<see cref="ViewerEventDataStart.ReadHitCap"/>).
     /// Null when the window holds no row and no logged run, and when it lies wholly before the coverage.
     /// </summary>
     public Task<DateTime?> GetPlanCorrectionsDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>

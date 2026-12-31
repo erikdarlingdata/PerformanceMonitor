@@ -57,6 +57,15 @@ public static class PgBlockingTreeBuilder
     public const string SessionKind = "session";
     public const string CycleKind = "cycle";
 
+    /// <summary>The state shown for blocker pid 0: <c>pg_blocking_pids()</c> gives 0 for a prepared transaction, which has no session (#13449).</summary>
+    public const string PreparedTransactionState = "prepared transaction";
+
+    /// <summary>What ends a prepared transaction, for every reader of a blocking chain.</summary>
+    public const string PreparedTransactionAction = "Find it in pg_prepared_xacts, then run COMMIT PREPARED or ROLLBACK PREPARED.";
+
+    /// <summary>The blocker's stored state, or <see cref="PreparedTransactionState"/> for pid 0. A gone session keeps its null.</summary>
+    public static string? BlockerState(int pid, string? storedState) => pid == 0 ? PreparedTransactionState : storedState;
+
     private sealed record Info(
         string? BackendId, string? State, string? Query, long? XactAgeMs, string? WaitEvent, long? WaitAgeMs, PgBlockingLock? Lock = null);
 
@@ -89,7 +98,7 @@ public static class PgBlockingTreeBuilder
 
             if (!info.ContainsKey(e.BlockingPid))
             {
-                info[e.BlockingPid] = new Info(BackendIdText(e.BlockingBackendId), e.BlockingState, e.BlockingQuery, e.BlockingXactMs, null, null);
+                info[e.BlockingPid] = new Info(BackendIdText(e.BlockingBackendId), BlockerState(e.BlockingPid, e.BlockingState), e.BlockingQuery, e.BlockingXactMs, null, null);
             }
         }
 

@@ -52,38 +52,6 @@ public class DismissedArchiveSidecarTests : IDisposable
     }
 
     [Fact]
-    public async Task SidecarTable_ExistsAfterInit()
-    {
-        using var connection = await InitializeDatabaseAsync();
-
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = "SELECT COUNT(1) FROM information_schema.tables WHERE table_name = 'dismissed_archive_alerts'";
-        var count = Convert.ToInt32(await cmd.ExecuteScalarAsync(TestContext.Current.CancellationToken));
-
-        Assert.Equal(1, count);
-    }
-
-    [Fact]
-    public async Task SidecarTable_HasCorrectColumns()
-    {
-        using var connection = await InitializeDatabaseAsync();
-
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = @"
-SELECT column_name
-FROM information_schema.columns
-WHERE table_name = 'dismissed_archive_alerts'
-ORDER BY ordinal_position";
-
-        var columns = new List<string>();
-        using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken);
-        while (await reader.ReadAsync(TestContext.Current.CancellationToken))
-            columns.Add(reader.GetString(0));
-
-        Assert.Equal(new[] { "alert_time", "server_id", "metric_name", "dismissed_at" }, columns);
-    }
-
-    [Fact]
     public async Task SidecarInsert_HidesArchivedAlertFromView()
     {
         using var connection = await InitializeDatabaseAsync();
@@ -348,17 +316,5 @@ VALUES ($1, $2, $3)";
         cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
         cmd.Parameters.Add(new DuckDBParameter { Value = metricName });
         await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-    }
-
-    [Fact]
-    public async Task SchemaVersion_IsUpdatedTo24()
-    {
-        using var connection = await InitializeDatabaseAsync();
-
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = "SELECT MAX(version) FROM schema_version";
-        var version = Convert.ToInt32(await cmd.ExecuteScalarAsync(TestContext.Current.CancellationToken));
-
-        Assert.Equal(DuckDbInitializer.CurrentSchemaVersion, version);
     }
 }

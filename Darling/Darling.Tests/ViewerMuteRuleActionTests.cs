@@ -142,17 +142,17 @@ public sealed class ViewerMuteRuleActionTests
             var intro = (TextBlock)dialog.FindName("IntroText");
             var window = (TextBlock)dialog.FindName("WindowText");
 
-            Assert.Contains("suppressed", intro.Text);
+            Assert.Contains("muted", intro.Text);
             Assert.StartsWith("Mute only", window.Text);
 
             combo.SelectedIndex = 1;
             Assert.Contains("Daily Digest", intro.Text);
-            Assert.DoesNotContain("suppress", intro.Text);
+            Assert.DoesNotContain("muted", intro.Text);
             Assert.StartsWith("Send to the daily digest only", window.Text);
             Assert.DoesNotContain("Mute", window.Text);
 
             combo.SelectedIndex = 0;
-            Assert.Contains("suppressed", intro.Text);
+            Assert.Contains("muted", intro.Text);
             Assert.StartsWith("Mute only", window.Text);
 
             /* A stored digest rule opens on its own text. */

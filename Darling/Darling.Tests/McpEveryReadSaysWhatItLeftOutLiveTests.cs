@@ -32,6 +32,7 @@ namespace Darling.Tests;
 /// <see cref="MeasuredShare"/> holds a floor under the share of the listed reads that were measured.</para>
 /// </summary>
 [Collection("gap-cache-serial")]
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpEveryReadSaysWhatItLeftOutLiveTests : IClassFixture<McpEveryReadStore>
 {
     /// <summary>The least share of the listed reads that answer data and are measured.</summary>

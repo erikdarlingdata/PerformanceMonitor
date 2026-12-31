@@ -9,6 +9,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace PerformanceMonitor.Common;
 
@@ -17,15 +19,19 @@ namespace PerformanceMonitor.Common;
 /// quorum loss the AG views serve cached metadata.</summary>
 /// <param name="IsLocal">Whether this row is the connected replica. Null on stores predating the column. It picks one node's view when
 /// several nodes are monitored (<see cref="AgAlertPolicy"/>).</param>
+/// <param name="GroupId">The group's id, the same text on every node. Two different groups can share a name, and without a cluster the id
+/// too (<see cref="AgAlertPolicy.IdSaysOnlyTheName"/>). Null on rows stored before the column existed.</param>
 public readonly record struct AgReplicaReading(
     string AgName,
     string ReplicaServerName,
     string? RoleDesc,
     string? ConnectedStateDesc,
-    bool? IsLocal = null);
+    bool? IsLocal = null,
+    string? GroupId = null);
 
 /// <summary>One database-on-one-replica's AG state from the latest <c>ag_database_replica_states</c>
-/// snapshot. <c>RedoQueueSizeKb</c> is the DMV's <c>redo_queue_size</c>, which is KILOBYTES.</summary>
+/// snapshot. <c>RedoQueueSizeKb</c> is the DMV's <c>redo_queue_size</c>, which is KILOBYTES. <c>GroupId</c> is as on
+/// <see cref="AgReplicaReading"/>.</summary>
 public readonly record struct AgDatabaseReading(
     string AgName,
     string DatabaseName,
@@ -33,7 +39,8 @@ public readonly record struct AgDatabaseReading(
     long? SecondaryLagSeconds,
     long? RedoQueueSizeKb,
     bool? IsSuspended,
-    string? SuspendReasonDesc);
+    string? SuspendReasonDesc,
+    string? GroupId = null);
 
 /// <summary>The outcome of <see cref="AgAlertPolicy.JudgeSync"/>. The third case is the one that matters:
 /// "we could not measure this" is NOT "this is fine", and conflating them is how a standing alert gets
@@ -141,6 +148,29 @@ public static class AgAlertPolicy
     /// primary. See <see cref="DisconnectedState"/> for why an unrecognized value reads as connected.</summary>
     public static bool IsDisconnected(string? connectedStateDesc) =>
         string.Equals(connectedStateDesc, DisconnectedState, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether <paramref name="groupId"/> is only a hash of the group's name (#13889): SQL Server makes it so for a group with
+    /// CLUSTER_TYPE = NONE, so two unrelated groups that share their name share the id.</summary>
+    public static bool IdSaysOnlyTheName(string? agName, string? groupId)
+    {
+        if (agName is null || !Guid.TryParse(groupId, out var id))
+        {
+            return false;
+        }
+
+        try
+        {
+            /* MD5 is what the engine uses here. Nothing is protected by it. */
+#pragma warning disable CA5351
+            return id == new Guid(MD5.HashData(Encoding.Unicode.GetBytes(agName.ToLowerInvariant())));
+#pragma warning restore CA5351
+        }
+        catch (CryptographicException)
+        {
+            /* A Linux host in FIPS mode refuses MD5. The group's alerts must still work there. */
+            return false;
+        }
+    }
 
     /// <summary>
     /// How good this snapshot's view of <paramref name="agName"/> is (#1696), to pick one monitored server per AG so a 3-node AG does not

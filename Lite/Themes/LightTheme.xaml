@@ -118,6 +118,9 @@
     <SolidColorBrush x:Key="DeadlockVictimBrush" Color="#C62828"/>
     <SolidColorBrush x:Key="DeadlockEdgeBrush" Color="#5A6270"/>
     <SolidColorBrush x:Key="ErrorBrush" Color="{StaticResource ErrorColor}"/>
+    <!-- #13345: a change in a comparison grid, at least 4.5 to 1 on a plain and an alternating row. -->
+    <SolidColorBrush x:Key="ComparisonWorseBrush" Color="#B71C1C"/>
+    <SolidColorBrush x:Key="ComparisonBetterBrush" Color="#1B5E20"/>
     <SolidColorBrush x:Key="InfoBrush" Color="{StaticResource InfoColor}"/>
     <!-- Ink for text and glyphs that sit ON a status fill — the Recommendations severity badge, the viewer's
          alert badges (#3609). The same structural answer #3577 gave the accent: a status color has to be dark
@@ -258,7 +261,7 @@
 
     <!-- No Data Message Style (for empty DataGrids) -->
     <Style x:Key="NoDataMessage" TargetType="TextBlock">
-        <Setter Property="Text" Value="No data in the selected time window."/>
+        <Setter Property="Text" Value="No data in this window."/>
         <Setter Property="Foreground" Value="{StaticResource ForegroundMutedBrush}"/>
         <Setter Property="FontSize" Value="14"/>
         <Setter Property="HorizontalAlignment" Value="Center"/>
@@ -316,10 +319,8 @@
     <!-- Tab Close Button Style -->
     <Style x:Key="TabCloseButton" TargetType="Button">
         <Setter Property="Background" Value="Transparent"/>
-        <!-- No Foreground setter on purpose (#3577): the × inherits the tab header's ink, so it reads on an
-             unselected tab (page text on the tab well) and on the selected one (AccentForegroundBrush on the
-             accent fill) alike. The hard-coded White it carried was invisible on this theme's white unselected
-             tab. The hover/pressed triggers below still paint White on red. -->
+        <!-- The stock Button style sets black text, so the mark takes the tab's own ink by name (#13728). -->
+        <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}"/>
         <Setter Property="BorderThickness" Value="0"/>
         <Setter Property="Width" Value="22"/>
         <Setter Property="Height" Value="22"/>
@@ -649,7 +650,7 @@
     <!-- #8221: the server pickers name each item by the server (a screen reader would say the model type). It lives in the theme, not in the tab,
          because a tab's BasedOn="{StaticResource {x:Type ComboBoxItem}}" is looked up once when the tab loads and keeps the theme it loaded under. -->
     <Style x:Key="ServerSelectorItemStyle" TargetType="ComboBoxItem" BasedOn="{StaticResource {x:Type ComboBoxItem}}">
-        <Setter Property="AutomationProperties.Name" Value="{Binding DisplayNameWithIntent, Mode=OneTime}"/>
+        <Setter Property="AutomationProperties.Name" Value="{Binding PickerName, Mode=OneTime}"/>
     </Style>
 
     <!-- ============================================ -->
@@ -1065,7 +1066,8 @@
         <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
         <Style.Triggers>
             <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridRow, AncestorLevel=1}, FallbackValue=False}" Value="True">
-                <Setter Property="Foreground" Value="{DynamicResource GridSelectionForegroundBrush}"/>
+                <!-- #13319: the color of the cell, because a grid can paint its selection in another color than the theme. -->
+                <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=DataGridCell}}"/>
             </DataTrigger>
         </Style.Triggers>
     </Style>
@@ -1836,6 +1838,12 @@
     <!-- ToolTip Style                                -->
     <!-- ============================================ -->
     <Style TargetType="ToolTip">
+        <!-- #13855: a text tooltip wraps; without this a long sentence is one line, wider than the screen. -->
+        <Style.Resources>
+            <DataTemplate DataType="{x:Type sys:String}">
+                <TextBlock Text="{Binding}" TextWrapping="Wrap" MaxWidth="600"/>
+            </DataTemplate>
+        </Style.Resources>
         <Setter Property="Background" Value="{StaticResource BackgroundLightBrush}"/>
         <Setter Property="Foreground" Value="{StaticResource ForegroundBrush}"/>
         <Setter Property="BorderBrush" Value="{StaticResource BorderLightBrush}"/>

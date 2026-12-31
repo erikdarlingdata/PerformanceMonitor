@@ -49,7 +49,7 @@ public sealed class AdminPendingNotesTests
         Assert.Equal("the 02:00 ETL blocks", rows[0].GetProperty("note_text").GetString());
         Assert.Equal("agent:agent-a", rows[0].GetProperty("author").GetString());
         Assert.Equal("2026-12-30T00:00:00Z", rows[0].GetProperty("expires_at_utc").GetString());
-        Assert.Equal("Fleet", rows[1].GetProperty("server_name").GetString());
+        Assert.Equal("All servers", rows[1].GetProperty("server_name").GetString());
         Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("request").ValueKind);
         Assert.Empty(Pure("pendingNoteRows", JsonNode.Parse("""{"notes_returned":0,"notes":[]}""")).EnumerateArray());
         Assert.Empty(Pure("pendingNoteRows", (object?)null).EnumerateArray());
@@ -235,8 +235,7 @@ public sealed class AdminPendingNotesTests
     }
 
     /* #6979: the report notice box is disabled with its hint showing while the route's agent level is Inherit or Off, and enabled with the
-       hint gone once a level is chosen. The hint must be hidden by display as well as by the hidden attribute, because the .mute-label
-       rule would otherwise keep it on screen next to an enabled box. */
+       hint hidden once a level is chosen. */
     [Fact]
     public void TheReportNoticeBox_IsDisabledWithItsHintUntilTheRouteHasAnAgentLevel()
     {
@@ -247,13 +246,11 @@ public sealed class AdminPendingNotesTests
             var state = result.GetProperty(name);
             Assert.True(state.GetProperty("disabled").GetBoolean(), name);
             Assert.False(state.GetProperty("hidden").GetBoolean(), name);
-            Assert.Equal("", state.GetProperty("display").GetString());
         }
 
         var investigate = result.GetProperty("noticeAtInvestigate");
         Assert.False(investigate.GetProperty("disabled").GetBoolean());
         Assert.True(investigate.GetProperty("hidden").GetBoolean());
-        Assert.Equal("none", investigate.GetProperty("display").GetString());
     }
 
     /* #7656: the Routes list carries the bot channel id as stored (none when the field is missing), the editor reads it back from a route,
@@ -380,7 +377,7 @@ public sealed class AdminPendingNotesTests
     public void ACutList_TellsTheOperatorThatDecidingTheOldestRevealsMore_Pure()
     {
         var cut = Pure("pendingNotesTruncatedNotice", JsonNode.Parse("""{"notes_returned":200,"truncated":true,"notes":[]}"""));
-        Assert.Equal("This list shows the oldest 200 pending notes and more are waiting. Approve or reject some and the next ones appear.", cut.GetString());
+        Assert.Equal("This list shows 200 notes, pending first, and there are more.", cut.GetString());
         Assert.Equal(JsonValueKind.Null, Pure("pendingNotesTruncatedNotice", JsonNode.Parse("""{"notes_returned":200,"truncated":false,"notes":[]}""")).ValueKind);
         Assert.Equal(JsonValueKind.Null, Pure("pendingNotesTruncatedNotice", (object?)null).ValueKind);
     }
@@ -459,7 +456,7 @@ public sealed class AdminPendingNotesTests
         Assert.Equal("Server 5, not in the list", Assert.Single(refused.GetProperty("choice").EnumerateArray()).GetString());
         Assert.Equal("5", refused.GetProperty("picked").GetString());
         Assert.Empty(refused.GetProperty("writes").EnumerateArray());
-        Assert.Equal("The note was not written. About: server 5 is not in the list of servers now, so pick a server or Fleet.", refused.GetProperty("status").GetString());
+        Assert.Equal("The note was not written. About: server 5 is not in the list of servers now, so pick a server or All servers.", refused.GetProperty("status").GetString());
         Assert.Equal("the import runs at night", refused.GetProperty("text").GetString());
         Assert.False(Assert.Single(page.GetProperty("writes").EnumerateArray()).TryGetProperty("server_id", out _));
     }

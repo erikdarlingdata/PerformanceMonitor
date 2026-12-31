@@ -26,9 +26,11 @@ public sealed record PlanRiskStoredPlan(string QueryHash, string? Xml, string? D
 /// <summary>The plans of the candidates and the highest grant among their newest samples (#10535).</summary>
 public sealed record PlanRiskPlansRead(IReadOnlyDictionary<string, PlanRiskStoredPlan> Plans, long? LargestGrantGivenKb);
 
-/// <summary>One query hash's spilling query_stats rows in the spill reach (#10535): <paramref name="Spills"/> sums their delta_spills and
-/// <paramref name="Executions"/> their delta_execution_count, the executions of the intervals that spilled.</summary>
-public sealed record PlanRiskSpill(string QueryHash, long Spills, long Executions, DateTime LastSpillUtc);
+/// <summary>One query hash's spilling query_stats rows of its ranked database in the spill reach (#10535, #13485): <paramref name="Spills"/> sums their delta_spills and
+/// <paramref name="Executions"/> their delta_execution_count, the executions of the intervals that spilled.
+/// <paramref name="OtherDatabases"/> counts the other databases the hash spilled in, rows with no database name as one. The three
+/// figures are 0 and null when only those spilled.</summary>
+public sealed record PlanRiskSpill(string QueryHash, long Spills, long Executions, DateTime? LastSpillUtc, int OtherDatabases = 0);
 
 /// <summary>One plan-risk candidate: a query hash and its query_stats CPU over the lookback's hours holding a CPU sample, summed across
 /// its databases (#10535). <paramref name="DatabaseName"/> is the database with the most of that CPU, ties to the name that sorts first
@@ -230,7 +232,7 @@ LEFT JOIN backlog AS b
   ON b.query_hash = h.query_hash";
 
     /// <summary>
-    /// The spilling rows of each hash in $2 inside ($3, $4], by the rule QUERY_SPILLS counts a spilling query by (as
+    /// The spilling rows of each hash in $2, one row per database, inside ($3, $4], by the rule QUERY_SPILLS counts a spilling query by (as
     /// <see cref="CeilingsLinksSql"/>'s spill arm): a row that ran and spilled. Rows are instants, so the window is open at its start and
     /// closed at as_of. spills sums delta_spills and executions sums delta_execution_count over those rows only.
     /// </summary>
@@ -239,7 +241,8 @@ SELECT
     s.query_hash,
     sum(s.delta_spills)::bigint AS spills,
     sum(s.delta_execution_count)::bigint AS executions,
-    max(s.collection_time) AS last_spill
+    max(s.collection_time) AS last_spill,
+    s.database_name
 FROM collect.query_stats AS s
 WHERE s.server_id = $1
 AND   s.query_hash = ANY($2::text[])
@@ -247,7 +250,7 @@ AND   s.collection_time > $3
 AND   s.collection_time <= $4
 AND   s.delta_execution_count > 0
 AND   s.delta_spills > 0
-GROUP BY s.query_hash";
+GROUP BY s.query_hash, s.database_name";
 
     /// <summary>
     /// The plans of <paramref name="queries"/> from each hash's samples in its database (null matches rows with no name)
@@ -347,16 +350,25 @@ GROUP BY s.query_hash";
         return new PlanRiskPlansRead(plans, largest);
     }
 
-    /// <summary>The spilling rows of each of <paramref name="queryHashes"/> inside (<paramref name="from"/>, <paramref name="asOf"/>].</summary>
+    /// <summary>The spills of each of <paramref name="queries"/> in its database (null matches rows with no name) inside
+    /// (<paramref name="from"/>, <paramref name="asOf"/>], and how many other databases its hash spilled in.</summary>
     public static async Task<IReadOnlyDictionary<string, PlanRiskSpill>> ReadPlanRiskSpillsAsync(
-        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<string> queryHashes, DateTime from, DateTime asOf,
+        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<(string QueryHash, string? DatabaseName)> queries, DateTime from, DateTime asOf,
         int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
-        ArgumentNullException.ThrowIfNull(queryHashes);
-        var hashes = queryHashes.Where(h => !string.IsNullOrEmpty(h)).Distinct(StringComparer.Ordinal).ToArray();
+        ArgumentNullException.ThrowIfNull(queries);
+        var databaseOf = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var (hash, database) in queries)
+        {
+            if (!string.IsNullOrEmpty(hash))
+            {
+                databaseOf.TryAdd(hash, database);
+            }
+        }
+
         var spills = new Dictionary<string, PlanRiskSpill>(StringComparer.Ordinal);
-        if (hashes.Length == 0)
+        if (databaseOf.Count == 0)
         {
             return spills;
         }
@@ -364,15 +376,23 @@ GROUP BY s.query_hash";
         await using var command = postgres.CreateCommand(PlanRiskSpillsSql);
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
-        command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, hashes);
+        command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, databaseOf.Keys.ToArray());
         command.Parameters.AddWithValue(DateTime.SpecifyKind(from, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(DateTime.SpecifyKind(asOf, DateTimeKind.Unspecified));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
             string hash = reader.GetString(0);
-            spills[hash] = new PlanRiskSpill(hash, reader.IsDBNull(1) ? 0 : reader.GetInt64(1), reader.IsDBNull(2) ? 0 : reader.GetInt64(2),
-                DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc));
+            string? database = reader.IsDBNull(4) ? null : reader.GetString(4);
+            var spill = spills.GetValueOrDefault(hash) ?? new PlanRiskSpill(hash, 0, 0, null);
+            spills[hash] = string.Equals(database, databaseOf[hash], StringComparison.Ordinal)
+                ? spill with
+                {
+                    Spills = reader.IsDBNull(1) ? 0 : reader.GetInt64(1),
+                    Executions = reader.IsDBNull(2) ? 0 : reader.GetInt64(2),
+                    LastSpillUtc = DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc),
+                }
+                : spill with { OtherDatabases = spill.OtherDatabases + 1 };
         }
 
         return spills;
@@ -669,36 +689,16 @@ ranked AS (
     /// #11206: the full-day range [From, To) read from the io daily for whole rollup hours [<paramref name="rollupFrom"/>,
     /// <paramref name="rollupTo"/>), or null to use the rollup. Only a read of the io hourly alone
     /// (<paramref name="relation"/>) has one, with a measured daily floor and ceiling
-    /// (<see cref="RollupCoverage.IoDailyFor"/>). The statement decides which days are full
+    /// (<see cref="RollupCoverage.IoWholeDays"/>). The statement decides which days are full
     /// (<see cref="PlanRiskRankDays"/>).
     /// </summary>
     internal static (DateTime From, DateTime To)? PlanRiskDayRange(RollupCoverage coverage, string? relation, DateTime rollupFrom, DateTime rollupTo)
     {
         ArgumentNullException.ThrowIfNull(coverage);
-        const string daily = TimescaleSupport.QueryStatsIoDailyView;
-        if (!string.Equals(relation, "collect." + TimescaleSupport.QueryStatsIoHourlyView + " AS f", StringComparison.Ordinal))
-        {
-            return null;
-        }
-
-        var from = CeilingDay(rollupFrom);
-        if (!string.Equals(coverage.IoDailyFor(TimescaleSupport.QueryStatsIntervalDailyView, from), daily, StringComparison.Ordinal)
-            || coverage.FloorOf(daily) is not DateTime floor
-            || coverage.CeilingOf(daily) is not DateTime ceiling)
-        {
-            return null;
-        }
-
-        var floorDay = CeilingDay(floor);
-        from = floorDay > from ? floorDay : from;
-        var to = rollupTo.Date < ceiling.Date ? rollupTo.Date : ceiling.Date;
-        return to > from
-            ? (DateTime.SpecifyKind(from, DateTimeKind.Unspecified), DateTime.SpecifyKind(to, DateTimeKind.Unspecified))
+        return string.Equals(relation, "collect." + TimescaleSupport.QueryStatsIoHourlyView + " AS f", StringComparison.Ordinal)
+            ? coverage.IoWholeDays(TimescaleSupport.QueryStatsIntervalDailyView, rollupFrom, rollupTo)
             : null;
     }
-
-    /// <summary><paramref name="t"/>'s midnight when it is one, else the next midnight.</summary>
-    private static DateTime CeilingDay(DateTime t) => t == t.Date ? t : t.Date.AddDays(1);
 
     /// <summary>
     /// The <paramref name="limit"/> query hashes with the most query_stats CPU at <paramref name="hoursUtc"/> inside [<paramref name="start"/>,

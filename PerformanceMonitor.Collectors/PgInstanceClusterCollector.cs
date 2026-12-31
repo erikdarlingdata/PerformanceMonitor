@@ -15,7 +15,7 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// The cluster shape and pending maintenance of an Aurora or RDS PostgreSQL target (#12056): instances and roles, parameter
-/// changes waiting for a reboot, and queued maintenance actions.
+/// changes waiting for a reboot, and queued maintenance actions. Google's lists give the same for Cloud SQL and AlloyDB (#13239).
 /// <para>There is no SQL: members and parameter group status come from the <c>DescribeDBClusters</c> or <c>DescribeDBInstances</c>
 /// answer the endpoint ownership check holds, actions from <c>DescribePendingMaintenanceActions</c>. The worker dispatches this
 /// name to <c>DarlingCollectorRunner.IngestPgInstanceClusterAsync</c>, so <see cref="BuildQuery"/> and <see cref="ReadAsync"/> never
@@ -49,6 +49,12 @@ public sealed class PgInstanceClusterCollector : PostgresCollectorDefinitionBase
     /// <param name="CurrentApplyDate">A maintenance row: when the action applies now, UTC.</param>
     /// <param name="AutoAppliedAfterDate">A maintenance row: the date after which AWS applies the action without being asked, UTC.</param>
     /// <param name="OptInStatus">A maintenance row: AWS's opt-in status, for example <c>next-maintenance</c>.</param>
+    /// <param name="InstanceClass">A member row: the instance class, for example <c>db.r6g.large</c>. NULL means unknown.</param>
+    /// <param name="StorageType">A member row: the storage type, <c>aurora</c> or <c>aurora-iopt1</c> for Aurora. NULL means unknown, never "standard".</param>
+    /// <param name="MinAcu">A member row: the Serverless v2 minimum capacity in ACUs. NULL means unknown or not Serverless v2.</param>
+    /// <param name="MaxAcu">A member row: the Serverless v2 maximum capacity in ACUs. NULL means unknown or not Serverless v2.</param>
+    /// <param name="State">A member row: Google's state text, for example <c>RUNNABLE</c>. NULL on AWS.</param>
+    /// <param name="Availability">A member row: Google's availability type, for example <c>REGIONAL</c>. NULL on AWS.</param>
     public readonly record struct Row(
         string RowKind,
         string ItemId,
@@ -59,7 +65,13 @@ public sealed class PgInstanceClusterCollector : PostgresCollectorDefinitionBase
         string? Description,
         System.DateTime? CurrentApplyDate,
         System.DateTime? AutoAppliedAfterDate,
-        string? OptInStatus);
+        string? OptInStatus,
+        string? InstanceClass = null,
+        string? StorageType = null,
+        double? MinAcu = null,
+        double? MaxAcu = null,
+        string? State = null,
+        string? Availability = null);
 
     public override string Name => "pg_instance_cluster";
 
@@ -71,8 +83,9 @@ public sealed class PgInstanceClusterCollector : PostgresCollectorDefinitionBase
 
     public override bool IsDarlingOnly => true;
 
-    /// <summary>Aurora and RDS PostgreSQL, the same gate as <see cref="PgInstanceEventsCollector"/>.</summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => target.IsAurora || target.IsAwsRds;
+    /// <summary>Aurora and RDS PostgreSQL, and a Google server with a resource name. An Azure flexible server has events but no cluster answer.</summary>
+    public override bool AppliesTo(CollectorTargetInfo target) =>
+        target.IsAurora || target.IsAwsRds || (target.IsGooglePostgres && !string.IsNullOrEmpty(target.GoogleResourceName));
 
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 
@@ -88,11 +101,19 @@ public sealed class PgInstanceClusterCollector : PostgresCollectorDefinitionBase
         new CollectorColumn("current_apply_date", CollectorColumnType.Timestamp),
         new CollectorColumn("auto_applied_after_date", CollectorColumnType.Timestamp),
         new CollectorColumn("opt_in_status", CollectorColumnType.Varchar),
+        /* V405. NULL in any of these means unknown, never "standard". */
+        new CollectorColumn("instance_class", CollectorColumnType.Varchar),
+        new CollectorColumn("storage_type", CollectorColumnType.Varchar),
+        new CollectorColumn("min_acu", CollectorColumnType.Double),
+        new CollectorColumn("max_acu", CollectorColumnType.Double),
+        /* V414 */
+        new CollectorColumn("state", CollectorColumnType.Varchar),
+        new CollectorColumn("availability", CollectorColumnType.Varchar),
     };
 
     public override CollectorQuery BuildQuery(CollectorContext context) =>
         throw new System.NotSupportedException(
-            $"{Name} has no SQL route. It is always dispatched through the RDS control-plane reader "
+            $"{Name} has no SQL route. It is always dispatched through the cloud control-plane readers "
             + "(DarlingCollectorRunner.IngestPgInstanceClusterAsync). This method exists only to satisfy "
             + "ICollectorDefinition<TRow> and PgSchemaGenerator's DDL generation.");
 
@@ -112,7 +133,13 @@ public sealed class PgInstanceClusterCollector : PostgresCollectorDefinitionBase
             .Value(row.Description)
             .Value(Naive(row.CurrentApplyDate))
             .Value(Naive(row.AutoAppliedAfterDate))
-            .Value(row.OptInStatus);
+            .Value(row.OptInStatus)
+            .Value(row.InstanceClass)
+            .Value(row.StorageType)
+            .Value(row.MinAcu)
+            .Value(row.MaxAcu)
+            .Value(row.State)
+            .Value(row.Availability);
     }
 
     private static System.DateTime? Naive(System.DateTime? value) =>

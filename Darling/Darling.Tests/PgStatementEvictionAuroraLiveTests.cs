@@ -57,8 +57,27 @@ public sealed class PgStatementEvictionAuroraLiveTests
             /* Aurora, PostgreSQL 16, and no inventory yet: nothing says where the extension stands, so no claim. */
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "UPDATE servers SET engine_kind = $1, postgres_major_version = 16 WHERE server_id = $2", MonitoredEngineKind.AuroraPostgres, serverId);
+            /* No run, then only a failed one: nothing was read, so no cause on the server is named. */
+            async Task AssertNoRunAsync()
+            {
+                var noRun = await DarlingPgStatementReader.GetEvictionInfoAsync(dataSource, serverId, now.AddHours(-4), now, ct);
+                Assert.False(noRun.Known);
+                Assert.False(noRun.CollectorRan);
+            }
+
+            await AssertNoRunAsync();
+            await LogRunAsync(connection, ct, serverId, now.AddMinutes(-40), "ERROR", "boom");
+            /* A success before the window does not count. */
+            await LogRunAsync(connection, ct, serverId, now.AddHours(-5), "SUCCESS", null);
+            await AssertNoRunAsync();
+            var noRunEvictions = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgTopQueries(dataSource, ServerName, 4)).RootElement.GetProperty("evictions");
+            Assert.False(noRunEvictions.GetProperty("collector_ran").GetBoolean());
+            Assert.DoesNotContain("PostgreSQL before", noRunEvictions.GetProperty("note").GetString(), StringComparison.Ordinal);
+
+            await LogRunAsync(connection, ct, serverId, now.AddMinutes(-30), "SUCCESS", null);
             var noInventory = await DarlingPgStatementReader.GetEvictionInfoAsync(dataSource, serverId, now.AddHours(-4), now, ct);
             Assert.False(noInventory.Known);
+            Assert.True(noInventory.CollectorRan);
             AssertOldCauses(PgStatementEvictionNote.Build(noInventory));
 
             /* The inventory says pg_stat_statements is available and created in neither database the collector saw. */
@@ -101,9 +120,7 @@ public sealed class PgStatementEvictionAuroraLiveTests
             /* Back on Aurora, a run that recorded the counter: known, and the passes sentence as before. */
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "UPDATE servers SET engine_kind = $1 WHERE server_id = $2", MonitoredEngineKind.AuroraPostgres, serverId);
-            await DarlingMcpTestData.ExecAsync(connection, ct,
-                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, error_message) VALUES ($1, $2, $3, 'pg_statement_stats', $4, 'SUCCESS', $5)",
-                CollectionIdGenerator.Next(), serverId, ServerName, DarlingMcpTestData.Naive(now.AddMinutes(-20)), "statements_dealloc=2");
+            await LogRunAsync(connection, ct, serverId, now.AddMinutes(-20), "SUCCESS", "statements_dealloc=2");
             var known = await DarlingPgStatementReader.GetEvictionInfoAsync(dataSource, serverId, now.AddHours(-4), now, ct);
             Assert.True(known.Known);
             Assert.Equal(2, known.EvictionPasses);
@@ -128,6 +145,12 @@ public sealed class PgStatementEvictionAuroraLiveTests
         Assert.Contains("below 1.9", note, StringComparison.Ordinal);
         Assert.DoesNotContain("CREATE EXTENSION", note, StringComparison.Ordinal);
     }
+
+    private static async Task LogRunAsync(
+        NpgsqlConnection connection, CancellationToken ct, int serverId, DateTime at, string status, string? message) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, error_message) VALUES ($1, $2, $3, 'pg_statement_stats', $4, $5, $6)",
+            CollectionIdGenerator.Next(), serverId, ServerName, DarlingMcpTestData.Naive(at), status, message);
 
     private static async Task InventoryAsync(
         NpgsqlConnection connection, CancellationToken ct, int serverId, DateTime at, string database, string state, string? installedVersion) =>

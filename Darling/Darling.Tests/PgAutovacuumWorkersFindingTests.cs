@@ -272,6 +272,7 @@ public sealed class PgAutovacuumWorkersFindingTests
         var known = WithConfig(Saturated(), 3, 200, 2);
         var on17 = PgTargetAdvice.Compose(PgTargetFactKeys.AutovacuumWorkersSaturated, Of(known, Major(17)))!;
         Assert.Contains("autovacuum_max_workers is 3 now", on17.Remediation, StringComparison.Ordinal);
+        Assert.InRange(on17.Remediation.IndexOf("Cost: more concurrent", StringComparison.Ordinal), 0, on17.Remediation.IndexOf("ALTER SYSTEM", StringComparison.Ordinal));
         Assert.Contains("ALTER SYSTEM SET autovacuum_max_workers = 6;", on17.RemediationTsql, StringComparison.Ordinal);
         Assert.Contains("ALTER SYSTEM SET autovacuum_vacuum_cost_limit = 400;", on17.RemediationTsql, StringComparison.Ordinal);
         Assert.Contains("needs a restart", on17.Remediation, StringComparison.Ordinal);

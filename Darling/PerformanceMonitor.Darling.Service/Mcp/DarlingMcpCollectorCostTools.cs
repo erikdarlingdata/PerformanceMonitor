@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Text.Json;
@@ -65,7 +66,8 @@ public sealed class DarlingMcpCollectorCostTools
             return daysError;
         }
 
-        var since = DateTime.UtcNow.AddDays(-days_back);
+        var now = DateTime.UtcNow;
+        var since = now.AddDays(-days_back);
 
         try
         {
@@ -80,21 +82,7 @@ public sealed class DarlingMcpCollectorCostTools
                         "The service records an hourly aggregate; a collector that has not run in the window has no row.");
                 }
 
-                return JsonSerializer.Serialize(new
-                {
-                    collector_name = collector_name.Trim(),
-                    days_back,
-                    note = "sql_ms is query DURATION (includes waits), not pure CPU. max_sql_ms is the day's worst single execution. "
-                        + StoreProbeCaveat,
-                    trend = trend.Select(p => new
-                    {
-                        day = p.Day,
-                        run_count = p.RunCount,
-                        total_sql_ms = p.TotalSqlMs,
-                        avg_sql_ms = p.RunCount > 0 ? p.TotalSqlMs / p.RunCount : 0,
-                        max_sql_ms = p.MaxSqlMs
-                    })
-                });
+                return BuildTrendJson(collector_name.Trim(), days_back, trend, since, now);
             }
 
             var top = await DarlingCollectorCostReader.GetTopAsync(postgres, since, cancellationToken);
@@ -129,4 +117,25 @@ public sealed class DarlingMcpCollectorCostTools
             return McpHelpers.FormatError("get_collector_cost", ex);
         }
     }
+
+    /// <summary>The daily trend. A day the window holds only in part, the first one and today, is marked <c>partial</c> (#13734).</summary>
+    internal static string BuildTrendJson(
+        string collectorName, int daysBack, IReadOnlyList<DarlingCollectorCostReader.CollectorCostDailyPoint> trend, DateTime sinceUtc, DateTime nowUtc) =>
+        JsonSerializer.Serialize(new
+        {
+            collector_name = collectorName,
+            days_back = daysBack,
+            note = "sql_ms is query DURATION (includes waits), not pure CPU. max_sql_ms is the day's worst single execution. "
+                + "partial marks a day the window holds only in part (the first one and today), so its run_count and total_sql_ms do not compare with a whole day's. The day a collector first ran (a new install, or a collector that came with an upgrade) can be a part of a day without the mark. "
+                + StoreProbeCaveat,
+            trend = trend.Select(p => new
+            {
+                day = p.Day,
+                partial = p.Day < sinceUtc || p.Day.Date >= nowUtc.Date,
+                run_count = p.RunCount,
+                total_sql_ms = p.TotalSqlMs,
+                avg_sql_ms = p.RunCount > 0 ? p.TotalSqlMs / p.RunCount : 0,
+                max_sql_ms = p.MaxSqlMs
+            })
+        });
 }

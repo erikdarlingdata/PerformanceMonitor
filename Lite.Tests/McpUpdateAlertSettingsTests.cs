@@ -15,6 +15,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitorLite;
 using PerformanceMonitorLite.Mcp;
@@ -151,6 +152,23 @@ public sealed class McpUpdateAlertSettingsTests : IDisposable
         var off = JsonNode.Parse(Call("""{"long_running_job":{"max_minutes":0}}"""))!;
         Assert.Equal("updated", off["status"]!.GetValue<string>());
         Assert.Equal(0, App.AlertLongRunningJobMaxMinutes);
+    }
+
+    [Fact]
+    public void AnUndoWithAHiddenLogin_IsLeftOut_AndOneWithoutStays()
+    {
+        App.AlertLongRunningQueryExcludedLogins = new List<string> { "orders_batch" };
+        var logins = Call("""{"long_running_query":{"excluded_logins":["orders_etl"]}}""");
+        Assert.Contains("orders_batch", JsonNode.Parse(logins)!["undo"]!.ToJsonString(), StringComparison.Ordinal);
+
+        var masked = McpDataDetailMasker.ForAnswer(McpDataDetail.MetadataOnly).Answer(logins);
+        Assert.DoesNotContain("orders_batch", masked, StringComparison.Ordinal);
+        Assert.Null(JsonNode.Parse(masked)!["undo"]);
+        Assert.Equal(McpDataDetailMasker.UndoLeftOut, (string?)JsonNode.Parse(masked)!["undo_note"]);
+
+        var threshold = Call("""{"cpu":{"threshold_percent":91}}""");
+        var kept = JsonNode.Parse(McpDataDetailMasker.ForAnswer(McpDataDetail.MetadataOnly).Answer(threshold))!;
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(threshold)!["undo"], kept["undo"]));
     }
 
     [Fact]

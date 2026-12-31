@@ -34,7 +34,8 @@ SELECT
     c.boot_val,
     (coalesce(c.source, 'default') = 'default') AS is_default,
     coalesce(c.pending_restart, false) AS pending_restart,
-    c.collection_time
+    c.collection_time,
+    c.source
 FROM pg_server_config AS c
 WHERE c.server_id = $1
 AND   c.collection_time >= $3
@@ -55,12 +56,14 @@ AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
    cannot move the anchor. */
 AND   c.database_name IS NULL
 AND   c.role_name IS NULL
+/* #12642: an older snapshot also holds ALTER ROLE ALL SET as a second server-wide row, source 'database' with no vartype. */
+AND   NOT (coalesce(c.source, '') = 'database' AND c.vartype IS NULL)
 AND   c.name IN (
           'shared_buffers', 'max_wal_size', 'min_wal_size', 'effective_cache_size', 'random_page_cost',
           'track_io_timing', 'checkpoint_timeout', 'checkpoint_completion_target', 'wal_compression',
           'bgwriter_delay', 'bgwriter_lru_maxpages',
           'max_connections', 'superuser_reserved_connections', 'reserved_connections',
-          'work_mem', 'maintenance_work_mem', 'autovacuum',
+          'work_mem', 'maintenance_work_mem', 'autovacuum_work_mem', 'autovacuum',
           'huge_pages_status', 'shared_memory_size_in_huge_pages')";
 
     /// <summary>
@@ -105,16 +108,22 @@ AND   c.name IN (
                 {
                     if (reader.IsDBNull(0)) continue;
                     var name = reader.GetString(0);
+                    snapshotTime ??= reader.IsDBNull(6) ? null : reader.GetDateTime(6);
+                    if (HiddenByLogin(context, name, reader.IsDBNull(7) ? null : reader.GetString(7)) is { } hiddenFact)
+                    {
+                        facts.Add(hiddenFact);
+                        continue;
+                    }
+
                     settings[name] = new PgConfigSetting(
                         Setting: reader.IsDBNull(1) ? null : reader.GetString(1),
                         Unit: reader.IsDBNull(2) ? null : reader.GetString(2),
                         BootVal: reader.IsDBNull(3) ? null : reader.GetString(3),
                         IsDefault: !reader.IsDBNull(4) && reader.GetBoolean(4),
                         PendingRestart: !reader.IsDBNull(5) && reader.GetBoolean(5));
-                    snapshotTime ??= reader.IsDBNull(6) ? null : reader.GetDateTime(6);
                 }
 
-                if (settings.Count > 0) break;
+                if (snapshotTime is not null) break;
             }
 
             if (settings.Count == 0 || snapshotTime is null) return;
@@ -133,9 +142,9 @@ AND   c.name IN (
                 if (TryNumber(settings, "bgwriter_lru_maxpages", out var lruMaxPages))
                     fact.Metadata["bgwriter_lru_maxpages"] = lruMaxPages;
 
-                /* #8322: on aurora-postgres the service sets shared_buffers from the instance's capacity (a parameter-group
-                   formula over the instance class's memory, or the current capacity units on Serverless, which moves it as
-                   the capacity moves), so a value at the initdb figure is not "nobody sized this". The fact is still
+                /* #8322: on aurora-postgres the parameter group sets shared_buffers, by default with a formula over the
+                   instance class's memory, and Serverless moves it with the capacity, so a value at the initdb figure is not
+                   "nobody sized this". The fact is still
                    emitted (the buffer composite reads bytes and the bgwriter knobs off it) but stamped not_applicable, the
                    stamp max_wal_size takes below for the same engine, and PgTargetScorer.Config.cs scores it 0 off the flag
                    so no advisory card roots and no co-fire can lift it. Engine off the registry fact emitted before this
@@ -227,7 +236,7 @@ AND   c.name IN (
                    all fifty measured clusters). audit_config already rendered the pair not_applicable through an
                    engine-side arm (#3867, rider 1 of Erik's ruling); this is the fact saying it too, so
                    get_analysis_facts and every other reader agree with the tool. The value is still emitted —
-                   it is what the parameter group holds, and the write partial reads it off max_wal_size's
+                   the write partial reads it off max_wal_size's
                    metadata. Engine off the registry fact emitted before this method, through
                    MonitoredEngineKind — never a column's presence (#2530). */
                 var registry = facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion);
@@ -272,6 +281,9 @@ AND   c.name IN (
             {
                 var fact = ConfigFact(context, PgTargetFactKeys.ConfigMaintWorkMem, ToMb(maintWorkMem), mwmRow, snapshotAgeSeconds);
                 fact.Metadata["bytes"] = maintWorkMem;
+                /* autovacuum_work_mem = -1 means "use maintenance_work_mem", and ToBytes keeps the -1. */
+                fact.Metadata[PgTargetScorer.MaintWorkMemAutovacuumBytesKey] =
+                    TryBytes(settings, "autovacuum_work_mem", out var autovacuumWorkMem, out _) && autovacuumWorkMem >= 0 ? autovacuumWorkMem : maintWorkMem;
                 facts.Add(fact);
             }
 
@@ -285,6 +297,25 @@ AND   c.name IN (
             ReportCollectionFailure(ex, context);
         }
     }
+
+    /// <summary>#13465: <c>pg_settings</c> shows the collector's session the value of its own login or database, which hides the server's
+    /// value. Such a setting gives this fact and no graded one. Null for every other source.</summary>
+    private static Fact? HiddenByLogin(AnalysisContext context, string setting, string? source) =>
+        source is not ("user" or "database" or "database user")
+            ? null
+            : new Fact
+            {
+                Source = PgTargetSources.ConfigSource,
+                Key = PgTargetFactKeys.ConfigHiddenByLogin,
+                ServerId = context.ServerId,
+                Value = 0,
+                ObjectName = setting,
+                Metadata =
+                {
+                    ["set_for_login"] = source is "user" or "database user" ? 1 : 0,
+                    ["set_for_database"] = source is "database" or "database user" ? 1 : 0,
+                },
+            };
 
     private static Fact ConfigFact(AnalysisContext context, string key, double value, PgConfigSetting row, double snapshotAgeSeconds) =>
         new()

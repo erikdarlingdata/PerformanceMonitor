@@ -219,6 +219,9 @@ public class AnalysisContext
     /// </summary>
     public bool WindowEndsAtClock { get; set; }
 
+    /// <summary>True when the mute rules could not be read, which leaves the pass without findings whatever it found (#13771).</summary>
+    public bool MuteRulesUnread { get; set; }
+
     /// <summary>
     /// Whether findings are written. False only for a window anchored in the past: a row is identified by
     /// <c>analysis_time</c>, so a backdated pass would replace the server's current state and inflate occurrence stats.
@@ -228,10 +231,14 @@ public class AnalysisContext
 
     /// <summary>
     /// Whether this pass writes its findings and notifies listeners: a current pass (<see cref="PersistFindings"/>) that
-    /// left nothing out for time (<see cref="LeftOutForTime"/>), so the stored latest batch is always a whole pass. Read it
-    /// after the drill-down stage, the last one that can leave something out.
+    /// left nothing out for time (<see cref="LeftOutForTime"/>) and read at least half of its fact families, because the
+    /// stored latest batch replaces the one before it. Read it after the drill-down stage, the last one that can leave something out.
     /// </summary>
-    public bool StoresFindings => PersistFindings && !LeftOutForTime;
+    public bool StoresFindings => PersistFindings && !LeftOutForTime && !MostFamiliesUnread;
+
+    /// <summary>#13879: more than half of the fact families could not be read (<see cref="CollectionCaveats.MostFamiliesUnread"/>),
+    /// so the pass ends no stored finding. The service sets it after the fact pass.</summary>
+    public bool MostFamiliesUnread { get; set; }
 
     /// <summary>
     /// The NOMINAL window length in milliseconds. Not the denominator for a rate or fraction fact, where collector downtime
@@ -748,6 +755,17 @@ public static class CollectionCaveats
         return caveats.Length == 0 ? unread : unread + " " + caveats;
     }
 
+    /// <summary>#13879: whether more than half of the pass's families could not be read. False when the total is unknown.</summary>
+    public static bool MostFamiliesUnread(IReadOnlyList<CollectionFailure> failures, int familiesTotal) =>
+        familiesTotal > 0 && UnreadFamilyCount(failures) * 2 > familiesTotal;
+
+    /// <summary>What a reply says about the store when <see cref="MostFamiliesUnread"/> kept the pass's findings out of it (#13879).</summary>
+    public const string NotStored =
+        "This pass's findings were not stored, because most fact families could not be read: get_analysis_findings shows the last pass that was stored, not this one.";
+
+    private static int UnreadFamilyCount(IReadOnlyList<CollectionFailure> failures) =>
+        failures.Where(f => f.IsUnread).Select(f => f.Family).Distinct(StringComparer.Ordinal).Count();
+
     /// <summary>The structured block: <c>families_failed</c> (DISTINCT families — a family whose two reads both
     /// failed is one family missing), <c>families_total</c>, <c>entries[{family, read, outcome, message}]</c>, one
     /// entry per failed read. Null when no family failed.</summary>
@@ -756,7 +774,7 @@ public static class CollectionCaveats
         if (failures is null || failures.Count == 0) return null;
         return new
         {
-            families_failed = failures.Where(f => f.IsUnread).Select(f => f.Family).Distinct(StringComparer.Ordinal).Count(),
+            families_failed = UnreadFamilyCount(failures),
             families_total = familiesTotal,
             entries = failures.Select(f => new
             {
@@ -857,6 +875,19 @@ public sealed class WindowCoverage
 
     /// <summary>True when the window was observed, but less of it than <see cref="PartialThreshold"/>.</summary>
     public bool IsPartial => IsObserved && Fraction < PartialThreshold;
+
+    /// <summary>
+    /// True when collection still ran at the window's end (#13771), so a pass with no finding speaks for the server as it is now. A server that went
+    /// offline has an unobserved tail. The tail may last 15 minutes or two of the window's own collection intervals, and never half the window.
+    /// </summary>
+    public bool ReachesEnd(DateTime windowEndUtc)
+    {
+        if (!IsObserved || LastSampleTime is not { } last)
+            return false;
+
+        var allowedMs = Math.Max(TimeSpan.FromMinutes(15).TotalMilliseconds, 2 * ObservedMs / Math.Max(1, SampleCount - 1));
+        return (windowEndUtc - last).TotalMilliseconds <= Math.Min(allowedMs, NominalMs / 2);
+    }
 
     /// <summary>The stamp for a window the collector never observed (no rows, a reversed or zero-length
     /// window, or only an orphan first row): nothing to divide by, and the whole window is the gap.</summary>

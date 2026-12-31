@@ -38,7 +38,7 @@ public static class DarlingPgPlanCaptureReadinessReader
         string? Detail,
         DateTime CaptureTime)
     {
-        /// <summary>#8912: this row is an engine limit: <c>plan_attribution</c> on Aurora before PostgreSQL 14, or <c>log_capture</c> on Azure (#12641). It is unmet, and no setting the
+        /// <summary>#8912: this row is an engine limit: <c>plan_attribution</c> on Aurora before PostgreSQL 14, or <c>log_capture</c> on Azure HorizonDB (#13238). It is unmet, and no setting the
         /// operator can change meets it, so a surface that counts what still needs setup leaves it out and says what it is instead. On Aurora with
         /// PostgreSQL 14 or later the row is an ordinary unmet facet whose detail names <c>log_destination</c> (#12048).</summary>
         public bool IsEngineLimit => IsEngineLimitRow(Facet, IsSatisfied, Detail);

@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -68,9 +69,11 @@ public sealed class AzureMonitorCpuIngestorTests : IDisposable
         }
     }
 
-    private static string Metrics(params int[] minutes)
+    private static string Metrics(params int[] minutes) => Metrics(minutes, minutes);
+
+    private static string Metrics(int[] cpuMinutes, int[] memoryMinutes)
     {
-        string Series(string name, int offset)
+        string Series(string name, int offset, int[] minutes)
         {
             var points = new List<string>();
             foreach (var minute in minutes)
@@ -81,7 +84,7 @@ public sealed class AzureMonitorCpuIngestorTests : IDisposable
             return $"{{\"name\":{{\"value\":\"{name}\"}},\"timeseries\":[{{\"data\":[{string.Join(",", points)}]}}]}}";
         }
 
-        return "{\"value\":[" + Series("cpu_percent", 10) + "," + Series("memory_percent", 20) + "]}";
+        return "{\"value\":[" + Series("cpu_percent", 10, cpuMinutes) + "," + Series("memory_percent", 20, memoryMinutes) + "]}";
     }
 
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };
@@ -163,6 +166,31 @@ public sealed class AzureMonitorCpuIngestorTests : IDisposable
         Assert.Equal(4, (await StoredAsync(store, ct)).Count);
     }
 
+    [Fact]
+    public async Task AHorizonDbCluster_IsReadUnderItsOwnMetricNames_ForTheReadWriteNodeOnly()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to run the Azure Monitor live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var store = await StoreAsync(scratch, ct);
+        var handler = new FakeHandler(_ => Json(Metrics(1, 2)
+            .Replace("cpu_percent", "CpuUtilization", StringComparison.Ordinal)
+            .Replace("memory_percent", "MemoryUtilization", StringComparison.Ordinal)
+            .Replace("{\"data\"", "{\"metadatavalues\":[{\"name\":{\"value\":\"role\"},\"value\":\"ReadWrite\"}],\"data\"", StringComparison.Ordinal)));
+
+        var outcome = await Ingestor(store, handler, new FakeCredential()).IngestAsync(912391, "orders-db",
+            "orders-hz.ab12.cd34.eastus.horizondb.azure.com",
+            "/subscriptions/" + Subscription + "/resourceGroups/rg-data/providers/Microsoft.HorizonDb/clusters/orders-hz", ct);
+
+        Assert.Equal(2, outcome.Rows);
+        var url = Uri.UnescapeDataString(Assert.Single(handler.Seen).RequestUri!.ToString());
+        Assert.Contains("metricnames=CpuUtilization,MemoryUtilization&", url, StringComparison.Ordinal);
+        Assert.Contains("$filter=Role eq 'ReadWrite'", url, StringComparison.Ordinal);
+        var stored = await StoredAsync(store, ct);
+        Assert.Equal([(11.5, 21.5), (12.5, 22.5)], stored.ConvertAll(row => (row.Cpu!.Value, row.Memory!.Value)));
+    }
+
     private sealed class NeverReturnsCredential : TokenCredential
     {
         public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) => throw new NotSupportedException();
@@ -170,6 +198,38 @@ public sealed class AzureMonitorCpuIngestorTests : IDisposable
         /* Ignores its cancellation token on purpose: the run's own limit has to end the wait. */
         public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken)
             => new(new TaskCompletionSource<AccessToken>().Task);
+    }
+
+    /// <summary>#13406: Azure can publish a figure, or a whole minute, after a newer one.</summary>
+    [Fact]
+    public async Task AMinuteWaitsForALateFigure_AndForAnAbsentMinuteBeforeIt_ButNotForLongerThanTenMinutes()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to run the Azure Monitor live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var store = await StoreAsync(scratch, ct);
+        var now = Now;
+        var body = Metrics([1, 2, 3, 5], [1, 2, 5]);
+        var ingestor = new AzureMonitorCpuIngestor(store, new HttpClient(new FakeHandler(_ => Json(body))), () => new FakeCredential()) { UtcNow = () => now };
+        async Task<string> RunAsync()
+        {
+            await ingestor.IngestAsync(912391, "orders-db", Host, ResourceId, ct);
+            return string.Join(" ", (await StoredAsync(store, ct)).Select(r => $"{r.Minute.Minute}:{(r.Cpu is null ? "-" : "c")}{(r.Memory is null ? "-" : "m")}"));
+        }
+
+        Assert.Equal("1:cm 2:cm", await RunAsync());
+
+        body = Metrics([1, 2, 3, 5], [1, 2, 3, 5]);
+        Assert.Equal("1:cm 2:cm 3:cm", await RunAsync());
+
+        body = Metrics(1, 2, 3, 4, 5);
+        Assert.Equal("1:cm 2:cm 3:cm 4:cm 5:cm", await RunAsync());
+
+        /* Only CPU from here on. 10:15 is younger than ten minutes. */
+        now = Now.AddMinutes(15);
+        body = Metrics([6, 7, 8, 15], []);
+        Assert.Equal("1:cm 2:cm 3:cm 4:cm 5:cm 6:c- 7:c- 8:c-", await RunAsync());
     }
 
     [Fact]
@@ -212,7 +272,7 @@ public sealed class AzureMonitorCpuIngestorTests : IDisposable
         };
 
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        var fault = await Assert.ThrowsAsync<InvalidOperationException>(() => ingestor.IngestAsync(912391, "orders-db", Host, ResourceId, ct));
+        var fault = await Assert.ThrowsAsync<AzureMonitorTimeoutException>(() => ingestor.IngestAsync(912391, "orders-db", Host, ResourceId, ct));
         watch.Stop();
 
         Assert.StartsWith("the credential did not return a token within", fault.Message, StringComparison.Ordinal);
@@ -237,7 +297,8 @@ public sealed class AzureMonitorCpuIngestorTests : IDisposable
         var body = "{\"value\":["
             + Series("cpu_percent", Point("10:01", "12.5"), Point("10:02", "-5"), Point("10:03", "1e999"), Point("10:04", "40"), Point("10:30", "50")) + ","
             + Series("memory_percent", Point("10:01", "22.5"), Point("10:04", "100.5"), Point("10:30", "60")) + "]}";
-        var ingestor = Ingestor(store, new FakeHandler(_ => Json(body)), new FakeCredential());
+        /* Ten minutes later, so that 10:04 does not wait for a memory figure any more. */
+        var ingestor = new AzureMonitorCpuIngestor(store, new HttpClient(new FakeHandler(_ => Json(body))), () => new FakeCredential()) { UtcNow = () => Now.AddMinutes(10) };
 
         var outcome = await ingestor.IngestAsync(912391, "orders-db", Host, ResourceId, ct);
 
@@ -275,7 +336,7 @@ public sealed class AzureMonitorCpuIngestorTests : IDisposable
 
     [Theory]
     [InlineData(HttpStatusCode.Forbidden, "Monitoring Reader")]
-    [InlineData(HttpStatusCode.Unauthorized, "Monitoring Reader")]
+    [InlineData(HttpStatusCode.Unauthorized, "tenant")]
     [InlineData(HttpStatusCode.NotFound, "no server")]
     public async Task ARefusalOrAMissingServer_IsAPreconditionThatNeverCarriesTheToken(HttpStatusCode status, string expected)
     {

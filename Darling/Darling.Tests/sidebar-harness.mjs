@@ -165,6 +165,23 @@ try {
     fire(input, "input");
     out.afterTyping = all(list, (n) => /\bactive\b/.test(n.className)).map((n) => n.dataset.display);
     out.rows = names(list);
+  } else if (scenario === "revealActive") {
+    // A list two rows tall over five 20 px rows, placed 100 px down the page.
+    const list = new FakeNode("div");
+    list.scrollTop = 0;
+    list.getBoundingClientRect = () => ({ top: 100, bottom: 140 });
+    const rect = function () {
+      const top = 100 + list.children.indexOf(this) * 20 - list.scrollTop;
+      return { top, bottom: top + 20 };
+    };
+    FakeNode.prototype.getBoundingClientRect = rect;
+    const open = (server) => { side.paintServerList(list, fleet, server); return list.scrollTop; };
+    out.fleetPage = open(null);
+    out.lastServer = open("echo-host.example.test");
+    list.scrollTop = 20; // the user scrolls away, then the 60 s poll repaints
+    out.afterPoll = open("echo-host.example.test");
+    out.visibleServer = open("bravo-host.example.test");
+    out.firstServer = open("alpha-host.example.test");
   } else if (scenario === "searchOpensCollapsed") {
     // M2: a collapsed group never hides a match while a term is typed; the stored choice is untouched
     const host = new FakeNode("div");
@@ -307,6 +324,33 @@ try {
     /* The Fleet page filters its cards with cardMatches itself, handing it the forest's ancestor names. */
     const ancestors = groups.tagAncestorNames ? groups.tagAncestorNames(forest2) : undefined;
     out.fleetPage = cards2.filter((c) => groups.cardMatches(c, "BULK", ancestors)).map((c) => c.display_name);
+  } else if (scenario === "sharedNames") {
+    const host = new FakeNode("div");
+    const list = new FakeNode("div");
+    const pair = {
+      cards: [card(1, "Sales Reporting", "sql-a.example.com", []), card(2, "Sales Reporting", "sql-b.example.com", []), card(3, "Billing", "sql-c.example.com", [])],
+      tags: [],
+    };
+    let fleet = pair;
+    const paint = () => side.paintServerList(list, fleet, null);
+    const rows = () => list.children.map((n) => ({ key: n.dataset.server, text: n.textContent, title: n.attrs.title ?? null }));
+    side.initSidebarSearch(host, paint);
+    paint();
+    out.rows = rows();
+    const input = all(host, (n) => n.tag === "input" && n.attrs.type === "search")[0];
+    input.value = "sql-b";
+    fire(input, "input");
+    out.searched = rows();
+    /* The Fleet page's card titles write the label in one piece, so a pasted title finds its server. */
+    const found = (term) => {
+      input.value = term;
+      fire(input, "input");
+      return rows().map((r) => r.key);
+    };
+    out.byTitle = found("Sales Reporting (sql-b.example.com)");
+    /* The third server's own name is the first one's name with its address, so both labels get the address once more. */
+    fleet = { cards: [card(4, "Prod", "host-a", []), card(5, "Prod", "host-b", []), card(6, "Prod (host-a)", "host-c", [])], tags: [] };
+    out.byLongTitle = found("Prod (host-a) (host-a)");
   } else {
     throw new Error("unknown scenario " + scenario);
   }

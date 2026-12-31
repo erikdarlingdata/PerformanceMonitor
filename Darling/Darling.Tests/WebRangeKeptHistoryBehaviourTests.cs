@@ -321,9 +321,9 @@ public sealed class WebRangeKeptHistoryBehaviourTests
             return r.GetProperty("found").GetProperty("order").EnumerateArray().Select(e => e.GetString()!).ToArray();
         }
 
-        Assert.Equal(new[] { "notice: " + WindowNote, "notice: " + LeftOut, "table" }, Order(true, true));
+        Assert.Equal(new[] { "notice: Older data in this range was not read.More detail" + WindowNote, "notice: " + LeftOut, "table" }, Order(true, true));
         Assert.Equal(new[] { "notice: " + LeftOut, "table" }, Order(false, true));
-        Assert.Equal(new[] { "notice: " + WindowNote, "table" }, Order(true, false));
+        Assert.Equal(new[] { "notice: Older data in this range was not read.More detail" + WindowNote, "table" }, Order(true, false));
     }
 
     /// <summary>
@@ -454,7 +454,7 @@ public sealed class WebRangeKeptHistoryBehaviourTests
     }
 
     /// <summary>#8630: an alert notebook for an alert a day old carries <c>as_of</c> on every read cell. A read whose tool takes no <c>as_of</c>
-    /// (the server summary, the collection health) shows the present, so its cell says so and draws no "Pinned" badge. A read that takes one
+    /// (in this catalog the server summary and the collection health) shows the present, so its cell says so and draws no "Pinned" badge. A read that takes one
     /// (CPU utilization) keeps its badge.</summary>
     [Fact]
     public void AnAlertNotebookCell_WhoseReadTakesNoAsOf_SaysCurrentState_AndNeverPinned()

@@ -46,4 +46,25 @@ public static class PlanRegressionRanking
     /// <summary>The ORDER BY of all four reads: the CPU lost first, the factor to break ties. The first row leads the card
     /// and the first force target.</summary>
     public const string OrderBySql = "lost_cpu_us DESC, regression_factor DESC";
+
+    /// <summary>#13742: names the largest factor of the kept rows in the fact when it belongs to another query than the lead (the first row).
+    /// A query is its database and id, so the lead's own second statement or replica names nothing.</summary>
+    public static void AddLargestOtherFactor(
+        Fact fact,
+        System.Collections.Generic.IEnumerable<(string DatabaseName, long QueryId, double Factor)> rankedRows)
+    {
+        (string DatabaseName, long QueryId, double Factor)? lead = null, largest = null;
+        foreach (var row in rankedRows)
+        {
+            lead ??= row;
+            if (largest is null || row.Factor > largest.Value.Factor)
+                largest = row;
+        }
+
+        if (lead is not { } first || largest is not { } top || (top.DatabaseName == first.DatabaseName && top.QueryId == first.QueryId))
+            return;
+        fact.Metadata["largest_regression_factor"] = top.Factor;
+        fact.Metadata["largest_factor_query_id"] = top.QueryId;
+        fact.LargestFactorDatabase = top.DatabaseName;
+    }
 }

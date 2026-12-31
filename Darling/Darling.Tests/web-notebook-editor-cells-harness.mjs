@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const jsDir = process.argv[2];
 
@@ -127,7 +128,7 @@ try {
 }
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
-const flush = async () => { for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 0)); };
+const flush = async () => { await turns(40); };
 /* The composer debounces its previews (350 ms): wait past that, so every preview a click caused has been sent. */
 const settle = async () => { await flush(); await new Promise((r) => setTimeout(r, 600)); await flush(); };
 const cls = (n) => n.attrs.class || n.className || "";

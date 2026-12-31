@@ -113,7 +113,7 @@ public static class RdsPendingMaintenanceReader
             var refused = RdsControlPlaneUnavailableException.IsRefusal(ex);
 
             throw new RdsControlPlaneUnavailableException(
-                refused ? ex.Message : $"RDS DescribePendingMaintenanceActions failed: {ex.Message}", refused, s_requiredActions, ex);
+                refused ? ex.Message : RdsControlPlaneUnavailableException.FailureMessage("RDS DescribePendingMaintenanceActions", ex), refused, s_requiredActions, ex);
         }
 
         return found.OrderBy(m => m.SourceId, StringComparer.Ordinal).ThenBy(m => m.Action, StringComparer.Ordinal).ToList();

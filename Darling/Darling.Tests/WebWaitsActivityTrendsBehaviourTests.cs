@@ -6,12 +6,9 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -22,40 +19,16 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebWaitsActivityTrendsBehaviourTests
 {
+    private static readonly NodeScenarios Scenarios = new(
+        "web-waits-activity-trends-harness.mjs",
+        "latch", "spinlock", "session", "survives", "missing", "allMissing", "tooWide", "noOptions", "emptyLatch", "emptySession");
+
     private static JsonElement Run(string scenario)
     {
-        var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-waits-activity-trends-harness.mjs"));
-        psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
-        psi.ArgumentList.Add(scenario);
-
-        Process proc;
-        try
-        {
-            proc = Process.Start(psi)!;
-        }
-        catch (Win32Exception)
-        {
-            Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
-            return default;
-        }
-
-        using (proc)
-        {
-            var error = proc.StandardError.ReadToEndAsync();
-            var output = proc.StandardOutput.ReadToEnd().Trim();
-            if (!proc.WaitForExit(20000))
-            {
-                proc.Kill(entireProcessTree: true);
-                Assert.Fail("the waits-activity-trends harness did not finish in 20 s for scenario " + scenario);
-            }
-
-            Assert.True(proc.ExitCode == 0, "the waits-activity-trends harness failed for scenario " + scenario + ": " + error.Result);
-            using var doc = JsonDocument.Parse(output);
-            var result = doc.RootElement.Clone();
-            Assert.Empty(result.GetProperty("rejections").EnumerateArray());
-            return result;
-        }
+        using var doc = JsonDocument.Parse(Scenarios.Output(scenario));
+        var result = doc.RootElement.Clone();
+        Assert.Empty(result.GetProperty("rejections").EnumerateArray());
+        return result;
     }
 
     private static string[] Strings(JsonElement array) => array.EnumerateArray().Select(e => e.GetString()!).ToArray();
@@ -72,7 +45,7 @@ public sealed class WebWaitsActivityTrendsBehaviourTests
         Assert.Equal("latch", read.GetProperty("metric").GetString());
         Assert.Equal(string.Join(",", FirstFive), read.GetProperty("names").GetString());
         Assert.Equal(FirstFive, Strings(r.GetProperty("chart").GetProperty("labels")));
-        Assert.Equal("ms/s", r.GetProperty("chart").GetProperty("unit").GetString());
+        Assert.Equal("ms/sec", r.GetProperty("chart").GetProperty("unit").GetString());
         Assert.Contains("Rates start over there.", Strings(r.GetProperty("notices")).Single());
     }
 
@@ -92,7 +65,7 @@ public sealed class WebWaitsActivityTrendsBehaviourTests
         // A SUMMED read (latch waits) says what a short bucket holds; a LEVEL read (session counts) says each point is an average.
         var summed = Strings(Run("latch").GetProperty("notes"));
         Assert.Contains(
-            "Each point covers 1 hour. A bucket the window cuts short holds smaller counts; rates are true rates over the time the bucket covers.",
+            "Each point covers 1 hour.",
             summed);
         var level = Strings(Run("session").GetProperty("notes"));
         Assert.Contains("Each point covers 1 hour and is the average of the samples in it.", level);

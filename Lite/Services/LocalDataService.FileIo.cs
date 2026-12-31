@@ -23,15 +23,15 @@ public partial class LocalDataService
     /// limits the ROWS of the newest capture, which is the server's newest whatever the filter, so a filtered and an unfiltered call carry the
     /// same <c>collection_time</c>. Twin: Darling's <c>GetLatestFileIoStatsAsync</c>.
     /// </summary>
-    public async Task<List<FileIoRow>> GetLatestFileIoStatsAsync(int serverId, IReadOnlyList<string>? databaseNames = null)
+    public async Task<List<FileIoRow>> GetLatestFileIoStatsAsync(int serverId, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
         /* #7216: the newest-snapshot lookup has no time bound, so through the v_ view it read every archived row of file_io_stats.
            The hot table holds the newest snapshot of any server still being collected; the view is read only for a server with no
            hot row (collection stopped and archival moved every row out), which still shows the last values it had. */
-        var fileIoRelation = await HotTableHasServerAsync(connection, "file_io_stats", serverId) ? "file_io_stats" : "v_file_io_stats";
-        var dbClause = BuildDbInClause(databaseNames, "database_name", 2, out var dbValues);
+        var fileIoRelation = asOfUtc is null && await HotTableHasServerAsync(connection, "file_io_stats", serverId) ? "file_io_stats" : "v_file_io_stats";
+        var dbClause = BuildDbInClause(databaseNames, "database_name", asOfUtc is null ? 2 : 4, out var dbValues);
         command.CommandText = $@"
 SELECT
     database_name,
@@ -49,10 +49,11 @@ SELECT
     collection_time
 FROM {fileIoRelation}
 WHERE server_id = $1
-AND   collection_time = (SELECT MAX(collection_time) FROM {fileIoRelation} WHERE server_id = $1){dbClause}
+AND   {NewestSnapshotClause(fileIoRelation, asOfUtc)}{dbClause}
 ORDER BY (delta_stall_read_ms + delta_stall_write_ms) DESC, database_name, file_name";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        AddAsOf(command, asOfUtc, AsOfSnapshot.FileIoLookback);
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
 
@@ -165,10 +166,10 @@ SELECT
     database_name,
     file_name,
     GREATEST(time_bucket(to_minutes(CAST($4 AS INTEGER)), collection_time, {TrendBuckets.OriginSql}), $2) AS bucket_start,
-    CASE WHEN SUM(rated_reads) > 0 THEN SUM(rated_stall_read_ms) / SUM(rated_reads) ELSE 0 END AS avg_read_latency_ms,
-    CASE WHEN SUM(rated_writes) > 0 THEN SUM(rated_stall_write_ms) / SUM(rated_writes) ELSE 0 END AS avg_write_latency_ms,
-    CASE WHEN SUM(rated_reads) > 0 THEN SUM(rated_queued_read_ms) / SUM(rated_reads) ELSE 0 END AS avg_queued_read_latency_ms,
-    CASE WHEN SUM(rated_writes) > 0 THEN SUM(rated_queued_write_ms) / SUM(rated_writes) ELSE 0 END AS avg_queued_write_latency_ms,
+    CASE WHEN SUM(rated_reads) > 0 THEN SUM(rated_stall_read_ms) / SUM(rated_reads) END AS avg_read_latency_ms,
+    CASE WHEN SUM(rated_writes) > 0 THEN SUM(rated_stall_write_ms) / SUM(rated_writes) END AS avg_write_latency_ms,
+    CASE WHEN SUM(rated_reads) > 0 THEN SUM(rated_queued_read_ms) / SUM(rated_reads) END AS avg_queued_read_latency_ms,
+    CASE WHEN SUM(rated_writes) > 0 THEN SUM(rated_queued_write_ms) / SUM(rated_writes) END AS avg_queued_write_latency_ms,
     MIN(collection_time) AS first_collection_time,
     COUNT(*) AS collection_count,
     /* Release walk V9b: the bucket's read and write counts ride along so the Overview lane can weight the files'
@@ -187,7 +188,7 @@ ORDER BY lower(database_name), database_name, file_name, 3";
     /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s budget per series. <c>top_files</c> ranks over the whole
     /// window unbucketed. A row whose stored interval is the #3540 sentinel 0 is nulled, not filtered, so it still counts
     /// toward <c>collection_count</c> (see <see cref="WaitTrendsSql"/>). <c>HAVING</c> drops a bucket with no rated row, so
-    /// it is absent, not 0. Points stamp at <c>first_collection_time</c> only when every bucket of every file holds one
+    /// it is absent, not 0. A side with no operations is null (#13745). Points stamp at <c>first_collection_time</c> only when every bucket of every file holds one
     /// collection, else at <c>bucket_start</c>.</para>
     /// </summary>
     public async Task<List<FileIoTrendPoint>> GetFileIoLatencyTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null, IReadOnlyList<string>? databaseNames = null)
@@ -211,7 +212,7 @@ ORDER BY lower(database_name), database_name, file_name, 3";
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
 
-        var rows = new List<(string DatabaseName, string FileName, DateTime BucketStart, DateTime FirstCollectionTime, double ReadLatency, double WriteLatency, double QueuedReadLatency, double QueuedWriteLatency, long Reads, long Writes, bool InReadTen, bool InWriteTen)>();
+        var rows = new List<(string DatabaseName, string FileName, DateTime BucketStart, DateTime FirstCollectionTime, double? ReadLatency, double? WriteLatency, double? QueuedReadLatency, double? QueuedWriteLatency, long Reads, long Writes, bool InReadTen, bool InWriteTen)>();
         var everyBucketSingleton = true;
 
         using var reader = await command.ExecuteReaderAsync();
@@ -227,10 +228,10 @@ ORDER BY lower(database_name), database_name, file_name, 3";
                 reader.IsDBNull(1) ? "" : reader.GetString(1),
                 reader.GetDateTime(2),
                 reader.GetDateTime(7),
-                reader.IsDBNull(3) ? 0 : ToDouble(reader.GetValue(3)),
-                reader.IsDBNull(4) ? 0 : ToDouble(reader.GetValue(4)),
-                reader.IsDBNull(5) ? 0 : ToDouble(reader.GetValue(5)),
-                reader.IsDBNull(6) ? 0 : ToDouble(reader.GetValue(6)),
+                reader.IsDBNull(3) ? null : ToDouble(reader.GetValue(3)),
+                reader.IsDBNull(4) ? null : ToDouble(reader.GetValue(4)),
+                reader.IsDBNull(5) ? null : ToDouble(reader.GetValue(5)),
+                reader.IsDBNull(6) ? null : ToDouble(reader.GetValue(6)),
                 reader.IsDBNull(9) ? 0 : Convert.ToInt64(reader.GetValue(9)),
                 reader.IsDBNull(10) ? 0 : Convert.ToInt64(reader.GetValue(10)),
                 !reader.IsDBNull(11) && Convert.ToBoolean(reader.GetValue(11)),
@@ -506,8 +507,8 @@ WITH rated AS (
 SELECT
     file_name,
     GREATEST(time_bucket(to_minutes(CAST($4 AS INTEGER)), collection_time, {TrendBuckets.OriginSql}), $2) AS bucket_start,
-    CASE WHEN SUM(rated_reads) > 0 THEN SUM(rated_stall_read_ms) / SUM(rated_reads) ELSE 0 END AS avg_read_latency_ms,
-    CASE WHEN SUM(rated_writes) > 0 THEN SUM(rated_stall_write_ms) / SUM(rated_writes) ELSE 0 END AS avg_write_latency_ms,
+    CASE WHEN SUM(rated_reads) > 0 THEN SUM(rated_stall_read_ms) / SUM(rated_reads) END AS avg_read_latency_ms,
+    CASE WHEN SUM(rated_writes) > 0 THEN SUM(rated_stall_write_ms) / SUM(rated_writes) END AS avg_write_latency_ms,
     MIN(collection_time) AS first_collection_time,
     COUNT(*) AS collection_count
 FROM rated
@@ -539,7 +540,7 @@ ORDER BY file_name, 2";
         command.Parameters.Add(new DuckDBParameter { Value = endTime });
         command.Parameters.Add(new DuckDBParameter { Value = bucketMinutes });
 
-        var rows = new List<(string FileName, DateTime BucketStart, DateTime FirstCollectionTime, double ReadLatency, double WriteLatency)>();
+        var rows = new List<(string FileName, DateTime BucketStart, DateTime FirstCollectionTime, double? ReadLatency, double? WriteLatency)>();
         var everyBucketSingleton = true;
 
         using var reader = await command.ExecuteReaderAsync();
@@ -554,8 +555,8 @@ ORDER BY file_name, 2";
                 reader.IsDBNull(0) ? "" : reader.GetString(0),
                 reader.GetDateTime(1),
                 reader.GetDateTime(4),
-                reader.IsDBNull(2) ? 0 : ToDouble(reader.GetValue(2)),
-                reader.IsDBNull(3) ? 0 : ToDouble(reader.GetValue(3))));
+                reader.IsDBNull(2) ? null : ToDouble(reader.GetValue(2)),
+                reader.IsDBNull(3) ? null : ToDouble(reader.GetValue(3))));
         }
 
         var items = new List<FileIoTrendPoint>();
@@ -589,10 +590,11 @@ public class FileIoTrendPoint
     public DateTime CollectionTime { get; set; }
     public string DatabaseName { get; set; } = "";
     public string FileName { get; set; } = "";
-    public double AvgReadLatencyMs { get; set; }
-    public double AvgWriteLatencyMs { get; set; }
-    public double AvgQueuedReadLatencyMs { get; set; }
-    public double AvgQueuedWriteLatencyMs { get; set; }
+    /* #13745: null when the bucket had no operations on that side. */
+    public double? AvgReadLatencyMs { get; set; }
+    public double? AvgWriteLatencyMs { get; set; }
+    public double? AvgQueuedReadLatencyMs { get; set; }
+    public double? AvgQueuedWriteLatencyMs { get; set; }
     /// <summary>Reads in this bucket (the denominator of <see cref="AvgReadLatencyMs"/>); the Overview lane weights by it.</summary>
     public long Reads { get; set; }
     /// <summary>Writes in this bucket (the denominator of <see cref="AvgWriteLatencyMs"/>).</summary>
@@ -641,11 +643,9 @@ public class FileIoRow
     /// <summary>True when the row's deltas are the unknowable marker — a stored interval of exactly 0.</summary>
     public bool IsUnknowable => SampleIntervalSeconds == 0;
 
-    /// <summary>Stall per operation, or null when the row is <see cref="IsUnknowable"/> — a restart's fabricated
-    /// (0 stall, 0 reads) used to read here as a confident 0 ms (#3540). A real interval with no reads still
-    /// reads 0, the pre-existing convention for an idle file.</summary>
-    public double? AvgReadLatencyMs => IsUnknowable ? null : DeltaReads > 0 ? (double)DeltaStallReadMs / DeltaReads : 0;
-    public double? AvgWriteLatencyMs => IsUnknowable ? null : DeltaWrites > 0 ? (double)DeltaStallWriteMs / DeltaWrites : 0;
+    /// <summary>Stall per operation, or null when the row is <see cref="IsUnknowable"/> (#3540) or had no operations (#13737).</summary>
+    public double? AvgReadLatencyMs => IsUnknowable || DeltaReads <= 0 ? null : (double)DeltaStallReadMs / DeltaReads;
+    public double? AvgWriteLatencyMs => IsUnknowable || DeltaWrites <= 0 ? null : (double)DeltaStallWriteMs / DeltaWrites;
     public string SizeFormatted => SizeMb is not double size ? FileIoStatsCollector.NoSizeLabel : size >= 1024 ? $"{size / 1024:F1} GB" : $"{size:F0} MB";
     public string ReadBytesFormatted => FormatBytes(DeltaReadBytes);
     public string WriteBytesFormatted => FormatBytes(DeltaWriteBytes);

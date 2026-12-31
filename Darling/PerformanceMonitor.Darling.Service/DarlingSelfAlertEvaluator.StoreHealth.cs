@@ -535,6 +535,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 $"Still taking in a change: {string.Join(", ", names)}. A day's size is the mean of its hourly samples, so a change shows in full only a day after it, and until then its growth is the part taken in so far, not a daily rate. ");
         }
 
+        if (verdict.Listed.Any(o => o.Name == PayloadDimensions.QueryPlanDimTable))
+        {
+            text.Append(StoreSelfMetrics.PlanContentSizeNote).Append(' ');
+        }
+
         text.Append("Find what is writing more than before. Shorten retention (config_collector_schedules), enable TimescaleDB compression, or move the store to a larger disk.");
         return text.ToString();
     }

@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { workerData } from "node:worker_threads";
 
 const [jsDir, scenarioArg] = process.argv.slice(-2);
 const [scenario, scenarioParam] = scenarioArg.split(":");
@@ -99,13 +100,17 @@ globalThis.fetch = async (url, init = {}) => {
 /* `raw`, when a responder gives it, is the response text as it is (a sign-in page, an empty body) instead of JSON. */
 const reply = (status, body, raw) => ({ status, ok: status >= 200 && status < 300, text: async () => (raw !== undefined ? raw : JSON.stringify(body)) });
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "manage-tags-"));
+/* run-scenarios.mjs --serve hands every scenario of this harness one shared copy of the js folder. Run alone, the harness makes its own. */
+const shared = workerData?.jsCopy;
+const scratch = shared ?? fs.mkdtempSync(path.join(os.tmpdir(), "manage-tags-"));
 const out = {};
 try {
   /* Copy the whole js tree (js/, js/pages/ and every subdirectory) rather than a hand-kept list (#5279): a page module that
      another PR adds then needs no edit here. Only imported files load, so the rest are inert. */
-  fs.cpSync(jsDir, scratch, { recursive: true });
-  fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  if (!shared) {
+    fs.cpSync(jsDir, scratch, { recursive: true });
+    fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  }
   const page = await import(pathToFileURL(path.join(scratch, "pages", "manage-tags.js")).href);
   const main = new FakeNode("main");
   const mountPage = async () => { await page.renderManageTags(main); await settle(); };
@@ -119,13 +124,13 @@ try {
         order: nodes.map((n) => n.textContent),
         padding: all(main, (n) => n.tag === "li" && n.attrs.style).map((n) => n.attrs.style),
         swatches: all(main, (n) => n.tag === "span" && n.className === "tag-swatch").map((n) => n.attrs.style || null),
-        newRoot: buttons(main, "New root tag").length,
+        newRoot: buttons(main, "New Tag").length,
       };
     },
     create: async () => {
       responder = (m) => m === "POST" ? { status: 201, body: { status: "created", tag: { tag_id: 9, name: "New" }, affected_rules: [{ rule_id: "r1", name: "Disk rule", effect: "gained", servers_gained_count: 2 }] } } : { status: 200, body: {} };
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "  New ");
       await typeInto(main, "colour", "#112233");
       await clickText(main, "Save");
@@ -150,7 +155,7 @@ try {
       responder = () => ({ status: 201, body: { status: "created", tag: { tag_id: 9 }, affected_rules: [] } });
       await mountPage();
       await fire(nodeButton(main, 3), "click");
-      await clickText(main, "New child tag");
+      await clickText(main, "New Child Tag");
       await typeInto(main, "name", "Kid");
       await clickText(main, "Save");
       return { calls };
@@ -180,7 +185,7 @@ try {
     invalid: async () => {
       responder = () => ({ status: 400, body: { status: "invalid", message: "'colour' must be #RRGGBB." } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "X");
       await clickText(main, "Save");
       return { text: paint() };
@@ -241,7 +246,7 @@ try {
     },
     tickForm: async () => {
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "Typed");
       const before = field(main, "name");
       await mountPage();
@@ -250,7 +255,7 @@ try {
     },
     tickParents: async () => {
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "Typed");
       const before = field(main, "name");
       forest.push(tag(5, "Added", null, 2, null));
@@ -283,7 +288,7 @@ try {
     dblSave: async () => {
       responder = () => ({ status: 201, body: { status: "created", tag: { tag_id: 9 }, affected_rules: [] } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "Dup");
       const save = buttons(main, "Save")[0];
       let release;
@@ -348,7 +353,7 @@ try {
       responder = () => status === 0 ? { status: 200, body: {} } : { status, body: status === 403 ? { error: "Read-only sign-in." } : status === 404 ? { status: "not_found", refusal: "unknown_parent", message: "No such tag." } : status === 415 ? { error: "Content-Type must be application/json." } : { message: "Boom." } };
       networkDown = status === 0;
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "Keep me");
       await clickText(main, "Save");
       const name = field(main, "name");
@@ -367,7 +372,7 @@ try {
       const util = await import(pathToFileURL(path.join(scratch, "util.js")).href);
       util.onSessionExpired((message, login) => expired.push([message, login]));
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "Keep me");
       await clickText(main, "Save");
       return { expired, text: paint(), writes: calls.length, formOpen: buttons(main, "Save").length };
@@ -389,9 +394,9 @@ try {
     busyCancel: async () => {
       responder = () => ({ status: 201, body: { status: "created", tag: { tag_id: 9 }, affected_rules: [] } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "Slow");
-      const openers = buttons(main, "New root tag");
+      const openers = buttons(main, "New Tag");
       let release;
       gate = new Promise((r) => { release = r; });
       const p = Promise.resolve().then(() => buttons(main, "Save")[0].handlers.click[0]());
@@ -406,7 +411,7 @@ try {
     secondSave: async () => {
       responder = () => ({ status: 500, body: { message: "Boom." } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "Again");
       await clickText(main, "Save");
       await clickText(main, "Save");
@@ -438,8 +443,8 @@ try {
       await mountPage();
       await fire(nodeButton(main, 1), "click");
       return {
-        newRoot: buttons(main, "New root tag").length,
-        writes: ["New child tag", "Edit", "Delete", "Apply", "Reset", "Save"].map((t) => buttons(main, t).length),
+        newRoot: buttons(main, "New Tag").length,
+        writes: ["New Child Tag", "Edit", "Delete", "Apply", "Reset", "Save"].map((t) => buttons(main, t).length),
         disabled: [10, 11, 12].map((id) => box(main, id).disabled),
         tree: all(main, (n) => n.attrs["data-tag-id"] !== undefined).length,
       };
@@ -447,6 +452,6 @@ try {
   };
   Object.assign(out, await scenarios[scenario]());
 } finally {
-  fs.rmSync(scratch, { recursive: true, force: true });
+  if (!shared) fs.rmSync(scratch, { recursive: true, force: true });
 }
 console.log(JSON.stringify(out));

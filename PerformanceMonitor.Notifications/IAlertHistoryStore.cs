@@ -54,6 +54,14 @@ public interface IAlertHistoryStore
     Task<DateTime?> GetLastDeliveredPageUtcAsync(string serverId, string metricName);
 
     /// <summary>
+    /// <see cref="GetLastDeliveredPageUtcAsync"/> for one incident of a metric name that several incidents share (#13710). A row
+    /// that carries no incident counts for every one of them, because it cannot say which it was. A store that cannot tell
+    /// incidents apart answers with any page of the metric.
+    /// </summary>
+    Task<DateTime?> GetLastIncidentPageUtcAsync(string serverId, string metricName, string dedupKey) =>
+        GetLastDeliveredPageUtcAsync(serverId, metricName);
+
+    /// <summary>
     /// Tier of the newest FIRE row at or after <paramref name="sinceUtc"/>, or null. Seeds <c>TierEscalation</c> across a
     /// restart (#5715).
     /// <para>A row with no tier in its context JSON counts as <paramref name="tierWhenRowCarriesNone"/>. Null when no row

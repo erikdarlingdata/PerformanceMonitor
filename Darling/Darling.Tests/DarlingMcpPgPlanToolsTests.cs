@@ -495,6 +495,18 @@ public sealed class DarlingMcpPgPlanQueryIdLiveTests
             Assert.Contains("get_pg_plan_capture_readiness", message, StringComparison.Ordinal);
             Assert.DoesNotContain("not the query to look at", message, StringComparison.Ordinal);
 
+            /* #13447: a refusal of today does not explain a past range that was collected well. */
+            var earlier = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddHours(-6);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
+VALUES ((SELECT COALESCE(MAX(log_id), 0) + 1 FROM collection_log), $1, $2, 'pg_plan_capture', $3, 10, 'PERMISSIONS', 'refused today', 0)",
+                ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(1)));
+            var past = await DarlingMcpPgPlanTools.GetPgPlans(
+                postgres, ServerName, 1, 2, as_of: earlier.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
+            /* #13641: no readiness reading is stored up to then, so the answer is that it is not known, not the refusal. */
+            Assert.True(DarlingMcpTestData.StatusOf(past) == "unavailable", past);
+            Assert.Contains("plan_capture_not_known", past, StringComparison.Ordinal);
+
             bodySucceeded = true;
         }
         finally

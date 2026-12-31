@@ -52,6 +52,18 @@ SELECT azure_resource_id
 FROM config_monitored_servers
 WHERE azure_resource_id IS NOT NULL";
 
+    /// <summary>The registry's Google resource names (#13213), for the name set. An older store adds nothing.</summary>
+    internal const string RegistryGoogleSql = @"
+SELECT google_resource_name
+FROM config_monitored_servers
+WHERE google_resource_name IS NOT NULL";
+
+    /// <summary>The registry's Patroni addresses (#12875, store version 409), for the name set. An older store adds nothing.</summary>
+    internal const string RegistryPatroniSql = @"
+SELECT patroni_urls
+FROM config_monitored_servers
+WHERE patroni_urls IS NOT NULL";
+
     /// <summary>
     /// The registry's list of databases that get Extended Events sessions (#7639, store version 247), for the name set. A list
     /// set through the Viewer or MCP lives only in the store. A store older than 247 adds nothing instead of refusing the bundle.
@@ -69,6 +81,15 @@ WHERE cardinality(xe_session_databases) > 0";
 SELECT query_store_replica
 FROM config_monitored_servers
 WHERE query_store_replica IS NOT NULL";
+
+    /// <summary>
+    /// The registry's PgBouncer addresses and login (#12844, store version 407), for the name set: the store keeps them after
+    /// darling.json drops them. A store older than 407 adds nothing instead of refusing the bundle.
+    /// </summary>
+    internal const string RegistryPgBouncerSql = @"
+SELECT pgbouncer_addresses, pgbouncer_username
+FROM config_monitored_servers
+WHERE pgbouncer_addresses IS NOT NULL OR pgbouncer_username IS NOT NULL";
 
     /// <summary>Both spellings the collected-data tables use for a server, for the name set.</summary>
     internal const string CollectServersSql = @"
@@ -101,6 +122,21 @@ SELECT DISTINCT database_name
 FROM collect.pg_database_stats
 WHERE collection_time >= (now() AT TIME ZONE 'UTC') - INTERVAL '24 hours'
 AND   database_name IS NOT NULL";
+
+    /// <summary>The instances and clusters a cloud provider listed for a PostgreSQL target: a run error can name a member that no
+    /// host or setting names. The span is longer than a bundle's, because a refused collector stores no new rows.</summary>
+    internal const string CloudInstanceNamesSql = @"
+SELECT DISTINCT item_id
+FROM collect.pg_instance_cluster
+WHERE collection_time >= (now() AT TIME ZONE 'UTC') - INTERVAL '30 days'
+AND   item_id IS NOT NULL";
+
+    /// <summary>The twin of <see cref="CloudInstanceNamesSql"/> for SQL Server targets: instances, and an Azure SQL server's databases.</summary>
+    internal const string CloudStateNamesSql = @"
+SELECT DISTINCT item_id
+FROM collect.instance_cloud_state
+WHERE collection_time >= (now() AT TIME ZONE 'UTC') - INTERVAL '30 days'
+AND   item_id IS NOT NULL";
 
     /// <summary>
     /// Whether the statement-history tables exist (V163). The section reads <c>not_present</c> when they are absent, so the verb
@@ -398,13 +434,18 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
         string Registry = RegistryNamesSql,
         string RegistryAws = RegistryAwsSql,
         string RegistryAzure = RegistryAzureSql,
+        string RegistryGoogle = RegistryGoogleSql,
+        string RegistryPatroni = RegistryPatroniSql,
         string RegistryReplica = RegistryReplicaSql,
         string RegistryXeSessionDatabases = RegistryXeSessionDatabasesSql,
+        string RegistryPgBouncer = RegistryPgBouncerSql,
         string Servers = CollectServersSql,
         string Roles = StoreRolesSql,
         string Databases = StoreDatabasesSql,
         string Inventory = DatabaseInventorySql,
-        string PgInventory = PgDatabaseInventorySql);
+        string PgInventory = PgDatabaseInventorySql,
+        string CloudInstances = CloudInstanceNamesSql,
+        string CloudState = CloudStateNamesSql);
 
     /// <summary>What reading the store's name sources gave: the first source that failed (null when none did).</summary>
     internal sealed record SeedResult(string? FailedNameSource);
@@ -456,6 +497,22 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
             failedNameSource ??= "config_monitored_servers (azure resource id)";
         }
 
+        if (!await TryReadAsync(postgres, sql.RegistryGoogle, reader =>
+        {
+            DiagnosticsBundle.SeedGoogleResourceName(aliaser, reader.IsDBNull(0) ? null : reader.GetString(0));
+        }, ct, missingColumnIsEmpty: true))
+        {
+            failedNameSource ??= "config_monitored_servers (google resource name)";
+        }
+
+        if (!await TryReadAsync(postgres, sql.RegistryPatroni, reader =>
+        {
+            DiagnosticsBundle.SeedPatroniUrls(aliaser, reader.IsDBNull(0) ? null : reader.GetString(0));
+        }, ct, missingColumnIsEmpty: true))
+        {
+            failedNameSource ??= "config_monitored_servers (patroni urls)";
+        }
+
         if (!await TryReadAsync(postgres, sql.RegistryReplica, reader =>
         {
             aliaser.AddName(AliasKind.Host, QueryStoreReplicaSetting.Normalize(reader.GetString(0)));
@@ -473,6 +530,19 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
         }, ct, missingColumnIsEmpty: true))
         {
             failedNameSource ??= "config_monitored_servers (xe session databases)";
+        }
+
+        if (!await TryReadAsync(postgres, sql.RegistryPgBouncer, reader =>
+        {
+            foreach (var address in Targets.PgBouncerSettings.Parse(reader.IsDBNull(0) ? null : reader.GetString(0)) ?? [])
+            {
+                aliaser.AddName(AliasKind.Host, address.Host);
+            }
+
+            aliaser.AddName(AliasKind.Login, reader.IsDBNull(1) ? null : reader.GetString(1));
+        }, ct, missingColumnIsEmpty: true))
+        {
+            failedNameSource ??= "config_monitored_servers (pgbouncer)";
         }
 
         /* Servers by id first so the alias order follows server_id; display names share their server's alias. */
@@ -517,6 +587,17 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
             failedNameSource ??= "collect.pg_database_stats";
         }
 
+        /* After the databases, so a database this server already has keeps its database alias. */
+        if (!await TryReadAsync(postgres, sql.CloudInstances, reader => aliaser.AddName(AliasKind.Host, reader.GetString(0)), ct, missingColumnIsEmpty: true))
+        {
+            failedNameSource ??= "collect.pg_instance_cluster";
+        }
+
+        if (!await TryReadAsync(postgres, sql.CloudState, reader => aliaser.AddName(AliasKind.Host, reader.GetString(0)), ct, missingColumnIsEmpty: true))
+        {
+            failedNameSource ??= "collect.instance_cloud_state";
+        }
+
         return new SeedResult(failedNameSource);
     }
 
@@ -535,9 +616,9 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
 
             return true;
         }
-        catch (PostgresException ex) when (missingColumnIsEmpty && ex.SqlState == PostgresErrorCodes.UndefinedColumn)
+        catch (PostgresException ex) when (missingColumnIsEmpty && ex.SqlState is PostgresErrorCodes.UndefinedColumn or PostgresErrorCodes.UndefinedTable)
         {
-            /* A store older than the column this read asks for: no such rows exist, so there is nothing to alias. */
+            /* A store older than the column or table this read asks for: no such rows exist, so there is nothing to alias. */
             return true;
         }
         catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException or InvalidCastException)

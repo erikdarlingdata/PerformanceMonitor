@@ -74,7 +74,11 @@ public sealed class ViewerPgTopQueriesWaitsLiveTests
                 SampledServerId, PgWaitInstrument.ServiceSampled, DarlingMcpTestData.Naive(t2));
 
             await using var viewer = new ViewerDataService(cs!);
-            var rows = (await viewer.GetPgTopQueriesAsync(SampledServerId, t0.AddMinutes(-5), t2.AddMinutes(5), cancellationToken: ct)).Rows;
+            var timer = new ViewerLoadTimer();
+            var rows = (await viewer.GetPgTopQueriesAsync(SampledServerId, t0.AddMinutes(-5), t2.AddMinutes(5), timer: timer, cancellationToken: ct)).Rows;
+
+            /* #13854: the slow-load line times the statements and their waits apart. */
+            Assert.Equal(new[] { ViewerDataService.PgTopQueriesPhase, ViewerDataService.PgTopQueriesWaitsPhase }, timer.TrackedNames);
 
             var locked = rows.Single(r => r.QueryId == LockedQueryId);
             Assert.NotNull(locked.TopWaits);
@@ -216,7 +220,9 @@ public sealed class ViewerPgTopQueriesWaitsLiveTests
             await SeedWaitAsync(connection, ct, SampledServerId, SampledServerName, t2, "Lock", "relation", LockedQueryId, 80);
 
             await using var viewer = new ViewerDataService(cs!);
-            var row = Assert.Single((await viewer.GetPgTopQueriesAsync(SampledServerId, t0.AddMinutes(-5), t2.AddMinutes(5), withWaits: false, cancellationToken: ct)).Rows);
+            var timer = new ViewerLoadTimer();
+            var row = Assert.Single((await viewer.GetPgTopQueriesAsync(SampledServerId, t0.AddMinutes(-5), t2.AddMinutes(5), withWaits: false, timer: timer, cancellationToken: ct)).Rows);
+            Assert.Equal(new[] { ViewerDataService.PgTopQueriesPhase }, timer.TrackedNames);
 
             Assert.Null(row.TopWaits);
             Assert.Equal(PgDisplay.NotApplicableText, PgDisplay.Statement(row).TopWaits);

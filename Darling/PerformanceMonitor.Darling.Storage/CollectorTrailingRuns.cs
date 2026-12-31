@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -64,23 +65,9 @@ CROSS JOIN LATERAL
     ) x
 ) r";
 
-    /// <summary>
-    /// Reads the streak for each pair. Returns an empty map without touching the store when
-    /// <paramref name="pairs"/> is empty. A pair with no runs in the window is absent from the map (read as 0).
-    /// </summary>
-    public static async Task<Dictionary<(int ServerId, string CollectorName), long>> ReadAsync(
-        NpgsqlDataSource dataSource,
-        IReadOnlyList<(int ServerId, string CollectorName)> pairs,
-        DateTime windowStart,
-        int commandTimeoutSeconds,
-        CancellationToken cancellationToken)
+    /// <summary><see cref="FleetStreakSql"/> with <paramref name="pairs"/> bound, for a batch.</summary>
+    internal static NpgsqlBatchCommand CreateBatchCommand(IReadOnlyList<(int ServerId, string CollectorName)> pairs, DateTime windowStart)
     {
-        var streaks = new Dictionary<(int ServerId, string CollectorName), long>();
-        if (pairs.Count == 0)
-        {
-            return streaks;
-        }
-
         var serverIds = new int[pairs.Count];
         var collectors = new string[pairs.Count];
         for (var i = 0; i < pairs.Count; i++)
@@ -89,15 +76,21 @@ CROSS JOIN LATERAL
             collectors[i] = pairs[i].CollectorName;
         }
 
-        await using var command = dataSource.CreateCommand(FleetStreakSql);
-        command.CommandTimeout = commandTimeoutSeconds;
+        var command = new NpgsqlBatchCommand(FleetStreakSql);
         command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = serverIds });
         command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = collectors });
         command.Parameters.Add(new NpgsqlParameter<DateTime>
         {
             TypedValue = DateTime.SpecifyKind(windowStart, DateTimeKind.Unspecified)
         });
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return command;
+    }
+
+    /// <summary>The streak of each pair, from the reader's current result. A pair with no runs in the window is absent (read as 0).</summary>
+    internal static async Task<Dictionary<(int ServerId, string CollectorName), long>> ReadRowsAsync(
+        NpgsqlDataReader reader, CancellationToken cancellationToken)
+    {
+        var streaks = new Dictionary<(int ServerId, string CollectorName), long>();
         while (await reader.ReadAsync(cancellationToken))
         {
             streaks[(reader.GetInt32(0), reader.GetString(1))] =
@@ -105,5 +98,168 @@ CROSS JOIN LATERAL
         }
 
         return streaks;
+    }
+}
+
+/// <summary>#14176: the newest run's note of the ring-buffer collectors. The fleet aggregate keeps only the partial-database-failure note, so a
+/// loss or a cut-off buffer that bands WARNING on the server's own tab is read here, for the rows that would else band HEALTHY.</summary>
+public static class CollectorNewestNotes
+{
+    private static readonly HashSet<string> RingBufferCollectors = new(StringComparer.Ordinal)
+    {
+        AttentionCollector.Instance.Name, BlockedProcessReportCollector.Instance.Name, DeadlocksCollector.Instance.Name,
+        LongQueryCompletionsCollector.Instance.Name, SystemHealthEventsCollector.Instance.Name,
+    };
+
+    /// <summary>One row per requested pair whose newest run succeeded with a note. $1 server ids, $2 collector names and $3 the pair's last run
+    /// time (naive UTC), parallel arrays. The time keeps the ordered read to the newest run: the order needs a sort of every run it admits.</summary>
+    public const string NewestNoteSql = @"
+SELECT p.server_id,
+       p.collector_name,
+       n.error_message
+FROM unnest($1::integer[], $2::text[], $3::timestamp[]) AS p(server_id, collector_name, last_run_time)
+CROSS JOIN LATERAL
+(
+    SELECT v.status,
+           v.error_message
+    FROM v_collection_log v
+    WHERE v.server_id = p.server_id
+    AND   v.collector_name = p.collector_name
+    AND   v.collection_time >= p.last_run_time
+    ORDER BY v.collection_time DESC, v.log_id DESC
+    LIMIT 1
+) n
+WHERE n.status = 'SUCCESS'
+AND   n.error_message IS NOT NULL";
+
+    /// <summary>Whether the newest note could change this row's band.</summary>
+    public static bool CouldChangeBand(string collectorName, string healthStatus) =>
+        healthStatus == CollectorHealthClassifier.Healthy && RingBufferCollectors.Contains(collectorName);
+
+    /// <summary>The note of each pair. Without a pair the store is not touched.</summary>
+    public static async Task<Dictionary<(int ServerId, string CollectorName), string>> ReadAsync(
+        NpgsqlDataSource dataSource,
+        IReadOnlyList<(int ServerId, string CollectorName, DateTime LastRunTime)> pairs,
+        int commandTimeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        await using var command = dataSource.CreateCommand(NewestNoteSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        return await ReadAsync(command, pairs, cancellationToken);
+    }
+
+    /// <summary>The same read on the caller's own connection.</summary>
+    public static async Task<Dictionary<(int ServerId, string CollectorName), string>> ReadAsync(
+        NpgsqlConnection connection,
+        IReadOnlyList<(int ServerId, string CollectorName, DateTime LastRunTime)> pairs,
+        int commandTimeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        await using var command = new NpgsqlCommand(NewestNoteSql, connection) { CommandTimeout = commandTimeoutSeconds };
+        return await ReadAsync(command, pairs, cancellationToken);
+    }
+
+    private static async Task<Dictionary<(int ServerId, string CollectorName), string>> ReadAsync(
+        NpgsqlCommand command,
+        IReadOnlyList<(int ServerId, string CollectorName, DateTime LastRunTime)> pairs,
+        CancellationToken cancellationToken)
+    {
+        var notes = new Dictionary<(int ServerId, string CollectorName), string>();
+        if (pairs.Count == 0)
+        {
+            return notes;
+        }
+
+        var serverIds = new int[pairs.Count];
+        var collectors = new string[pairs.Count];
+        var lastRuns = new DateTime[pairs.Count];
+        for (var i = 0; i < pairs.Count; i++)
+        {
+            (serverIds[i], collectors[i], var lastRun) = pairs[i];
+            lastRuns[i] = DateTime.SpecifyKind(lastRun, DateTimeKind.Unspecified);
+        }
+
+        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = serverIds });
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = collectors });
+        command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = lastRuns });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            notes[(reader.GetInt32(0), reader.GetString(1))] = reader.GetString(2);
+        }
+
+        return notes;
+    }
+}
+
+/// <summary>#13938: the two follow-ups of a fleet health read, the streaks (<see cref="CollectorTrailingRuns"/>) and the quiet runs
+/// (<see cref="CollectorObservedQuietRuns"/>), in one trip. Neither needs the other's answer.</summary>
+public static class CollectorNewestRuns
+{
+    /// <summary>Reads what is asked for. Without a pair and a request the store is not touched.</summary>
+    public static Task<(Dictionary<(int ServerId, string CollectorName), long> Streaks,
+        Dictionary<(int ServerId, string CollectorName), ObservedQuietGaps> QuietGaps)> ReadAsync(
+        NpgsqlDataSource dataSource,
+        IReadOnlyList<(int ServerId, string CollectorName)> streakPairs,
+        IReadOnlyList<(int ServerId, string CollectorName, DateTime? BreakTime)> quietRequests,
+        DateTime windowStart,
+        int commandTimeoutSeconds,
+        CancellationToken cancellationToken) =>
+        ReadAsync(dataSource.CreateBatch(), streakPairs, quietRequests, windowStart, commandTimeoutSeconds, cancellationToken);
+
+    /// <summary>The same read on the caller's own connection.</summary>
+    public static Task<(Dictionary<(int ServerId, string CollectorName), long> Streaks,
+        Dictionary<(int ServerId, string CollectorName), ObservedQuietGaps> QuietGaps)> ReadAsync(
+        NpgsqlConnection connection,
+        IReadOnlyList<(int ServerId, string CollectorName)> streakPairs,
+        IReadOnlyList<(int ServerId, string CollectorName, DateTime? BreakTime)> quietRequests,
+        DateTime windowStart,
+        int commandTimeoutSeconds,
+        CancellationToken cancellationToken) =>
+        ReadAsync(connection.CreateBatch(), streakPairs, quietRequests, windowStart, commandTimeoutSeconds, cancellationToken);
+
+    private static async Task<(Dictionary<(int ServerId, string CollectorName), long> Streaks,
+        Dictionary<(int ServerId, string CollectorName), ObservedQuietGaps> QuietGaps)> ReadAsync(
+        NpgsqlBatch emptyBatch,
+        IReadOnlyList<(int ServerId, string CollectorName)> streakPairs,
+        IReadOnlyList<(int ServerId, string CollectorName, DateTime? BreakTime)> quietRequests,
+        DateTime windowStart,
+        int commandTimeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        await using var batch = emptyBatch;
+        batch.Timeout = commandTimeoutSeconds;
+        var streaks = new Dictionary<(int ServerId, string CollectorName), long>();
+        var quietGaps = new Dictionary<(int ServerId, string CollectorName), ObservedQuietGaps>();
+        if (streakPairs.Count > 0)
+        {
+            batch.BatchCommands.Add(CollectorTrailingRuns.CreateBatchCommand(streakPairs, windowStart));
+        }
+
+        if (quietRequests.Count > 0)
+        {
+            batch.BatchCommands.Add(CollectorObservedQuietRuns.CreateBatchCommand(quietRequests, windowStart));
+        }
+
+        if (batch.BatchCommands.Count == 0)
+        {
+            return (streaks, quietGaps);
+        }
+
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        if (streakPairs.Count > 0)
+        {
+            streaks = await CollectorTrailingRuns.ReadRowsAsync(reader, cancellationToken);
+            await reader.NextResultAsync(cancellationToken);
+        }
+
+        if (quietRequests.Count > 0)
+        {
+            quietGaps = await CollectorObservedQuietRuns.ReadRowsAsync(reader, cancellationToken);
+        }
+
+        return (streaks, quietGaps);
     }
 }

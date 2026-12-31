@@ -42,8 +42,7 @@ public sealed class ViewerPostgresDataStartLiveTests
             if (await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct))
             {
                 await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-                await using var stopWorkers = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
-                await stopWorkers.ExecuteNonQueryAsync(ct);
+                await ScratchPostgres.StopSchedulerAsync(connection, ct);
             }
 
             /* Added a day ago, its first run and first lock row together; a second server added 2 days ago does the same for deadlocks. */

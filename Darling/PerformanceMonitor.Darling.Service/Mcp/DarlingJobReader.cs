@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
@@ -112,6 +113,93 @@ internal static class DarlingJobReader
             WHERE server_id = $1
         ) AS x
         """;
+
+    /// <summary>The newest running-jobs snapshot at or before $3 (#13582), unless a later run up to $3 found no job. $1 server_id,
+    /// $2 the oldest snapshot that still counts at $3, $3 the time.</summary>
+    public const string RunningJobsAsOfSql = """
+        SELECT
+            j.collection_time,
+            j.job_name,
+            j.job_id,
+            j.job_enabled,
+            j.start_time,
+            j.current_duration_seconds,
+            j.avg_duration_seconds,
+            j.p95_duration_seconds,
+            j.successful_run_count,
+            j.is_running_long,
+            j.percent_of_average
+        FROM v_running_jobs AS j
+        WHERE j.server_id = $1
+        AND   j.collection_time >= $2
+        AND   j.collection_time <= $3
+        AND   j.collection_time = (
+            SELECT MAX(collection_time)
+            FROM v_running_jobs
+            WHERE server_id = $1
+            AND   collection_time >= $2
+            AND   collection_time <= $3
+        )
+        AND   NOT EXISTS
+        (
+            SELECT 1
+            FROM collection_log AS r
+            WHERE r.server_id = $1
+            AND   r.collector_name = 'running_jobs'
+            AND   r.status = 'SUCCESS'
+            AND   r.rows_collected = 0
+            AND   r.collection_time >= j.collection_time
+            AND   r.collection_time >= $2
+            AND   r.collection_time <= $3
+        )
+        ORDER BY j.current_duration_seconds DESC
+        """;
+
+    /// <summary>The newest good run in the range when it found no job: only that proves nothing was running (#13582). NULL when it found
+    /// jobs, whose rows retention can have removed: the log is kept longer than the snapshots.</summary>
+    public const string RunningJobsNoneFoundAsOfSql = """
+        SELECT CASE WHEN MAX(CASE WHEN rows_collected = 0 THEN collection_time END) = MAX(collection_time) THEN MAX(collection_time) END
+        FROM collection_log
+        WHERE server_id = $1
+        AND   collector_name = 'running_jobs'
+        AND   status = 'SUCCESS'
+        AND   collection_time >= $2
+        AND   collection_time <= $3
+        """;
+
+    /// <summary>The jobs at a past time. With none, <see cref="NoneFoundAt"/> is the run that found none, or null when no run
+    /// in the <see cref="Lookback"/> before that time proves it.</summary>
+    public sealed record RunningJobsAsOfRead(List<RunningJobRow> Jobs, DateTime? NoneFoundAt, TimeSpan Lookback);
+
+    /// <summary>The running jobs at <paramref name="asOfUtc"/>, within the #1812 bound of that time at the server's cadence.</summary>
+    public static async Task<RunningJobsAsOfRead> ReadRunningJobsAsOfAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, CancellationToken cancellationToken = default)
+    {
+        var overrides = await DarlingDataReader.ReadScheduleOverridesAsync(postgres, serverId, cancellationToken);
+        var cadence = PerformanceMonitor.Collectors.CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes("running_jobs", serverId, overrides) ?? 5;
+        var lookback = asOfUtc - PerformanceMonitor.Alerting.RunningJobsCurrency.Cutoff(asOfUtc, cadence);
+        var clock = await DarlingServerClockReader.ReadAsync(postgres, serverId, cancellationToken);
+
+        var rows = new List<RunningJobRow>();
+        await using (var command = postgres.CreateCommand(RunningJobsAsOfSql))
+        {
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddInt(command, serverId);
+            DarlingMcpReadParameters.AddTimestamp(command, asOfUtc - lookback);
+            DarlingMcpReadParameters.AddTimestamp(command, asOfUtc);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                rows.Add(MapRunningJobRow(reader, clock));
+            }
+        }
+
+        var noneFoundAt = rows.Count > 0
+            ? null
+            : await DarlingObjectStatsReader.ProbeSnapshotTimeAsOfAsync(
+                postgres, RunningJobsNoneFoundAsOfSql, serverId, asOfUtc, lookback, cancellationToken);
+        return new RunningJobsAsOfRead(rows, noneFoundAt, lookback);
+    }
 
     /// <summary>The running jobs, and the last good collection's time when no job is listed because it is older than the freshness bound.</summary>
     public sealed record RunningJobsRead(List<RunningJobRow> Jobs, DateTime? LastGoodCollection);

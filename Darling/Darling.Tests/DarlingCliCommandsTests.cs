@@ -338,7 +338,7 @@ public sealed class DarlingCliCommandsTests
         /* #12099, #12096, #12100: pg_standby_stats reads a standby's own state and runs only in recovery off Aurora, and pg_disk_usage reads the local pg_wal and the WAL archiver, which an Aurora cluster does not have, and pg_host_stats reads the host through the system_stats extension, which an Aurora cluster does not allow, so an Aurora writer skips those three. Every other PostgreSQL collector still applies. */
         /* #12551: pg_kernel_stats and pg_predicate_stats read an extension Aurora does not offer. */
         Assert.Equal(
-            new[] { "pg_disk_usage", "pg_host_stats", "pg_kernel_stats", "pg_predicate_stats", "pg_standby_stats" },
+            new[] { "pg_disk_usage", "pg_host_stats", "pg_kernel_stats", "pg_patroni_cluster", "pg_patroni_history", "pg_pgbouncer_clients", "pg_pgbouncer_pools", "pg_pgbouncer_stats", "pg_predicate_stats", "pg_standby_stats" },
             skipped.Order(StringComparer.Ordinal));
 
         var line = DarlingCliCommands.FormatProbeLine("aurora-writer", PostgresProbe());
@@ -358,7 +358,8 @@ public sealed class DarlingCliCommandsTests
         /* pg_wait_stats and pg_cpu_utilization are Aurora-only, and pg_instance_events, pg_instance_metrics and pg_instance_cluster
            (#12056) are Aurora or RDS only, so a stock target skips those five instead, and and pg_wait_insights (#12055) is Aurora only too, so a writer skips pg_standby_stats (#12099), a seventh (pg_disk_usage, #12096, applies to a stock target). */
         var line = DarlingCliCommands.FormatProbeLine("stock-writer", probe);
-        Assert.Contains($"{expected - 7} of {expected} PostgreSQL collectors apply", line, StringComparison.Ordinal);
+        /* #12875: and the two Patroni collectors, which need an address. */
+        Assert.Contains($"{expected - 12} of {expected} PostgreSQL collectors apply", line, StringComparison.Ordinal);
         Assert.DoesNotContain("pg_wait_sampling", line, StringComparison.Ordinal);
     }
 
@@ -416,6 +417,28 @@ public sealed class DarlingCliCommandsTests
         Assert.All(
             CollectorCatalog.All.Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer),
             d => Assert.False(CollectorCatalog.AppliesTo(d, target)));
+    }
+
+    /// <summary>The settings a collector needs besides the engine reach the count, so a configured Azure server is not told its reads are skipped.</summary>
+    [Theory]
+    [InlineData("/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.DBforPostgreSQL/flexibleServers/az1", false)]
+    [InlineData(null, true)]
+    public void FormatProbeLine_AzureServer_SkipsTheAzureReadsOnlyWithNoResourceId(string? resourceId, bool skipped)
+    {
+        var probe = PostgresProbe() with
+        {
+            IsAurora = false,
+            IsAzurePostgres = true,
+            GateTarget = new CollectorTargetInfo
+            {
+                Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = 17, PostgresVersionNum = 170007, IsAzurePostgres = true, AzureResourceId = resourceId,
+            },
+        };
+
+        var line = DarlingCliCommands.FormatProbeLine("az", probe);
+
+        Assert.All(new[] { "pg_cpu_utilization", "pg_instance_metrics", "pg_instance_events" },
+            name => Assert.Equal(skipped, line.Contains(name, StringComparison.Ordinal)));
     }
 
     private static ConnectionProbeResult PostgresProbe() => new(

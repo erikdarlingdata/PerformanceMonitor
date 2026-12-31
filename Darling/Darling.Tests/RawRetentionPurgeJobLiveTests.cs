@@ -52,10 +52,7 @@ public sealed class RawRetentionPurgeJobLiveTests
         Assert.SkipWhen(!enabled, "The live #4299 lock_timeout probe needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, default);
 
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection) { CommandTimeout = SetupTimeoutSeconds })
-        {
-            await stop.ExecuteNonQueryAsync();
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, TestContext.Current.CancellationToken);
 
         var bodySucceeded = false;
         NpgsqlConnection? locker = null;
@@ -172,10 +169,7 @@ VALUES (-1, now() - interval '30 days', 1, 'probe-server', 'ProbeDb', '0xPROBEHA
         Assert.SkipWhen(!enabled, "The live #4299 purge-success probe needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, default);
 
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection) { CommandTimeout = SetupTimeoutSeconds })
-        {
-            await stop.ExecuteNonQueryAsync();
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, TestContext.Current.CancellationToken);
 
         var bodySucceeded = false;
         try

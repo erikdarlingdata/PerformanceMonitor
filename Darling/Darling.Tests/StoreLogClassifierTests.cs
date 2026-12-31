@@ -114,9 +114,20 @@ public class StoreLogClassifierTests
         /* startup_in_progress (#9577) - a client that reached the store while it was starting. */
         "2026-09-05 14:05:32.410 UTC [5301] FATAL:  the database system is starting up",
 
+        /* template0_not_reloaded (#13992) - the cache reload's worker for template0, refused after a restart. */
+        "2026-09-05 14:05:33.020 UTC [5301] FATAL:  database \"template0\" is not currently accepting connections",
+
         /* timescale_timestamp_column (#9515) - the hypertable-creation warning for a plain timestamp column, with its HINT. */
         "2026-09-05 14:05:35.100 UTC [5301] WARNING:  column type \"timestamp without time zone\" used for \"collection_time\" does not follow best practices",
         "2026-09-05 14:05:35.100 UTC [5301] HINT:  Use datatype TIMESTAMPTZ instead.",
+
+        /* policy_already_exists (#14014) - both policy kinds, with the DETAIL and HINT TimescaleDB writes under them. */
+        "2026-09-05 14:05:36.100 UTC [5301] WARNING:  columnstore policy already exists for hypertable \"wait_stats\"",
+        "2026-09-05 14:05:36.100 UTC [5301] DETAIL:  A policy already exists with different arguments.",
+        "2026-09-05 14:05:36.100 UTC [5301] HINT:  Remove the existing policy before adding a new one.",
+        "2026-09-05 14:05:36.200 UTC [5301] WARNING:  retention policy already exists for hypertable \"query_stats\"",
+        "2026-09-05 14:05:36.200 UTC [5301] DETAIL:  A policy already exists with different arguments.",
+        "2026-09-05 14:05:36.200 UTC [5301] HINT:  Remove the existing policy before adding a new one.",
 
         /* autovacuum_cancel (#8814) - an autovacuum cancelled by a conflicting lock, with the relation it names. */
         "2026-09-05 14:05:40.132 UTC [5302] ERROR:  canceling autovacuum task",
@@ -1180,7 +1191,7 @@ public class StoreLogClassifierTests
         Assert.True(census.EntriesRead > 0, "the fixture produced no entries at all");
         Assert.True(census.Groups.Count > 0, "the fixture produced no groups at all");
 
-        Assert.Equal(21, StoreLogClassifier.ClassNames.Count);
+        Assert.Equal(23, StoreLogClassifier.ClassNames.Count);
 
         var covered = census.Groups.Select(g => g.EventClass).ToHashSet(StringComparer.Ordinal);
         Assert.Equal(
@@ -1362,6 +1373,24 @@ public class StoreLogClassifierTests
     }
 
     /// <summary>
+    /// #13992: the cache reload after a restart is refused by template0 and goes on with the other databases. That line is
+    /// counted and keeps no text. The same refusal for any other database stays a line nobody anticipated.
+    /// </summary>
+    [Fact]
+    public void TheTemplate0Refusal_IsCountedNotRetained_AndOnlyForTemplate0()
+    {
+        var census = StoreLogClassifier.Classify(DefaultPrefix + "FATAL:  database \"template0\" is not currently accepting connections\n");
+
+        var group = Assert.Single(census.Groups);
+        Assert.Equal("template0_not_reloaded", group.EventClass);
+        Assert.False(StoreLogClassifier.IsRetainedClass(group.EventClass));
+        Assert.Null(group.MessageText);
+
+        var other = StoreLogClassifier.Classify(DefaultPrefix + "FATAL:  database \"darling\" is not currently accepting connections\n");
+        Assert.Equal(StoreLogClassifier.UnclassifiedClass, Assert.Single(other.Groups).EventClass);
+    }
+
+    /// <summary>
     /// #9515: TimescaleDB's warning that a hypertable time column is a plain <c>timestamp</c> is expected, because the
     /// store keeps UTC without a zone on purpose. It is counted under its own class and keeps no text, its HINT line is
     /// part of the same entry and so is not a second unclassified entry, and any other WARNING is still unclassified.
@@ -1386,6 +1415,30 @@ public class StoreLogClassifierTests
         Assert.Equal(StoreLogClassifier.UnclassifiedClass, Assert.Single(other.Groups).EventClass);
 
         var error = StoreLogClassifier.Classify(DefaultPrefix + "ERROR:  column type \"timestamp without time zone\" used for \"collection_time\" does not follow best practices\n");
+        Assert.Equal(StoreLogClassifier.UnclassifiedClass, Assert.Single(error.Groups).EventClass);
+    }
+
+    /// <summary>
+    /// #14014: TimescaleDB's warning about an existing policy with other settings is counted under its own class and keeps no
+    /// text. The same words at ERROR are a failed statement and stay unclassified.
+    /// </summary>
+    [Theory]
+    [InlineData("columnstore policy already exists for hypertable \"wait_stats\"")]
+    [InlineData("retention policy already exists for hypertable \"query_stats\"")]
+    public void ThePolicyAlreadyExistsWarning_IsCountedNotRetained_AndOnlyAtWarning(string message)
+    {
+        var census = StoreLogClassifier.Classify(
+            DefaultPrefix + "WARNING:  " + message + "\n"
+            + DefaultPrefix + "DETAIL:  A policy already exists with different arguments.\n"
+            + DefaultPrefix + "HINT:  Remove the existing policy before adding a new one.\n");
+
+        Assert.Equal(1, census.EntriesRead);
+        var group = Assert.Single(census.Groups);
+        Assert.Equal("policy_already_exists", group.EventClass);
+        Assert.False(StoreLogClassifier.IsRetainedClass(group.EventClass));
+        Assert.Null(group.MessageText);
+
+        var error = StoreLogClassifier.Classify(DefaultPrefix + "ERROR:  " + message + "\n");
         Assert.Equal(StoreLogClassifier.UnclassifiedClass, Assert.Single(error.Groups).EventClass);
     }
 

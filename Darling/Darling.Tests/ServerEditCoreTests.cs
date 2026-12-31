@@ -435,7 +435,7 @@ public sealed class ServerEditCoreTests : IDisposable
         };
 
         Assert.Empty(Edit.EditColumnOfField.Values.Intersect(forbidden));
-        Assert.Equal(18, Edit.EditColumnOfField.Count); // #12299: the Azure resource id is the 18th.
+        Assert.Equal(20, Edit.EditColumnOfField.Count); // #13213: the Google resource name is the 20th.
     }
 
     [Fact]
@@ -457,7 +457,7 @@ public sealed class ServerEditCoreTests : IDisposable
         Assert.Equal(DBNull.Value, parameters[4].Value);
         Assert.DoesNotContain("encrypted_password", Edit.EditFunctionSql, StringComparison.Ordinal);
         Assert.Equal(
-            Edit.EditColumnOfField.Values.Except(["capture_plans", "alert_delivery_mode_override", Edit.AzureResourceColumn]).Order(StringComparer.Ordinal).ToArray(),
+            Edit.EditColumnOfField.Values.Except(["capture_plans", "alert_delivery_mode_override", Edit.AzureResourceColumn, Edit.PatroniUrlsColumn, Edit.GoogleResourceColumn]).Order(StringComparer.Ordinal).ToArray(),
             Edit.EditFunctionColumns.Select(c => c.Column).Order(StringComparer.Ordinal).ToArray());
     }
 
@@ -523,6 +523,10 @@ public sealed class ServerEditCoreTests : IDisposable
         var (rename, _) = Plan(SqlRow(), "{\"display_name\":\"renamed\"}");
         Assert.False(rename!.NeedsProbe);
         Assert.True(rename.Reconnects, "the worker compares the display name, so a rename reconnects");
+
+        var (patroni, _) = Plan(SqlRow(engine: "postgres"), "{\"patroni_urls\":\"https://pg1:8008\"}");
+        Assert.False(patroni!.NeedsProbe);
+        Assert.True(patroni.Reconnects);
     }
 
     [Theory]
@@ -1006,6 +1010,20 @@ public sealed class ServerEditCoreTests : IDisposable
         Assert.NotEqual(ServerConnectionRule.ReferenceRefusedText, answer["message"]!.GetValue<string>());
     }
 
+    [Theory]
+    [InlineData("sqlserver", "{\"patroni_urls\":\"https://pg1:8008\"}", PatroniUrlsSetting.NeedsPostgresMessage)]
+    [InlineData("postgres", "{\"patroni_urls\":\"https://pg1:8008/patroni\"}", PatroniUrlsSetting.InvalidMessage)]
+    [InlineData("postgres", "{\"patroni_urls\":5}", "patroni_urls must be text, or null to remove it.")]
+    public async Task APatroniValueTheRulesRefuse_IsInvalid_AndNothingIsWritten(string engine, string changes, string message)
+    {
+        var store = new FakeStore { Row = SqlRow(engine: engine) };
+
+        var answer = JsonNode.Parse(await Run(store, changes))!;
+
+        Assert.Equal("invalid", answer["status"]!.GetValue<string>());
+        Assert.Equal(message, answer["message"]!.GetValue<string>());
+    }
+
     [Fact]
     public async Task AStoreThatRefusesAnAzureResourceId_GivesTheAppsOwnRefusalText()
     {
@@ -1025,7 +1043,7 @@ public sealed class ServerEditCoreTests : IDisposable
         var answer = JsonNode.Parse(await Run(store, "{\"monthly_cost_usd\":5}"))!;
 
         Assert.Equal("invalid", answer["status"]!.GetValue<string>());
-        Assert.Equal("This server has a remediation or hypothetical-index login stored. Change how it is reached on the service host, in the configuration file or with --add-server.", answer["message"]!.GetValue<string>());
+        Assert.Equal("This server has a remediation, hypothetical-index or PgBouncer login stored. Change how it is reached on the service host, in the configuration file or with --add-server.", answer["message"]!.GetValue<string>());
         Assert.Equal(Edit.EditRemediationKeptText, answer["message"]!.GetValue<string>());
     }
 

@@ -67,6 +67,60 @@ public sealed class DarlingMcpPgOfflineAndStatusWordLiveTests
         });
     }
 
+    /// <summary>#13734: a range that ends before the server was added says when it was added and gives nothing to check. A range that the added time
+    /// falls in, a server whose added time is not known, and one with a run in the range (removed and added again) do not say it.</summary>
+    [Theory]
+    [InlineData("get_pg_blocking")]
+    [InlineData("get_pg_wait_stats")]
+    [InlineData("get_pg_session_states")]
+    [InlineData("get_pg_top_queries")]
+    [InlineData("get_pg_wraparound_risk")]
+    [InlineData("get_pg_index_usage")]
+    [InlineData("get_pg_table_bloat")]
+    [InlineData("get_pg_database_stats")]
+    public async Task ARangeBeforeTheServerWasAdded_SaysWhenItWasAdded_AgainstDevPostgres(string read)
+    {
+        const string Name = "pg13734-added.example:appdb:pg";
+        var ct = TestContext.Current.CancellationToken;
+        await WindowFloorLiveHarness.RunAsync(ConnectionString, [], [Name], Tables, async (c, ds, now) =>
+        {
+            var added = now.AddDays(-5);
+            await WindowFloorLiveHarness.SeedServerAsync(c, Name, added, "pg_database_stats", added.AddMinutes(5), 60, DateTime.UtcNow.AddMinutes(-1), Tables, ct);
+
+            async Task<JsonElement> AskAsync(DateTime end)
+            {
+                var asOf = end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+                return WindowFloorLiveHarness.Parse(read switch
+                {
+                    "get_pg_blocking" => await DarlingMcpPgBlockingTools.GetPgBlocking(ds, Name, 24, as_of: asOf, cancellationToken: ct),
+                    "get_pg_wait_stats" => await DarlingMcpPgWaitTools.GetPgWaitStats(ds, Name, 24, as_of: asOf, cancellationToken: ct),
+                    "get_pg_session_states" => await DarlingMcpPgSessionStatesTools.GetPgSessionStates(ds, Name, 24, as_of: asOf, cancellationToken: ct),
+                    "get_pg_top_queries" => await DarlingMcpPgStatementTools.GetPgTopQueries(ds, Name, 24, as_of: asOf, cancellationToken: ct),
+                    "get_pg_wraparound_risk" => await DarlingMcpPgWraparoundTools.GetPgWraparoundRisk(ds, Name, 24, as_of: asOf, cancellationToken: ct),
+                    "get_pg_index_usage" => await DarlingMcpPgIndexUsageTools.GetPgIndexUsage(ds, Name, 24, as_of: asOf, cancellationToken: ct),
+                    "get_pg_database_stats" => await DarlingMcpPgDatabaseTools.GetPgDatabaseStats(ds, Name, 24, as_of: asOf, cancellationToken: ct),
+                    _ => await DarlingMcpPgTableBloatTools.GetPgTableBloat(ds, Name, 24, as_of: asOf, cancellationToken: ct),
+                });
+            }
+
+            var before = added.AddDays(-10);
+            var line = WatchedRange.AddedAfterRange(added.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC");
+            var early = await AskAsync(before);
+            Assert.Equal("unavailable", early.GetProperty("status").GetString());
+            Assert.Equal(line, early.GetProperty("message").GetString());
+            Assert.Equal("not_watched", early.GetProperty("hints").GetProperty("window_state").GetString());
+
+            Assert.DoesNotContain("was added on", (await AskAsync(added.AddHours(2))).GetProperty("message").GetString()!, StringComparison.Ordinal);
+
+            await WindowFloorLiveHarness.SeedRunAsync(c, Name, "pg_database_stats", "SUCCESS", before.AddHours(-1), ct);
+            Assert.DoesNotContain("was added on", (await AskAsync(before)).GetProperty("message").GetString()!, StringComparison.Ordinal);
+            await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collection_log WHERE server_id = $1 AND collection_time < $2", Id(Name), DarlingMcpTestData.Naive(added));
+
+            await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE servers SET created_date = NULL WHERE server_id = $1", Id(Name));
+            Assert.DoesNotContain("was added on", (await AskAsync(before)).GetProperty("message").GetString()!, StringComparison.Ordinal);
+        });
+    }
+
     /// <summary>The same read against a server collected a minute ago says nothing about being offline: it is the collector advice only.</summary>
     [Fact]
     public async Task AnUnavailableAnswer_FromAServerCollectedJustNow_DoesNotClaimItIsOffline_AgainstDevPostgres()

@@ -740,6 +740,49 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
         }
     }
 
+    /// <summary>#13745: a tempdb file with no reads in a bucket gives a null read latency there, and one whose reads took under a millisecond gives 0.</summary>
+    [Fact]
+    public async Task TempDbFileIo_ABucketWithoutReads_GivesANullReadLatency_AndASubMillisecondOneGivesZero()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live server-trend test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+            var first = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-40);
+            foreach (var (minute, reads, writes, stallRead, stallWrite) in new[] { (0, 10L, 4L, 50L, 8L), (10, 0L, 4L, 0L, 0L), (20, 5L, 0L, 0L, 0L), (30, 10L, 4L, 70L, 8L) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO file_io_stats (collection_id, collection_time, server_id, server_name, database_name, file_name, file_type, physical_name, size_mb, delta_reads, delta_writes, delta_read_bytes, delta_write_bytes, delta_stall_read_ms, delta_stall_write_ms, sample_interval_seconds) VALUES ($1,$2,$3,$4,'tempdb','tempdev','ROWS','x',100,$5,$6,0,0,$7,$8,60)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(first.AddMinutes(minute)), ServerId, ServerName, reads, writes, stallRead, stallWrite);
+            }
+
+            var asOf = first.AddMinutes(35).ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+            var reply = JsonDocument.Parse(await DarlingMcpServerTrendTools.GetServerTrend(postgres, "tempdb_file_io", ServerName, 1, asOf, bucket_minutes: 1)).RootElement;
+
+            var points = Assert.Single(reply.GetProperty("series").EnumerateArray().ToArray()).GetProperty("trend").EnumerateArray().ToArray();
+            double?[] Values(string field) => points.Select(p => p.GetProperty(field) is { ValueKind: JsonValueKind.Number } v ? v.GetDouble() : (double?)null).ToArray();
+            Assert.Equal(new double?[] { 5, null, 0, 7 }, Values("avg_read_latency_ms"));
+            Assert.Equal(new double?[] { 2, 0, null, 2 }, Values("avg_write_latency_ms"));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     /// <summary>#8078: <c>sample_interval_seconds</c> is a per-row figure. A wait type that returns after missing some passes stores the
     /// seconds since its own previous sighting, several cadences, while its siblings in the same collection store one cadence. The total
     /// credits each collection's whole stored wait over the collection's cadence, so the returning type's longer interval never re-rates

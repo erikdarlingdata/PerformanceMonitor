@@ -203,8 +203,9 @@ public sealed class DatabaseNameParamTwinTests
 
             if (MiddleSince.Contains(darlingName)) continue;
 
-            if (d.ParamNames[^1] != Param) problems.Add($"{darlingName}: Darling's {Param} is not the last parameter ({string.Join(", ", d.ParamNames)})");
-            if (l.ParamNames[^1] != Param) problems.Add($"{liteName}: Lite's {Param} is not the last parameter ({string.Join(", ", l.ParamNames)})");
+            /* #13582: the reads that answer with one snapshot took as_of after database_name. */
+            if (d.ParamNames.Last(n => n != "as_of") != Param) problems.Add($"{darlingName}: Darling's {Param} is not the last parameter ({string.Join(", ", d.ParamNames)})");
+            if (l.ParamNames.Last(n => n != "as_of") != Param) problems.Add($"{liteName}: Lite's {Param} is not the last parameter ({string.Join(", ", l.ParamNames)})");
             if (!string.Equals(d.Descriptions[Param], l.Descriptions[Param], StringComparison.Ordinal))
             {
                 problems.Add($"{darlingName}: the {Param} descriptions differ.\n  Darling: {d.Descriptions[Param]}\n  Lite:    {l.Descriptions[Param]}");

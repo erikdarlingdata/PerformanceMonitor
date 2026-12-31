@@ -35,6 +35,9 @@ public partial class DrillDownCollector
     /// </summary>
     internal Action<string, string>? StatementObserver { get; init; }
 
+    /// <summary><see cref="Services.LocalDataService.LiveEngineEditionLookup"/> for the CPU samples of a spike.</summary>
+    internal Func<int, int>? LiveEngineEditionLookup { get; set; }
+
     public DrillDownCollector(DuckDbInitializer duckDb, IPlanFetcher? planFetcher = null, Func<int, string, int?>? collectorFrequencyMinutes = null)
     {
         _duckDb = duckDb;

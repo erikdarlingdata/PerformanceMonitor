@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Threading.Tasks;
+using Npgsql;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -361,5 +363,20 @@ public sealed class QueryStoreIntervalWideGateTests
         // the purge edge equals the window start: the purge edge wins over the window.
         Assert.Equal(QueryStoreIntervalWide.WideStartBound.TablePurgeEdge,
             QueryStoreIntervalWide.ExactBelowFloorStart(Floor, w, w.AddDays(-5), w - QueryStoreIntervalWide.PurgeEdgeMargin)!.Value.Bound);
+    }
+
+    /// <summary>#13136: a recent window needs no check of raw, so a caller that reads nothing more gets no reopen. This connection cannot open.</summary>
+    [Fact]
+    public async Task ARecentWindow_OpensNoConnection_ForACallerThatReadsNoMore()
+    {
+        var recentEnd = new DateTime(9000, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
+        var fault = new InvalidOperationException("the source decision failed");
+        await using var closed = new NpgsqlConnection();
+        Task CheckAsync(bool readsOn) => QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(
+            fault, closed, aborted: null, [1], recentEnd, commandTimeoutSeconds: 1, TestContext.Current.CancellationToken, readsOn);
+
+        await CheckAsync(readsOn: false);
+
+        Assert.Same(fault, await Assert.ThrowsAsync<InvalidOperationException>(() => CheckAsync(readsOn: true)));
     }
 }

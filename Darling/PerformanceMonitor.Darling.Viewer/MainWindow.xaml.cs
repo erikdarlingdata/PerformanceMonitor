@@ -8,7 +8,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -46,6 +48,9 @@ public partial class MainWindow : Window
     private ViewerDataService? _dataService;
     private DispatcherTimer? _refreshTimer;
     private bool _storeUnavailable;
+
+    /// <summary>Cancelled when the window closes, which ends the connection attempts.</summary>
+    private readonly CancellationTokenSource _closing = new();
 
     /// <summary>True while the message is up because the server-list reload failed: the one failure the refresh tick
     /// retries, since a later successful list read proves the store is back.</summary>
@@ -152,10 +157,12 @@ public partial class MainWindow : Window
     private ServerOverviewSortMode _overviewSortMode;
 
     /// <summary>
-    /// The full sorted Overview card set behind <c>OverviewItemsControl.ItemsSource</c>, which shows a filtered projection of it (#2424). Consumers read
+    /// The full sorted Overview card set behind <see cref="_overviewShown"/>, which is a filtered projection of it (#2424). Consumers read
     /// this, not the bound list.
     /// </summary>
     private List<ServerSummaryItem> _overviewCards = new();
+    /// <summary>#13958: the one list <c>OverviewItemsControl</c> is bound to. It is changed in place, so a card that stays on the page is not built again.</summary>
+    private readonly ObservableCollection<ServerSummaryItem> _overviewShown = new();
     /* #11954: the first Overview load's clock, the cards its progressive paint last handed over, and whether a repaint of them is waiting. */
     private readonly ViewerFirstOpen _overviewFirstOpen = new();
     private IReadOnlyList<ServerSummaryItem> _overviewProgress = Array.Empty<ServerSummaryItem>();
@@ -165,10 +172,19 @@ public partial class MainWindow : Window
     /// <summary>Where the first Overview load's slow-load line goes. Null writes it to the Viewer log (a test takes it).</summary>
     internal Action<string>? OverviewSlowLoadSink { get; set; }
 
-    /// <summary>The fleet totals and registered fleet size of the last Overview refresh, held so the search box can
-    /// rebuild the roll-up from the cards it leaves without another store read (null before the first refresh).</summary>
-    private FleetTotals? _overviewTotals;
+    /// <summary>The enabled fleet size that goes with <see cref="_overviewCards"/>. 0 until the first load's totals land.</summary>
     private int _overviewRegisteredCount;
+
+    /* What the parts of the load that filled _overviewCards still read, and what they could not read. Empty when there is none. */
+    private string _overviewStillReading = string.Empty;
+    private string _overviewNotRead = string.Empty;
+
+    /// <summary>#14125: what the fleet panel is built from without a search: the cards, totals and fleet size of ONE load, replaced together
+    /// when that load's totals land. Null before the first load's totals.</summary>
+    private OverviewPanel? _overviewPanel;
+
+    private sealed record OverviewPanel(
+        IReadOnlyList<ServerSummaryItem> Cards, FleetTotals? Totals, int RegisteredCount, string StillReading, string NotRead);
 
     /// <summary>
     /// True while the Overview grid is filtered to servers that need attention (#2424). Not persisted like <see cref="_overviewSortMode"/>: an Overview
@@ -191,6 +207,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        OverviewItemsControl.ItemsSource = _overviewShown;
         _windowState.Attach(this);
         /* Each fleet tab's status line is kept for that tab and shown while it is the tab on screen. */
         AlertsHistoryContent.StatusChanged += StatusWriterFor(AlertsTab);
@@ -203,8 +220,18 @@ public partial class MainWindow : Window
         PerfCastContent.StatusChanged += StatusWriterFor(PerfCastTabItem);
         AvailabilityGroupsContent.StatusChanged += StatusWriterFor(AvailabilityGroupsTabItem);
         FinOpsContent.StatusChanged += StatusWriterFor(FinOpsTab);
-        /* #8221: a calm card's border is read from the theme when the card is bound, so a theme change binds the cards again. */
-        ThemeManager.ThemeChanged += _ => { if (_overviewCards.Count > 0) ApplyOverviewCardFilter(); };
+        FinOpsContent.StoppedLoadDue += OnStoppedLoadDue;
+        /* A rebuild of the layout hides the page for a moment, so the check waits until that has ended. */
+        ((UIElement)RecommendationsTab.Content).IsVisibleChanged += (_, _) => _ = Dispatcher.InvokeAsync(OnRecommendationsShownOrHidden);
+        /* #8221: a card's brushes are read from the theme when it is bound, so a theme change makes every card read them again. */
+        ThemeManager.ThemeChanged += _ =>
+        {
+            if (_overviewCards.Count > 0)
+            {
+                _overviewCards.ForEach(card => card.NotifyStamped());
+                ApplyOverviewCardFilter();
+            }
+        };
         _preferences = _preferencesStore.Load();
         NoteUnreadableSettingsFile(_preferencesStore.FilePath, _preferencesStore.LastLoadState, _preferencesStore.LastLoadProblem,
             _preferencesStore.LastLoadUnreadableMembers);
@@ -245,7 +272,12 @@ public partial class MainWindow : Window
            deliberately NO XAML default selection, so this is the only pre-load SelectedIndex assignment; the
            handler's IsLoaded guard suppresses the SelectionChanged it raises here. */
         _overviewSortMode = ServerOverviewSort.ParseMode(appSettings.OverviewSortMode);
-        OverviewSortSelector.SelectedIndex = _overviewSortMode == ServerOverviewSortMode.Name ? 1 : 0;
+        OverviewSortSelector.SelectedIndex = _overviewSortMode switch
+        {
+            ServerOverviewSortMode.Cpu => 1,
+            ServerOverviewSortMode.Name => 2,
+            _ => 0,
+        };
         Loaded += OnLoaded;
         Closed += OnClosed;
     }
@@ -377,50 +409,27 @@ public partial class MainWindow : Window
 
         _dataService = dataService;
 
+        bool waited = false;
+        string? blocked;
         try
         {
-            /* Finding B3: prove the store is reachable with one real connect, so an unreachable store (the
-               service down / wrong postgres section in darling.json) shows a dedicated message instead of
-               being misread as a read-only seat (DetectReadOnlyAsync used to collapse both to read-only). */
-            await _dataService.EnsureStoreReachableAsync();
+            blocked = await StoreConnectRetry.RunAsync(
+                ct => ProbeStoreAsync(dataService, ct),
+                ct => Task.Delay(StoreConnectRetry.Interval, ct),
+                ex =>
+                {
+                    waited = true;
 
-            /* Finding B1: gate on schema skew BEFORE any control-plane write can hit a raw Postgres
-               42703/42P01 (e.g. Add/Edit Server against a store missing the V18 alert_delivery_mode_override
-               column). Probe the store's effective version via information_schema — the darling_schema_version
-               table is owner-only — and block if it is behind this build. NEVER migrate from the viewer: that
-               is the service's job. The probe fails open (null), so a healthy store is never falsely blocked. */
-            var storeRead = await _dataService.ReadStoreSchemaVersionAsync();
-            if (ViewerDataService.StoreIsBehind(storeRead, ViewerDataService.RequiredStoreSchemaVersion) && storeRead.Version is int version)
-            {
-                /* The store answered, so this is not Unreachable — but the seat probe never ran, so the
-                   field stays at "Seat: --" rather than claiming a verdict nothing measured (#2479). */
-                ApplySeatState(ViewerSeatState.Unknown);
-                ShowConnectionFailure(
-                    $"The Darling store is at schema v{version}, but this viewer needs v{ViewerDataService.RequiredStoreSchemaVersion}. " +
-                    "Update or restart the Darling service so it migrates the store, then reopen the viewer.");
-                return;
-            }
-
-            /* V8 security hardening: probe whether this connection can write the operator-config tables
-               (admin/owner) or is the read-only viewer role, before showing any write affordance. The
-               probe fails safe to read-only; the write surfaces gate on ViewerDataService.IsReadOnly and
-               the write paths translate a live 42501 into a friendly message as a backstop. */
-            await _dataService.DetectReadOnlyAsync();
-
-            /* #2479 items 3+4: publish the verdict ONCE, globally, instead of letting it be discovered a
-               dialog at a time. Same probe, same fail-safe — this only makes the answer visible before a
-               write is attempted, which is the whole of #2400. */
-            ApplySeatState(_dataService.IsReadOnly ? ViewerSeatState.ReadOnly : ViewerSeatState.ReadWrite);
-            await LoadAdvancedWebAccessAsync();
+                    /* NOT ReadOnly (#2117): a read-only status would send the operator to fix a role when the store is down. */
+                    ApplySeatState(ViewerSeatState.Unreachable);
+                    ViewerLogger.Error("App", "Darling store unreachable", ex);
+                    ShowConnectionFailure(ex.Message);
+                    MessageRetryText.Visibility = Visibility.Visible;
+                },
+                _closing.Token);
         }
-        catch (ViewerStoreUnreachableException ex)
+        catch (Exception) when (_closing.IsCancellationRequested)
         {
-            /* NOT ReadOnly. #2117 built this arm precisely so an unreachable store stops being misread as
-               a read-only seat, and a status field that collapsed them would undo it in the one place an
-               operator now looks first — sending them to fix a role they never needed to touch. */
-            ApplySeatState(ViewerSeatState.Unreachable);
-            ViewerLogger.Error("App", "Darling store unreachable", ex);
-            ShowConnectionFailure(ex.Message);
             return;
         }
         catch (Exception ex)
@@ -432,6 +441,27 @@ public partial class MainWindow : Window
             ShowConnectionFailure($"Couldn't connect to the Darling store: {ex.Message}");
             return;
         }
+
+        if (blocked is not null)
+        {
+            /* The store answered, so this is not Unreachable — but the seat probe never ran, so the
+               field stays at "Seat: --" rather than claiming a verdict nothing measured (#2479). */
+            ApplySeatState(ViewerSeatState.Unknown);
+            ShowConnectionFailure(blocked);
+            return;
+        }
+
+        if (waited)
+        {
+            ViewerLogger.Info("App", "The Darling store answered. Loading the Viewer.");
+            ClearStoreUnavailable();
+        }
+
+        /* #2479 items 3+4: publish the verdict ONCE, globally, instead of letting it be discovered a
+           dialog at a time. Same probe, same fail-safe — this only makes the answer visible before a
+           write is attempted, which is the whole of #2400. */
+        ApplySeatState(dataService.IsReadOnly ? ViewerSeatState.ReadOnly : ViewerSeatState.ReadWrite);
+        await LoadAdvancedWebAccessAsync();
 
         /* #5366: save the store's password key the first time it is seen and say so once. A read-only connection and a
            store without a healthy key show nothing; a changed key is asked about when a password is saved. */
@@ -454,6 +484,8 @@ public partial class MainWindow : Window
         /* The Alerts tab is a self-loading control (all-servers by default); give it the store and let
            it surface load/dismiss/mute outcomes on the shared status bar. */
         AlertsHistoryContent.Initialize(_dataService);
+        AlertsHistoryContent.RegisteredServers = JobHistoryContent.RegisteredServers =
+            () => _fleet.All.ToDictionary(s => s.ServerId, s => (s.DisplayName, s.ServerName));
         AlertsHistoryContent.FullChainOpener = FullChainOpenerFor;
         AlertsHistoryContent.DetailWindowSizeStore = new AlertDetailWindow.SettingsSizeStore(_appSettingsStore);
 
@@ -578,6 +610,30 @@ public partial class MainWindow : Window
         _overviewTimer = new DispatcherTimer { Interval = _refreshInterval };
         _overviewTimer.Tick += OnOverviewTimerTick;
         _overviewTimer.Start();
+    }
+
+    /// <summary>
+    /// One connection attempt: reach the store, check its schema version, probe the seat. Returns the message that blocks the Viewer, or null
+    /// when the store is usable. Throws <see cref="ViewerStoreUnreachableException"/> when the store cannot be reached.
+    /// </summary>
+    private static async Task<string?> ProbeStoreAsync(ViewerDataService dataService, CancellationToken cancellationToken)
+    {
+        /* Finding B3: one real connect, so an unreachable store is not misread as a read-only seat. */
+        await dataService.EnsureStoreReachableAsync(cancellationToken);
+
+        /* Finding B1: gate on schema skew before any control-plane write can hit a raw Postgres 42703/42P01. The viewer never
+           migrates: that is the service's job. The probe fails open (null), so a healthy store is never falsely blocked. */
+        var storeRead = await dataService.ReadStoreSchemaVersionAsync(cancellationToken);
+        if (ViewerDataService.StoreIsBehind(storeRead, ViewerDataService.RequiredStoreSchemaVersion) && storeRead.Version is int version)
+        {
+            return $"The Darling store is at schema v{version}, but this viewer needs v{ViewerDataService.RequiredStoreSchemaVersion}. " +
+                "Update or restart the Darling service so it migrates the store, then reopen the viewer.";
+        }
+
+        /* The probe fails safe to read-only. The write surfaces gate on ViewerDataService.IsReadOnly, and the write paths
+           translate a live 42501 into a friendly message as a backstop. */
+        await dataService.DetectReadOnlyAsync(cancellationToken);
+        return null;
     }
 
     /// <summary>The explicit config path from the process arguments, by the shared <see cref="ViewerArgs"/> rule.</summary>
@@ -931,6 +987,7 @@ public partial class MainWindow : Window
                 _populatingRecoServers = true;
                 RecommendationsServerSelector.SelectedItem = match;
                 _populatingRecoServers = false;
+                LeaveRecommendationsServer();
             }
         }
 
@@ -1027,6 +1084,8 @@ public partial class MainWindow : Window
         if (MainTabs.SelectedItem is TabItem { Content: ViewerServerTab activated })
         {
             activated.ApplyServerClockToHelper();
+            /* #13806: a range can have been applied while the tab was hidden, and its load may wait behind another tab's. */
+            activated.ShowPickedChoice();
             /* #8549: the tab's first-open clock starts here, so a wait behind another tab's refresh counts in a slow first open's line. */
             activated.BeginFirstOpen();
         }
@@ -1038,6 +1097,10 @@ public partial class MainWindow : Window
         {
             FinOpsContent.BeginFirstOpen();
         }
+        else if (ReferenceEquals(MainTabs.SelectedItem, RecommendationsTab))
+        {
+            _recommendationsLeft = _recommendationsLoadStopped = false; // the refresh below loads the page
+        }
         else if (ReferenceEquals(MainTabs.SelectedItem, PerfCastTabItem))
         {
             /* #11075: the open's clock starts here, so a wait behind another tab's refresh counts in a slow open's line. */
@@ -1046,6 +1109,10 @@ public partial class MainWindow : Window
         else if (ReferenceEquals(MainTabs.SelectedItem, JobHistoryTabItem))
         {
             JobHistoryContent.BeginFirstOpen();
+        }
+        else if (ReferenceEquals(MainTabs.SelectedItem, AvailabilityGroupsTabItem))
+        {
+            AvailabilityGroupsContent.BeginFirstOpen();
         }
         else if (ReferenceEquals(MainTabs.SelectedItem, StoreHealthTabItem))
         {
@@ -1124,6 +1191,37 @@ public partial class MainWindow : Window
             TryFindResource(key) is System.Windows.Media.Brush ? key : "ForegroundMutedBrush");
     }
 
+    /// <summary>Stands in for the server list read in tests.</summary>
+    internal Func<Task<List<DarlingServer>>>? ReadServers { get; set; }
+
+    /// <summary>#13634: an answer that comes first is drawn, and an older one never replaces it.</summary>
+    private readonly ReloadOrder _serversOrder = new();
+
+    private readonly ReloadOrder _recommendationsOrder = new();
+
+    private readonly PickedServerLoads _recommendationsLoads = new();
+
+    /* #13998: the Recommendations page was left and no selection has asked for a load since. A load that was stopped or held back then is due on the return. */
+    private bool _recommendationsLeft;
+    private bool _recommendationsLoadStopped;
+
+    /* #13998: what "Generate now" has to say about the picked server, with its time. The next load that draws puts it before its own status, once. */
+    private string? _generateNowNote;
+
+    /// <summary>#13998: leaving the page stops its reads, so they hold no store connection while the next page loads. The return loads it again.</summary>
+    private void OnRecommendationsShownOrHidden()
+    {
+        _recommendationsLeft = !((UIElement)RecommendationsTab.Content).IsVisible;
+        if (_recommendationsLeft)
+        {
+            _recommendationsLoadStopped |= _recommendationsLoads.Leave();
+        }
+        else if (_recommendationsLoadStopped)
+        {
+            OnStoppedLoadDue();
+        }
+    }
+
     private async Task LoadServersAsync(bool preserveSelection = false)
     {
         if (_dataService is null)
@@ -1131,16 +1229,22 @@ public partial class MainWindow : Window
             return;
         }
 
+        var load = _serversOrder.Begin();
         try
         {
             /* The DESIRED-state managed set (config_monitored_servers), enriched with the observed
                collect.servers facts by the shared server_id, so a viewer add/remove/enable is reflected at
                once. Stamp the viewer's favorite pins (matched by server id) and sort favorites-first. */
-            var servers = ApplyFavoritesAndSort(await _dataService.GetManagedServersAsync());
+            var servers = ApplyFavoritesAndSort(await (ReadServers?.Invoke() ?? _dataService.GetManagedServersAsync()));
+            if (!_serversOrder.Show(load))
+            {
+                return;
+            }
 
             /* The read succeeded, so a message put up by an earlier failed reload no longer describes the store. */
             _serverListReadFailed = false;
-            if (_storeUnavailable)
+            var storeIsBack = _storeUnavailable;
+            if (storeIsBack)
             {
                 ClearStoreUnavailable();
             }
@@ -1150,7 +1254,7 @@ public partial class MainWindow : Window
             var previousSelection = (ServerList.SelectedItem as FleetServerRow)?.Server.ServerId;
             var previousRecoServer = (RecommendationsServerSelector.SelectedItem as DarlingServer)?.ServerId;
             _fleet.SetAll(servers);
-            RefreshRenamedServerTabs(servers);
+            RefreshChangedServerTabs(servers);
             ServerListKeyboard.Rebind(ServerList, _fleet.Visible);
             UpdateServerCountText();
 
@@ -1172,12 +1276,17 @@ public partial class MainWindow : Window
             RecommendationsServerSelector.SelectedItem = ViewerServerSetSync.PickerSelectionAfterReload(
                 servers, preserveSelection ? previousRecoServer : null, sidebarServerId);
             _populatingRecoServers = false;
+            var recommendationsMoved = (RecommendationsServerSelector.SelectedItem as DarlingServer)?.ServerId != previousRecoServer;
+            if (recommendationsMoved)
+            {
+                LeaveRecommendationsServer();
+            }
 
             /* The FinOps aggregate tab has its OWN server selector too; hand it the same list. It keeps or falls
                back the same way, and suppresses its selector's SelectionChanged during population (like the
                Recommendations selector above), so the first FinOps load comes from tab activation, not this
                call. */
-            FinOpsContent.SetServers(servers, sidebarServerId, keepSelection: preserveSelection);
+            var finOpsMoved = FinOpsContent.SetServers(servers, sidebarServerId, keepSelection: preserveSelection);
 
             var hasServers = servers.Count > 0;
             ServersHintText.Visibility = hasServers ? Visibility.Collapsed : Visibility.Visible;
@@ -1189,6 +1298,16 @@ public partial class MainWindow : Window
                 /* Selects the sidebar's server and loads the visible tab once, under the suppression guard, so
                    the restore does not move the two pickers populated above to the sidebar's server. */
                 RestoreSidebarSelection(sidebarRow);
+
+                /* With no sidebar row the restore loads nothing, so a FinOps or Recommendations tab on screen that moved to another server asks
+                   for its load here, and so does any tab when the store is back. */
+                if (sidebarRow is null
+                    && (storeIsBack
+                        || (finOpsMoved && ReferenceEquals(MainTabs.SelectedItem, FinOpsTab))
+                        || (recommendationsMoved && ReferenceEquals(MainTabs.SelectedItem, RecommendationsTab))))
+                {
+                    _ = RefreshVisibleAsync();
+                }
 
                 /* Fold the fleet tags into the sidebar (opt-in: no tags => the list stays flat). Done after
                    the selectors are populated and the initial selection is set, so the tag re-projection
@@ -1218,6 +1337,12 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            if (!_serversOrder.IsNewest(load))
+            {
+                ViewerLogger.Warn("MainWindow", "An older server list load failed: " + ex.Message);
+                return;
+            }
+
             _serverListReadFailed = true;
             ShowConnectionFailure($"Cannot read the Darling store: {ex.Message}");
         }
@@ -1252,6 +1377,15 @@ public partial class MainWindow : Window
         await _refreshLanes.RunLaneWithReplayAsync(() => MainTabs.SelectedItem is TabItem { Content: ViewerServerTab }, LoadVisibleTabAsync);
     }
 
+    /// <summary>#13891: the tab on screen is back from the tray and hiding it stopped its load.</summary>
+    private async void OnStoppedLoadDue()
+    {
+        if (!_storeUnavailable)
+        {
+            await RefreshVisibleAsync();
+        }
+    }
+
     /// <summary>Loads the tab on screen. <paramref name="replay"/> is true on a lane pass a trigger asked for while an earlier pass ran
     /// (<see cref="ViewerRefreshLanes"/>): the PerfCast tab starts no load then when the earlier pass's load already answered its picks
     /// (#11075).</summary>
@@ -1267,7 +1401,11 @@ public partial class MainWindow : Window
             {
                 case TabItem { Content: ViewerServerTab serverTab }:
                     /* The tab writes its own line, "<display name>: refreshed …" or its plain "did not load" line, through the writer wired in OpenServerTab. */
-                    await serverTab.RefreshActiveInnerTabAsync();
+                    if (!serverTab.OweWhileLeft())
+                    {
+                        await serverTab.RefreshActiveInnerTabAsync();
+                    }
+
                     break;
                 case TabItem tab when ReferenceEquals(tab, OverviewTab):
                     await LoadOverviewAsync();
@@ -1306,6 +1444,7 @@ public partial class MainWindow : Window
                     await PerfCastContent.RefreshAsync(replay);
                     break;
                 case TabItem tab when ReferenceEquals(tab, AvailabilityGroupsTabItem):
+                    AvailabilityGroupsContent.FirstOpenRefreshStarted();
                     await RefreshAvailabilityGroupsAsync();
                     break;
                 case TabItem tab when ReferenceEquals(tab, FinOpsTab):
@@ -1313,11 +1452,13 @@ public partial class MainWindow : Window
                        (by another client) is picked up here, keeping the current selection, or taking the
                        sidebar's server when the selected one is gone. */
                     FinOpsContent.FirstOpenRefreshStarted();
+                    var begunBefore = FinOpsContent.RefreshesBegun;
+                    var moved = false;
                     if (_dataService is not null)
                     {
                         try
                         {
-                            FinOpsContent.SetServers(
+                            moved = FinOpsContent.SetServers(
                                 ApplyFavoritesAndSort(await FinOpsContent.TrackFirstOpenRead("managed servers read", _dataService.GetManagedServersAsync())),
                                 (ServerList.SelectedItem as FleetServerRow)?.Server.ServerId);
                         }
@@ -1327,7 +1468,15 @@ public partial class MainWindow : Window
                             ViewerLogger.Warn("App", $"FinOps picker re-read failed: {ex.Message}");
                         }
                     }
-                    await FinOpsContent.RefreshActiveSubTabAsync();
+                    /* #13676: a pick made during the list read has its own load: a sidebar click asked for another pass of this lane, and the
+                       tab's picker has begun one. A load here would read that server twice. */
+                    /* #13891: a tab left during the list read loads on the return. */
+                    if (ReferenceEquals(MainTabs.SelectedItem, FinOpsTab) && !_refreshLanes.FleetPassRequested && (moved || FinOpsContent.RefreshesBegun == begunBefore)
+                        && !FinOpsContent.OweWhileLeft())
+                    {
+                        await FinOpsContent.RefreshActiveSubTabAsync();
+                    }
+
                     break;
             }
         }
@@ -1367,6 +1516,7 @@ public partial class MainWindow : Window
         var serverTab = new ViewerServerTab(_dataService, server, _preferences, _serverStore);
         serverTab.ApplyTimeRangeRequested += OnApplyTimeRangeToAllRequested;
         serverTab.DisplayModeChanged += OnDisplayModeChanged;
+        serverTab.StoppedLoadDue += OnStoppedLoadDue;
 
         var tabItem = new TabItem
         {
@@ -1384,17 +1534,17 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// After a reload, gives every open server tab whose display name changed (#7212) the new name: the header text and the
-    /// tab's server record. A tab for a server the reload no longer lists is left as it is (a removed server's tab stays open).
+    /// After a reload, gives every open server tab whose display name (#7212) or engine (#13530) changed the new record and the
+    /// header text. A tab for a server the reload no longer lists is left as it is (a removed server's tab stays open).
     /// </summary>
-    private void RefreshRenamedServerTabs(IReadOnlyList<DarlingServer> servers)
+    private void RefreshChangedServerTabs(IReadOnlyList<DarlingServer> servers)
     {
         var open = _openServerTabs.Values
             .Select(tab => tab.Content as ViewerServerTab)
             .OfType<ViewerServerTab>()
             .ToDictionary(serverTab => serverTab.Server.ServerId);
 
-        foreach (var renamed in ViewerServerSetSync.RenamedForOpenTabs(open.Values.Select(serverTab => serverTab.Server), servers))
+        foreach (var renamed in ViewerServerSetSync.ChangedForOpenTabs(open.Values.Select(serverTab => serverTab.Server), servers))
         {
             open[renamed.ServerId].UpdateServer(renamed);
 
@@ -1572,7 +1722,7 @@ public partial class MainWindow : Window
 
     /// <summary>Re-sorts the Overview tiles when the header selector changes and persists the choice to
     /// ViewerAppSettings (mirroring <see cref="OnDisplayModeChanged"/>'s load/set/save). Maps the two fixed
-    /// selector positions EXPLICITLY (index 1 = Name, else CPU%) so a transient -1 during seeding is never
+    /// selector positions EXPLICITLY (1 = CPU%, 2 = Name, else Severity) so a transient -1 during seeding is never
     /// treated as an undefined enum. Re-sorts the already-bound list directly — no store round-trip.</summary>
     private void OverviewSortSelector_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -1581,9 +1731,12 @@ public partial class MainWindow : Window
             return;
         }
 
-        _overviewSortMode = OverviewSortSelector.SelectedIndex == 1
-            ? ServerOverviewSortMode.Name
-            : ServerOverviewSortMode.Cpu;
+        _overviewSortMode = OverviewSortSelector.SelectedIndex switch
+        {
+            1 => ServerOverviewSortMode.Cpu,
+            2 => ServerOverviewSortMode.Name,
+            _ => ServerOverviewSortMode.Severity,
+        };
 
         var settings = _appSettingsStore.Load();
         settings.OverviewSortMode = ServerOverviewSort.ToToken(_overviewSortMode);
@@ -1596,21 +1749,19 @@ public partial class MainWindow : Window
            a subset, and sorting that would quietly discard every card the filter is hiding. */
         _overviewCards = ServerOverviewSort.Order(
             _overviewCards, _overviewSortMode,
-            s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId);
+            s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId, OverviewSeverityRank, s => s.HasAdvisoryTile);
         ApplyOverviewCardFilter();
     }
+
+    /// <summary>Severity sort rank, 0 = worst: the band the Needs attention list uses (offline, critical, warning, healthy).</summary>
+    private static int OverviewSeverityRank(ServerSummaryItem s) => (int)FleetHealthBand.Offline - (int)FleetRollup.ClassifyBand(s);
 
     /// <summary>Attaches each server's tags as coloured pills to its Overview summary, joining the loaded tag
     /// list (<c>_tags</c> / <c>_serverTagIds</c>) — the summary carries no tag query of its own. The pills come
     /// from <see cref="OverviewCardView.TagPills"/>: ordered by tag name so a card is stable, each carrying the
-    /// names of the tags above it for the search (#7984). No tags anywhere → every card keeps its empty default.</summary>
+    /// names of the tags above it for the search (#7984). A server with no tags gets none, so the pill of a tag that was taken away goes.</summary>
     private void StampTagPills(IReadOnlyList<ServerSummaryItem> summaries)
     {
-        if (_tags.Count == 0 || _serverTagIds.Count == 0)
-        {
-            return;
-        }
-
         foreach (var summary in summaries)
         {
             summary.TagPills = _serverTagIds.TryGetValue(summary.ServerId, out var tagIds) && tagIds.Count > 0
@@ -1631,6 +1782,7 @@ public partial class MainWindow : Window
         }
 
         StampTagPills(_overviewCards);
+        _overviewCards.ForEach(card => card.NotifyStamped());
         ApplyOverviewCardFilter();
     }
 
@@ -1679,11 +1831,13 @@ public partial class MainWindow : Window
         if (progressive)
         {
             _overviewRegisteredCount = 0;
+            _overviewPanel = null;
         }
 
         /* The registry's facts and the freshness band on a card, however it was read (the fleet read and the per-server one stamp the same way). */
-        void StampCard(ServerSummaryItem summary, DarlingServer server, BlockingBandThresholds blockingTiers)
+        void StampCard(ServerSummaryItem summary, DarlingServer server, DeadlockRateThresholds deadlockTiers, BlockingBandThresholds blockingTiers)
         {
+            summary.DeadlockRateThresholds = deadlockTiers;
             summary.BlockingBandThresholds = blockingTiers;
             summary.ServerName = server.ServerName;
             /* #3029: the engine discriminator comes from the REGISTRY row, which already carries it
@@ -1700,6 +1854,8 @@ public partial class MainWindow : Window
             /* #12299: and the Azure half, so an Azure Monitor reading is named for its source and a server with no resource id says so. */
             summary.IsAzurePostgres = server.IsAzurePostgres;
             summary.HasAzureResourceId = server.HasAzureResourceId;
+            summary.IsGooglePostgres = server.IsGooglePostgres;
+            summary.HasGoogleResourceName = server.HasGoogleResourceName;
             /* #3967: and the registration, for the same reason — it is a registry fact, and it is what
                tells a server whose history retention has dropped (Offline) from one that has never
                collected. The sidebar dot reads the same field off the same row. */
@@ -1713,22 +1869,26 @@ public partial class MainWindow : Window
             summary.ApplyFreshness(nowUtc);
         }
 
+        var timer = progressive ? _overviewFirstOpen.Take() : null;
         /* #12948: one read for the page. It never throws but for a cancel, and every path that builds a card stamps from it. */
-        var cardsWatched = service.ReadCardsWatchedAsync(
-            list.Select(s => s.ServerId).ToList(), list.Where(s => s.IsPostgres).Select(s => s.ServerId).ToHashSet(), nowUtc);
+        var cardsWatched = ViewerDataService.BookFleetPartAsync(timer, "cards watched", service.ReadCardsWatchedAsync(
+            list.Select(s => s.ServerId).ToList(), list.Where(s => s.IsPostgres).Select(s => s.ServerId).ToHashSet(), nowUtc));
         var reads = new FleetOverviewLoad.Reads(
             () => service.GetDeadlockRateThresholdsAsync(),
             () => service.GetBlockingBandThresholdsAsync(),
             /* #11968: every card from one fleet read, not one summary read per server. The facts that read leaves off come from Extras, each read for the whole fleet beside it. */
-            async (fleetServers, deadlockTiers, blockingTiers) =>
+            async (fleetServers, deadlockRead, blockingRead) =>
             {
-                var read = await service.GetServerSummariesAsync(fleetServers, nowUtc, deadlockTiers);
+                /* #13938: the statements start beside the tier reads, and the tiers are stamped on the cards here. */
+                var read = await service.GetServerSummariesAsync(fleetServers, nowUtc, null, timer, default);
+                var deadlockTiers = await deadlockRead;
+                var blockingTiers = await blockingRead;
                 var stampWatched = await cardsWatched;
                 foreach (var server in fleetServers)
                 {
                     if (read.Cards.TryGetValue(server.ServerId, out var card))
                     {
-                        StampCard(card, server, blockingTiers);
+                        StampCard(card, server, deadlockTiers, blockingTiers);
                         stampWatched(card);
                     }
                 }
@@ -1736,17 +1896,34 @@ public partial class MainWindow : Window
                 return new FleetOverviewLoad.FleetCards(read.Cards, read.Whole);
             },
             [
-                new FleetOverviewLoad.ExtrasPart("extras identity capacity", ids => service.ReadIdentityCapacityExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc)),
-                new FleetOverviewLoad.ExtrasPart("extras database states", ids => service.ReadDatabaseStatesExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc)),
-                new FleetOverviewLoad.ExtrasPart("extras pg instance", ids => service.ReadPgInstanceExtraAsync(ids.Where(s => s.IsPostgres).Select(s => s.ServerId).ToList(), nowUtc)),
-                new FleetOverviewLoad.ExtrasPart("extras pg capacity", ids => service.ReadPgCapacityExtraAsync(ids.Where(s => s.IsPostgres).Select(s => s.ServerId).ToList(), nowUtc)),
-                new FleetOverviewLoad.ExtrasPart("extras agent alerts", ids => service.ReadAgentAlertGapsExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc)),
-                new FleetOverviewLoad.ExtrasPart("extras database protection", ids => service.ReadDatabaseProtectionExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc)),
+                new FleetOverviewLoad.ExtrasPart("extras identity capacity", ids => service.ReadIdentityCapacityExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc),
+                    card => card.IdentityCapacity = null, "identity capacity"),
+                new FleetOverviewLoad.ExtrasPart("extras database states", ids => service.ReadDatabaseStatesExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc),
+                    card => card.DatabaseStates = null, "database states"),
+                /* A fleet with no PostgreSQL server has neither part to read, or to name as still loading. */
+                .. list.Any(s => s.IsPostgres)
+                    ? new[]
+                    {
+                        new FleetOverviewLoad.ExtrasPart("extras pg instance", ids => service.ReadPgInstanceExtraAsync(ids.Where(s => s.IsPostgres).Select(s => s.ServerId).ToList(), nowUtc),
+                            card => card.PgInstance = null, "PostgreSQL instance readings"),
+                        new FleetOverviewLoad.ExtrasPart("extras pg capacity", ids => service.ReadPgCapacityExtraAsync(ids.Where(s => s.IsPostgres).Select(s => s.ServerId).ToList(), nowUtc),
+                            card => card.PgCapacity = null, "PostgreSQL capacity"),
+                    }
+                    : [],
+                new FleetOverviewLoad.ExtrasPart("extras agent alerts", ids => service.ReadAgentAlertGapsExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc),
+                    card => card.AgentAlertGaps = [], "agent alerts"),
+                new FleetOverviewLoad.ExtrasPart("extras database protection", ids => service.ReadDatabaseProtectionExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc),
+                    card =>
+                    {
+                        card.DatabaseProtectionChipValue = null;
+                        card.DatabaseProtectionOverdueCount = 0;
+                        card.DatabaseProtectionChipDetail = null;
+                    }, "database protection"),
             ],
             async (server, deadlockTiers, blockingTiers) =>
             {
                 var summary = await service.GetServerSummaryAsync(server.ServerId, server.DisplayName, deadlockTiers);
-                StampCard(summary, server, blockingTiers);
+                StampCard(summary, server, deadlockTiers, blockingTiers);
                 (await cardsWatched)(summary);
                 return summary;
             },
@@ -1759,19 +1936,9 @@ public partial class MainWindow : Window
             PaintOverviewProgress,
             built =>
             {
-                _overviewPaintPending = false;
-                StampTagPills(built);
-
-                var cards = ServerOverviewSort.Order(
-                    built,
-                    _overviewSortMode,
-                    s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId);
-
-                /* The full set is the authority; the grid shows whatever the needs-attention filter leaves of it. A
-                   refresh must not silently drop the filter, so this re-applies it rather than binding `cards` directly. */
-                _overviewCards = cards;
-                OverviewLoadingText.Visibility = Visibility.Collapsed;
-                ApplyOverviewCardFilter();
+                /* A first load knows its count when the totals land. A reload has it now, and a count from before a server was disabled would name a missing one. */
+                if (!progressive) _overviewRegisteredCount = list.Count;
+                ShowOverviewCards(built);
             },
             totals =>
             {
@@ -1787,13 +1954,15 @@ public partial class MainWindow : Window
                    the Overview's total wobble against the stable sidebar count. The two counts differ on purpose: the
                    sidebar's "Servers: N" counts every registered server, disabled ones included, so they can be re-enabled
                    from the list, while this counts the enabled servers the Overview reads, and the roll-up's text says so. */
-                _overviewTotals = totals;
-                _overviewRegisteredCount = list.Count;
-                ApplyFleetRollup(OverviewCardView.BuildRollup(_overviewCards, totals, list.Count, OverviewSearchBox?.Text));
+                ShowOverviewTotals(totals, list.Count);
             },
-            progressive ? _overviewFirstOpen.Take() : null,
+            timer,
             OverviewSlowLoadSink,
-            Dispatcher);
+            Dispatcher,
+            service.OverviewFacts,
+            parts => _overviewStillReading = FleetOverviewLoadingText.StillReading(parts),
+            parts => _overviewNotRead = FleetOverviewLoadingText.NotRead(parts),
+            OverviewItemsControl.UpdateLayout);
 
         SetTabStatus(OverviewTab, $"overview: refreshed {ViewerTimeHelper.RefreshedStamp()}");
     }
@@ -1802,7 +1971,7 @@ public partial class MainWindow : Window
     /// Renders the fleet roll-up above the Overview cards: sets the container's DataContext and swaps the "Needs Attention" ranking against the all-clear
     /// line. The container shows only when there are enabled servers to roll up (#7354).
     /// </summary>
-    private void ApplyFleetRollup(FleetRollup rollup)
+    private void ApplyFleetRollup(FleetRollup rollup, string stillReadingText, string notReadText)
     {
         FleetRollupContainer.DataContext = rollup;
         /* #7354: gated on the enabled fleet, not the servers the search left, so a search that matches
@@ -1815,8 +1984,40 @@ public partial class MainWindow : Window
         /* #2753 review: the all-clear line must not claim "All N healthy" while some of those N have no
            summary this cycle at all (IsAllClear, not HasProblems, is the gate) — and that gap gets its own
            line rather than being silently absorbed into either the healthy or the all-clear text. */
-        FleetUnknownStatusText.Visibility = rollup.UnknownCount > 0 ? Visibility.Visible : Visibility.Collapsed;
-        FleetAllHealthyText.Visibility = OverviewCardView.ShowsAllClear(rollup) ? Visibility.Visible : Visibility.Collapsed;
+        var stillReading = stillReadingText.Length > 0;
+        FleetStillReadingText.Text = stillReadingText;
+        FleetStillReadingText.Visibility = stillReading ? Visibility.Visible : Visibility.Collapsed;
+        var notRead = notReadText.Length > 0;
+        FleetNotReadText.Text = notReadText;
+        FleetNotReadText.Visibility = notRead ? Visibility.Visible : Visibility.Collapsed;
+        FleetUnknownStatusText.Visibility = rollup.UnreportedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        FleetAllHealthyText.Visibility = OverviewCardView.ShowsAllClear(rollup, stillReading, notRead) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Shows the cards a load has read, sorted, through the filter and the search that are on.</summary>
+    internal void ShowOverviewCards(List<ServerSummaryItem> built)
+    {
+        _overviewPaintPending = false;
+        StampTagPills(built);
+
+        /* The full set is the authority; the grid shows whatever the needs-attention filter leaves of it. A
+           refresh must not silently drop the filter, so this re-applies it. */
+        _overviewCards = ServerOverviewSort.Order(
+            built,
+            _overviewSortMode,
+            s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId, OverviewSeverityRank, s => s.HasAdvisoryTile);
+        OverviewLoadingText.Visibility = Visibility.Collapsed;
+        ApplyOverviewCardFilter();
+    }
+
+    /// <summary>Shows a load's fleet totals (null when their read failed) in the panel, with the cards that load has shown.</summary>
+    internal void ShowOverviewTotals(FleetTotals? totals, int registeredCount)
+    {
+        _overviewRegisteredCount = registeredCount;
+        _overviewPanel = new OverviewPanel(_overviewCards, totals, registeredCount, _overviewStillReading, _overviewNotRead);
+        ApplyOverviewPanel();
+        /* The first load knows the enabled count only here, and the line needs it to see that a server has no card. */
+        ApplyOverviewAttentionCount(OverviewItemsControl.Items.Count);
     }
 
     /// <summary>#11954: shows the cards the first load has so far. The first set (all placeholders) paints at once; each filled card after that
@@ -1863,33 +2064,42 @@ public partial class MainWindow : Window
     {
         _overviewCards = new List<ServerSummaryItem>();
         _overviewPaintPending = false;
-        _overviewTotals = null;
+        _overviewPanel = null;
         _overviewRegisteredCount = 0;
+        _overviewStillReading = string.Empty;
+        _overviewNotRead = string.Empty;
         OverviewLoadingText.Visibility = Visibility.Collapsed;
-        OverviewItemsControl.ItemsSource = null;
+        _overviewShown.Clear();
         FleetRollupContainer.Visibility = Visibility.Collapsed;
         ApplyOverviewAttentionCount(shown: 0);
     }
 
     /// <summary>
-    /// Projects <see cref="_overviewCards"/> onto the grid through the needs-attention filter (#2424), the one place ItemsSource is set for a populated
-    /// Overview. The predicate is <see cref="FleetRollup.NeedsAttention"/>, so the grid holds exactly the servers the "+N more" counted. The search box
+    /// Projects <see cref="_overviewCards"/> onto the grid through the needs-attention filter (#2424), the one place the bound list is filled.
+    /// The predicate is <see cref="FleetRollup.NeedsAttention"/>, so the grid holds exactly the servers the "+N more" counted. The search box
     /// narrows the same projection (#5352, <see cref="OverviewCardView.Project"/>).
     /// </summary>
     private void ApplyOverviewCardFilter()
     {
         var shown = OverviewCardView.Project(_overviewCards, _overviewAttentionOnly, OverviewSearchBox?.Text);
 
-        OverviewItemsControl.ItemsSource = shown;
+        KeyedList.Apply(_overviewShown, shown, card => card.ServerId);
         ApplyOverviewAttentionCount(shown.Count);
+        ApplyOverviewPanel();
+    }
 
-        /* D9: the roll-up above the grid (Needs Attention rows, band counts, "Monitoring N enabled servers") follows the
-           search too, so it never counts servers the grid just hid. Before the first refresh there is no fleet to
-           rebuild from; the refresh sets the count. The totals stay null when their read failed: the roll-up renders
-           that as unavailable, or as the matched cards' own sums while a search narrows it. */
-        if (_overviewRegisteredCount > 0)
+    /// <summary>Builds the fleet panel above the grid. A search sums the shown cards it matches, so the panel never counts a server the grid hid.
+    /// Without one it shows <see cref="_overviewPanel"/>, which stays on the load before until the totals of the shown cards land (#14125).</summary>
+    private void ApplyOverviewPanel()
+    {
+        var search = OverviewSearchBox?.Text;
+        var panel = ServerOverviewFilter.Normalize(search) is null
+            ? _overviewPanel
+            : new OverviewPanel(_overviewCards, null, _overviewRegisteredCount, _overviewStillReading, _overviewNotRead);
+        if (panel is { RegisteredCount: > 0 })
         {
-            ApplyFleetRollup(OverviewCardView.BuildRollup(_overviewCards, _overviewTotals, _overviewRegisteredCount, OverviewSearchBox?.Text));
+            ApplyFleetRollup(
+                OverviewCardView.BuildRollup(panel.Cards, panel.Totals, panel.RegisteredCount, search), panel.StillReading, panel.NotRead);
         }
     }
 
@@ -1904,15 +2114,18 @@ public partial class MainWindow : Window
     private void ApplyOverviewAttentionCount(int shown)
     {
         var search = OverviewSearchBox?.Text;
-        var text = OverviewCardView.CountText(_overviewCards, shown, _overviewAttentionOnly, search);
+        var stillReading = _overviewStillReading.Length > 0;
+        var notRead = OverviewCardView.NotAllRead(_overviewNotRead.Length > 0, _overviewCards.Count, _overviewRegisteredCount);
+        var text = OverviewCardView.CountText(_overviewCards, shown, _overviewAttentionOnly, search, stillReading, notRead);
         if (text is not null)
         {
             OverviewAttentionCountText.Text = text;
             /* A search's own sentence ("No server matches the search.") is neither a count of problems nor an
-               all-clear, so it is neutral; the attention sentences keep their colour-follows-the-sentence rule. */
+               all-clear, so it is neutral, as is an empty grid whose facts are still being read or could not be. The attention sentences
+               keep their colour-follows-the-sentence rule. */
             OverviewAttentionCountText.SetResourceReference(
                 ForegroundProperty,
-                OverviewCardView.IsSearchLine(shown, _overviewAttentionOnly, search, _overviewCards.Count)
+                OverviewCardView.IsSearchLine(shown, _overviewAttentionOnly, search, _overviewCards.Count) || ((stillReading || notRead) && shown == 0)
                     ? "ForegroundMutedBrush"
                     : shown > 0 ? "WarningBrush" : "SuccessBrush");
             OverviewAttentionCountText.Visibility = Visibility.Visible;
@@ -2019,6 +2232,7 @@ public partial class MainWindow : Window
 
     // ── Recommendations tab (advise-only cards; own server selector, tab-activation refresh) ─────
 
+
     /// <summary>
     /// Reads the latest analysis findings and the per-server analysis-state marker (V19) for the Recommendations tab's server and renders advise-only,
     /// incident-grouped cards. The marker separates the zero-finding cases: "still collecting" (the engine skipped for its 24h data-span gate),
@@ -2027,6 +2241,23 @@ public partial class MainWindow : Window
     private async Task LoadRecommendationsAsync()
     {
         if (_dataService is null)
+        {
+            return;
+        }
+
+        var load = _recommendationsOrder.Begin();
+        if (_recommendationsLoads.Leaving is { } leaving)
+        {
+            await leaving;
+            /* A pick or a load that came during this wait has its own load. */
+            if (!_recommendationsOrder.IsNewest(load))
+            {
+                return;
+            }
+        }
+
+        _recommendationsLoadStopped = _recommendationsLeft;
+        if (_recommendationsLeft)
         {
             return;
         }
@@ -2040,40 +2271,84 @@ public partial class MainWindow : Window
         }
 
         ApplyRecommendationsViewModel(RecommendationsViewModel.Loading());
+        await _recommendationsLoads.RunAsync(async left =>
+        {
+            try
+            {
+                await LoadRecommendationsAsync(_dataService, server, load, left);
+            }
+            catch (Exception) when (left.IsCancellationRequested)
+            {
+                /* The driver can report the cancel as a failure of its own. The load that follows, of a picked server or of the return, owns the tab. */
+            }
+            catch (Exception ex) when (!_recommendationsOrder.IsNewest(load))
+            {
+                /* The newer load owns the page and the status bar (#13998). */
+                ViewerLogger.Warn("Recommendations", $"an older read failed for {server.DisplayName}: {ex.Message}");
+            }
+            catch (Exception)
+            {
+                /* The caller reports the failure. The page must not go on saying that it is loading (#13998). */
+                ApplyRecommendationsViewModel(RecommendationsViewModel.Failed());
+                throw;
+            }
+        });
+    }
 
-        var rows = await _dataService.GetLatestFindingsAsync(server.ServerId);
+    /// <param name="store">The store to read.</param>
+    /// <param name="server">The server picked when the load began.</param>
+    /// <param name="load">The load's number in <see cref="_recommendationsOrder"/>.</param>
+    /// <param name="left">Cancelled when another server is picked (#13688) or the page is left (#13998). Every read takes it.</param>
+    private async Task LoadRecommendationsAsync(ViewerDataService store, DarlingServer server, int load, System.Threading.CancellationToken left)
+    {
+        var rows = await store.GetLatestFindingsAsync(server.ServerId, left);
 
         /* Read the per-server analysis-state marker (V19) the Darling service persists after each pass, so
            a zero-finding read on a young deployment renders "still collecting" (the engine skipped for its
            24h data-span gate) instead of a false all-clear, and a window-empty pass (#3524/#3551 — the
-           marker's false-with-a-message shape) renders "collection appears broken". The marker only decides
-           the ZERO-finding case; a server with findings shows them regardless. Null (no pass
+           marker's false-with-a-message shape) renders "collection appears broken". The marker ends stored
+           findings only when it is a later quiet pass (#13771); any other server with findings shows them. Null (no pass
            has finished), a failed read (#12948) and a pass over hours nothing watched (#13021) are no all-clear. */
-        var analysisState = await _dataService.GetAnalysisStateAsync(server.ServerId);
+        var analysisState = await store.GetAnalysisStateAsync(server.ServerId, left);
+        (rows, var analyzedUtc) = RecommendationsViewModel.CurrentFindings(rows, analysisState);
 
         /* #4766: the Ask-AI prompt names each finding's window in the SELECTED server's local time, so the cards
            take that server's own clock (its time zone where SQL Server reported one, else its offset), from the
            per-server source the viewer's other reads use, and convert each end of the window at its own instant.
            This used to be the viewer machine's offset in force now, added to every window: another zone's clock
            for a server elsewhere, and an hour off for a finding from before a daylight saving change. A server
-           with no collected clock yet gets the machine's offset, which is what Server mode shows for it, not UTC. */
-        var serverClock = ViewerTimeHelper.ClockForServerOrMachine(
-            await _dataService.GetServerClocksAsync(server.ServerId, System.Threading.CancellationToken.None),
-            server.ServerId, TimeZoneInfo.Local, DateTime.UtcNow);
+           with no collected clock yet gets the machine's offset, which is what Server mode shows for it, not UTC. So does one whose clock read failed (#13688). */
+        var clocks = new Dictionary<int, PerformanceMonitor.Analysis.Baselines.ServerClock>();
+        try
+        {
+            clocks = await store.GetServerClocksAsync(server.ServerId, left);
+        }
+        catch (Exception ex) when (!left.IsCancellationRequested)
+        {
+            ViewerLogger.Warn("Recommendations", $"server clock read failed for {server.DisplayName}: {ex.Message}");
+        }
+
+        var serverClock = ViewerTimeHelper.ClockForServerOrMachine(clocks, server.ServerId, TimeZoneInfo.Local, DateTime.UtcNow);
 
         var unwatchedNote = rows.Count == 0 && analysisState is { ReadFailed: false, InsufficientData: false, WindowEmpty: false }
-            ? await _dataService.UnwatchedAnalysisNoteAsync(server.ServerId, server.IsPostgres, analysisState,
-                at => ViewerTimeHelper.FormatForDisplay(at, ViewerTimeHelper.DisplayZoneFor(ViewerTimeHelper.CurrentDisplayMode, serverClock), "yyyy-MM-dd HH:mm"))
+            ? await store.UnwatchedAnalysisNoteAsync(server.ServerId, server.IsPostgres, analysisState,
+                at => ViewerTimeHelper.FormatForDisplay(at, ViewerTimeHelper.DisplayZoneFor(ViewerTimeHelper.CurrentDisplayMode, serverClock), "yyyy-MM-dd HH:mm"), left)
             : null;
 
         /* #5558: the shared note when this server's node holds a secondary availability group copy of any database. */
-        var replicaNote = await _dataService.GetSecondaryReplicaNoteAsync(server.ServerId);
+        var replicaNote = await store.GetSecondaryReplicaNoteAsync(server.ServerId, left);
 
         /* The store's forcing and automatic-plan-correction state for the force-plan targets these findings carry: a
            card gives no force statement for a plan the store blocks. A failed read does not fail the tab; the states
            are then null and the reason opens each force-plan card's copy-paste text. */
         var (forcePlanStates, forcePlanStateUnavailableReason) =
-            await _dataService.GetForcePlanTargetStatesAsync(server.ServerId, rows);
+            await store.GetForcePlanTargetStatesAsync(server.ServerId, rows, left);
+
+        /* #13634: "Generate now" loads beside the tab's own refresh, and a pick makes every running load out of date. */
+        if (!_recommendationsOrder.IsNewest(load))
+        {
+            return;
+        }
 
         ApplyRecommendationsViewModel(
             RecommendationsViewModel.FromFindings(
@@ -2088,21 +2363,46 @@ public partial class MainWindow : Window
                 routingLens: _recommendationsRoutingLens,
                 noPassYet: analysisState is null,
                 stateReadFailed: analysisState?.ReadFailed == true,
-                unwatchedNote: unwatchedNote).WithReplicaNote(replicaNote));
+                unwatchedNote: unwatchedNote).WithReplicaNote(RecommendationsViewModel.NoteAboveCards(rows, analysisState, replicaNote)));
 
         /* #4766: the status line's time and the zone named after it both come from the selected server's clock in
            the display mode now in force. It used to end in a fixed "(local)" on a time that follows the display
            mode, so it was wrong in Server and UTC modes; and its time went through the process-wide clock the
            last server tab set, which may be another server's. */
-        RecommendationsStatusText.Text = rows.Count > 0
-            ? RecommendationsViewModel.FormatLastAnalyzed(
-                rows[0].Finding.AnalysisTime, ViewerTimeHelper.CurrentDisplayMode)
+        RecommendationsStatusText.Text = analyzedUtc is { } analyzed
+            ? RecommendationsViewModel.FormatLastAnalyzed(analyzed, ViewerTimeHelper.CurrentDisplayMode)
             : string.Empty;
         /* #6135: an offline server's findings are the last it collected; say so beside the time they came from. */
         RecommendationsStatusText.Text = RecommendationsViewModel.WithOfflineNote(
             RecommendationsStatusText.Text, server.CardStatus == ServerCollectionStatus.Offline);
+        if (_generateNowNote is { } note)
+        {
+            RecommendationsStatusText.Text = $"{note} {RecommendationsStatusText.Text}".TrimEnd();
+            _generateNowNote = null;
+        }
+
         SetTabStatus(RecommendationsTab, $"{server.DisplayName}: refreshed {ViewerTimeHelper.RefreshedStamp()}");
     }
+
+    /// <summary>
+    /// The picker moved to another server (#13688), so the running loads are cancelled and can no longer draw, and nothing of the server before
+    /// stays on the tab. The caller starts the new server's load when the tab is on screen. Off screen, opening the tab does.
+    /// </summary>
+    private void LeaveRecommendationsServer()
+    {
+        _recommendationsOrder.Begin();
+        _recommendationsLoads.Leave();
+        _generateNowNote = null;
+        ApplyRecommendationsViewModel(RecommendationsServerSelector.SelectedItem is DarlingServer
+            ? RecommendationsViewModel.Loading()
+            : RecommendationsViewModel.FromFindings(Array.Empty<ViewerFindingRow>(), string.Empty));
+        RecommendationsSectionsList.ItemsSource = null;
+        RecommendationsStatusText.Text = string.Empty;
+        SetTabStatus(RecommendationsTab, string.Empty);
+    }
+
+    private bool RecommendationsShows(DarlingServer server) =>
+        (RecommendationsServerSelector.SelectedItem as DarlingServer)?.ServerId == server.ServerId;
 
     /// <summary>Swaps the visible content region to match the view-model's state (mirrors Lite's ApplyViewModel).</summary>
     private void ApplyRecommendationsViewModel(RecommendationsViewModel vm)
@@ -2138,7 +2438,7 @@ public partial class MainWindow : Window
                 RecommendationsScroll.Visibility = Visibility.Collapsed;
                 RecommendationsEmptyText.Visibility = Visibility.Collapsed;
                 RecommendationsInsufficientText.Visibility = Visibility.Collapsed;
-                RecommendationsWindowEmptyText.Text = vm.WindowEmptyMessage;
+                PerformanceMonitor.Ui.EmptyState.SetMessage(RecommendationsWindowEmptyText, vm.WindowEmptyMessage);
                 RecommendationsWindowEmptyText.Visibility = Visibility.Visible;
                 break;
 
@@ -2172,6 +2472,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        LeaveRecommendationsServer();
         await RefreshVisibleAsync();
     }
 
@@ -2180,7 +2481,8 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// "Generate now": asks the Darling service for an immediate analysis pass through <c>analyze_now</c>, then refreshes the cards. Disabled on a
-    /// read-only seat. A timeout surfaces a "still running" note.
+    /// read-only seat. A timeout surfaces a "still running" note. Once another server is picked the pass goes on, and its end writes nothing on the
+    /// tab (#13688). A note that comes while the page is left waits for the load of the return (#13998).
     /// </summary>
     private async void RecommendationsGenerateNow_Click(object sender, RoutedEventArgs e)
     {
@@ -2195,20 +2497,37 @@ public partial class MainWindow : Window
         }
 
         ApplyGenerateNowState(analyzing: true);
+        _generateNowNote = null;
         RecommendationsStatusText.Text = $"Analyzing {server.DisplayName}...";
         try
         {
             var result = await _dataService.RequestAnalyzeNowAsync(server.ServerId);
+            string? note = null;
             if (result is null)
             {
-                RecommendationsStatusText.Text = "Analysis is still running: refresh in a moment.";
+                note = $"Generate now at {ViewerTimeHelper.RefreshedStamp()}: the analysis was still running. Refresh for its result.";
             }
             else if (result.Status != ViewerDataService.StatusSucceeded)
             {
-                RecommendationsStatusText.Text = $"Analysis did not complete: {result.ResultStatus}";
+                note = $"Generate now at {ViewerTimeHelper.RefreshedStamp()}: the analysis did not complete: {result.ResultStatus}.";
+                ViewerLogger.Warn("Recommendations", $"{server.DisplayName}: {note}");
             }
 
-            await LoadRecommendationsAsync();
+            if (RecommendationsShows(server))
+            {
+                _generateNowNote = note;
+                RecommendationsStatusText.Text = note ?? string.Empty; // stays when the load fails
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    await LoadRecommendationsAsync();
+                }
+                catch (Exception ex)
+                {
+                    /* The analysis has its result. Only the read of the cards failed (#13998). */
+                    SetTabStatus(RecommendationsTab, ViewerRefreshFailure.Report(FailedTabName(RecommendationsTab), null, clock.ElapsedMilliseconds, ex));
+                }
+            }
         }
         catch (ViewerReadOnlyException ex)
         {
@@ -2220,7 +2539,13 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            RecommendationsStatusText.Text = $"Generate now failed: {ex.Message}";
+            ViewerLogger.Warn("Recommendations", $"Generate now failed for {server.DisplayName}: {ex.Message}");
+            if (RecommendationsShows(server))
+            {
+                RecommendationsStatusText.Text = $"Generate now at {ViewerTimeHelper.RefreshedStamp()} failed: {ex.Message}";
+                _generateNowNote = _recommendationsLeft ? RecommendationsStatusText.Text : null;
+                _recommendationsLoadStopped |= _recommendationsLeft; // the return loads the page and shows the note
+            }
         }
         finally
         {
@@ -2332,7 +2657,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            RecommendationsStatusText.Text = $"Open in Active Queries failed: {ex.Message}";
+            RecommendationsStatusText.Text = $"Open in Active Queries failed for {server.DisplayName}: {ex.Message}";
         }
     }
 
@@ -2514,6 +2839,7 @@ public partial class MainWindow : Window
     {
         MessageText.Text = message;
         MessageDetailsText.Text = details ?? "";
+        MessageRetryText.Visibility = Visibility.Collapsed;
         MessageDetailsPanel.Visibility = string.IsNullOrWhiteSpace(details) ? Visibility.Collapsed : Visibility.Visible;
         _storeUnavailable = true;
         ApplyStoreUnavailableShell();
@@ -2564,7 +2890,7 @@ public partial class MainWindow : Window
         foreach (UIElement entry in new UIElement[]
                  {
                      AddServerSidebarButton, AddMultipleServersSidebarButton, ManageServersSidebarButton,
-                     ManageTagsSidebarButton, WebAccessGroupsSidebarButton, AdvancedWebAccessCheckBox, ImportSettingsSidebarButton, SettingsSidebarButton,
+                     ManageTagsSidebarButton, ManageQueryTagsSidebarButton, WebAccessGroupsSidebarButton, McpTokensSidebarButton, AdvancedWebAccessCheckBox, ImportSettingsSidebarButton, SettingsSidebarButton,
                      ServerSearchRow, ServerList,
                  })
         {
@@ -2580,7 +2906,9 @@ public partial class MainWindow : Window
     {
         ViewerLogger.Error(ViewerConfigDiagnostics.LogSource, message);
         ViewerLogger.Flush();
-        ShowMessage(message, _connectionDiagnostics);
+
+        /* While the page is already up, its details box can hold a self-test report below the configuration block. Keep it. */
+        ShowMessage(message, _storeUnavailable ? MessageDetailsText.Text : _connectionDiagnostics);
     }
 
     /// <summary>Writes one diagnostic line per entry under the shared config tag, so an operator can grep one source.</summary>
@@ -2666,6 +2994,7 @@ public partial class MainWindow : Window
         _overviewTimer?.Stop();
         _resumeGuard?.Dispose();
         _trayService?.Dispose();
+        await _closing.CancelAsync();
 
         if (_dataService is not null)
         {

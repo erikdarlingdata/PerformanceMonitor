@@ -11,6 +11,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -162,12 +163,12 @@ public sealed class ViewerFleetSweepsReadTests
 
         /* The tab's rows over those nodes. */
         var runs = FleetSweepsRows.Runs(timeline);
-        Assert.Equal(new[] { "", "INSTRUMENTS DEAD, MUTED" }, runs.Select(r => r.Flags));
+        Assert.Equal(new[] { "", "INSTRUMENTS DEAD, Muted" }, runs.Select(r => r.Flags));
         Assert.Equal("1 would have paged", runs[1].WouldHavePagedText);
         Assert.Equal("+1 watch", runs[1].WatchText);
         Assert.Equal("−1 watch", runs[0].WatchText);
         Assert.Equal("1 Critical  1 Healthy", runs[1].BandsText);
-        Assert.Equal("2 / 2 servers reported", FleetSweepsRows.DetailSummary(muted!).Split("   |   ")[1]);
+        Assert.Equal("2 of 2 servers reported", FleetSweepsRows.DetailSummary(muted!).Split(", ")[1]);
 
         /* The cadence line (#6390 S2b-B): no settings row yet reads blank, as the web page leaves it; then the Viewer's line and the
            fleet_sweep group the web page reads (get_alert_settings) agree on the same stored knob, enabled and disabled. */
@@ -193,7 +194,7 @@ public sealed class ViewerFleetSweepsReadTests
         var at = new DateTime(2026, 10, 1, 12, 0, 0, DateTimeKind.Utc);
         var first = FleetSweepPresentation.BuildSweepDetailNode(
             Run(1, at, true, true, null, """{"no_previous_sweep":true}"""), Array.Empty<FleetSweepServerVerdict>(), Array.Empty<FleetSweepWouldHavePagedEntry>());
-        Assert.Equal("First sweep: there is no previous sweep to diff against, so this document states absolutes.", FleetSweepsRows.ChangesNote(first));
+        Assert.Equal("First sweep, so there is nothing to compare.", FleetSweepsRows.ChangesNote(first));
         Assert.Null(FleetSweepsRows.WouldHavePaged(first));
         Assert.Empty(FleetSweepsRows.Verdicts(first));
 
@@ -215,5 +216,56 @@ public sealed class ViewerFleetSweepsReadTests
         Assert.Equal($"1 of {FleetSweepWatchStateMachine.EntryConsecutiveSweeps} hits to open", rows[0].Position);
         Assert.Equal("server 7", rows[1].Server);
         Assert.Equal($"1 of {FleetSweepWatchStateMachine.ExitConsecutiveSweeps} quiet to close", rows[1].Position);
+    }
+
+    /// <summary>#14157: each list of a sweep shows the address of a server whose name another server has, and only then.</summary>
+    [Fact]
+    public void TheTabsRows_ShowTheAddress_OfASharedServerNameOnly()
+    {
+        var names = SharedServerNames.Of(new[]
+        {
+            (1, "Sales Reporting", "sql-a.example.com"),
+            (2, "Sales Reporting", "sql-b.example.com"),
+            (3, "Billing", "sql-c.example.com"),
+        });
+        var detail = JsonNode.Parse("""
+            {"verdicts": [{"server_id": 1, "server": "Sales Reporting"}, {"server_id": 2, "server": "Sales Reporting"}, {"server_id": 3, "server": "Billing"}],
+             "would_have_paged": [{"server_id": 2, "server": "Sales Reporting"}, {"server_id": 3, "server": "Billing"}, {"server_id": 9}],
+             "report": {"changes": {"band_transitions": [{"server_id": 2, "server": "Sales Reporting"}, {"server": "Sales Reporting"}, {"server": "Billing"}]}}}
+            """)!.AsObject();
+        var a = names.LabelOf(1, "Sales Reporting");
+        var b = names.LabelOf(2, "Sales Reporting");
+        Assert.Contains("sql-b.example.com", b, StringComparison.Ordinal);
+
+        Assert.Equal(new[] { a, b, "Billing" }, FleetSweepsRows.Verdicts(detail, names).Select(r => r.Server));
+        Assert.Equal(new[] { b, "Billing", "server 9" }, FleetSweepsRows.WouldHavePaged(detail, names)!.Select(r => r.Server));
+
+        /* A transition without an id does not say which of two servers with one name it is about. */
+        Assert.Equal(new[] { b, "Sales Reporting", "Billing" }, FleetSweepsRows.Transitions(detail, names).Select(r => r.Server));
+
+        var oneOfThem = JsonNode.Parse("""
+            {"verdicts": [{"server_id": 1, "server": "Sales Reporting"}, {"server_id": 3, "server": "Billing"}],
+             "report": {"changes": {"band_transitions": [{"server": "Sales Reporting"}]}}}
+            """)!.AsObject();
+        Assert.Equal(a, Assert.Single(FleetSweepsRows.Transitions(oneOfThem, names)).Server);
+
+        var watch = JsonNode.Parse("""
+            {"items": [{"server_id": 1, "server": "Sales Reporting"}, {"server_id": 3, "server": "Billing"}, {"server_id": 0, "fleet_scope": true}]}
+            """)!.AsObject();
+        Assert.Equal(new[] { a, "Billing", "Fleet" }, FleetSweepsRows.WatchItems(watch, names).Select(r => r.Server));
+    }
+
+    [Fact]
+    public void Liveness_ReadsInTheWebPagesWords()
+    {
+        var detail = (JsonObject)JsonNode.Parse("""
+            {"instruments_alive": true, "instrument_liveness": {"alert_passes_total": 0, "alert_read_failures_total": 0, "notes": []}}
+            """)!;
+
+        var text = FleetSweepsRows.Liveness(detail);
+
+        Assert.StartsWith("Yes, alerts and collection were running", text, StringComparison.Ordinal);
+        Assert.Contains("Alert checks run: 0 (no earlier count to compare)", text, StringComparison.Ordinal);
+        Assert.Contains("Alert checks that could not read: 0", text, StringComparison.Ordinal);
     }
 }

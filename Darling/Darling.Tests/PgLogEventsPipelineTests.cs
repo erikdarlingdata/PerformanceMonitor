@@ -778,6 +778,60 @@ public sealed class PgLogEventsPipelineTests
     }
 
     [Fact]
+    public void AConnectionLineWithSpacesInTheNames_KeepsTheWholeRoleAndDatabaseName()
+    {
+        var events = Classify(
+            P + "[4102] LOG:  connection authorized: user=report user database=sales by day application_name=psql\n"
+            + P + "[4102] LOG:  disconnection: session time: 0:00:03.412 user=report user database=sales by day host=192.0.2.10 port=52345\n");
+
+        Assert.Equal(2, events.Count);
+        Assert.All(events, e => Assert.Equal(("report user", "sales by day"), (e.UserName, e.DatabaseName)));
+
+        /* The trust line of PostgreSQL 17+ quotes the role, and a walsender's disconnect has an empty database. */
+        var others = Classify(
+            P + "[4103] LOG:  connection authenticated: user=\"report user\" method=trust (/etc/postgresql/pg_hba.conf:117)\n"
+            + P + "[4104] LOG:  disconnection: session time: 0:00:03.412 user=repl database= host=192.0.2.10 port=52345\n");
+
+        Assert.Equal(new (string?, string?)[] { ("report user", null), ("repl", null) }, others.Select(e => (e.UserName, e.DatabaseName)));
+    }
+
+    /* #13662: PostgreSQL writes the SSL, GSS and host parts after the names, so the same words inside a name belong to the name. */
+    [Theory]
+    [InlineData("")]
+    [InlineData(" SSL enabled (protocol=TLSv1.3, cipher=TLS_AES_256_GCM_SHA384, bits=256)")]
+    [InlineData(" GSS (authenticated=yes, encrypted=yes, delegated_credentials=no, principal=app@EXAMPLE.COM)")]
+    [InlineData(" SSL enabled (protocol=TLSv1.3, cipher=TLS_AES_256_GCM_SHA384, bits=256) GSS (authenticated=yes, encrypted=no)")]
+    public void AConnectionLineWithSslOrGssInsideAName_KeepsTheWholeName(string tail)
+    {
+        var authorized = Assert.Single(Classify(
+            P + "[4102] LOG:  connection authorized: user=team GSS one database=the SSL enabled set application_name=my GSS tool" + tail + "\n"));
+        Assert.Equal(("team GSS one", "the SSL enabled set", "my GSS tool"), (authorized.UserName, authorized.DatabaseName, authorized.ApplicationName));
+
+        var ended = Assert.Single(Classify(
+            P + "[4102] LOG:  disconnection: session time: 0:00:03.412 user=team GSS one database=old host=copy GSS set host=192.0.2.10 port=52345\n"));
+        Assert.Equal(("team GSS one", "old host=copy GSS set"), (ended.UserName, ended.DatabaseName));
+
+        /* Only a disconnection line ends with the host, and a replication line has no database. */
+        var others = Classify(
+            P + "[4103] LOG:  connection authorized: user=app database=shop application_name=job host=web1" + tail + "\n" +
+            P + "[4104] LOG:  replication connection authorized: user=repl application_name=copy of database=shop" + tail + "\n");
+        Assert.Equal(new (string?, string?)[] { ("shop", "job host=web1"), (null, "copy of database=shop") }, others.Select(e => (e.DatabaseName, e.ApplicationName)));
+    }
+
+    /* #13662: the message alone cannot tell where such a name ends, and the record's own fields hold it whole. */
+    [Fact]
+    public void AConnectionRecordWithItsOwnFields_TakesTheNamesFromThem()
+    {
+        var entry = new PgLogEntry(
+            TimestampText: "", ZoneText: "UTC", OccurredAtUtc: new DateTime(2026, 9, 18, 3, 0, 0, DateTimeKind.Utc), Pid: 4102, PrefixRest: string.Empty,
+            Severity: "LOG", Message: "connection authorized: user=team, one database=a application_name=b application_name=psql", Detail: null, Hint: null, Statement: null,
+            Context: null, UserName: "team, one", DatabaseName: "a application_name=b", SqlState: "00000", RawText: "x");
+
+        Assert.True(new PgConnectionEventParser().TryParse(entry, out var logEvent));
+        Assert.Equal(("team, one", "a application_name=b"), (logEvent.UserName, logEvent.DatabaseName));
+    }
+
+    [Fact]
     public void TheLockWaitFamily_KeepsPidsModesAndDurations_AndFingerprintsTheStatement()
     {
         var waits = Classify(SelfHostedLog).Where(e => e.Family == PgLogFamilies.LockWait).ToList();
@@ -2192,12 +2246,12 @@ public sealed class PgLogEventsPipelineTests
             new[]
             {
                 "occurred_at", "family", "severity", "sqlstate", "database_name", "user_name", "application_name", "pid", "message", "detail", "context", "statement_fingerprint", "raw_line_hash",
-                "relation_name", "bytes", "duration_ms", "pages_removed", "pages_remaining", "tuples_removed", "tuples_remaining", "buffer_hits", "buffer_misses", "buffer_dirtied", "wal_records", "wal_bytes", "is_analyze",
+                "relation_name", "bytes", "duration_ms", "pages_removed", "pages_remaining", "tuples_removed", "tuples_remaining", "buffer_hits", "buffer_misses", "buffer_dirtied", "wal_records", "wal_bytes", "is_analyze", "client_address",
             },
             definition.PayloadColumns.Select(c => c.Name));
         Assert.All(definition.PayloadColumns.Skip(14).Take(11), c => Assert.Equal(CollectorColumnType.BigInt, c.Type));
         Assert.Equal(CollectorColumnType.Varchar, definition.PayloadColumns[13].Type);
-        Assert.Equal(CollectorColumnType.Boolean, definition.PayloadColumns[^1].Type);
+        Assert.Equal(CollectorColumnType.Boolean, definition.PayloadColumns[^2].Type);
 
         var context = TestContext();
 
@@ -2224,20 +2278,20 @@ public sealed class PgLogEventsPipelineTests
         Assert.Equal(rows[0].RawLineHash, writer.Values[12]);
         /* A connection row writes every V130 column null; the spill writes its bytes at the `bytes` position
            and null everywhere else; the autovacuum writes its figures and a false is_analyze. */
-        Assert.All(writer.Values.Skip(13), v => Assert.Null(v));
+        Assert.All(writer.Values.Skip(13).Take(13), v => Assert.Null(v));
 
         var spillWriter = new RecordingWriter();
         definition.WritePayload(rows.Single(r => r.Family == PgLogFamilies.TempFile), spillWriter, context);
         Assert.Equal(4294967296L, spillWriter.Values[14]);
         Assert.Null(spillWriter.Values[13]);
-        Assert.Null(spillWriter.Values[^1]);
+        Assert.Null(spillWriter.Values[^2]);
 
         var vacuumWriter = new RecordingWriter();
         definition.WritePayload(rows.Single(r => r.Family == PgLogFamilies.Autovacuum), vacuumWriter, context);
         Assert.Equal("public.orders", vacuumWriter.Values[13]);
         Assert.Equal(12345L, vacuumWriter.Values[17]);
         Assert.Equal(4567L, vacuumWriter.Values[18]);
-        Assert.Equal(false, vacuumWriter.Values[^1]);
+        Assert.Equal(false, vacuumWriter.Values[^2]);
     }
 
     /// <summary>
@@ -2731,7 +2785,7 @@ public sealed class PgLogEventsRungTests
         var afterHash = sql[sql.IndexOf("raw_line_hash text,", StringComparison.Ordinal)..];
         Assert.Contains("relation_name text,", afterHash, StringComparison.Ordinal);
         Assert.Contains("wal_bytes bigint,", afterHash, StringComparison.Ordinal);
-        Assert.Contains("is_analyze boolean\n);", afterHash.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.Contains("is_analyze boolean,\n    client_address text\n);", afterHash.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
 
         Assert.Equal(30, CollectorScheduleDefaults.All["pg_log_events"].RetentionDays);
         Assert.Equal(TimescaleSupport.HypertableTables.Count + 1, TimescaleSupport.HypertableCount);

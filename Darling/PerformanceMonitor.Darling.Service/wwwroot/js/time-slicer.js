@@ -266,7 +266,8 @@ const pct = (f) => (f * 100).toFixed(3) + "%";
  * @param {object} o
  * @param {{startMs:number,endMs:number}} o.win the page range the strip spans
  * @param {{startMs:number,endMs:number}|null} [o.selection] the narrowed window held now
- * @param {string} [o.title] what the strip charts ("Query duration")
+ * @param {string} [o.title] what the strip charts ("Query Duration")
+ * @param {Node|null} [o.mark] a badge beside the title
  * @param {(sel:{startMs:number,endMs:number}|null)=>void} o.onCommit called on release (or after the keys stop) with the new window, null for the whole range
  * @param {number} [o.minSpanMs] the narrowest selection
  * @param {number} [o.keyDelayMs] how long after the last arrow key the selection commits
@@ -311,7 +312,7 @@ export function timeSlicer(o) {
   const overlayNote = el("span", { class: "slicer-overlay-note" });
   const stripNote = el("span", { class: "slicer-strip-note" });
   const node = el("div", { class: "slicer", "data-slicer": o.title || "slicer" }, [
-    el("div", { class: "slicer-head" }, [el("span", { class: "slicer-title", text: o.title || "Time range" }), readout, stripNote, overlayNote, reset]),
+    el("div", { class: "slicer-head" }, [el("span", { class: "slicer-title", text: o.title || "Time range" }), o.mark || null, readout, stripNote, overlayNote, reset]),
     track,
     el("div", { class: "slicer-axis" }, [
       el("span", { text: localTime(new Date(win.startMs).toISOString()) }),

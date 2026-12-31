@@ -16,6 +16,16 @@ namespace PerformanceMonitor.Common;
 /// </summary>
 public static class CollectorDetailNote
 {
+    /// <summary>#13491: the status of a listed collector with a run time and no run in the health window, when the log holds an older run. It is not a health band.</summary>
+    public const string NoRecentRunStatus = "NO_RECENT_RUN";
+
+    /// <summary>#13491: the status of such a row: <see cref="NoRecentRunStatus"/>, or NEVER_RUN when the log holds no run.</summary>
+    public static string NoRunStatus(bool everRan) => everRan ? NoRecentRunStatus : CollectorHealthClassifier.NeverRun;
+
+    /// <summary>#13491: the sentence such a row carries.</summary>
+    public static string NoRunMessage(bool everRan) =>
+        everRan ? $"No run in the last {CollectionHealthWindow.Days} days." : "No run recorded.";
+
     /// <summary>The note when <c>full_detail=true</c>: nothing was cut.</summary>
     public const string FullDetail = "full_detail=true: every field is served for every collector below.";
 
@@ -23,9 +33,9 @@ public static class CollectorDetailNote
     /// The default cut's note. <paramref name="compactCount"/> healthy rows of the <paramref name="shownCount"/> collectors
     /// that run on the server are compacted, <paramref name="partialCount"/> need a look, and
     /// <paramref name="notCollectedCount"/> more rows below are collectors the server does not run, counted in
-    /// <c>collectors_total</c> but not here.
+    /// <c>collectors_total</c> but not here. <paramref name="noRunCount"/> rows below are collectors with no run in the window.
     /// </summary>
-    public static string Build(int compactCount, int shownCount, int partialCount, int notCollectedCount, int explainedZeroCount = 0)
+    public static string Build(int compactCount, int shownCount, int partialCount, int notCollectedCount, int explainedZeroCount = 0, int noRunCount = 0)
     {
         var note =
             $"{compactCount} of {CountText.Plural(shownCount, "collector")} below {(compactCount == 1 ? "is" : "are")} HEALTHY with nothing to report (no errors, denials, session/extension-missing runs or abandoned cycles this window, and no newest run that did not look) and {(compactCount == 1 ? "is" : "are")} compacted to collector/status/compact/total_runs/rows_stored/avg_duration_ms/last_success. "
@@ -40,6 +50,11 @@ public static class CollectorDetailNote
         if (notCollectedCount > 0)
         {
             note += $" {CountText.Plural(notCollectedCount, "more row")} below {(notCollectedCount == 1 ? "is" : "are")} not collected on this server ({(notCollectedCount == 1 ? "the row says why" : "each row says why")}) and {(notCollectedCount == 1 ? "is" : "are")} counted in collectors_total but not above.";
+        }
+
+        if (noRunCount > 0)
+        {
+            note += $" {CountText.Plural(noRunCount, "more row")} below had no run in the window ({(noRunCount == 1 ? "the row says so" : "each row says so")}) and {(noRunCount == 1 ? "is" : "are")} counted in collectors_total but not above.";
         }
 
         return note + " Pass full_detail=true for every field on every collector.";

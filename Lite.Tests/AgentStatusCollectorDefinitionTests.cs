@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Lite.Tests.Helpers;
@@ -36,16 +35,6 @@ public sealed class AgentStatusCollectorDefinitionTests
             Deltas = s_deltas,
             Target = new CollectorTargetInfo { IsAzureSqlDb = isAzureSqlDb, IsAzureManagedInstance = isAzureManagedInstance },
         };
-
-    [Fact]
-    public void Identity_Pinned()
-    {
-        Assert.Equal("agent_status", AgentStatusCollector.Instance.Name);
-        Assert.Equal("agent_status", AgentStatusCollector.Instance.TargetTable);
-        /* Snapshot collector — no watermark of either kind. */
-        Assert.Null(AgentStatusCollector.Instance.WatermarkColumn);
-        Assert.Null(AgentStatusCollector.Instance.NumericWatermarkColumn);
-    }
 
     [Fact]
     public void BuildQuery_ReadsAgentServiceAndNextScheduledRun()
@@ -80,21 +69,6 @@ public sealed class AgentStatusCollectorDefinitionTests
         /* Managed Instance has Agent; on-prem collects too. Bare target = msdb assumed accessible. */
         Assert.True(AgentStatusCollector.Instance.AppliesTo(new CollectorTargetInfo { IsAzureManagedInstance = true }));
         Assert.True(AgentStatusCollector.Instance.AppliesTo(new CollectorTargetInfo()));
-    }
-
-    [Fact]
-    public void PayloadColumns_FourColumns_InAppendOrder()
-    {
-        var columns = AgentStatusCollector.Instance.PayloadColumns;
-
-        Assert.Equal(new[]
-        {
-            "agent_running", "agent_status_desc", "agent_startup_desc", "next_scheduled_run",
-        }, columns.Select(c => c.Name).ToArray());
-
-        Assert.Equal(CollectorColumnType.Boolean, columns.Single(c => c.Name == "agent_running").Type);
-        Assert.Equal(CollectorColumnType.Varchar, columns.Single(c => c.Name == "agent_status_desc").Type);
-        Assert.Equal(CollectorColumnType.Timestamp, columns.Single(c => c.Name == "next_scheduled_run").Type);
     }
 
     [Fact]

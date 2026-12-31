@@ -87,11 +87,12 @@ VALUES ($1, $2, $3, 'TestServer', $2, 'FetchDb', $4, $5, $6, 'sleeping', $7, $8,
     /// <summary>The flow before #5361 on the same store: whole text in every pair-row.</summary>
     private async Task<string> OracleChainsAsync(AnalysisContext context)
     {
+        var sessionScope = await new LocalDataService(_duckDb).SessionScopeAsync(context.ServerId);
         using var readLock = _duckDb.AcquireReadLock();
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync();
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = $@"
+        cmd.CommandText = sessionScope($@"
 SELECT
     {BlockingPairRowQuery.LeadingColumns},
     blocked_sql_text AS blocked_sql,
@@ -101,7 +102,7 @@ SELECT
     {BlockingPairRowQuery.TrailingIdentityColumns}
 FROM {StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2 AND event_time <= $3 " + BlockingPairRowQuery.SpidFilter)} AS ev
 ORDER BY event_time DESC
-LIMIT 5000";
+LIMIT 5000");
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
         cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
@@ -114,7 +115,7 @@ LIMIT 5000";
 
         await BlockingPairRowQuery.AppendDmvSnapshotRowsAsync(
             connection.CreateCommand, rows, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd,
-            default, includeText: true);
+            sessionScope, default, includeText: true);
         Assert.Contains(rows, r => r.BlockedSqlText.Length > 0);
 
         var reconstruction = BlockingChainReconstructor.Reconstruct(

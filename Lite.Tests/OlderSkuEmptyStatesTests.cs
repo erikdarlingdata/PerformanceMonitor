@@ -42,7 +42,7 @@ public sealed class OlderSkuEmptyStatesTests
     private static readonly DateTime At = new(2026, 11, 7, 12, 0, 0, DateTimeKind.Utc);
 
     /// <summary>The Plan Corrections grid's own sentence for a quiet window on a server whose version has automatic tuning.</summary>
-    private const string QuietWindow = "No plan corrections in the selected time window.";
+    private const string QuietWindow = "No plan corrections in this window.";
 
     /// <summary>The sentence the FinOps "Top Databases by Avg CPU / Execution" card shows when the Total card has rows and it has none.</summary>
     private const string NoExecutions = "No database recorded an execution in the last 24 hours, so there is no CPU per execution to rank.";
@@ -161,6 +161,7 @@ public sealed class OlderSkuEmptyStatesTests
             var window = Open(tab, 1000, 760);
             try
             {
+                Find<FrameworkElement>(tab, "SummaryContent").Visibility = Visibility.Visible; // collapsed until a read answers
                 var total = Find<DataGrid>(tab, "TopTotalGrid");
                 var avg = Find<DataGrid>(tab, "TopAvgGrid");
                 total.ItemsSource = new List<TopResourceConsumerRow> { new() { DatabaseName = "Sales", CpuTimeMs = 0, ExecutionCount = 0, IoTotalMb = 12m } };
@@ -210,6 +211,7 @@ public sealed class OlderSkuEmptyStatesTests
             var window = Open(host, 1000, 740);
             try
             {
+                Find<FrameworkElement>(tab, "SummaryContent").Visibility = Visibility.Visible; // collapsed until a read answers
                 var total = Find<DataGrid>(tab, "TopTotalGrid");
                 var avg = Find<DataGrid>(tab, "TopAvgGrid");
                 total.ItemsSource = new List<TopResourceConsumerRow> { new() { DatabaseName = "Sales", CpuTimeMs = 0, ExecutionCount = 0, IoTotalMb = 12m } };
@@ -309,7 +311,7 @@ public sealed class OlderSkuEmptyStatesTests
         try
         {
             using var duckDb = new DuckDbInitializer(Path.Combine(dir, "test.duckdb"));
-            await duckDb.InitializeAsync();
+            await duckDb.InitializeFromTemplateAsync();
             var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "older-sku-test", DisplayName = "older-sku-test", IsEnabled = true };
             var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
             await SeedServerPropertiesAsync(duckDb, serverId, productVersion, engineEdition);
@@ -384,7 +386,14 @@ public sealed class OlderSkuEmptyStatesTests
     {
         if (grid.Parent is not Grid parent) return null;
         var text = parent.Children.OfType<TextBlock>().FirstOrDefault(t => t.Name == EmptyState.ElementName + "_" + grid.Name);
-        return text is { Visibility: Visibility.Visible } ? text.Text : null;
+        if (text is not { Visibility: Visibility.Visible })
+        {
+            return null;
+        }
+
+        /* #12805: a long sentence shows cut short, and the whole of it is the help text. */
+        var whole = System.Windows.Automation.AutomationProperties.GetHelpText(text);
+        return whole.Length > 0 ? whole : text.Text;
     }
 
     private static T WithServerTab<T>(string theme, Func<ServerTab, T> body)

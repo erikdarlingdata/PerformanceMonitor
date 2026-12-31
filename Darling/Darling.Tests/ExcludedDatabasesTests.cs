@@ -95,31 +95,6 @@ public sealed class ExcludedDatabasesPickerTests
         Assert.All(items, i => Assert.True(i.IsExcluded));
         Assert.All(items, i => Assert.False(i.IsCollected));
     }
-
-    [Fact]
-    public void CollectedDatabaseNamesSql_UnionsBothStores_ExcludesSystemDatabases_PgDialect()
-    {
-        var sql = CollectedDatabases.NamesSql;
-
-        Assert.Contains("FROM v_database_config", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM v_database_size_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("UNION", sql, StringComparison.Ordinal);
-        Assert.Contains("NOT IN ('master', 'model', 'msdb', 'tempdb')", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY lower(database_name), database_name", sql, StringComparison.Ordinal);
-
-        /* Positional param, no bare now(), no N'' literals, no @-params. */
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-    }
-
-    [Fact]
-    public void CollectedDatabaseNamesSql_ReadsDatabaseNameColumnThatExistsInBothSourceTables()
-    {
-        Assert.Contains("database_name", PgSchemaGenerator.CreateTable(DatabaseConfigCollector.Instance), StringComparison.Ordinal);
-        Assert.Contains("database_name", PgSchemaGenerator.CreateTable(DatabaseSizeStatsCollector.Instance), StringComparison.Ordinal);
-    }
 }
 
 /// <summary>

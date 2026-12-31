@@ -12,6 +12,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
@@ -39,38 +40,16 @@ namespace PerformanceMonitorLite.Tests;
 /// one, is asked again. Every other client runs as before.
 /// </summary>
 [InMemoryCredentials]
-public sealed class McpWriteConfirmationLiteTests : IDisposable
+public sealed class McpWriteConfirmationLiteTests(McpWriteConfirmationLiteTests.Hosts hosts) : IClassFixture<McpWriteConfirmationLiteTests.Hosts>
 {
     private const string Token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     private const string RuleId = "mute-rule-9562";
     private const string ServerLabel = "Orders-Primary";
 
-    private readonly string _folder = Path.Combine(Path.GetTempPath(), "lite-mcp-confirm-" + Guid.NewGuid().ToString("N"));
-    private readonly List<(McpHostService Service, HttpClient Client)> _hosts = [];
-    private readonly List<DuckDbInitializer> _ducks = [];
-
-    public McpWriteConfirmationLiteTests() => Directory.CreateDirectory(_folder);
-
-    public void Dispose()
-    {
-        foreach (var (service, client) in _hosts)
-        {
-            try { service.StopAsync(CancellationToken.None).GetAwaiter().GetResult(); } catch { /* best effort */ }
-            client.Dispose();
-        }
-
-        foreach (var duck in _ducks)
-        {
-            duck.Dispose();
-        }
-
-        try { Directory.Delete(_folder, recursive: true); } catch { /* best effort */ }
-    }
-
     /// <summary>A mute rule store that holds what it was given and drops what it is told to delete.</summary>
-    private sealed class MuteRules : IMuteRuleStore
+    internal sealed class MuteRules : IMuteRuleStore
     {
-        public List<MuteRule> Held { get; } = [new MuteRule { Id = RuleId }];
+        public List<MuteRule> Held { get; } = [];
 
         public Task<IReadOnlyList<MuteRule>> LoadAllAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<MuteRule>>(Held.ToList());
@@ -88,76 +67,136 @@ public sealed class McpWriteConfirmationLiteTests : IDisposable
         public Task DeleteExpiredAsync(IReadOnlyList<string> expiredIds) => Task.CompletedTask;
     }
 
-    private sealed class Running
+    internal sealed class Running
     {
         public required HttpClient Client { get; init; }
         public required MuteRules Rules { get; init; }
+        public required MuteRuleService MuteService { get; init; }
         public required ServerManager Servers { get; init; }
-    }
+        public required McpHostService Service { get; init; }
 
-    private static int FreePort()
-    {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        try { return ((IPEndPoint)listener.LocalEndpoint).Port; }
-        finally { listener.Stop(); }
-    }
-
-    private async Task<Running> StartAsync(bool allowWrites = true, bool allowServerAdmin = true)
-    {
-        var port = FreePort();
-        var duck = new DuckDbInitializer(Path.Combine(_folder, $"m{port}.duckdb"));
-        _ducks.Add(duck);
-
-        var rules = new MuteRules();
-        var muteService = new MuteRuleService(rules, new AppLoggerAdapter<MuteRuleService>());
-        await muteService.LoadAsync();
-
-        var servers = new ServerManager(_folder, null, Path.Combine(_folder, "user", ServerHostBindings.FileName), new CredentialService(new InMemoryCredentialStore()));
-        servers.AddServer(new ServerConnection { ServerName = "orders-sql01", DisplayName = ServerLabel });
-
-        var hooks = new McpServerAdminHooks
+        /// <summary>Puts back the one mute rule and the one server that every test starts from.</summary>
+        public async Task ResetAsync()
         {
-            RemoveServer = server =>
+            Rules.Held.Clear();
+            Rules.Held.Add(new MuteRule { Id = RuleId });
+            await MuteService.LoadAsync();
+
+            foreach (var server in Servers.GetAllServers())
             {
-                servers.DeleteServer(server.Id);
-                return Task.FromResult(true);
-            },
-        };
-
-        var service = new McpHostService(
-            new LocalDataService(duck),
-            servers,
-            muteService,
-            duck,
-            port,
-            DispatchProxy.Create<IInvestigationRequestStore, McpHostGateLiveTests.NoStore>(),
-            Token,
-            allowTokenlessLoopback: false,
-            allowWrites: allowWrites,
-            allowServerAdmin: allowServerAdmin,
-            serverAdminHooks: hooks);
-        await service.StartAsync(CancellationToken.None);
-
-        var client = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}/"), Timeout = TimeSpan.FromSeconds(30) };
-        _hosts.Add((service, client));
-
-        /* The listener comes up after StartAsync returns; wait until the port accepts a connection. */
-        for (var attempt = 0; attempt < 100; attempt++)
-        {
-            try
-            {
-                using var probe = new TcpClient();
-                await probe.ConnectAsync(IPAddress.Loopback, port);
-                break;
+                Servers.DeleteServer(server.Id);
             }
-            catch (SocketException)
+
+            Servers.AddServer(new ServerConnection { ServerName = "orders-sql01", DisplayName = ServerLabel });
+        }
+    }
+
+    /// <summary>One started host per server-admin setting, shared by the class and stopped with it.</summary>
+    public sealed class Hosts : IAsyncLifetime
+    {
+        private readonly string _folder = Path.Combine(Path.GetTempPath(), "lite-mcp-confirm-" + Guid.NewGuid().ToString("N"));
+        private readonly Dictionary<bool, Running> _running = [];
+        private readonly List<DuckDbInitializer> _ducks = [];
+
+        public ValueTask InitializeAsync() => ValueTask.CompletedTask;
+
+        public async ValueTask DisposeAsync()
+        {
+            foreach (var host in _running.Values)
             {
-                await Task.Delay(100);
+                try { await host.Service.StopAsync(CancellationToken.None); } catch { /* best effort */ }
+                host.Client.Dispose();
+            }
+
+            foreach (var duck in _ducks)
+            {
+                duck.Dispose();
+            }
+
+            try { Directory.Delete(_folder, recursive: true); } catch { /* best effort */ }
+        }
+
+        /// <summary>The host with this setting, holding the rule and the server every test starts from.</summary>
+        internal async Task<Running> FreshAsync(bool allowServerAdmin = true)
+        {
+            if (!_running.TryGetValue(allowServerAdmin, out var host))
+            {
+                host = await StartAsync(allowServerAdmin);
+                _running[allowServerAdmin] = host;
+            }
+
+            await host.ResetAsync();
+            return host;
+        }
+
+        private async Task<Running> StartAsync(bool allowServerAdmin)
+        {
+            var port = FreePort();
+            var folder = Path.Combine(_folder, $"m{port}");
+            Directory.CreateDirectory(folder);
+            var duck = new DuckDbInitializer(Path.Combine(folder, "m.duckdb"));
+            _ducks.Add(duck);
+            var rules = new MuteRules();
+            var muteService = new MuteRuleService(rules, new AppLoggerAdapter<MuteRuleService>());
+            var servers = new ServerManager(folder, null, Path.Combine(folder, "user", ServerHostBindings.FileName), new CredentialService(new InMemoryCredentialStore()));
+
+            var hooks = new McpServerAdminHooks
+            {
+                RemoveServer = server =>
+                {
+                    servers.DeleteServer(server.Id);
+                    return Task.FromResult(true);
+                },
+            };
+
+            var service = new McpHostService(
+                new LocalDataService(duck),
+                servers,
+                muteService,
+                duck,
+                port,
+                DispatchProxy.Create<IInvestigationRequestStore, McpHostGateLiveTests.NoStore>(),
+                Token,
+                allowTokenlessLoopback: false,
+                allowWrites: true,
+                allowServerAdmin: allowServerAdmin,
+                serverAdminHooks: hooks);
+            await service.StartAsync(CancellationToken.None);
+            await WaitUntilListeningAsync(port);
+
+            return new Running
+            {
+                Client = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}/"), Timeout = TimeSpan.FromSeconds(30) },
+                Rules = rules,
+                MuteService = muteService,
+                Servers = servers,
+                Service = service,
+            };
+        }
+
+        /// <summary>The listener comes up after <c>StartAsync</c> returns. This reads the system's listener table,
+        /// because Windows takes about two seconds to refuse a connection to a port nobody listens on.</summary>
+        private static async Task WaitUntilListeningAsync(int port)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(60);
+            while (!IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(l => l.Port == port))
+            {
+                if (DateTime.UtcNow > deadline)
+                {
+                    throw new TimeoutException($"Lite's MCP host did not listen on port {port} within 60 seconds.");
+                }
+
+                await Task.Delay(20);
             }
         }
 
-        return new Running { Client = client, Rules = rules, Servers = servers };
+        private static int FreePort()
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try { return ((IPEndPoint)listener.LocalEndpoint).Port; }
+            finally { listener.Stop(); }
+        }
     }
 
     private const string DeleteRule = "delete_mute_rule";
@@ -292,7 +331,7 @@ public sealed class McpWriteConfirmationLiteTests : IDisposable
     [Fact]
     public async Task AMisspelledArgument_IsRefusedByName_ByTheRealHost()
     {
-        var host = await StartAsync();
+        var host = await hosts.FreshAsync();
 
         var result = RootOf(await CallAsync(host, "get_wait_stats", "{\"hours\":1}", negotiate: false)).GetProperty("result");
 
@@ -306,7 +345,7 @@ public sealed class McpWriteConfirmationLiteTests : IDisposable
     public async Task ANegotiatingClient_IsAskedOneQuestion_ThatNamesWhatWillChange_AndNothingChangesYet(string tool, string arguments, string named, string other)
     {
         _ = other;
-        var host = await StartAsync();
+        var host = await hosts.FreshAsync();
 
         var answer = await CallAsync(host, tool, arguments, negotiate: true);
 
@@ -322,7 +361,7 @@ public sealed class McpWriteConfirmationLiteTests : IDisposable
     public async Task Yes_RunsTheTool(string tool, string arguments, string named)
     {
         _ = named;
-        var host = await StartAsync();
+        var host = await hosts.FreshAsync();
         var state = await AskAsync(host, tool, arguments);
 
         var answer = await CallAsync(host, tool, arguments, negotiate: true, inputResponse: Yes, requestState: state);
@@ -336,7 +375,7 @@ public sealed class McpWriteConfirmationLiteTests : IDisposable
     [MemberData(nameof(Declines))]
     public async Task NoADismissedQuestionAndAClearedBox_AnswerDeclined_AndChangeNothing(string tool, string arguments, string inputResponse)
     {
-        var host = await StartAsync();
+        var host = await hosts.FreshAsync();
         var state = await AskAsync(host, tool, arguments);
 
         var answer = await CallAsync(host, tool, arguments, negotiate: true, inputResponse: inputResponse, requestState: state);
@@ -352,7 +391,7 @@ public sealed class McpWriteConfirmationLiteTests : IDisposable
     public async Task AFirstCallThatAlreadyCarriesAYes_IsAskedAndRunsNothing(string tool, string arguments, string named, string other)
     {
         _ = (named, other);
-        var host = await StartAsync();
+        var host = await hosts.FreshAsync();
 
         var answer = await CallAsync(host, tool, arguments, negotiate: true, inputResponse: Yes);
 
@@ -365,7 +404,7 @@ public sealed class McpWriteConfirmationLiteTests : IDisposable
     public async Task AYesWithTheStateOfAnotherCall_IsAskedAgain_AndRunsNothing(string tool, string arguments, string named, string other)
     {
         _ = named;
-        var host = await StartAsync();
+        var host = await hosts.FreshAsync();
         var stateOfOther = await AskAsync(host, tool, other);
 
         var answer = await CallAsync(host, tool, arguments, negotiate: true, inputResponse: Yes, requestState: stateOfOther);
@@ -379,7 +418,7 @@ public sealed class McpWriteConfirmationLiteTests : IDisposable
     public async Task AYesWithATamperedState_IsAskedAgain_AndRunsNothing(string tool, string arguments, string named, string other)
     {
         _ = (named, other);
-        var host = await StartAsync();
+        var host = await hosts.FreshAsync();
         var state = await AskAsync(host, tool, arguments);
         var tampered = (state[0] == 'A' ? 'B' : 'A') + state[1..];
 
@@ -394,7 +433,7 @@ public sealed class McpWriteConfirmationLiteTests : IDisposable
     public async Task AnAnsweredRetryReplayedWithTheSameStateAndYes_IsAskedAgain_AndRunsNothing(string tool, string arguments, string named)
     {
         _ = named;
-        var host = await StartAsync();
+        var host = await hosts.FreshAsync();
         var state = await AskAsync(host, tool, arguments);
         var first = await CallAsync(host, tool, arguments, negotiate: true, inputResponse: Yes, requestState: state);
         Assert.Null(QuestionOf(first));
@@ -412,7 +451,7 @@ public sealed class McpWriteConfirmationLiteTests : IDisposable
     public async Task AClientThatDidNotNegotiate_RunsTheToolAsBefore_WithNoQuestion(string tool, string arguments, string named)
     {
         _ = named;
-        var host = await StartAsync();
+        var host = await hosts.FreshAsync();
 
         var answer = await CallAsync(host, tool, arguments, negotiate: false);
 
@@ -425,7 +464,7 @@ public sealed class McpWriteConfirmationLiteTests : IDisposable
     public async Task AClientThatNegotiatesButCannotElicit_RunsTheToolAsBefore_WithNoQuestion(string tool, string arguments, string named)
     {
         _ = named;
-        var host = await StartAsync();
+        var host = await hosts.FreshAsync();
 
         var answer = await CallAsync(host, tool, arguments, negotiate: true, elicitation: false);
 
@@ -437,7 +476,7 @@ public sealed class McpWriteConfirmationLiteTests : IDisposable
     public async Task AToolThatIsNotServed_IsNeverAskedAbout()
     {
         /* remove_server needs mcp_allow_server_admin as well as writes: with only writes on, it is unknown to the caller. */
-        var host = await StartAsync(allowWrites: true, allowServerAdmin: false);
+        var host = await hosts.FreshAsync(allowServerAdmin: false);
 
         var answer = await CallAsync(host, RemoveServer, ServerArguments, negotiate: true);
 

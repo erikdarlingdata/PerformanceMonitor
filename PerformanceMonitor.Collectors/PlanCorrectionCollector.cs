@@ -532,7 +532,7 @@ OPTION(RECOMPILE);" + NoDatabaseAccessNote.ScopeResults;
     /// </summary>
     public static string NoRowsMessage(CollectorTargetInfo target) =>
         Instance.AppliesTo(target)
-            ? "No plan correction data collected for this server yet: its plan correction collector has not stored a cycle, so nothing here says what has been recommended. Collection health shows whether it has run."
+            ? "No plan correction data has been collected for this server yet. Its plan correction collector has not stored a cycle, so nothing here says what has been recommended. Collection health shows whether it has run."
             : "This SQL Server version has no automatic tuning (it arrived in SQL Server 2017), so there is nothing to collect.";
 
     /// <summary>Azure SQL DB rejects three-part names, so the host connects per database there instead.</summary>

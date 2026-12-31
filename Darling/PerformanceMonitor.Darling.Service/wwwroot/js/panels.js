@@ -23,6 +23,7 @@
 
 import { notePanelKey, balanceNow } from "./refresh-in-place.js";
 import {
+  localTime,
   storeHash,
   el,
   mount,
@@ -68,18 +69,21 @@ import {
   noteStrip,
   chartNote,
   disclosure,
+  cellText,
+  noteCell,
+  cellFilterText,
+  flatText,
   markPartialSubtitle,
   applyDataSubtitle,
   localizeIsoText,
   localizeAlertDetail,
   cutWithoutWidthText,
   noValuesText,
-  SAMPLED_BLOCKING_SOURCE,
   isStateZero,
 } from "./util.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS } from "./charts.js";
 import { bucketMsOf } from "./chart-gaps.js";
-import { plainText, plainTextNamed, plainTextCounts, shortEmptyLine } from "./plain-text.js";
+import { plainText, plainTextNamed, plainTextCounts, shortEmptyLine, longEmptyLine, emptyCaveat } from "./plain-text.js";
 import { panelPlotPx } from "./trend-points.js";
 import { withheldDisplayText } from "./mute-context.js";
 import { toTsv, toCsv, isListValue, csvFileName, copyText, downloadCsv } from "./grid-tools.js";
@@ -120,9 +124,23 @@ export function getPanelSignal() {
   return panelSignal;
 }
 
+/** A controller for one draw of a panel: `outer` aborts it, and aborting it first takes its listener off `outer`, so a panel drawn many times
+ *  on one page leaves nothing behind on the page's signal (#13107). */
+export function drawController(outer) {
+  const mine = new AbortController();
+  if (outer) {
+    const end = () => mine.abort();
+    outer.addEventListener("abort", end, { once: true });
+    mine.signal.addEventListener("abort", () => outer.removeEventListener("abort", end), { once: true });
+  }
+  return mine;
+}
+
+/** True when the panel draws the reply's own note about a partly covered window above its empty text (#12933), so the text need not repeat it. */
+const windowNoteShown = (desc, res) => !!(desc && res.data && res.data.window_truncated === true && windowFloorStrip(res.data, desc));
 /* #13034: true when a panel's own sentence must give way because its read left events uncounted; the reply's message says so. A panel over one
-   half of a read (`windowKey`) is left out: the loss is counted over both halves. */
-const saysLoss = (desc, res) => !!(desc.emptyWins && !desc.windowKey && res.status === "empty" && res.hints && res.hints.ring_buffer_loss);
+   half of a read (`windowKey`) is left out: the loss is counted over both halves, and emptyCaveat() words it. */
+const saysLoss = (desc, res) => !!(!desc.windowKey && res.status === "empty" && res.hints && res.hints.ring_buffer_loss);
 
 /**
  * The sentence an empty envelope shows (#5644 W16). A panel that sets `emptyWins` has ONE agreed sentence for its
@@ -136,13 +154,7 @@ export function emptyHeadline(desc, res) {
   if (!(desc && desc.emptyWins && desc.emptyText && res.status === "empty" && !res.notHeld)) return res.message;
   if (saysLoss(desc, res)) return res.message;
   /* #12948: the panel's sentence is a claim about the whole range, so a range that was not watched to its end shows the server's. */
-  return claimBlockedBy(res, desc) || desc.emptyText;
-}
-
-/** The strip a hand-built panel draws for an empty reply: emptyHeadline()'s sentence, or the server's window sentence (#12948). */
-export function emptyHeadlineStrip(desc, res) {
-  const said = emptyHeadline(desc, res);
-  return said && said !== res.message && said !== desc.emptyText ? claimStrip(said) : emptyStrip(said || desc.emptyText);
+  return claimBlockedBy(res, desc) || (emptyCaveat(res) ? res.message : desc.emptyText);
 }
 
 /**
@@ -162,22 +174,38 @@ export function emptyShare() {
  * the message as before. A reply that names a missing extension, a source the login cannot read, or plan capture that is not ready
  * shows one plain sentence built from its `hints`, and the tool's full text is behind "More detail". A panel whose
  * `extensionMissingLine` says what is not collected uses that sentence for a missing extension. A panel with `emptyFrom` (#12989) words the
- * reply from its fields, and a null from it leaves the message.
+ * reply from its fields, and a null from it leaves the message. `emptyTextFrom` (#13208) words the panel's own `emptyText` from the fields, under
+ * the same checks as `emptyText`, and a null from it leaves `emptyText`. `emptyNoteKey` (#13750) names a hint whose whole text the panel shows
+ * when no run in the range could read anything. A range that was read in part keeps its own sentence.
  */
 export function panelEmptyStrip(desc, res) {
   const own = typeof desc.emptyFrom === "function" && !res.notHeld ? desc.emptyFrom(res.data) : null;
   if (own) return emptyStrip(own);
+  const worded = typeof desc.emptyTextFrom === "function" ? desc.emptyTextFrom(res.data) : null;
+  if (worded) desc = { ...desc, emptyText: worded };
   /* #8577: a read pinned with `as_of` words its window in the message ("in the last 4 hours"), which says "ending now"; name the pinned one. */
   const pin = desc.asOfIgnored ? null : readPinWindow(desc.params, res.keptHours != null ? res.keptHours : desc.windowHours);
   if (pin && typeof res.message === "string") res = { ...res, message: pinnedWindowText(res.message, pin) };
-  /* #12948: a panel with its own sentence for a true negative shows the server's instead when the range was not watched to its end. */
-  const claim = res.status === "empty" && !res.notHeld && !saysLoss(desc, res) && ((desc.emptyWins && desc.emptyText) || desc.emptyLine) ? claimBlockedBy(res, desc) : null;
-  if (claim) return claimStrip(claim);
+  const noteShown = windowNoteShown(desc, res);
+  /* #12805: an opt-in collector that is off says why and where to turn it on; the read's text says it is off. */
+  if (desc.offLine && /It is off by default|\(default OFF\)/.test(res.message || "") && !emptyCaveat(res, noteShown)) return plainEmptyStrip(res, desc.offLine);
+  const named = desc.emptyNoteKey && res.hints && res.hints.window_state === "every_run_failed" && !(res.data && res.data.collected_through) ? res.hints[desc.emptyNoteKey] : null;
+  if (typeof named === "string" && named) return plainEmptyStrip(res, named);
+  const extension = res.hints && res.hints.reason === "extension_missing" ? desc.extensionMissingLine : undefined;
+  const setup = shortEmptyLine(res, extension);
+  const long = setup ? null : longEmptyLine(res, desc.emptyText, noteShown);
+  /* #12948: a panel that would say its own sentence for a true negative shows the server's instead when the range was not watched to its end. */
+  const ownSentence = desc.emptyText && (desc.emptyWins || long) || desc.emptyLine;
+  const claim = res.status === "empty" && !res.notHeld && !saysLoss(desc, res) && ownSentence ? claimBlockedBy(res, desc) : null;
+  if (claim) return claimStrip(claim, res.message);
   if (emptyHeadline(desc, res) !== res.message) return emptyStrip(emptyHeadline(desc, res));
   /* A panel with `emptyLine` says that plain sentence for a true negative and keeps the tool's own text behind "More detail" (#7410). */
-  if (desc.emptyLine && res.status === "empty" && !res.notHeld) return plainEmptyStrip(res, desc.emptyLine === true ? desc.emptyText : desc.emptyLine);
-  const extension = res.hints && res.hints.reason === "extension_missing" ? desc.extensionMissingLine : undefined;
-  return plainEmptyStrip(res, shortEmptyLine(res, extension));
+  if (desc.emptyLine && res.status === "empty" && !emptyCaveat(res, noteShown)) return plainEmptyStrip(res, desc.emptyLine === true ? desc.emptyText : desc.emptyLine);
+  /* #12816: `notYetLine` is for a collector with no logged run and `lastRunFailedLine` for one whose last run failed. */
+  const why = res.status === "unavailable" && res.hints ? res.hints.reason : null;
+  if (desc.lastRunFailedLine && why === "last_run_failed") return plainEmptyStrip(res, desc.lastRunFailedLine);
+  if (desc.notYetLine && why === "no_run") return plainEmptyStrip(res, desc.notYetLine);
+  return plainEmptyStrip(res, setup || long);
 }
 
 /** #12948: true for a strip that already says why the range is no all-clear, so the window note is not drawn a second time above it. */
@@ -417,6 +445,9 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
     }
     const strip = panelEmptyStrip(desc, res);
     mountLoaded(body, [kept, readPinStrip(desc, res), saysClaim(strip) ? null : windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), strip], desc, true);
+    /* #13781: `noteOnEmpty`: the empty reply carries the panel's note too, and it says why rows are missing. */
+    const emptyNote = desc.noteOnEmpty === true && desc.noteKey ? getPath(res.data, desc.noteKey) : null;
+    if (typeof emptyNote === "string" && emptyNote.trim()) body.appendChild(noteStrip(desc, emptyNote, res.data));
     return;
   }
 
@@ -445,6 +476,9 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
     const moreNotes = (desc.moreNoteKeys || []).map((k) => (k === LEFT_OUT_NOTE_KEY ? leftOutNoteText(res.data) : getPath(res.data, k)));
     /* #7428: a note the page composes from the answer's fields (`noteFrom(data)`), for a sentence the server does not write, such as why a tile is blank. */
     if (typeof desc.noteFrom === "function") moreNotes.push(desc.noteFrom(res.data));
+    /* `stampKey` names the field that holds the time of the one snapshot the panel shows. */
+    const stamp = desc.stampKey ? getPath(res.data, desc.stampKey) : null;
+    if (stamp) moreNotes.push("Read at " + localTime(stamp) + ".");
     /* #5644 W12: a row-capped panel stops claiming the window it was asked for in its heading. */
     applyDataSubtitle(body.parentNode, res.data, desc);
     markPartialSubtitle(body.parentNode, res.data, desc);
@@ -495,7 +529,7 @@ export const VIZ = {
  */
 const NO_FIELDS_MSG = "No fields configured — edit this view and run Auto-detect fields.";
 
-/* table: desc = { rowsKey, columns:[{key,label,format,align,wrap,clamp,mono,pre,sevKey,statusSev,sortable,sortValue,csv,copy,copyValue,exportOnly}], sortable, sortId, onRow(row, tr), rowClass(row)|string, tools:false }
+/* table: desc = { rowsKey, columns:[{key,label,format,align,wrap,clamp,clampMin,mono,pre,sevKey,statusSev,sortable,sortValue,csv,copy,copyValue,exportOnly}], sortable, sortId, onRow(row, tr), rowClass(row)|string, tools:false }
 
    Column-header sort (#4843). A header click cycles ascending -> descending -> the server's own order, with a ▲/▼
    indicator and aria-sort; Enter and Space on the focused header do the same. The comparison reads the RAW row value
@@ -517,10 +551,13 @@ function vizTable(data, desc) {
      a function from the rows to the rows in the order to show. A header click still sorts from there. */
   const rows = typeof desc.orderRows === "function" && Array.isArray(read) ? desc.orderRows(read) : read;
   /* #12948: rows of another series make the reply data, so this table's own window says whether its zero was watched. */
-  const unwatched = desc.windowKey && !rows.length ? dataClaimStrip(data, desc) : null;
+  /* #13270: `rowsApart` is for a reply that is data through another list, so its own zero rows are judged as an empty reply's are. */
+  const unwatched = (desc.windowKey || desc.rowsApart) && !rows.length ? dataClaimStrip(data, desc) : null;
   if (unwatched) return unwatched;
   /* #5244: a filtered read that has a snapshot but no row for the chosen databases must not say there is no snapshot. */
-  const grid = gridTable(rows, rows.length ? desc : { ...desc, emptyText: dbFilteredEmptyText(desc.read, desc.emptyText, desc.dbScope) });
+  /* `noRowsFrom` words an empty table from the answer, for a read that cannot claim there is nothing (#12875). */
+  const noRows = (typeof desc.noRowsFrom === "function" && desc.noRowsFrom(data)) || desc.emptyText;
+  const grid = gridTable(rows, rows.length ? desc : { ...desc, emptyText: dbFilteredEmptyText(desc.read, noRows, desc.dbScope) });
   /* #5506 part 3: `statusKey` names a live-state object in the payload (get_read_latency's admission, never stored) that
      draws as one line above the grid; a payload without it draws the grid alone. */
   const line = desc.statusKey === "admission" ? admissionLine(getPath(data, desc.statusKey)) : null;
@@ -667,21 +704,21 @@ function gridTools(desc, cols, tbody) {
   /* Copy all and the CSV carry the rows the column filters leave showing, in the order shown. */
   const trs = () => allTrs().filter((tr) => !filteredOut.has(tr));
   /* The text a cell copies: the column's copyValue(row) when it has one (a custom-render cell whose visible text is a
-     summary), else the text shown. */
+     summary), else the cell's own text, once for a cell that opens to it (cellText). */
   const textOf = (tr, i) => {
     const c = cols[i];
     const row = trRow.get(tr);
-    return c && typeof c.copyValue === "function" && row ? String(c.copyValue(row) ?? "") : tr.children[i].textContent;
+    return c && typeof c.copyValue === "function" && row ? String(c.copyValue(row) ?? "") : cellText(tr.children[i]);
   };
   const textRows = (list) => list.map((tr) => [...tr.children].map((_, i) => textOf(tr, i)));
-  /* Copy row and Copy table leave out a `copy: false` column (a control column such as a checkbox); the picked-cell
-     signature and Copy cell still see every column. */
+  /* Copy row and Copy table leave out a `copy: false` column (a control column such as a checkbox). The picked-cell
+     signature does too: a History cell holds a whole panel, whose text changes while the row stays the same. Copy cell sees every column. */
   const copyIdx = (n) => Array.from({ length: n }, (_, i) => i).filter((i) => !(cols[i] && cols[i].copy === false));
   const copyRows = (list) => textRows(list).map((r) => copyIdx(r.length).map((i) => r[i]));
   /* The picked cell is remembered as the row's text plus the column, at module scope under the table's key, so the
      60 s repaint (a new tbody, new cells) and an in-place reconcile both resolve it against what is on screen now;
      a row that is gone resolves to nothing. */
-  const rowSig = (tr) => textRows([tr])[0].join("\u0001");
+  const rowSig = (tr) => copyRows([tr])[0].join("\u0001");
   const pickedCell = () => {
     const pick = gridPicked.get(key);
     const tr = pick ? allTrs().find((t) => rowSig(t) === pick.sig) : null;
@@ -690,9 +727,14 @@ function gridTools(desc, cols, tbody) {
   const initial = pickedCell();
   if (initial && initial.td.classList) initial.td.classList.add("cell-picked");
   tbody.addEventListener("click", (e) => {
-    const td = e && e.target && typeof e.target.closest === "function" ? e.target.closest("td") : null;
-    const tr = td && td.parentNode;
-    if (!tr) return;
+    /* A click inside a grid nested in a cell (a History panel's) belongs to that grid. */
+    let td = e && e.target;
+    while (td && !(td.parentNode && td.parentNode.parentNode === tbody)) {
+      if (typeof td.getAttribute === "function" && td.getAttribute("data-grid") != null) return;
+      td = td.parentNode;
+    }
+    if (!td) return;
+    const tr = td.parentNode;
     const prev = pickedCell();
     if (prev && prev.td.classList) prev.td.classList.remove("cell-picked");
     gridPicked.set(key, { sig: rowSig(tr), col: [...tr.children].indexOf(td) });
@@ -722,13 +764,15 @@ function gridTools(desc, cols, tbody) {
         const hasCopy = typeof c.copyValue === "function";
         /* A state-only row's stored zero in a stateZeroDash column exports as the dash its cell shows (util.js's isStateZero), as Alert
            History's own export does; every other value is the stored one. */
-        const raw = objs.map((r) => (r ? (hasCopy ? c.copyValue(r) : c.stateZeroDash === true && isStateZero(r, c.key) ? "—" : getPath(r, c.key)) : undefined));
+        /* nullDash (#13800): a missing value of this column exports as the dash its cell shows. */
+        const dashed = (r) => (c.stateZeroDash === true && isStateZero(r, c.key)) || (c.nullDash === true && getPath(r, c.key) == null);
+        const raw = objs.map((r) => (r ? (hasCopy ? c.copyValue(r) : dashed(r) ? "—" : getPath(r, c.key)) : undefined));
         if (raw.some(isListValue)) return null;
         const textOnly = (typeof c.render === "function" || typeof c.display === "function") && raw.every((v) => v === undefined);
         return { i, c, raw, textOnly };
       })
       .filter(Boolean);
-    const lines = [keep.map((k) => k.c.label), ...list.map((tr, ri) => keep.map((k) => (k.textOnly ? tr.children[k.i].textContent : k.raw[ri])))];
+    const lines = [keep.map((k) => k.c.label), ...list.map((tr, ri) => keep.map((k) => (k.textOnly ? cellText(tr.children[k.i]) : k.raw[ri])))];
     try {
       downloadCsv(csvFileName(desc.title ?? desc.sortId ?? desc.id ?? desc.rowsKey), toCsv(lines));
       say("Exported " + list.length + " row" + (list.length === 1 ? "" : "s") + ".");
@@ -749,13 +793,15 @@ function gridTools(desc, cols, tbody) {
 /* Column filters (#4843). Every column that has text to match carries a small header button (`filter: false` on a
    column or the descriptor opts out; a `copy: false` control column has none) that opens a text box above the
    table. Typing alone is a case-insensitive substring match of the cell's rendered text, so it matches what the
-   user sees, a list-valued cell included. A comma in Contains separates alternatives (a cell holding any of them
+   user sees, a list-valued cell included. A cell that opens to its whole text (a statement) is matched on that text once, on
+   one line, the typed text on one line too (#13252). A comma in Contains separates alternatives (a cell holding any of them
    matches), and Does not contain, offered wherever Contains is, passes a cell holding none of them (a blank cell
    passes), as on the desktop (#11288). A small "Match" list beside the box offers the desktop's other operators
    for the column's kind (the kind the sort decides, sortKindOf): a number column adds Equals, Not equals, >, >=, <
    and <=, which compare the SAME raw value the sort orders by (sortKeyOf over columnValue), never the formatted text,
    so "> 900" does not match "1,000" the way a string comparison would; a text column adds Equals, Not equals, Starts
-   with and Ends with (a comma separates alternatives); a time column offers only the two empty tests. Is empty and Is
+   with and Ends with (a comma separates alternatives, and Equals and Not equals also compare a statement cell with
+   everything typed, because a statement holds commas of its own); a time column offers only the two empty tests. Is empty and Is
    not empty work on every column: a cell is empty when its raw value is null, undefined, "", blank, NaN or an empty
    list (a column drawn by display() or render() with no value of its own is empty when it shows nothing or the
    dash); 0 and false are values, and a literal "-" is a value. Several filters combine with AND. A row that fails is display:none and is recorded
@@ -900,8 +946,9 @@ function containsTerms(t) {
 }
 
 /* Whether one cell passes one filter. `kind` is the column's sort kind, `text` the rendered cell text, `raw` the
-   value the sort reads. A numeric operator needs a number on both sides; otherwise the row does not match. */
-function filterPasses(op, kind, term, c, raw, text) {
+   value the sort reads. A numeric operator needs a number on both sides; otherwise the row does not match. `whole` marks
+   `text` as the one-line whole text of a cell that opens (cellFilterText). */
+function filterPasses(op, kind, term, c, raw, text, whole) {
   if (op === "isEmpty") return filterCellEmpty(c, raw, text);
   if (op === "isNotEmpty") return !filterCellEmpty(c, raw, text);
   const lower = text.toLowerCase();
@@ -926,6 +973,7 @@ function filterPasses(op, kind, term, c, raw, text) {
   }
   const terms = t.split(",").map((x) => x.trim()).filter(Boolean);
   if (!terms.length) return true;
+  if (whole) terms.push(t); // a statement's own commas are not separators
   if (op === "equals") return terms.some((x) => lower === x);
   if (op === "notEquals") return terms.every((x) => lower !== x);
   if (op === "startsWith") return terms.some((x) => lower.startsWith(x));
@@ -1006,20 +1054,21 @@ function gridFilter(desc, cols, head, tbody) {
       const f = active().get(colId(c));
       if (isOn(f)) {
         const kind = kindOf(i);
-        tests.push({ i, op: opFor(f, kind), kind, term: f.text ?? "", textOn: filterTextOn(f), vals: valuesOn(f.values) ? compileValues(f.values) : null });
+        tests.push({ i, op: opFor(f, kind), kind, term: f.text ?? "", flatTerm: flatText(f.text ?? ""), textOn: filterTextOn(f), vals: valuesOn(f.values) ? compileValues(f.values) : null });
       }
     });
     let shown = 0;
     let total = 0;
     for (const tr of tbody.children) {
       total++;
-      const out = tests.some(({ i, op, kind, term, textOn, vals }) => {
+      const out = tests.some(({ i, op, kind, term, flatTerm, textOn, vals }) => {
         const td = tr.children[i];
         if (!td) return true;
         const raw = trRow.has(tr) ? columnValue(trRow.get(tr), cols[i]) : undefined;
-        if (textOn && !filterPasses(op, kind, term, cols[i], raw, td.textContent)) return true;
+        const { text, whole } = cellFilterText(td);
+        if (textOn && !filterPasses(op, kind, whole ? flatTerm : term, cols[i], raw, text, whole)) return true;
         if (!vals) return false;
-        const cell = listCell(cols[i], raw, td.textContent);
+        const cell = listCell(cols[i], raw, text);
         return !valuePasses(vals, cell.blank, cell.text);
       });
       if (out) filteredOut.add(tr);
@@ -1112,7 +1161,7 @@ function gridFilter(desc, cols, head, tbody) {
     return collectValues(
       Array.from(tbody.children, (tr) => {
         const td = tr.children[i];
-        return listCell(c, trRow.has(tr) ? columnValue(trRow.get(tr), c) : undefined, td ? td.textContent : "");
+        return listCell(c, trRow.has(tr) ? columnValue(trRow.get(tr), c) : undefined, td ? cellFilterText(td).text : "");
       })
     );
   }
@@ -1547,7 +1596,7 @@ export function visibleColumns(cols, rows) {
 }
 
 function isNumericCol(c) {
-  return c.align === "right" || ["int", "id", "num1", "num2", "rate", "ms", "mb", "mbfit", "bytes", "pct"].includes(c.format);
+  return c.align === "right" || ["int", "id", "num1", "num2", "small2", "avgcount", "avgreads", "rate", "ms", "mb", "mbfit", "bytes", "pct"].includes(c.format);
 }
 
 /* #7410: a column with `exportOnly: true` is built and not drawn (`.export-only`), so Copy and the CSV carry its value under its label. The Logging
@@ -1594,13 +1643,15 @@ function cell(row, c) {
   if (typeof c.cellClass === "function") { const k = c.cellClass(row); if (k) cls.push(k); }
   /* nullKey names another field of the same row that says why this one is empty (get_file_io_stats' size_note:
      "n/a (log service)" for the log file of a Hyperscale database). The server wrote the sentence; the page only
-     shows it in place of the bare em dash. */
+     shows it in place of the bare em dash. `nullText` is a short text to show while that field has a value, for a sentence too long for a cell. */
+  /* `blankNote` words a cell whose text is not stored. Copy, the filter and the CSV read the cell as empty. */
+  if (c.blankNote && (raw == null || String(raw).trim() === "")) return noteCell(c.blankNote(row));
   const why = raw == null && c.nullKey ? getPath(row, c.nullKey) : null;
   /* stateZeroDash: an alert-history value column whose stored 0 on a state-only row is not a reading (util.js's isStateZero, the
      rule the Alert History page applies) shows the dash instead of a formatted 0. */
   const shownPlain =
     why != null && why !== ""
-      ? String(why)
+      ? c.nullText ?? String(why)
       : c.stateZeroDash === true && isStateZero(row, c.key)
         ? "—"
       : typeof c.display === "function"
@@ -1632,15 +1683,18 @@ function cell(row, c) {
      `path: true` (a file path) cuts the START instead, so the file name at the end stays visible (#7533 review): see clampText.
      It does not open on a click, because a name is read and copied, not expanded. Copy cell and the CSV read the row, so they carry the whole name too. */
   if (c.name) return el("td", { class: cls.join(" ") || null }, [clampText(text, { expandable: false, path: c.path === true })]);
-  if (c.clamp) return el("td", { class: cls.join(" ") || null }, [clampText(text)]);
+  if (c.clamp) return el("td", { class: cls.join(" ") || null }, [clampText(text, { minChars: c.clampMin })]);
   /* #6154: `detailKey` names a field of the same row that holds the long explanation. The cell shows only its short value and the
-     explanation opens under it on a click (a <details>, so the keyboard works), so a row stays one line tall. Text that is the same
+     explanation opens under it on a click (a <details>, so the keyboard works), so a row stays one line tall. `detailRepeats` (true, or a
+     function of the row) says the short value is the explanation's own start, so Copy and the filter read the explanation alone (#13252). Text that is the same
      for every row belongs in the column's `hint` (the header tooltip) instead. */
   if (c.detailKey) {
     const full = getPath(row, c.detailKey);
     if (typeof full === "string" && full !== "") {
-      const detail = el("p", { class: "cell-detail-text", text: plainText(full) });
-      const box = disclosure(text, detail, { max: c.detailMax || 60, cell: true });
+      const words = plainText(full);
+      const detail = el("p", { class: "cell-detail-text", text: words });
+      const repeats = typeof c.detailRepeats === "function" ? c.detailRepeats(row) : c.detailRepeats === true;
+      const box = disclosure(text, detail, { max: c.detailMax || 60, cell: true, whole: repeats ? words : null });
       return el("td", { class: cls.join(" ") || null }, [box]);
     }
   }
@@ -1699,7 +1753,12 @@ function vizStat(data, desc) {
      which the descriptor's sentence is more informative than the tiles, so that is exactly when it wins; one
      key with a value still renders the tiles, and a descriptor with no emptyText (every stored view, and
      every SQL Server tile on the server page) falls through unchanged. */
-  if (desc.emptyText && stats.every((s) => getPath(data, s.key) == null)) return dataClaimStrip(data, desc) || emptyStrip(desc.emptyText);
+  /* `emptyStands`: the sentence is about these figures and not about the range, so where the data starts does not replace it. */
+  const blank = stats.every((s) => getPath(data, s.key) == null);
+  /* #13180: `noRowsFrom` words blank tiles from the answer, as it does an empty table. */
+  const own = blank && typeof desc.noRowsFrom === "function" ? desc.noRowsFrom(data) : null;
+  if (own) return emptyStrip(own);
+  if (desc.emptyText && blank) return (!desc.emptyStands && dataClaimStrip(data, desc)) || emptyStrip(desc.emptyText);
   /* `hideWhenEmpty` drops a tile whose value is missing (and that has no sentence of its own to show instead): a panel
      of fifteen tiles, half of them dashes, said less than the seven that had a value. */
   const shown = stats.filter((s) => !s.pageCut && !(s.hideWhenEmpty && getPath(data, s.key) == null && !(s.nullKey && getPath(data, s.nullKey))) && !(s.hideWhenDisplayEmpty && typeof s.display === "function" && s.display(data) == null));
@@ -1711,7 +1770,7 @@ function vizStat(data, desc) {
     /* `display(data)` is a tile whose text is made from more than one field of the answer (the Alert setup tile says how many gaps there are). */
     /* #12948: `measuredKey` names the field that is false when nothing watched the range, so the figure is no measurement. */
     const unmeasured = s.measuredKey && getPath(data, s.measuredKey) === false;
-    const made = unmeasured ? "n/a" : typeof s.display === "function" ? s.display(data) : null;
+    const made = unmeasured ? "--" : typeof s.display === "function" ? s.display(data) : null;
     const found = made != null ? made : getPath(data, s.key);
     /* #7578: `nullAs` is the value a missing figure means when the read answered at all (Runnable %: no other request was running, so the share is 0). */
     const raw = found == null && s.nullAs != null ? s.nullAs : found;
@@ -1721,7 +1780,7 @@ function vizStat(data, desc) {
     const hasValue = raw != null || (why != null && why !== "");
     /* A small text value (an edition name) stays on one line, so the row is as tall as its loading tile; the title has the whole text. A wait name, a sentence
        that says why the value is missing, and text made by `display(data)` (an error message a touch screen could not read from a title) wrap instead. */
-    const cut = !!(s.small && raw != null && made == null && !s.breakAfterUnderscore);
+    const cut = !!(s.small && raw != null && made == null && !s.breakAfterUnderscore && !s.wrap);
     const valueClass = "value" + (s.small && hasValue ? " small" : "") + (cut ? " cut" : "") + (sev ? " " + sevClass(sev) : "");
     /* `appendKey` adds a second field of the payload after the value, when it has one: the product level "RTM" and its update level "CU20" read "RTM CU20" (#6159). */
     const extra = raw != null && s.appendKey ? getPath(data, s.appendKey) : null;
@@ -1793,6 +1852,15 @@ export function groupedPoints(rows, xKey, groupKey, valueField) {
   };
 }
 
+/* #13805: the reads whose rows are single events, and for each list of rows the reply's list of stretches a collector looked at. They are looked
+   up here and not carried by the descriptor, so a saved cell with its own series draws events too. A cell's own `watchedKey` wins. */
+const EVENT_ROWS_WATCHED = {
+  get_blocking_stats: { blocking_duration: "windows.blocking.watched_ranges", deadlock_severity: "windows.deadlocks.watched_ranges" },
+  get_blocking_trend: { trend: "watched_ranges" },
+  get_deadlock_trend: { trend: "watched_ranges" },
+};
+const watchedKeyOf = (desc) => desc.watchedKey || EVENT_ROWS_WATCHED[desc.read]?.[desc.rowsKey] || null;
+
 function vizLine(data, desc) {
   const baseSeriesCfg = Array.isArray(desc.series) ? desc.series : [];
   if (!baseSeriesCfg.length) return emptyStrip(NO_FIELDS_MSG);
@@ -1824,7 +1892,9 @@ function vizLine(data, desc) {
   /* #7402: points came back and none holds a number for any series (an idle server just after a restart: its one point has no rate yet).
      Say what happened, in the read's own words when it has a message, instead of a chart with nothing on it. */
   const drawable = (v) => v != null && v !== "" && Number.isFinite(Number(v));
-  if (points.length && !points.some((p) => seriesCfg.some((s) => drawable(p && p[s.key])))) return emptyStrip(noValuesText(data));
+  /* #13950: `replyCaption` turns the reply into a sentence under the chart, or null for none. Without a chart it follows the sentence above. */
+  const replyCaption = typeof desc.replyCaption === "function" ? desc.replyCaption(data) : null;
+  if (points.length && !points.some((p) => seriesCfg.some((s) => drawable(p && p[s.key])))) return emptyStrip([noValuesText(data), replyCaption].filter(Boolean).join(" "));
   /* #7549: `allZeroText` is the one line drawn in place of a chart whose every measured value, in every series, is 0: a healthy server's counters are flat
      lines on a 0 to 1 axis, a full card each, that say less than a sentence. One value above 0, in any series, keeps the chart. */
   if (desc.allZeroText && !points.some((p) => seriesCfg.some((s) => drawable(p && p[s.key]) && Number(p[s.key]) > 0))) {
@@ -1864,33 +1934,25 @@ function vizLine(data, desc) {
   /* #7692: `bucketKey` names the field of the reply stating its bucket (bucket_minutes). A read that returns rows only where something ran (the Query
      Duration Trend on a quiet server) has uneven steps, so the chart's own cadence guess reads it as events and never breaks it, and a four hour hole
      drew one diagonal. The step is the bucket, or the rows' own cadence when a collector runs slower (bucketMsOf), judged from EVERY row's time, a row
-     with no figure included. A panel with a seam (Query Store) names no bucketKey: its two grains are judged by the seam. */
+     with no figure included. A panel with a seam (Query Store) names no bucketKey: its two grains are judged by the seam.
+     #13897: a stacked bar is sized by the bucket itself, since sparse rows would make their own cadence hours wide. */
   const bucketMs = desc.bucketKey
-    ? bucketMsOf(getPath(data, desc.bucketKey), (Array.isArray(rawPoints) ? rawPoints : []).map((p) => { const d = p ? parseUtc(p[desc.xKey]) : null; return d ? d.getTime() : NaN; }))
+    ? bucketMsOf(getPath(data, desc.bucketKey), desc.mode === "stacked-bar" ? null : (Array.isArray(rawPoints) ? rawPoints : []).map((p) => { const d = p ? parseUtc(p[desc.xKey]) : null; return d ? d.getTime() : NaN; }))
     : null;
   /* #7682: `footNoteKey` names a text field of the reply drawn as a notice under the chart, only when a series was left out for having no measured value
      (get_cpu_utilization's host_cpu_note: this server cannot report host CPU, so Other and Total are not drawn). */
   const footNote = desc.footNoteKey && seriesCfg.length < allSeriesCfg.length ? getPath(data, desc.footNoteKey) : null;
-  /* `zeroFill` draws the buckets an event-count read left out at 0 (zeroFilledPoints): the read records every event, so a bucket with no row is a
-     count of 0. Not when the answer's source (`sourceKey`) is the DMV snapshot, a sample taken on a schedule: a bucket it has no row for is time
-     nobody observed, so those points reach the chart as they came. */
-  const fill = desc.zeroFill && !(desc.sourceKey && getPath(data, desc.sourceKey) === SAMPLED_BLOCKING_SOURCE);
-  /* #7850: the reply's `covered` ranges are the time the collector's successful runs read; the fill is 0 only inside them. A reply without the field (an
-     older service) fills the whole window, as #7839 did. */
-  const covered = fill ? coveredRanges(getPath(data, "covered")) : null;
-  /* #7850: with a `covered` list every covered bucket has a point, so two neighbouring points more than one bucket apart have a stretch nobody
-     observed between them, and the line breaks there (a lone point is drawn as a dot). The bucket is the reply's `bucket_minutes`: get_blocking_trend
-     and get_deadlock_trend state 1, as their SQL buckets by minute. Only a reply with no such field falls back to the smallest gap between its events,
-     a guess that joins two events exactly that far apart. The chart's own spacing guess cannot see it: three events
-     hours apart are uneven steps, read as events, and were joined into one slope. Without `covered` the chart keeps its own rule, as before. */
-  const fillBucketMs = covered ? zeroFillStepMs(points, desc.xKey, getPath(data, "bucket_minutes")) : null;
+  const markTest = typeof desc.markPoint === "function" ? desc.markPoint(data) : null;
   const chart = zoomableLineChart({
-    points: fill ? zeroFilledPoints(points, desc.xKey, seriesCfg, getPath(data, "bucket_minutes"), win, covered) : points,
+    points,
     xKey: desc.xKey,
     series,
+    marks: markTest ? { test: markTest, text: desc.markText } : null,
     annotations,
     gapSeamMs: seam ? seam.getTime() : null,
-    bucketMs: fillBucketMs != null ? fillBucketMs : bucketMs,
+    bucketMs,
+    /* #13805: a reply without the list (an older service, too few runs, a failed read) draws the events alone. */
+    watched: watchedKeyOf(desc) ? coveredRanges(getPath(data, watchedKeyOf(desc))) || [] : null,
     formatValue,
     clampMax,
     /* A count chart's ticks are whole numbers: on a small domain a fractional step (0.2, 0.5) prints through the
@@ -1908,11 +1970,12 @@ function vizLine(data, desc) {
     windowStart: win ? win.windowStart : null,
     windowEnd: win ? win.windowEnd : null,
   }, zoomId, chartZoomScope(desc.windowHours != null ? desc.windowHours : desc.params && desc.params.hours));
-  /* #7699: `seamCaption` turns the seam instant into the sentence that says why the line changes grain there. A caption, not a warning. */
-  const seamCaption = seam && typeof desc.seamCaption === "function" ? desc.seamCaption(seam) : null;
+  /* #7699: `seamCaption` turns the seam instant and the reply into the sentence that says why the line changes grain there. A caption, not a warning. */
+  const seamCaption = seam && typeof desc.seamCaption === "function" ? desc.seamCaption(seam, data) : null;
   const under = [];
   if (typeof footNote === "string" && footNote) under.push(noticeStrip(footNote));
   if (typeof seamCaption === "string" && seamCaption) under.push(captionStrip(seamCaption));
+  if (typeof replyCaption === "string" && replyCaption) under.push(captionStrip(replyCaption));
   /* #8881: `captionKey` names a text field of the reply drawn as a plain line under the chart when it has text, and nothing when it is null or empty. */
   const lineCaption = desc.captionKey ? getPath(data, desc.captionKey) : null;
   if (typeof lineCaption === "string" && lineCaption) under.push(captionStrip(lineCaption));
@@ -1927,8 +1990,7 @@ function vizLine(data, desc) {
 }
 
 /**
- * The `covered` field of a trend reply (#7850) as [startMs, endMs] pairs, or null when the reply has none (an older service: the fill keeps #7839's
- * whole-window behaviour). An empty list is a window no run covered, so nothing is filled. A range with an unreadable time is dropped.
+ * A reply's list of watched stretches as [startMs, endMs] pairs, or null when it has none. A stretch with an unreadable time is dropped.
  */
 export function coveredRanges(raw) {
   if (!Array.isArray(raw)) return null;
@@ -1939,79 +2001,6 @@ export function coveredRanges(raw) {
     if (from instanceof Date && to instanceof Date && Number.isFinite(from.getTime()) && Number.isFinite(to.getTime()) && to > from) out.push([from.getTime(), to.getTime()]);
   }
   return out;
-}
-
-/**
- * The bucket step, in ms, of a zero-filled trend (#7850): the reply's own `bucket_minutes` when it states one, else the smallest step between the
- * points it returned, and never under a minute. zeroFilledPoints lays its grid at this step and the chart breaks the line at a jump longer than it.
- */
-export function zeroFillStepMs(points, xKey, bucketMinutes) {
-  let stepMs = Number(bucketMinutes) > 0 ? Number(bucketMinutes) * 60000 : Infinity;
-  if (!Number.isFinite(stepMs)) {
-    const times = [...new Set((Array.isArray(points) ? points : []).map((p) => { const d = p ? parseUtc(p[xKey]) : null; return d instanceof Date ? d.getTime() : NaN; }).filter(Number.isFinite))].sort((a, b) => a - b);
-    for (let i = 1; i < times.length; i++) stepMs = Math.min(stepMs, times[i] - times[i - 1]);
-    if (!Number.isFinite(stepMs)) stepMs = 60000;
-  }
-  return Math.max(60000, stepMs);
-}
-
-/**
- * The points of an event-count trend with every bucket of the window present (`zeroFill`). get_blocking_trend and get_deadlock_trend
- * return only the buckets that have events, so a bucket they leave out is a count of 0 and not a gap in collection: two reports a
- * minute apart must not read as a line floating between 1 and 4. The bucket is the reply's own (`bucket_minutes`) when it states one,
- * else the smallest step between the points it returned, and never under a minute. The window is the chart's own (windowStart and
- * windowEnd in epoch ms); without one the fill spans the points. The points the read returned are kept as they are.
- *
- * `covered` (#7850) is the reply's `covered` ranges as [startMs, endMs] pairs (coveredRanges), the time the collector's successful runs read. A
- * bucket is filled only when the whole bucket lies inside one range; a bucket outside them is time nobody observed and is left out, as it was before
- * the fill. Null (no `covered` field, an older service) fills the whole window.
- */
-export function zeroFilledPoints(points, xKey, seriesCfg, bucketMinutes, win, covered = null) {
-  const timeOf = (p) => {
-    const d = p ? parseUtc(p[xKey]) : null;
-    return d instanceof Date && Number.isFinite(d.getTime()) ? d.getTime() : null;
-  };
-  const have = new Map();
-  for (const p of points) {
-    const t = timeOf(p);
-    if (t != null && !have.has(t)) have.set(t, p);
-  }
-  const times = [...have.keys()].sort((a, b) => a - b);
-  if (!times.length) return points;
-  const stepMs = zeroFillStepMs(points, xKey, bucketMinutes);
-  const start = win && Number.isFinite(Number(win.windowStart)) ? Number(win.windowStart) : times[0];
-  const end = win && Number.isFinite(Number(win.windowEnd)) ? Number(win.windowEnd) : times[times.length - 1];
-  /* The grid is aligned on the first returned point, so every returned point sits on it. At most 50,000 buckets are drawn (a 30 day window of minute buckets is 43,200). */
-  const first = times[0] - Math.ceil((times[0] - start) / stepMs) * stepMs;
-  const out = [];
-  /* The ranges sorted by start, walked once as t rises: a range whose end the bucket has passed can never hold a later bucket. A scan of every range
-     per bucket was most of the fill's time on a 30 day window of minute buckets. */
-  const ranges = covered ? [...covered].sort((x, y) => x[0] - y[0]) : null;
-  let ri = 0;
-  for (let t = first, n = 0; t <= end && n < 50000; t += stepMs, n++) {
-    const p = have.get(t);
-    if (p) {
-      out.push(p);
-      continue;
-    }
-    if (ranges) {
-      while (ri < ranges.length && ranges[ri][1] < t + stepMs) ri++;
-      if (ri >= ranges.length || ranges[ri][0] > t) continue;
-    }
-    {
-      const zero = { [xKey]: new Date(t).toISOString() };
-      for (const s of seriesCfg) zero[s.key] = 0;
-      out.push(zero);
-    }
-  }
-  /* A returned point off the grid (a second row for one time, or one past the bucket cap) is kept too. A set, not a scan of `out` per point:
-     a week of minute buckets is 10,000 points against as many buckets, redrawn on every poll. */
-  const placed = new Set(out);
-  const gridCount = out.length;
-  for (const p of points) if (!placed.has(p) && timeOf(p) != null) out.push(p);
-  /* The grid is already in time order: sort only when an off-grid point was added. Sorting 43,200 minute buckets parsed their times twice per
-     comparison, over half of the fill's time on a 30 day window. */
-  return out.length === gridCount ? out : out.sort((a, b) => timeOf(a) - timeOf(b));
 }
 
 /* bandlist: desc = { rowsKey, primaryKey, bandKey, bandLabelKey?, reasonKey?, navKey?, navStore?, emptyText? }

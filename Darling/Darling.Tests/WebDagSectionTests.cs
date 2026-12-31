@@ -19,7 +19,11 @@ namespace Darling.Tests;
 /// (<c>web-dag-12342-harness.mjs</c>). Skipped when Node is not installed.</summary>
 public sealed class WebDagSectionTests
 {
-    private static JsonElement Run()
+    private static readonly System.Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-dag-12342-harness.mjs"));
@@ -74,6 +78,18 @@ public sealed class WebDagSectionTests
         Assert.Equal("East SQL", rows[0].GetProperty("by").GetString());
         Assert.Equal("Critical", rows[1].GetProperty("sev").GetString());
         Assert.Equal(System.Text.Json.JsonValueKind.Null, rows[1].GetProperty("lag").ValueKind);
+    }
+
+    [Fact]
+    public void AReportingServerWithASharedName_CarriesItsAddress_OnTheLinkAndOnTheCard()
+    {
+        var run = Run();
+        Assert.Equal(["Sales Reporting (sql-a.example.com)", "Sales Reporting (sql-b.example.com)", "Billing"],
+            run.GetProperty("sharedLinks").EnumerateArray().Select(e => e.GetString()!));
+        var cards = run.GetProperty("sharedCards").EnumerateArray().Select(e => e.GetString()!).ToList();
+        Assert.Contains("sql-a.example.com", cards[0], System.StringComparison.Ordinal);
+        Assert.Contains("sql-b.example.com", cards[1], System.StringComparison.Ordinal);
+        Assert.DoesNotContain("example.com", cards[2], System.StringComparison.Ordinal);
     }
 
     [Fact]

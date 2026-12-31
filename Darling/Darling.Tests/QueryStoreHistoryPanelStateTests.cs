@@ -99,6 +99,9 @@ public sealed class QueryStoreHistoryPanelStateTests
         var widened = r.GetProperty("widened");
         Assert.Equal(end + hour / 2, widened.GetProperty("end").GetInt64());
         Assert.Equal(end + hour / 2 - 6 * hour, widened.GetProperty("start").GetInt64());
+
+        // #13341: the window's last interval stands at its last collection, five minutes after the window's end here, and the axis reaches it.
+        Assert.Equal(end + hour / 2 + hour / 12, r.GetProperty("reached").GetProperty("end").GetInt64());
     }
 
     /// <summary>Two grid rows of one query each have a History panel open. The chart takes its id from the panel's own key, so a
@@ -111,5 +114,24 @@ public sealed class QueryStoreHistoryPanelStateTests
         Assert.Equal(new[] { "qs-history|srv-a|Orders|42|7|Regular|", "qs-history|srv-a|Orders|42|9|Regular|" }, ids);
         Assert.Equal("hide:p7", r.GetProperty("hiddenInA").GetString());
         Assert.Equal(JsonValueKind.Null, r.GetProperty("hiddenInB").ValueKind);
+    }
+
+    /// <summary>#13397: the History panels of two queries under one grid each sort on their own, across a rebuild.</summary>
+    [Fact]
+    public void HistoryGridsOfTwoQueries_KeepTheirOwnSort()
+    {
+        var r = Run("nestedGrids");
+        string[][] Orders(string name) => r.GetProperty(name).EnumerateArray().Select(t => t.EnumerateArray().Select(v => v.GetString()!).ToArray()).ToArray();
+        Assert.Equal(new[] { new[] { "40", "5" }, ["20", "10"], ["40", "5"], ["20", "10"] }, Orders("before"));
+        Assert.Equal(new[] { new[] { "5", "40" }, ["10", "20"], ["40", "5"], ["20", "10"] }, Orders("after"));
+    }
+
+    /// <summary>#13397: a click, a copy and a sort inside a panel's table leave the outer grid's picked cell alone.</summary>
+    [Fact]
+    public void AClickInsideAHistoryTable_LeavesTheOuterPickedCellAlone()
+    {
+        var r = Run("nestedGrids");
+        // The panel's own cell (the sorted table's first plan), then the outer grid's cell before and after a sort in the panel.
+        Assert.Equal(new[] { "9", "42", "42" }, Strs(r, "copied"));
     }
 }

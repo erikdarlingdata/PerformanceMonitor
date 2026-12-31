@@ -238,8 +238,7 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
     }
 
     /// <summary>
-    /// The residue verdict and its wording, separated from the store so it can be pinned without one
-    /// (<see cref="LiveStoreResidueReportTests"/>). Returns null when the run left nothing behind.
+    /// The residue verdict and its wording, separated from the store. Returns null when the run left nothing behind.
     ///
     /// <para>Both inputs can accuse alone. Leaked relations with an empty ledger means something creates
     /// objects and never tries to remove them — a different defect from a losing race, and the report says so

@@ -112,7 +112,7 @@ public sealed class DarlingMcpSessionToolsSurfaceAndSqlTests
         Assert.DoesNotContain("v_query_snapshots", sql, StringComparison.Ordinal);
         Assert.Contains("granted_query_memory_gb", sql, StringComparison.Ordinal);
         Assert.Contains("blocking_session_id", sql, StringComparison.Ordinal);
-        Assert.Contains("NOT LIKE 'WAITFOR%'", sql, StringComparison.Ordinal);
+        Assert.Contains(", 7)) <> 'WAITFOR'", sql, StringComparison.Ordinal);
     }
 
     /// <summary>

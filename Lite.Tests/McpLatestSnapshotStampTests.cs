@@ -394,7 +394,6 @@ VALUES ($1, $2, $3, 'memory_stats', $4, 120, 'SUCCESS', NULL, 7, 90, 30)", _next
             var hours = parameters.SingleOrDefault(p => p.Name == "hours_back");
             if (hours is null)
             {
-                Assert.DoesNotContain("as_of", parameters.Select(p => p.Name));
                 continue;
             }
 

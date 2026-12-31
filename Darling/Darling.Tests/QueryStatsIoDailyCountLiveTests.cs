@@ -423,7 +423,7 @@ ANALYZE collect.{QueryStatsIoDailyCount.Table};", connection)
         await RollupBackfill.RepairAsync(connection, IoDaily, day, day.AddDays(1), new RefreshDisclosure(_ => { }), ct);
 
     /// <summary>TimescaleDB's own forced refresh, the call an older build or an operator makes without the product's count handling.</summary>
-    private static async Task RefreshWithoutTheHookAsync(NpgsqlConnection connection, DateTime from, DateTime to, CancellationToken ct)
+    internal static async Task RefreshWithoutTheHookAsync(NpgsqlConnection connection, DateTime from, DateTime to, CancellationToken ct)
     {
         await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{IoDaily}'::regclass, $1::timestamp, $2::timestamp, force => true)", connection);
         refresh.Parameters.AddWithValue(from);
@@ -479,6 +479,25 @@ ANALYZE collect.{QueryStatsIoDailyCount.Table};", connection)
 
     internal static Task SeedIoHourlyAsync(NpgsqlConnection connection, int server, DateTime hour, string? hash, CancellationToken ct) =>
         SeedMaterializationAsync(connection, IoHourly, server, hour, hash, "Sales", ct);
+
+    /// <summary>The store's coverage with the io daily's invalidation log as its own refresh leaves it: only today and later are open. The seeds write the
+    /// materializations past the refresh, so without this every seeded day reads as not built yet.</summary>
+    internal static async Task<RollupCoverage> SettledCoverageAsync(NpgsqlDataSource source, CancellationToken ct)
+    {
+        await using (var settle = source.CreateCommand($@"
+DELETE FROM _timescaledb_catalog.continuous_aggs_hypertable_invalidation_log AS g USING _timescaledb_catalog.continuous_agg AS ca
+WHERE ca.user_view_name = '{IoDaily}' AND g.hypertable_id = ca.raw_hypertable_id;
+DELETE FROM _timescaledb_catalog.continuous_aggs_materialization_invalidation_log AS g USING _timescaledb_catalog.continuous_agg AS ca
+WHERE ca.user_view_name = '{IoDaily}' AND g.materialization_id = ca.mat_hypertable_id;
+INSERT INTO _timescaledb_catalog.continuous_aggs_materialization_invalidation_log (materialization_id, lowest_modified_value, greatest_modified_value)
+SELECT ca.mat_hypertable_id, _timescaledb_functions.to_unix_microseconds(date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'), 9223372036854775807
+FROM _timescaledb_catalog.continuous_agg AS ca WHERE ca.user_view_name = '{IoDaily}'"))
+        {
+            await settle.ExecuteNonQueryAsync(ct);
+        }
+
+        return await TimescaleSupport.DetectRollupCoverageAsync(source, await TimescaleSupport.DetectRollupsAsync(source, ct), ct);
+    }
 
     /// <summary>One row of a rollup's materialization: every column filled from its type, the key columns from the arguments.</summary>
     internal static async Task SeedMaterializationAsync(
@@ -558,23 +577,11 @@ ANALYZE collect.{QueryStatsIoDailyCount.Table};", connection)
     {
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.SkipWhen(!timescaleEnabled, "The live #11247 io daily count tests need TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerA, "a11247-a", ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         DateTime today;
         await using (var clock = new NpgsqlCommand("SELECT (now() AT TIME ZONE 'UTC')::date::timestamp", connection))

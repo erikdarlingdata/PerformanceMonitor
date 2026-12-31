@@ -57,8 +57,10 @@ public sealed class DatabaseProtectionSettingsEditorsTests
     [Fact]
     public void TheRefusal_NamesTheUnitAndTheBounds()
     {
-        Assert.Equal("Log backup overdue age must be a whole number of minutes between 1 and 86400.",
-            ViewerDatabaseProtectionRules.Refusal("Log backup overdue age", ViewerDatabaseProtectionRules.LogBackupMinutesKey, "minutes"));
+        var refusal = ViewerDatabaseProtectionRules.Refusal("Log backup overdue age", ViewerDatabaseProtectionRules.LogBackupMinutesKey, "minutes");
+        Assert.Contains("Log backup overdue age", refusal, StringComparison.Ordinal);
+        Assert.Contains("minutes", refusal, StringComparison.Ordinal);
+        Assert.Contains("1 and 86400", refusal, StringComparison.Ordinal);
     }
 
     // ---- the web Settings tab

@@ -171,6 +171,42 @@ public sealed class QueriesAtSpikeDistinctRequestsLiveTests
         }
     }
 
+    /// <summary>#13661: one session id in two databases of an Azure SQL Database server is two requests. Elsewhere it is one that changed database.</summary>
+    [Theory]
+    [InlineData(5, new[] { 4000L, 3000L })]
+    [InlineData(3, new[] { 4000L })]
+    public async Task OneSessionIdInTwoDatabases_IsTwoRequests_OnlyOnAzureSqlDatabase(int edition, long[] expected)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            DateTime peak;
+            using (var connection = new NpgsqlConnection(cs))
+            {
+                await connection.OpenAsync(ct);
+                await PgMigrations.MigrateAsync(connection, ct);
+                await DeleteRowsAsync(connection, ct);
+                await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+                await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET sql_engine_edition = $2 WHERE server_id = $1", ServerId, edition);
+                peak = await SeedPeakAsync(connection, ct);
+                await SnapshotAsync(connection, peak, sessionId: 70, cpuTimeMs: 3000, elapsedMs: 60_000, "SELECT one", ct);
+                await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE query_snapshots SET database_name = 'OtherDb' WHERE server_id = $1", ServerId);
+                await SnapshotAsync(connection, peak, sessionId: 70, cpuTimeMs: 4000, elapsedMs: 60_000, "SELECT two", ct);
+            }
+
+            Assert.Equal(expected, (await QueriesAtSpikeAsync(postgres, peak)).Select(e => e.Cpu));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await CleanupAsync(cs!, bodySucceeded);
+        }
+    }
+
     private static async Task<DateTime> SeedPeakAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         var peak = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-10);

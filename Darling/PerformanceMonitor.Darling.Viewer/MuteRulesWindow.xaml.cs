@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -18,7 +19,7 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer port of Lite's <c>ManageMuteRulesWindow</c>: Add/Edit/Toggle/Delete/Purge-Expired over the mute rules.
+/// The viewer port of Lite's <c>ManageMuteRulesWindow</c>: Add/Edit/Pause/Delete/Purge-Expired over the mute rules.
 /// Unlike Lite, which uses its in-memory <c>MuteRuleService</c> cache, writes go straight to Postgres through
 /// <see cref="ViewerDataService"/> and the service re-reads them on its next mute-rule load. The list reloads from the
 /// store after each write.
@@ -26,19 +27,17 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class MuteRulesWindow : Window
 {
     private readonly ViewerDataService _dataService;
-    private readonly ObservableCollection<MuteRule> _rules = new();
-
-    /// <summary>
-    /// False when connected with the read-only <c>viewer</c> role. Bound to the Enabled checkbox's <c>IsEnabled</c>.
-    /// </summary>
-    public bool RulesAreEditable { get; }
+    private readonly ObservableCollection<MuteRuleViewRow> _rules = new();
 
     public MuteRulesWindow(ViewerDataService dataService)
     {
         InitializeComponent();
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _rulesLoad++;
+        };
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
-        RulesAreEditable = !dataService.IsReadOnly;
-
         /* V8 security hardening: a read-only connection views rules but can't Add/Edit/Toggle/Delete/
            Purge them — replace the action buttons with an explaining banner. The reactive 42501 catch
            in the write paths is the backstop if grants change under the open window. */
@@ -53,28 +52,59 @@ public partial class MuteRulesWindow : Window
         Loaded += async (_, _) => await LoadRulesAsync();
     }
 
+    private MuteRule? SelectedRule => (RulesGrid.SelectedItem as MuteRuleViewRow)?.Rule;
+
+    private int _rulesLoad;
+    private bool _closed;
+
     private async System.Threading.Tasks.Task LoadRulesAsync()
     {
+        /* #13606: a closed window has nowhere to show an answer or a failure. */
+        if (_closed)
+        {
+            return;
+        }
+
+        var load = ++_rulesLoad;
         try
         {
             var rules = await _dataService.GetMuteRulesAsync();
+            /* #13606: a reload that began later owns the list. */
+            if (load != _rulesLoad)
+            {
+                return;
+            }
+
+            var picked = SelectedRule?.Id;
             _rules.Clear();
             foreach (var rule in rules)
             {
-                _rules.Add(rule);
+                _rules.Add(new MuteRuleViewRow(rule, _dataService.SharedNames));
             }
+
+            /* The rule picked now stays picked, so Pause offers the way back and Delete keeps its rule. */
+            RulesGrid.SelectedItem = picked is null ? null : _rules.FirstOrDefault(r => r.Rule.Id == picked);
 
             NoRulesMessage.Visibility = _rules.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         catch (Exception ex)
         {
-            ShowError("Could not read mute rules", ex);
+            if (load == _rulesLoad)
+            {
+                ShowError("Could not read mute rules", ex);
+            }
         }
     }
 
     private async void AddRule_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new MuteRuleEditDialog((MuteRule?)null, await _dataService.SupportsMuteRecurrenceAsync()) { Owner = this };
+        var recurrence = await _dataService.SupportsMuteRecurrenceAsync();
+        if (this.IsGone())
+        {
+            return;
+        }
+
+        var dialog = new MuteRuleEditDialog((MuteRule?)null, recurrence) { Owner = this };
         dialog.Save = async () =>
             await _dataService.InsertMuteRuleUnlessDuplicateAsync(dialog.Rule) is null ? null : MuteRuleDuplicates.Notice;
         if (dialog.ShowDialog() == true)
@@ -85,12 +115,18 @@ public partial class MuteRulesWindow : Window
 
     private async void EditRule_Click(object sender, RoutedEventArgs e)
     {
-        if (RulesGrid.SelectedItem is not MuteRule selected)
+        if (SelectedRule is not { } selected)
         {
             return;
         }
 
-        var dialog = new MuteRuleEditDialog(selected, await _dataService.SupportsMuteRecurrenceAsync()) { Owner = this };
+        var recurrence = await _dataService.SupportsMuteRecurrenceAsync();
+        if (this.IsGone())
+        {
+            return;
+        }
+
+        var dialog = new MuteRuleEditDialog(selected, recurrence) { Owner = this };
         dialog.Save = async () =>
         {
             await _dataService.UpdateMuteRuleAsync(dialog.Rule);
@@ -104,7 +140,7 @@ public partial class MuteRulesWindow : Window
 
     private async void ToggleRule_Click(object sender, RoutedEventArgs e)
     {
-        if (RulesGrid.SelectedItem is not MuteRule selected)
+        if (SelectedRule is not { } selected)
         {
             return;
         }
@@ -113,6 +149,7 @@ public partial class MuteRulesWindow : Window
         {
             await _dataService.SetMuteRuleEnabledAsync(selected.Id, !selected.Enabled);
             await LoadRulesAsync();
+            RulesGrid.Focus();
         }
         catch (Exception ex)
         {
@@ -122,7 +159,7 @@ public partial class MuteRulesWindow : Window
 
     private async void DeleteRule_Click(object sender, RoutedEventArgs e)
     {
-        if (RulesGrid.SelectedItem is not MuteRule selected)
+        if (RulesGrid.SelectedItem is not MuteRuleViewRow selected)
         {
             return;
         }
@@ -137,7 +174,7 @@ public partial class MuteRulesWindow : Window
 
         try
         {
-            await _dataService.DeleteMuteRuleAsync(selected.Id);
+            await _dataService.DeleteMuteRuleAsync(selected.Rule.Id);
             await LoadRulesAsync();
         }
         catch (Exception ex)
@@ -166,24 +203,11 @@ public partial class MuteRulesWindow : Window
         }
     }
 
-    private async void EnabledCheckBox_Click(object sender, RoutedEventArgs e)
+    /* The button says what it will do to the selected rule (#12805). The access key avoids Edit's and Purge's. */
+    private void RulesGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (sender is not CheckBox cb || cb.DataContext is not MuteRule rule)
-        {
-            return;
-        }
-
-        try
-        {
-            await _dataService.SetMuteRuleEnabledAsync(rule.Id, cb.IsChecked == true);
-        }
-        catch (Exception ex)
-        {
-            /* The two-way binding already wrote the attempted value into rule.Enabled, so reload
-               from the store (unchanged by the failed write) to restore the grid to the truth. */
-            ShowError("Could not change the enabled state", ex);
-            await LoadRulesAsync();
-        }
+        var verb = SelectedRule?.ToggleVerb ?? "Pause";
+        ToggleButton.Content = verb.Insert(verb == "Pause" ? 2 : 1, "_");
     }
 
     /* A double-click on a column header, the scrollbar or the empty area is not a row (#7210). */
@@ -201,11 +225,50 @@ public partial class MuteRulesWindow : Window
         MessageBox.Show($"{what}: {ex.Message}", "Mute Rules", MessageBoxButton.OK, MessageBoxImage.Warning);
 }
 
-/// <summary>The Schedule column of the Manage Mute Rules list (#7040): the rule's repeating window, with a note when it is open now.
-/// A one-off rule shows nothing.</summary>
-public sealed class MuteScheduleConverter : System.Windows.Data.IValueConverter
+/// <summary>One row of the Manage Mute Rules list: what the grid shows of <see cref="Rule"/>, which is the rule that is edited and saved.</summary>
+public sealed class MuteRuleViewRow
 {
-    internal static string Display(MuteRule rule, DateTime nowUtc)
+    public MuteRuleViewRow(MuteRule rule, SharedServerNames names)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        ArgumentNullException.ThrowIfNull(names);
+        Rule = rule;
+        ServerName = rule.ServerName is { } name ? names.CurrentLabelOf(rule.ServerId, name) : null;
+        ScheduleDisplay = ScheduleAt(rule, DateTime.UtcNow);
+    }
+
+    public MuteRule Rule { get; }
+
+    /// <summary>The rule's server, with its address when another server has that name too (#14157). A rule without a server id covers
+    /// every server of that name, so it shows the name alone.</summary>
+    public string? ServerName { get; }
+
+    public string StatusDisplay => Rule.StatusDisplay;
+
+    public string? MetricName => Rule.MetricName;
+
+    public string Summary => Rule.SummaryNaming(ServerName);
+
+    public string? Reason => Rule.Reason;
+
+    public string ActionDisplay => Rule.ActionDisplay;
+
+    /// <summary>The rule's repeating window, with a note when it is open now (#7040). A one-off rule shows nothing.</summary>
+    public string ScheduleDisplay { get; }
+
+    public string StartsDisplay => Rule.StartsDisplay;
+
+    public DateTime? StartsAtUtc => Rule.StartsAtUtc;
+
+    public string ExpiresDisplay => Rule.ExpiresDisplay;
+
+    public DateTime? ExpiresAtUtc => Rule.ExpiresAtUtc;
+
+    public string CreatedDisplay => Rule.CreatedDisplay;
+
+    public DateTime CreatedAtUtc => Rule.CreatedAtUtc;
+
+    internal static string ScheduleAt(MuteRule rule, DateTime nowUtc)
     {
         var text = rule.ScheduleText;
         if (text is null)
@@ -215,10 +278,4 @@ public sealed class MuteScheduleConverter : System.Windows.Data.IValueConverter
 
         return rule.IsInWindowAt(nowUtc) ? text + " (in window now)" : text;
     }
-
-    public object Convert(object? value, Type targetType, object? parameter, System.Globalization.CultureInfo culture) =>
-        value is MuteRule rule ? Display(rule, DateTime.UtcNow) : "";
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, System.Globalization.CultureInfo culture) =>
-        throw new NotSupportedException();
 }

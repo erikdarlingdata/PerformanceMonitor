@@ -9,10 +9,12 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common.QueryTags;
 
 namespace PerformanceMonitor.Darling.Storage;
@@ -329,22 +331,49 @@ public sealed class QueryTagRuleStore
         return value as string;
     }
 
+    /// <summary>The registered servers a rule for every server reaches, split by engine: the ids of the PostgreSQL ones, and whether any other exists.</summary>
+    public async Task<(IReadOnlyList<int> Postgres, bool AnySqlServer)> ReadServersByEngineAsync(CancellationToken ct = default)
+    {
+        var postgres = new List<int>();
+        var anySqlServer = false;
+        await using var command = Command("SELECT server_id, engine_kind FROM servers ORDER BY server_id");
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            if (MonitoredEngineKind.IsPostgres(reader.IsDBNull(1) ? null : reader.GetString(1)))
+            {
+                postgres.Add(reader.GetInt32(0));
+            }
+            else
+            {
+                anySqlServer = true;
+            }
+        }
+
+        return (postgres, anySqlServer);
+    }
+
     /// <summary>
     /// The session identities of one PostgreSQL server's stored active-session samples since <paramref name="since"/>, with how many
     /// samples each holds: what a rule on a PostgreSQL target is tested against (#12363). The grouping is the rollup's.
     /// </summary>
     public async Task<IReadOnlyList<(PgSessionIdentity Identity, long Samples)>> ReadPgSessionIdentitiesAsync(
-        int serverId, DateTime sinceUtc, DateTime untilUtc, CancellationToken ct = default)
+        int serverId, DateTime sinceUtc, DateTime untilUtc, CancellationToken ct = default) =>
+        (await ReadPgSessionIdentitiesAsync([serverId], sinceUtc, untilUtc, ct)).Select(r => (r.Identity, r.Samples)).ToList();
+
+    /// <summary>The same read over several PostgreSQL servers, each identity with the server it was sampled on.</summary>
+    public async Task<IReadOnlyList<(int ServerId, PgSessionIdentity Identity, long Samples)>> ReadPgSessionIdentitiesAsync(
+        IReadOnlyCollection<int> serverIds, DateTime sinceUtc, DateTime untilUtc, CancellationToken ct = default)
     {
-        var rows = new List<(PgSessionIdentity, long)>();
+        var rows = new List<(int, PgSessionIdentity, long)>();
         await using var command = Command(QueryTagRollupSql.PgSessionSamplesSql);
-        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = [serverId] });
+        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = [.. serverIds] });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(sinceUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(untilUtc, DateTimeKind.Unspecified) });
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
-            rows.Add((new PgSessionIdentity(
+            rows.Add((reader.GetInt32(0), new PgSessionIdentity(
                 reader.IsDBNull(1) ? null : reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetString(2),
                 reader.IsDBNull(3) ? null : reader.GetString(3),

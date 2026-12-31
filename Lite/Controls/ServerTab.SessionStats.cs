@@ -44,16 +44,20 @@ public partial class ServerTab : UserControl
 
     /// <summary>Loads the Session Stats tab over the toolbar's settable window: the session-summary
     /// snapshots, then renders the status-count chart and the top-app / top-host / databases summary.</summary>
-    private async System.Threading.Tasks.Task RefreshSessionStatsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async System.Threading.Tasks.Task<string?> RefreshSessionStatsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         try
         {
-            var data = await Helpers.MethodProfiler.TimeAsync("SessionStats.Trend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetSessionStatsAsync(_serverId, hoursBack, fromDate, toDate))));
-            UpdateSessionStatsChart(data, hoursBack, fromDate, toDate);
+            var failed = new TabReadFailures();
+            var data = await Helpers.MethodProfiler.TimeAsync("SessionStats.Trend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetSessionStatsAsync(_serverId, hoursBack, fromDate, toDate), failed.Of("session counts"))));
+            GivePlotBack(SessionStatsChart, data is not null);
+            UpdateSessionStatsChart(data ?? [], hoursBack, fromDate, toDate);
+            if (data is null) ChartPanel.ShowUnwatched(SessionStatsChart, failed.Text("session counts"));
+            return failed.First;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshSessionStatsAsync failed: {ex.Message}");
+            return LogReadFailure("session counts", ex);
         }
     }
 
@@ -73,8 +77,11 @@ public partial class ServerTab : UserControl
         }
 
         SessionStatsRenderer.Render(SessionStatsChart, _sessionStatsHover, data, ChartXStart(rangeStart, rangeEnd), rangeEnd.ToOADate());
-        SetYUnit(SessionStatsChart, "count");
-        KeepPlottedInView(SessionStatsChart, rangeStart, rangeEnd);
+        if (data.Count > 0)
+        {
+            SetYUnit(SessionStatsChart, "count");
+            KeepPlottedInView(SessionStatsChart, rangeStart, rangeEnd);
+        }
 
         /* Summary panel reflects the latest snapshot in the window (Dashboard uses the last point). */
         var ordered = data.OrderBy(d => d.CollectionTime).ToList();
@@ -91,7 +98,7 @@ public partial class ServerTab : UserControl
         SessionStatsTopHostText.Text = topHost;
         SessionStatsDatabasesText.Text = databases;
         /* #4966: the newest collection in the last bucket (where Top Application and Top Host come from), not the bucket's grid time. */
-        SessionStatsCollectedText.Text = SnapshotCollectedText(data?.LatestCollectionTime, GetPickerZone(), "N/A");
+        SessionStatsCollectedText.Text = SnapshotCollectedText(data?.LatestCollectionTime, GetPickerZone(), "--");
     }
 
     /// <summary>Tears down the Session Stats hover helper (mirrors the other tabs' dispose) so its tooltip

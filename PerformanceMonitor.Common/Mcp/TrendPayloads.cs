@@ -56,7 +56,11 @@ internal sealed record CurrentWaitsBlockedPoint(DateTime BucketStart, string Dat
 /// null for a bucket whose samples all lack an other-process reading (#7682: SQL Server on Linux before 2025 CU1 cannot report host CPU).</summary>
 internal sealed record CpuBucketPoint(
     DateTime BucketStart, double SqlServerCpu, double? OtherProcessCpu, double? TotalCpu, double? IdleCpu,
-    int PeakSqlServerCpu, int? PeakTotalCpu, long Samples);
+    int PeakSqlServerCpu, int? PeakTotalCpu, long Samples)
+{
+    /// <summary><see cref="BucketStart"/> in UTC, for the window notice. Lite's <see cref="BucketStart"/> is on the server's clock.</summary>
+    public DateTime? StartUtc { get; init; }
+}
 
 /// <summary>One bucket of tempdb samples (#3960): each space figure averaged, the fullest collection's reserved and
 /// version-store space, and the most sessions and the single largest consumer any collection in it saw. The two log figures are
@@ -321,6 +325,16 @@ internal static class TrendPayloads
                 $"No trend data for wait type '{waitType}'. It is on the ignored (benign) wait list, so it is not shown: the collector skips it, " +
                 "and rows stored for it before it was ignored are left out of this answer. " +
                 $"See hints.collected_wait_types for the {collectedWaitTypes.Count} that have data.",
+                new { collected_wait_types = collectedWaitTypes });
+        }
+
+        /* A first sample, and the one after a restart, has nothing before it to measure from (#13821). */
+        if (unwatched is null && collectedWaitTypes.Contains(waitType))
+        {
+            return McpHelpers.Status(
+                "empty",
+                $"No trend data for wait type '{waitType}' in the last {hoursBack}h. It was collected in this window, but no collection has a measured interval: " +
+                "a rate needs an earlier collection to compare with, and a restart starts over.",
                 new { collected_wait_types = collectedWaitTypes });
         }
 
@@ -678,7 +692,7 @@ internal static class TrendPayloads
     /// The whole <c>get_perfmon_stats</c> reply, both SKUs (#6180): the leading counters that fit the shared response
     /// target, with <c>truncated</c>, <c>counters_returned</c>, <c>counters_total</c> and a <c>size_note</c>.
     /// </summary>
-    public static string PerfmonLatestReply(string server, string capturedAt, IReadOnlyList<Dictionary<string, object?>> counters)
+    public static string PerfmonLatestReply(string server, string capturedAt, IReadOnlyList<Dictionary<string, object?>> counters, int budgetBytes = McpResponseBudget.DefaultBytes)
     {
         /* #6180: a busy instance holds hundreds of counters (545 measured, 82 KB), so the whole set is over the shared
            response target at DEFAULT arguments. The reply keeps the leading counters that fit and says how many were left
@@ -694,11 +708,11 @@ internal static class TrendPayloads
                 counters_returned = count,
                 counters_total = counters.Count,
                 size_note = cut
-                    ? $"{counters.Count - count} of {counters.Count} counters were left off the end to keep this answer within about 32 KB. Pass counter_name (e.g. 'Batch Requests/sec') and/or instance_name (e.g. a database name) to read a narrower set in full."
+                    ? $"{counters.Count - count} of {counters.Count} counters were left off the end to keep this answer within about 32 KB. {McpResponseBudget.RestRemedy(count, counters.Count, null, new McpResponseBudget.ReadOnFilter("counter_name", i => counters[i]["counter_name"] as string), new McpResponseBudget.ReadOnFilter("instance_name", i => counters[i]["instance_name"] as string))}"
                     : null,
                 counters = counters.Take(count)
             }, McpHelpers.JsonOptions);
-        }).Json;
+        }, budgetBytes).Json;
     }
 
     /// <summary>

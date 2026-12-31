@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
@@ -29,43 +30,48 @@ public sealed class ViewerPostgresTabSectionsTests
         new(7, "pg-sections", "pg-sections", true, null, engineKind: MonitoredEngineKind.Postgres, postgresMajorVersion: 17);
 
     [Fact]
-    public async Task WithOneSectionHeld_TheOthersStart_TheCapIsNotPassed_AndOneFailureLeavesTheOthersRunning()
+    public void WithOneSectionHeld_TheOthersStart_TheCapIsNotPassed_AndOneFailureLeavesTheOthersRunning()
     {
-        var held = new TaskCompletionSource();
-        var release = Enumerable.Range(0, 8).Select(_ => new TaskCompletionSource()).ToList();
-        var started = new List<int>();
-        var failed = new List<int>();
-        var running = 0;
-        var peak = 0;
-
-        ViewerServerTab.PgSection Make(int index, Task wait) => new(
-            async () =>
-            {
-                started.Add(index);
-                peak = Math.Max(peak, ++running);
-                try { await wait; }
-                finally { running--; }
-            },
-            _ => failed.Add(index));
-
-        var sections = new List<ViewerServerTab.PgSection> { Make(0, held.Task) };
-        sections.AddRange(release.Select((r, i) => Make(i + 1, r.Task)));
-        var all = ViewerServerTab.RunPgSectionsAsync(sections);
-
-        await WaitUntil(() => started.Count == ViewerServerTab.PgSectionWidth);
-        release[0].SetException(new InvalidOperationException("boom"));
-        foreach (var r in release.Skip(1))
+        /* One thread, as in the Viewer, so the lists and counters need no lock. */
+        StaTestThread.Run(async () =>
         {
-            r.SetResult();
-        }
+            var held = new TaskCompletionSource();
+            var release = Enumerable.Range(0, 8).Select(_ => new TaskCompletionSource()).ToList();
+            var started = new List<int>();
+            var failed = new List<int>();
+            var running = 0;
+            var peak = 0;
 
-        await WaitUntil(() => started.Count == sections.Count);
-        Assert.False(all.IsCompleted);
-        Assert.Equal(ViewerServerTab.PgSectionWidth, peak);
-        Assert.Equal(new[] { 1 }, failed);
+            ViewerServerTab.PgSection Make(int index, Task wait) => new(
+                async () =>
+                {
+                    started.Add(index);
+                    peak = Math.Max(peak, ++running);
+                    try { await wait; }
+                    finally { running--; }
+                },
+                _ => failed.Add(index));
 
-        held.SetResult();
-        await all;
+            var sections = new List<ViewerServerTab.PgSection> { Make(0, held.Task) };
+            sections.AddRange(release.Select((r, i) => Make(i + 1, r.Task)));
+            var all = ViewerServerTab.RunPgSectionsAsync(sections);
+
+            await WaitUntil(() => started.Count == ViewerServerTab.PgSectionWidth);
+            release[0].SetException(new InvalidOperationException("boom"));
+            foreach (var r in release.Skip(1))
+            {
+                r.SetResult();
+            }
+
+            await WaitUntil(() => started.Count == sections.Count);
+            await WaitUntil(() => failed.Count == 1);
+            Assert.False(all.IsCompleted);
+            Assert.Equal(ViewerServerTab.PgSectionWidth, peak);
+            Assert.Equal(new[] { 1 }, failed);
+
+            held.SetResult();
+            await all;
+        });
     }
 
     [Fact]
@@ -213,6 +219,92 @@ public sealed class ViewerPostgresTabSectionsTests
     [Fact]
     public Task AHeldTopQueriesRead_DoesNotKeepTheLockStatisticsSectionFromStarting_AgainstDevPostgres() =>
         WithTopQueriesHeld(tab => WaitUntil(() => tab.PgLockStatsNote.Text.Length > 0));
+
+    /// <summary>#13528: a root blocker takes one place of the Timeline's limit however often it was sampled, and a cut row says so.</summary>
+    [Theory]
+    [InlineData(60, 1, 2, false)]
+    [InlineData(1, 60, 50, true)]
+    public async Task TheTimelineMarksEachBlockingRootOnce_AndSaysWhenItIsCut_AgainstDevPostgres(int samplesOfTheFirst, int otherRoots, int marks, bool cut)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live timeline test.");
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var end = QueryGridSeed.NowToTheMinute();
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await EventGridSeed.AddServerAsync(connection, PostgresServer.ServerId, PostgresServer.ServerName, end.AddHours(-3), "pg_blocking", end, clockOffsetMinutes: null, ct);
+        await using (var edges = new NpgsqlCommand(
+            "INSERT INTO pg_blocking_edges (collection_id, collection_time, server_id, server_name, blocked_backend_id, blocked_pid, blocking_backend_id, blocking_pid, blocked_pid_count, blocking_is_idle_in_transaction, query_text_may_be_truncated) " +
+            "SELECT s, $1::timestamp - make_interval(mins => s), $2, $3, 1000 + v, 1000 + v, 1, 1, 1, FALSE, FALSE FROM generate_series(1, $4) AS s, generate_series(1, 3) AS v " +
+            "UNION ALL SELECT 1000 + r, $1::timestamp - make_interval(mins => 61 + r), $2, $3, 2000 + r, 2000 + r, 100 + r, 100 + r, 1, FALSE, FALSE FROM generate_series(1, $5) AS r", connection))
+        {
+            edges.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+            edges.Parameters.AddWithValue(PostgresServer.ServerId);
+            edges.Parameters.AddWithValue(PostgresServer.ServerName);
+            edges.Parameters.AddWithValue(samplesOfTheFirst);
+            edges.Parameters.AddWithValue(otherRoots);
+            await edges.ExecuteNonQueryAsync(ct);
+        }
+
+        var drawn = 0;
+        var title = "";
+        WithTab(new ViewerDataService(scratch.ConnectionString), PostgresServer, async tab =>
+        {
+            tab.SetToolbarWindowUtc(end.AddHours(-3), end);
+            await tab.LoadInnerTabAsync(ViewerServerTab.PgTimelineInnerTabIndex, new ViewerLoadTimer(0));
+            var all = LogicalDescendants(tab.PgTimelineContent).ToList();
+            title = all.OfType<TextBlock>().Single(t => t.Text.StartsWith("Blocking roots", StringComparison.Ordinal)).Text;
+            drawn = all.OfType<Canvas>().SelectMany(c => c.Children.OfType<System.Windows.Shapes.Rectangle>()).Count();
+        });
+
+        Assert.Equal(marks, drawn);
+        Assert.Equal(cut, title.Contains("50", StringComparison.Ordinal));
+    }
+
+    /// <summary>#13528: foreign keys sort last, so the counts are taken before the list is cut.</summary>
+    [Fact]
+    public async Task TheIndexGapsNote_CountsTheFindingsPastTheListsLimit_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live index gaps test.");
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var end = QueryGridSeed.NowToTheMinute();
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using (var gaps = new NpgsqlCommand(
+            "INSERT INTO pg_index_gaps (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, kind, index_name, covering_index_name, index_columns, constraint_name, table_bytes, droppable) " +
+            "SELECT 1, $1::timestamp - interval '5 minutes', $2, $3, 'app', 'public', 't' || n, CASE WHEN n <= 210 THEN $4 ELSE $5 END, CASE WHEN n <= 210 THEN 'ix' || n END, CASE WHEN n <= 210 THEN 'pk' || n END, 'id', CASE WHEN n > 210 THEN 'fk' || n END, 5000, n <= 210 " +
+            "FROM generate_series(1, 217) AS n", connection))
+        {
+            gaps.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+            gaps.Parameters.AddWithValue(PostgresServer.ServerId);
+            gaps.Parameters.AddWithValue(PostgresServer.ServerName);
+            gaps.Parameters.AddWithValue(PgIndexGapsCollector.KindDuplicate);
+            gaps.Parameters.AddWithValue(PgIndexGapsCollector.KindForeignKey);
+            await gaps.ExecuteNonQueryAsync(ct);
+        }
+
+        var listed = 0;
+        var note = "";
+        WithTab(new ViewerDataService(scratch.ConnectionString), PostgresServer, async tab =>
+        {
+            tab.SetToolbarWindowUtc(end.AddHours(-1), end);
+            await tab.LoadInnerTabAsync(ViewerServerTab.PgStorageInnerTabIndex, new ViewerLoadTimer(0));
+            listed = tab.PgIndexGapsGrid.Items.Count;
+            note = tab.PgIndexGapsNote.Text;
+        });
+
+        Assert.Equal(200, listed);
+        Assert.Contains("7 foreign keys", note, StringComparison.Ordinal);
+        Assert.Contains("217", note, StringComparison.Ordinal);
+    }
+
+    private static IEnumerable<DependencyObject> LogicalDescendants(DependencyObject root) =>
+        LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>().SelectMany(child => LogicalDescendants(child).Prepend(child));
 
     /// <summary>Loads the Activity tab while a transaction of this test holds the statement table, so the reads of it wait until the rollback.</summary>
     private static async Task WithTopQueriesHeld(Func<ViewerServerTab, Task> whileHeld)

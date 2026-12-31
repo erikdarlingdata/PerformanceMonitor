@@ -314,7 +314,7 @@ internal static class GateStore
         var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
         Assert.SkipWhen(!timescaleEnabled, "The live #11356 tests need TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await ExecAsync(connection, "SET TIME ZONE 'UTC'", ct);
         return connection;
     }

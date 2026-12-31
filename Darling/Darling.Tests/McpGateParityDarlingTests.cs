@@ -35,6 +35,7 @@ namespace Darling.Tests;
 /// nothing in parallel, so no start lands in the middle of a class that set one of them for its own assertions.</para>
 /// </summary>
 [Collection("darling-config-env")]
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpGateParityDarlingTests(McpGateParityDarlingTests.Hosts hosts) : IClassFixture<McpGateParityDarlingTests.Hosts>
 {
     /// <summary>The host's typed logger over a capturing one, so a start that fails can say why.</summary>

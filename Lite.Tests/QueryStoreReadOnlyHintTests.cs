@@ -80,7 +80,27 @@ public sealed class QueryStoreReadOnlyHintTests : IClassFixture<SharedDuckDbFixt
         Assert.Contains("get_query_store_health", wholeServer.GetProperty("message").GetString()!, StringComparison.Ordinal);
     }
 
-    private async Task SeedHealthAsync(string databaseName, string actualState)
+    /// <summary>#13645: a picked database that the newest capture misses answers from its own newest capture, and a long dropped one has none.</summary>
+    [Fact]
+    public async Task APickedDatabase_MissingInTheNewestCapture_AnswersFromItsOwn_UnlessThatIsTooOld()
+    {
+        var offlineSince = _captureTime.AddHours(-3);
+        await SeedHealthAsync("OfflineDb", "OFF", offlineSince);
+        await SeedHealthAsync("DroppedDb", "OFF", _captureTime.AddDays(-10));
+        await SeedHealthAsync("RwDb", "READ_WRITE");
+
+        var (states, observed) = await _dataService.GetQueryStoreStatesAsync(_serverId, ["OfflineDb"]);
+        Assert.Equal("OFF", Assert.Single(states).ActualState);
+        Assert.Equal(offlineSince, observed!.Value, TimeSpan.FromSeconds(1));
+
+        Assert.Empty((await _dataService.GetQueryStoreStatesAsync(_serverId, ["DroppedDb"])).States);
+        Assert.Equal("RwDb", Assert.Single((await _dataService.GetQueryStoreStatesAsync(_serverId)).States).DatabaseName);
+
+        var past = await _dataService.GetQueryStoreStatesAsync(_serverId, ["OfflineDb", "RwDb"], _captureTime.AddHours(-1));
+        Assert.Equal("OfflineDb", Assert.Single(past.States).DatabaseName);
+    }
+
+    private async Task SeedHealthAsync(string databaseName, string actualState, DateTime? captureTime = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
         using var conn = _duckDb.CreateConnection();
@@ -92,7 +112,7 @@ public sealed class QueryStoreReadOnlyHintTests : IClassFixture<SharedDuckDbFixt
              stale_query_threshold_days, max_plans_per_query, interval_length_minutes)
             VALUES ($1, $2, $3, 'TestServer', $4, $5, 'READ_WRITE', 0, 0, 1000, 'AUTO', 30, 200, 60)";
         cmd.Parameters.Add(new DuckDBParameter { Value = _nextId-- });
-        cmd.Parameters.Add(new DuckDBParameter { Value = _captureTime });
+        cmd.Parameters.Add(new DuckDBParameter { Value = captureTime ?? _captureTime });
         cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
         cmd.Parameters.Add(new DuckDBParameter { Value = databaseName });
         cmd.Parameters.Add(new DuckDBParameter { Value = actualState });

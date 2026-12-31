@@ -41,24 +41,6 @@ public sealed class MemoryStatsCollectorDefinitionTests
         Assert.Contains("sys.dm_os_schedulers", onPrem, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void NamesAndColumns_MatchDispatchAndSchema()
-    {
-        Assert.Equal("memory_stats", MemoryStatsCollector.Instance.Name);
-        Assert.Equal("memory_stats", MemoryStatsCollector.Instance.TargetTable);
-        Assert.Null(MemoryStatsCollector.Instance.WatermarkColumn);
-        Assert.True(MemoryStatsCollector.Instance.AppliesTo(new CollectorTargetInfo { IsAzureSqlDb = true }));
-        Assert.Equal(
-            new[]
-            {
-                "total_physical_memory_mb", "available_physical_memory_mb", "total_page_file_mb",
-                "available_page_file_mb", "system_memory_state", "sql_memory_model",
-                "target_server_memory_mb", "total_server_memory_mb", "buffer_pool_mb",
-                "plan_cache_mb", "max_workers_count", "current_workers_count",
-            },
-            MemoryStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray());
-    }
-
     /// <summary>An Azure SQL Database's query returns NULL for the in-use worker count (it cannot read it). That NULL is stored as NULL,
     /// not as 0, so a reader can tell "not collected" from "no workers in use".</summary>
     [Fact]

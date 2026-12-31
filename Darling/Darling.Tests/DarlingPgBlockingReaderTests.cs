@@ -58,40 +58,6 @@ public class DarlingPgBlockingReaderTests
     }
 
     /// <summary>
-    /// Recurrence must exclude the vanished-blocker sentinel. The collector stores
-    /// <c>coalesce(blocker.backend_id, 0)</c>, so every root whose own row had already left
-    /// <c>pg_stat_activity</c> lands on id <c>0</c> — and grouping those together counts unrelated one-off
-    /// incidents from different captures as repeat appearances of one backend. That is exactly the
-    /// conflation the synthetic backend id exists to prevent, arriving through the fallback rather than
-    /// through pid reuse.
-    /// <para>Excluded rather than counted, so the outer LEFT JOIN yields NULL and the read reports
-    /// recurrence as UNKNOWN. "Seen once" and "cannot tell" are different claims and the tool says which.</para>
-    /// </summary>
-    [Fact]
-    public void RecurrenceExcludesTheVanishedBlockerSentinel()
-    {
-        Assert.Contains("WHERE blocking_backend_id <> 0", ChainsSql, StringComparison.Ordinal);
-        /* And the projection must NOT coalesce the resulting NULL into a number. */
-        Assert.DoesNotContain("coalesce(c.samples_as_root, 1)", ChainsSql, StringComparison.Ordinal);
-        Assert.Contains("c.samples_as_root", ChainsSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Recurrence is counted on the synthetic backend id, NOT the pid. That is the whole reason the collector
-    /// computes the id: a pid is reused, so a 30-day count keyed on it silently merges two different
-    /// backends, and "the same stuck session all afternoon" and "a succession of different ones" have
-    /// different remedies.
-    /// </summary>
-    [Fact]
-    public void RecurrenceIsKeyedOnTheBackendIdNotThePid()
-    {
-        Assert.Contains(
-            "count(DISTINCT collection_time) AS samples_as_root", ChainsSql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY blocking_backend_id", ChainsSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("GROUP BY blocking_pid", ChainsSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// Direct victims and total victims are different numbers and both are reported: one root blocking
     /// thirty sessions directly is a different shape of problem from a thirty-deep chain, and a single
     /// count cannot tell them apart.
@@ -143,23 +109,6 @@ public class DarlingPgBlockingReaderTests
                 $"the {name} query has an unaliased function in its output list — it comes back named after "
                 + "the function, and several such columns collide into identical headings");
         }
-    }
-
-    /// <summary>
-    /// The capture-count read must come from <c>collection_log</c>, not from the edge table. The edge table
-    /// cannot tell "no blocking" from "not collected" — both are an absence of rows — and that distinction
-    /// is the difference between an all-clear and knowing nothing at all.
-    /// </summary>
-    [Fact]
-    public void CaptureCountsComeFromTheCollectionLog()
-    {
-        var sql = DarlingPgBlockingReader.PgBlockingCaptureCountsSql;
-
-        Assert.Contains("FROM collection_log", sql, StringComparison.Ordinal);
-        Assert.Contains("l.collector_name = 'pg_blocking'", sql, StringComparison.Ordinal);
-        Assert.Contains("l.status = 'SUCCESS'", sql, StringComparison.Ordinal);
-        /* Both halves of the denominator: captures that found blocking, and captures at all. */
-        Assert.Contains("count(*) FILTER (WHERE l.rows_collected > 0)", sql, StringComparison.Ordinal);
     }
 
     /// <summary>

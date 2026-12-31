@@ -207,10 +207,7 @@ FROM generate_series(1, 60000) AS g", connection))
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             await TimescaleSupport.EnsureAggregateCompressionAsync(connection, null, ct);
-            await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-            {
-                await stop.ExecuteNonQueryAsync(ct);
-            }
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
             /* #10226: the query interval hourly is frozen and left the hole targets; the query io hourly, built from the same raw rows, took its place. */
             var target = TimescaleSupport.MaterializationHoleTargets.Single(t => t.View == TimescaleSupport.QueryStatsIoHourlyView);

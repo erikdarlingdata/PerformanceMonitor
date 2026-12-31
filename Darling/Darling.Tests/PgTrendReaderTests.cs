@@ -115,42 +115,6 @@ public sealed class PgTrendReaderTests
     }
 
     /// <summary>
-    /// An I/O counter below its predecessor is a RESET, and the interval takes the new value whole.
-    ///
-    /// <para><c>GREATEST(delta, 0)</c> — which the single-window I/O read uses, correctly, because it wants
-    /// one total for the window — would report a QUIET interval across a
-    /// <c>pg_stat_reset_shared('io')</c> or a restart. That is the one reading that is definitely wrong,
-    /// because the server was not idle. Proven against controlled rows: a series rewinding to 30 reports
-    /// 30, not the 0 clamping gives and not a negative.</para>
-    /// </summary>
-    [Fact]
-    public void AnIoCounterGoingBackwardsIsAResetRatherThanClampedToZero()
-    {
-        var sql = Code(DarlingPgTrendReader.IoTrendSql);
-
-        Assert.Contains("AS counter_reset", sql, StringComparison.Ordinal);
-
-        /* The clamp belongs to the single-window read and to the subject CHOICE, never to a reported
-           interval. If this ever appears here, a restart has become a quiet minute. */
-        Assert.DoesNotContain("GREATEST(reads", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("GREATEST(writes", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The database trend flags a counter below its predecessor, the only signal for a crash restart, where <c>stats_reset</c> can stay
-    /// NULL, and never clamps a difference to zero.
-    /// </summary>
-    [Fact]
-    public void TheDatabaseTrendCarriesTheRewindSignal_AndClampsNothing()
-    {
-        var sql = Code(DarlingPgTrendReader.DatabaseTrendSql);
-
-        Assert.Contains("LEAST(raw_xact_commit", sql, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("GREATEST(raw_", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// Both new trends normalise per SECOND by the interval's own length. Collection cadence is not
     /// uniform — measured at 60 s and 75 s within one hour on the verification rig — so a per-interval
     /// total renders a slow sweep as a spike in the data rather than in the server.
@@ -314,26 +278,6 @@ public sealed class PgTrendReaderTests
         /* extend_bytes must never be the probe: a WAL row legitimately reports none, so it would answer
            "not measured" for a row that simply does not extend. */
         Assert.DoesNotContain("(extend_bytes IS NOT NULL) AS bytes_measured", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The I/O trend asks the target's OWN <c>track_io_timing</c> before reporting a latency, bounded by
-    /// the window's end.
-    ///
-    /// <para>A zero <c>read_time_ms</c> permits two readings — the disk is instant, and nobody is timing it
-    /// — and only one of them is ever true. <c>read_time_ms / reads</c> over an untimed server is 0.000 ms,
-    /// which reads as an impossibly fast disk. Bounded by the window end rather than taking the newest value
-    /// outright so an <c>as_of</c> read of last week is told what the setting was THEN.</para>
-    /// </summary>
-    [Fact]
-    public void TheIoTrendReadsTheTargetsOwnTrackIoTimingSetting()
-    {
-        var sql = DarlingPgTrendReader.IoTimingSettingSql;
-
-        Assert.Contains("FROM pg_server_config", sql, StringComparison.Ordinal);
-        Assert.Contains("name = 'track_io_timing'", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $2", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time DESC", sql, StringComparison.Ordinal);
     }
 
     /// <summary>

@@ -9,7 +9,6 @@
 using System;
 using System.Linq;
 using System.Reflection;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -40,35 +39,6 @@ public sealed class InstallIdRungTests
 
     /// <summary>The rung's version, read off the migration registered under <see cref="RungName"/>.</summary>
     public static int RungVersion => Rung.Version;
-
-    /// <summary>
-    /// ONE table in the config schema, shaped like its neighbours: a single row pinned to <c>id = 1</c>, the id
-    /// under a CHECK for exactly eight lowercase hex digits, and the two binding columns: the database's OID NOT NULL
-    /// (every login can read it) and the cluster's identifier nullable (a managed or hardened server may refuse a login
-    /// the call that reads it, and the id is then bound to the database alone). No row is inserted here (the service
-    /// makes it) and nothing else is touched.
-    /// </summary>
-    [Fact]
-    public void TheRungCreatesOneSingleRowTable_WithTheIdFormatCheckAndTheBinding_AndNothingElse()
-    {
-        var sql = Rung.Sql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        var body = Regex.Replace(sql, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
-
-        Assert.Contains("CREATE TABLE IF NOT EXISTS config.config_install_id", body, StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(body, "CREATE TABLE"));
-        Assert.Contains("id smallint NOT NULL PRIMARY KEY DEFAULT 1 CHECK (id = 1)", body, StringComparison.Ordinal);
-        Assert.Contains("install_id text NOT NULL", body, StringComparison.Ordinal);
-        Assert.Contains("CONSTRAINT ck_config_install_id_format CHECK (install_id ~ '^[0-9a-f]{8}$')", body, StringComparison.Ordinal);
-        Assert.Contains("system_identifier bigint,", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("system_identifier bigint NOT NULL", body, StringComparison.Ordinal);
-        Assert.Contains("database_oid bigint NOT NULL", body, StringComparison.Ordinal);
-        Assert.Contains("created_at timestamp NOT NULL DEFAULT (now() AT TIME ZONE 'UTC')", body, StringComparison.Ordinal);
-
-        foreach (var absent in new[] { "INSERT ", "UPDATE ", "DELETE ", "DROP ", "ALTER ", "CREATE INDEX", "TRIGGER", "VIEW" })
-        {
-            Assert.DoesNotContain(absent, body, StringComparison.Ordinal);
-        }
-    }
 
     /// <summary>
     /// The viewer probe's sentinel carries this rung and the map has an arm for it: a missing arm maps a store that

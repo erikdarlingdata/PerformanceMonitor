@@ -913,13 +913,14 @@ public static partial class DarlingWebEndpoints
                 return ErrorResult(bodyError!, StatusCodes.Status400BadRequest);
             }
 
-            var reader = new QueryTagBodyReader(body, "An unassignment", "kind", "query_hash", "database_name", "schema_name", "object_name", "server_id");
+            var reader = new QueryTagBodyReader(body, "An unassignment", "kind", "query_hash", "database_name", "schema_name", "object_name", "server_id", "assignment_id");
             var kind = reader.String("kind");
             var queryHash = reader.String("query_hash");
             var databaseName = reader.String("database_name");
             var schemaName = reader.String("schema_name");
             var objectName = reader.String("object_name");
             var serverId = reader.Int("server_id");
+            var assignmentId = reader.Int("assignment_id");
             bodyError = reader.Error;
             if (bodyError is not null)
             {
@@ -928,7 +929,8 @@ public static partial class DarlingWebEndpoints
 
             var stopwatch = Stopwatch.StartNew();
             var result = await Mcp.DarlingMcpQueryTagTools.UnassignQueryTagCore(
-                tags, kind, queryHash, databaseName, schemaName, objectName, serverId, context.RequestAborted);
+                tags, kind, queryHash, databaseName, schemaName, objectName, serverId,
+                assignmentId is int shownId ? (shownId, id) : null, context.RequestAborted);
             LogQueryTagWrite(logger, context, "unassign", id, result);
             return QueryTagToolResult(result, "/api/query-tags/{id}/assignments", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
         });

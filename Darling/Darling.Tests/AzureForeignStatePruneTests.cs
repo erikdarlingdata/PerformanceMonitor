@@ -128,11 +128,13 @@ public sealed class AzureForeignStatePruneTests
         /* #2312 shrank this from five to three: the planwm:/textwm: watermark families retired with the
            watermarks themselves (the fetches are activity-driven against the store now), and V77 deleted
            their orphaned rows wholesale — a dropped-database prune has nothing left to own there. */
-        Assert.Equal(5, QueryStorePerDatabaseState.PrunableKeys.Count);
+        Assert.Equal(6, QueryStorePerDatabaseState.PrunableKeys.Count);
         Assert.Contains(QueryStorePerDatabaseState.PrunableKeys,
             k => k.Prefix == QueryStoreBackfillState.DoneKeyPrefix);
         Assert.Contains(QueryStorePerDatabaseState.PrunableKeys,
             k => k.Prefix == QueryStoreBackfillState.HoleKeyPrefix);
+        Assert.Contains(QueryStorePerDatabaseState.PrunableKeys,
+            k => k.Prefix == QueryStoreBackfillState.LostKeyPrefix && k.Owner == QueryStoreBackfillState.StateCollectorName);
         /* #9359: the last landed clamped read, so a restart does not forget it. */
         Assert.Contains(QueryStorePerDatabaseState.PrunableKeys,
             k => k.Prefix == QueryStoreBackfillState.LandedKeyPrefix);

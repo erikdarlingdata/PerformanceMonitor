@@ -53,7 +53,7 @@ public sealed class StoreCompressionHealthAndGrowthLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "the dev fixture is expected to have TimescaleDB installed");
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         await ExecAsync(connection, $"CREATE TABLE collect.{Table} (collection_time timestamp NOT NULL, server_id integer NOT NULL, value bigint)", ct);
@@ -510,7 +510,7 @@ public sealed class StoreCompressionHealthAndGrowthLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "the dev fixture is expected to have TimescaleDB installed");
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         var healthyNames = Enumerable.Range(0, healthyCount).Select(i => $"ch9527_h{i:D3}").ToList();

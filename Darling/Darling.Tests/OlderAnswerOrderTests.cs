@@ -175,6 +175,42 @@ public sealed class OlderAnswerOrderTests
         Assert.Equal(StripGridReads.AfterFailure.KeepStrip, newerLoad.StripAfterFailure(Noon, Day.AddDays(1)));
     }
 
+    /// <summary>#13796: the choice moves on before its load has drawn a strip, and that load can still lose the grid to live rows and then its strip read.</summary>
+    [Fact]
+    public void APickOnTheStripOfAnEarlierChoice_BeginsNothing_AndNoFailureLeavesThatStripUp()
+    {
+        var hour = 1;
+        var reads = new StripGridReads(() => "last hours: " + hour);
+        Assert.True(reads.TryBeginPick(carried: false, out _)); // no strip yet
+        var load = reads.BeginLoad(Day, Day.AddDays(1));
+        Assert.True(load.TakeGrid());
+        Assert.True(load.TakeStrip());
+        Assert.True(reads.TryBeginPick(carried: false, out _));
+
+        var newest = reads.Newest;
+        hour = 2;
+        Assert.False(reads.TryBeginPick(carried: false, out _));
+        Assert.False(reads.TryBeginPick(carried: true, out _));
+        Assert.Equal(newest, reads.Newest);
+
+        var next = reads.BeginLoad(Day, Day.AddDays(1));
+        Assert.True(next.TakeGrid());
+        Assert.False(load.TakeStrip()); // the older load ends late
+        Assert.False(reads.TryBeginPick(carried: false, out _));
+        Assert.Equal(StripGridReads.AfterFailure.EmptyStrip, next.StripAfterFailure(Noon, Day.AddDays(1)));
+        reads.DrawWithoutStrip();
+        Assert.Equal(StripGridReads.AfterFailure.EmptyStrip, next.StripAfterFailure(null, null));
+
+        Assert.True(next.TakeStrip());
+        Assert.Equal(StripGridReads.AfterFailure.KeepStrip, next.StripAfterFailure(null, null));
+        Assert.True(reads.TryBeginPick(carried: false, out var pick));
+        Assert.True(pick.IsNewest);
+        hour = 1;
+        Assert.False(reads.TryBeginPick(carried: false, out _));
+        hour = 2;
+        Assert.True(reads.TryBeginPick(carried: true, out _));
+    }
+
     /// <summary>The pick is the second half of <see cref="Day"/>. The load reads another day, or two hours inside the pick.</summary>
     [Theory]
     [InlineData(48, 72)]

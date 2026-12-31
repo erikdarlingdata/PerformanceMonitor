@@ -16,8 +16,8 @@
      Practice Scores     GET /api/investigation-practice-scores (#5918: how each agent did on practice requests), and Start (#6265)
      Pending Notes       GET /api/investigation-notes/pending, with Approve and Reject (#5903), and Write a note (#6265)
      Threshold Overrides GET /api/threshold-overrides, with Save, Edit and Remove under an admin store login (#5916)
-     Agent changes       what agents changed and were refused, with Undo and the switch that turns agent changes off (#5917)
-     Server actions      GET /api/server-actions, with the per-server action switches an admin store login can change (#6269)
+     Agent Changes       what agents changed and were refused, with Undo and the switch that turns agent changes off (#5917)
+     Server Actions      GET /api/server-actions, with the per-server action switches an admin store login can change (#6269)
      Environment Profiles GET /api/environment-profiles, edited as in the Viewer (#6264)
      People              GET /api/people: people, their sign-ins and grants, kept by a signed-in admin, and the session's own sign-in key (#7107)
    Alert Settings changes nothing; Notification Routes edits the agent channel for a sign-in that can make changes (#6264). The Servers tab also lets a sign-in that can make changes edit one server in place
@@ -29,15 +29,21 @@
 
 import { VIZ } from "../panels.js";
 import { keepScroll } from "../refresh-in-place.js";
-import { routeHash, el, mount, showRefusal, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, captionStrip, adminListOnlyNote, ADMIN_WRITES_OFF_NOTE, readTool, apiGet, apiGetFleet, apiWrite, onSessionExpired, localizeIsoText, storeHash } from "../util.js";
+import { distinctLabels } from "../server-order.js";
+import { serverNamesForRows } from "../server-names.js";
+import { routeHash, el, mount, titleFromPick, showRefusal, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, noticeStrip, noticeStripWithDetail, captionStrip, adminListOnlyNote, ADMIN_WRITES_OFF_NOTE, readTool, apiGet, apiGetFleet, apiWrite, onSessionExpired, isSessionExpired, localizeIsoText, storeHash, splitStoreHash, currentStore } from "../util.js";
 import { getSession } from "../views-api.js";
+import { watchDrafts, askBeforeLeaving, dropSettledAsk } from "../unsaved-edits.js";
 import { severityLabel } from "./analysis-findings.js";
 import { writeNote, startPractice, writeAccess, overLimit, limitLine, SIGN_IN_SENTENCE, FEEDBACK_MAX_LENGTH, NOTE_MAX_LENGTH, NOTE_MAX_DAYS, NOTE_DEFAULT_DAYS } from "../investigation-writes.js";
-import { dailyReportEditor, dailyReportPreviewOnly, clearDailyReportDraft } from "./admin-daily-report.js";
-import { databaseProtectionEditor, clearDatabaseProtectionDraft } from "./admin-database-protection.js";
+import { dailyReportEditor, dailyReportPreviewOnly, clearDailyReportDraft, hasDailyReportEdits, SERVICE_HOST_ZONE } from "./admin-daily-report.js";
+import { databaseProtectionEditor, clearDatabaseProtectionDraft, hasDatabaseProtectionEdits } from "./admin-database-protection.js";
+import { sectionNodes, clearSectionDrafts, hasSectionEdits } from "./admin-settings-edit.js";
 import { buildAgentChanges, resetAgentChangesStatus } from "./admin-agent-changes.js";
+import { buildAgentIdentities } from "./admin-agent-identities.js";
 import { buildServerActions, resetServerActionsStatus, engineWord } from "./admin-server-actions.js";
 import { buildPeople, resetPeopleStatus } from "./admin-people.js";
+import { buildDatabaseStates, buildCollectorSchedules, resetSchedulesStatus, hasScheduleEdits } from "./admin-schedules.js";
 import { buildProfiles, nobodyCanApproveNodes, readAgentSetupAccess, routeColumns, routeEditorNodes, routeListOnlyNodes, routeUseText } from "./admin-agent-setup.js";
 import { slackBotTokenNodes } from "./admin-slack-bot.js";
 
@@ -45,7 +51,7 @@ export const SERVER_COLUMNS = [
   { key: "display_name", label: "Display Name" },
   { key: "server_name", label: "Server" },
   { key: "auth", label: "Auth" },
-  { key: "engine", label: "Engine", display: (r) => engineWord(r.engine) },
+  { key: "engine", label: "Engine", display: (r) => r.engine_name || engineWord(r.engine) },
   { key: "version", label: "Version" },
   { key: "status", label: "Status" },
   { key: "freshness", label: "Freshness", statusSev: true },
@@ -107,6 +113,7 @@ export const ROUTE_COLUMNS = [
   { key: "channels", label: "Channels set", wrap: true },
   { key: "agent", label: "Agent" },
   { key: "resolutions", label: "Send resolutions" },
+  { key: "fallback", label: "Fallback" },
   { key: "smtp_recipients", label: "Email to", wrap: true },
   { key: "modified_at_utc", label: "Modified", format: "time" },
 ];
@@ -146,6 +153,7 @@ const GROUP_LABELS = {
   log_backup_overdue: "Log backup overdue",
   checkdb_overdue: "CHECKDB overdue",
   agent_alert_gaps: "Agent alert gaps",
+  agent_alert_fired: "Agent alert fired",
   ag: "Availability Groups",
   delivery: "Delivery",
   health_bands: "Health Bands",
@@ -167,9 +175,32 @@ const KEY_UNITS = [
   ["_per_hour", "per hour"],
 ];
 
+/* The words for a key that does not read well with its underscores spaced out, after the desktop Settings windows' own labels. */
+const SETTING_WORDS = {
+  "long_running_query.exclude_wait_for": "Exclude WAITFOR",
+  "long_running_query.exclude_misc_waits": "Exclude miscellaneous waits",
+  "long_running_query.exclude_cdc": "Exclude change data capture (CDC)",
+  "long_running_query.excluded_program_name_prefixes": "Exclude program names that start with",
+  "long_running_query.excluded_logins": "Exclude logins",
+  "health_bands.deadlock_warn_per_hour": "Deadlocks warn at (per hour)",
+  "health_bands.deadlock_critical_per_hour": "Deadlocks critical at (per hour)",
+  "health_bands.blocking_warn_per_hour": "Blocking warn at (per hour)",
+  "health_bands.blocking_critical_per_hour": "Blocking critical at (per hour)",
+  "health_bands.blocking_warn_wait_seconds": "Longest block warns at (seconds)",
+  "health_bands.blocking_critical_wait_seconds": "Longest block critical at (seconds)",
+  "health_bands.blocking_warn_snapshot_wait_seconds": "Total wait in one snapshot warns at (seconds)",
+  "health_bands.blocking_critical_snapshot_wait_seconds": "Total wait in one snapshot critical at (seconds)",
+  "analysis.notify_severity": "Lowest severity to notify",
+  "analysis.notify_cooldown_minutes": "Notification cooldown (minutes)",
+  "analysis.uncorroborated_route": "Route a lone uncorroborated finding to",
+  "analysis.uncorroborated_route_source": "Source of that route",
+};
+
 /** The readable label of one setting: "cpu.threshold_percent" -> "CPU: threshold (%)"; "connection_refire_minutes" ->
-    "Connection refire (minutes)". A key it has no rule for is its words with the underscores spaced out. */
-export function settingLabel(prefix, key) {
+    "Connection refire (minutes)". A key it has no rule for is its words with the underscores spaced out.
+    `alone` leaves the group name out, for a section whose heading already says it. */
+export function settingLabel(prefix, key, alone) {
+  if (prefix === "delivery" && key === "cooldown_minutes") return "Delivery: email alert cooldown (minutes)";
   let words = String(key);
   let unit = "";
   for (const [suffix, text] of KEY_UNITS) {
@@ -182,7 +213,11 @@ export function settingLabel(prefix, key) {
   /* A procedure name inside a key keeps its underscores: exclude_sp_server_diagnostics names sp_server_diagnostics. */
   words = words.replace(/_/g, " ").replace(/\bpg\b/g, "PostgreSQL").replace(/\bsp server diagnostics\b/g, "sp_server_diagnostics");
   words = words.charAt(0).toUpperCase() + words.slice(1);
-  if (!prefix) return words + unit;
+  if (Object.hasOwn(SETTING_WORDS, prefix + "." + key)) {
+    words = SETTING_WORDS[prefix + "." + key];
+    unit = "";
+  }
+  if (!prefix || alone === true) return words + unit;
   const group = GROUP_LABELS[prefix] || prefix.replace(/_/g, " ");
   return group + ": " + (/^[A-Z][A-Z]/.test(words) || words.startsWith("PostgreSQL") ? words : words.charAt(0).toLowerCase() + words.slice(1)) + unit;
 }
@@ -193,13 +228,13 @@ export const SETTING_SECTIONS = [
   {
     title: "Alert Thresholds",
     groups: ["cpu", "blocking", "deadlocks", "poison_wait", "runnable_queue", "client_timeouts", "long_running_query", "tempdb_space", "tempdb_log_space", "tempdb_growth_fit", "instance_restarted", "memory_dumps", "severe_error", "wait_pileup", "low_disk",
-      "self_alerts", "pvs", "file_growth", "long_running_job", "failed_job", "database_state", "agent_alert_gaps", "backup_overdue", "log_backup_overdue", "checkdb_overdue", "identity_capacity", "report_failure", "ag", "delivery"],
+      "self_alerts", "pvs", "file_growth", "long_running_job", "failed_job", "database_state", "agent_alert_gaps", "agent_alert_fired", "backup_overdue", "log_backup_overdue", "checkdb_overdue", "identity_capacity", "report_failure", "ag", "delivery"],
     top: ["alerts_enabled", "notify_connection_changes", "notify_connection_down_at_startup", "connection_refire_minutes",
       "cooldown_minutes"],
     groupFields: { long_running_query: ["enabled", "threshold_minutes", "max_results"] },
   },
   {
-    title: "Long Running Query Filters",
+    title: "Long-Running Query Filters",
     groups: ["long_running_query"],
     top: [],
     groupFields: { long_running_query: ["exclude_sp_server_diagnostics", "exclude_wait_for", "exclude_backups",
@@ -235,7 +270,7 @@ export const GROUP_FIELDS = {
   severe_error: ["enabled"],
   wait_pileup: ["enabled", "warning_requests", "critical_requests", "window_minutes"],
   low_disk: ["enabled", "threshold_percent", "threshold_gb", "critical_free_percent", "critical_free_gb"],
-  self_alerts: ["disk_free_warn_percent", "disk_free_warn_gb", "collection_stale_minutes", "collection_failure_threshold",
+  self_alerts: ["disk_free_warn_percent", "disk_free_warn_gb", "store_growth_enabled", "store_growth_floor_gb", "store_growth_object_floor_gb", "collection_stale_minutes", "collection_failure_threshold",
     "store_job_cadence_warn_percent", "retention_hold_warn_ratio", "retention_hold_critical_ratio"],
   pvs: ["enabled", "threshold_percent", "floor_gb"],
   file_growth: ["enabled", "rise_mb", "volume_percent", "lookback_minutes"],
@@ -246,6 +281,7 @@ export const GROUP_FIELDS = {
   log_backup_overdue: ["enabled", "threshold_minutes"],
   checkdb_overdue: ["enabled", "threshold_hours"],
   agent_alert_gaps: ["enabled"],
+  agent_alert_fired: ["enabled"],
   ag: ["enabled", "lag_threshold_seconds", "redo_queue_threshold_kb", "disconnect_refire_minutes"],
   delivery: ["mode", "per_event_max", "cooldown_minutes", "send_resolutions"],
   analysis: ["enabled", "interval_minutes", "notifications_enabled", "notify_severity", "notify_cooldown_minutes",
@@ -288,14 +324,18 @@ export function notifySeverityText(v) {
 /* A listed field whose value is an object or a score, drawn by its own formatter (valueText draws any object as "—"). */
 const FIELD_TEXT = { "delivery.send_resolutions": sendResolutionsText, "analysis.notify_severity": notifySeverityText };
 
+/* A blank report zone or title has a meaning the service applies, so the row says that and not a dash. */
+const BLANK_TEXT = { "daily_report.time_zone": SERVICE_HOST_ZONE, "daily_report.title": "Daily Health Report" };
+
 /** Setting rows for one group: [{ setting, value }], only the fields the group allow-list names (or `fields`, when a
     section shows part of a group) that the group carries; a secret-shaped key is dropped even if it were listed. */
-export function groupRows(prefix, group, fields) {
+export function groupRows(prefix, group, fields, alone) {
   if (!group || typeof group !== "object" || Array.isArray(group)) return [];
   const allowed = fields || GROUP_FIELDS[prefix] || [];
   return allowed
     .filter((k) => k in group && !isSecretKey(k))
-    .map((k) => ({ setting: prefix + "." + k, label: settingLabel(prefix, k), value: (FIELD_TEXT[prefix + "." + k] || valueText)(group[k]) }));
+    .map((k) => ({ setting: prefix + "." + k, label: settingLabel(prefix, k, alone),
+      value: (group[k] == null && BLANK_TEXT[prefix + "." + k]) || (FIELD_TEXT[prefix + "." + k] || valueText)(group[k]) }));
 }
 
 /** The sections of the settings payload as [{ title, rows }]; a section with no rows is dropped. */
@@ -304,7 +344,7 @@ export function settingSections(data) {
   return SETTING_SECTIONS.map((s) => {
     const rows = [];
     for (const k of s.top) if (k in d && !isSecretKey(k)) rows.push({ setting: k, label: settingLabel("", k), value: valueText(d[k]) });
-    for (const g of s.groups) rows.push(...groupRows(g, d[g], s.groupFields && s.groupFields[g]));
+    for (const g of s.groups) rows.push(...groupRows(g, d[g], s.groupFields && s.groupFields[g], s.groups.length === 1));
     return { title: s.title, rows };
   }).filter((s) => s.rows.length);
 }
@@ -384,6 +424,7 @@ export function routeRows(data) {
     channels: Array.isArray(r.configured_channels) ? r.configured_channels.filter((c) => !isSecretKey(c)).join(", ") : null,
     agent: routeAgentText(r),
     resolutions: routeResolutionsText(r),
+    fallback: r.fallback_route_name || (r.fallback_route_id == null ? "" : "#" + r.fallback_route_id),
     smtp_recipients: Array.isArray(r.smtp_recipients) ? r.smtp_recipients.join(", ") : r.smtp_recipients ?? null,
     modified_at_utc: r.modified_at_utc,
   }));
@@ -422,12 +463,16 @@ export const EDIT_FIELDS = [
      of how the server is reached: the saved password is bound to it, so changing it needs the password again. */
   { key: "query_store_replica", label: "QS replica" },
   { key: "monthly_cost_usd", label: "Monthly Cost ($)" },
-  /* #5452: PostgreSQL only, like port. A blank box keeps the stored role; "Remove AWS role" sends null. The external ID is
+  /* #5452: a target on Amazon RDS or Aurora, of either engine. A blank box keeps the stored role; "Remove AWS role" sends null. The external ID is
      not here: it is write-only, read from its own box at Save, never held in the form's values. */
   { key: "aws_role_arn", label: "AWS role ARN" },
-  /* #12299: PostgreSQL on Azure only. The ARM id of the flexible server, whose subscription the service's darling.json must list. A blank box
+  /* #12299, #13243: the ARM id of an Azure server of either engine, whose subscription the service's darling.json must list. A blank box
      with a stored id removes it (sent as null), because the box shows the stored id and a cleared box means "remove". */
   { key: "azure_resource_id", label: "Azure resource id" },
+  /* #13213, #13241: a server of either engine on Cloud SQL, or PostgreSQL on AlloyDB. A cleared box over a stored name removes it (sent as null), as the Azure id does. */
+  { key: "google_resource_name", label: "Google resource name" },
+  /* #12875: PostgreSQL only. A cleared box over stored addresses removes them (sent as null), as the Azure id does. */
+  { key: "patroni_urls", label: "Patroni addresses" },
 ];
 
 /* The service's own sentences for the AWS role (AwsRoleSettings in the Storage project), so the form refuses what the
@@ -494,6 +539,8 @@ export function editFormValues(row) {
     monthly_cost_usd: Number.isFinite(cost) ? String(cost) : "0",
     aws_role_arn: asText(r.aws_role_arn),
     azure_resource_id: asText(r.azure_resource_id),
+    google_resource_name: asText(r.google_resource_name),
+    patroni_urls: asText(r.patroni_urls),
     aws_external_id_set: r.aws_external_id_set === true,
     aws_remove_role: false,
     aws_clear_external_id: false,
@@ -528,8 +575,10 @@ export function normalizeEdit(values, engine) {
     query_store_replica: postgres ? "" : trim(v.query_store_replica),
     monthly_cost_usd: cost === "" ? 0 : /^(\d+\.?\d*|\.\d+)$/.test(cost) ? Number(cost) : NaN,
     /* A blank box is "no role typed" (null): it keeps the stored role, it never removes it. */
-    aws_role_arn: postgres ? trim(v.aws_role_arn) || null : null,
-    azure_resource_id: postgres ? trim(v.azure_resource_id) : "",
+    aws_role_arn: trim(v.aws_role_arn) || null,
+    azure_resource_id: trim(v.azure_resource_id),
+    google_resource_name: trim(v.google_resource_name),
+    patroni_urls: postgres ? trim(v.patroni_urls) : "",
   };
 }
 
@@ -571,22 +620,20 @@ export function validateEdit(original, values, password, externalId) {
   const next = normalizeEdit(values, engine);
   if (!next.host) return "Server name is required.";
   if (isPostgres(engine) && Number.isNaN(next.port)) return "Port must be between 1 and 65535, or blank for the default (5432).";
-  if (isPostgres(engine)) {
-    /* #5452: the AWS role checks, in the service's order: each format, an ID with no role, a role change that would keep the
-       stored ID unseen. Whether the role is on darling.json's list is the service's to say. */
-    const idTyped = asText(externalId).trim();
-    const removeRole = !!values && values.aws_remove_role === true;
-    if (!removeRole && next.aws_role_arn !== null && !validAwsRole(next.aws_role_arn)) return AWS_INVALID_ROLE;
-    if (idTyped !== "" && !AWS_EXTERNAL_ID_PATTERN.test(idTyped)) return AWS_INVALID_EXTERNAL_ID;
-    const effectiveRole = removeRole ? null : next.aws_role_arn !== null ? next.aws_role_arn : was.aws_role_arn;
-    if (idTyped !== "" && effectiveRole === null) return AWS_EXTERNAL_ID_NEEDS_ROLE;
-    const clearingId = !!values && values.aws_clear_external_id === true;
-    if (effectiveRole !== null && effectiveRole !== was.aws_role_arn && !!original && original.aws_external_id_set === true && idTyped === "" && !clearingId) {
-      return AWS_ROLE_CHANGE_NEEDS_EXTERNAL_ID;
-    }
+  /* #5452: the AWS role checks, in the service's order: each format, an ID with no role, a role change that would keep the
+     stored ID unseen. Whether the role is on darling.json's list is the service's to say. */
+  const idTyped = asText(externalId).trim();
+  const removeRole = !!values && values.aws_remove_role === true;
+  if (!removeRole && next.aws_role_arn !== null && !validAwsRole(next.aws_role_arn)) return AWS_INVALID_ROLE;
+  if (idTyped !== "" && !AWS_EXTERNAL_ID_PATTERN.test(idTyped)) return AWS_INVALID_EXTERNAL_ID;
+  const effectiveRole = removeRole ? null : next.aws_role_arn !== null ? next.aws_role_arn : was.aws_role_arn;
+  if (idTyped !== "" && effectiveRole === null) return AWS_EXTERNAL_ID_NEEDS_ROLE;
+  const clearingId = !!values && values.aws_clear_external_id === true;
+  if (effectiveRole !== null && effectiveRole !== was.aws_role_arn && !!original && original.aws_external_id_set === true && idTyped === "" && !clearingId) {
+    return AWS_ROLE_CHANGE_NEEDS_EXTERNAL_ID;
   }
   if (next.auth === "SQL" && !next.username) return "Username is required for SQL Server authentication.";
-  if (next.auth === "ServicePrincipal" && !next.username) return "The Application (client) ID is required for service-principal authentication.";
+  if (next.auth === "ServicePrincipal" && !next.username) return "Client (Application) ID is required for service principal authentication.";
   if (!password && passwordRequired(original, values)) {
     if (was.auth !== next.auth) {
       return next.auth === "ServicePrincipal"
@@ -614,29 +661,33 @@ export function buildEditBody(original, values, token, password, externalId) {
   const body = {};
   for (const { key } of EDIT_FIELDS) {
     if (key === (postgres ? "auth" : "port")) continue;
-    if (key === "aws_role_arn" || key === "azure_resource_id") continue;
+    if (key === "aws_role_arn" || key === "azure_resource_id" || key === "google_resource_name" || key === "patroni_urls") continue;
     const value = next[key];
     if (typeof value === "number" && !Number.isFinite(value)) continue;
     if (key === "username" && next.auth === "Windows") continue;
     if ((key === "username" && switched) || !sameValue(key, was[key], value)) body[key] = value;
   }
   if (typeof password === "string" && password !== "" && storesSecret(next.auth)) body.password = password;
-  if (postgres && next.azure_resource_id !== asText(was.azure_resource_id)) {
+  if (next.azure_resource_id !== asText(was.azure_resource_id)) {
     /* #12299: a typed id that differs is sent; a cleared box over a stored id sends null, which removes it. */
     body.azure_resource_id = next.azure_resource_id === "" ? null : next.azure_resource_id;
   }
-  if (postgres) {
-    /* #5452: a typed role that differs is sent; a blank box keeps the stored one; "Remove AWS role" sends null, which takes
-       the external ID with it. The external ID: typed text replaces, "Clear external ID" sends null, otherwise it is left out. */
-    const removeRole = !!values && values.aws_remove_role === true;
-    const idTyped = asText(externalId).trim();
-    if (removeRole) {
-      if (was.aws_role_arn !== null) body.aws_role_arn = null;
-    } else {
-      if (next.aws_role_arn !== null && next.aws_role_arn !== was.aws_role_arn) body.aws_role_arn = next.aws_role_arn;
-      if (idTyped !== "") body.aws_external_id = idTyped;
-      else if (!!values && values.aws_clear_external_id === true && !!original && original.aws_external_id_set === true) body.aws_external_id = null;
-    }
+  if (next.google_resource_name !== asText(was.google_resource_name)) {
+    body.google_resource_name = next.google_resource_name === "" ? null : next.google_resource_name;
+  }
+  if (postgres && next.patroni_urls !== asText(was.patroni_urls).trim()) {
+    body.patroni_urls = next.patroni_urls === "" ? null : next.patroni_urls;
+  }
+  /* #5452: a typed role that differs is sent; a blank box keeps the stored one; "Remove AWS role" sends null, which takes
+     the external ID with it. The external ID: typed text replaces, "Clear external ID" sends null, otherwise it is left out. */
+  const removeRole = !!values && values.aws_remove_role === true;
+  const idTyped = asText(externalId).trim();
+  if (removeRole) {
+    if (was.aws_role_arn !== null) body.aws_role_arn = null;
+  } else {
+    if (next.aws_role_arn !== null && next.aws_role_arn !== was.aws_role_arn) body.aws_role_arn = next.aws_role_arn;
+    if (idTyped !== "") body.aws_external_id = idTyped;
+    else if (!!values && values.aws_clear_external_id === true && !!original && original.aws_external_id_set === true) body.aws_external_id = null;
   }
   if (!Object.keys(body).length) return null;
   /* A missing token is sent as null, which the service refuses by name, rather than dropped, which would save with no
@@ -645,9 +696,9 @@ export function buildEditBody(original, values, token, password, externalId) {
   return body;
 }
 
-const QS_REPLICA_NOTE = "Optional. A readable secondary (host or host,port) or an availability group listener to read Query Store from instead of this server. Same login and password; blank = off. Not used on Azure SQL Database. Changing it needs the password again.";
+const QS_REPLICA_NOTE = "Optional: a readable secondary or listener to read Query Store from. Changing it needs the password.";
 
-const UNEXPECTED_ANSWER = "The service gave an answer this page does not understand, so it is not known whether anything was saved. Your entries are kept; check the server list before saving again.";
+const UNEXPECTED_ANSWER = "Unexpected answer from the service, so it may or may not have saved. Your entries are kept. Check the server list before saving again.";
 
 /** What one answer to the edit means, from the HTTP status, the parsed body and (for status 0) the transport's own
     message: { kind, close, reread, banner?, notice?, current? }. `close` drops the form, `reread` reads the list again,
@@ -678,7 +729,7 @@ export function interpretEdit(status, body, message, expired) {
     const replica = typeof b.query_store_replica_test === "string" && b.query_store_replica_test ? " " + b.query_store_replica_test : "";
     return { kind: "updated", close: true, reread: true, notice: (name ? 'Saved "' + name + '".' : "Saved.") + note + tested + replica };
   }
-  if (status === 200 && word === "unchanged") return { kind: "unchanged", close: true, reread: false, notice: "No change was needed; nothing was written." };
+  if (status === 200 && word === "unchanged") return { kind: "unchanged", close: true, reread: false, notice: "No change was needed." };
   return { kind: "failed", close: false, reread: false, banner: sentence };
 }
 
@@ -769,12 +820,15 @@ export const TABS = [
   { id: "settings", label: "Alert Settings" },
   { id: "feedback", label: "Report Feedback" },
   { id: "practice", label: "Practice Scores" },
-  { id: "pending", label: "Pending Notes" },
+  { id: "pending", label: "Notes" },
   { id: "overrides", label: "Threshold Overrides" },
-  { id: "agent-changes", label: "Agent changes" },
-  { id: "server-actions", label: "Server actions" },
+  { id: "agent-changes", label: "Agent Changes" },
+  { id: "agent-identities", label: "Agent Identities" },
+  { id: "server-actions", label: "Server Actions" },
   { id: "profiles", label: "Environment Profiles" },
   { id: "people", label: "People" },
+  { id: "states", label: "Database States" },
+  { id: "schedules", label: "Collector Schedules" },
 ];
 
 /* The tab last shown, so a repaint with a bare #/admin returns to it. */
@@ -803,15 +857,15 @@ function failure(res, emptyPrefix) {
   if (res.kind === "error") {
     return emptyPrefix && res.message && res.message.startsWith(emptyPrefix) ? emptyStrip(res.message) : errorStrip(res.message);
   }
-  if (res.kind === "empty") return emptyStrip(res.message);
+  if (res.kind === "empty") return plainEmptyStrip(res);
   return null;
 }
 
 /* The Servers tab's note, by what the session probe said (#5240). A probe that failed is not the same as a read-only
    seat: reloading fixes the first and never the second, so each gets its own words. */
-const NOTE_READ_ONLY = "Every configured server, enabled or disabled. This sign-in is read-only. Add, edit and remove stay in the desktop Manage Servers window.";
-const NOTE_EDITING = "Every configured server, enabled or disabled. Edit changes a server in place. Add, remove, enable or disable, and excluded databases stay in the desktop Manage Servers window.";
-const NOTE_PROBE_FAILED = "Every configured server, enabled or disabled. Could not check whether this sign-in can make changes. Reload the page to try again.";
+const NOTE_READ_ONLY = "This sign-in is read-only. Add, edit and remove servers in the desktop Manage Servers window.";
+const NOTE_EDITING = "Add, remove, enable or disable a server, and set its excluded databases, capture plans and alert delivery mode, in the desktop Manage Servers window.";
+const NOTE_PROBE_FAILED = "Could not check whether this sign-in can make changes. Reload the page.";
 
 function serversNote(session) {
   if (session.probe_failed === true) return NOTE_PROBE_FAILED;
@@ -887,6 +941,7 @@ function editButtons() {
    buttons on screen now. */
 function setBusy(value) {
   busy = value;
+  if (value) dropSettledAsk(); /* a question left on screen would close the form that is saving */
   if (editForm && editForm.saveButton) {
     editForm.saveButton.disabled = value;
     editForm.cancelButton.disabled = value;
@@ -928,19 +983,22 @@ async function buildServers(body, generation) {
 /* The desktop dialog's sentences (Darling.Viewer AddServerDialog.xaml and .xaml.cs), with the dashes and arrows of
    the originals written out as plain punctuation. */
 const ENGINE_TEXT = { sqlserver: "SQL Server", postgres: "PostgreSQL" };
-const ENGINE_LOCKED = "The engine is part of what this server is: its collected history is keyed to it, so an edit cannot change it. To move a host between engines, add it as a new server and remove this one.";
-const POSTGRES_NOTE = "PostgreSQL targets connect with username and password authentication. The Database box below is optional: blank connects to the maintenance database ('postgres'), which the cluster-wide collectors read from. Encryption maps to sslmode: Optional is prefer, and Mandatory or Strict is verify-full, or require when 'Trust server certificate' is checked (typically needed for Aurora).";
-const MANAGED_IDENTITY_NOTE = "Managed Identity only works when the Darling service runs on an Azure VM / resource that has a managed identity assigned.";
+const ENGINE_LOCKED = "The engine cannot be changed. Add it as a new server and remove this one.";
+const POSTGRES_NOTE = "PostgreSQL targets use username and password. A blank Database connects to 'postgres'.";
+const POSTGRES_ENCRYPTION_TIP = "The maintenance database is read by the cluster-wide collectors. Encryption maps to sslmode: Optional is prefer. Mandatory or Strict is verify-full, or require when 'Trust server certificate' is checked. That box encrypts the connection but does not check that the server is the right one. To keep the check on Amazon RDS or Aurora, add the provider's certificate authority to the trust store of the computer that runs the Darling service. Google Cloud needs that too, and a connection by the name in the certificate.";
+/* The info mark that holds the longer text, reachable by keyboard. */
+const infoTip = (text) => el("span", { class: "info-tip", tabindex: "0", role: "img", title: text, "aria-label": text, text: " \u24d8" });
+const MANAGED_IDENTITY_NOTE = "Needs the Darling service on an Azure resource with a managed identity.";
 const AUTH_LABELS = {
   Windows: "Windows Authentication",
   SQL: "SQL Server Authentication",
   ServicePrincipal: "Azure Service Principal",
   ManagedIdentity: "Azure Managed Identity",
 };
-const USERNAME_LABELS = { SQL: "Username", ServicePrincipal: "Client (Application) ID", ManagedIdentity: "User-Assigned Identity Client ID (optional)" };
+const USERNAME_LABELS = { SQL: "Username", ServicePrincipal: "Client (Application) ID", ManagedIdentity: "User-Assigned Identity Client ID, optional" };
 const PASSWORD_LABELS = { SQL: "Password", ServicePrincipal: "Client Secret" };
-const PASSWORD_REQUIRED = "(required for this change)";
-const PASSWORD_KEPT = "(leave blank to keep the stored one)";
+const PASSWORD_REQUIRED = "required for this change";
+const PASSWORD_KEPT = "blank keeps the stored one";
 
 /* The username and password boxes hold the SERVER's login, not this site's. autocomplete="new-password" (and "off" for the
    username) stops a browser filling in the saved sign-in, and these data attributes ask the common password managers (1Password,
@@ -1026,7 +1084,7 @@ function formNode(f) {
   const secretRow = el("label", { class: "tag-field", "data-row": "password" }, [secretCaption, secret]);
   /* #5452: the AWS external ID box, write-only like the password: read once when Save is pressed, never copied into f.values. */
   const externalIdInput = el("input", { type: "password", class: "tag-input", "data-field": "aws_external_id", autocomplete: "new-password", ...KEEP_FROM_PASSWORD_MANAGERS });
-  const externalIdCaption = el("span", { class: "mute-label", text: "AWS external ID (write-only):" });
+  const externalIdCaption = el("span", { class: "mute-label", text: "AWS external ID, write-only" });
   const externalIdRow = el("label", { class: "tag-field", "data-row": "aws_external_id" }, [externalIdCaption, externalIdInput]);
   f.heading = heading;
   f.passwordInput = secret;
@@ -1049,19 +1107,19 @@ function formNode(f) {
     setShown(username.row, auth !== "Windows");
     setShown(managedNote, auth === "ManagedIdentity");
     setShown(secretRow, auth === "SQL" || auth === "ServicePrincipal");
-    externalIdCaption.textContent = "AWS external ID (write-only): " + (f.original.aws_external_id_set ? "one is stored; leave blank to keep it." : "none is stored.");
-    secretCaption.textContent = (PASSWORD_LABELS[auth] || PASSWORD_LABELS.SQL) + " " + (passwordRequired(f.original, f.values) ? PASSWORD_REQUIRED : PASSWORD_KEPT);
+    externalIdCaption.textContent = "AWS external ID, write-only: " + (f.original.aws_external_id_set ? "blank keeps the stored one" : "none is stored");
+    secretCaption.textContent = (PASSWORD_LABELS[auth] || PASSWORD_LABELS.SQL) + ", " + (passwordRequired(f.original, f.values) ? PASSWORD_REQUIRED : PASSWORD_KEPT);
   };
   const rows = [
     el("div", { class: "tag-field", "data-row": "engine" }, [
       el("span", { class: "mute-label", text: "Database Engine" }),
       el("div", { "data-field": "engine", text: ENGINE_TEXT[f.original.engine] }),
-      el("div", { class: "muted", text: ENGINE_LOCKED }),
+      el("div", { class: "muted", text: ENGINE_LOCKED }, [infoTip("The collected history is keyed to the engine.")]),
     ]),
     host.row,
     name.row,
   ];
-  if (postgres) rows.push(port.row, el("div", { class: "muted", text: "blank = 5432, the default" }), el("div", { class: "muted", text: POSTGRES_NOTE }));
+  if (postgres) rows.push(port.row, el("div", { class: "muted", text: "blank = 5432, the default" }), el("div", { class: "muted", text: POSTGRES_NOTE }, [infoTip(POSTGRES_ENCRYPTION_TIP)]));
   else rows.push(authRows(f));
   rows.push(
     username.row,
@@ -1069,30 +1127,55 @@ function formNode(f) {
     secretRow,
     el("h4", { class: "section-title", text: "Connection Options" }),
     encryptRow(f),
-    checkRow(f, "trust_server_certificate", "Trust server certificate (skip certificate validation)"),
+    checkRow(f, "trust_server_certificate", "Trust server certificate, skips validation"),
     textRow(f, "database", "Database:").row,
   );
   if (!postgres) {
     rows.push(
-      checkRow(f, "read_only_intent", "Read-only intent (for AG listeners and readable replicas)"),
-      checkRow(f, "multi_subnet_failover", "Multi-subnet failover (for AG listeners and FCIs)"),
+      checkRow(f, "read_only_intent", "Read-only intent, for AG listeners and readable replicas"),
+      checkRow(f, "multi_subnet_failover", "Multi-subnet failover, for AG listeners and FCIs"),
       textRow(f, "query_store_replica", "QS replica:", { autocomplete: "off", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
-      el("div", { class: "muted", text: QS_REPLICA_NOTE }),
+      el("div", { class: "muted", text: QS_REPLICA_NOTE }, [infoTip("A host or host,port. Same login and password. Blank is off. Not used on Azure SQL Database.")]),
     );
   }
   rows.push(
-    textRow(f, "monthly_cost_usd", "Monthly Cost ($):", { inputmode: "decimal" }).row,
+    textRow(f, "monthly_cost_usd", "Monthly Cost ($):", { inputmode: "decimal", title: "On an Aurora cluster, this is the whole cluster's AWS bill." }).row,
   );
+  const googleRows = [
+    el("h4", { class: "section-title", text: postgres ? "Google Cloud SQL or AlloyDB for PostgreSQL, optional" : "Google Cloud SQL, optional" }),
+    textRow(f, "google_resource_name", "Google resource name: blank removes the stored name", {
+      autocomplete: "off",
+      placeholder: "projects/my-project/instances/my-instance",
+      title: "Cloud SQL: projects/{project}/instances/{instance}. "
+        + (postgres ? "AlloyDB: projects/{project}/locations/{region}/clusters/{cluster}/instances/{instance}. " : "")
+        + "The service reads Google Cloud Monitoring only for a project listed in googleCloud.allowedProjects in darling.json.",
+      ...KEEP_FROM_PASSWORD_MANAGERS,
+    }).row,
+  ];
+  rows.push(
+    el("h4", { class: "section-title", text: postgres ? "Amazon RDS or Aurora, optional" : "Amazon RDS, optional" }),
+    textRow(f, "aws_role_arn", "AWS role ARN: blank keeps the stored role", { autocomplete: "off", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
+    checkRow(f, "aws_remove_role", "Remove AWS role"),
+    externalIdRow,
+    checkRow(f, "aws_clear_external_id", "Clear external ID"),
+  );
+  /* #12299: the box buildEditBody reads. A cleared box over a stored id sends null. */
+  const azureRows = [
+    el("h4", { class: "section-title", text: postgres ? "Azure Database for PostgreSQL or HorizonDB, optional" : "Azure SQL, optional" }),
+    textRow(f, "azure_resource_id", "Azure resource id: blank removes the stored id", {
+      autocomplete: "off",
+      ...(postgres ? {} : {
+        title: "The resource id of the Azure SQL server or managed instance: /subscriptions/{subscription id}/resourceGroups/{group}/providers/Microsoft.Sql/"
+          + "servers/{name}, or managedInstances/{name}. Its subscription must be listed in azureMonitor.allowedAzureSubscriptions in darling.json.",
+      }),
+      ...KEEP_FROM_PASSWORD_MANAGERS,
+    }).row,
+  ];
+  rows.push(...azureRows, ...googleRows);
   if (postgres) {
     rows.push(
-      el("h4", { class: "section-title", text: "Amazon RDS or Aurora (optional)" }),
-      textRow(f, "aws_role_arn", "AWS role ARN: blank keeps the stored role", { autocomplete: "off", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
-      checkRow(f, "aws_remove_role", "Remove AWS role"),
-      externalIdRow,
-      checkRow(f, "aws_clear_external_id", "Clear external ID"),
-      /* #12299: the box buildEditBody already reads. A cleared box over a stored id sends null. */
-      el("h4", { class: "section-title", text: "Azure Database for PostgreSQL (optional)" }),
-      textRow(f, "azure_resource_id", "Azure resource id: blank removes the stored id", { autocomplete: "off", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
+      el("h4", { class: "section-title", text: "Patroni (optional)" }),
+      textRow(f, "patroni_urls", "Patroni addresses: blank removes them", { autocomplete: "off", placeholder: "https://pg1:8008, https://pg2:8008", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
     );
   }
   rows.push(
@@ -1105,7 +1188,8 @@ function formNode(f) {
   return el("div", { class: "card tag-form admin-edit-form", role: "group", "aria-label": heading.textContent, "data-edit-form": String(f.id) }, [heading, ...rows]);
 }
 
-/* Open the edit form for server `id` (#5240). One form at a time: opening another row discards the open one. The by-id
+/* Open the edit form for server `id` (#5240). One form at a time: opening another row discards the open
+   one, and asks first when it has edits (#12805). The by-id
    read answers every way it can, and each way is handled (review finding 9): data fills the form; a 404 means the
    server was removed meanwhile, so its sentence is shown and the list is read again; a 401 hands over to the shell; any
    other answer (403, 500, a network failure, a body that is not a server's settings) shows its sentence and opens no
@@ -1114,6 +1198,7 @@ async function openEdit(id) {
   /* A save is running: the Edit buttons are disabled, and this guard holds for any other caller. It comes before
      closeEdit() so that nothing discards the form that is saving. */
   if (busy) return;
+  if (askBeforeLeaving(() => openEdit(id))) return;
   closeEdit();
   const mine = opening;
   setNotice(null);
@@ -1151,7 +1236,7 @@ function showForm(f) {
 }
 
 /* The one way the form goes away: Cancel, a save that finished, an answer that closes it, another row's Edit and a tab
-   switch all come here (review finding 3). The typed password is cleared FIRST, while its box is still in the page, so no
+   switch all come here (review finding 3). Edit and a tab switch ask first when the form has edits (#12805); Cancel does not. The typed password is cleared FIRST, while its box is still in the page, so no
    detached node, closure or state object keeps it; then the state is dropped and the box emptied. Counting a close also
    drops a by-id read that is still in flight. */
 function closeEdit() {
@@ -1160,11 +1245,13 @@ function closeEdit() {
   if (editForm && editForm.externalIdInput) editForm.externalIdInput.value = "";
   editForm = null;
   if (layout) mount(layout.formBox, []);
+  dropSettledAsk();
 }
 
 /* A session that expired under ANY read of the page (the poll's list read, another tab's read) makes the shell take the page
    over, which leaves the open form detached but still held by this module. Closing it here, once, at module load, clears the
-   typed password first, so a secret never outlives the page it was typed on (#5240). The save's own expiry comes here too. */
+   typed password first, so a secret never outlives the page it was typed on (#5240). The save's own expiry comes here too.
+   This runs before the shell's own listener, which then finds no edits here and shows the sign-in message (#12805). */
 onSessionExpired(() => closeEdit());
 
 const STATUS_TESTING = "Testing the connection, then saving. This can take up to a minute.";
@@ -1300,9 +1387,8 @@ async function submitEdit() {
   if (out.reread || (late && out.kind === "unchanged")) await reloadServers();
 }
 
-const ROUTES_NOTE =
-  "Destinations (webhook URLs, keys) are never reported by the service; only the names of the channels a " +
-  "route sets are shown. Testing a destination stays in the desktop Settings window.";
+const ROUTES_NOTE = "Send alert families to their own channels. Test destinations in the desktop Settings window.";
+const ROUTES_NOTE_DETAIL = "Webhook URLs and keys are not shown.";
 
 /* #5998: the signing status of the generic webhook, in sentences. GET /api/webhook-signing answers presence and dates only (never a
    key): whether a key is set, whether a rotation is in its window and when it ends, and when the last rotation began. The store
@@ -1313,7 +1399,7 @@ export function signingStatusLines(data) {
     if (d && d.open_failed === true) return label + ": the signing key could not be opened, so posts to this destination are not sent. Generate a new key in the desktop Settings window, or remove it.";
     if (!d || d.key_set !== true) return label + ": no signing key. Posts are not signed.";
     let t = label + ": signing key set. Posts are signed.";
-    if (d.rotating === true && d.rotation_ends_utc) t += " A rotation is in its window: both keys sign until " + d.rotation_ends_utc + ".";
+    if (d.rotating === true && d.rotation_ends_utc) t += " Both keys sign until " + d.rotation_ends_utc + ".";
     else if (d.last_rotated_utc) t += " The last rotation began " + d.last_rotated_utc + ".";
     return t;
   };
@@ -1352,18 +1438,24 @@ async function buildRoutes(body, generation, keepPlace) {
     ...(access.routes ? routeEditorNodes(options) : routeListOnlyNodes(access.message, access.managed, access.adminWritesOff)),
     /* #7656: the Slack bot's tokens, for the same seat that edits routes. */
     ...(access.routes ? slackBotTokenNodes(options) : []),
-    captionStrip(ROUTES_NOTE),
+    el("h3", { class: "section-title", text: "Routes" }),
+    noticeStripWithDetail(ROUTES_NOTE, ROUTES_NOTE_DETAIL, true),
     ...signingNodes,
     ...nobodyCanApproveNodes(approvers),
     VIZ.table({ routes: rows }, {
       rowsKey: "routes",
       columns: routeColumns(ROUTE_COLUMNS, options),
-      emptyText: "No routes. Every alert goes to every channel configured in Settings.",
+      emptyText: "No routes yet. Every alert goes to every channel in Settings.",
     }),
   ];
   if (keepPlace) keepScroll(() => mount(body, nodes));
   else mount(body, nodes);
 }
+
+/* A row of the Servers read or a fleet card as distinctLabels takes it. */
+const serverOption = (s) => ({ value: s.server_id, label: s.display_name || s.server_name || "server " + s.server_id, address: s.server_name, disabled: s.status === "Disabled" });
+/* The text of such an option in a pick list. */
+const pickText = (o) => (o.disabled ? o.label + " (disabled)" : o.label);
 
 /** The servers and tags the scope pickers offer: [{id, name, disabled}] and [{id, name}]. #7949: the servers come from the Servers tab's read, which
     lists every configured server with its enabled state, so a disabled server is still in a picker and its name says so. The fleet read lists
@@ -1375,10 +1467,10 @@ export async function readScopes() {
   const d = fleetRead ? fleet.data || {} : {};
   const listed = list && list.kind === "data" && list.data && Array.isArray(list.data.servers) ? list.data.servers : null;
   const rows = listed
-    ? listed.filter((s) => Number.isInteger(s.server_id)).map((s) => ({ id: s.server_id, name: s.display_name || s.server_name || "server " + s.server_id, disabled: s.status === "Disabled" }))
-    : (Array.isArray(d.cards) ? d.cards : []).filter((c) => Number.isInteger(c.server_id)).map((c) => ({ id: c.server_id, name: c.display_name || "server " + c.server_id, disabled: false }));
+    ? listed.filter((s) => Number.isInteger(s.server_id)).map(serverOption)
+    : (Array.isArray(d.cards) ? d.cards : []).filter((c) => Number.isInteger(c.server_id)).map(serverOption);
   return {
-    servers: rows.map((s) => ({ id: s.id, name: s.disabled ? s.name + " (disabled)" : s.name, disabled: s.disabled })),
+    servers: distinctLabels(rows).map((s) => ({ id: s.value, name: pickText(s), disabled: s.disabled })),
     tags: (Array.isArray(d.tags) ? d.tags : []).filter((t) => Number.isInteger(t.id)).map((t) => ({ id: t.id, name: t.name || "tag " + t.id })),
     complete: listed !== null && fleetRead,
   };
@@ -1394,8 +1486,28 @@ const buildProfilesTab = (body, generation) => buildProfiles(body, generation, {
 });
 
 const SETTINGS_NOTE =
-  "Read only, except the Database Protection overdue ages and the Daily Health Report, which a signed-in admin can change here. When changes from the web are turned off, this page is read only. Delivery credentials (SMTP, webhooks) are not shown on this page. The data-collection flags " +
-  "(plan capture and similar) are not carried by it either; they stay in the desktop Settings window.";
+  "Delivery credentials are set in the desktop Settings window.";
+
+/* #12805: the Collection section. MCP and web on/off, ports and tokens are not settings of this page. */
+const COLLECTION_HELP = "MCP and web access, ports and tokens are set in darling.json.";
+const COLLECTION_LABELS = {
+  paused: "Collection paused",
+  capture_plans: "Capture query plans",
+  query_store_backfill_enabled: "Query Store backfill",
+  query_store_text_budget_mb: "Query Store text budget (MB)",
+  max_concurrent_sweeps: "Server sweeps at once",
+  query_store_fetch_top_n: "Query Store plans fetched (top N)",
+  query_text_trigram_index_enabled: "Plan cache text search index",
+  query_store_text_trigram_index_enabled: "Query Store text search index",
+  plan_content_retention_days: "Stored plan retention (days)",
+  compose_statement_timeout_seconds: "Query timeout (seconds)",
+  plan_xml_compression: "Plan storage compression",
+};
+
+export function collectionRows(flags) {
+  return Object.keys(COLLECTION_LABELS).filter((k) => k in flags)
+    .map((k) => ({ setting: k, label: COLLECTION_LABELS[k], value: flags[k] === null ? "set by darling.json" : valueText(flags[k]) }));
+}
 
 /** #7410: a store with no saved alert settings yet says so in one plain sentence; the tool's text (it talks of rows and the store)
     stays behind "More detail". Null for any other reply. */
@@ -1405,8 +1517,10 @@ export function settingsUnavailableStrip(res) {
 }
 
 async function buildSettings(body, generation) {
-  const [res, session] = await Promise.all([readTool("get_alert_settings", {}), getSession()]);
+  const [res, session, service] = await Promise.all([readTool("get_alert_settings", {}), getSession(), apiGet("/api/service-flags")]);
   if (generation !== renderGeneration) return;
+  /* The session expired: the unsaved edits stay on screen. */
+  if ((res.kind === "auth" || service.kind === "auth") && hasDrafts()) return;
   const bad = settingsUnavailableStrip(res) || failure(res);
   if (bad) return mount(body, bad);
   const sections = settingSections(res.data);
@@ -1416,19 +1530,34 @@ async function buildSettings(body, generation) {
   const writesOff = !!session && session.can_edit === true && session.admin_writes_off === true;
   const canEditSettings = !!session && session.can_edit === true && !writesOff;
   if (writesOff) nodes.push(captionStrip(adminListOnlyNote(session.managed_store === true, "this page lists the settings only", "To change one", true)));
+  const repaint = () => (shownTab === "settings" && shownBody ? startBuilder("settings", shownBody, ++renderGeneration) : undefined);
+  const table = (rows) => VIZ.table({ rows }, { rowsKey: "rows", columns: SETTING_COLUMNS });
+  const raw = {};
+  for (const s of sections) for (const r of s.rows) raw[r.setting] = r.setting.split(".").reduce((o, k) => (o ? o[k] : o), res.data);
   for (const s of sections) {
     nodes.push(el("h3", { class: "section-title", text: s.title }));
-    nodes.push(VIZ.table({ rows: s.rows }, { rowsKey: "rows", columns: SETTING_COLUMNS }));
+    /* The Daily Health Report has its own form below. */
+    if (canEditSettings && s.title !== "Daily Health Report") nodes.push(...sectionNodes({ title: s.title, rows: s.rows, raw, url: "/api/alert-settings", table, repaint }));
+    else nodes.push(table(s.rows));
     /* #7041: the Daily Health Report is the one setting group the web edits; a signed-in admin gets the form under its rows. */
     /* #7611: the three Database Protection overdue ages are editable under the alert thresholds, the same way. */
     if (s.title === "Alert Thresholds" && canEditSettings && ["backup_overdue", "log_backup_overdue", "checkdb_overdue"].some((g) => res.data[g])) {
-      nodes.push(databaseProtectionEditor(res.data, () => (shownTab === "settings" && shownBody ? startBuilder("settings", shownBody, ++renderGeneration) : undefined)));
+      nodes.push(el("h3", { class: "section-title", text: "Database Protection" }), databaseProtectionEditor(res.data, () => (shownTab === "settings" && shownBody ? startBuilder("settings", shownBody, ++renderGeneration) : undefined)));
     }
     /* #7700: Preview only reads, so with writes off the Preview button is still drawn (no Save, no inputs). */
     if (s.title === "Daily Health Report" && writesOff) nodes.push(dailyReportPreviewOnly());
     if (s.title === "Daily Health Report" && canEditSettings) {
       nodes.push(dailyReportEditor(res.data.daily_report, () => (shownTab === "settings" && shownBody ? startBuilder("settings", shownBody, ++renderGeneration) : undefined)));
     }
+  }
+  nodes.push(el("h3", { class: "section-title", text: "Collection" }), captionStrip(COLLECTION_HELP));
+  const flags = service && service.kind === "data" && service.data ? service.data.flags : null;
+  if (!flags) {
+    nodes.push(service && service.kind === "data" ? emptyStrip("The service has not saved its collection settings yet.") : failure(service) || errorStrip("The collection settings could not be read."));
+  } else if (canEditSettings) {
+    nodes.push(...sectionNodes({ title: "Collection", rows: collectionRows(flags), raw: flags, url: "/api/service-flags", table, repaint }));
+  } else {
+    nodes.push(table(collectionRows(flags)));
   }
   mount(body, nodes);
 }
@@ -1453,10 +1582,8 @@ export const FEEDBACK_CORRECTIONS = [
 ];
 
 export const FEEDBACK_NOTE =
-  "Say whether each report was right, partly right or wrong, and what the agent missed. The counts show how often each alert " +
-  "family's investigations end as a false positive once your corrections are applied. A request's settled verdict is the corrected " +
-  "verdict of the newest feedback that gave one, so a later feedback that gives no corrected verdict does not displace an earlier " +
-  "one that did. A second feedback from the same person replaces their first. Reports are listed newest first.";
+  "Mark each report right, partly right or wrong. A second mark from the same person replaces the first. " +
+  "The newest corrected verdict counts. Newest reports first.";
 
 /* Shown instead of the form when the store says this dashboard's login may not record (can_record false). */
 export const feedbackListOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "this page is list-only", "To record feedback", adminWritesOff);
@@ -1583,7 +1710,7 @@ function feedbackForm(r, rerender) {
   ]);
 }
 
-function feedbackCard(r, canEdit, rerender) {
+function feedbackCard(r, nameOf, canEdit, rerender) {
   const lines = (r.feedback || []).map((f) => el("li", { "data-fb-line": r.request_id, text: feedbackLine(f) }));
   /* #10245: the agent's dated corrections to the report, oldest first, each under its own time. The text skips localizeIsoText: it is the agent's, and a date in it stays as written. */
   const corrections = (Array.isArray(r.corrections) ? r.corrections : []).flatMap((c) => [
@@ -1591,7 +1718,7 @@ function feedbackCard(r, canEdit, rerender) {
     el("p", { text: c.text }),
   ]);
   return el("section", { class: "feedback-card", "data-request-id": r.request_id }, [
-    el("h4", { text: r.server_name + " - " + r.family + " - " + r.first_metric }),
+    el("h4", { text: nameOf(r.server_id, r.server_name) + " - " + r.family + " - " + r.first_metric }),
     el("p", { class: "mute-label", text: localizeIsoText("Reported " + r.reported_at_utc + " by " + r.agent_id + ": " + r.report_verdict) }),
     el("p", { text: r.root_cause }),
     ...corrections,
@@ -1600,8 +1727,19 @@ function feedbackCard(r, canEdit, rerender) {
   ]);
 }
 
+/* #12805: the Viewer's windows and defaults, kept in module scope so the 60 s repaint keeps the choice. */
+let feedbackDays = 30;
+let practiceDays = 90;
+
+function windowPicker(name, choices, days, pick) {
+  const select = el("select", { class: "tag-input", "data-window": name }, choices.map((d) => el("option", { value: String(d), text: d + " days" })));
+  select.value = String(days);
+  select.addEventListener("change", () => pick(Number(select.value)));
+  return el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Range" }), select]);
+}
+
 async function buildFeedback(body, generation) {
-  const [session, res] = await Promise.all([getSession(), apiGet("/api/investigation-feedback")]);
+  const [session, res, nameOf] = await Promise.all([getSession(), apiGet("/api/investigation-feedback?hours_back=" + feedbackDays * 24), serverNamesForRows()]);
   if (generation !== renderGeneration) return;
   const bad = failure(res);
   if (bad) return mount(body, bad);
@@ -1613,7 +1751,7 @@ async function buildFeedback(body, generation) {
      draw nothing, leaving "No feedback yet." beside "Feedback recorded." until the next poll. */
   const rerender = () => (shownTab === "feedback" && shownBody ? startBuilder("feedback", shownBody, ++renderGeneration) : undefined);
   const canRecord = session.can_edit === true && data.can_record === true;
-  const nodes = [captionStrip(FEEDBACK_NOTE)];
+  const nodes = [captionStrip(FEEDBACK_NOTE), windowPicker("feedback", [7, 30, 90], feedbackDays, (d) => { feedbackDays = d; return rerender(); })];
   if (data.can_record !== true) nodes.push(captionStrip(feedbackListOnly(session.managed_store === true, session.admin_writes_off === true)));
   nodes.push(el("h3", { class: "section-title", text: "False positives by alert family" }));
   nodes.push(el("p", { class: "mute-label", "data-fb-window": "1", text: feedbackWindowLabel(data.hours_back) }));
@@ -1625,7 +1763,7 @@ async function buildFeedback(body, generation) {
   nodes.push(el("h3", { class: "section-title", text: "Reports" }));
   if (data.truncated === true) nodes.push(noticeStrip("Showing the newest " + requests.length + " reports; older ones in the window are not listed, and the counts above still cover them."));
   if (!requests.length) nodes.push(emptyStrip("No investigation has reported in this window."));
-  for (const r of requests) nodes.push(feedbackCard(r, canRecord, rerender));
+  for (const r of requests) nodes.push(feedbackCard(r, nameOf, canRecord, rerender));
   mount(body, nodes);
 }
 
@@ -1636,10 +1774,8 @@ async function buildFeedback(body, generation) {
    GET /api/investigation-practice-scores. The score is advisory and turns no route on or off. A seat that can make changes also
    gets the Start form (#6265). */
 const PRACTICE_NOTE =
-  "A practice request replays a case somebody gave feedback on, without its answers, and scores the agent's report against that " +
-  "feedback. A corrected verdict is the answer; otherwise right makes the report's verdict the answer, partly counts half, and wrong " +
-  "with no correction has no answer. Scores are advisory and turn no route on or off. A sign-in that can make changes can start a practice " +
-  "request here for a judged case, as the desktop Viewer can.";
+  "A practice request replays a judged case without its answers and scores the report against the feedback. " +
+  "Scores are advisory.";
 
 /* #6265: start a practice request for one judged case (a reported request somebody gave feedback on, from the Report Feedback list).
    The service refuses what the Viewer refuses: an unknown case, a practice request, no report, no feedback, or a case whose practice
@@ -1652,11 +1788,11 @@ export function judgedCases(data) {
   return list.filter((r) => r && typeof r.request_id === "string" && Array.isArray(r.feedback) && r.feedback.length > 0);
 }
 
-function practiceStartForm(cases) {
+function practiceStartForm(cases, nameOf) {
   const select = el("select", { class: "tag-input", "data-practice-case": "1", "aria-label": "Judged case to replay" },
     [el("option", { value: "", text: "(choose a judged case)" })].concat(cases.map((r) => el("option", {
       value: r.request_id,
-      text: (r.server_name || "?") + " - " + (r.family || "?") + " - " + (r.first_metric || "?") + " (" + (r.feedback.length) + " feedback)",
+      text: (nameOf(r.server_id, r.server_name) || "?") + " - " + (r.family || "?") + " - " + (r.first_metric || "?") + " (" + (r.feedback.length) + " feedback)",
     }))));
   select.value = practicePick;
   select.addEventListener("input", () => { practicePick = select.value; });
@@ -1677,7 +1813,7 @@ function practiceStartForm(cases) {
   });
   return el("section", { class: "feedback-card", "data-practice-start": "1" }, [
     el("h4", { text: "Start a practice request" }),
-    el("p", { class: "mute-label", text: "Replays a judged case without its answers. An agent on the case's route can claim it, and its report is scored against the feedback." }),
+    el("p", { class: "mute-label", text: "An agent on the case's route can claim it." }),
     cases.length ? el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Judged case" }), select]) : emptyStrip("No report has feedback in the last week, so there is no case to replay."),
     cases.length ? start : null,
     status,
@@ -1712,20 +1848,23 @@ const PRACTICE_COLUMNS = [
 ];
 
 async function buildPractice(body, generation) {
-  const [session, res] = await Promise.all([getSession(), apiGet("/api/investigation-practice-scores")]);
+  const [session, res] = await Promise.all([getSession(), apiGet("/api/investigation-practice-scores?hours_back=" + practiceDays * 24)]);
   if (generation !== renderGeneration) return;
   const bad = failure(res);
   if (bad) return mount(body, bad);
   const data = res.data || {};
   const agents = practiceRows(data.agents);
-  const nodes = [captionStrip(PRACTICE_NOTE)];
+  const nodes = [captionStrip(PRACTICE_NOTE), windowPicker("practice", [30, 90, 365], practiceDays, (d) => {
+    practiceDays = d;
+    return shownTab === "practice" && shownBody ? startBuilder("practice", shownBody, ++renderGeneration) : undefined;
+  })];
   const practiceAccess = writeAccess(session);
   if (practiceAccess === "sign-in") nodes.push(captionStrip(SIGN_IN_SENTENCE));
   if (practiceAccess === "off") nodes.push(captionStrip(adminListOnlyNote(session.managed_store === true, "this page lists the scores only", "To start a practice request", true)));
   if (practiceAccess === "yes") {
-    const feedback = await apiGet("/api/investigation-feedback");
+    const [feedback, nameOf] = await Promise.all([apiGet("/api/investigation-feedback"), serverNamesForRows()]);
     if (generation !== renderGeneration) return;
-    nodes.push(practiceStartForm(feedback.kind === "data" ? judgedCases(feedback.data) : []));
+    nodes.push(practiceStartForm(feedback.kind === "data" ? judgedCases(feedback.data) : [], nameOf));
   }
   nodes.push(el("p", { class: "mute-label", "data-practice-window": "1", text: "Practice requests opened in the last " + windowSpan(data.hours_back, 720) + "." }));
   if (!agents.length) nodes.push(emptyStrip("No agent has reported on a practice request in this window."));
@@ -1744,21 +1883,19 @@ export const NOTE_COLUMNS = [
   { key: "metric_name", label: "Metric" },
   { key: "family", label: "Family" },
   { key: "story", label: "Story" },
-  { key: "note_text", label: "Proposed note", wrap: true },
+  { key: "state", label: "State" },
+  { key: "note_text", label: "Note", wrap: true },
   { key: "author", label: "Proposed by" },
   { key: "request", label: "Request" },
   { key: "proposed_at_utc", label: "Proposed", format: "time" },
   { key: "expires_at_utc", label: "Expires", format: "time" },
+  { key: "decided_by", label: "Decided by" },
 ];
 
-const NOTES_NOTE_EDITING =
-  "Notes an agent proposed that nobody has decided. An approved note goes into the briefs for its server; a rejected note " +
-  "is kept, marked rejected, and never goes into a brief. The text cannot be edited here.";
-const NOTES_NOTE_LISTED = "Notes an agent proposed that nobody has decided.";
-const NOTES_NOTE_READ_ONLY = "Notes an agent proposed that nobody has decided. This sign-in is read-only, so it cannot approve or reject them.";
-const NOTES_NOTE_UNCONFIRMED = "Notes an agent proposed that nobody has decided. Could not check whether this sign-in can approve or reject them. Reload the page to try again.";
-const NOTES_NOTE_EXPIRY =
-  " A note stops reaching briefs when it expires (the Expires column), and an expired note is not listed.";
+const NOTES_NOTE_EDITING = "Only approved notes that have not expired are sent to agents.";
+const NOTES_NOTE_LISTED = NOTES_NOTE_EDITING;
+const NOTES_NOTE_READ_ONLY = NOTES_NOTE_EDITING + " This sign-in is read-only.";
+const NOTES_NOTE_UNCONFIRMED = NOTES_NOTE_EDITING + " Could not check whether this sign-in can decide them. Reload the page.";
 const NOTE_NOT_PENDING = "That note is not pending: it was already decided, or it is gone.";
 const NOTE_PAST = { approve: "approved", reject: "rejected" };
 
@@ -1769,7 +1906,7 @@ export function pendingNoteRows(data) {
   const notes = data && Array.isArray(data.notes) ? data.notes : [];
   return notes.map((n) => ({
     note_id: n.note_id,
-    server_name: n.server_name || (Number.isInteger(n.server_id) ? "Server " + n.server_id : "Fleet"),
+    server_name: n.server_name || (Number.isInteger(n.server_id) ? "Server " + n.server_id : "All servers"),
     metric_name: n.metric_name || null,
     family: n.family || null,
     story: shortId(n.story_path_hash),
@@ -1778,6 +1915,8 @@ export function pendingNoteRows(data) {
     request: shortId(n.source_request_id),
     proposed_at_utc: n.proposed_at_utc,
     expires_at_utc: n.expires_at_utc,
+    state: n.state || "pending",
+    decided_by: n.decided_by || null,
   }));
 }
 
@@ -1786,7 +1925,7 @@ export function pendingNoteRows(data) {
 export function pendingNotesTruncatedNotice(data) {
   if (!data || data.truncated !== true) return null;
   const shown = Number.isInteger(data.notes_returned) ? data.notes_returned : Array.isArray(data.notes) ? data.notes.length : 0;
-  return "This list shows the oldest " + shown + " pending notes and more are waiting. Approve or reject some and the next ones appear.";
+  return "This list shows " + shown + " notes, pending first, and there are more.";
 }
 
 /** The service's own sentence for a refused change, or null. A refusal the service made is a 403 whose body carries a `reason`
@@ -1823,7 +1962,7 @@ let noteStatusShown = null;
 let notesBusy = false;
 
 function noteButtons(row) {
-  if (!row || !Number.isInteger(row.note_id)) return null;
+  if (!row || !Number.isInteger(row.note_id) || (row.state && row.state !== "pending")) return null;
   const make = (verb, label) => {
     const button = el("button", {
       class: "btn" + (verb === "approve" ? " primary" : ""),
@@ -1903,14 +2042,15 @@ function noteWriteForm(servers) {
   const known = new Set(listed.map((s) => String(s.server_id)));
   const missing = (id) => id !== "" && !known.has(id);
   const server = el("select", { class: "tag-input", "data-note-field": "server_id", "aria-label": "Server the note is about" },
-    [el("option", { value: "", text: "Fleet (every server)" })].concat(
-      listed.map((s) => el("option", { value: String(s.server_id), text: s.display_name || s.server_name || "server " + s.server_id })),
+    [el("option", { value: "", text: "All servers" })].concat(
+      distinctLabels(listed.map(serverOption)).map((o) => el("option", { value: String(o.value), text: pickText(o) })),
       /* #12974: a picked server the list no longer has stays the choice, because a blank box means every server. */
       missing(noteDraft.server_id) ? [el("option", { value: noteDraft.server_id, text: "Server " + noteDraft.server_id + ", not in the list" })] : []));
   const metric = el("input", { type: "text", class: "tag-input", "data-note-field": "metric_name", placeholder: "optional, such as Blocking", "aria-label": "Metric the note is about" });
   const text = el("textarea", { class: "tag-input", "data-note-field": "note_text", rows: "3", "aria-label": "Note text" });
   const days = el("input", { type: "number", class: "tag-input", "data-note-field": "days", min: "1", max: String(NOTE_MAX_DAYS), "aria-label": "Keep for days" });
   server.value = noteDraft.server_id;
+  titleFromPick(server);
   metric.value = noteDraft.metric_name;
   text.value = noteDraft.note_text;
   days.value = noteDraft.days;
@@ -1948,7 +2088,7 @@ function noteWriteForm(servers) {
   });
   return el("section", { class: "feedback-card", "data-note-write": "1" }, [
     el("h4", { text: "Write a note" }),
-    el("p", { class: "mute-label", text: "Tell agents something about a server or the fleet. It is approved as written and goes into their briefs until it expires." }),
+    el("p", { class: "mute-label", text: "Approved as written. Sent to agents until it expires." }),
     field("About", server),
     field("Metric", metric),
     field("Note (" + NOTE_MAX_LENGTH + " characters at most)", [text, limit.node]),
@@ -1961,7 +2101,7 @@ function noteWriteForm(servers) {
 let noteWriteMessage = "";
 
 async function buildPending(body, generation) {
-  const [session, res] = await Promise.all([getSession(), apiGet("/api/investigation-notes/pending")]);
+  const [session, res] = await Promise.all([getSession(), apiGet("/api/investigation-notes/pending?all=true")]);
   if (generation !== renderGeneration) return;
   const nodes = [];
   const status = noteStatusNode();
@@ -1977,7 +2117,7 @@ async function buildPending(body, generation) {
      not signed in sees the list and the sentence that says what to do. */
   const access = writeAccess(session);
   const canEdit = access === "yes";
-  nodes.push(captionStrip((canEdit ? NOTES_NOTE_EDITING : session.probe_failed === true ? NOTES_NOTE_UNCONFIRMED : access === "off" ? NOTES_NOTE_LISTED : NOTES_NOTE_READ_ONLY) + NOTES_NOTE_EXPIRY));
+  nodes.push(captionStrip((canEdit ? NOTES_NOTE_EDITING : session.probe_failed === true ? NOTES_NOTE_UNCONFIRMED : access === "off" ? NOTES_NOTE_LISTED : NOTES_NOTE_READ_ONLY)));
   if (access === "sign-in") nodes.push(captionStrip(SIGN_IN_SENTENCE));
   if (access === "off") nodes.push(captionStrip(adminListOnlyNote(session.managed_store === true, "this page lists the notes only", "To approve, reject or write a note", true)));
   if (canEdit) {
@@ -2012,13 +2152,11 @@ export const OVERRIDE_COLUMNS = [
   { key: "updated_at", label: "Updated", format: "time" },
 ];
 
-const OVERRIDES_NOTE_EDITING =
-  "This list shows each threshold that differs from the global value, for one server, one database or a server tag (every server under the tag and the tags below it). " +
-  "A database override wins over a server override, then the deepest tag the server is under, then the global value. A change applies within the alert engine's reload interval. To silence an alert, mute it.";
+const OVERRIDES_NOTE_EDITING = "Thresholds for a server, database or tag. To silence an alert, mute it.";
 const overridesNoteReadOnly = (managed, adminWritesOff) =>
-  "This list shows each threshold that differs from the global value, for one server, one database or a server tag. " +
+  "Thresholds that differ from the global value. " +
   adminListOnlyNote(managed, "this page lists them only", "To change an override", adminWritesOff);
-const OVERRIDES_NOTE_UNCONFIRMED = "This list shows each threshold that differs from the global value, for one server, one database or a server tag. Could not check whether this sign-in can change them. Reload the page to try again.";
+const OVERRIDES_NOTE_UNCONFIRMED = "Thresholds that differ from the global value. Could not check whether this sign-in can change them. Reload the page.";
 
 /** The rows of the overrides grid from the list read's body. `database` and `server_id` stay on the row for Edit and Remove. */
 export function overrideRows(data) {
@@ -2130,6 +2268,7 @@ function overrideFormNode(servers, keys, tags) {
   const database = el("input", { type: "text", class: "tag-input", "data-field": "database", placeholder: "blank = whole server" });
   const value = el("input", { type: "text", class: "tag-input", "data-field": "value", inputmode: "numeric" });
   server.value = overrideEntries.server;
+  titleFromPick(server);
   tag.value = overrideEntries.tag;
   key.value = overrideEntries.key;
   database.value = overrideEntries.database;
@@ -2199,7 +2338,7 @@ async function buildOverrides(body, generation) {
   nodes.push(VIZ.table({ overrides: overrideRows(res.data) }, {
     rowsKey: "overrides",
     columns: overrideColumns(canEdit),
-    emptyText: "No server or tag holds an override: every server uses the global values.",
+    emptyText: "No overrides. Every server uses the global values.",
   }));
   mount(body, nodes);
 }
@@ -2215,6 +2354,16 @@ const agentChangesContext = {
   },
 };
 const buildAgentChangesTab = (body, generation) => buildAgentChanges(body, generation, agentChangesContext);
+
+/* Agent identities (#14040) lives in its own file too, with the same helpers. */
+const agentIdentitiesContext = {
+  ...agentChangesContext,
+  repaint: () => {
+    if (shownTab === "agent-identities" && shownBody) return startBuilder("agent-identities", shownBody, ++renderGeneration);
+    return null;
+  },
+};
+const buildAgentIdentitiesTab = (body, generation) => buildAgentIdentities(body, generation, agentIdentitiesContext);
 
 /* Server actions (#6269) lives in its own file too, with the same helpers. */
 const serverActionsContext = {
@@ -2237,11 +2386,20 @@ const peopleContext = {
 };
 const buildPeopleTab = (body, generation) => buildPeople(body, generation, peopleContext);
 
-const BUILDERS = { servers: buildServers, routes: buildRoutes, settings: buildSettings, feedback: buildFeedback, practice: buildPractice, pending: buildPending, overrides: buildOverrides, "agent-changes": buildAgentChangesTab, profiles: buildProfilesTab, "server-actions": buildServerActionsTab, people: buildPeopleTab };
+/* Database States and Collector Schedules (#12805) live in admin-schedules.js. */
+const scheduleEditorTab = (tabId, build) => (body, generation) => build(body, () => onAdmin && generation === renderGeneration,
+  () => (shownTab === tabId && shownBody ? startBuilder(tabId, shownBody, ++renderGeneration) : undefined));
+
+const BUILDERS = { states: scheduleEditorTab("states", buildDatabaseStates), schedules: scheduleEditorTab("schedules", buildCollectorSchedules), servers: buildServers, routes: buildRoutes, settings: buildSettings, feedback: buildFeedback, practice: buildPractice, pending: buildPending, overrides: buildOverrides, "agent-changes": buildAgentChangesTab, "agent-identities": buildAgentIdentitiesTab, profiles: buildProfilesTab, "server-actions": buildServerActionsTab, people: buildPeopleTab };
 
 /* Run a tab's builder. A builder that throws leaves an error strip: in the Servers tab's table area when its boxes are on the
    page (the form above it is never replaced), else in the body. */
 function startBuilder(tabId, body, generation, keepPlace) {
+  /* Edits kept past a session expiry are saved or dropped, so a reload leaves the expired state. */
+  if (DRAFT_TABS.includes(tabId) && isSessionExpired() && !hasDrafts()) {
+    location.reload();
+    return Promise.resolve();
+  }
   return BUILDERS[tabId](body, generation, keepPlace).catch((e) => {
     if (generation !== renderGeneration) return;
     const strip = errorStrip("Could not render this tab: " + (e && e.message ? e.message : String(e)));
@@ -2259,20 +2417,68 @@ function showsServers(hash) {
   return findTab(hash.slice("#/admin".length).replace(/^\//, "")).id === "servers";
 }
 
+/* True when the full address `target` shows this store's Servers tab, which has two addresses and keeps its form between them. */
+function sameServersTab(target) {
+  const { store, hash } = splitStoreHash(target);
+  return showsServers(hash) && (store === null || store === currentStore());
+}
+
 /* #7951: the Alert Settings editors' unsaved text is dropped, so the next draw of the tab shows the saved values. */
 function clearSettingsDrafts() {
   clearDailyReportDraft();
   clearDatabaseProtectionDraft();
+  clearSectionDrafts();
 }
+
+/* The last answers of the tabs that keep one without the text it was about. They belong to the visit that saved. */
+function clearAnswers() {
+  notesStatus = null;
+  resetAgentChangesStatus();
+  resetServerActionsStatus();
+  resetPeopleStatus();
+  resetSchedulesStatus();
+}
+
+/* The tabs whose editors keep typed work in module drafts, which the page asks about before it is lost (#12805). */
+const DRAFT_TABS = ["settings", "schedules", "states"];
+/* True when the open edit form differs from what was read or has text in a password box (#12805). A number typed wrong counts:
+   buildEditBody leaves it out. A save that is running does not ask. */
+function hasFormEdits() {
+  const f = editForm;
+  if (!f || busy) return false;
+  if (f.passwordInput.value !== "" || f.externalIdInput.value !== "") return true;
+  const now = normalizeEdit(f.values, f.original.engine);
+  return Number.isNaN(now.port) || Number.isNaN(now.monthly_cost_usd) || buildEditBody(f.original, f.values, f.token, "", "") !== null;
+}
+const hasDrafts = () => hasFormEdits() || hasSectionEdits() || hasDailyReportEdits() || hasDatabaseProtectionEdits() || hasScheduleEdits();
+function discardDrafts() {
+  closeEdit();
+  clearSettingsDrafts();
+  resetSchedulesStatus();
+}
+
+/* True from a draw of an Admin tab until the hash leaves Admin. */
+let onAdmin = false;
 
 /* The one hashchange listener (D6, review finding 6). Another Admin tab is seen by renderAdmin, but leaving the page for
    another one is seen by nothing else, because no render of this page follows it. A hash that no longer shows the Servers
    tab discards the open form, password first, and drops a by-id read still in flight. Discarding twice is harmless.
-   #7951: a hash that leaves Admin also drops the Alert Settings editors' unsaved text. */
+   A hash that leaves Admin also drops the Alert Settings editors' unsaved text (#7951) and the last answers. The router's listener runs first, and puts
+   the address back when it asks about unsaved edits (#12805), so this one then sees the tab
+   that asked and drops nothing. */
 function onHashChange() {
   const hash = routeHash();
   if (!showsServers(hash)) closeEdit();
-  if (!showsAdmin(hash)) clearSettingsDrafts();
+  if (showsAdmin(hash)) return;
+  clearSettingsDrafts();
+  /* Only the hash that leaves Admin clears the answers: a save can be answered after that, and its answer waits for the way back. */
+  if (onAdmin) {
+    onAdmin = false;
+    clearAnswers();
+    setNotice(null);
+    /* The body is shown again at once on the way back, before its read answers, and it holds the last answer's strip. */
+    if (shownBody && shownTab !== "servers") mount(shownBody, [loadingStrip("Loading " + findTab(shownTab).label.toLowerCase())]);
+  }
 }
 
 /* #7951: input types a person clicks rather than types in. A click leaves the focus on one, and a poll while it has the focus still draws. */
@@ -2294,6 +2500,7 @@ export function renderAdmin(main, tabId, opts) {
     hashWatched = true;
     window.addEventListener("hashchange", onHashChange);
   }
+  onAdmin = true;
   const tab = findTab(tabId);
   activeTab = tab.id;
   /* A repaint of the tab already on screen keeps the body it drew, so the page does not collapse and lose its scroll
@@ -2306,17 +2513,14 @@ export function renderAdmin(main, tabId, opts) {
   if (opts && opts.poll === true && sameTab && tab.id !== "servers" && shownBody.parentNode === main && typingInside(shownBody)) return;
   const generation = ++renderGeneration;
   if (!sameTab) {
-    /* Arriving at a tab other than the one on screen discards an open edit form (its password is cleared first), the
+    /* Arriving at a tab other than the one on screen, after any question about unsaved edits, discards an open edit form (its password is cleared first), the
        Servers tab's page state and the Alert Settings editors' unsaved text (#7951). The one thing kept is the answer of a
        save that landed while the Servers tab was off screen: arriving at that tab shows it, once. */
     closeEdit();
     clearSettingsDrafts();
     layout = null;
     summary = null;
-    notesStatus = null;
-    resetAgentChangesStatus();
-    resetServerActionsStatus();
-    resetPeopleStatus();
+    clearAnswers();
     notice = tab.id === "servers" ? held : null;
     if (tab.id === "servers") held = null;
   }
@@ -2334,5 +2538,7 @@ export function renderAdmin(main, tabId, opts) {
       if (session && session.managed_store === true && session.admin_writes_off === true) mount(writesOffBox, [captionStrip(ADMIN_WRITES_OFF_NOTE)]);
     }, () => {});
   }
+  if (tab.id === "servers") watchDrafts(main, hasDrafts, discardDrafts, sameServersTab);
+  else if (DRAFT_TABS.includes(tab.id)) watchDrafts(main, hasDrafts, discardDrafts);
   startBuilder(tab.id, body, generation);
 }

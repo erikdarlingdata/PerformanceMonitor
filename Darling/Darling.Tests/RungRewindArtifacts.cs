@@ -1334,6 +1334,72 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V401 (#12770): the daily capacity forecast table, no probe sentinel. The rewind drops the table.
         new(401, null,
             "DROP TABLE IF EXISTS collect.capacity_forecast;"),
+        // V402 (#12809): PostgreSQL schema change tracking, no probe sentinel. The rewind drops the three tables.
+        new(402, null,
+            "DROP TABLE IF EXISTS collect.pg_schema_changes; DROP TABLE IF EXISTS collect.pg_schema_object_state; DROP TABLE IF EXISTS collect.pg_schema_capture_state;"),
+        // V403 (#12816): PostgreSQL security checks, no probe sentinel. The rewind drops the table.
+        new(403, null,
+            "DROP TABLE IF EXISTS collect.pg_security_checks;"),
+        // V404 (#13117): the Query Store trend table and its ledger column, no probe sentinel. The rewind drops both.
+        new(404, null,
+            "DROP TABLE IF EXISTS collect.query_store_trend_hourly; ALTER TABLE IF EXISTS collect.query_store_compose_stamp_built DROP COLUMN IF EXISTS trend_built_seq;"),
+        // V405: the cost columns of pg_instance_cluster, no probe sentinel. The rewind drops them.
+        new(405, null,
+            "ALTER TABLE IF EXISTS collect.pg_instance_cluster DROP COLUMN IF EXISTS instance_class, DROP COLUMN IF EXISTS storage_type, DROP COLUMN IF EXISTS min_acu, DROP COLUMN IF EXISTS max_acu;"),
+        // V406 (#12817): the client address of a log line, no probe sentinel. The rewind drops it.
+        new(406, null,
+            "ALTER TABLE IF EXISTS collect.pg_log_events DROP COLUMN IF EXISTS client_address;"),
+        // V407 (#12844): the PgBouncer settings of a server entry, no probe sentinel. The rewind drops them.
+        new(407, null,
+            "ALTER TABLE IF EXISTS config.config_monitored_servers DROP COLUMN IF EXISTS pgbouncer_addresses, DROP COLUMN IF EXISTS pgbouncer_username, DROP COLUMN IF EXISTS pgbouncer_encrypted_password, DROP COLUMN IF EXISTS pgbouncer_encrypt_mode;"),
+        // V408 (#12875): the two Patroni tables, no probe sentinel. The rewind drops them.
+        new(408, null,
+            "DROP TABLE IF EXISTS collect.pg_patroni_cluster, collect.pg_patroni_history;"),
+        // V409 (#12875): the Patroni addresses of a server entry, no probe sentinel. The rewind drops them.
+        new(409, null,
+            "ALTER TABLE IF EXISTS config.config_monitored_servers DROP COLUMN IF EXISTS patroni_urls;"),
+        // V410 (#12844): the three PgBouncer tables, no probe sentinel. The rewind drops them.
+        new(410, null,
+            "DROP TABLE IF EXISTS collect.pg_pgbouncer_pools, collect.pg_pgbouncer_stats, collect.pg_pgbouncer_clients;"),
+        // V411 (#13192): the Google Cloud SQL flag of a server, no probe sentinel. The rewind drops it.
+        new(411, null,
+            "ALTER TABLE IF EXISTS collect.servers DROP COLUMN IF EXISTS is_cloud_sql;"),
+        // V412 (#13196): the wider azure_resource_id CHECK, no probe sentinel. The rewind drops it, so a re-run of V412 adds it again.
+        new(412, null,
+            "ALTER TABLE IF EXISTS config.config_monitored_servers DROP CONSTRAINT IF EXISTS config_monitored_servers_azure_resource_id_check;"),
+        // V413 (#13213): the Google resource name of a server entry, no probe sentinel. The rewind drops it, and its CHECK with it.
+        new(413, null,
+            "ALTER TABLE IF EXISTS config.config_monitored_servers DROP COLUMN IF EXISTS google_resource_name;"),
+        // V414 (#13239): the state columns of pg_instance_cluster, no probe sentinel. The rewind drops them.
+        new(414, null,
+            "ALTER TABLE IF EXISTS collect.pg_instance_cluster DROP COLUMN IF EXISTS state, DROP COLUMN IF EXISTS availability;"),
+        // V415 (#13241): the three instance_cloud tables, no probe sentinel. The rewind drops them.
+        new(415, null,
+            "DROP TABLE IF EXISTS collect.instance_cloud_metrics, collect.instance_cloud_events, collect.instance_cloud_state;"),
+        // V416 (#13243): the azure_resource_id CHECK that takes Azure SQL ids, no probe sentinel. The rewind drops it, so a re-run of V416 adds it again.
+        new(416, null,
+            "ALTER TABLE IF EXISTS config.config_monitored_servers DROP CONSTRAINT IF EXISTS config_monitored_servers_azure_resource_id_check;"),
+        // V417 (#13309): the fixed_drive_stats table, no probe sentinel. The rewind drops it.
+        new(417, null, "DROP TABLE IF EXISTS collect.fixed_drive_stats;"),
+        // V422 (#14043): the Agent Alert Fired switch, no probe sentinel. The rewind drops the column.
+        new(422, null, "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS agent_alert_fired_enabled;"),
+        // V419 (#14039): the agent identity tables, no probe sentinel. The rewind drops them.
+        new(419, null, "DROP TABLE IF EXISTS collect.agent_permission_snapshots; DROP TABLE IF EXISTS collect.agent_permission_changes; DROP TABLE IF EXISTS collect.agent_alert_marks; DROP TABLE IF EXISTS config.agent_identities;"),
+        // V418 (#13613): the two stored top list tables, no probe sentinel. The rewind drops them.
+        new(418, null, "DROP TABLE IF EXISTS collect.query_stats_top_list, collect.query_stats_top_pair;"),
+        // V421 (#14086): what the marked agent logins ran, no probe sentinel. The rewind drops the table.
+        new(421, null, "DROP TABLE IF EXISTS collect.agent_activity;"),
+        // V420 (#14048): the family CHECK that takes security, no probe sentinel. V184's CHECK refuses a security row, so the rewind
+        // first moves those rows to availability, then puts the older CHECK back.
+        new(420, null, @"DO $$
+BEGIN
+    IF to_regclass('config.investigation_requests') IS NOT NULL THEN
+        UPDATE config.investigation_requests SET family = 'availability' WHERE family = 'security';
+        ALTER TABLE config.investigation_requests DROP CONSTRAINT IF EXISTS ck_investigation_requests_family;
+        ALTER TABLE config.investigation_requests ADD CONSTRAINT ck_investigation_requests_family CHECK (family IN
+            ('blocking', 'query_performance', 'resources', 'availability', 'jobs', 'self_monitor', 'other'));
+    END IF;
+END $$;"),
     ];
 
     /// <summary>

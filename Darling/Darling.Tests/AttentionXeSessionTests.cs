@@ -50,6 +50,19 @@ public sealed class AttentionXeSessionTests
         }
     }
 
+    /// <summary>#13192: Google Cloud SQL refuses a max_memory outside 4 MB to 8 MB, for the target and for the session.</summary>
+    [Fact]
+    public void OnCloudSql_EveryMemorySizeIsBetween4And8Megabytes()
+    {
+        var sql = AlwaysOnXeSessions.BuildAttentionServerCreateSql(OwnName, cloudSql: true);
+
+        var sizes = System.Text.RegularExpressions.Regex.Matches(sql, @"max_memory\s*=\s*(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            .Select(m => int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture))
+            .ToList();
+        Assert.Equal(2, sizes.Count);
+        Assert.All(sizes, kb => Assert.InRange(kb, 4096, 8192));
+    }
+
     [Fact]
     public void TheServerScopedStatement_IsServerScoped_WithTheTwoTargetsTheFiveActionsAndNoHash()
     {
@@ -119,7 +132,7 @@ public sealed class AttentionXeSessionTests
     public void EveryKindHasAnArmInEverySwitch_AndAKindWithNoArmThrows()
     {
         var names = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
-        foreach (var kind in Enum.GetValues<AlwaysOnXeSessionKind>())
+        foreach (var kind in Enum.GetValues<AlwaysOnXeSessionKind>().Where(static k => k != AlwaysOnXeSessionKind.AgentActivity))
         {
             var shared = AlwaysOnXeSessions.SharedNameFor(kind);
             Assert.True(names.Add(shared), "two kinds share the name " + shared);
@@ -127,6 +140,9 @@ public sealed class AttentionXeSessionTests
             Assert.Contains("@session_name", AlwaysOnXeSessions.BuildAzureCatalogProbeSql(kind, "test"), StringComparison.Ordinal);
             Assert.False(string.IsNullOrWhiteSpace(AlwaysOnXeSessions.ReadOnlyDatabaseMessage(kind)));
         }
+
+        /* Agent activity (#14086) has no shared session and none on Azure SQL Database. */
+        Assert.Throws<ArgumentOutOfRangeException>(() => AlwaysOnXeSessions.SharedNameFor(AlwaysOnXeSessionKind.AgentActivity));
 
         var unknown = (AlwaysOnXeSessionKind)99;
         Assert.Throws<ArgumentOutOfRangeException>(() => AlwaysOnXeSessions.SharedNameFor(unknown));

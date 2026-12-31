@@ -114,6 +114,22 @@ public class MuteRule
         return next;
     }
 
+    /// <summary>Whether a repeating rule expires before any of its windows opens, so it would never apply (#13395). An edit passes the
+    /// <paramref name="stored"/> rule: it is judged only when it moves the start, the expiry or the schedule, and an expiry in the past
+    /// ends a rule on purpose. Call it after <see cref="TryNormalizeRecurrence"/>.</summary>
+    public bool ExpiresBeforeAnyWindow(DateTime nowUtc, MuteRule? stored = null)
+    {
+        if (!IsRecurring || ExpiresAtUtc is not { } expires) return false;
+        if (stored is not null
+            && (expires <= nowUtc || (expires == stored.ExpiresAtUtc && StartsAtUtc == stored.StartsAtUtc && HasSameSchedule(stored))))
+        {
+            return false;
+        }
+
+        var from = StartsAtUtc is { } starts && starts > nowUtc ? starts : nowUtc;
+        return !IsInWindowAt(from) && NextWindowStartUtc(nowUtc) is null;
+    }
+
     /// <summary>Whether both rules carry the same schedule: the same days, times and zone (the zone compared ignoring case), or neither has one.</summary>
     public bool HasSameSchedule(MuteRule other) =>
         RecurDays == other.RecurDays
@@ -233,18 +249,33 @@ public class MuteRule
         ? (IsExpired ? "Expired" : ExpiresAtUtc.Value.ToLocalTime().ToString("g"))
         : "Never";
 
+    public string CreatedDisplay => CreatedAtUtc.ToLocalTime().ToString("g");
+
+    /// <summary>The Status column (#12805), in the web list's words: <see cref="StateAt"/> with <c>active</c> and
+    /// <c>disabled</c> worded as Enabled and Paused. Both desktop apps bind it.</summary>
+    public string StatusDisplay => StateAt(DateTime.UtcNow) switch
+    {
+        "expired" => "Expired",
+        "disabled" => "Paused",
+        "upcoming" => "Upcoming",
+        _ => "Enabled",
+    };
+
+    /// <summary>The text of the button that flips <see cref="Enabled"/> (#12805), as the web's rows word it.</summary>
+    public string ToggleVerb => Enabled ? "Pause" : "Enable";
+
     /// <summary>The match dimensions this rule constrains, one per entry, naming the fields <see cref="MatchesAt"/> tests.
     /// <see cref="Summary"/> and <see cref="MatchesEveryAlert"/> share it: a dimension missed here would make a rule
     /// narrowed only by it read as matching every alert.</summary>
-    private List<string> MatchDescriptions()
+    private List<string> MatchDescriptions(string? serverName)
     {
         var parts = new List<string>();
         if (MetricName != null) parts.Add(MetricName);
         if (ExternalSource != null) parts.Add($"from {ExternalSource}");
-        if (ServerId.HasValue)
-            parts.Add(ServerName != null ? $"on {ServerName} (#{ServerId.Value})" : $"on server #{ServerId.Value}");
-        else if (ServerName != null)
-            parts.Add($"on {ServerName}");
+        if (serverName != null)
+            parts.Add($"on {serverName}");
+        else if (ServerId.HasValue)
+            parts.Add($"on server #{ServerId.Value}");
         if (DatabasePattern != null) parts.Add($"db≈{DatabasePattern}");
         if (QueryTextPattern != null) parts.Add($"query≈{QueryTextPattern}");
         if (WaitTypePattern != null) parts.Add($"wait≈{WaitTypePattern}");
@@ -253,13 +284,14 @@ public class MuteRule
         return parts;
     }
 
-    public string Summary
+    public string Summary => SummaryNaming(ServerName);
+
+    /// <summary><see cref="Summary"/> with <paramref name="serverName"/> as the name of the rule's server, for a list that shows a shared
+    /// name with its address (#14157).</summary>
+    public string SummaryNaming(string? serverName)
     {
-        get
-        {
-            var parts = MatchDescriptions();
-            return parts.Count > 0 ? string.Join(", ", parts) : "(matches all alerts)";
-        }
+        var parts = MatchDescriptions(serverName);
+        return parts.Count > 0 ? string.Join(", ", parts) : "(matches all alerts)";
     }
 
     /// <summary>
@@ -267,7 +299,7 @@ public class MuteRule
     /// alert on the store. The blast radius, not the age: a blanket rule makes a whole fleet read quiet, so it is severity-bearing
     /// wherever a mute is reported.
     /// </summary>
-    public bool MatchesEveryAlert => MatchDescriptions().Count == 0;
+    public bool MatchesEveryAlert => MatchDescriptions(ServerName).Count == 0;
 
     /// <summary>
     /// True when the rule's <see cref="MetricName"/> names <paramref name="metricName"/>, rather than

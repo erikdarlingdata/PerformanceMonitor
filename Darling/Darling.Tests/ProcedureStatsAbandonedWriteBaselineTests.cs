@@ -31,6 +31,7 @@ public sealed class ProcedureStatsAbandonedWriteBaselineTests
 
     private const string IdlePlan = "0x0500FF7F01";
     private const string ActivePlan = "0x0500FF7F02";
+    private const string NewPlan = "0x0500FF7F03";
 
     private static CollectorContext Context(CollectorDeltaCalculator deltas, DateTime at) => new()
     {
@@ -43,10 +44,14 @@ public sealed class ProcedureStatsAbandonedWriteBaselineTests
     };
 
     /// <summary>One run over two modules, each with its seven counters at the given value. The write's recorded payload carries each stored row's delta_execution_count and sample_interval_seconds, by plan handle.</summary>
-    private static async Task<(IBaselineRollback? Rows, Dictionary<string, (long Delta, int Interval)> Stored)> RunAsync(CollectorDeltaCalculator deltas, DateTime at, long idleCounters, long activeCounters)
+    private static Task<(IBaselineRollback? Rows, Dictionary<string, (long Delta, int Interval)> Stored)> RunAsync(CollectorDeltaCalculator deltas, DateTime at, long idleCounters, long activeCounters) =>
+        RunAsync(deltas, at, (IdlePlan, "idle_proc", idleCounters, 3600), (ActivePlan, "active_proc", activeCounters, 3600));
+
+    private static async Task<(IBaselineRollback? Rows, Dictionary<string, (long Delta, int Interval)> Stored)> RunAsync(
+        CollectorDeltaCalculator deltas, DateTime at, params (string PlanHandle, string ObjectName, long Counters, int AgeSeconds)[] modules)
     {
         var context = Context(deltas, at);
-        using var table = Table((IdlePlan, "idle_proc", idleCounters), (ActivePlan, "active_proc", activeCounters));
+        using var table = Table(modules);
         var collector = CollectorCatalog.All.OfType<ProcedureStatsCollector>().Single();
         using var reader = table.CreateDataReader();
         var rows = await collector.ReadAsync(reader, context, CancellationToken.None);
@@ -83,8 +88,26 @@ public sealed class ProcedureStatsAbandonedWriteBaselineTests
         Assert.Equal((60L, 120), next.Stored[ActivePlan]);
     }
 
+    /// <summary>#13832: a plan first read by an abandoned run counts in full on the next run, over both intervals. An older plan first read there keeps
+    /// the abandoned run's baseline, so its next delta is one interval.</summary>
+    [Fact]
+    public async Task APlanFirstReadByAnAbandonedRun_CountsInFullOnTheNextRun()
+    {
+        var deltas = new CollectorDeltaCalculator();
+        await RunAsync(deltas, T0, (ActivePlan, "active_proc", 100, 3600));
+
+        var abandoned = await RunAsync(deltas, T0.AddMinutes(1), (ActivePlan, "active_proc", 130, 3660), (IdlePlan, "old_proc", 500, 900), (NewPlan, "new_proc", 10, 40));
+        Assert.Equal((10L, 60), abandoned.Stored[NewPlan]);
+        abandoned.Rows?.RollBackBaselines();
+
+        var next = await RunAsync(deltas, T0.AddMinutes(2), (ActivePlan, "active_proc", 160, 3720), (IdlePlan, "old_proc", 520, 960), (NewPlan, "new_proc", 12, 100));
+        Assert.Equal((12L, 120), next.Stored[NewPlan]);
+        Assert.Equal((60L, 120), next.Stored[ActivePlan]);
+        Assert.Equal(20L, next.Stored[IdlePlan].Delta);
+    }
+
     /// <summary>A result set in the ordinals the read uses, one module per entry, its seven cumulative counters all at <c>Counters</c>.</summary>
-    private static DataTable Table(params (string PlanHandle, string ObjectName, long Counters)[] modules)
+    private static DataTable Table(params (string PlanHandle, string ObjectName, long Counters, int AgeSeconds)[] modules)
     {
         var table = new DataTable();
         table.Columns.Add("database_name", typeof(string));
@@ -114,13 +137,14 @@ public sealed class ProcedureStatsAbandonedWriteBaselineTests
         table.Columns.Add("max_spills", typeof(long));
         table.Columns.Add("sql_handle", typeof(string));
         table.Columns.Add("plan_handle", typeof(string));
-        foreach (var (planHandle, objectName, counters) in modules)
+        table.Columns.Add("cache_age_seconds", typeof(int));
+        foreach (var (planHandle, objectName, counters, ageSeconds) in modules)
         {
             table.Rows.Add("example_db", "dbo", objectName, "P", T0.AddHours(-1), T0,
                 counters, counters, counters, counters, counters, counters,
                 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L,
                 counters, 0L, 0L,
-                "0x0300FF7F" + objectName.Length, planHandle);
+                "0x0300FF7F" + objectName.Length, planHandle, ageSeconds);
         }
 
         return table;

@@ -10,6 +10,7 @@
 using System;
 using System.Threading.Tasks;
 using System.Windows;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -53,6 +54,13 @@ public partial class MainWindow
         finally { AdvancedWebAccessCheckBox.IsEnabled = !_storeUnavailable; }
     }
 
+    /* #12805: always shown; a read-only seat gets one sentence in the window. */
+    private void McpTokens_Click(object sender, RoutedEventArgs e)
+    {
+        if (_dataService is null) return;
+        new McpTokensWindow(_dataService) { Owner = this }.ShowDialog();
+    }
+
     private async void WebAccessGroups_Click(object sender, RoutedEventArgs e)
     {
         if (_dataService is null) return;
@@ -69,6 +77,11 @@ public partial class MainWindow
                 ShowAdvancedWebAccess(false);
                 return;
             }
+            if (this.IsGone())
+            {
+                return;
+            }
+
             new WebAccessGroupsWindow(_dataService) { Owner = this }.ShowDialog();
         }
         catch (Exception)

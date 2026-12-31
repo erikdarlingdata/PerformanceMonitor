@@ -24,7 +24,7 @@ namespace PerformanceMonitorLite.Tests;
 /// #5558: the FinOps Recommendations sub-tab leaves the per-database findings of a database this node holds only as a
 /// secondary copy in an Availability Group to the primary. Idle databases are the rule the seeded store can drive end to
 /// end (the dev/test, TDE and compression rules read the monitored server live, so their filter is pinned on the helper
-/// they all call). The low IO latency rule keeps every database. A primary, stale snapshots and no snapshots skip nothing.
+/// they all call). The low I/O latency rule keeps every database. A primary, stale snapshots and no snapshots skip nothing.
 /// </summary>
 public sealed class FinOpsSecondaryReplicaTests : IClassFixture<SharedDuckDbFixture>
 {
@@ -118,6 +118,26 @@ public sealed class FinOpsSecondaryReplicaTests : IClassFixture<SharedDuckDbFixt
         Assert.Contains("OldReportsDB", detail, StringComparison.Ordinal);
         Assert.Contains("ArchiveDB", detail, StringComparison.Ordinal);
         Assert.Null(note);
+    }
+
+    /// <summary>#13748: a forwarder's group reads PRIMARY, and its databases are read-only copies.</summary>
+    [Fact]
+    public async Task OnAForwarderOfADistributedGroup_TheGroupsIdleDatabaseIsDropped()
+    {
+        var (rows, note) = await RunAsync(s => s.SeedIdleDatabasesAsync(), async () =>
+        {
+            await SeedAgAsync(DateTime.UtcNow.AddMinutes(-2), "PRIMARY", "OldReportsDB");
+            using var readLock = _duckDb.AcquireReadLock();
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            await ExecAsync(connection, "INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local) VALUES ($1,$2,$3,'n','DAG1','AG1','SECONDARY',true)",
+                Interlocked.Decrement(ref s_id), DateTime.UtcNow.AddMinutes(-1), TestDataSeeder.TestServerId);
+        });
+
+        var detail = Idle(rows);
+        Assert.DoesNotContain("OldReportsDB", detail, StringComparison.Ordinal);
+        Assert.Contains("ArchiveDB", detail, StringComparison.Ordinal);
+        Assert.Equal("1 database skipped: this server holds a secondary copy of it in a distributed availability group. Check the global primary for its findings.", note);
     }
 
     [Fact]

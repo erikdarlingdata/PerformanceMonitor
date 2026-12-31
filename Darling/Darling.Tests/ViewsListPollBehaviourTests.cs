@@ -10,6 +10,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -23,7 +24,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ViewsListPollBehaviourTests
 {
-    private static JsonElement Run()
+    private static readonly System.Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "views-list-poll-harness.mjs"));
@@ -172,5 +177,75 @@ public sealed class ViewsListPollBehaviourTests
         Assert.Equal(1, edit.GetProperty("newView").GetInt32());
         Assert.True(edit.GetProperty("hasImportBox").GetBoolean());
         Assert.Equal(new[] { "SQL01", "SQL02" }, Strings(edit.GetProperty("servers")));
+    }
+
+    /// <summary>#13727: each dashboard button posts a definition of the picked server's own engine, after a pick and after a poll alike.</summary>
+    [Theory]
+    [InlineData("postgresFirst", "PG01", true)]
+    [InlineData("sqlPicked", "SQL01", false)]
+    [InlineData("pollKeepsPick", "PG01", true)]
+    [InlineData("pickGone", "AAA01", false)]
+    [InlineData("engineLearned", "AAA01", true)]
+    public void TheReadyMadeDashboards_FitThePickedServersEngine(string step, string server, bool postgres)
+    {
+        var offers = Run().GetProperty("engines").GetProperty(step);
+        Assert.Equal(server, offers.GetProperty("pick").GetString());
+        foreach (var place in new[] { "row", "menu" })
+        {
+            var created = offers.GetProperty(place).EnumerateArray().ToArray();
+            Assert.NotEmpty(created);
+            foreach (var view in created)
+            {
+                Assert.EndsWith(server, view.GetProperty("name").GetString()!, System.StringComparison.Ordinal);
+                var engineReads = Strings(view.GetProperty("reads")).Where(r => r != "get_collection_health").ToArray();
+                Assert.NotEmpty(engineReads);
+                Assert.All(engineReads, r => Assert.Equal(postgres, r.StartsWith("get_pg_", System.StringComparison.Ordinal)));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("sqlserver")]
+    [InlineData("postgres")]
+    public void AReadyMadeDashboard_IsNamedByTheDisplayName_AndReadsByTheAddress(string engine)
+    {
+        var made = Run().GetProperty("named").GetProperty(engine);
+        var texts = Strings(made.GetProperty("texts"));
+        Assert.NotEmpty(texts);
+        Assert.All(texts, t => Assert.Contains("Orders", t, System.StringComparison.Ordinal));
+        Assert.All(texts, t => Assert.DoesNotContain("10.0.0.4", t, System.StringComparison.Ordinal));
+        var servers = Strings(made.GetProperty("servers"));
+        Assert.NotEmpty(servers);
+        Assert.All(servers, s => Assert.Equal("10.0.0.4", s));
+        Assert.Contains("Orders", made.GetProperty("taken").GetString()!, System.StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TwoServersWithOneDisplayName_GetDashboardsWithDifferentNames()
+    {
+        var names = Run().GetProperty("sharedName").EnumerateArray().Select(Strings).ToArray();
+        Assert.Equal(3, names.Length);
+        Assert.All(names, Assert.NotEmpty);
+        /* The third server's typed name is the first one's address. */
+        Assert.Equal(names.Sum(n => n.Length), names.SelectMany(n => n).Distinct().Count());
+        Assert.All(names[0], n => Assert.Contains("Orders", n, System.StringComparison.Ordinal));
+        Assert.All(names[1], n => Assert.Contains("Stock", n, System.StringComparison.Ordinal));
+        Assert.All(names.SelectMany(n => n), n => Assert.True(n.Length <= CustomViewStore.MaxNameLength, n));
+    }
+
+    [Fact]
+    public void APollThatLeavesTheEngineAlone_KeepsTheDashboardButtons() =>
+        Assert.True(Run().GetProperty("engines").GetProperty("chipKept").GetBoolean());
+
+    /// <summary>For the live tests of a trend read: the row set and every key that the ready-made PostgreSQL line panels draw from it are in its reply.</summary>
+    internal static void AssertReadyMadeLineKeysAreIn(string read, JsonElement reply)
+    {
+        var panels = Run().GetProperty("postgresLines").EnumerateArray().Where(p => p.GetProperty("read").GetString() == read).ToArray();
+        Assert.NotEmpty(panels);
+        foreach (var panel in panels)
+        {
+            var row = reply.GetProperty(panel.GetProperty("rowsKey").GetString()!).EnumerateArray().First();
+            Assert.All(Strings(panel.GetProperty("keys")), key => Assert.True(row.TryGetProperty(key, out _), read + " has no " + key));
+        }
     }
 }

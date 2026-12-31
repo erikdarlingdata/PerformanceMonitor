@@ -58,7 +58,7 @@ public sealed class AnalysisWindowEmptyTests : IClassFixture<SharedDuckDbFixture
 
         /* Windows auth so AddServer never touches the credential store — no DPAPI side effects. */
         _serverManager = new ServerManager(configDir);
-        var server = new ServerConnection { ServerName = "TestServer", DisplayName = "TestServer" };
+        var server = new ServerConnection { ServerName = "TestServer", DisplayName = "TestServer", CreatedDate = DateTime.Now.AddYears(-1) };
         _serverManager.AddServer(server);
 
         _serverId = RemoteCollectorService.GetDeterministicHashCode(

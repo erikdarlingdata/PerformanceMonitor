@@ -962,6 +962,8 @@ public sealed class RegisteredServerSettingDriftTests
                 Port = 5432,
                 AwsRoleArn = "arn:aws:iam::123456789012:role/darling-store",
                 AzureResourceId = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-a/providers/Microsoft.DBforPostgreSQL/flexibleServers/store-db",
+                PatroniUrls = "https://store:8008",
+                GoogleResourceName = "projects/store-proj/instances/store-db",
             };
             store.StoredServerId = ServerIdHelper.GetDeterministicHashCode(store.StorageName);
 
@@ -986,6 +988,8 @@ public sealed class RegisteredServerSettingDriftTests
                 AwsRoleArn = "arn:aws:iam::123456789012:role/darling-file",
                 AwsExternalId = "file-external-id",
                 AzureResourceId = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-b/providers/Microsoft.DBforPostgreSQL/flexibleServers/file-db",
+                PatroniUrls = "https://file:8008",
+                GoogleResourceName = "projects/file-proj/instances/file-db",
             };
 
             foreach (var d in StoreConfigProvider.CompareServerSettings(file, store))
@@ -994,7 +998,9 @@ public sealed class RegisteredServerSettingDriftTests
             }
         }
 
-        var uncovered = keys.Where(k => !compared.Contains(k) && !excluded.Contains(k)).OrderBy(k => k).ToArray();
+        /* #12844: the file writes these to the store on every start (a store test proves it), so an edit is never dead text. */
+        var synced = new HashSet<string>(System.StringComparer.Ordinal) { "pgBouncer", "pgBouncerUsername", "pgBouncerEncryptedPassword", "pgBouncerEncryptMode" };
+        var uncovered = keys.Where(k => !compared.Contains(k) && !excluded.Contains(k) && !synced.Contains(k)).OrderBy(k => k).ToArray();
         Assert.True(
             uncovered.Length == 0,
             "a per-server darling.json key is neither compared nor deliberately excluded, so editing it on a "

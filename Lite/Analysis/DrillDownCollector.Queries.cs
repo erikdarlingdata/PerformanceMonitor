@@ -19,23 +19,27 @@ public partial class DrillDownCollector
     private async Task CollectQueriesAtSpike(AnalysisFinding finding, AnalysisContext context)
     {
         // Find the peak CPU time, then get queries active within 2 minutes of it
-        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("cpu_utilization_stats", "collection_time", context.TimeRangeStart), new ArchiveWindow("query_snapshots", "collection_time", context.TimeRangeStart.AddMinutes(-2)));
+        /* #13645: the peak goes by the time a sample was measured, and a sample can be stamped shortly after its own collection_time. */
+        var data = new LocalDataService(_duckDb) { LiveEngineEditionLookup = LiveEngineEditionLookup };
+        var stampsArePlatformUtc = await data.CpuStampsArePlatformUtcAsync(context.ServerId);
+        var sessionScope = await data.SessionScopeAsync(context.ServerId);
+        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("cpu_utilization_stats", "collection_time", context.TimeRangeStart.AddSeconds(-LocalDataService.CpuNewestSampleToleranceSeconds - 1)), new ArchiveWindow("query_snapshots", "collection_time", context.TimeRangeStart.AddMinutes(-2)));
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
 
         // Step 1: Find when the spike occurred
         using var peakCmd = connection.CreateCommand();
-        peakCmd.CommandText = @"
-SELECT collection_time, sqlserver_cpu_utilization
-FROM v_cpu_utilization_stats
-WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
+        peakCmd.CommandText = $@"
+SELECT measured_utc, sqlserver_cpu_utilization
+FROM ({LocalDataService.CpuSamplesSqlFor("($2 - INTERVAL 1 MICROSECOND)", "$3", "$4")}) AS measured
 ORDER BY sqlserver_cpu_utilization DESC
 LIMIT 1";
 
         peakCmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         peakCmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
         peakCmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
+        peakCmd.Parameters.Add(new DuckDBParameter { Value = stampsArePlatformUtc });
 
         DateTime? peakTime = null;
         int peakCpu = 0;
@@ -54,7 +58,7 @@ LIMIT 1";
         // Step 2: Get queries active within 2 minutes of peak
         /* #7896: one entry per request. A request alive across several snapshots in the span is sampled once per snapshot with a
            climbing cumulative CPU, so the read keeps each request once, at its longest sample, before ranking and cutting to five.
-           A request is (session_id, request_id, request_no), where request_no counts the gaps wider than
+           A request is (session_id, session_scope, request_id, request_no), where request_no counts the gaps wider than
            QueriesAtSpikeRequestKey.StartGapSeconds between the session's snapshots ordered by their computed start, collection_time
            minus total_elapsed_time_ms; that class says why neither (session_id, request_id) nor a start truncated to a bucket is
            the key. A NULL computed start (an older row) groups as one key per (session_id, request_id), and a NULL request_id
@@ -67,13 +71,13 @@ SELECT collection_time, session_id, database_name, status,
        query_text
 FROM (
     SELECT *,
-           SUM(new_request) OVER (PARTITION BY session_id, request_id, (request_start IS NULL)
+           SUM(new_request) OVER (PARTITION BY session_id, session_scope, request_id, (request_start IS NULL)
                                   ORDER BY request_start, collection_time
                                   ROWS UNBOUNDED PRECEDING) AS request_no
     FROM (
         SELECT *,
                CASE WHEN request_start IS NULL THEN 0
-                    WHEN request_start - LAG(request_start) OVER (PARTITION BY session_id, request_id, (request_start IS NULL)
+                    WHEN request_start - LAG(request_start) OVER (PARTITION BY session_id, session_scope, request_id, (request_start IS NULL)
                                                                   ORDER BY request_start, collection_time)
                          <= INTERVAL '{QueriesAtSpikeRequestKey.StartGapSeconds} seconds' THEN 0
                     ELSE 1
@@ -82,18 +86,18 @@ FROM (
             SELECT collection_time, session_id, database_name, status,
                    cpu_time_ms, total_elapsed_time_ms, logical_reads,
                    wait_type, dop, parallel_worker_count,
-                   query_text, request_id,
+                   query_text, request_id, /*SCOPE:*/ AS session_scope,
                    collection_time - total_elapsed_time_ms * INTERVAL '1 millisecond' AS request_start
             FROM v_query_snapshots
             WHERE server_id = $1
             AND   collection_time >= $2
             AND   collection_time <= $3
-            AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%')
+            AND   (query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After})
             AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
         ) AS spanned
     ) AS marked
 ) AS keyed
-QUALIFY ROW_NUMBER() OVER (PARTITION BY session_id, request_id, request_no ORDER BY cpu_time_ms DESC, collection_time DESC) = 1
+QUALIFY ROW_NUMBER() OVER (PARTITION BY session_id, session_scope, request_id, request_no ORDER BY cpu_time_ms DESC, collection_time DESC) = 1
 ORDER BY cpu_time_ms DESC
 LIMIT 5";
 
@@ -102,7 +106,7 @@ LIMIT 5";
         queryCmd.Parameters.Add(new DuckDBParameter { Value = peakTime.Value.AddMinutes(2) });
 
         var items = new List<object>();
-        queryCmd.CommandText = plan.Apply(queryCmd.CommandText);
+        queryCmd.CommandText = plan.Apply(sessionScope(queryCmd.CommandText));
         using (var reader = await queryCmd.ExecuteReaderAsync(context.CancellationToken))
         {
             while (await reader.ReadAsync(context.CancellationToken))
@@ -206,7 +210,7 @@ LIMIT 5";
                 /* #3648: newest plan's reading, null when unknown, never 0. History fields follow. */
                 max_dop = maxDop,
                 spills = row[5] is null ? 0L : Convert.ToInt64(row[5]),
-                query_text = texts.TryGetValue((database, hash, Convert.ToDateTime(row[9])), out var queryText) ? McpHelpers.StatementPreview(queryText, 500) : "",
+                query_text = QueryHashIdentity.TextFor(hash, texts.TryGetValue((database, hash, Convert.ToDateTime(row[9])), out var queryText) ? McpHelpers.StatementPreview(queryText, 500) ?? "" : ""),
                 plan_count = planCount,
                 max_dop_any_plan = maxDopAnyPlan,
                 max_dop_any_plan_last_seen = McpHelpers.FormatUtcInstant(maxDopAnyPlanLastSeen),
@@ -254,7 +258,7 @@ LIMIT 5";
                 query_hash = reader.IsDBNull(1) ? "" : reader.GetString(1),
                 total_spills = reader.IsDBNull(2) ? 0L : Convert.ToInt64(reader.GetValue(2)),
                 execution_count = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3)),
-                query_text = reader.IsDBNull(4) ? "" : McpHelpers.StatementPreview(reader.GetString(4), 500)
+                query_text = QueryHashIdentity.TextFor(reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(4) ? "" : McpHelpers.StatementPreview(reader.GetString(4), 500) ?? "")
             });
         }
 
@@ -349,6 +353,7 @@ latest AS
         AND   collection_time >= $2
         AND   collection_time <= $3
         AND   delta_execution_count > 0
+        AND   " + QueryHashIdentity.KnownSql("query_hash") + @"
         GROUP BY database_name, query_hash, query_plan_hash
     ) AS g, svr
 )
@@ -654,6 +659,7 @@ psp_signature AS
             AND   collection_time >= $3
             AND   collection_time <= $4
             AND   delta_execution_count > 0
+            AND   " + QueryHashIdentity.KnownSql("query_hash") + @"
             /*DB*/
             GROUP BY database_name, query_hash, query_plan_hash
         ) AS g, svr
@@ -1177,7 +1183,7 @@ CROSS JOIN svr";
             execution_count = row[3] is null ? 0L : Convert.ToInt64(row[3]),
             avg_cpu_ms = row[4] is null ? 0.0 : Math.Round(Convert.ToDouble(row[4]), 2),
             avg_elapsed_ms = row[5] is null ? 0.0 : Math.Round(Convert.ToDouble(row[5]), 2),
-            avg_reads = row[6] is null ? 0.0 : Math.Round(Convert.ToDouble(row[6]), 0),
+            avg_reads = row[6] is null ? 0.0 : TrendPayloads.RoundRate(Convert.ToDouble(row[6]), 2),
             total_cpu_ms = row[7] is null ? 0.0 : Convert.ToDouble(row[7]) / 1000.0,
             total_reads = row[8] is null ? 0L : Convert.ToInt64(row[8]),
             total_spills = row[9] is null ? 0L : Convert.ToInt64(row[9]),

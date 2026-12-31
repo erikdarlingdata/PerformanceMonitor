@@ -50,7 +50,9 @@ public sealed class DarlingSpeedBudgetTopUpTests
         Assert.SkipWhen(string.IsNullOrWhiteSpace(BaseConnectionString), "Set DARLING_TEST_PG to a PostgreSQL connection string with TimescaleDB.");
         var ct = TestContext.Current.CancellationToken;
         var seedEnd = DateTime.UtcNow.AddMinutes(-90);
-        var seeded = await DarlingSpeedBudgetStore.SeedAsync(BaseConnectionString!, seedEnd, 0.01, phases: null, ct);
+        /* The top-up looks for each table's newest collection in the seed's last two days. The tag and schema version step fills no table that only it fills and the top-up copies. */
+        var subset = new DarlingSeedSubset { Days = 2, TagsAndSchemaVersions = false };
+        var seeded = await DarlingSpeedBudgetStore.SeedAsync(BaseConnectionString!, seedEnd, 0.01, phases: null, ct, subset);
         var bodySucceeded = false;
         try
         {
@@ -62,6 +64,18 @@ public sealed class DarlingSpeedBudgetTopUpTests
             /* The gap: nothing in the store is newer than the seed's end. */
             var staleSince = seedEnd.AddMinutes(1);
             Assert.Equal(0L, Convert.ToInt64((await QueryAsync(cs, $"SELECT count(*) FROM collect.wait_stats WHERE collection_time > '{staleSince:yyyy-MM-dd HH:mm:ss}'"))[0][0]));
+
+            /* No table the top-up copies holds a collection after the seed's end, or the top-up would copy that one and not the newest real one. The minute covers the last attention run, stored two seconds after the end. */
+            var timed = await QueryAsync(cs,
+                @"SELECT DISTINCT ON (c.table_name) c.table_name, c.column_name
+                  FROM information_schema.columns c
+                  JOIN timescaledb_information.hypertables h ON h.hypertable_schema = c.table_schema AND h.hypertable_name = c.table_name
+                  WHERE c.table_schema = 'collect' AND c.column_name IN ('collection_time', 'capture_time')
+                  ORDER BY c.table_name, c.column_name DESC");
+            Assert.NotEmpty(timed);
+            var late = await QueryAsync(cs, string.Join(" UNION ALL ", timed.Select(t =>
+                $"SELECT '{t[0]}' WHERE EXISTS (SELECT 1 FROM collect.\"{t[0]}\" WHERE \"{t[1]}\" > TIMESTAMP '{staleSince:yyyy-MM-dd HH:mm:ss}')")));
+            Assert.Empty(late.Select(r => r[0]));
 
             /* A wait_stats collection before the top-up: the cumulative counters of the newest one, per server. */
             var before = await QueryAsync(cs,

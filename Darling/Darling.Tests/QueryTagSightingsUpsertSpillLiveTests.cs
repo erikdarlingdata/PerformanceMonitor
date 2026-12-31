@@ -221,7 +221,7 @@ ORDER BY {IdentityOrder}
         var snapshots = new List<List<string>>();
         foreach (var sql in new[] { ReferenceUpsertSql, QueryTagSightingWriter.UpsertSql })
         {
-            await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+            await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
             await using var store = await OpenStoreAsync(scratch, ct);
 
             /* Flush 1 stores 600 keys. */
@@ -256,7 +256,7 @@ ORDER BY {IdentityOrder}
         var spilled = new Dictionary<string, bool>();
         foreach (var (name, sql) in new[] { ("reference", ReferenceUpsertSql), ("new", QueryTagSightingWriter.UpsertSql) })
         {
-            await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+            await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
             await using var store = await OpenStoreAsync(scratch, ct);
             await RunAsync(store, sql, Rows(Flush(3000, 0, 1, 1000)), ct);
             await ExecAsync(store, "UPDATE collect.query_tag_sightings SET last_seen = now() - interval '10 minutes'", ct);

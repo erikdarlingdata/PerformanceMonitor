@@ -65,7 +65,7 @@ AND   collection_time <= $3
 AND   recommendation_name IS NOT NULL
 AND   ($5::text[] IS NULL OR database_name = ANY($5))
 AND   ($6::bigint IS NULL OR query_id = $6)
-ORDER BY collection_time DESC, score DESC
+ORDER BY collection_time DESC, score DESC NULLS LAST
 LIMIT $4";
 
     /// <summary>
@@ -79,7 +79,7 @@ LIMIT $4";
    sorts to keep one row per recommendation, so a compressed week of captures decompressed and sorted every row's wide text to
    throw nearly all of it away. The tie-break columns stay in the rank, so a tie resolves exactly as before. The wide columns are
    fetched for the page's rows only, by that row's own key (NULL-safe: a nullable key column must still find its row, and a full
-   tie on the key takes one row, as the rank's own pick of one did). */
+   tie on the key takes one row, as the rank's own pick of one did). That read has the window's bounds too, because the array alone opens every chunk. */
 WITH ranked AS (
     SELECT
         collection_time,
@@ -113,7 +113,7 @@ page AS (
         capture_count
     FROM ranked
     WHERE newest_rank = 1
-    ORDER BY collection_time DESC, score DESC, database_name, query_id
+    ORDER BY collection_time DESC, score DESC NULLS LAST, database_name, query_id
     LIMIT $4
 ),
 wide AS (
@@ -145,6 +145,8 @@ wide AS (
         revert_action_initiated_time
     FROM plan_correction
     WHERE server_id = $1
+    AND   collection_time > $2
+    AND   collection_time <= $3
     AND   recommendation_name IS NOT NULL
     AND   collection_time = ANY (ARRAY(SELECT collection_time FROM page))
     ORDER BY collection_time, database_name, recommendation_name, query_id, score, regressed_plan_id, last_refresh
@@ -185,7 +187,7 @@ JOIN wide
     AND wide.score IS NOT DISTINCT FROM page.score
     AND wide.regressed_plan_id IS NOT DISTINCT FROM page.regressed_plan_id
     AND wide.last_refresh IS NOT DISTINCT FROM page.last_refresh
-ORDER BY page.collection_time DESC, page.score DESC, page.database_name, page.query_id";
+ORDER BY page.collection_time DESC, page.score DESC NULLS LAST, page.database_name, page.query_id";
 
     /// <summary>
     /// The newest FORCE_LAST_GOOD_PLAN enablement snapshot, one row per database. $1 server_id, $2 databases (#5244: one text[], NULL for

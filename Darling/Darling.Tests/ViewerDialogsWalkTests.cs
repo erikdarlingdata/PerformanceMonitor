@@ -47,7 +47,7 @@ public sealed class ViewerDialogsWalkTests
             var tab = new AlertsHistoryTab();
             var window = new Window { Content = tab, Width = 1000, Height = 600, Left = 0, Top = 0 };
             Show(window);
-            var button = ClippedTextProbe.Descendants(tab).OfType<Button>().Single(b => b.Tag is string tag && tag == "ServerName");
+            var button = ClippedTextProbe.Descendants(tab).OfType<Button>().Single(b => b.Tag is string tag && tag == "ServerLabel");
             button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
 
             var popup = (ColumnFilterPopup)typeof(AlertsHistoryTab).GetField("_filterPopupContent", Instance)!.GetValue(tab)!;
@@ -109,7 +109,7 @@ public sealed class ViewerDialogsWalkTests
     public void TheAnalysisNote_PointsAtTheDeliveryTab()
     {
         var note = WithSettings(window =>
-            TextBlocks(SelectTab(window, "AnalysisReportsTab")).Single(t => t.Text.StartsWith("Requires SMTP", StringComparison.Ordinal)).Text);
+            TextBlocks(SelectTab(window, "AnalysisReportsTab")).Single(t => t.Text.StartsWith("Notifications need SMTP", StringComparison.Ordinal)).Text);
 
         Assert.Contains("Delivery tab", note, StringComparison.Ordinal);
         Assert.DoesNotContain("below", note, StringComparison.Ordinal);
@@ -163,23 +163,23 @@ public sealed class ViewerDialogsWalkTests
     }
 
     [Fact]
-    public void TheAutomatedAnalysisDescription_SitsUnderItsHeading_AsTheTeamsDescriptionDoes()
+    public void TheAutomatedAnalysisDescription_SitsUnderItsHeading_AsTheMcpDescriptionDoes()
     {
-        var (analysis, teams) = WithSettings(window =>
+        var (analysis, mcp) = WithSettings(window =>
         {
-            var delivery = SelectTab(window, "DeliveryTab");
-            var teamsAt = DescriptionPlacement(
-                TextBlocks(delivery).Single(t => t.Text == "Microsoft Teams Notifications"),
-                TextBlocks(delivery).Single(t => t.Text.StartsWith("Send alert notifications to a Teams channel", StringComparison.Ordinal)));
+            var access = SelectTab(window, "AccessTab");
+            var mcpAt = DescriptionPlacement(
+                TextBlocks(access).Single(t => t.Text == "MCP Server (LLM Tool Access)"),
+                TextBlocks(access).Single(t => t.Text.StartsWith("Lets LLM tools", StringComparison.Ordinal)));
 
             var analysisTab = SelectTab(window, "AnalysisReportsTab");
             var analysisAt = DescriptionPlacement(
                 TextBlocks(analysisTab).Single(t => t.Text == "Automated Analysis"),
-                TextBlocks(analysisTab).Single(t => t.Text.StartsWith("Periodically run the triage engine", StringComparison.Ordinal)));
-            return (analysisAt, teamsAt);
+                TextBlocks(analysisTab).Single(t => t.Text.StartsWith("Findings show on the Recommendations tab", StringComparison.Ordinal)));
+            return (analysisAt, mcpAt);
         });
 
-        Assert.True(analysis == teams, $"the Analysis description sits {Describe(analysis)}; the Teams description sits {Describe(teams)}");
+        Assert.True(analysis == mcp, $"the Analysis description sits {Describe(analysis)}; the MCP description sits {Describe(mcp)}");
     }
 
     [Fact]

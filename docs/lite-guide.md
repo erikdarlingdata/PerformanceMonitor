@@ -529,7 +529,7 @@ Uninstalling does not delete the data folder or the server list. If you uninstal
 | `servers.json` | `%ProgramData%\PerformanceMonitorLite\config\` (machine-wide) | Server connections, shared across all Windows users on the machine. Passwords stay per-user in Windows Credential Manager. Optional **Utility Database** per server for community procs installed outside master. |
 | `settings.json` | `%LOCALAPPDATA%\PerformanceMonitorLite-Data\config\` (per-user) | MCP server, startup behavior, alert thresholds, SMTP configuration, the [Extended Events ring buffer limit](#extended-events-ring-buffer-limit) |
 | `collection_schedule.json` | `%LOCALAPPDATA%\PerformanceMonitorLite-Data\config\` (per-user) | Per-collector enable/disable and frequency. A collector that runs once a day or less often can also have a `run_at` time, so it runs in a quiet hour. That time is 24-hour `HH:MM` on the monitored server's clock, and you set it in the schedule editor. Each server starts at that time plus its own spread of under 60 minutes, and a run can start up to 60 minutes after that slot, so a run can start nearly 2 hours after `run_at`. It runs only while Lite is open. A day is skipped only when Lite was closed from the slot until 60 minutes after it. |
-| `ignored_wait_types.json` | `%LOCALAPPDATA%\PerformanceMonitorLite-Data\config\` (per-user) | 126 benign wait types excluded by default |
+| `ignored_wait_types.json` | `%LOCALAPPDATA%\PerformanceMonitorLite-Data\config\` (per-user) | Benign wait types excluded by default |
 
 When a second Windows user on the same machine launches Lite, they see the shared `servers.json` immediately. SQL Auth and Entra MFA passwords are scoped to each user's own Credential Manager, so they'll be prompted once per server; Windows Auth works without any prompt.
 
@@ -561,6 +561,7 @@ Lite refuses to connect to an entry in `servers.json` until the Windows account 
 - **Evicted** is the number of events that arrived and were pushed out of a full buffer before a collection read them. **Dropped** is a per-session number: events the session discarded from its own full buffers before they reached any target. For you they are the same loss. A larger event limit helps only with evicted events, so for dropped events the note advises collecting more often.
 - "At least N" means the previous read was truncated, so some events it held were never counted.
 - When a run finds what looks like a different capture session than the last good read (restarted, created again, on another replica, or the server's clock changed), the note says the loss cannot be counted, and it gives no number: a window with only such runs has `evicted_events` and `dropped_events` null, not 0, and `unknown_spans` counts them. The window of a note names the runs that found it; it happened in the time before each run. This is routine, so it alone does not raise the WARNING.
+- When a run read a ring buffer that SQL Server cut off at about 4 MB, its newest events were hidden and some may be missing. `truncated_runs` counts the runs that found only this, and it gives no number of lost events either.
 - The note advises raising `xe_ring_buffer_max_events` only when the event limit was the cap and the read was not truncated. When the buffer was full at its 4 MB memory cap, or the read was already truncated, a higher limit would not help: collect more often instead.
 - When the setting is above the session's actual limit, the note says so: the session was created before the setting changed, or by another install. It also gives the steps above: this install's own long-query session is recreated with the setting once after its next read (see above), and a shared deadlock or blocked-process session takes the setting once it is dropped and Lite creates it again.
 - A value that makes collection health report a truncated ring buffer is too high. SQL Server cuts a ring buffer's XML at about 4 MB when it is read, so events held past that cut are not read.
@@ -653,19 +654,24 @@ More than 40 collectors run on independent, configurable schedules (the long-run
 | query_store_health | 1 hour | `sys.database_query_store_options` per database (actual vs desired state, readonly_reason, storage used vs cap, cleanup thresholds, runtime-stats interval length; SQL Server 2016+, one row per database with OFF recorded explicitly) |
 | server_properties | on connect | `SERVERPROPERTY()` hardware and licensing metadata |
 | index_object_stats | Daily | `sys.dm_db_partition_stats` + `sys.dm_db_index_usage_stats` + `sys.dm_db_index_operational_stats` |
-| server_config | On connect | `sys.configurations` |
+| server_config | On connect and every hour | `sys.configurations` |
 | database_config | On connect | `sys.databases` |
 | database_scoped_config | On connect | Database-scoped configurations |
 | trace_flags | On connect | `DBCC TRACESTATUS` |
 
-Darling runs these same collectors across a fleet of servers. It adds five more that Lite does not have:
+Darling runs these same collectors across a fleet of servers. It also has collectors that Lite does not have:
 
 - `query_store_forced_plans` reads each database's forced plans.
 - `query_store_hints` reads each database's Query Store hints (SQL Server 2022 and later).
 - `identity_capacity` reads how full each database's identity columns are.
 - `database_protection` reads the last good CHECKDB and the last full and log backup of each database.
 - `agent_alerts` reads the SQL Server Agent alerts and the operators they notify.
+- `resource_governor_stats` reads the CPU time and the limits of each Resource Governor workload group and pool.
+- `object_inventory` and `object_dependencies` read, once a day, which procedures, functions and views exist and what they use.
+- `fixed_drive_stats` reads the free space of the fixed drives on a Windows host (SQL Server 2017 and later).
+- `instance_cloud_metrics`, `instance_cloud_events` and `instance_cloud_state` read what the cloud provider reports for a server on Amazon RDS, Azure SQL or Google Cloud SQL.
+- `schema_objects`, `column_stats` and `ssrs_execution_log` are off until you turn them on. They read table and view definitions, column selectivity, and report server runs.
 
-Darling also runs more than 25 PostgreSQL collectors. See the [Darling collector reference](../Darling/README.md).
+Darling also runs more than 50 PostgreSQL collectors. See the [Darling collector reference](../Darling/README.md).
 
 The Extended Events sessions that Lite creates on a monitored server, and how to remove them, are on their own page: [The Extended Events Sessions Lite Creates](lite-extended-events.md).

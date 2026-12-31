@@ -147,6 +147,7 @@ public sealed partial class PgTargetFactCollector : IFactCollector
             (Named(ReadWalDirectoryGrowthFactAsync), ReadWalDirectoryGrowthFactAsync),
             (Named(ReadCapacityHeadroomFactsAsync), ReadCapacityHeadroomFactsAsync),
             (Named(ReadPendingRestartFactAsync), ReadPendingRestartFactAsync),
+            (Named(ReadSecurityFactsAsync), ReadSecurityFactsAsync),
             (Named(CollectPostureFactsAsync), CollectPostureFactsAsync),
             (Named(CollectDatabaseFactsAsync), CollectDatabaseFactsAsync),
             (Named(ReadLocalStorageFactAsync), ReadLocalStorageFactAsync),
@@ -253,8 +254,8 @@ public sealed partial class PgTargetFactCollector : IFactCollector
     /// <summary>
     /// audit_config's own collection (#4192): the three families its CONFIG_PG_* and PG_HOST_MEMORY_PRESSURE facts come from
     /// (<see cref="CollectConfigFactsAsync"/>, <see cref="CollectMemoryFactsAsync"/>, <see cref="CollectVacuumFactsAsync"/>),
-    /// with no other family, detector or scorer. No coverage witness runs because audit_config discards WindowCoverage (every
-    /// fact is a latest-snapshot read).
+    /// with no other family, detector or scorer. No coverage witness runs here: every fact is a
+    /// latest-snapshot read. <see cref="CollectConfigSizingFactsAsync"/> stamps the coverage its rates need.
     /// </summary>
     public async Task<List<Fact>> CollectConfigAuditFactsAsync(AnalysisContext context)
     {
@@ -263,8 +264,38 @@ public sealed partial class PgTargetFactCollector : IFactCollector
            fact when stamping not_applicable on max_wal_size and checkpoint_timeout for Aurora targets. */
         await CollectServerMetadataFactsAsync(context, facts);
         await CollectConfigFactsAsync(context, facts);
+        /* #13508: the audit is these settings, so a failed read of them is no empty audit. A store without the table has none. */
+        if (context.CollectionFailures.Find(f => f.Read == nameof(CollectConfigFactsAsync)
+            && f.Outcome != CollectionFailureOutcome.MissingSchema) is { } failure)
+        {
+            throw new InvalidOperationException($"The PostgreSQL settings could not be read ({failure.Message}).");
+        }
+
         await CollectMemoryFactsAsync(context, facts);
         await CollectVacuumFactsAsync(context, facts);
+        return facts;
+    }
+
+    /// <summary>The spill, checkpoint and read latency facts the setting suggestions read. Returned apart from
+    /// <paramref name="config"/> so they are scored on their own and no setting's severity moves.</summary>
+    public async Task<List<Fact>> CollectConfigSizingFactsAsync(AnalysisContext context, IReadOnlyList<Fact> config)
+    {
+        /* These facts are rates over observed time. Without the stamp the setting rows still stand, so a failure ends only this read. */
+        try
+        {
+            await CollectObservedCoverageAsync(context, []);
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            ReportCollectionFailure(ex, context);
+            return [];
+        }
+
+        var facts = new List<Fact>(config);
+        await AddDatabaseCounterFactsAsync(context, facts, spillOnly: true);
+        await AddWriteFactsAsync(context, facts, checkpointOnly: true);
+        await CollectIoFactsAsync(context, facts);
+        facts.RemoveRange(0, config.Count);
         return facts;
     }
 

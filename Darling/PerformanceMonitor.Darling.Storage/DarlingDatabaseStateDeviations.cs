@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -16,7 +15,6 @@ using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Alerting;
-using PerformanceMonitor.Notifications;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -103,18 +101,34 @@ FROM (SELECT 1) AS one
 LEFT JOIN dev AS d ON true
 ORDER BY d.database_name";
 
-    /// <summary>How far back a database-state snapshot may be and still count for the fleet card and the Viewer's server card (#7647). It is the floor of
-    /// <see cref="SinceSql"/>, so a server whose database_states collector has not written in this long reads as not collected, and the chunks the
-    /// read touches stay the newest few. The collector runs every 1 to 30 minutes, so two snapshots (the two-sample rule) fit well inside it.</summary>
-    public static readonly TimeSpan Freshness = TimeSpan.FromHours(2);
+    /// <summary>
+    /// How far back a snapshot of each server may be and still count for the fleet card and the Viewer's server card (#7647): the floor of
+    /// <see cref="SinceSql"/>. It follows the interval each server's database_states collector is set to, so the two snapshots of the
+    /// two-sample rule fit inside it (#13441).
+    /// </summary>
+    public static async Task<Dictionary<int, TimeSpan>> ReadFreshnessAsync(
+        NpgsqlConnection connection, IReadOnlyCollection<int> serverIds, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var intervals = await CollectorWatchReader.EffectiveIntervalMinutesByServerAsync(
+            connection, serverIds, "database_states", commandTimeoutSeconds, cancellationToken);
+        return intervals.ToDictionary(p => p.Key, p => DatabaseStateCardRules.Freshness(p.Value));
+    }
 
     /// <summary>
     /// Reads one server's deviations for the fleet card (#7647) through <see cref="SinceSql"/>, the Database State alert's statement.
-    /// A server with no snapshot inside <see cref="Freshness"/> comes back <see cref="DatabaseStateRead.Collected"/> false: never healthy
+    /// A server without two snapshots inside its limit (<see cref="ReadFreshnessAsync"/>) comes back <see cref="DatabaseStateRead.Collected"/> false: never healthy
     /// and never zero.
     /// </summary>
     public static async Task<DatabaseStateRead> ReadAsync(
         NpgsqlConnection connection, int serverId, DateTime nowUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var freshness = await ReadFreshnessAsync(connection, [serverId], commandTimeoutSeconds, cancellationToken);
+        return await ReadWithinAsync(connection, serverId, nowUtc, freshness[serverId], commandTimeoutSeconds, cancellationToken);
+    }
+
+    /// <summary>The same read with a limit the caller already holds, for a loop over many servers.</summary>
+    public static async Task<DatabaseStateRead> ReadWithinAsync(
+        NpgsqlConnection connection, int serverId, DateTime nowUtc, TimeSpan freshness, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         var deviations = new List<DatabaseStateDeviation>();
         var collected = false;
@@ -124,7 +138,7 @@ ORDER BY d.database_name";
         command.Parameters.Add(new NpgsqlParameter
         {
             NpgsqlDbType = NpgsqlDbType.Timestamp,
-            Value = DateTime.SpecifyKind(nowUtc - Freshness, DateTimeKind.Unspecified)
+            Value = DateTime.SpecifyKind(nowUtc - freshness, DateTimeKind.Unspecified)
         });
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -161,7 +175,7 @@ ORDER BY d.database_name";
         + "FROM unnest($1::int[]) AS s(server_id) CROSS JOIN LATERAL (" + SinceSql.Replace("$1", "s.server_id") + ") AS x ORDER BY s.server_id, x.database_name";
 
     /// <summary>
-    /// #11968: <see cref="ReadAsync"/> for every id in <paramref name="serverIds"/> in one statement, an answer per id equal to the per-server one, so a server with
+    /// #11968: the read of one server for every id in <paramref name="serverIds"/>, one statement per distinct limit (<see cref="ReadFreshnessAsync"/>), an answer per id equal to the per-server one, so a server with
     /// no snapshot is <see cref="DatabaseStateRead.Collected"/> false here too.
     /// </summary>
     public static async Task<Dictionary<int, DatabaseStateRead>> ReadFleetAsync(
@@ -174,12 +188,25 @@ ORDER BY d.database_name";
             return new Dictionary<int, DatabaseStateRead>();
         }
 
+        var limits = await ReadFreshnessAsync(connection, ids, commandTimeoutSeconds, cancellationToken);
+        foreach (var group in ids.GroupBy(id => limits[id]))
+        {
+            await ReadFleetGroupAsync(connection, group.ToArray(), nowUtc, group.Key, found, commandTimeoutSeconds, cancellationToken);
+        }
+
+        return found.ToDictionary(p => p.Key, p => new DatabaseStateRead(p.Value.Collected, p.Value.Deviations, p.Value.Collected ? p.Value.Newest : null));
+    }
+
+    private static async Task ReadFleetGroupAsync(
+        NpgsqlConnection connection, int[] ids, DateTime nowUtc, TimeSpan freshness,
+        Dictionary<int, (List<DatabaseStateDeviation> Deviations, bool Collected, DateTime? Newest)> found, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
         using var command = new NpgsqlCommand(FleetSinceSql, connection) { CommandTimeout = commandTimeoutSeconds };
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = ids });
         command.Parameters.Add(new NpgsqlParameter
         {
             NpgsqlDbType = NpgsqlDbType.Timestamp,
-            Value = DateTime.SpecifyKind(nowUtc - Freshness, DateTimeKind.Unspecified)
+            Value = DateTime.SpecifyKind(nowUtc - freshness, DateTimeKind.Unspecified)
         });
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -202,30 +229,18 @@ ORDER BY d.database_name";
 
             found[serverId] = row;
         }
-
-        return found.ToDictionary(p => p.Key, p => new DatabaseStateRead(p.Value.Collected, p.Value.Deviations, p.Value.Collected ? p.Value.Newest : null));
     }
 
     /// <summary>Which of the deviations the alert grades Critical (<see cref="DatabaseStateTokens.SeverityFor"/>), in the order the read returned them.</summary>
     public static IReadOnlyList<DatabaseStateDeviation> Critical(IReadOnlyList<DatabaseStateDeviation> deviations) =>
-        deviations.Where(d => DatabaseStateTokens.SeverityFor(d.State) == AlertSeverityLevel.Critical).ToList();
+        DatabaseStateCardRules.Critical(deviations, d => d.State);
 
-    /// <summary>
-    /// The Needs attention reason clause for the database-state tile. A Critical state bands the server, so it leads. At most
-    /// <see cref="NamesShown"/> databases are named, then "and N more".
-    /// </summary>
-    public static string Reason(IReadOnlyList<DatabaseStateDeviation> deviations)
-    {
-        var critical = Critical(deviations);
-        var ordered = critical.Concat(deviations.Where(d => !critical.Contains(d))).ToList();
-        var named = ordered.Take(NamesShown).Select(d => d.Database + " " + d.State).ToList();
-        var more = ordered.Count - named.Count;
-        var list = string.Join(", ", named) + (more > 0 ? string.Create(CultureInfo.InvariantCulture, $" and {more} more") : string.Empty);
-        return (critical.Count > 0 ? "Database state critical (" : "Database state deviates (") + list + ")";
-    }
+    /// <summary>The Needs attention reason clause, in <see cref="DatabaseStateCardRules.Reason"/>'s words.</summary>
+    public static string Reason(IReadOnlyList<DatabaseStateDeviation> deviations) =>
+        DatabaseStateCardRules.Reason(deviations, d => d.Database, d => d.State);
 
     /// <summary>How many database names the reason and the tile name before "and N more".</summary>
-    public const int NamesShown = 3;
+    public const int NamesShown = DatabaseStateCardRules.NamesShown;
 }
 
 /// <summary>One database whose state is not its expected state in both of the two newest snapshots (#7647). <see cref="State"/> is the effective state

@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -18,6 +19,7 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>
 /// Per-application session statistics from sys.dm_exec_sessions, grouped by program_name. Extracted verbatim from Lite's
 /// RemoteCollectorService.SessionStats.cs.
+/// <para>On Azure SQL Database one run reads every database and stores one row per program over all of them.</para>
 /// </summary>
 public sealed class SessionStatsCollector : CollectorDefinitionBase<SessionStatsCollector.Row>
 {
@@ -38,9 +40,11 @@ public sealed class SessionStatsCollector : CollectorDefinitionBase<SessionStats
         long? TotalWrites,
         long? TotalLogicalReads);
 
-    private const string QueryText = $@"
+    private const string IsolationLevel = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+";
 
+    private const string CountsText = $@"
 SELECT /* PerformanceMonitorLite */
     program_name =
         ISNULL(des.program_name, N''),
@@ -93,11 +97,89 @@ ORDER BY
     COUNT_BIG(*) DESC
 OPTION(RECOMPILE);";
 
+    private const string QueryText = IsolationLevel + CountsText;
+
+    private const string AzureQueryText = IsolationLevel + AzureSessionVisibility.CheckSql + CountsText;
+
     public override string Name => "session_stats";
 
     public override string TargetTable => "session_stats";
 
-    public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
+    /// <summary>
+    /// Azure SQL Database shows only the connected database's sessions, so the statement runs once in each database (#13667).
+    /// A server added with a database name has a list of that one database.
+    /// </summary>
+    public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
+
+    /// <summary>A pass over many databases stops starting new ones here, and its note says so. The first database is always read.</summary>
+    public override TimeSpan? PassWallClockBudget => TimeSpan.FromSeconds(40);
+
+    /// <summary>The databases of one pass are added up, so they are one write.</summary>
+    public override bool StoresPassAsOneBatch => true;
+
+    /// <summary>A database this pass did not read counts with its last rows.</summary>
+    public override bool CompletesPartialPass => true;
+
+    /// <summary>A database monitored as its own server is counted there.</summary>
+    public override bool SkipsSeparatelyMonitoredDatabases => true;
+
+    /// <summary>
+    /// One row per program over all databases, largest first as in the statement. Names compare without case, as the server
+    /// collation of Azure SQL Database does. A sum is NULL only when it is NULL in every database.
+    /// </summary>
+    public override List<Row> MergePassRows(List<Row> rows) =>
+        rows.GroupBy(r => r.ProgramName, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new Row(
+                g.Key,
+                g.Sum(r => r.ConnectionCount),
+                g.Sum(r => r.RunningCount),
+                g.Sum(r => r.SleepingCount),
+                g.Sum(r => r.DormantCount),
+                SumOrNull(g.Select(r => r.TotalCpuTimeMs)),
+                SumOrNull(g.Select(r => r.TotalReads)),
+                SumOrNull(g.Select(r => r.TotalWrites)),
+                SumOrNull(g.Select(r => r.TotalLogicalReads))))
+            .OrderByDescending(r => r.ConnectionCount)
+            .ToList();
+
+    /* Enumerable.Sum over nullable values answers 0, not NULL, when every value is NULL. */
+    private static long? SumOrNull(IEnumerable<long?> values) =>
+        values.Aggregate((long?)null, (sum, value) => value is null ? sum : (sum ?? 0) + value);
+
+    /// <summary>
+    /// When the first run counted the sessions of every database of an Azure SQL Database server added without a database name.
+    /// Its earlier rows hold the sessions of <c>master</c> alone, so a baseline starts here (#13667).
+    /// </summary>
+    public const string AllDatabasesSinceKey = "all_databases_since";
+
+    /// <summary>The stored time of <see cref="AllDatabasesSinceKey"/> for server $1, on both stores.</summary>
+    public const string AllDatabasesSinceSql = @"
+SELECT state_value
+FROM collector_state
+WHERE server_id = $1
+AND   collector_name = 'session_stats'
+AND   state_key = 'all_databases_since'";
+
+    /* Both stores keep microseconds, so the text equals the first run's stored collection_time. */
+    private const string SinceFormat = "yyyy-MM-ddTHH:mm:ss.ffffff";
+
+    /// <summary>The later of <paramref name="windowStart"/> and the time <see cref="AllDatabasesSinceSql"/> answered, if it answered one.</summary>
+    public static DateTime BaselineStart(DateTime windowStart, object? stateValue) =>
+        DateTime.TryParseExact(stateValue as string, SinceFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var since) && since > windowStart
+            ? DateTime.SpecifyKind(since, windowStart.Kind)
+            : windowStart;
+
+    public override IReadOnlyList<string> StateKeys { get; } = [AllDatabasesSinceKey];
+
+    public override CollectorQuery BuildQuery(CollectorContext context)
+    {
+        if (context.AzureRegistrationIsLogicalServer && !context.State.ContainsKey(AllDatabasesSinceKey))
+        {
+            context.PendingState[AllDatabasesSinceKey] = context.CollectionTime.ToString(SinceFormat, CultureInfo.InvariantCulture);
+        }
+
+        return new(context.Target.IsAzureSqlDb ? AzureQueryText : QueryText);
+    }
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {

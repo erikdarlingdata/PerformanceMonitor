@@ -39,6 +39,9 @@ public sealed class ViewerAlertRow
     /// (the Server column).</summary>
     public string ServerName { get; init; } = "";
 
+    /// <summary>What the Server column shows: <see cref="ServerName"/>, with the address when another listed server has that name too.</summary>
+    public string ServerLabel { get => field ?? ServerName; internal set; }
+
     /// <summary>The spelling the alert log STORED for the server (an analysis alert stores the storage name,
     /// an engine alert the display name). Mute rules are authored from and judged against this spelling, so
     /// <see cref="ToMuteContext"/> uses it, not <see cref="ServerName"/>.</summary>
@@ -97,19 +100,19 @@ public sealed class ViewerAlertRow
 
     /// <summary>A stored naive-UTC instant of another row on this row's server, in the same display zone as <see cref="TimeLocal"/>
     /// (#7084 part 4: the attached findings of an engine alert read on the alert's own clock).</summary>
-    public string FormatSameZone(DateTime storedUtc) => ViewerTimeHelper.FormatForDisplay(
+    public string FormatSameZone(DateTime storedUtc, string format = "yyyy-MM-dd HH:mm:ss") => ViewerTimeHelper.FormatForDisplay(
         storedUtc, ViewerTimeHelper.DisplayZoneFor(
             MultiServerTime.EffectiveMode(ViewerTimeHelper.CurrentDisplayMode, MixedServers), Clock ?? ViewerTimeHelper.ActiveServerClock),
-        "yyyy-MM-dd HH:mm:ss");
+        format);
 
     /// <summary>True when the list this row sits in holds rows of several servers (#6137), set by
     /// <see cref="ViewerDataService.GetAlertHistoryWindowAsync"/>. Server time cannot apply across servers, so the row then
     /// reads in the viewer's local time like every other row of the list (<see cref="MultiServerTime"/>).</summary>
     public bool MixedServers { get; set; }
 
-    public string CurrentValueDisplay => AlertMetricClassifier.FormatHistoryValue(MetricName, CurrentValue);
+    public string CurrentValueDisplay => AlertContextSerializer.FormatHistoryValue(MetricName, CurrentValue, ContextJson);
 
-    public string ThresholdValueDisplay => AlertMetricClassifier.FormatHistoryValue(MetricName, ThresholdValue);
+    public string ThresholdValueDisplay => AlertContextSerializer.FormatHistoryValue(MetricName, ThresholdValue, ContextJson);
 
     /// <summary>
     /// The operator-facing delivery status from the one renderer both SKUs share. <c>producerHadTrayChannel: false</c>: the
@@ -160,7 +163,7 @@ public sealed class ViewerAlertRow
     public AlertNewestSample? NewestSample => AlertContextSerializer.TryReadNewestSample(ContextJson);
 
     public string NewestSampleDisplay =>
-        AlertDetailText.SampleAgeLine(NewestSample) ?? "";
+        AlertDetailText.SampleAgeLine(NewestSample, at => FormatSameZone(DateTime.SpecifyKind(at, DateTimeKind.Unspecified), "HH:mm:ss")) ?? "";
 
     /// <summary>
     /// This row as the <see cref="AlertMuteContext"/> a <see cref="MuteRule"/> is judged against: the row's own server and

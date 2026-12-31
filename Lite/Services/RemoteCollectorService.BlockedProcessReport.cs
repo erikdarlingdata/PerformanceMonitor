@@ -137,7 +137,7 @@ SELECT @threshold;", connection);
             thresholdCmd.CommandTimeout = CommandTimeoutSeconds;
             var result = await thresholdCmd.ExecuteScalarAsync(cancellationToken);
             return result as int? ?? 0;
-        }, ErrorNumbersOf);
+        }, ErrorNumbersOf, _serverManager.GetConnectionStatus(server.Id).IsCloudSql);
 
         if (bootstrap.Outcome == BlockedProcessThresholdOutcome.Configured)
         {

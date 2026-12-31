@@ -23,6 +23,20 @@ namespace PerformanceMonitor.Alerting;
 public static class AlertContextBuilders
 {
     /// <summary>
+    /// Keys an alert that fires once per subject (a database, a plan, a wait type), so each subject has its own cooldown and
+    /// PagerDuty incident (#13544). The key hashes the exact subject because <see cref="AlertFingerprint.ForKey"/> lowercases
+    /// it, and two databases can differ by case only. No involved objects: they would add a line to every card.
+    /// </summary>
+    public static void KeyBySubject(AlertContext context, string fingerprintServer, string metricName, string subject)
+    {
+        context.Incidents = new List<AlertIncident>
+        {
+            AlertFingerprint.ForKey(fingerprintServer, metricName, AlertFingerprint.Hash(subject))!,
+        };
+        context.IncidentOnlyKeysAlert = true;
+    }
+
+    /// <summary>
     /// The blocking-alert context from the store's blocked-process rows (see
     /// <see cref="IAlertReadAdapter.GetRecentBlockedProcessReportsAsync"/>). Excluded databases drop their rows,
     /// no-database rows pass. Null when nothing renders.
@@ -60,6 +74,8 @@ public static class AlertContextBuilders
                 item.Fields.Add(("Blocked Query", TruncateStatement(g.BlockedQuery)));
             if (!string.IsNullOrEmpty(g.BlockingQuery))
                 item.Fields.Add(("Blocking Query", TruncateStatement(g.BlockingQuery)));
+            if (g.BlockerState is not null)
+                item.Fields.Add((BlockingIncidentGrouper.BlockerStateLabel, g.BlockerState));
             item.Fields.Add(("Wait Range", g.Incident.WaitRange ?? g.MaxWaitMs.ToString()));
             context.Details.Add(item);
         }
@@ -331,19 +347,19 @@ public static class AlertContextBuilders
     public const string FileGrowthRiseUnit = "MB/hr";
 
     /// <summary>
-    /// The rise bar in MB over the lookback window, for a threshold in MB per HOUR (#3539).
-    /// <para>Scales to the configured window, not the measured one: right after startup or a collection gap the measured
-    /// span is minutes, so one autogrowth would read as a huge rate and fire. Unobserved time counts as no growth.</para>
+    /// The rise bar in MB over <paramref name="minutes"/>, for a threshold in MB per HOUR (#3539). The gate passes
+    /// <see cref="FileGrowthWindow.BarMinutes"/>, which is at least the lookback: right after startup the measured span is
+    /// minutes, so one autogrowth would read as a huge rate and fire.
     /// </summary>
-    public static double FileGrowthRiseBarMb(int riseMbPerHour, int lookbackMinutes) =>
-        /* Product first, one division: the product of two ints is exact in a double for any value the knobs'
-           clamps allow (the write bound is int.MaxValue on the rate, so it is widened before multiplying), and
+    public static double FileGrowthRiseBarMb(int riseMbPerHour, double minutes) =>
+        /* Product first, one division: the product of two whole numbers is exact in a double for any value the knobs'
+           clamps allow (the write bound is int.MaxValue on the rate, and a double multiplies it without overflow), and
            dividing once keeps "rate × 60 / 60" equal to the rate to the last bit on the shipped lookback. */
-        (double)riseMbPerHour * Math.Max(1, lookbackMinutes) / 60.0;
+        riseMbPerHour * Math.Max(1, minutes) / 60.0;
 
     /// <summary>
     /// #2349: the files breaching either gate, worst first. Both gates are applied here so the render path, the observation path
-    /// and the decision agree on which files are involved. The rise gate compares window growth against
+    /// and the decision agree on which files are involved. The rise gate compares the growth between two sizes against
     /// <see cref="FileGrowthRiseBarMb"/> (#3539 A8c). Ordered by share of the volume the file occupies, the number closest to a
     /// <c>Volume Free Space</c> page.
     /// </summary>
@@ -374,11 +390,11 @@ public static class AlertContextBuilders
         return breached;
     }
 
-    /// <summary>The RISE gate on its own: grew at least <see cref="FileGrowthRiseBarMb"/> (#3539 A8c) inside the lookback
-    /// window. Zero disables it. Split out of <see cref="GetBreachedFiles"/> (#3636) because the engine's once-per-observation
+    /// <summary>The RISE gate on its own: grew at least <see cref="FileGrowthRiseBarMb"/> (#3539 A8c) over
+    /// <see cref="FileGrowthWindow.BarMinutes"/>. Zero disables it. Split out of <see cref="GetBreachedFiles"/> (#3636) because the engine's once-per-observation
     /// guard applies to this gate only.</summary>
     public static bool BreachesRiseGate(DatabaseFileGrowthInfo f, int riseMbPerHour, int lookbackMinutes) =>
-        riseMbPerHour > 0 && f.GrowthMb >= FileGrowthRiseBarMb(riseMbPerHour, lookbackMinutes);
+        riseMbPerHour > 0 && f.GrowthMb >= FileGrowthRiseBarMb(riseMbPerHour, FileGrowthWindow.BarMinutes(f, lookbackMinutes));
 
     /// <summary>The LEVEL gate on its own: the file is at least <paramref name="volumePercent"/> of its volume.
     /// Zero disables it; a file with no volume stats (Azure SQL DB) is never level-gated. A standing level that
@@ -443,7 +459,7 @@ public static class AlertContextBuilders
 
     /// <summary>
     /// #5644: the blocking events an alert is made of, so its value and detail agree. One row per wait
-    /// (<see cref="BlockingWaits"/>), XE reports preferred over DMV snapshots. XE presence is judged before the
+    /// (<see cref="BlockingWaits"/>), XE reports preferred over DMV snapshots in each session scope. XE presence is judged before the
     /// excluded-database filter, so XE reports only in excluded databases give an empty set, not a DMV fallback.
     /// </summary>
     public static IReadOnlyList<BlockedProcessAlertRow> BlockingWaitRows(
@@ -455,12 +471,14 @@ public static class AlertContextBuilders
            report, so a window whose XE reports are all self-waits has no XE reports and falls back to the DMV
            waits, as the SQL read surfaces do (BlockingWaits.NotSelfWaitSql). Spid 0 is a report that named no
            session and still counts. */
-        var hasXeReports = events.Any(r => r.Source == BlockedProcessAlertRow.XeReportSource
-            && !(r.BlockedSpid == r.BlockingSpid && r.BlockedSpid != 0));
+        var scopesWithXeReports = events
+            .Where(r => r.Source == BlockedProcessAlertRow.XeReportSource && !(r.BlockedSpid == r.BlockingSpid && r.BlockedSpid != 0))
+            .Select(r => r.SessionScope)
+            .ToHashSet(StringComparer.Ordinal);
 
         var waits = BlockingWaits.Collapse(
             FilterBlocking(events, excludedDatabases),
-            r => r.Source ?? "",
+            r => (r.Source ?? "") + '\u001f' + r.SessionScope,
             r => r.BlockedSpid,
             r => r.BlockingSpid,
             r => r.EventTime,
@@ -470,9 +488,9 @@ public static class AlertContextBuilders
            reports exist at all, they are the source, and when every one sits in an excluded database the answer
            is empty. Deciding after the filter would fall back to the DMV snapshots there and fire an alert the
            excluded-database rule means to suppress. */
-        return hasXeReports
-            ? waits.Where(r => r.Source == BlockedProcessAlertRow.XeReportSource).ToList()
-            : waits;
+        return waits
+            .Where(r => r.Source == BlockedProcessAlertRow.XeReportSource || !scopesWithXeReports.Contains(r.SessionScope))
+            .ToList();
     }
 
     /* Excluded databases drop their rows; rows with no database always pass. Shared by the render path and
@@ -519,7 +537,8 @@ public static class AlertContextBuilders
                 e.HasReportXml
                     ? new AlertIncidentAttachment(
                         e.BlockedProcessReportXml, AlertIncidentAttachment.BlockedProcessReportFileName)
-                    : null)),
+                    : null,
+                e.BlockerForCard())),
             /* #5320: the card's statement cut judges the whole statement first. Identity reads the raw text,
                so a withheld statement does not change which incident a sample belongs to. */
             statement => TruncateStatement(statement));
@@ -1154,12 +1173,14 @@ public static class AlertContextBuilders
     public const int CapacityCardItems = 5;
 
     private const string VolumeHeadingEnd = "% Free";
+    private const string SizeUnknownHeadingEnd = " GB Free";
     private const string PvsHeadingEnd = "% of database";
 
     /// <summary>True when the card listed as many volumes or databases as it can, so more may have been breached. The
     /// per-incident items a card also carries are not counted.</summary>
     public static bool CapacityCardWasFull(IReadOnlyList<string> headings) =>
-        headings.Count(h => h.EndsWith(VolumeHeadingEnd, StringComparison.Ordinal) || h.EndsWith(PvsHeadingEnd, StringComparison.Ordinal))
+        headings.Count(h => h.EndsWith(VolumeHeadingEnd, StringComparison.Ordinal) || h.EndsWith(PvsHeadingEnd, StringComparison.Ordinal)
+                || h.EndsWith(SizeUnknownHeadingEnd, StringComparison.Ordinal))
             >= CapacityCardItems;
 
     /// <summary>The percent a capacity card's heading shows for <paramref name="name"/> (<c>"E:\: 6% Free"</c>,
@@ -1170,7 +1191,7 @@ public static class AlertContextBuilders
         var lead = name + ": ";
         foreach (var heading in headings)
         {
-            if (!heading.StartsWith(lead, StringComparison.Ordinal))
+            if (!heading.StartsWith(lead, StringComparison.Ordinal) || heading.EndsWith(SizeUnknownHeadingEnd, StringComparison.Ordinal))
             {
                 continue;
             }
@@ -1182,16 +1203,39 @@ public static class AlertContextBuilders
         return false;
     }
 
+    /// <summary>The free GB a card's heading shows for a drive without a known size (<c>"C:\: 3.0 GB Free"</c>).</summary>
+    public static bool TryReadHeadingFreeGb(IReadOnlyList<string> headings, string name, out double freeGb)
+    {
+        freeGb = 0;
+        var lead = name + ": ";
+        foreach (var heading in headings)
+        {
+            if (heading.StartsWith(lead, StringComparison.Ordinal) && heading.EndsWith(SizeUnknownHeadingEnd, StringComparison.Ordinal)
+                && heading.Length > lead.Length + SizeUnknownHeadingEnd.Length)
+            {
+                return double.TryParse(heading[lead.Length..^SizeUnknownHeadingEnd.Length], NumberStyles.Float, CultureInfo.InvariantCulture, out freeGb);
+            }
+        }
+
+        return false;
+    }
+
     /* Returns the volumes whose free space is under the configured % or GB threshold (a 0 threshold
-       disables that dimension), worst (lowest free %) first, so the alert names the tightest volume. */
+       disables that dimension), worst (lowest free %) first, so the alert names the tightest volume.
+       #13309: a drive without a known size has no percent, so it goes before the first volume with more free GB. */
     public static List<VolumeFreeSpaceInfo> GetBreachedVolumes(List<VolumeFreeSpaceInfo> volumes, double thresholdPercent, double thresholdGb)
     {
         double pct = thresholdPercent;
         double gb = thresholdGb;
-        return volumes
-            .Where(v => (pct > 0 && v.FreePercent < pct) || (gb > 0 && v.FreeGb < gb))
-            .OrderBy(v => v.FreePercent)
-            .ToList();
+        var low = volumes.Where(v => (pct > 0 && v.FreePercent < pct) || (gb > 0 && v.FreeGb < gb)).ToList();
+        var breached = low.Where(v => !v.SizeUnknown).OrderBy(v => v.FreePercent).ToList();
+        foreach (var drive in low.Where(v => v.SizeUnknown).OrderBy(v => v.FreeGb))
+        {
+            var before = breached.FindIndex(v => v.FreeGb > drive.FreeGb);
+            breached.Insert(before < 0 ? breached.Count : before, drive);
+        }
+
+        return breached;
     }
 
     public static string FormatLowDiskThreshold(double thresholdPercent, double thresholdGb)
@@ -1215,8 +1259,10 @@ public static class AlertContextBuilders
             context.Details.Add(new AlertDetailItem
             {
                 OwnerDedupKey = VolumeFreeSpaceIncident(serverName, v)?.DedupKey, /* #10433 */
-                Heading = $"{v.MountPoint}: {v.FreePercent:F0}{VolumeHeadingEnd}",
-                Fields = new()
+                Heading = v.SizeUnknown
+                    ? string.Create(CultureInfo.InvariantCulture, $"{v.MountPoint}: {v.FreeGb:F1}{SizeUnknownHeadingEnd}")
+                    : $"{v.MountPoint}: {v.FreePercent:F0}{VolumeHeadingEnd}",
+                Fields = v.SizeUnknown ? new() { ("Free Space", $"{v.FreeGb:F1} GB") } : new()
                 {
                     ("Free Space", $"{v.FreeGb:F1} GB"),
                     ("Total Size", $"{v.TotalMb / 1024.0:F1} GB"),

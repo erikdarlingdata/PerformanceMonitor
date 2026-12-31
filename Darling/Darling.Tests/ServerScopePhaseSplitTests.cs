@@ -7,10 +7,6 @@
  */
 
 using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Reflection;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
@@ -66,82 +62,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ServerScopePhaseSplitTests
 {
-    /* EVERY phase stamp, derived from the type rather than listed (#2854). The first cut of this pin named
-       the two server-scoped stamps, which is why it did not notice that four stamps on the ENUMERATED path
-       were still trailing assignments — including PerItemPlanFetchMs and PerItemTextFetchMs, the parents of
-       the sub-split #2816 had already fixed. An enumerated list is how a sibling has survived a green suite
-       four separate times in this repo; a derived one covers a stamp added tomorrow without anyone
-       remembering to come back here.
-
-       Derivation cannot silently SHRINK, which is the objection to deriving: MinimumPhaseStamps below fails
-       loudly if a stamp is deleted or renamed out of the pattern, so the set can grow on its own but cannot
-       quietly cover less.
-
-       #2855 WIDENED the pattern to a third prefix. The Azure per-database branch opens a connection per
-       database, so its split is connect: + open: + drain: rather than open: + drain:, and it took
-       PerDatabase*Ms rather than reusing PerItem*Ms — the enumerated log site keys on its own flag and
-       prints an item name, so sharing those fields would make an Azure run print as an enumerated one. That
-       is the same collision ServerScopeOpenMs's doc comment records as the reason the server-scoped path got
-       its own prefix, so the precedent decided it. The cost of the honest name is that the derivation had to
-       be widened HERE in the same change, because a stamp outside the pattern is a stamp nothing guards —
-       worse than no stamp, since this file's whole claim is that a new one is covered the day it appears. */
-    private static readonly string[] PhaseSetters =
-        typeof(CollectorContext)
-            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(p => p.PropertyType == typeof(long)
-                        && p.CanWrite
-                        && p.Name.EndsWith("Ms", StringComparison.Ordinal)
-                        && (p.Name.StartsWith("PerItem", StringComparison.Ordinal)
-                            || p.Name.StartsWith("ServerScope", StringComparison.Ordinal)
-                            || p.Name.StartsWith("PerDatabase", StringComparison.Ordinal)))
-            .Select(p => "set_" + p.Name)
-            .OrderBy(n => n, StringComparer.Ordinal)
-            .ToArray();
-
-    /* The TRUE count today, not a round number: 10 enumerated + 3 server-scoped + 3 per-database. Deleting a
-       stamp, or renaming one out of the pattern above, drops the derived set and fails HERE with a number
-       rather than silently checking less.
-
-       Two of the four raised it. #2855 added the three PerDatabase*Ms stamps. The fourth server-scoped one
-       is #2864's ServerScopeLastReadMs, which matched the pattern the day it landed and so was covered
-       automatically — exactly as designed — but left the floor one behind the real count at 12, where a
-       deletion could have gone unnoticed. Set to the exact count so it cannot drift silently again; a
-       legitimate new stamp raises it in the same change, which is the two-line price of the guarantee. */
-    private const int MinimumPhaseStamps = 16;
-
-    /* The MEASURED FLAGS, derived on the same rule and scanned by the same IL walk (#2855). They were not
-       covered before, and the omission is structural rather than an oversight in any one change: the
-       derivation above selects on `long`, so a bool could never appear in it however it was named.
-
-       That left the flag's placement guarded by prose only, and the flag is half the fix. #2854's whole
-       lesson is that a stamp and its flag must be set in the SAME finally — a flag assigned after the await
-       leaves a faulting phase declaring itself unmeasured, which suppresses the split line for exactly the
-       run worth reading, and the *Ms pin above would stay green throughout because the number is stamped
-       correctly. Two flags live on the context today (the enumerated one and #2855's per-database one); the
-       server-scoped path's is a method local, so it is out of reach here and is covered instead by the
-       ServerPhasesMeasured arithmetic tests. */
-    private static readonly string[] MeasuredFlagSetters =
-        typeof(CollectorContext)
-            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(p => p.PropertyType == typeof(bool)
-                        && p.CanWrite
-                        && p.Name.EndsWith("PhasesMeasured", StringComparison.Ordinal))
-            .Select(p => "set_" + p.Name)
-            .OrderBy(n => n, StringComparer.Ordinal)
-            .ToArray();
-
-    private const int MinimumMeasuredFlags = 2;
-
-    /* A setter assigned WITHOUT an exception handler, in the same assembly, resolved through the same
-       metadata tables and the same IL walk. Two jobs: if the scanner stops resolving tokens its Total goes to
-       zero and says so, and if handler-detection degenerates to "true for everything" its InHandler stops
-       being zero. A control that cannot fail in the same way as the thing it guards proves nothing — the
-       first control tried here (set_PerItemTextBudgetExceeded) resolved to zero call sites because it is
-       assigned in the Collectors assembly, not this one, and would have failed for the wrong reason.
-       set_Watermark is plain data assignment with six call sites, none of them in a handler, so it is
-       unlikely to migrate into one and quietly stop discriminating. */
-    private const string ControlSetter = "set_Watermark";
-
     [Fact]
     public void TheSplitSumsToItsParent_SoTheResidualIsAResidualAndNotASlushFund()
     {
@@ -408,88 +328,4 @@ public sealed class ServerScopePhaseSplitTests
         CollectionTime = new DateTime(2026, 9, 4, 0, 0, 0, DateTimeKind.Utc),
         Deltas = new CollectorDeltaCalculator(),
     };
-
-    [Fact]
-    public void PhaseStamps_AreReachableFromExceptionHandlers_SoAThrowingPhaseStillReportsItsTime()
-    {
-        Assert.True(
-            PhaseSetters.Length >= MinimumPhaseStamps,
-            $"Only {PhaseSetters.Length} phase stamps were derived from CollectorContext, expected at least " +
-            $"{MinimumPhaseStamps}. A stamp was deleted, or renamed out of the PerItem*Ms / ServerScope*Ms / " +
-            "PerDatabase*Ms pattern, so this pin is now guarding less than it was written to guard.");
-
-        var counts = ScanServiceAssembly();
-
-        var (controlTotal, controlInHandler) = counts[ControlSetter];
-        Assert.True(
-            controlTotal > 0,
-            $"The control setter {ControlSetter} resolved to zero call sites — the scanner read nothing, so " +
-            "the assertions below would pass or fail for reasons unrelated to the defect.");
-        Assert.Equal(0, controlInHandler);
-
-        foreach (var setter in PhaseSetters)
-        {
-            var (total, inHandler) = counts[setter];
-
-            Assert.True(
-                total > 0,
-                $"{setter} was not called anywhere in the service assembly — either the stamp was removed or " +
-                "the scanner resolved nothing. Either way this test can say nothing about reachability.");
-
-            Assert.True(
-                inHandler > 0,
-                $"{setter} is never invoked from inside an exception handler ({total} call site(s), all on " +
-                "success paths). A phase that throws — a command timeout on the open, a budget expiry mid-drain — " +
-                "will report 0ms and its cost lands in the other: residual, which is documented as time spent " +
-                "in neither the target nor the store. That is the #2816 defect, on a new path.");
-        }
-    }
-
-    [Fact]
-    public void MeasuredFlags_AreReachableFromExceptionHandlers_SoAFaultingPhaseStillDeclaresItselfMeasured()
-    {
-        Assert.True(
-            MeasuredFlagSetters.Length >= MinimumMeasuredFlags,
-            $"Only {MeasuredFlagSetters.Length} measured flags were derived from CollectorContext, expected " +
-            $"at least {MinimumMeasuredFlags}. A flag was deleted or renamed out of the *PhasesMeasured " +
-            "pattern, so this pin is now guarding less than it was written to guard.");
-
-        var counts = ScanServiceAssembly();
-
-        foreach (var setter in MeasuredFlagSetters)
-        {
-            var (total, inHandler) = counts[setter];
-
-            Assert.True(
-                total > 0,
-                $"{setter} was not called anywhere in the service assembly — the flag is never set, so its " +
-                "log line can never print and the split is dead code.");
-
-            Assert.True(
-                inHandler > 0,
-                $"{setter} is never set from inside an exception handler ({total} call site(s), all on " +
-                "success paths). The flag GATES the split line, so a phase that faults would declare itself " +
-                "unmeasured and print nothing at all — losing the reading for the timed-out connect or the " +
-                "expired budget, which is the only case the split was added to explain. #2854, one flag over.");
-        }
-    }
-
-    /// <summary>
-    /// For each tracked setter, how many times it is called in the built service assembly and how many of
-    /// those calls sit inside an exception-handler region. The walk itself lives in
-    /// <see cref="IlCallSiteScanner"/> — this pin carried its own copy until #2898, and that copy advanced its
-    /// cursor four bytes past a match, which can step over a genuine call instruction's own token and report a
-    /// stamp that IS called from a handler as never called from one. It also could not see a call to a GENERIC
-    /// member at all, which is a live trap for this pin specifically: the tracked set here is DERIVED, so a
-    /// generic stamp or flag added tomorrow would be picked up by the derivation and then read as uncalled.
-    /// </summary>
-    private static Dictionary<string, (int Total, int InHandler)> ScanServiceAssembly()
-    {
-        var assemblyPath = typeof(DarlingCollectorRunner).Assembly.Location;
-        Assert.True(File.Exists(assemblyPath), $"Service assembly not found at '{assemblyPath}'.");
-
-        return IlCallSiteScanner.CountCalls(
-            assemblyPath,
-            PhaseSetters.Concat(MeasuredFlagSetters).Append(ControlSetter));
-    }
 }

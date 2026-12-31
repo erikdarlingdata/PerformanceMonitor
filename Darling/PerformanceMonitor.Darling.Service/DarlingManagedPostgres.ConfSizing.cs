@@ -73,7 +73,7 @@ public sealed partial class DarlingManagedPostgres
 
     /// <summary>
     /// The floor of the worker sizing: <c>hypertables + 2</c> background workers and <c>3 + workers + 8</c> worker processes (#5633 item 14).
-    /// 3 = launcher, logical-replication launcher and slack, 8 = the PostgreSQL default <c>max_parallel_workers</c>, which this class does not set.
+    /// 3 = launcher, logical-replication launcher and the autoprewarm leader (#13984), 8 = the PostgreSQL default <c>max_parallel_workers</c>, which this class does not set.
     /// </summary>
     internal static WorkerSettings DeriveWorkerFloor(int hypertableCount)
         => WithWorkerProcesses(hypertableCount + 2);

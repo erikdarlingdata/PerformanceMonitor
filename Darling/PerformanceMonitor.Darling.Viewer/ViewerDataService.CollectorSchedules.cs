@@ -116,11 +116,16 @@ ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE SE
     /// <summary>All override rows in the store (both fleet + per-server), for the editor overlay.</summary>
     public async Task<List<CollectorScheduleRow>> GetCollectorSchedulesAsync(CancellationToken cancellationToken = default)
     {
-        var rows = new List<CollectorScheduleRow>();
-
         await using var command = _dataSource.CreateCommand(CollectorSchedulesSelectSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        return await ReadScheduleRowsAsync(reader, cancellationToken);
+    }
+
+    /// <summary>The rows of <see cref="CollectorSchedulesSelectSql"/> in <paramref name="reader"/>'s current result set.</summary>
+    private static async Task<List<CollectorScheduleRow>> ReadScheduleRowsAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
+    {
+        var rows = new List<CollectorScheduleRow>();
         while (await reader.ReadAsync(cancellationToken))
         {
             rows.Add(new CollectorScheduleRow(
@@ -145,24 +150,29 @@ ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE SE
     /// </summary>
     public async Task<List<CollectorRunTimeRow>> GetCollectorRunTimesAsync(CancellationToken cancellationToken = default)
     {
-        var rows = new List<CollectorRunTimeRow>();
-
         try
         {
             await using var command = _dataSource.CreateCommand(CollectorRunTimesSelectSql);
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                rows.Add(new CollectorRunTimeRow(
-                    reader.IsDBNull(0) ? null : reader.GetInt32(0),
-                    reader.GetString(1),
-                    Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture)));
-            }
+            return await ReadRunTimeRowsAsync(reader, cancellationToken);
         }
         catch (PostgresException ex) when (ex.SqlState == UndefinedTableSqlState)
         {
             return new List<CollectorRunTimeRow>();
+        }
+    }
+
+    /// <summary>The rows of <see cref="CollectorRunTimesSelectSql"/> in <paramref name="reader"/>'s current result set.</summary>
+    private static async Task<List<CollectorRunTimeRow>> ReadRunTimeRowsAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
+    {
+        var rows = new List<CollectorRunTimeRow>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new CollectorRunTimeRow(
+                reader.IsDBNull(0) ? null : reader.GetInt32(0),
+                reader.GetString(1),
+                Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture)));
         }
 
         return rows;

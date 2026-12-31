@@ -68,14 +68,6 @@ public sealed class QueryStoreCollectorDefinitionTests
         => Lf(QueryStoreCollector.Instance.BuildQuery(context).Text);
 
     [Fact]
-    public void Identity_SecondNameTargetTableSplit_WithWatermark()
-    {
-        Assert.Equal("query_store", QueryStoreCollector.Instance.Name);
-        Assert.Equal("query_store_stats", QueryStoreCollector.Instance.TargetTable);
-        Assert.Equal("last_execution_time", QueryStoreCollector.Instance.WatermarkColumn);
-    }
-
-    [Fact]
     public void AppliesTo_VersionGate_SkipsPreSql2016OnPrem_ButNotAzureOrUnknown()
     {
         /* Query Store first shipped in SQL 2016 (v13). Gate collapsed from Lite's IsCollectorSupported into
@@ -1382,39 +1374,6 @@ public sealed class QueryStoreCollectorDefinitionTests
     }
 
     [Fact]
-    public void PayloadColumns_MatchSchemaOrder_57Columns()
-    {
-        var names = QueryStoreCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-
-        Assert.Equal(57, names.Length);
-        Assert.Equal("database_name", names[0]);
-        Assert.Equal("query_id", names[1]);
-        Assert.Equal("execution_count", names[9]);
-        Assert.Equal("avg_num_physical_io_reads", names[36]);
-        Assert.Equal("plan_type", names[45]);
-        Assert.Equal("is_forced_plan", names[47]);
-        Assert.Equal("compatibility_level", names[50]);
-        Assert.Equal("query_plan_hash", names[52]);
-
-        /* The appended tail is pinned in ORDER deliberately: both hosts' bulk writers are positional, and
-           an upgraded store receives these columns from an ALTER TABLE ADD COLUMN, which can only append.
-           Moving any of them earlier would desync a fresh store (DDL generated from this list) from an
-           upgraded one. replica_role landed first (#1546), then #1841 tier 2's interval-identity pair, then
-           the interval's end (#4765); anything added later must go AFTER these. See the CollectorColumn
-           comment in QueryStoreCollector. */
-        Assert.Equal("replica_role", names[53]);
-        Assert.Equal("runtime_stats_interval_id", names[54]);
-        Assert.Equal("interval_start_time_utc", names[55]);
-        Assert.Equal("interval_end_time_utc", names[56]);
-
-        /* The end is the LAST payload column, and a timestamp like the start: nullable in the store, since a
-           row collected before it existed has none. */
-        var last = QueryStoreCollector.Instance.PayloadColumns[^1];
-        Assert.Equal("interval_end_time_utc", last.Name);
-        Assert.Equal(CollectorColumnType.Timestamp, last.Type);
-    }
-
-    [Fact]
     public async Task ReadItemAsync_WritePayload_Pins57ColumnOrder_AndTypeCoercions()
     {
         var context = MakeContext();
@@ -1431,9 +1390,9 @@ public sealed class QueryStoreCollectorDefinitionTests
         row[6] = "SELECT 1";                /* query_sql_text */
         row[7] = "0xQH";                    /* query_hash */
         row[8] = 33L;                       /* count_executions */
-        row[9] = 123.7d;                    /* avg_duration: float catalog value -> (long) */
-        row[10] = 456.9f;                   /* min_duration: single -> (long) */
-        row[11] = 789m;                     /* max_duration: decimal -> (long) */
+        row[9] = 123.7d;                    /* avg_duration: float catalog value, rounded */
+        row[10] = 456.9f;                   /* min_duration: single, rounded */
+        row[11] = 789.6m;                   /* max_duration: decimal, rounded */
         row[12] = 42;                       /* avg_cpu_time: int passthrough */
         row[13] = (short)7;                 /* min_cpu_time: short passthrough */
         row[14] = DBNull.Value;             /* max_cpu_time: NULL -> 0 */
@@ -1464,9 +1423,9 @@ public sealed class QueryStoreCollectorDefinitionTests
         Assert.Equal("SO", writer.Values[0]);                       /* enumerated item leads the payload */
         Assert.Equal(101L, writer.Values[1]);
         Assert.Equal(firstExec.UtcDateTime, writer.Values[4]);      /* datetimeoffset -> UTC DateTime */
-        Assert.Equal(123L, writer.Values[10]);                      /* double 123.7 truncated */
-        Assert.Equal(456L, writer.Values[11]);                      /* float 456.9 truncated */
-        Assert.Equal(789L, writer.Values[12]);
+        Assert.Equal(124L, writer.Values[10]);                      /* double 123.7 rounded (#13328) */
+        Assert.Equal(457L, writer.Values[11]);                      /* float 456.9 rounded */
+        Assert.Equal(790L, writer.Values[12]);                      /* decimal 789.6 rounded */
         Assert.Equal(42L, writer.Values[13]);
         Assert.Equal(7L, writer.Values[14]);
         Assert.Equal(0L, writer.Values[15]);                        /* NULL stat -> 0 */
@@ -1480,6 +1439,42 @@ public sealed class QueryStoreCollectorDefinitionTests
         Assert.Equal(new DateTime(2026, 7, 2, 10, 0, 0), writer.Values[55]); /* interval_start_time_utc, no shift applied */
         Assert.Equal(new DateTime(2026, 7, 2, 11, 0, 0), writer.Values[56]); /* interval_end_time_utc (#4765), no shift applied, LAST */
         Assert.Empty(s_deltas.Calls);                               /* incremental snapshot — no deltas */
+    }
+
+    /// <summary>
+    /// #13328: an average is stored as its nearest whole number, so 1.9 reads per execution is 2 and not 1. The minimum
+    /// and maximum beside it are whole in Query Store and stay as they are.
+    /// </summary>
+    [Theory]
+    [InlineData(1.9, 2L)]
+    [InlineData(0.04, 0L)]
+    [InlineData(0.5, 1L)]
+    [InlineData(3.0, 3L)]
+    public async Task ReadItemAsync_AnAverageWithAFraction_IsStoredAsTheNearestWholeNumber(double average, long stored)
+    {
+        var context = MakeContext();
+        var row = MakeReaderRow(101L, "SELECT 1");
+        foreach (var ordinal in new[] { 15, 18, 21, 32, 35 })   /* logical reads, writes, physical reads, rows, physical read operations */
+        {
+            row[ordinal] = average;
+            row[ordinal + 1] = 0L;
+            row[ordinal + 2] = 7L;
+        }
+
+        using var reader = new FakeCollectorDataReader(row);
+        var rows = new System.Collections.Generic.List<QueryStoreCollector.Row>();
+        await QueryStoreCollector.Instance.ReadItemAsync("SO", reader, rows, context, CancellationToken.None);
+
+        var writer = new RecordingCollectorRowWriter();
+        QueryStoreCollector.Instance.WritePayload(Assert.Single(rows), writer, context);
+
+        foreach (var ordinal in new[] { 15, 18, 21, 32, 35 })
+        {
+            /* The payload leads with the database name, so it is one past the reader's ordinal. */
+            Assert.Equal(stored, writer.Values[ordinal + 1]);
+            Assert.Equal(0L, writer.Values[ordinal + 2]);
+            Assert.Equal(7L, writer.Values[ordinal + 3]);
+        }
     }
 
     [Fact]

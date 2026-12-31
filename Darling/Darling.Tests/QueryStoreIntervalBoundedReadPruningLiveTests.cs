@@ -240,7 +240,7 @@ public sealed class QueryStoreIntervalBoundedReadPruningLiveTests
             new ReadCase(
                 "MCP query history table read", DarlingMcpQueryStoreHistoryTools.HistoryTableSql, "integer, text, bigint, timestamp, timestamp",
                 $"1, 'db', 7, {f}, {t}",
-                new[] { new Bounds(from - purge, to + slack) }),
+                new[] { new Bounds(from - purge, to + QueryStoreIntervalWide.IntervalStartFirstExecMargin) }),
             /* The top-daily build reads one collection day with the same floor and a one-hour skew slack above. */
             new ReadCase(
                 "top-daily build", QueryStoreTopDaily.BuildDaySql, "integer, date", $"1, '{Lit(day)}'::date",
@@ -281,7 +281,7 @@ public sealed class QueryStoreIntervalBoundedReadPruningLiveTests
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), SkipText);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
         await using var connection = await OpenStoreAsync(scratch, ct);
         await SeedAsync(connection, Wide, ct);
         await AssertReadsPruneAsync(connection, Wide, WideReads(new DateTime(2026, 10, 7), new DateTime(2026, 10, 8), new DateTime(2026, 10, 6)), ct);
@@ -293,7 +293,7 @@ public sealed class QueryStoreIntervalBoundedReadPruningLiveTests
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), SkipText);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
         await using var connection = await OpenStoreAsync(scratch, ct);
         await SeedAsync(connection, Latest, ct);
         await AssertReadsPruneAsync(connection, Latest, LatestReads(new DateTime(2026, 10, 6)), ct);
@@ -310,7 +310,7 @@ public sealed class QueryStoreIntervalBoundedReadPruningLiveTests
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), SkipText);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
         await using var connection = await OpenStoreAsync(scratch, ct);
         await SeedAsync(connection, Wide, ct);
         await ExecAsync(connection, "SET search_path = collect, config, public", ct);

@@ -11,6 +11,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace PerformanceMonitor.Common;
 
@@ -106,6 +108,45 @@ internal static class TempDbLogHolderLine
         }
 
         return sb.ToString();
+    }
+
+    /// <summary>The caption when the holder's read failed.</summary>
+    public const string UnreadText = "Who holds the oldest open transaction is not known: its read failed.";
+
+    /// <summary>The caption and its tooltip. A failed read says it is not known and never costs the chart (#13660).</summary>
+    public static Task<(string? Short, string? Full)> CaptionOrUnreadAsync(
+        Task<TempDbLogHolder?> read, Action<Exception> onFailure, CancellationToken cancellationToken) =>
+        ExplainingRead.OrElseAsync<(string?, string?)>(
+            async _ =>
+            {
+                var holder = await read.ConfigureAwait(false);
+                return (BuildShort(holder), Build(holder, includeLogin: true));
+            },
+            (UnreadText, null), onFailure, cancellationToken);
+
+    /// <summary>The caption's one line: <see cref="Build"/> without login, program and holdup reason, which the caller puts in a tooltip.</summary>
+    public static string? BuildShort(TempDbLogHolder? holder)
+    {
+        if (holder is null || (holder.SessionId is null && holder.BeginTimeUtc is null && holder.LogBytesUsed is null))
+        {
+            return null;
+        }
+
+        var sb = new StringBuilder(holder.SessionId is { } session
+            ? string.Create(CultureInfo.InvariantCulture, $"Oldest tempdb log transaction: session {session}")
+            : "Oldest open tempdb transaction has no session");
+
+        if (holder.BeginTimeUtc is { } begin)
+        {
+            sb.Append(", open ").Append(Age(holder.AsOfUtc > begin ? holder.AsOfUtc - begin : TimeSpan.Zero));
+        }
+
+        if (holder.LogBytesUsed is { } bytes)
+        {
+            sb.Append(", ").Append(Size(bytes)).Append(" of log used");
+        }
+
+        return sb.Append('.').ToString();
     }
 
     /// <summary>

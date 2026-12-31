@@ -194,6 +194,23 @@ VALUES ($1, $2, $3, $4, $2, $5, $6, $7, 'bytes')",
         }, config => config.Alerts.ExcludedVolumes.Add("/scratch/"));
     }
 
+    /// <summary>#13387: after a failover the old instance's last datapoint stays in the window while the new instance reports. It counts once, not at each new datapoint of the other.</summary>
+    [Fact]
+    public async Task Storage_OneLowDatapointOfAnInstanceThatStoppedReporting_PagesNothing_WhileAnotherInstanceReports()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await h.ObserveManagedAsync(now.AddMinutes(-6), "old-writer", "FreeLocalStorage", 1);
+            for (var i = 5; i >= 2; i--)
+            {
+                await h.ObserveManagedAsync(now.AddMinutes(-i), "new-writer", "FreeLocalStorage", 200);
+            }
+
+            Assert.Equal(0, await h.RowsAsync(Metric));
+        });
+    }
+
     [Fact]
     public async Task Rds_WithAnAllocatedSize_PagesOnPercent_AndWithAutoscalingOnIsJudgedOnTheGbFloorOnly()
     {
@@ -229,6 +246,53 @@ VALUES ($1, $2, $3, $4, $2, $5, $6, $7, 'bytes')",
             }
 
             Assert.Equal(1, await h.RowsAsync(Metric));
+        });
+    }
+
+    [Fact]
+    public async Task Azure_StorageUnderThePercentBar_PagesOnTheThirdCollection()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            for (var i = 3; i >= 1; i--)
+            {
+                /* 40 GB free of 500 GB is 8 percent, over the 10 GB floor: only the percent bar can page it. */
+                Assert.Equal(0, await h.RowsAsync(Metric));
+                await h.SignalAsync(now.AddMinutes(-i), "srv", "storage_used", 460d * Gb);
+                await h.ObserveManagedAsync(now.AddMinutes(-i), "srv", "storage_free", 40);
+            }
+
+            Assert.Equal(1, await h.RowsAsync(Metric));
+        });
+    }
+
+    /// <summary>#13213: 6 GB free of 50 is over both bars of a Cloud SQL disk, and 4 GB is under them.</summary>
+    [Fact]
+    public async Task CloudSql_StorageHasItsOwnSourceAndFloor_AndNoAzureName()
+    {
+        await RunAsync(async h =>
+        {
+            await DarlingMcpTestData.ExecAsync(h.Connection, h.Ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, MonitoredEngineKind.CloudSqlPostgres);
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            foreach (var (first, free, pages) in new[] { (6, 6d, 0), (3, 4d, 1) })
+            {
+                for (var i = first; i > first - 3; i--)
+                {
+                    await h.SignalAsync(now.AddMinutes(-i), "orders-db", "storage_used", (50 - free) * Gb);
+                    await h.ObserveManagedAsync(now.AddMinutes(-i), "orders-db", "storage_free", free);
+                }
+
+                Assert.Equal(pages, await h.RowsAsync(Metric));
+            }
+
+            var volume = Assert.Single((await new DarlingPostgresAlertReadAdapter(h.Source).GetStorageAsync(ServerId, h.Ct)).Volumes);
+            Assert.Equal(PostgresStorageSources.CloudSql, volume.Source);
+            Assert.Equal("Cloud SQL storage (orders-db)", volume.Volume);
+            await using var command = h.Source.CreateCommand("SELECT count(*) FROM config_alert_log WHERE server_id = $1 AND metric_name = $2 AND context_json ILIKE '%azure%'");
+            command.Parameters.AddWithValue(ServerId);
+            command.Parameters.AddWithValue(Metric);
+            Assert.Equal(0L, await command.ExecuteScalarAsync(h.Ct));
         });
     }
 

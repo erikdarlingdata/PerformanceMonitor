@@ -111,6 +111,10 @@ public sealed class PgBackgroundWorkerWaitRankingLiveTests
             var capped = await DarlingPgWaitReader.GetPgWaitStatsAsync(postgres, ServerId, T0, T0.AddHours(1), 2, ct);
 
             Assert.Equal(new[] { "XactSync", "WALWrite" }, capped.Select(r => r.WaitEvent).ToArray());
+
+            /* 200 s of XactSync and 5 s of WALWrite. The hour the worker slept is not in the total. */
+            var page = await DarlingPgWaitReader.GetPgWaitStatsPageAsync(postgres, ServerId, T0, T0.AddHours(1), 20, ct);
+            Assert.Equal(205_000d, page.WindowTotalWaitTimeMs, 3);
         });
     }
 
@@ -126,6 +130,7 @@ public sealed class PgBackgroundWorkerWaitRankingLiveTests
             var page = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(postgres, ServerId, T0, T0.AddHours(1), 21, ct);
 
             Assert.Equal(new[] { "DataFileRead", "WALWrite", "Extension" }, page.Rows.Select(r => r.Event).ToArray());
+            Assert.Equal(320, page.WindowTotalSamples);
         });
     }
 
@@ -152,7 +157,10 @@ public sealed class PgBackgroundWorkerWaitRankingLiveTests
                 (103, 'Extension', 'Extension', 'active', 'app', 7, 'client backend'),
                 (104, 'IO', 'WalSync', 'active', '', NULL, 'walwriter'),
                 (105, 'Extension', 'PostgresFdwGetResult', 'active', 'app', 8, 'client backend'),
-                (106, NULL, NULL, 'active', '', NULL, 'autovacuum worker')",
+                (106, NULL, NULL, 'active', '', NULL, 'autovacuum worker'),
+                (107, 'IPC', 'BGUltraFastCachePrewarmPause', 'active', '', NULL, 'background worker'),
+                (108, 'TimeConsumed', 'WalReplayWorkerWaitForLeader', 'active', '', NULL, 'background worker'),
+                (109, 'TimeConsumed', 'WalReplayLeaderWaitForWorkers', 'active', '', NULL, 'startup')",
         })
         {
             await using var setup = new NpgsqlCommand(statement, connection);
@@ -169,7 +177,54 @@ public sealed class PgBackgroundWorkerWaitRankingLiveTests
             }
         }
 
-        Assert.Equal(new[] { 103, 104, 105, 106 }, kept.OrderBy(pid => pid).ToArray());
+        Assert.Equal(new[] { 103, 104, 105, 106, 109 }, kept.OrderBy(pid => pid).ToArray());
+    }
+
+    /// <summary>#13292, #13296: the extension's own query, over a stand-in profile, leaves AlloyDB's idle workers out and keeps every other wait.</summary>
+    [Fact]
+    public async Task TheExtensionProfile_LeavesTheIdleWorkersOut_AndKeepsTheOtherWaits()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live background worker wait tests.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        foreach (var statement in new[]
+        {
+            "CREATE TEMP TABLE pg_wait_sampling_profile (pid int, event_type text, event text, queryid bigint, count bigint)",
+            @"INSERT INTO pg_wait_sampling_profile VALUES
+                (101, 'IPC', 'BGUltraFastCachePrewarmPause', 0, 90000),
+                (104, 'TimeConsumed', 'WalReplayWorkerWaitForLeader', 0, 80000),
+                (102, 'IPC', 'BgWorkerStartup', 0, 300),
+                (103, NULL, NULL, 7, 20)",
+        })
+        {
+            await using var setup = new NpgsqlCommand(statement, connection);
+            await setup.ExecuteNonQueryAsync(ct);
+        }
+
+        var context = new CollectorContext
+        {
+            ServerId = ServerId,
+            ServerName = ServerName,
+            CollectionTime = T0,
+            Deltas = new CollectorDeltaCalculator(),
+            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = 17, HasPgWaitSamplingExtension = true },
+            PgExtensionSchemas = new System.Collections.Generic.Dictionary<string, string> { ["pg_wait_sampling"] = "pg_temp" },
+        };
+
+        var kept = new System.Collections.Generic.List<string>();
+        await using (var profile = new NpgsqlCommand(PgWaitSamplingCollector.Instance.BuildQuery(context).Text, connection))
+        await using (var reader = await profile.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                kept.Add(reader.GetString(1));
+            }
+        }
+
+        Assert.Equal(new[] { "BgWorkerStartup", "Running" }, kept);
     }
 
     private static async Task SeedSampledAsync(NpgsqlConnection connection, string eventType, string eventName, CancellationToken ct, params long[] counts)

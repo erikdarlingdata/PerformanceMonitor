@@ -25,7 +25,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebTileTruthsTests
 {
-    internal static JsonElement Run(string? protectionReplyFile = null)
+    private static readonly Lazy<JsonElement> Harness = new(() => RunHarness(null));
+
+    internal static JsonElement Run(string? protectionReplyFile = null) => protectionReplyFile is null ? Harness.Value : RunHarness(protectionReplyFile);
+
+    private static JsonElement RunHarness(string? protectionReplyFile)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-tile-truths-harness.mjs"));
@@ -67,7 +71,7 @@ public sealed class WebTileTruthsTests
     [Fact]
     public void TheServerPageHeaderPlaceholder_HoldsWhatTheEnginesRealBandDraws()
     {
-        // #12394: the placeholder drew six tiles, and a PostgreSQL band has seven standard ones (Uptime too), so the panel grid moved down when the card arrived.
+        // #12394: the placeholder drew six tiles, and a PostgreSQL band has its own set (Uptime, no Memory), so the panel grid moved down when the card arrived.
         // It then held a reason line for every server, but only a card that needs attention draws one, so a Healthy server's page moved up. Each case compares the
         // held head with the head fillServerHead draws for a card: the tile count of the engine's band, and a reason line only where the card has a reason.
         var p = Run().GetProperty("pending");
@@ -81,7 +85,6 @@ public sealed class WebTileTruthsTests
         Assert.Equal(0, p.GetProperty("sqlserverHealthy").GetProperty("held").GetProperty("reasonLines").GetInt32());
         Assert.Equal(1, p.GetProperty("sqlserverRanked").GetProperty("held").GetProperty("reasonLines").GetInt32());
         Assert.Equal(0, p.GetProperty("sqlserverDefault").GetProperty("reasonLines").GetInt32());
-        Assert.NotEqual(p.GetProperty("sqlserverHealthy").GetProperty("held").GetProperty("tiles").GetInt32(), p.GetProperty("postgresHealthy").GetProperty("held").GetProperty("tiles").GetInt32());
     }
 
     private static JsonElement HeaderHeight()
@@ -151,10 +154,10 @@ public sealed class WebTileTruthsTests
     [Fact]
     public void TheServerPageTabSlot_ReservesTheNoteLine_ForAServerRememberedAsPostgres_BeforeTheCardArrives()
     {
-        // #12568: the PostgreSQL Activity and I/O tabs carry a note and the SQL Server ones do not, so the rule over both registries reserves no line for them.
+        // #12568: the PostgreSQL Waits and I/O tabs carry a note and the SQL Server ones do not, so the rule over both registries reserves no line for them.
         // A server this browser remembers as PostgreSQL reserves the line from the PostgreSQL registry alone, so the slot holds the bar and the note from the first frame.
         var x = NoteSlot();
-        Assert.Equal("subtabs-slot with-note", x.GetProperty("pgActivity").GetString());
+        Assert.Equal("subtabs-slot with-note", x.GetProperty("pgWaits").GetString());
         Assert.Equal("subtabs-slot with-note", x.GetProperty("pgIo").GetString());
     }
 
@@ -165,9 +168,9 @@ public sealed class WebTileTruthsTests
         // with a note in both registries.
         var x = NoteSlot();
         Assert.Equal("subtabs-slot", x.GetProperty("pgOverview").GetString());
-        Assert.Equal("subtabs-slot", x.GetProperty("sqlActivity").GetString());
+        Assert.Equal("subtabs-slot", x.GetProperty("sqlIo").GetString());
         Assert.Equal("subtabs-slot with-note", x.GetProperty("sqlQueries").GetString());
-        Assert.Equal("subtabs-slot", x.GetProperty("unknownActivity").GetString());
+        Assert.Equal("subtabs-slot", x.GetProperty("unknownIo").GetString());
         Assert.Equal("subtabs-slot with-note", x.GetProperty("unknownQueries").GetString());
     }
 
@@ -176,6 +179,23 @@ public sealed class WebTileTruthsTests
     {
         // #12568: a tab id only the SQL Server registry has opens on the PostgreSQL Overview, which has no note, so the line the SQL Server tab carries is not reserved.
         Assert.Equal("subtabs-slot", NoteSlot().GetProperty("pgQueries").GetString());
+    }
+
+    /// <summary>#13667: the tabs that show master's own figures say so with the card's own texts. Another tab keeps only its own note.</summary>
+    [Fact]
+    public void TheServerPage_SaysTheFiguresAreMasters_OnItsTabs_OnlyWhenTheCardSaysSo()
+    {
+        var x = Run().GetProperty("masterFigures");
+        Assert.False(x.TryGetProperty("error", out var error), "the master-figures cases of the tile-truths harness failed: " + error);
+        foreach (var tab in new[] { "overview", "waits", "cpu", "memory", "blocking", "io", "iotrends", "activity" })
+        {
+            var strip = Assert.Single(x.GetProperty("marked").GetProperty(tab).EnumerateArray(), s => s.GetProperty("text").GetString()!.Contains("LINE", StringComparison.Ordinal));
+            Assert.Equal("WHOLE", strip.GetProperty("title").GetString());
+            Assert.DoesNotContain("LINE", x.GetProperty("plain").GetProperty(tab).GetRawText(), StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain("LINE", x.GetProperty("marked").GetProperty("queries").GetRawText(), StringComparison.Ordinal);
+        Assert.Equal(1, x.GetProperty("marked").GetProperty("queries").GetArrayLength());
     }
 
     private static JsonElement NoteHeight(string section = "noteHeight")
@@ -406,7 +426,7 @@ public sealed class WebTileTruthsTests
     public void TheOverviewTiles_SayNotAvailable_ForAZeroNothingWatched()
     {
         var r = Run();
-        Assert.Equal(["n/a", "n/a"], Strings(r.GetProperty("summaryUnwatched")));
+        Assert.Equal(["--", "--"], Strings(r.GetProperty("summaryUnwatched")));
         Assert.Equal(["0", "0"], Strings(r.GetProperty("summaryWatched")));
     }
 
@@ -434,6 +454,18 @@ public sealed class WebTileTruthsTests
         var r = Run();
         Assert.Equal(["What is wrong"], Strings(r.GetProperty("gapHeadersWithoutAlerts")));
         Assert.Equal(["What is wrong", "Alerts"], Strings(r.GetProperty("gapHeadersWithAlerts")));
+    }
+
+    [Fact]
+    public void AlertSetupGaps_SayWhatDarlingsOwnAlertsCover_AndNeverCallACoveredSetupComplete()
+    {
+        var words = Run().GetProperty("gapCoverage").EnumerateArray().Select(Strings).ToArray();
+        Assert.Equal("", words[0][0]);
+        Assert.Contains("Every severity from 19 to 25", words[0][1], StringComparison.Ordinal);
+        Assert.Equal("Covered by the Severe Error alert: severity 20, 21 and error 823.", words[1][0]);
+        Assert.Contains("Every other required severity and error", words[1][1], StringComparison.Ordinal);
+        Assert.Equal("The Agent Alert Fired alert reports new firings of alerts without an operator: Error 825.", words[2][0]);
+        Assert.Contains("No gaps beside what Darling's own alerts cover.", words[2][1], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -493,6 +525,16 @@ public sealed class WebTileTruthsTests
         Assert.Equal("Sev 20, Sev 19", ViewerAgentAlertsText.GapWhich(new AgentAlertGap("alert_disabled", "An alert is disabled, so it cannot fire.", ["Sev 20", "Sev 19"], [])));
     }
 
+    [Fact]
+    public void TheCpuTile_NamesTheSettingAPostgresTargetLacks()
+    {
+        var chips = Run().GetProperty("cpuSources");
+        Assert.Contains("Google resource name", chips.GetProperty("noGoogleName").GetString(), StringComparison.Ordinal);
+        Assert.Contains("Azure resource id", chips.GetProperty("noAzureId").GetString(), StringComparison.Ordinal);
+        Assert.Contains("Google", chips.GetProperty("google").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("set the", chips.GetProperty("gap").GetString(), StringComparison.Ordinal);
+    }
+
     // #8778: a server holding more workers than max worker threads with nothing waiting for one reads OK, with the worker
     // count over the ceiling under it, not a negative free count.
     [Fact]
@@ -505,31 +547,31 @@ public sealed class WebTileTruthsTests
         Assert.Equal("ThreadsWARN25 runnable100 workers / 512 max", Run().GetProperty("runnableWarning").GetString());
 
     // #7560: PostgreSQL has no memory-grant reading and no blocking count behind the fleet card, so those two tiles
-    // say n/a (as CPU and Threads do) instead of an OK and a 0 that read as measured. A SQL Server card keeps both.
+    // show -- (as CPU and Threads do) instead of an OK and a 0 that read as measured. A SQL Server card keeps both.
     [Fact]
-    public void ThePostgresCard_PrintsNotAvailableForMemoryAndBlocking_AndASqlServerCardKeepsItsReadings()
+    public void ThePostgresCard_LeavesOutMemory_PrintsNotAvailableForBlocking_AndASqlServerCardKeepsItsReadings()
     {
         var engines = Run().GetProperty("engineChips");
         var pg = engines.GetProperty("postgres");
-        Assert.Equal("Memoryn/a", pg.GetProperty("Memory").GetString());
-        Assert.StartsWith("Blockingn/a", pg.GetProperty("Blocking").GetString(), StringComparison.Ordinal);
+        Assert.False(pg.TryGetProperty("Memory", out _), "a PostgreSQL card has no Memory tile");
+        Assert.StartsWith("Blocking--", pg.GetProperty("Blocking").GetString(), StringComparison.Ordinal);
 
         var sql = engines.GetProperty("sqlServer");
         Assert.StartsWith("MemoryOK", sql.GetProperty("Memory").GetString(), StringComparison.Ordinal);
         Assert.StartsWith("Blocking0", sql.GetProperty("Blocking").GetString(), StringComparison.Ordinal);
         Assert.StartsWith("Deadlocks0", sql.GetProperty("Deadlocks").GetString(), StringComparison.Ordinal);
 
-        /* #12948: a 0 that nothing watched is n/a and says so. A reply without the fields (above) keeps its count. */
+        /* #12948: a 0 that nothing watched is a dash and says so. A reply without the fields (above) keeps its count. */
         var sqlUnwatched = engines.GetProperty("sqlNotWatched");
-        Assert.Equal("Blockingn/anot measured in the past hour", sqlUnwatched.GetProperty("Blocking").GetString());
-        Assert.Equal("Deadlocksn/anot measured in the past hour", sqlUnwatched.GetProperty("Deadlocks").GetString());
-        Assert.Equal("Blockingn/anot measured in the past hour", engines.GetProperty("postgresStopped").GetProperty("Blocking").GetString());
+        Assert.Equal("Blocking--not measured in the past hour", sqlUnwatched.GetProperty("Blocking").GetString());
+        Assert.Equal("Deadlocks--not measured in the past hour", sqlUnwatched.GetProperty("Deadlocks").GetString());
+        Assert.Equal("Blocking--not measured in the past hour", engines.GetProperty("postgresStopped").GetProperty("Blocking").GetString());
         var pgUnwatched = engines.GetProperty("postgresNotWatched");
-        Assert.Contains("no blocking capture ran", pgUnwatched.GetProperty("Blocking").GetString(), StringComparison.Ordinal);
-        Assert.Equal("Deadlocksn/anot measured in the past hour", pgUnwatched.GetProperty("Deadlocks").GetString());
+        Assert.Contains("not checked in the past hour", pgUnwatched.GetProperty("Blocking").GetString(), StringComparison.Ordinal);
+        Assert.Equal("Deadlocks--not measured in the past hour", pgUnwatched.GetProperty("Deadlocks").GetString());
     }
 
-    // #7616 / #7654: a PostgreSQL card prints the blocking captures it measured. A measured 0 reads 0, and n/a is only for no capture in the window.
+    // #7616 / #7654: a PostgreSQL card prints the blocking captures it measured. A measured 0 reads 0, and -- is only for no capture in the window.
     [Fact]
     public void ThePostgresCard_PrintsItsBlockingCaptures_AndNotAvailableOnlyWhenNoCaptureRan()
     {
@@ -537,8 +579,8 @@ public sealed class WebTileTruthsTests
         Assert.StartsWith("Blocking2 captures", engines.GetProperty("postgresBlocking").GetProperty("Blocking").GetString(), StringComparison.Ordinal);
         Assert.StartsWith("Blocking0 captures", engines.GetProperty("postgresQuiet").GetProperty("Blocking").GetString(), StringComparison.Ordinal);
         var none = engines.GetProperty("postgresNoCapture").GetProperty("Blocking").GetString();
-        Assert.StartsWith("Blockingn/a", none, StringComparison.Ordinal);
-        Assert.Contains("no blocking capture ran", none, StringComparison.Ordinal);
+        Assert.StartsWith("Blocking--", none, StringComparison.Ordinal);
+        Assert.Contains("not checked", none, StringComparison.Ordinal);
 
         /* Two captures is too few to band: the count shows, and the chip carries the service's reason. */
         var young = engines.GetProperty("postgresYoung").GetProperty("Blocking").GetString();
@@ -556,10 +598,10 @@ public sealed class WebTileTruthsTests
         Assert.Contains("PostgreSQL blocking captures", both, StringComparison.Ordinal);
         Assert.Equal(JsonValueKind.Null, tile.GetProperty("none").ValueKind);
 
-        /* #12948: a total no card measured is n/a with no colour. A measured 0 stays 0. */
+        /* #12948: a total no card measured is a dash with no colour. A measured 0 stays 0. */
         string?[] Totals(string key) => tile.GetProperty("totals").GetProperty(key).EnumerateArray().Select(t => t.GetString()).ToArray();
         Assert.Equal(["0||", "0|warning|NOTE"], Totals("measured"));
-        Assert.Equal(["n/a||No server has a measured blocking count for this window.", "n/a||No server has a measured deadlock count for this window. NOTE"], Totals("unmeasured"));
+        Assert.Equal(["--||No server has a measured blocking count for this window.", "--||No server has a measured deadlock count for this window. NOTE"], Totals("unmeasured"));
         Assert.Equal(["0||1 of 2 servers measured.", "0|warning|1 of 2 servers measured. NOTE"], Totals("partly"));
     }
 

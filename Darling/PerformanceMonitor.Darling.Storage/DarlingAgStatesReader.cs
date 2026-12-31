@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -236,22 +237,28 @@ public static class DarlingAgStatesReader
 
     /// <summary>Every replica row from each server's newest <c>ag_replica_states</c> snapshot — the two-step,
     /// floor-bounded read (#4228). <paramref name="nowUtc"/> anchors the staleness split; pass the same
-    /// instant a caller would have stamped the unbounded read with.</summary>
+    /// instant a caller would have stamped the unbounded read with. <paramref name="asOfUtc"/> (#13582) takes each server's newest
+    /// snapshot in the <see cref="AsOfSnapshot.AvailabilityGroupLookback"/> up to that time instead, for every read here that has it.</summary>
     public static Task<List<ReplicaStateRow>> GetReplicaStatesAsync(
         NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default) =>
-        ReadNewestReplicaStatesAsync(postgres, serverIdFilter, nowUtc, null, cancellationToken);
+        GetReplicaStatesAsync(postgres, serverIdFilter, nowUtc, null, cancellationToken);
+
+    /// <summary>The same read at a past time (#13582), or now when <paramref name="asOfUtc"/> is null.</summary>
+    public static Task<List<ReplicaStateRow>> GetReplicaStatesAsync(
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, DateTime? asOfUtc, CancellationToken cancellationToken = default) =>
+        ReadNewestReplicaStatesAsync(postgres, serverIdFilter, nowUtc, null, asOfUtc, cancellationToken);
 
     /// <summary>The same read, but only the servers whose newest snapshot is within <paramref name="maxAge"/> of <paramref name="nowUtc"/> (#10161). A server older than that
     /// is not read at all, so the per-server point read <see cref="GetReplicaStatesAsync"/> makes for a stale snapshot never runs. For a caller that bands only fresh samples,
     /// the rows it keeps are the same ones. <paramref name="maxAge"/> should be inside <see cref="StalenessHorizon"/>, or the servers between the two still take a point read.</summary>
     public static Task<List<ReplicaStateRow>> GetCurrentReplicaStatesAsync(
         NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, TimeSpan maxAge, CancellationToken cancellationToken = default) =>
-        ReadNewestReplicaStatesAsync(postgres, serverIdFilter, nowUtc, maxAge, cancellationToken);
+        ReadNewestReplicaStatesAsync(postgres, serverIdFilter, nowUtc, maxAge, null, cancellationToken);
 
     private static async Task<List<ReplicaStateRow>> ReadNewestReplicaStatesAsync(
-        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, TimeSpan? maxAge, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, TimeSpan? maxAge, DateTime? asOfUtc, CancellationToken cancellationToken)
     {
-        var instants = await GetNewestInstantsAsync(postgres, ReplicaNewestInstantSql, serverIdFilter, cancellationToken);
+        var instants = await GetNewestInstantsAsync(postgres, ReplicaNewestInstantSql, serverIdFilter, cancellationToken, asOfUtc);
         if (maxAge is { } age)
         {
             instants.RemoveAll(i => nowUtc - i.Instant > age);
@@ -262,12 +269,12 @@ public static class DarlingAgStatesReader
         var rows = new List<ReplicaStateRow>();
         if (floor is not null)
         {
-            rows.AddRange(await ReadReplicaStatesAsync(postgres, floor.Value, serverIdFilter, cancellationToken));
+            rows.AddRange(await ReadReplicaStatesAsync(postgres, floor.Value, serverIdFilter, asOfUtc, cancellationToken));
         }
 
         foreach (var server in stale)
         {
-            rows.AddRange(await ReadReplicaStatesAsync(postgres, server.Instant, server.ServerId, cancellationToken));
+            rows.AddRange(await ReadReplicaStatesAsync(postgres, server.Instant, server.ServerId, asOfUtc, cancellationToken));
         }
 
         rows.Sort(CompareReplicaRows);
@@ -276,21 +283,26 @@ public static class DarlingAgStatesReader
 
     /// <summary>Every database-grain row from each server's newest <c>ag_database_replica_states</c> snapshot
     /// — same two-step shape as <see cref="GetReplicaStatesAsync"/>, windowed independently.</summary>
+    public static Task<List<DatabaseReplicaStateRow>> GetDatabaseReplicaStatesAsync(
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default) =>
+        GetDatabaseReplicaStatesAsync(postgres, serverIdFilter, nowUtc, null, cancellationToken);
+
+    /// <summary>The same read at a past time (#13582), or now when <paramref name="asOfUtc"/> is null.</summary>
     public static async Task<List<DatabaseReplicaStateRow>> GetDatabaseReplicaStatesAsync(
-        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, DateTime? asOfUtc, CancellationToken cancellationToken = default)
     {
-        var instants = await GetNewestInstantsAsync(postgres, DatabaseNewestInstantSql, serverIdFilter, cancellationToken);
+        var instants = await GetNewestInstantsAsync(postgres, DatabaseNewestInstantSql, serverIdFilter, cancellationToken, asOfUtc);
         var (floor, stale) = SplitCurrentAndStale(instants, nowUtc);
 
         var rows = new List<DatabaseReplicaStateRow>();
         if (floor is not null)
         {
-            rows.AddRange(await ReadDatabaseReplicaStatesAsync(postgres, floor.Value, serverIdFilter, cancellationToken));
+            rows.AddRange(await ReadDatabaseReplicaStatesAsync(postgres, floor.Value, serverIdFilter, asOfUtc, cancellationToken));
         }
 
         foreach (var server in stale)
         {
-            rows.AddRange(await ReadDatabaseReplicaStatesAsync(postgres, server.Instant, server.ServerId, cancellationToken));
+            rows.AddRange(await ReadDatabaseReplicaStatesAsync(postgres, server.Instant, server.ServerId, asOfUtc, cancellationToken));
         }
 
         rows.Sort(CompareDatabaseRows);
@@ -323,13 +335,27 @@ public static class DarlingAgStatesReader
 
     /* ─────────────────────────── step one + the staleness split ─────────────────────────── */
 
+    /// <summary>Step one between two times (#13582): $2 the search start, $3 the end.</summary>
+    internal static string InstantAsOfSql(string sql) =>
+        sql.Replace(".server_id = s.server_id", ".server_id = s.server_id AND collection_time BETWEEN $2 AND $3", StringComparison.Ordinal);
+
+    /// <summary>Step two with an upper bound (#13582): $3 the end, on the aggregate and on the outer scan.</summary>
+    internal static string StatesAsOfSql(string sql) =>
+        sql.Replace("collection_time >= $1", "collection_time BETWEEN $1 AND $3", StringComparison.Ordinal);
+
     internal static async Task<List<(int ServerId, DateTime Instant)>> GetNewestInstantsAsync(
-        NpgsqlDataSource postgres, string sql, int? serverIdFilter, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string sql, int? serverIdFilter, CancellationToken cancellationToken, DateTime? asOfUtc = null)
     {
         var rows = new List<(int, DateTime)>();
-        await using var command = postgres.CreateCommand(sql);
+        await using var command = postgres.CreateCommand(asOfUtc is null ? sql : InstantAsOfSql(sql));
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         AddServerFilter(command, serverIdFilter);
+        if (asOfUtc is { } end)
+        {
+            AddTimestamp(command, end - AsOfSnapshot.AvailabilityGroupLookback);
+            AddTimestamp(command, end);
+        }
+
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -368,13 +394,18 @@ public static class DarlingAgStatesReader
     /* ─────────────────────────── step two ─────────────────────────── */
 
     private static async Task<List<ReplicaStateRow>> ReadReplicaStatesAsync(
-        NpgsqlDataSource postgres, DateTime floor, int? serverIdFilter, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, DateTime floor, int? serverIdFilter, DateTime? asOfUtc, CancellationToken cancellationToken)
     {
         var rows = new List<ReplicaStateRow>();
-        await using var command = postgres.CreateCommand(ReplicaStatesSql);
+        await using var command = postgres.CreateCommand(asOfUtc is null ? ReplicaStatesSql : StatesAsOfSql(ReplicaStatesSql));
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         AddTimestamp(command, floor);
         AddServerFilter(command, serverIdFilter);
+        if (asOfUtc is { } end)
+        {
+            AddTimestamp(command, end);
+        }
+
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -401,13 +432,18 @@ public static class DarlingAgStatesReader
     }
 
     private static async Task<List<DatabaseReplicaStateRow>> ReadDatabaseReplicaStatesAsync(
-        NpgsqlDataSource postgres, DateTime floor, int? serverIdFilter, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, DateTime floor, int? serverIdFilter, DateTime? asOfUtc, CancellationToken cancellationToken)
     {
         var rows = new List<DatabaseReplicaStateRow>();
-        await using var command = postgres.CreateCommand(DatabaseReplicaStatesSql);
+        await using var command = postgres.CreateCommand(asOfUtc is null ? DatabaseReplicaStatesSql : StatesAsOfSql(DatabaseReplicaStatesSql));
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         AddTimestamp(command, floor);
         AddServerFilter(command, serverIdFilter);
+        if (asOfUtc is { } end)
+        {
+            AddTimestamp(command, end);
+        }
+
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

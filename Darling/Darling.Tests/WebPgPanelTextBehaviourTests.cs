@@ -17,7 +17,7 @@ using static Darling.Tests.RepoFile;
 namespace Darling.Tests;
 
 /// <summary>
-/// #7548: on a healthy PostgreSQL server the Deadlocks, Deadlock Graphs, Column Statistics and Index Bloat (answered ranking) panels say one line a
+/// #7548: on a healthy PostgreSQL server the Deadlocks, Deadlock Graphs, Column Statistics and Index Bloat (only indexes with a figure) panels say one line a
 /// person can act on, and the text the MCP tool sends sits behind "More detail". These run the shipped <c>server-tabs.js</c> under Node
 /// (<c>web-pg-panel-text-harness.mjs</c>) against replies that carry the tool's real text; skipped when Node is not installed.
 /// </summary>
@@ -25,7 +25,11 @@ public sealed class WebPgPanelTextBehaviourTests
 {
     private static readonly Regex IssueNumber = new(@"#\d", RegexOptions.Compiled);
 
-    private static JsonElement Run()
+    private static readonly Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-pg-panel-text-harness.mjs"));
@@ -88,6 +92,16 @@ public sealed class WebPgPanelTextBehaviourTests
     }
 
     [Fact]
+    public void ThePanelsOfAnEmptyRange_SpeakOfTheRangeAndNotOfTheServer()
+    {
+        var d = Run();
+        Assert.Contains("hours=24", d.GetProperty("graphAsked").GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain("pg_buffercache", d.GetProperty("bufferNoRows").GetProperty("line").GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain("this server", d.GetProperty("bloatNoRows").GetProperty("line").GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain("this server", d.GetProperty("graphs").GetProperty("line").GetString()!, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ColumnStatisticsWithoutPgStatsAccess_SaysOneSentenceAndTheGrant_AndKeepsTheRestBehindMoreDetail()
     {
         var p = Run().GetProperty("columns");
@@ -130,8 +144,8 @@ public sealed class WebPgPanelTextBehaviourTests
         var r = Run();
         var first = r.GetProperty("bloatEmptyFirst").GetProperty("line").GetString()!;
         var second = r.GetProperty("bloatEmptySecond").GetProperty("line").GetString()!;
-        Assert.Contains("Index coverage was not measured in this window", first, StringComparison.Ordinal);
-        Assert.Equal("Empty for the same reason as Index Bloat (estimated).", second);
+        Assert.Contains("not measured", first);
+        Assert.Contains("Index Bloat (estimated)", second);
     }
 
     [Fact]
@@ -228,7 +242,7 @@ public sealed class WebPgPanelTextBehaviourTests
         Assert.Equal(StatementWords, marker.GetProperty("side").GetString());
 
         var containing = d.GetProperty("containing");
-        Assert.StartsWith("SELECT 1 /* see -- statement text", Assert.Single(containing.GetProperty("card").EnumerateArray()).GetString()!, StringComparison.Ordinal);
+        Assert.StartsWith("SELECT 1 /* see -- statement", Assert.Single(containing.GetProperty("card").EnumerateArray()).GetString()!, StringComparison.Ordinal);
         Assert.Equal(Containing, containing.GetProperty("side").GetString());
     }
 

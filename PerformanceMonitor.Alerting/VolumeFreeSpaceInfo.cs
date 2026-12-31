@@ -18,12 +18,22 @@ public class VolumeFreeSpaceInfo
     public double TotalMb { get; set; }
     public double FreeMb { get; set; }
 
+    /// <summary>True for a fixed drive that holds no database files (#13309): its source has no total size, so only the GB
+    /// thresholds judge it and no text shows a percent.</summary>
+    public bool SizeUnknown { get; set; }
+
     /// <summary>The instant this row's source data was last collected (UTC), or null when the host does not
     /// have a UTC instant for it (#5642). Feeds the alert's newest-sample age line
     /// (<c>AlertContext.NewestSample</c>). Read from the same <c>MAX(collection_time)</c> the check already
     /// reads; a pre-UTC local stamp is never put here, so null means "no age line", not "unknown age".</summary>
     public System.DateTime? NewestSampleUtc { get; set; }
 
-    public double FreePercent => TotalMb > 0 ? FreeMb / TotalMb * 100 : 0;
+    /// <summary>NaN when <see cref="SizeUnknown"/>, so it is under no percent threshold.</summary>
+    public double FreePercent => SizeUnknown ? double.NaN : TotalMb > 0 ? FreeMb / TotalMb * 100 : 0;
     public double FreeGb => FreeMb / 1024.0;
+
+    /// <summary>The volume and its free space in one line, for the alert's value and its toast.</summary>
+    public string FreeText => SizeUnknown
+        ? $"{MountPoint} {FreeGb:F1} GB free"
+        : $"{MountPoint} {FreePercent:F0}% free ({FreeGb:F1} GB)";
 }

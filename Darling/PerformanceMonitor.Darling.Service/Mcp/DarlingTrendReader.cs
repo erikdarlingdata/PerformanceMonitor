@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -73,10 +74,10 @@ internal static class DarlingTrendReader
         /// (#3897): at most one on an unbucketed point (the point itself), any number in a bucket.</summary>
         public long UnratedCollections { get; init; }
 
-        /// <summary>#8575: set only on a Query Store point whose interval was still OPEN when it was last captured: the seconds
-        /// its totals cover (the newest snapshot that stored one of its rows, less the interval's start), shorter than the interval's
-        /// length. The rates are over this, not over the whole interval, and are null when it is under
-        /// <see cref="DarlingMcpTrendTools.PartialIntervalMinSeconds"/>. Null on a closed interval, a rollup point and every plan-cache point.</summary>
+        /// <summary>#8575: set only on a Query Store point whose interval no good run has read after its end (#13895): the shortest time,
+        /// in seconds, that an open database's totals cover: from the interval's start to the newest stored row or the last read of the running
+        /// interval, whichever is later. Each database is rated over its own time, and the rates are null when this is under
+        /// <see cref="DarlingMcpTrendTools.PartialIntervalMinSeconds"/>. Null on an interval that is not partial, a rollup point and every plan-cache point.</summary>
         public double? PartialCoveredSeconds { get; init; }
 
         /// <summary>#11187: set only on a raw Query Store point: the stored end of its interval (naive UTC, as <see cref="CollectionTime"/>
@@ -826,8 +827,8 @@ internal static class DarlingTrendReader
 
     /// <summary>
     /// Hourly-tier twin of <see cref="QueryDurationTrendFilteredSql"/> (#3541, #3897) for windows older than raw.
-    /// The denominator is the bucket width, a partial hour reads LOW and the series trails up to three hours
-    /// (<c>aggregate_note</c>). $1 server_id, $2/$3 window (naive UTC), $4 bucket minutes (whole hours).
+    /// The denominator is the bucket width, a partial hour reads LOW, and the hours the rollup
+    /// has not built come from raw (<see cref="TrendRawTail"/>). $1 server_id, $2/$3 window (naive UTC), $4 bucket minutes (whole hours).
     /// </summary>
     public static readonly string QueryDurationTrendHourlySql =
         DurationTrendRouting.BuildBucketedHourlyTrendSql(TimescaleSupport.QueryStatsHourlyView);
@@ -850,8 +851,15 @@ internal static class DarlingTrendReader
     public sealed record DurationTrendRoute(
         RetentionTier Tier, string RawTable, string HourlyView, bool HourlyAvailable, TierCoverage Coverage,
         bool RawRetentionApplies, DateTime ResolvedAtUtc, string? HourlyFromClause = null,
-        string? ProbeHourlyView = null, string? ProbeIoHourlyView = null)
+        string? ProbeHourlyView = null, string? ProbeIoHourlyView = null, DateTime? HourlyEndUtc = null)
     {
+        /// <summary>Where the raw part of an hourly answer starts (#13401), or null when the rollup answers alone.</summary>
+        public DateTime? RawTailStartUtc(DateTime startUtc, DateTime endUtc, int bucketMinutes) =>
+            TrendRawTail.StartUtc(HourlyEndUtc, Coverage.RawOldestUtc, startUtc, endUtc, bucketMinutes);
+
+        /// <summary>Whether the answer reaches the window's end. False when the rollup's end is unknown, null on the raw tier.</summary>
+        public bool? NewestHoursRead => Tier == RetentionTier.Raw ? null : HourlyEndUtc is not null;
+
         /// <summary>The payload's <c>source</c> word: <c>raw</c> or <c>hourly</c>, get_query_trend's vocabulary
         /// — <see cref="DurationTrendRouting.SourceWord"/>, the one spelling the viewer's chart title also
         /// leads with (#3653), so a user reading the chart and an agent reading the payload get one word.</summary>
@@ -963,7 +971,8 @@ internal static class DarlingTrendReader
                window the tier above was decided over. */
             HourlyFromClause: coverage.StitchedRelationSql(served, "h", startUtc, RollupCoverage.StitchTier.Hourly),
             ProbeHourlyView: probeHourlyView,
-            ProbeIoHourlyView: probeIoHourlyView);
+            ProbeIoHourlyView: probeIoHourlyView,
+            HourlyEndUtc: coverage.HourlyEndCeiling(served, startUtc));
     }
 
     /// <summary>
@@ -1038,12 +1047,14 @@ internal static class DarlingTrendReader
             : "";
 
         return $"""
-        WITH placed AS
+        WITH {QueryStoreTrendOpenInterval.Ctes},
+        placed AS
         (
             /* Arm 1 (#1841 tier 2) - rows carrying the interval identity. Dedup to the interval's FINAL
                cumulative snapshot, then place it at interval_start_time_utc: the hour the work ran, not
                the cycle that last fetched it. */
             SELECT
+                database_name,
                 interval_start_time_utc AS point_time,
                 interval_end_time_utc,
                 execution_count,
@@ -1052,6 +1063,7 @@ internal static class DarlingTrendReader
             FROM
             (
                 SELECT
+                    database_name,
                     interval_start_time_utc,
                     interval_end_time_utc,
                     execution_count,
@@ -1086,6 +1098,7 @@ internal static class DarlingTrendReader
                NULL: a row placed at its collection time is not measured from an interval start, so it
                keeps the gap to the previous point below (#4765). */
             SELECT
+                database_name,
                 collection_time AS point_time,
                 CAST(NULL AS timestamp) AS interval_end_time_utc,
                 execution_count,
@@ -1097,12 +1110,14 @@ internal static class DarlingTrendReader
             AND   collection_time < $3
             AND   interval_start_time_utc IS NULL{armTwoFilter}
         ),
+        {QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)", armTwoFilter)},
         raw AS
         (
             SELECT
                 point_time,
-                SUM(execution_count * avg_duration_us / 1000.0) AS total_duration_ms,
-                SUM(execution_count) AS total_executions,
+                SUM(duration_ms) AS total_duration_ms,
+                SUM(executions) AS total_executions,
+                SUM(stored_executions) AS stored_executions,
                 /* #11187: the interval's stored end, NULL for a point whose rows stored none (arm 2, or collected before the column). The latest end when databases sharing the start differ in interval length (#11192). */
                 MAX(interval_end_time_utc) AS interval_end,
                 /* #4765: the interval's OWN length, its stored end less its start. Query Store stores no row
@@ -1113,30 +1128,23 @@ internal static class DarlingTrendReader
                     extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))),
                     extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time))))
                 ) AS interval_seconds,
-                /* #8575: an interval whose end is still in the future is OPEN: it has run only until the newest snapshot that
-                   stored one of its rows, so that is the time its totals cover. NULL for a closed interval, whose own
-                   length stays the denominator. */
-                CASE WHEN date_trunc('second', MAX(interval_end_time_utc)) > date_trunc('second', timezone('UTC', now()))
-                     THEN extract(epoch FROM (date_trunc('second', MAX(snapshot_time)) - date_trunc('second', point_time)))
-                END AS open_covered_seconds
-            FROM placed
+                /* #13895: the shortest covered time of the databases whose interval was not read after its end or that holds a part of a skipped range (#13927). NULL when there is none. */
+                MIN(open_covered_seconds) AS open_covered_seconds
+            FROM per_database
             GROUP BY point_time
         ),
         rated AS
         (
-            /* #8575: an open interval is partial when its covered time is under its whole length. It is then rated over that
-               covered time, and left unrated (NULL, so no rate below) when that is under 60 seconds: a rate over a few seconds is
-               noise. A closed interval has no covered time and keeps its own interval_seconds. */
+            /* #8575: a rate over under 60 seconds is noise. One open database under that leaves the point unrated (NULL, so no rate
+               below), because a rate without that database's work would look complete. */
             SELECT
                 point_time,
                 total_duration_ms,
                 total_executions,
+                stored_executions,
                 interval_end,
-                CASE WHEN open_covered_seconds < interval_seconds
-                     THEN CASE WHEN open_covered_seconds >= 60 THEN open_covered_seconds END
-                     ELSE interval_seconds
-                END AS interval_seconds,
-                CASE WHEN open_covered_seconds < interval_seconds THEN open_covered_seconds END AS covered_seconds
+                CASE WHEN open_covered_seconds IS NULL OR open_covered_seconds >= 60 THEN interval_seconds END AS interval_seconds,
+                open_covered_seconds AS covered_seconds
             FROM raw
         )
         SELECT
@@ -1144,8 +1152,8 @@ internal static class DarlingTrendReader
             CASE WHEN interval_seconds > 0 THEN total_duration_ms / interval_seconds END AS duration_ms_per_second,
             CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second,
             /* #8073: the interval's stored executions, a count the store holds whether or not the interval's length is knowable. */
-            CAST(total_executions AS bigint) AS execution_count,
-            /* #8575: the seconds an OPEN interval's rates cover, null on a closed one. */
+            CAST(stored_executions AS bigint) AS execution_count,
+            /* #8575: the shortest time a partial interval's rates cover, null on any other. */
             covered_seconds,
             /* #11187: the interval's stored end, so a consumer need not guess the span from the gap to the next point. */
             interval_end
@@ -1187,6 +1195,7 @@ internal static class DarlingTrendReader
     {
         ArgumentNullException.ThrowIfNull(route);
         var rawSql = route.Tier == RetentionTier.Raw
+                || route.RawTailStartUtc(startUtc, endUtc, bucketMinutes) is not null
             ? await OneProcedureRawSqlAsync(postgres, cancellationToken)
             : ProcedureDurationTrendOneProcedureSql;
         return await ReadRoutedDurationTrendAsync(
@@ -1214,21 +1223,39 @@ internal static class DarlingTrendReader
         int bucketMinutes, DatabaseFilter databases, string procedureFullName, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(route);
-        await using var command = postgres.CreateCommand(
-            DurationTrendRouting.BuildProcedureAvgCpuSql(route.Tier != RetentionTier.Raw, route.HourlyFromClauseOrDefault));
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-        DarlingMcpReadParameters.AddWindow(command, serverId, startUtc, endUtc);
-        command.Parameters.Add(databases.Parameter());
-        DarlingMcpReadParameters.AddText(command, procedureFullName);
-        DarlingMcpReadParameters.AddInt(command, bucketMinutes);
         var byBucket = new Dictionary<DateTime, double>();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        async Task ReadPartAsync(bool hourly, DateTime partStartUtc, DateTime partEndUtc)
         {
-            if (!reader.IsDBNull(1))
+            await using var command = postgres.CreateCommand(
+                DurationTrendRouting.BuildProcedureAvgCpuSql(hourly, route.HourlyFromClauseOrDefault));
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddWindow(command, serverId, partStartUtc, partEndUtc);
+            command.Parameters.Add(databases.Parameter());
+            DarlingMcpReadParameters.AddText(command, procedureFullName);
+            DarlingMcpReadParameters.AddInt(command, bucketMinutes);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
             {
-                byBucket[reader.GetDateTime(0)] = Convert.ToDouble(reader.GetValue(1));
+                if (!reader.IsDBNull(1))
+                {
+                    byBucket[reader.GetDateTime(0)] = Convert.ToDouble(reader.GetValue(1));
+                }
             }
+        }
+
+        if (route.Tier != RetentionTier.Raw && route.RawTailStartUtc(startUtc, endUtc, bucketMinutes) is DateTime split)
+        {
+            if (split > startUtc)
+            {
+                await ReadPartAsync(true, startUtc, split);
+            }
+
+            var raw = TrendRawTail.RawPart(split, startUtc, endUtc);
+            await ReadPartAsync(false, raw.StartUtc, raw.EndUtc);
+        }
+        else
+        {
+            await ReadPartAsync(route.Tier != RetentionTier.Raw, startUtc, endUtc);
         }
 
         return byBucket;
@@ -1251,28 +1278,48 @@ internal static class DarlingTrendReader
            route.HourlyFromClauseOrDefault (StitchedRelationSql's answer, "collect.<HourlyView> AS h" with no
            successor, byte-identical to the pre-stitch text) rather than the bare route.HourlyView, which stays
            reserved for probes and logs. */
-        await using var command = postgres.CreateCommand(
-            route.Tier == RetentionTier.Raw
-                ? rawSql
-                : DurationTrendRouting.BuildBucketedHourlyTrendSql(
-                    route.HourlyFromClauseOrDefault, withDatabaseFilter: true,
-                    /* #5449: the procedure rollups hold no row for an hour in which no procedure worked. */
-                    coverIdleHours: route.RawTable == "procedure_stats",
-                    withProcedureFilter: procedureFullName is not null,
-                    /* #11226: the plan-cache trend sums its whole hours from the per-collection summary where it covers them. */
-                    fromSummary: route.RawTable == "query_stats"));
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-        DarlingMcpReadParameters.AddWindow(command, serverId, startUtc, endUtc);
-        /* #5244: $4 the database set (SQL NULL for every database), then $5 the bucket width, on both tiers. */
-        command.Parameters.Add(databases.Parameter());
-        /* #6303: one procedure adds $5, its name, before the width ($6). */
-        if (procedureFullName is not null)
+        async Task<List<QueryDurationTrendPoint>> ReadPartAsync(TrendRawTail.Part part)
         {
-            DarlingMcpReadParameters.AddText(command, procedureFullName);
+            var procedures = route.RawTable == "procedure_stats";
+            /* The procedure tables hold no row for a collection in which nothing ran, so only their unfiltered text answers the idle ones. */
+            var unfiltered = part.EveryRow && procedures;
+            var byProcedure = procedureFullName is not null && !unfiltered;
+            await using var command = postgres.CreateCommand(
+                part.Raw
+                    ? unfiltered ? DurationTrendRouting.BuildBucketedRawTrendSql(route.RawTable, withDatabaseFilter: false) : rawSql
+                    : DurationTrendRouting.BuildBucketedHourlyTrendSql(
+                        route.HourlyFromClauseOrDefault, withDatabaseFilter: !unfiltered,
+                        /* #5449: the procedure rollups hold no row for an hour in which no procedure worked. */
+                        coverIdleHours: procedures,
+                        withProcedureFilter: byProcedure,
+                        /* #11226: the plan-cache trend sums its whole hours from the per-collection summary where it covers them. */
+                        fromSummary: route.RawTable == "query_stats"));
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddWindow(command, serverId, part.StartUtc, part.EndUtc);
+            /* #5244: $4 the database set (SQL NULL for every database), then $5 the bucket width, on both tiers. */
+            if (!unfiltered)
+            {
+                command.Parameters.Add((part.EveryRow ? DatabaseFilter.All : databases).Parameter());
+            }
+
+            /* #6303: one procedure adds $5, its name, before the width ($6). */
+            if (byProcedure)
+            {
+                DarlingMcpReadParameters.AddText(command, procedureFullName!);
+            }
+
+            DarlingMcpReadParameters.AddInt(command, bucketMinutes);
+            return await ReadBucketedDurationPointsAsync(command, cancellationToken);
         }
 
-        DarlingMcpReadParameters.AddInt(command, bucketMinutes);
-        var points = await ReadBucketedDurationPointsAsync(command, cancellationToken);
+        var points = route.Tier == RetentionTier.Raw
+            ? await ReadPartAsync(new TrendRawTail.Part(true, false, startUtc, endUtc))
+            : await TrendRawTail.ReadAsync(
+                route.RawTailStartUtc(startUtc, endUtc, bucketMinutes), startUtc, endUtc, ReadPartAsync,
+                static point => point.Value is null ? point : point with
+                {
+                    Value = 0, ExecutionCount = 0, ExecutionsPerSecond = 0, PeakElapsedMsPerSecond = 0,
+                });
 
         /* effective_start is the first COLLECTION the store held (#2353), not the first bucket's start (#3897):
            a bucket is stamped at its boundary, which can sit before the window's first collection. */
@@ -1358,6 +1405,25 @@ internal static class DarlingTrendReader
         return await ReadDurationPointsAsync(command, cancellationToken);
     }
 
+    /// <summary>#13117: the exact points of <see cref="QueryStoreTrendHourlyRead"/>, or null where the resolved route answers.</summary>
+    public static async Task<List<QueryDurationTrendPoint>?> TryGetQueryStoreIntervalTotalsTrendAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DatabaseFilter databases, CancellationToken cancellationToken = default)
+    {
+        var points = await QueryStoreTrendHourlyRead.TryReadAsync(postgres, serverId, startUtc, endUtc, databases, McpCommandDeadlines.ReadSeconds,
+            ex =>
+            {
+                /* The resolved route is the hourly rollup or raw, so the line names neither. */
+                ReadScope.Note(ReadFallback.FallbackRaw);
+                ReadScope.Warn("#13117 Query Store duration trend: the interval totals read failed, so the older route answers", ex);
+            }, cancellationToken);
+        return points?.Select(p => new QueryDurationTrendPoint(p.IntervalStartUtc, p.DurationMsPerSecond, p.Executions, p.ExecutionsPerSecond)
+        {
+            UnratedCollections = p.DurationMsPerSecond is null ? 1 : 0,
+            PartialCoveredSeconds = p.CoveredSeconds,
+            IntervalEnd = p.IntervalEndUtc,
+        }).ToList();
+    }
+
     /// <summary>
     /// Reads a bound Query Store duration-trend command into points: time, per-second value, per-second execution
     /// rate and (#8073) the interval's stored executions. Summed bigint deltas come back as numeric, so values Convert tolerantly.
@@ -1383,7 +1449,7 @@ internal static class DarlingTrendReader
                 /* An unbucketed point is its own single interval: no peak finer than itself to report, and at
                    most one unrated collection — itself. */
                 UnratedCollections = reader.IsDBNull(1) ? 1 : 0,
-                /* #8575: the open interval's covered seconds, the statement's last column; null on a closed one. */
+                /* #8575: a partial interval's covered seconds, the statement's last column; null on any other. */
                 PartialCoveredSeconds = reader.FieldCount > 4 && !reader.IsDBNull(4) ? Convert.ToDouble(reader.GetValue(4)) : null,
                 /* #11187: the interval's stored end, the statement's last column; null where the point stored none and on a rollup point. */
                 IntervalEnd = reader.FieldCount > 5 && !reader.IsDBNull(5) ? reader.GetDateTime(5) : null,

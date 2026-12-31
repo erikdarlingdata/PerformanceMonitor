@@ -27,7 +27,7 @@ namespace Darling.Tests;
 /// every day (count plus a hash of the row text) before and after the repair.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test here goes through
-   ScratchPostgres.CreateAsync, which reaches DARLING_TEST_PG only to CREATE and DROP its own database and then
+   PreparedStore, which reaches DARLING_TEST_PG only to CREATE and DROP its own database and then
    works entirely inside it. It never touches the shared database's tables, so it cannot race the live
    collection, and serializing it would be pure slowdown. Leave it out; this comment is here so the next sweep
    does not "fix" it. */
@@ -862,14 +862,14 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
             "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10684 tests.");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         ScratchConnectionString.Value = scratch.ConnectionString;
         var bodySucceeded = false;
         try
         {
-            Assert.SkipWhen(!await PrepareAsync(connection, scratch.ConnectionString, ct), "The live #10684 tests need TimescaleDB.");
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
             /* The interval daily's materialization is wider than a day, and retention drops whole chunks only. One-day chunks let a
                test drop the interval daily's oldest days the way its own retention does. */
@@ -936,31 +936,6 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
         }
 
         await RefreshAsync(connection, Hourly, D0, sourceEdge.Date.AddDays(1), ct);
-    }
-
-    /// <summary>Migrates, enables TimescaleDB, builds every aggregate with its real policy, then stops the scheduler
-    /// so only the explicit refreshes in the tests run. False when TimescaleDB is not available.</summary>
-    private static async Task<bool> PrepareAsync(NpgsqlConnection connection, string connectionString, CancellationToken ct)
-    {
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        /* #1922: CREATE EXTENSION can end the backend it runs on when timescaledb is on disk but not preloaded,
-           so it runs on the probe's own connection, never on the one these tests keep using. */
-        if (!await LiveTimescaleProbe.TryEnableAsync(connectionString, ct))
-        {
-            return false;
-        }
-
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
-        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-        return true;
     }
 
     /// <summary>One whole day of raw: 24 hours, two queries an hour, each hour its own Query Store interval.</summary>

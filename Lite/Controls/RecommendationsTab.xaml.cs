@@ -7,7 +7,9 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -57,9 +59,39 @@ public partial class RecommendationsTab : UserControl
        re-reading the selected server at the re-entered load's own entry. */
     private bool _reloadRequested;
 
+    /// <summary>A test's stand-in for the read of the stored recommendations; null in the product.</summary>
+    internal Func<int, Task<List<LiteRecommendationItem>>>? ReadOverride { get; set; }
+
+    /* #13891: leaving the page stops its load, and the next show runs it again. "Generate now" does not run through here, so it goes on. */
+    private readonly ShownPageReads _pageReads;
+
+    /// <summary>Whether this page is on screen. A test sets it for a page that is in no window.</summary>
+    internal Func<bool> IsShown { get; set; }
+
     public RecommendationsTab()
     {
+        IsShown = () => IsVisible;
+        _pageReads = new ShownPageReads(() => IsShown());
         InitializeComponent();
+        IsVisibleChanged += (_, _) => OnShownOrHidden();
+    }
+
+    private void OnShownOrHidden()
+    {
+        if (IsShown())
+        {
+            _pageReads.RunOwed();
+            return;
+        }
+
+        /* A move to another parent hides the page for a moment, so it looks again once the move is over. */
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (_pageReads.StopIfHidden())
+            {
+                LoadingOverlay.IsLoading = false;
+            }
+        });
     }
 
     /// <summary>
@@ -136,8 +168,7 @@ public partial class RecommendationsTab : UserControl
     }
 
     /// <summary>
-    /// Re-reads recommendations for the selected server and re-renders. Read-only. Shows the insufficient-data state when there are
-    /// no findings and the server lacks the history the analysis needs (<see cref="AnalysisHistoryGate"/>).
+    /// Re-reads recommendations for the selected server and re-renders. Read-only. A hidden page reads when it is shown.
     /// </summary>
     public async Task RefreshDataAsync()
     {
@@ -159,50 +190,15 @@ public partial class RecommendationsTab : UserControl
             do
             {
                 _reloadRequested = false;
-
-                if (ServerSelector.SelectedItem is not ServerConnection server)
+                LiteRecommendationsViewModel? answer = null;
+                await _pageReads.ReadAsync(nameof(ReadCardsAsync), async stop => answer = await ReadCardsAsync(stop), RefreshDataAsync);
+                /* Drawn here, so the spinner ends in the same step that starts the next pass or frees the page for a click. */
+                if (answer is not null)
                 {
-                    ApplyViewModel(LiteRecommendationsViewModel.FromItems(Array.Empty<LiteRecommendationItem>()));
-                    continue;
+                    Draw(answer);
                 }
-
-                ApplyViewModel(LiteRecommendationsViewModel.Loading());
-
-                var serverId = GetSelectedServerId();
-                var serverName = server.DisplayNameWithIntent;
-
-                var items = await Task.Run(() => _reader.GetRecommendationsAsync(serverId, serverName, _hoursBack));
-
-                /* A server with no stored findings and not enough collected history is still collecting, not
-                   clear: ask the same history rule the analysis pass applies and show its message. A probe
-                   that fails to read the span returns null, so it falls through to the normal all-clear path. */
-                if (items.Count == 0 && _historyProbe is not null
-                    && await Task.Run(() => _historyProbe.GetInsufficientHistoryMessageAsync(serverId))
-                        is { Length: > 0 } insufficientMessage)
-                {
-                    ApplyViewModel(LiteRecommendationsViewModel.InsufficientData(insufficientMessage));
-                    continue;
-                }
-
-                /* #4766: the cards' clock is the SELECTED server's own, read by the same serverId the findings
-                   were read for. This tab has its own server selector, so it can show a server other than the one
-                   whose tab the main window has open, and ServerTimeHelper's clock follows that tab; its offset
-                   is also the one in force today, an hour off for a finding from before a daylight saving change.
-                   A server with no collected clock yet keeps the offset its OWN server tab shows (never the
-                   selected tab's), and with no tab open the machine's, not UTC. */
-                var serverClock = await ReadCardClockAsync(_dataService, serverId, _openTabClock);
-
-                var replicaNote = await ReadReplicaNoteAsync(serverId);
-                var unwatched = items.Count == 0 ? await UnwatchedNoteAsync(_dataService, serverId, serverClock) : null;
-                ApplyViewModel(LiteRecommendationsViewModel.FromGenerated(items, serverClock, unwatched, replicaNote));
             }
             while (_reloadRequested);
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Error("Recommendations", $"Failed to load recommendations: {ex.Message}", ex);
-            // The failed notice replaces the spinner. The empty state is the all-clear, which a failed read cannot give (#11994).
-            ApplyViewModel(LiteRecommendationsViewModel.Failed());
         }
         finally
         {
@@ -210,13 +206,81 @@ public partial class RecommendationsTab : UserControl
         }
     }
 
+    /// <summary>Draws an answer. A fault while drawing is logged and shows the failed notice, since most callers do not await the load (#13998).</summary>
+    private void Draw(LiteRecommendationsViewModel answer)
+    {
+        try
+        {
+            ApplyViewModel(answer);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("Recommendations", $"Failed to draw recommendations: {ex.Message}", ex);
+            ApplyViewModel(LiteRecommendationsViewModel.Failed());
+        }
+    }
+
+    /// <summary>
+    /// One read of the stored cards. Shows the insufficient-data state when there are no findings and the server lacks the history the
+    /// analysis needs (<see cref="AnalysisHistoryGate"/>). A stop throws out of here.
+    /// </summary>
+    private async Task<LiteRecommendationsViewModel> ReadCardsAsync(CancellationToken stop)
+    {
+        ReadScope.Enter(stop);
+        if (ServerSelector.SelectedItem is not ServerConnection server)
+        {
+            return LiteRecommendationsViewModel.FromItems(Array.Empty<LiteRecommendationItem>());
+        }
+
+        try
+        {
+            ApplyViewModel(LiteRecommendationsViewModel.Loading());
+
+            var serverId = GetSelectedServerId();
+            var serverName = server.DisplayNameWithIntent;
+
+            var items = await Task.Run(() => ReadOverride?.Invoke(serverId) ?? _reader!.GetRecommendationsAsync(serverId, serverName, _hoursBack), stop);
+
+            /* A server with no stored findings and not enough collected history is still collecting, not
+               clear: ask the same history rule the analysis pass applies and show its message. A probe
+               that fails to read the span returns null, so it falls through to the normal all-clear path. */
+            if (items.Count == 0 && _historyProbe is not null
+                && await Task.Run(() => _historyProbe.GetInsufficientHistoryMessageAsync(serverId), stop)
+                    is { Length: > 0 } insufficientMessage)
+            {
+                stop.ThrowIfCancellationRequested();
+                return LiteRecommendationsViewModel.InsufficientData(insufficientMessage);
+            }
+
+            /* #4766: the cards' clock is the selected server's own, since this page's selector can name a server other than the one
+               whose tab is open. */
+            var serverClock = await ReadCardClockAsync(_dataService!, serverId, _openTabClock);
+
+            var replicaNote = await ReadReplicaNoteAsync(serverId);
+            /* #13771: the last pass may have left facts unread, which the run history cannot say. #13879: when most were unread, the stored
+               cards stay, so the note stands above them too. */
+            var last = _findingStore?.LastQuietPass(serverId);
+            var note = items.Count == 0
+                ? await UnwatchedNoteAsync(_dataService!, serverId, serverClock) ?? last?.UnreadNote ?? last?.Note
+                : last?.UnreadNote;
+            stop.ThrowIfCancellationRequested();
+            return LiteRecommendationsViewModel.FromGenerated(items, serverClock, note, replicaNote);
+        }
+        catch (Exception ex) when (!stop.IsCancellationRequested)
+        {
+            AppLogger.Error("Recommendations", $"Failed to load recommendations: {ex.Message}", ex);
+            // The failed notice replaces the spinner. The empty state is the all-clear, which a failed read cannot give (#11994).
+            return LiteRecommendationsViewModel.Failed();
+        }
+    }
+
     /// <summary>The hours one analysis pass looks back, on this tab and in the background.</summary>
-    private const int AnalysisHours = 4;
+    private const int AnalysisHours = QuietPasses.WindowHours;
 
     /// <summary>
     /// Why an empty list is not "All clear" (#12948): what the waits collector, which measures a pass's coverage, watched of the last
-    /// <see cref="AnalysisHours"/> hours. Null when it watched all of them. Lite stores no result of a pass that found nothing, so a
-    /// reload asks the run history.
+    /// <see cref="AnalysisHours"/> hours. Null when it watched all of them. Lite keeps a pass that found nothing in memory only
+    /// (<see cref="QuietPasses"/>), so a reload asks the run history.
     /// </summary>
     internal static async Task<string?> UnwatchedNoteAsync(LocalDataService dataService, int serverId, ServerClock clock)
     {
@@ -272,7 +336,7 @@ public partial class RecommendationsTab : UserControl
 
             // Fresh per-run AnalysisService (IsAnalyzing is per-instance), mirroring the collector.
             // AnalyzeAsync persists findings AND returns them enriched with drill-down detail.
-            var planFetcher = new SqlPlanFetcher(_serverManager);
+            var planFetcher = new SqlPlanFetcher(_serverManager, _duckDb);
             var schedules = _scheduleManager;
             var servers = _serverManager;
             var analysisService = new AnalysisService(
@@ -283,7 +347,10 @@ public partial class RecommendationsTab : UserControl
                     ? null
                     : (id, collector) => schedules.GetFrequencyForStorageServer(servers, id, collector),
                 /* #3941: the store's shared baseline tier, which the scheduled passes keep warm. */
-                BaselineCache.For(_duckDb));
+                BaselineCache.For(_duckDb))
+            {
+                LiveEngineEditionLookup = id => Mcp.McpEngineCapability.LiveEngineEditionOf(servers, id)
+            };
 
             var findings = await Task.Run(() => analysisService.AnalyzeAsync(serverId, serverName, hoursBack: AnalysisHours));
 
@@ -349,6 +416,12 @@ public partial class RecommendationsTab : UserControl
                never replayed; only the read that was refused is. */
             if (_reloadRequested)
             {
+                /* #13688: the status text is about the server the generate ran for. */
+                if ((ServerSelector.SelectedItem as ServerConnection)?.Id != server.Id)
+                {
+                    StatusText.Text = string.Empty;
+                }
+
                 await RefreshDataAsync();
             }
         }
@@ -417,7 +490,7 @@ public partial class RecommendationsTab : UserControl
         {
             return await Task.Run(() => PerformanceMonitorLite.Analysis.SecondaryReplicaScope.NoteAsync(_duckDb, serverId));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Debug("Recommendations", $"Availability group note read failed, showing none: {ex.Message}");
             return null;
@@ -451,7 +524,7 @@ public partial class RecommendationsTab : UserControl
                 SectionsScroll.Visibility = Visibility.Collapsed;
                 EmptyMessage.Visibility = Visibility.Collapsed;
                 WindowEmptyMessage.Visibility = Visibility.Collapsed;
-                InsufficientDataMessage.Text = vm.InsufficientDataMessage;
+                PerformanceMonitor.Ui.EmptyState.SetMessage(InsufficientDataMessage, vm.InsufficientDataMessage);
                 InsufficientDataMessage.Visibility = Visibility.Visible;
                 break;
 
@@ -460,7 +533,7 @@ public partial class RecommendationsTab : UserControl
                 SectionsScroll.Visibility = Visibility.Collapsed;
                 EmptyMessage.Visibility = Visibility.Collapsed;
                 InsufficientDataMessage.Visibility = Visibility.Collapsed;
-                WindowEmptyMessage.Text = vm.WindowEmptyMessage;
+                PerformanceMonitor.Ui.EmptyState.SetMessage(WindowEmptyMessage, vm.WindowEmptyMessage);
                 WindowEmptyMessage.Visibility = Visibility.Visible;
                 break;
 

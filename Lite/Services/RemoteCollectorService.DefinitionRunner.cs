@@ -30,8 +30,18 @@ public partial class RemoteCollectorService
     /// <summary>Replaces the Azure per-database list lookup. Null in production.</summary>
     internal Func<ServerConnection, CancellationToken, Task<List<string>>>? AzureDatabaseListOverrideForTests { get; set; }
 
-    /// <summary>Throws from directly before a database's store write, inside the loop's try. Null in production.</summary>
+    /// <summary>Throws from directly before a database's store write, on both per-database paths. Null in production.</summary>
     internal Action<string>? PerDatabaseWriteFaultForTests { get; set; }
+
+    /* #13667: each database's last session rows, for a pass that did not read every database. */
+    private readonly PassRowMemory _passRowMemory = new();
+
+    /// <summary>The clock a pass budget is measured on. Null in production: the system clock.</summary>
+    internal TimeProvider? PassBudgetClockForTests { get; set; }
+
+    /* #13661: the last database a pass started before its budget ran out, per (server, collector). In memory: a restart
+       begins at the first database. Darling's twin is DarlingCollectorRunner._passResumeAfter. */
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(int ServerId, string Collector), string> _passResumeAfter = new();
 
     /// <summary>Supplies a database's reader instead of a live connection. Null in production.</summary>
     internal Func<string, CollectorQuery, DbDataReader>? AzureDatabaseReaderOverrideForTests { get; set; }
@@ -60,14 +70,17 @@ public partial class RemoteCollectorService
     }
 
     private async Task<AzureDatabaseRead> OpenAzureDatabaseReadAsync(
-        ServerConnection server, string databaseName, CollectorQuery plan, int commandTimeout, CancellationToken cancellationToken)
+        ServerConnection server, string databaseName, CollectorQuery plan, int commandTimeout, CancellationToken cancellationToken, bool retriesOwnDatabase = false)
     {
         if (AzureDatabaseReaderOverrideForTests is { } readerOverride)
         {
             return new AzureDatabaseRead(readerOverride(databaseName, plan), null, null);
         }
 
-        var connection = await OpenAzureDatabaseConnectionAsync(server, databaseName, cancellationToken);
+        /* The registration's own database is the whole server here (#13661), so its open keeps the server's retry and connect place. */
+        var connection = retriesOwnDatabase && string.Equals(server.DatabaseName, databaseName, StringComparison.OrdinalIgnoreCase)
+            ? await CreateConnectionAsync(server, cancellationToken)
+            : await OpenAzureDatabaseConnectionAsync(server, databaseName, cancellationToken);
         try
         {
             var command = CreateCollectorCommand(plan, connection, commandTimeout);
@@ -89,9 +102,25 @@ public partial class RemoteCollectorService
         }
     }
 
+    /// <summary>The <c>collection_log</c> status of a run the app's close cut off. It is history only, never a last run (#14060).</summary>
+    internal const string CancelledStatus = "CANCELLED";
+
     /// <summary>
-    /// Runs a shared collector definition (PerformanceMonitor.Collectors) against one server. The SQL phase and the storage
-    /// phase (appender write with the standard prefix columns) are timed separately (#1180).
+    /// #14060: the snapshots that are stored database by database and read as the server's newest stamp.
+    /// </summary>
+    private static readonly HashSet<string> s_wholeServerSnapshots = new(StringComparer.Ordinal)
+    {
+        IndexObjectStatsCollector.Instance.Name,
+        DatabaseScopedConfigCollector.Instance.Name,
+        QueryStoreHealthCollector.Instance.Name,
+        DatabaseSizeStatsCollector.Instance.Name,
+        PvsStatsCollector.Instance.Name,
+    };
+
+    /// <summary>
+    /// Runs a shared collector definition (PerformanceMonitor.Collectors) against one server. A stop or a failure part way through
+    /// one of <see cref="s_wholeServerSnapshots"/> removes the databases it had stored, so the snapshot before it stays the newest
+    /// (#14060, #14124).
     /// </summary>
     internal async Task<int> RunCollectorDefinitionAsync<TRow>(
         ICollectorDefinition<TRow> definition,
@@ -105,7 +134,53 @@ public partial class RemoteCollectorService
            store two different snapshots under one collection_time, making "the newest reading" ambiguous
            for every reader downstream. Darling's twin is DarlingCollectorRunner.RunAsync. */
         var collectionTime = CollectionTimeClock.NextStrictlyAfter(serverId, definition.Name, DateTime.UtcNow);
+        try
+        {
+            return await RunCollectorDefinitionAtAsync(definition, server, serverId, collectionTime, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && s_wholeServerSnapshots.Contains(definition.Name))
+        {
+            await RemovePartialSnapshotAsync(definition, serverId, collectionTime);
+            throw;
+        }
+    }
 
+    /// <summary>
+    /// Deletes what a stopped or failed run stored under its stamp. It runs before the run's <c>collection_log</c> row is written, so the object
+    /// usage chain has not read the rows. A failure is logged and leaves them.
+    /// </summary>
+    private async Task RemovePartialSnapshotAsync(ICollectorSchemaInfo definition, int serverId, DateTime collectionTime)
+    {
+        try
+        {
+            /* No token: the run's own may be cancelled. The read lock is the one the log row takes next. */
+            using var readLock = _duckDb.AcquireReadLock();
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = $"DELETE FROM {definition.TargetTable} WHERE server_id = $1 AND {definition.PrefixTimeColumnName} = $2";
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = collectionTime });
+            await command.ExecuteNonQueryAsync();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("Collector", $"The part a stopped or failed {definition.Name} run stored could not be removed, so its newest snapshot misses databases until the next run: {ex.Message}");
+            _duckDb.ReportFailure(ex);
+        }
+    }
+
+    /// <summary>
+    /// One run under its stamp. The SQL phase and the storage phase (appender write with the standard prefix columns) are timed
+    /// separately (#1180).
+    /// </summary>
+    private async Task<int> RunCollectorDefinitionAtAsync<TRow>(
+        ICollectorDefinition<TRow> definition,
+        ServerConnection server,
+        int serverId,
+        DateTime collectionTime,
+        CancellationToken cancellationToken)
+    {
         /* #12648: a Query Store run writes one batch per database under one stamp. Its stamp is in flight from here to every exit of
            this method, so a read bounded by the newest stamp leaves it out until the last batch has landed. */
         using var inFlight = string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
@@ -131,6 +206,7 @@ public partial class RemoteCollectorService
             IsAzureManagedInstance = status.SqlEngineEdition == 8,
             IsAwsRds = status.IsAwsRds,
             IsAwsRdsWebOrExpress = status.IsAwsRdsWebOrExpress,
+            IsCloudSql = status.IsCloudSql,
             SqlMajorVersion = status.SqlMajorVersion,
             HasMsdbAccess = status.HasMsdbAccess,
         };
@@ -252,12 +328,13 @@ public partial class RemoteCollectorService
             }
         }
 
-        /* #8146: only the deadlocks collector reads this flag (it skips ring-buffer loss accounting for a logical-server
-           registration). The catalog is the one the connection string gets (ServerConnection.BuildConnectionString: DatabaseName, else
+        /* #8146, #13667: the deadlocks collector (no ring-buffer loss accounting for a logical-server registration) and the session collector (the time of
+           its first run over all databases) read this flag. The catalog is the one the connection string gets (ServerConnection.BuildConnectionString: DatabaseName, else
            master), read off the server itself: the credential resolver throws for an unconfirmed host, and that must not fail every
            collector's run. */
         var registeredAsLogicalServer = target.IsAzureSqlDb
-            && string.Equals(definition.Name, DeadlocksCollector.Instance.Name, StringComparison.Ordinal)
+            && (string.Equals(definition.Name, DeadlocksCollector.Instance.Name, StringComparison.Ordinal)
+                || string.Equals(definition.Name, SessionStatsCollector.Instance.Name, StringComparison.Ordinal))
             && AzureSweepScope.IsLogicalServerRegistration(
                 target, string.IsNullOrWhiteSpace(server.DatabaseName) ? "master" : server.DatabaseName);
 
@@ -287,6 +364,11 @@ public partial class RemoteCollectorService
             SnapshotPlanCache = _snapshotPlanCache,
         };
 
+        if (definition is AgentPermissionSnapshotsCollector)
+        {
+            context.AgentIdentities = await new PerformanceMonitorLite.Database.AgentIdentityStore(_duckDb).ReadForServerAsync(serverId);
+        }
+
         /* Two accumulators, not one contiguous read-then-write pair: the enumeration and Azure paths now
            FLUSH each database's rows before reading the next (#1556), so SQL and storage slices interleave.
            The telemetry slot's SqlMs / StorageMs stay the #1180 fetch/store split — now sums of
@@ -294,6 +376,9 @@ public partial class RemoteCollectorService
         long sqlMs = 0;
         long storageMs = 0;
         var rowsWritten = 0;
+        /* #13785: the databases of an enumerated run and those it read. Both stay empty when one statement reads the server. */
+        IReadOnlyList<string> itemsListed = [];
+        IReadOnlyList<string> itemsRead = [];
 
         if (definition.RunsPerDatabase(context.Target))
         {
@@ -314,17 +399,16 @@ public partial class RemoteCollectorService
                 ? await databaseListOverride(server, cancellationToken)
                 : await GetAzureDatabaseListAsync(server, cancellationToken);
 
-            /* The long-query trace leaves a database monitored as its own server to that registration, and never
-               keeps a session in master, so its read does too (LongQueryCompletionsCollector.SkipsSeparatelyMonitoredDatabases).
-               A logical server lists master beside its user databases. master goes first and is not counted as
-               listed: the note below speaks of user databases, and a list of master alone has none to blame it on
-               (#4961). Other collectors read the list as it came. */
+            /* A logical server lists master beside its user databases. A collector that skips master takes it out first
+               and does not count it as listed: the note below speaks of user databases, and a list of master alone has
+               none to blame it on (#4961). A collector that skips the databases monitored as their own servers leaves
+               them to those registrations. Mirrors Darling. */
             var listedDatabaseCount = databases.Count;
 
-            /* #6312: an XE read (attention, blocked_process_report) is of a database-scoped session, which an
+            /* #6312: an XE read (attention, blocked_process_report, long_query_completions) is of a database-scoped session, which an
                Azure SQL Database master cannot host. Reading it answered "XE session is not running" on every sweep and
                counted master as a failed database, so a healthy server carried a failure note and a real failure hid
-               behind it. Left out and not counted as listed, like the long-query read below. Mirrors Darling. */
+               behind it. Mirrors Darling. */
             if (definition.SkipsMasterDatabase)
             {
                 databases = AzureSweepScope.WithoutMaster(databases);
@@ -333,8 +417,6 @@ public partial class RemoteCollectorService
 
             if (definition.SkipsSeparatelyMonitoredDatabases)
             {
-                databases = databases.FindAll(LongQueryTraceDatabases.CanHoldSession);
-                listedDatabaseCount = databases.Count;
                 databases = WithoutSeparatelyMonitoredDatabases(server, databases);
             }
 
@@ -366,7 +448,7 @@ public partial class RemoteCollectorService
             /* #1875: this path reads the trailing probe-failure set once PER DATABASE, so the note and the
                log cap are decided for the cycle after the loop rather than inside it — see
                CycleProbeFailures for why neither generalizes from the single-read plain path. */
-            var cycleProbeFailures = new CycleProbeFailures(context.Target.IsAwsRds);
+            var cycleProbeFailures = new CycleProbeFailures(CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(context.Target));
 
             /* One DuckDB connection for the whole body; one appender per database on it (disposing an
                appender flushes that database — commit-1..N-1 semantics on abort). */
@@ -376,9 +458,38 @@ public partial class RemoteCollectorService
             /* #9359: the stored clamp entry changes the landed databases call for, written once after the loop. */
             var azureLandedChanges = new List<QueryStoreLandedChange>();
 
+            /* #13661: a definition with a pass budget stops starting databases once it is spent, and the next pass
+               starts after the last one read. Mirrors Darling. */
+            var passKey = (serverId, definition.Name);
+            var passBudget = definition.PassWallClockBudget is { } passSpan ? new PassBudget(passSpan, PassBudgetClockForTests) : null;
+            if (passBudget is not null)
+            {
+                _passResumeAfter.TryGetValue(passKey, out var resumeAfter);
+                databases = PassBudget.ResumeOrder(databases, resumeAfter);
+            }
+
+            string? lastStarted = null;
+            string? passNote = null;
+            List<TRow>? passRows = definition.StoresPassAsOneBatch ? [] : null;
+            var passReached = new List<string>();
+            var passRowsByDatabase = passRows is not null && definition.CompletesPartialPass
+                ? new Dictionary<string, List<TRow>>(StringComparer.OrdinalIgnoreCase)
+                : null;
+            var passStarted = new List<string>();
+
+            var newestQueryStoreRun = new NewestQueryStoreRun();
             foreach (var databaseName in databases)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                if (lastStarted is not null && passBudget is { Spent: true })
+                {
+                    passNote = PassBudget.StopNote(passBudget.BudgetSeconds, attempted, databases.Count);
+                    break;
+                }
+
+                lastStarted = databaseName;
+                passStarted.Add(databaseName);
                 attempted++;
                 grantFanout.Attempted(databaseName);
 
@@ -411,6 +522,7 @@ public partial class RemoteCollectorService
                    timed region; sliceFolded means the straight path already added it. Mirrors Darling. */
                 Stopwatch? sqlSlice = null;
                 var sliceFolded = false;
+                var writingBatch = false;
                 try
                 {
                     /* The authoritative database_name for XE rows read on this path — see
@@ -430,7 +542,7 @@ public partial class RemoteCollectorService
                     var dbPlan = plan;
                     if (dbPlan is null)
                     {
-                        /* Null (no rows for this database yet) falls back to the definition's
+                        /* Null (no rows for this database yet, or for query_store no skipped range) falls back to the definition's
                            documented first-run window, per database. No clamp is applied HERE because
                            this branch also serves the XE ring-buffer collectors (deadlocks / BPR),
                            where flooring a stale watermark would WRONGLY truncate legitimate catch-up
@@ -452,9 +564,13 @@ public partial class RemoteCollectorService
                         var azureReadFloor = string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
                             ? WatermarkPolicy.ReadFloor(collectionTime)
                             : null;
-                        context.Watermark = await GetLastCollectedTimeForDatabaseAsync(
-                            serverId, definition.TargetTable, definition.WatermarkColumn!,
-                            definition.PerDatabaseWatermarkColumn!, databaseName, dbToken, azureReadFloor);
+                        context.Watermark = azureReadFloor is DateTime azureFloor
+                            ? await GetQueryStoreWatermarkOrSkippedAsync(
+                                serverId, definition.TargetTable, definition.WatermarkColumn!,
+                                definition.PerDatabaseWatermarkColumn!, databaseName, azureFloor, collectionTime, newestQueryStoreRun, dbToken)
+                            : await GetLastCollectedTimeForDatabaseAsync(
+                                serverId, definition.TargetTable, definition.WatermarkColumn!,
+                                definition.PerDatabaseWatermarkColumn!, databaseName, dbToken);
 
                         /* #2111 adaptive shrink, Azure arm — tighten BEFORE BuildQuery: the
                            definition's own clamp only floors OLDER watermarks, so a tighter one
@@ -555,7 +671,7 @@ public partial class RemoteCollectorService
                     AzureDatabaseRead? openedRead = null;
                     try
                     {
-                        openedRead = await OpenAzureDatabaseReadAsync(server, databaseName, dbPlan, commandTimeout, readToken);
+                        openedRead = await OpenAzureDatabaseReadAsync(server, databaseName, dbPlan, commandTimeout, readToken, retriesOwnDatabase: definition.StoresPassAsOneBatch);
                         batch = await definition.ReadAsync(openedRead.Reader, context, readToken);
                     }
                     catch (Exception ex) when (ex is not OutOfMemoryException && QueryStoreReadBudget.Expired(readBudget, dbToken))
@@ -582,7 +698,7 @@ public partial class RemoteCollectorService
                         if (definition.EmitsProbeFailures)
                         {
                             cycleProbeFailures.Add(
-                                await EnumeratedCollectorDriver.ReadPayloadProbeFailuresAsync(dbReader, dbToken, context.Target.IsAwsRds));
+                                await EnumeratedCollectorDriver.ReadPayloadProbeFailuresAsync(dbReader, dbToken, CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(context.Target)));
                         }
                     }
                     /* Read ONCE: the stopwatch is still running, so a second read a few statements later
@@ -592,16 +708,26 @@ public partial class RemoteCollectorService
                     sqlMs += dbSqlMs;
                     sliceFolded = true;
 
-                    /* Flush this database before reading the next — peak memory is one database's rows. */
+                    /* Flush this database before reading the next — peak memory is one database's rows. A snapshot
+                       is held for the one write after the loop (#13661). */
                     long dbStorageMs = 0;
-                    if (batch.Count > 0)
+                    if (passRows is not null)
+                    {
+                        passRows.AddRange(batch);
+                        passRowsByDatabase?.TryAdd(databaseName, batch);
+                    }
+                    else if (batch.Count > 0)
                     {
                         var storageSlice = Stopwatch.StartNew();
+                        writingBatch = true;
                         PerDatabaseWriteFaultForTests?.Invoke(databaseName);
                         rowsWritten += WriteBatch(duckConnection, definition, batch, serverId, context.ServerName, collectionTime, context);
+                        writingBatch = false;
                         dbStorageMs = storageSlice.ElapsedMilliseconds;
                         storageMs += dbStorageMs;
                     }
+
+                    passReached.Add(databaseName);
 
                     /* #2472: this database's slice, counted even when its batch was empty — an empty batch
                        still paid for its read, and that read is in the blended total the rollup is a ratio
@@ -665,6 +791,13 @@ public partial class RemoteCollectorService
                        from its server and then fail to store. The run ends here and closes its connection, which
                        the reopen waits for, and RunCollectorAsync reports the error. Ahead of the budget arm for
                        the same reason as the OOM arm above. */
+                    throw;
+                }
+                catch (Exception) when (writingBatch && !cancellationToken.IsCancellationRequested
+                                        && s_wholeServerSnapshots.Contains(definition.Name))
+                {
+                    /* #14124: a failed local write ends the run, as on the enumerated path, so the databases before it are removed.
+                       A database that could not be read is still skipped below and named in the note. */
                     throw;
                 }
                 catch (Exception ex) when (EnumeratedCollectorDriver.ItemBudgetExpired(dbBudget, cancellationToken))
@@ -749,6 +882,43 @@ public partial class RemoteCollectorService
 
             context.CurrentDatabaseName = null;
 
+            /* Each collector has its own record: another collector's pass must not stand for the last read of a database. */
+            var reach = SnapshotPassReach.For(definition.Name);
+            if (passRows is not null && passReached.Count < databases.Count)
+            {
+                reach?.PartialPassWrites(serverId);
+            }
+
+            if (passRows is not null && passRowsByDatabase is not null)
+            {
+                var (remembered, mayStore) = _passRowMemory.Complete(
+                    definition.Name, serverId, databases, passRowsByDatabase, passStarted.Except(passReached), collectionTime);
+                passRows = mayStore ? [.. passRows, .. remembered] : [];
+            }
+
+            if (passRows is { Count: > 0 })
+            {
+                passRows = definition.MergePassRows(passRows);
+                var passStorage = Stopwatch.StartNew();
+                rowsWritten += WriteBatch(duckConnection, definition, passRows, serverId, context.ServerName, collectionTime, context);
+                storageMs += passStorage.ElapsedMilliseconds;
+            }
+
+            /* An empty list is no read at all for an event collector. */
+            if (passRows is not null || databases.Count > 0)
+            {
+                reach?.PassEnded(serverId, databases, passReached, collectionTime, storedRows: passRows is { Count: > 0 });
+            }
+
+            if (passNote is null)
+            {
+                _passResumeAfter.TryRemove(passKey, out _);
+            }
+            else
+            {
+                _passResumeAfter[passKey] = lastStarted!;
+            }
+
             await PersistQueryStoreLandedAsync(serverId, azureLandedChanges, cancellationToken);
 
             /* #1875: ONE note for the cycle and ONE capped log burst, composed from every database's
@@ -759,8 +929,10 @@ public partial class RemoteCollectorService
                 emptyListNote,
                 EnumeratedCollectorDriver.MergeNotes(
                     cycleProbeFailures.Note,
-                    EnumeratedCollectorDriver.BuildPartialFailureNote(
-                        failed, attempted, failedDatabases, firstFailure?.Message)));
+                    EnumeratedCollectorDriver.MergeNotes(
+                        EnumeratedCollectorDriver.BuildPartialFailureNote(
+                            failed, attempted, failedDatabases, firstFailure?.Message, passStopped: passNote is not null),
+                        passNote)));
             LogEnumerationProbeFailures(definition, server, cycleProbeFailures.Failures);
 
             /* One database failing is routine (offline, mid-restore, a permissions oddity) and stays a
@@ -769,7 +941,8 @@ public partial class RemoteCollectorService
                for (#1506's empty-list finding, #1535's invisible sessions). Rethrow the first failure so
                RunCollectorAsync classifies it (PERMISSIONS / transient / ERROR) instead. */
             /* #10202: or every USER database lacks the grant while master's empty answer counted as a success. */
-            var allFailed = attempted > 0 && failed == attempted ? firstFailure : grantFanout.EveryUserDatabaseLacksGrant;
+            /* #13661: a pass its budget stopped did not ask every database, so its notes tell it and the next pass goes on. */
+            var allFailed = attempted > 0 && failed == attempted && passNote is null ? firstFailure : grantFanout.EveryUserDatabaseLacksGrant;
             if (allFailed is not null)
             {
                 _logger?.LogWarning("{Collector} failed in all {Count} database(s) on '{Server}'; surfacing the first failure",
@@ -821,7 +994,7 @@ public partial class RemoteCollectorService
                     /* Shared read (#1837): the item list, then the OPTIONAL second result set of items the
                        enumeration could not probe. Both hosts route through it so the item read, the
                        failure read, and the note wording cannot drift. */
-                    enumeration = await EnumeratedCollectorDriver.ReadEnumerationAsync(enumerationReader, cancellationToken, context.Target.IsAwsRds);
+                    enumeration = await EnumeratedCollectorDriver.ReadEnumerationAsync(enumerationReader, cancellationToken, CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(context.Target));
 
                     /* #6254: the third result set (each database's flush interval), present only with a replica set. */
                     if (replicaConfigured)
@@ -838,6 +1011,7 @@ public partial class RemoteCollectorService
                    that used to log a bare SUCCESS indistinguishable from healthy — carries it too. */
                 telemetry.HostNote = enumeration.Note;
                 LogEnumerationProbeFailures(definition, server, enumeration.ProbeFailures);
+                itemsListed = [.. items, .. enumeration.ProbeFailures.Select(f => f.Item)];
 
                 if (items.Count == 0)
                 {
@@ -845,6 +1019,7 @@ public partial class RemoteCollectorService
                        records SUCCESS/0 rows (nothing failed outright), and the note above is what makes
                        that row distinguishable from a healthy collector whose databases were just quiet —
                        the silent-empty shape this codebase keeps paying for (#1837). */
+                    SnapshotPassReach.For(definition.Name)?.PassEnded(serverId, itemsListed, [], collectionTime, storedRows: false);
                     return 0;
                 }
 
@@ -993,6 +1168,8 @@ public partial class RemoteCollectorService
                    driver returns. */
                 var landedClampChanges = new List<QueryStoreLandedChange>();
 
+                var newestQueryStoreRun = new NewestQueryStoreRun();
+
                 /* One database's cutoff, hole records and open-interval decision for the given routing decision (null for every
                    collector but query_store). Also the retry on the primary after a replica read fails (#6254). */
                 async Task PrepareItemAsync(string item, QueryStoreRouteDecision? decision, CancellationToken ct)
@@ -1004,9 +1181,13 @@ public partial class RemoteCollectorService
                     var readFloor = string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
                         ? WatermarkPolicy.ReadFloor(collectionTime)
                         : null;
-                    var raw = await GetLastCollectedTimeForDatabaseAsync(
-                        serverId, definition.TargetTable, definition.WatermarkColumn!,
-                        definition.PerDatabaseWatermarkColumn!, item, ct, readFloor);
+                    var raw = readFloor is DateTime floor
+                        ? await GetQueryStoreWatermarkOrSkippedAsync(
+                            serverId, definition.TargetTable, definition.WatermarkColumn!,
+                            definition.PerDatabaseWatermarkColumn!, item, floor, collectionTime, newestQueryStoreRun, ct)
+                        : await GetLastCollectedTimeForDatabaseAsync(
+                            serverId, definition.TargetTable, definition.WatermarkColumn!,
+                            definition.PerDatabaseWatermarkColumn!, item, ct);
                     /* #6254: the cutoff is decided on the RAW watermark. With no look-back (every read but a replica read, a
                        primary fallback in an availability group of a server with a replica set, and a database a capturing
                        secondary feeds) this is ClampCatchup and its hole exactly as before. */
@@ -1274,6 +1455,7 @@ public partial class RemoteCollectorService
                     {
                         try
                         {
+                            PerDatabaseWriteFaultForTests?.Invoke(currentItem!);
                             WriteBatch(duckConnection, definition, batch, serverId, context.ServerName, collectionTime, context);
                         }
                         catch
@@ -1426,6 +1608,7 @@ public partial class RemoteCollectorService
                     System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(driverResult.FirstError!).Throw();
                 }
 
+                itemsRead = driverResult.ItemsRead(items);
                 rowsWritten = driverResult.Rows;
                 sqlMs += driverResult.SqlMs;
                 storageMs += driverResult.StorageMs;
@@ -1471,7 +1654,7 @@ public partial class RemoteCollectorService
                        exactly what they were. */
                     if (definition.EmitsProbeFailures)
                     {
-                        var probes = await EnumeratedCollectorDriver.ReadPayloadProbeFailuresAsync(reader, itemToken, context.Target.IsAwsRds);
+                        var probes = await EnumeratedCollectorDriver.ReadPayloadProbeFailuresAsync(reader, itemToken, CollectorTargetInfo.ServiceWithoutConnectAnyDatabase(context.Target));
                         telemetry.HostNote = EnumeratedCollectorDriver.MergeNotes(telemetry.HostNote, probes.Note);
                         LogEnumerationProbeFailures(definition, server, probes.ProbeFailures);
                     }
@@ -1614,6 +1797,12 @@ public partial class RemoteCollectorService
            computed property here rather than a settable one. */
         telemetry.Measurements.AddRange(context.Measurements);
 
+        /* #13784: the whole server was read in one statement, or item by item (#13785), and stored. An abandoned or failed run does not get here. */
+        if (!definition.RunsPerDatabase(context.Target))
+        {
+            SnapshotPassReach.For(definition.Name)?.PassEnded(serverId, itemsListed, itemsRead, collectionTime, storedRows: rowsWritten > 0);
+        }
+
         _logger?.LogDebug("Collected {RowCount} {Collector} rows for server '{Server}'", rowsWritten, definition.Name, server.DisplayName);
         return rowsWritten;
     }
@@ -1739,6 +1928,12 @@ public partial class RemoteCollectorService
             {
                 return 0;
             }
+        }
+
+        /* #14085: only the identities whose grant set changed, or whose newest capture is a day old, are stored, with their change rows. */
+        if ((object)rows is List<AgentPermissionSnapshotsCollector.Row> grantRows)
+        {
+            return PerformanceMonitorLite.Database.AgentPermissionGate.Store(duckConnection, grantRows, serverId, serverName, collectionTime, context);
         }
 
         var rowsWritten = 0;

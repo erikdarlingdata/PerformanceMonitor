@@ -78,6 +78,9 @@ public sealed class AlertReadFloorLiveTests
         {
             using var expected = new NpgsqlCommand($"DELETE FROM config.database_state_expected WHERE {filter};", connection) { CommandTimeout = LiveTimeoutSeconds };
             await expected.ExecuteNonQueryAsync(ct);
+
+            using var schedules = new NpgsqlCommand($"DELETE FROM config.config_collector_schedules WHERE {filter};", connection) { CommandTimeout = LiveTimeoutSeconds };
+            await schedules.ExecuteNonQueryAsync(ct);
         }
     }
 
@@ -371,6 +374,16 @@ VALUES ($1, $2, $3, 'sentinel', 'AG1', $4, 'NODE2', $5, false)",
             var stale = await DarlingDatabaseStateDeviations.ReadAsync(connection, States, now.AddHours(3), LiveTimeoutSeconds, ct);
             Assert.False(stale.Collected);
             Assert.Empty(stale.Deviations);
+
+            /* #13441: with the collector set to three hours the same two snapshots lie inside the limit, for one server and for the fleet. */
+            await ExecAsync(connection,
+                "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes) VALUES ($1, 'database_states', 180)", ct, States);
+            var slow = await DarlingDatabaseStateDeviations.ReadAsync(connection, States, now.AddHours(3), LiveTimeoutSeconds, ct);
+            Assert.True(slow.Collected);
+            Assert.Equal(2, slow.Deviations.Count);
+            var fleet = await DarlingDatabaseStateDeviations.ReadFleetAsync(connection, [States, Pvs], now.AddHours(3), LiveTimeoutSeconds, ct);
+            Assert.True(fleet[States].Collected);
+            Assert.False(fleet[Pvs].Collected);
 
             /* A server that never wrote one. */
             var none = await DarlingDatabaseStateDeviations.ReadAsync(connection, Pvs, now, LiveTimeoutSeconds, ct);

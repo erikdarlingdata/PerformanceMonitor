@@ -57,7 +57,7 @@ public sealed class FinOpsIndexAnalysisLatestSnapshotLiveTests
         if (timescaleEnabled)
         {
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await Exec(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             await Exec(connection, "SELECT set_chunk_time_interval('collect.index_object_stats', INTERVAL '1 day')", ct);
         }
 
@@ -167,7 +167,7 @@ public sealed class FinOpsIndexAnalysisLatestSnapshotLiveTests
         if (await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct))
         {
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await Exec(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerA, "srv", ct);
@@ -221,7 +221,7 @@ public sealed class FinOpsIndexAnalysisLatestSnapshotLiveTests
         await PgMigrations.MigrateAsync(connection, ct);
         Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "TimescaleDB is not available on this PostgreSQL.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        await Exec(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await Exec(connection, "SELECT set_chunk_time_interval('collect.index_object_stats', INTERVAL '1 day')", ct);
 
         /* Day d is T minus d days at noon, one chunk per day. X: days 0 to 11. Y: days 10 and 11. Both servers, twenty indexes each.

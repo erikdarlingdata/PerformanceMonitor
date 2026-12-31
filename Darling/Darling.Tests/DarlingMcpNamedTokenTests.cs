@@ -29,6 +29,7 @@ namespace Darling.Tests;
 /// operator token and one agent token: each token's <c>tools/list</c> is its own set, and a call outside the set fails as an unknown
 /// tool. The unit cases cover the start checks, the constant-time match, the legacy single token and the log identity.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class DarlingMcpNamedTokenTests
 {
     private const string OperatorToken = "operator-token-value-aaaaaaaaaaaa-1";
@@ -101,7 +102,7 @@ public sealed class DarlingMcpNamedTokenTests
     private static List<string> ToolsPointedAtIn(string text, IEnumerable<string> catalog) =>
         catalog.Where(n => text.Contains("`" + n + "`", StringComparison.Ordinal)).OrderBy(n => n, StringComparer.Ordinal).ToList();
 
-    private static readonly string[] ServerAdminToolNames = { "add_servers", "edit_server", "remove_server", "set_server_action", "add_alert_source", "rotate_alert_source", "remove_alert_source", "new_password_key", "reset_password_key", "mint_personal_token", "revoke_personal_token", "get_personal_tokens", "create_web_access_group", "update_web_access_group", "rotate_web_access_group_token", "delete_web_access_group", "set_advanced_web_access", "get_web_access_groups" };
+    private static readonly string[] ServerAdminToolNames = { "add_servers", "edit_server", "remove_server", "set_server_action", "mark_agent_identity", "unmark_agent_identity", "list_agent_identities", "suggest_agent_identities", "add_alert_source", "rotate_alert_source", "remove_alert_source", "new_password_key", "reset_password_key", "mint_personal_token", "revoke_personal_token", "get_personal_tokens", "create_web_access_group", "update_web_access_group", "rotate_web_access_group_token", "delete_web_access_group", "set_advanced_web_access", "get_web_access_groups" };
 
     [Fact]
     public void ServerAdminToolsList_IsTheToolsTheDocsName()

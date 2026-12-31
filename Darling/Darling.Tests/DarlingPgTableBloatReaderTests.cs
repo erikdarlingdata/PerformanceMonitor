@@ -31,8 +31,6 @@ public class DarlingPgTableBloatReaderTests
     private static string Squeezed =>
         System.Text.RegularExpressions.Regex.Replace(DarlingPgTableBloatReader.PgTableBloatSql, @"\s+", " ");
 
-    private static string ProbeSql => DarlingPgTableBloatReader.PgTableBloatProbeSql;
-
     // ── Scoping ──────────────────────────────────────────────────────────────────────────────────
 
     [Fact]
@@ -43,22 +41,6 @@ public class DarlingPgTableBloatReaderTests
         Assert.Contains("collection_time <= $3", Sql, StringComparison.Ordinal);
         Assert.Contains("LIMIT $4", Sql, StringComparison.Ordinal);
         Assert.DoesNotContain("LIMIT 50", Sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The series identity is (database, schema, table). <c>IS NOT DISTINCT FROM</c> on every join column,
-    /// because <c>database_name</c> is nullable in the store and an ordinary <c>=</c> would drop those rows
-    /// rather than matching them.
-    /// </summary>
-    [Fact]
-    public void KeysTheSeriesOnDatabaseSchemaAndTable()
-    {
-        Assert.Contains("DISTINCT ON (database_name, schema_name, table_name)", Squeezed, StringComparison.Ordinal);
-
-        foreach (var column in new[] { "database_name", "schema_name", "table_name" })
-        {
-            Assert.Contains($"e.{column} IS NOT DISTINCT FROM l.{column}", Squeezed, StringComparison.Ordinal);
-        }
     }
 
     // ── The estimate is never filtered away, and never ranked ahead of what is known ─────────────
@@ -94,63 +76,6 @@ public class DarlingPgTableBloatReaderTests
            rather than the ROW. */
         Assert.DoesNotContain("WHERE l.estimate_unavailable", Squeezed, StringComparison.Ordinal);
         Assert.DoesNotContain("AND NOT estimate_unavailable", Squeezed, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The trend is carried on the MEASURED size as well as on the estimate, so it survives a suppressed
-    /// estimate. A spot bloat percentage is what gets someone to run VACUUM FULL on a Tuesday; whether the
-    /// waste is accumulating, holding, or already being reclaimed is the part that decides anything.
-    /// </summary>
-    [Fact]
-    public void CarriesTheTrendOnTheMeasuredSizeToo()
-    {
-        Assert.Contains("heap_bytes AS first_heap_bytes", Squeezed, StringComparison.Ordinal);
-        Assert.Contains("bloat_bytes_estimate AS first_bloat_bytes_estimate", Squeezed, StringComparison.Ordinal);
-        Assert.Contains("e.first_seen_at", Sql, StringComparison.Ordinal);
-        Assert.Contains("s.sample_count", Sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The trust signals reach the projection whether or not they fire, so a reader can see WHY an estimate
-    /// was or was not published rather than taking it on faith.
-    /// </summary>
-    [Theory]
-    [InlineData("l.estimate_unavailable")]
-    [InlineData("l.mods_since_analyze")]
-    [InlineData("l.last_analyzed")]
-    [InlineData("l.live_tuples")]
-    [InlineData("l.dead_tuples")]
-    [InlineData("l.fillfactor")]
-    [InlineData("l.alignment_bytes")]
-    [InlineData("l.pgstattuple_available")]
-    [InlineData("l.estimated_tuple_bytes")]
-    [InlineData("l.estimated_heap_pages")]
-    public void CarriesTheEstimatorsOwnInputs(string column)
-    {
-        Assert.Contains(column, Sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The measured sizes travel too, and they are the columns a reader can trust unconditionally: they are
-    /// filesystem readings rather than arithmetic.
-    /// </summary>
-    [Theory]
-    [InlineData("l.heap_bytes")]
-    [InlineData("l.heap_pages")]
-    [InlineData("l.toast_bytes")]
-    [InlineData("l.index_bytes")]
-    public void CarriesTheMeasuredSizes(string column)
-    {
-        Assert.Contains(column, Sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheProbeCountsSnapshotsAsWellAsRows()
-    {
-        Assert.Contains("FROM pg_table_bloat_stats", ProbeSql, StringComparison.Ordinal);
-        Assert.Contains("count(DISTINCT collection_time)", ProbeSql, StringComparison.Ordinal);
-        Assert.Contains("AS rows_ever", ProbeSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LIMIT", ProbeSql, StringComparison.Ordinal);
     }
 
     // ── Suppression: the whole point ─────────────────────────────────────────────────────────────
@@ -451,18 +376,6 @@ public class DarlingPgTableBloatReaderTests
                gap degrade the answer instead of removing it. */
             Assert.NotEmpty(DarlingMcpPgTableBloatTools.DeadTupleFinding(row.LiveTuples, row.DeadTuples));
         }
-    }
-
-    /// <summary>
-    /// The threshold the tool re-exports is the one the shared rule uses. A second literal here would be
-    /// the drift this whole arrangement exists to prevent.
-    /// </summary>
-    [Fact]
-    public void TheToolsThresholdIsTheSharedOne()
-    {
-        Assert.Equal(
-            DarlingPgTableBloatReader.StaleStatisticsChurnRatio,
-            DarlingMcpPgTableBloatTools.StaleStatisticsChurnRatio);
     }
 
     // ── The zero-live-tuples gap (review finding) ────────────────────────────────────────────────

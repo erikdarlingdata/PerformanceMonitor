@@ -74,10 +74,7 @@ public sealed class DailyStitchLiveTests
            this test deliberately leaves the successor daily unrefreshed for one day in the middle of its own
            refreshed span, and an auto-fired policy run (no initial_start) would refresh it out from under the
            seed before the assertions run. */
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);

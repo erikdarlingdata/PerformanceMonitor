@@ -168,7 +168,7 @@ public sealed class TempDbLogUsageFactTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the TEMPDB_LOG_USAGE live store test.");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);

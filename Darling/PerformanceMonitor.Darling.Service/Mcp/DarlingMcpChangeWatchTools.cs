@@ -99,8 +99,9 @@ public sealed class DarlingMcpChangeWatchTools
         [Description("Most watches to return, newest first. Default 20 (1-1000). A small limit gives the newest, not a chosen watch: use watch_id.")] int limit = 20,
         [Description("Read one watch by its watch_id, in any state; state still applies if you give it. A watch_id that is not on this server answers not_found.")] string? watch_id = null,
         CancellationToken cancellationToken = default,
-        [Description("Skip this many applied changes (newest applied_at first) before listing applied_changes. Default 0. applied_next_offset gives the next page.")] int applied_offset = 0) =>
-        GetChangeWatches(postgres, server_name, state, limit, watch_id, McpResponseBudget.DefaultBytes, cancellationToken, applied_offset);
+        [Description("Skip this many applied changes (newest applied_at first) before listing applied_changes. Default 0. applied_next_offset gives the next page.")] int applied_offset = 0,
+        [Description("Skip this many watches, newest first. Default 0. After a reply cut to size budget_note gives the next one; after a reply cut by limit alone, add limit. Not used with watch_id.")] int offset = 0) =>
+        GetChangeWatches(postgres, server_name, state, limit, watch_id, McpResponseBudget.DefaultBytes, cancellationToken, applied_offset, offset: offset);
 
     /// <summary>
     /// #8901: the read behind <c>get_change_watches</c>. A <paramref name="responseByteBudget"/> holds the answer to it (see
@@ -110,7 +111,7 @@ public sealed class DarlingMcpChangeWatchTools
         Justification = "#10536: appliedOffset follows the token so the callers that pass the token by position keep binding.")]
     internal static async Task<string> GetChangeWatches(
         NpgsqlDataSource postgres, string? server_name, string? state, int limit, string? watch_id, int? responseByteBudget,
-        CancellationToken cancellationToken = default, int appliedOffset = 0, DateTime? now = null)
+        CancellationToken cancellationToken = default, int appliedOffset = 0, DateTime? now = null, int offset = 0)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -134,6 +135,11 @@ public sealed class DarlingMcpChangeWatchTools
             return McpHelpers.Refusal("applied_offset", $"applied_offset must be 0 or more, not {appliedOffset}.");
         }
 
+        if (offset < 0)
+        {
+            return McpHelpers.Refusal("offset", $"offset must be 0 or more, not {offset}.");
+        }
+
         /* #6591: a watch_id that is not a GUID cannot match a watch; it answers like an id nobody holds. */
         Guid? watchId = null;
         if (!string.IsNullOrWhiteSpace(watch_id))
@@ -146,10 +152,13 @@ public sealed class DarlingMcpChangeWatchTools
             watchId = parsed;
         }
 
+        /* A watch_id names one watch, so there is nothing to skip. */
+        var skip = watchId is null ? offset : 0;
+
         try
         {
             var store = new ChangeWatchStore(postgres, McpCommandDeadlines.ReadSeconds);
-            var watches = await store.ListAsync(resolved.ServerId, state, limit, watchId, cancellationToken);
+            var watches = await store.ListAsync(resolved.ServerId, state, limit, watchId, skip, cancellationToken);
             if (watches.Count == 0 && watchId is not null)
             {
                 return McpHelpers.Status("not_found", $"No change watch{(state is null ? "" : $" matching {state}")} with that watch_id is recorded for {resolved.DisplayName}.");
@@ -160,6 +169,11 @@ public sealed class DarlingMcpChangeWatchTools
                 ? await DarlingMcpAppliedChangesSection.ReadAsync(
                     postgres, resolved.ServerId, resolved.ServerName, appliedOffset, now ?? DateTime.UtcNow, McpCommandDeadlines.ReadSeconds, cancellationToken)
                 : null;
+
+            if (watches.Count == 0 && skip > 0)
+            {
+                return McpHelpers.Status("empty", $"No change watch{(state is null ? "" : $" matching {state}")} is left at offset {skip} for {resolved.DisplayName}.");
+            }
 
             /* Empty only when the server has no watch, no applied change, no suggested record and no plan force counted without a hash,
                and the store has no applied class to count: an applied section or suggestions read the store could not read is answered
@@ -191,14 +205,14 @@ public sealed class DarlingMcpChangeWatchTools
             if (applied is null)
             {
                 /* #8901: held to the shared response budget, whole watches only, newest first. */
-                return responseByteBudget is int budget ? FitToBudget(payload, budget) : payload.ToJsonString(McpHelpers.JsonOptions);
+                return responseByteBudget is int budget ? FitToBudget(payload, budget, skip) : payload.ToJsonString(McpHelpers.JsonOptions);
             }
 
             /* #10536: the applied keys take at most DarlingMcpAppliedChangesSection.CapBytes, cut first, and the watches keep the rest of the
                budget, whole watches only, newest first. */
             var section = DarlingMcpAppliedChangesSection.Build(applied, appliedOffset);
             var fitted = responseByteBudget is int whole
-                ? JsonNode.Parse(FitToBudget(payload, whole - Encoding.UTF8.GetByteCount(section.ToJsonString(McpHelpers.JsonOptions)) - AppliedJoinBytes))!.AsObject()
+                ? JsonNode.Parse(FitToBudget(payload, whole - Encoding.UTF8.GetByteCount(section.ToJsonString(McpHelpers.JsonOptions)) - AppliedJoinBytes, skip))!.AsObject()
                 : payload;
             foreach (var (key, value) in section.ToList())
             {
@@ -252,14 +266,15 @@ public sealed class DarlingMcpChangeWatchTools
     /// <summary>The bytes the applied keys add beyond their own object when joined to the watches' answer: a comma, and slack for the object's braces.</summary>
     private const int AppliedJoinBytes = 16;
 
-    /// <summary>The sentence <c>budget_note</c> ends with when watches were left off: how one is read in full, and how the rest are listed.</summary>
-    private const string WatchesCutRemedy = "Pass watch_id to read one watch in full, or state to list only the watches in one state.";
+    /// <summary>The sentence <c>budget_note</c> ends with when watches were left off: the offset that lists the rest, and how one is read in full.</summary>
+    private static string WatchesCutRemedy(int nextOffset) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Pass offset {nextOffset} to read the next ones, or watch_id to read one watch in full.");
 
     /// <summary>
     /// #8901: holds the answer to <paramref name="budgetBytes"/> by the rule the #8568 reads use. Whole watches are kept newest first. When the
     /// newest alone is over the budget, its <c>changes</c> are cut to the newest that fit (stored oldest first, so the last ones).
     /// </summary>
-    internal static string FitToBudget(JsonObject payload, int budgetBytes)
+    internal static string FitToBudget(JsonObject payload, int budgetBytes, int offset = 0)
     {
         if (payload["watches"] is not JsonArray watches || watches.Count == 0)
         {
@@ -283,7 +298,7 @@ public sealed class DarlingMcpChangeWatchTools
             var cutText = string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"{leftOut:#,0} of its {changes.Count:#,0} changes {CountText.WasOrWere(leftOut)} left out and the newest {CountText.Plural(keptChanges, "change")} {(keptChanges == 1 ? "is" : "are")} kept.");
             node["budget_note"] = inScope > 1
-                ? McpResponseBudget.PageCutNote(inScope, 1, "newest first", "watches", "The newest watch is over the budget by itself, so " + cutText + " " + WatchesCutRemedy)
+                ? McpResponseBudget.PageCutNote(inScope, 1, "newest first", "watches", "The newest watch is over the budget by itself, so " + cutText + " " + WatchesCutRemedy(offset + 1))
                 : string.Create(System.Globalization.CultureInfo.InvariantCulture,
                     $"TRUNCATED: this watch is over the {budgetBytes:#,0}-byte response budget by itself, so {cutText}");
             return node.ToJsonString(McpHelpers.JsonOptions);
@@ -296,7 +311,7 @@ public sealed class DarlingMcpChangeWatchTools
         if (changes.Count <= 1 || Encoding.UTF8.GetByteCount(oneWatch.ToJsonString(McpHelpers.JsonOptions)) <= budgetBytes)
         {
             var capped = McpResponseBudget.CapArray(
-                payload.DeepClone().AsObject(), "watches", "newest first", "watches", _ => WatchesCutRemedy, budgetBytes,
+                payload.DeepClone().AsObject(), "watches", "newest first", "watches", kept => WatchesCutRemedy(offset + kept), budgetBytes,
                 "budget_truncated", "budget_note", (node, kept) => node["watch_count"] = kept);
             if (changes.Count <= 1 || Encoding.UTF8.GetByteCount(capped) <= budgetBytes)
             {

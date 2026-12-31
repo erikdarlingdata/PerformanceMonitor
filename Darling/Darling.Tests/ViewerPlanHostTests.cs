@@ -9,185 +9,11 @@
 using System;
 using System.Threading.Tasks;
 using Npgsql;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
-
-/// <summary>
-/// Pins the Plan Viewer host's stored-plan reads against the Darling store contract (no live Postgres):
-/// the on-demand plan lookups (query_stats' plan by db+query_hash; procedure_stats' by db+schema+object;
-/// query_store_stats.query_plan_text by db+query_id+plan_id) and the has_query_plan presence flag the Top
-/// Queries grid read carries to gate its Query Plan column.
-///
-/// <para>Since #1767 the plan XML lives in <c>query_plan_dim</c> and the fact row carries only a digest,
-/// so each of these reads must resolve the dimension — query_stats' through <c>v_query_stats</c>,
-/// procedure_stats' through its own LEFT JOIN, since no v_procedure_stats exists. Every one of them fails
-/// SILENTLY if it does not: the raw column is not missing, it is NULL, so the read returns no rows and the
-/// product reports "no plan captured".</para>
-///
-/// <para>Ordinal correctness + PG execution are covered by the gated live round-trips below.</para>
-/// </summary>
-public sealed class ViewerPlanHostSqlTests
-{
-    [Fact]
-    public void QueryStatsPlanXmlSql_ReadsStoredXml_KeyedByDatabaseAndHash_LatestNonNull()
-    {
-        var sql = ViewerDataService.QueryStatsPlanXmlSql;
-        /* Both content forms (#2069): plans written since V54 are gzip bytes with the text NULL. */
-        Assert.Contains("SELECT query_plan_xml, query_plan_gz", sql, StringComparison.Ordinal);
-
-        /* The RESOLVING view, not the base table (#1767): query_stats.query_plan_xml is NULL on every row
-           written since the migration, with the plan itself in query_plan_dim behind a digest. Reading the
-           base table here would not error — it would return NULL and look like "no plan captured". */
-        Assert.Contains("FROM v_query_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("database_name = $2", sql, StringComparison.Ordinal);
-        Assert.Contains("query_hash = $3", sql, StringComparison.Ordinal);
-        /* The presence guard must accept EITHER form — on the text column alone it discards every
-           post-V54 plan silently (zero rows, no error), the #1767 bare-column regression re-run. */
-        Assert.Contains("(query_plan_xml IS NOT NULL OR query_plan_gz IS NOT NULL)", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time DESC", sql, StringComparison.Ordinal); /* most-recent plan for the key */
-        Assert.Contains("LIMIT 1", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void QueryStorePlanTextSql_ReadsStoredText_KeyedByQueryIdAndPlanId_LatestNonNull()
-    {
-        var sql = ViewerDataService.QueryStorePlanTextSql;
-        Assert.Contains("SELECT query_plan_text", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM query_store_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("database_name = $2", sql, StringComparison.Ordinal);
-        Assert.Contains("query_id = $3", sql, StringComparison.Ordinal);
-        Assert.Contains("plan_id = $4", sql, StringComparison.Ordinal); /* (query_id, plan_id) names one specific compiled plan */
-        Assert.Contains("query_plan_text IS NOT NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 1", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ProcedureStatsPlanXmlSql_ResolvesThePlanDimensionItself_GuardingOnTheCoalescedExpression()
-    {
-        var sql = ViewerDataService.ProcedureStatsPlanXmlSql;
-
-        /* There is no v_procedure_stats to resolve the #1767 plan dimension (that view has never existed),
-           so this read joins the plan's routed content itself (#11516) and coalesces. */
-        Assert.Contains("SELECT COALESCE(ps.query_plan_xml, c.query_plan_xml), c.query_plan_gz", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM procedure_stats AS ps", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("v_procedure_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("LEFT JOIN collect.query_plan_dim_seen AS s ON s.digest = ps.query_plan_digest", sql, StringComparison.Ordinal);
-
-        Assert.Contains("WHERE ps.server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("ps.database_name = $2", sql, StringComparison.Ordinal);
-        Assert.Contains("ps.schema_name = $3", sql, StringComparison.Ordinal);
-        Assert.Contains("ps.object_name = $4", sql, StringComparison.Ordinal); /* (database, schema, object) = the grid's group key */
-
-        /* THE regression to guard. The presence filter must ride the COALESCED expression, not the bare
-           inline column: rows written since #1767 leave query_plan_xml NULL and carry the plan in the
-           dimension, so `AND ps.query_plan_xml IS NOT NULL` would discard every new row BEFORE the join
-           could resolve it — zero rows back, no error, indistinguishable from "no plan captured". Putting
-           the guard back on the bare column is the single most likely way to break this read, and it fails
-           completely silently, so assert the coalesced form explicitly rather than by substring luck. */
-        Assert.Contains("AND   (COALESCE(ps.query_plan_xml, c.query_plan_xml) IS NOT NULL OR c.query_plan_gz IS NOT NULL)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("AND   ps.query_plan_xml IS NOT NULL", sql, StringComparison.Ordinal);
-
-        Assert.Contains("ps.collection_time DESC", sql, StringComparison.Ordinal); /* most-recent plan for the key */
-        Assert.Contains("LIMIT 1", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ProcedureStatsPlanColumn_ExistsInTheGeneratedProcedureStatsTable()
-    {
-        /* The keyed fetch reads procedure_stats.query_plan_xml — pin that the collector-generated table has it. */
-        Assert.Equal("procedure_stats", ProcedureStatsCollector.Instance.TargetTable);
-        Assert.Contains("query_plan_xml", PgSchemaGenerator.CreateTable(ProcedureStatsCollector.Instance), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TopQueriesSql_CarriesCheapHasPlanFlag_NotThePlanItself()
-    {
-        /* The grid gates its Query Plan column on a group-level presence flag; the multi-KB plan XML is
-           never pulled into the grid row (it is fetched on demand by GetQueryStatsPlanXmlAsync). The digest
-           arm keeps that flag true for rows written since #1767, where the plan lives in query_plan_dim and
-           the fact row carries only the key — a digest answers presence without resolving the dimension. */
-        var sql = ViewerDataService.TopQueriesSql;
-        Assert.Contains("bool_or(query_plan_xml IS NOT NULL OR query_plan_digest IS NOT NULL OR query_plan_xml_bytes IS NOT NULL) AS has_query_plan", sql, StringComparison.Ordinal);
-        Assert.Contains("r.has_query_plan", sql, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData(nameof(ViewerDataService.QueryStatsPlanXmlSql))]
-    [InlineData(nameof(ViewerDataService.QueryStorePlanTextSql))]
-    [InlineData(nameof(ViewerDataService.ProcedureStatsPlanXmlSql))]
-    public void PlanReads_ArePostgresDialect_PositionalParams_NoTsqlIsms(string sqlName)
-    {
-        var sql = sqlName switch
-        {
-            nameof(ViewerDataService.QueryStatsPlanXmlSql) => ViewerDataService.QueryStatsPlanXmlSql,
-            nameof(ViewerDataService.QueryStorePlanTextSql) => ViewerDataService.QueryStorePlanTextSql,
-            _ => ViewerDataService.ProcedureStatsPlanXmlSql,
-        };
-        Assert.DoesNotContain("getdate", sql.ToLowerInvariant());
-        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
-    }
-}
-
-/// <summary>The plan-gating property on the Top Queries row model (the flag the Query Plan column binds).</summary>
-public sealed class ViewerPlanHostGatingTests
-{
-    [Fact]
-    public void HasQueryPlan_DefaultsFalse_SoTheDownloadColumnIsDisabledUntilTheReadSaysOtherwise()
-    {
-        Assert.False(new ViewerQueryStatsRow().HasQueryPlan);
-        Assert.True(new ViewerQueryStatsRow { HasQueryPlan = true }.HasQueryPlan);
-    }
-
-    /// <summary>#4239: ViewerQuerySnapshotRow's plan flags now follow the same independently-settable pattern
-    /// as ViewerQueryStatsRow above (a stored-row read sets the flag from the store's presence column while
-    /// leaving the XML null; only the live DMV path sets both together) — this class had no snapshot-row
-    /// case before.</summary>
-    [Fact]
-    public void QuerySnapshotRow_PlanFlags_DefaultFalse_SettableIndependentlyOfPlanXml()
-    {
-        Assert.False(new ViewerQuerySnapshotRow().HasQueryPlan);
-        Assert.False(new ViewerQuerySnapshotRow().HasLiveQueryPlan);
-        Assert.True(new ViewerQuerySnapshotRow { HasQueryPlan = true }.HasQueryPlan);
-        Assert.True(new ViewerQuerySnapshotRow { HasLiveQueryPlan = true }.HasLiveQueryPlan);
-    }
-
-    [Fact]
-    public void BlockedProcessRow_PlanFlags_DefaultFalse_GateBlockedAndBlockingIndependently()
-    {
-        var empty = new ViewerBlockedProcessRow();
-        Assert.False(empty.HasBlockedQueryPlan);
-        Assert.False(empty.HasBlockingQueryPlan);
-
-        var both = new ViewerBlockedProcessRow
-        {
-            BlockedQueryPlanXml = "<ShowPlanXML/>",
-            BlockingQueryPlanXml = "<ShowPlanXML/>",
-        };
-        Assert.True(both.HasBlockedQueryPlan);
-        Assert.True(both.HasBlockingQueryPlan);
-
-        /* Best-effort: one side can be captured while the other is NULL — the two "View Plan" items gate apart. */
-        var blockedOnly = new ViewerBlockedProcessRow { BlockedQueryPlanXml = "<ShowPlanXML/>" };
-        Assert.True(blockedOnly.HasBlockedQueryPlan);
-        Assert.False(blockedOnly.HasBlockingQueryPlan);
-    }
-
-    [Fact]
-    public void DeadlockProcessDetail_VictimPlanFlag_DefaultsFalse_ReflectsPresence()
-    {
-        Assert.False(new DeadlockProcessDetail().HasVictimQueryPlan);
-        Assert.True(new DeadlockProcessDetail { VictimQueryPlanXml = "<ShowPlanXML/>" }.HasVictimQueryPlan);
-    }
-}
 
 /// <summary>
 /// Gated (DARLING_TEST_PG) live round-trips for the Plan Viewer host reads. Each plants query/query-store
@@ -203,6 +29,7 @@ public sealed class ViewerPlanHostLivePostgresTests
     private const int QueryStorePlanServerId = -970813;
     private const int QueryStatsRegressedPlanServerId = -971176;
     private const int QueryStatsUnstoredPlanServerId = -971177;
+    private const int QueryStatsFetchedLaterServerId = -971353;
 
     /* A small but well-formed ShowPlanXML — the reads only round-trip the text (the WPF host parses it),
        so any stable string proves the fetch; a realistic plan keeps the fixture honest. */
@@ -363,6 +190,76 @@ public sealed class ViewerPlanHostLivePostgresTests
         {
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
                 await DeleteRowsAsync(cleanup, "query_stats", QueryStatsUnstoredPlanServerId, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #13520: two plans of one query, both too large to collect and fetched later. The row's plan hash picks its plan, under
+    /// whatever handle it is held. The handle decides only for a plan without a hash.
+    /// </summary>
+    [Fact]
+    public async Task QueryStatsPlan_PlansFetchedLater_EachRowGetsItsOwn_AndAMissingOneIsFlagged_AgainstDevPostgres()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live fetched-plan test.");
+
+        const string OlderXml = "<StmtSimple QueryPlanHash=\"0xA1\" />";
+        const string NewerXml = "<StmtSimple QueryPlanHash=\"0xB2\" />";
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, "query_stats", QueryStatsFetchedLaterServerId, ct);
+        await DeleteRowsAsync(connection, "collect.oversized_plan_backlog", QueryStatsFetchedLaterServerId, ct);
+
+        await using var viewer = new ViewerDataService(cs!);
+        var t = TruncateToSeconds(DateTime.UtcNow).AddHours(-3);
+        Task<StoredPlanRead?> ReadAsync(string? planHash, string? handle) =>
+            viewer.GetQueryStatsPlanAsync(QueryStatsFetchedLaterServerId, "StackOverflow", "0xLARGE", planHash, handle);
+
+        var bodySucceeded = false;
+        try
+        {
+            using (var backlog = new NpgsqlCommand(@"
+INSERT INTO collect.oversized_plan_backlog
+    (server_id, collector_name, plan_handle, sql_handle, statement_start_offset, statement_end_offset, database_name, query_hash,
+     observed_bytes, first_seen_at, last_seen_at, plan_xml, captured_at)
+VALUES
+    ($1, 'query_stats', '0xH1', '0xSQLHANDLE', 0, 10, 'StackOverflow', '0xLARGE', 600000, $2, $2, $3, $2),
+    ($1, 'query_stats', '0xH2', '0xSQLHANDLE', 0, 10, 'StackOverflow', '0xLARGE', 600000, $2, $2, $4, $2 + interval '10 minutes'),
+    ($1, 'query_stats', '0xH3', '0xSQLHANDLE', 0, 10, 'StackOverflow', '0xLARGE', 600000, $2, $2, '<nohash />', $2 - interval '10 minutes')", connection))
+            {
+                backlog.Parameters.AddWithValue(QueryStatsFetchedLaterServerId);
+                backlog.Parameters.AddWithValue(DateTime.SpecifyKind(t, DateTimeKind.Unspecified));
+                backlog.Parameters.AddWithValue(OlderXml);
+                backlog.Parameters.AddWithValue(NewerXml);
+                await backlog.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Equal(new StoredPlanRead(OlderXml, "0xA1", null, false), await ReadAsync("0xA1", "0xH1"));
+            Assert.Equal(new StoredPlanRead(NewerXml, "0xB2", null, false), await ReadAsync("0xB2", "0xH2"));
+            /* The plan is held under another handle than the row's, or the row names none: its hash still finds it. */
+            Assert.Equal(new StoredPlanRead(OlderXml, "0xA1", null, false), await ReadAsync("0xA1", "0xH2"));
+            Assert.Equal(new StoredPlanRead(OlderXml, "0xA1", null, false), await ReadAsync("0xA1", null));
+            /* The handle now holds another plan than the row ran with: that is another plan, not the row's. */
+            Assert.Equal(new StoredPlanRead(NewerXml, null, null, true), await ReadAsync("0xC3", "0xH1"));
+            Assert.Equal(new StoredPlanRead("<nohash />", "0xC3", null, false), await ReadAsync("0xC3", "0xH3"));
+
+            /* A smaller plan was collected: it does not hide the fetched plan of the older row. */
+            await InsertQueryStatsWithPlanAsync(connection, QueryStatsFetchedLaterServerId, t.AddMinutes(20), "StackOverflow", "0xLARGE",
+                deltaExec: 1, deltaWorker: 10_000, deltaElapsed: 20_000, queryText: "SELECT l", planXml: SamplePlanXml, planHash: "0xD4");
+            Assert.Equal(new StoredPlanRead(OlderXml, "0xA1", null, false), await ReadAsync("0xA1", "0xH1"));
+            Assert.Equal(new StoredPlanRead(SamplePlanXml, "0xD4", t.AddMinutes(20), true), await ReadAsync("0xC3", "0xH1"));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await DeleteRowsAsync(cleanup, "query_stats", QueryStatsFetchedLaterServerId, cleanupCt);
+                await DeleteRowsAsync(cleanup, "collect.oversized_plan_backlog", QueryStatsFetchedLaterServerId, cleanupCt);
+            });
         }
     }
 

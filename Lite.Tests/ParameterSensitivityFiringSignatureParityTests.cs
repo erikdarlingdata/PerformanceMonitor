@@ -17,10 +17,7 @@ using Xunit;
 namespace Lite.Tests;
 
 /// <summary>
-/// Lite's half of the cross-SKU parity guard for the PARAMETER_SENSITIVITY firing signature. The exact
-/// counterpart of <c>Darling.Tests.ParameterSensitivityFiringSignatureParityTests</c>, deliberately built
-/// to the same shape so the two apps are guarded the same way rather than one being guarded and the other
-/// trusted.
+/// Lite's guard for the PARAMETER_SENSITIVITY firing signature.
 ///
 /// <para><b>The signature.</b> Three floors and a ratio, applied as one contiguous predicate block:
 /// <c>min_worker_time &gt;= 10000</c>, <c>max_worker_time &gt;= 250000</c>,
@@ -32,15 +29,6 @@ namespace Lite.Tests;
 /// <c>psp_signature</c> CTE's own comment states why they must agree: reusing the detector's thresholds is
 /// what keeps the co-fired flag honest, so a query flagged there IS one the detector counts when it fires
 /// and never a looser lookalike.</para>
-///
-/// <para><b>Why the pair, and not one scan.</b> Darling's twin does the cross-STORE comparison, because
-/// <c>build.yml</c>'s <c>darling</c> path filter covers every Lite <c>.cs</c> file as well as the whole
-/// Darling tree, so it runs on an edit to either analysis tree. This file owns Lite's own census and
-/// meta-pins Darling's declared numbers, and the <c>lite</c> filter covers Darling's test tree — so an
-/// edit that weakens Darling's guard runs this one. Raising a count or retuning a floor in one guard
-/// without the other fails: <see cref="DarlingsTwinGuard_PinsTheSameCanonicalSignature_SoNeitherSideCanFallBehind"/>
-/// reads Darling's guard as source and compares the two declarations, because #2830 raised one side's total
-/// alone and dev went green on it.</para>
 ///
 /// <para><b>Read from source, not from a constant.</b> Lite's analysis SQL is inline
 /// <c>cmd.CommandText</c> where Darling's is a named constant reachable through <c>PgFactCollector.AllSql</c>
@@ -62,8 +50,7 @@ public sealed class ParameterSensitivityFiringSignatureParityTests
 {
     /// <summary>
     /// The firing signature, normalized: runs of whitespace collapsed to single spaces and the positional
-    /// bind erased to <c>$?</c>. Byte-identical to the literal Darling's twin declares, and the meta-pin
-    /// below compares the two.
+    /// bind erased to <c>$?</c>.
     /// </summary>
     internal const string CanonicalFiringSignature =
         "AND min_worker_time >= 10000 " +
@@ -73,9 +60,7 @@ public sealed class ParameterSensitivityFiringSignatureParityTests
         "AND max_worker_time::DOUBLE PRECISION / NULLIF(min_worker_time, 0) >= 10";
 
     /// <summary>
-    /// Copies of the signature in Lite's analysis tree. Darling's twin declares this same number as its
-    /// <c>LiteSignatureCopies</c> and the meta-pin below reads it back, so neither side can be raised
-    /// alone.
+    /// Copies of the signature in Lite's analysis tree.
     /// </summary>
     internal const int ExpectedSignatureCopies = 3;
 

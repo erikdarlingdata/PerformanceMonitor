@@ -93,7 +93,7 @@ internal static class DarlingServerResolver
     /// the DarlingAlertReadAdapter pattern). ORDER BY keeps the listing deterministic.
     /// </summary>
     public const string LoadEnabledServersSql = @"
-SELECT server_id, server_name, display_name
+SELECT server_id, server_name, display_name, created_date
 FROM servers
 WHERE is_enabled
 ORDER BY server_name";
@@ -136,7 +136,7 @@ ORDER BY server_name";
         if (answer.error is null)
         {
             /* #5097: the slow-read record names the server a read resolved; one site covers every server-scoped tool. */
-            ReadScope.NoteServer(answer.resolved.ServerId);
+            ReadScope.NoteServer(answer.resolved.ServerId, servers.Find(s => s.ServerId == answer.resolved.ServerId)?.AddedUtc);
             DarlingWebFailureLog.NoteResolvedServer(answer.resolved.ServerName);
         }
 
@@ -213,10 +213,10 @@ ORDER BY server_name";
     }
 
     /// <summary>
-    /// The name an answer shows for a server (#6179): the display name when exactly one enabled registry row carries it, otherwise the connection key.
+    /// The name an answer shows for a server (#6179): the display name when a read with that name reaches this same server (<see cref="ServerNameMatcher"/> decides), otherwise the connection key.
     /// Two registrations can share a display name (a blank name falls back to the host, so two Azure SQL Database entries on one logical server both read as the host),
     /// and the key names exactly one of them, so a caller who passes the answer's <c>server</c> back as <c>server_name</c> reaches that server rather than the
-    /// "matches N monitored servers" refusal. A row with no display name shows its key.
+    /// "matches N monitored servers" refusal. A row with no display name, or with the reserved fleet name as its display name, shows its key.
     /// </summary>
     internal static string AnswerNameOf(IReadOnlyList<RegisteredServer> servers, RegisteredServer? row)
     {
@@ -225,23 +225,15 @@ ORDER BY server_name";
             return string.Empty;
         }
 
-        if (string.IsNullOrWhiteSpace(row.DisplayName))
+        /* The Collection Log read takes the reserved fleet name before it looks at the registry. */
+        if (string.IsNullOrWhiteSpace(row.DisplayName) || IsFleetSentinelName(row.DisplayName))
         {
             return row.ServerName;
         }
 
         var display = row.DisplayName!;
-        var holders = 0;
-        foreach (var s in servers)
-        {
-            if (string.Equals(s.DisplayName?.Trim(), display.Trim(), StringComparison.OrdinalIgnoreCase)
-                || (string.IsNullOrWhiteSpace(s.DisplayName) && string.Equals(s.ServerName, display, StringComparison.OrdinalIgnoreCase)))
-            {
-                holders++;
-            }
-        }
-
-        return holders == 1 ? display : row.ServerName;
+        var match = ServerNameMatcher.Match(servers, display, storageNameIgnoresCase: true, nameClash: NameClash.StoredNameWins);
+        return match.Candidates.Count == 1 && match.Candidates[0].ServerId == row.ServerId ? display : row.ServerName;
     }
 
     /// <summary>
@@ -509,7 +501,8 @@ ORDER BY server_name";
             servers.Add(new RegisteredServer(
                 reader.GetInt32(0),
                 reader.GetString(1),
-                reader.IsDBNull(2) ? null : reader.GetString(2)));
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.IsDBNull(3) ? null : DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc)));
         }
 
         return servers;

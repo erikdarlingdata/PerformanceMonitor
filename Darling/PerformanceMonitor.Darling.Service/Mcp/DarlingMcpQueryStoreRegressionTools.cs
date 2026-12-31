@@ -457,9 +457,8 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         if (!hasBaseline && !hasRecent)
         {
             /* #10212: the window holds no measured answer, so the collector's newest run speaks first: a named skip (Query Store off, a refused
-               grant) is asked before the window notice or the healthy-empty message. A replay skips it, as it skips the healthy-empty answer
-               below, because the newest run describes the server now and not the window. Lite's twin. */
-            if (!replay && await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "query_store", cancellationToken) is { } precondition)
+               grant) is asked before the window notice or the healthy-empty message. Lite's twin. */
+            if (await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "query_store", (baselineStart, end), cancellationToken) is { } precondition)
             {
                 return precondition;
             }
@@ -473,6 +472,11 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                 /* The notice read above had no floor to report (the probe answers null for a window that ends before the data), so
                    the hints are built from the oldest row found here: effective_start is where the data starts. */
                 return McpHelpers.Status("unavailable", aged.Message, DarlingMcpWindowNotice.Build(aged.Floor, baselineStart, "query_store_stats").AsHints());
+            }
+
+            if (await DarlingServerOfflineNote.AddedAfterRangeAsync(postgres, serverId, baselineStart, end, notice.AsHints(), cancellationToken) is { } addedLater)
+            {
+                return addedLater;
             }
 
             /* #12963: no later row is kept either, but the log shows that the window's runs stored some. Arms of the interval tables that both

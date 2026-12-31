@@ -36,12 +36,19 @@ public partial class JobHistoryTab : UserControl
     /// <c>MainWindow.AlertEngine.cs</c>, beside the engine editions it resolves a server's edition from. Null offers none, so the rows
     /// alone name the servers.</summary>
     internal Func<IReadOnlyDictionary<int, string>>? OfferedServers { get; set; }
+
+    /// <summary>The configured servers' names and addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
+    internal Func<IReadOnlyDictionary<int, (string Name, string Address)>>? RegisteredServers { get; set; }
     private Func<IReadOnlyDictionary<int, ServerClock>>? _openTabClocks;
     private DataGridFilterManager<JobHistoryRow>? _filterManager;
     private readonly ScopedLoadGenerations _loads = new();
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
     private DateTime? _lastRefreshed;
+
+    /// <summary>The server (null is All Servers) whose job runs are on screen (#13501).</summary>
+    internal PerformanceMonitor.Ui.ShownServer Shown { get; } = new();
+    private bool _refreshFailed;
     private readonly DispatcherTimer _staleDataTimer;
 
     public JobHistoryTab()
@@ -126,6 +133,16 @@ public partial class JobHistoryTab : UserControl
             : ServerTimeHelper.DisplayZoneFor(mode, clock ?? ServerClock.Utc);
     }
 
+    /// <summary>The zone the notes over the grid are worded in, and the word All Servers ends them with (#13646): the zone the rows are drawn
+    /// in, which is one server's when All Servers holds the runs of one server only. No word when a server is picked.</summary>
+    internal static (TimeZoneInfo Zone, string? Word) NoteZone(
+        int? serverId, TimeDisplayMode mode, IReadOnlyCollection<JobHistoryRow> rows, IReadOnlyDictionary<int, ServerClock> readClocks)
+    {
+        var one = MultiServerTime.ServerOf(serverId, rows.Select(r => r.ServerId).ToList());
+        return (JobHistoryZone(one, mode, readClocks, null),
+            serverId is null ? MultiServerTime.ZoneWord(MultiServerTime.EffectiveMode(mode, one is null)) : null);
+    }
+
     private TimeZoneInfo PickerZone()
     {
         /* The open tabs' clocks are only asked for when the last read has none for this server (they are UI objects). */
@@ -137,7 +154,7 @@ public partial class JobHistoryTab : UserControl
     /// Puts one load's rows on the grid. Synchronous on purpose: <see cref="JobHistoryLoadSteps.BindWhenCurrentAsync{T}"/> runs it
     /// straight after the last supersede check, with nothing awaited between (#5703).
     /// </summary>
-    private void BindRows(List<JobHistoryRow> all, IReadOnlyDictionary<int, ServerClock> readClocks)
+    internal void BindRows(List<JobHistoryRow> all, IReadOnlyDictionary<int, ServerClock> readClocks)
     {
         foreach (var (id, readClock) in readClocks)
         {
@@ -178,7 +195,7 @@ public partial class JobHistoryTab : UserControl
             JobHistoryDataGrid.ItemsSource = all;
     }
 
-    private async System.Threading.Tasks.Task LoadJobsAsync()
+    internal async System.Threading.Tasks.Task LoadJobsAsync()
     {
         if (_dataService == null) return;
 
@@ -189,9 +206,10 @@ public partial class JobHistoryTab : UserControl
         NoJobsMessage.Visibility = Visibility.Collapsed;
         LoadingMessage.Visibility = Visibility.Visible;
 
+        int? serverId = GetSelectedServerId();
+        var bound = false;
         try
         {
-            int? serverId = GetSelectedServerId();
 
             /* #4966: the window's start is worked out ONCE, and the read and the data-start probe both take that instant: the note is
                worded against the window the rows were read over. The open tabs' clocks are taken here, on the UI thread (they are
@@ -238,19 +256,29 @@ public partial class JobHistoryTab : UserControl
                this method, the collapse sits behind this load's own supersession check. */
             if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
             LoadingMessage.Visibility = Visibility.Collapsed;
+            bound = true;
+            Shown.Read(serverId);
+            _refreshFailed = false;
 
             var choicesApplied = ApplyKnownCategoriesAsync(categoriesTask, choicesKey, gen, all);
 
             var displayCount = JobHistoryDataGrid.ItemsSource is ICollection<JobHistoryRow> coll ? coll.Count : all.Count;
             /* #12948: one server's empty range is worded once its verdict is there, not called quiet first. */
-            NoJobsMessage.Text = all.Count == 0 && serverId is not null ? "" : NoJobsText;
+            var filtered = statusFilter is not null || categoryFilter is not null;
+            _lastReadRowCount = all.Count;
+            _sharedCompleteFromUtc = serverId is null
+                ? JobHistoryCap.SharedCompleteFrom(all.Select(r => (r.ServerId, r.RunDateTimeUtc)), RowCap)
+                : null;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, all.Count == 0 && serverId is not null ? "" : JobHistoryFilterChoices.NoRunsText(filtered || all.Count > 0));
             NoJobsMessage.Visibility = displayCount == 0 ? Visibility.Visible : Visibility.Collapsed;
             RunTimeHeaderText.Text = TimeColumnTitle.For("Run Time", ServerTimeHelper.CurrentDisplayMode, all.Any(r => r.MixedServers)); // D5: the column names its clock
             DataGridHeaderFit.Apply(JobHistoryDataGrid); // #6136: the longer title widens its column
 
             /* The cap applies to the read (all.Count), not the column-filtered display count: a column filter narrowing the
                grid must not make the "newest 2,000" label disappear when the underlying read still hit the cap. */
-            JobCountIndicator.Text = JobHistoryCap.CountText(displayCount, all.Count, RowCap);
+            JobCountIndicator.Text = _sharedCompleteFromUtc is null
+                ? JobHistoryCap.CountText(displayCount, all.Count, RowCap)
+                : JobHistoryCap.SharedCountText(displayCount, RowCap);
             AppLogger.Debug("JobHistory", $"Loaded {displayCount} job run(s) (query returned {all.Count}, since={startUtc:O}, until={(rangeEndUtc.HasValue ? rangeEndUtc.Value.ToString("O") : "now")}, serverId={serverId?.ToString() ?? "all"})");
 
             _lastRefreshed = DateTime.UtcNow;
@@ -264,7 +292,12 @@ public partial class JobHistoryTab : UserControl
                counts the same rows. A probe that fails costs the note and never the grid. */
             var watched = await ShowDataStartNoteAsync(serverId, readClocks, startUtc, rangeEndUtc ?? nowUtc, all, gen);
             if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
-            ShowNoJobsWatched(NoJobsMessage, JobHistoryWindowTruncatedBanner, all.Count, watched);
+            ShowNoJobsWatched(NoJobsMessage, JobHistoryWindowTruncatedBanner, all.Count, watched, filtered || all.Count > 0);
+            if (_sharedCompleteFromUtc is { } completeFrom && completeFrom > startUtc)
+            {
+                var (zone, zoneWord) = NoteZone(serverId, ServerTimeHelper.CurrentDisplayMode, all, readClocks);
+                ShowSharedCutNote(JobHistoryWindowTruncatedBanner, completeFrom, zone, zoneWord);
+            }
             await RefreshPickerDataStartAsync(oldestRead, gen);
             await choicesApplied;
         }
@@ -274,18 +307,60 @@ public partial class JobHistoryTab : UserControl
             if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
 
             LoadingMessage.Visibility = Visibility.Collapsed;
+            if (!bound && ShowFailedRead(serverId)) return;
             if (NoJobsMessage.Text.Length == 0)
-                NoJobsMessage.Text = WatchVerdict.Unknown.Sentence;
+                PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, WatchVerdict.Unknown.Sentence);
         }
     }
 
-    internal const string NoJobsText = "No job runs recorded in the selected time range";
+    /// <summary>
+    /// Another server's runs, count, Agent status and note are emptied: true. This server's own stay, with a note beside the refresh time: false.
+    /// </summary>
+    private bool ShowFailedRead(int? serverId)
+    {
+        if (!Shown.MustEmpty(serverId))
+        {
+            _refreshFailed = true;
+            UpdateStaleDataIndicator();
+            return false;
+        }
+
+        /* An Agent status read of the previous server that is still running must not fill the indicator again. */
+        _loads.Claim(nameof(UpdateAgentStatusAsync));
+        BindRows([], new Dictionary<int, ServerClock>());
+        JobCountIndicator.Text = "";
+        AgentStatusIndicator.Text = "";
+        JobHistoryWindowTruncatedBanner.Text = "";
+        JobHistoryWindowTruncatedBanner.Visibility = Visibility.Collapsed;
+        _refreshFailed = false;
+        _lastRefreshed = null;
+        LastRefreshedIndicator.Text = "";
+        PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, PerformanceMonitor.Ui.ShownServer.EmptiedText);
+        NoJobsMessage.Visibility = Visibility.Visible;
+        return true;
+    }
+
+    internal static readonly string NoJobsText = JobHistoryFilterChoices.NoRunsText(false);
+
+    /// <summary>How many runs the last read returned, before the column filters.</summary>
+    private int _lastReadRowCount;
+
+    /// <summary>The time from which the cut All Servers page on screen is complete (#13514), else null.</summary>
+    private DateTime? _sharedCompleteFromUtc;
+
+    /// <summary>#13514: a cut All Servers page is not complete from its oldest row, so this replaces that banner.</summary>
+    internal static void ShowSharedCutNote(TextBlock banner, DateTime completeFromUtc, TimeZoneInfo zone, string? zoneWord)
+    {
+        var from = PerformanceMonitor.Ui.DisplayZone.Format(completeFromUtc, zone, "yyyy-MM-dd HH:mm:ss");
+        banner.Text = JobHistoryCap.SharedCutNote(zoneWord is null ? from : from + " " + zoneWord);
+        banner.Visibility = Visibility.Visible;
+    }
 
     /// <summary>An empty grid says how much of its range was watched (#12948), and the banner does not repeat it.</summary>
-    internal static void ShowNoJobsWatched(TextBlock message, TextBlock banner, int rows, WatchVerdict? watched)
+    internal static void ShowNoJobsWatched(TextBlock message, TextBlock banner, int rows, WatchVerdict? watched, bool filtered = false)
     {
         var sentence = rows == 0 ? watched?.Sentence : null;
-        message.Text = sentence ?? NoJobsText;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(message, sentence ?? JobHistoryFilterChoices.NoRunsText(filtered));
         if (sentence is not null)
         {
             banner.Visibility = Visibility.Collapsed;
@@ -294,8 +369,8 @@ public partial class JobHistoryTab : UserControl
 
     /// <summary>
     /// The grid's "Showing since" note (#4966), worded in the grid's row zone
-    /// (<see cref="JobHistoryZone(int?, TimeDisplayMode, IReadOnlyDictionary{int, ServerClock}?, IReadOnlyDictionary{int, ServerClock}?)"/>).
-    /// One server uses the read's clock (<see cref="LocalDataService.ReadJobHistoryClockAsync"/>). All Servers names "UTC" or "local"
+    /// (<see cref="NoteZone"/>).
+    /// One server uses the read's clock (<see cref="LocalDataService.ReadJobHistoryClockAsync"/>). All Servers names its clock
     /// and probes the whole set (<see cref="LocalDataService.GetJobHistoryDataStartAsync"/>). A superseded load writes nothing.
     /// </summary>
     private async System.Threading.Tasks.Task<WatchVerdict?> ShowDataStartNoteAsync(
@@ -306,15 +381,14 @@ public partial class JobHistoryTab : UserControl
         var service = _dataService;
 
         /* One clock read: for one server the note is worded on the clock the read windowed on, handed back by the read. */
-        var mode = ServerTimeHelper.CurrentDisplayMode;
-        var zone = JobHistoryZone(serverId, mode, readClocks, null);
+        var (zone, zoneWord) = NoteZone(serverId, ServerTimeHelper.CurrentDisplayMode, read, readClocks);
 
         if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return null;
 
         return await ShowJobHistoryDataStartAsync(
             JobHistoryWindowTruncatedBanner,
             () => System.Threading.Tasks.Task.Run(() => service.GetJobHistoryDataStartAsync(serverId, startUtc, endUtc)),
-            startUtc, endUtc, read, zone, zoneWord: serverId is null ? MultiServerTime.MixedZoneWord(mode) : null,
+            startUtc, endUtc, read, zone, zoneWord: zoneWord,
             superseded: () => _loads.Superseded(nameof(LoadJobsAsync), gen),
             /* #12948: one server's collector can be judged. All Servers has no one sentence for the fleet and keeps the start alone. */
             judge: serverId is not { } one ? null : () => System.Threading.Tasks.Task.Run(() =>
@@ -369,7 +443,7 @@ public partial class JobHistoryTab : UserControl
     /// <param name="endUtc">The window's end.</param>
     /// <param name="read">The runs the read returned.</param>
     /// <param name="zone">The zone the time is worded in, to the second.</param>
-    /// <param name="zoneWord">"UTC" or "local" ending the All Servers text, null for a single server.</param>
+    /// <param name="zoneWord">"UTC", "local" or "server" ending the All Servers text, null for a single server.</param>
     /// <param name="superseded">True when a newer load started, checked after the probe and before the banner is written.</param>
     /// <param name="judge">How much of the window was watched (#12948), or null for no claim.</param>
     internal static async System.Threading.Tasks.Task<WatchVerdict?> ShowJobHistoryDataStartAsync(
@@ -406,6 +480,9 @@ public partial class JobHistoryTab : UserControl
         return watched;
     }
 
+    internal static List<AgentStatusRow> MonitoredOnly(List<AgentStatusRow> statuses, IReadOnlyDictionary<int, string> monitored) =>
+        statuses.Where(s => monitored.ContainsKey(s.ServerId)).ToList();
+
     /// <summary>
     /// Populates the header Agent indicator (#1433). One server shows its Agent status and next run, all servers a running or
     /// stopped roll-up. A stopped Agent is red. A failed agent_status read just clears the indicator.
@@ -419,6 +496,12 @@ public partial class JobHistoryTab : UserControl
         try
         {
             var statuses = await System.Threading.Tasks.Task.Run(() => _dataService.GetAgentStatusAsync(serverId));
+            /* #13514: the roll-up counts only monitored servers, not the stored status of a removed or disabled one. */
+            if (serverId is null && OfferedServers?.Invoke() is { } monitored)
+            {
+                statuses = MonitoredOnly(statuses, monitored);
+            }
+
             if (_loads.Superseded(nameof(UpdateAgentStatusAsync), gen)) return;
 
             var okBrush = TryFindResource("ForegroundMutedBrush") as System.Windows.Media.Brush
@@ -440,7 +523,7 @@ public partial class JobHistoryTab : UserControl
             {
                 var s = statuses[0];
                 AgentStatusIndicator.Text = s.IsAgentProblem || s.AgentRunning
-                    ? $"Agent: {s.StatusDisplay} · Next run: {s.NextScheduledRunLocal}"
+                    ? $"Agent: {s.StatusDisplay}, next run: {s.NextScheduledRunLocal}"
                     : $"Agent: {s.StatusDisplay}";
                 AgentStatusIndicator.Foreground = s.IsAgentProblem ? alertBrush : okBrush;
             }
@@ -544,6 +627,7 @@ public partial class JobHistoryTab : UserControl
             PopulateCategoryFilter(rows);
         });
 
+    /// <summary>Brings the Server filter up to date with a read, and gives the read's rows the names it shows (#14148).</summary>
     private void PopulateServerFilter(List<JobHistoryRow> rows)
     {
         /* #5703: the choices only grow (JobHistoryFilterChoices.MergeServers): those already on offer, every configured server (a read that
@@ -551,12 +635,12 @@ public partial class JobHistoryTab : UserControl
         var offered = ServerFilterComboBox.Items
             .OfType<ComboBoxItem>()
             .Skip(1)
-            .Where(i => int.TryParse(i.Tag?.ToString(), out _) && i.Content is string)
-            .Select(i => new JobHistoryFilterChoices.ServerChoice(int.Parse(i.Tag!.ToString()!, System.Globalization.CultureInfo.InvariantCulture), (string)i.Content));
+            .Where(i => int.TryParse(i.Tag?.ToString(), out _) && (i.DataContext ?? i.Content) is string)
+            .Select(i => new JobHistoryFilterChoices.ServerChoice(int.Parse(i.Tag!.ToString()!, System.Globalization.CultureInfo.InvariantCulture), (string)(i.DataContext ?? i.Content)));
         var currentSelection = ServerFilterComboBox.SelectedIndex > 0
             ? (ServerFilterComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString()
             : null;
-        JobHistoryFilterChoices.ServerChoice? selected = GetSelectedServerId() is int selectedId && ServerFilterComboBox.SelectedItem is ComboBoxItem { Content: string selectedName }
+        JobHistoryFilterChoices.ServerChoice? selected = GetSelectedServerId() is int selectedId && ServerFilterComboBox.SelectedItem is ComboBoxItem picked && (picked.DataContext ?? picked.Content) is string selectedName
             ? new JobHistoryFilterChoices.ServerChoice(selectedId, selectedName)
             : null;
         var servers = JobHistoryFilterChoices.MergeServers(
@@ -568,19 +652,30 @@ public partial class JobHistoryTab : UserControl
             .Select(i => i.Tag?.ToString())
             .ToList();
 
+        /* The item keeps the plain name in DataContext, because the next read merges by it. */
+        var labels = JobHistoryFilterChoices.ServerLabels(servers, RegisteredServers?.Invoke());
+
+        /* A row whose own name is not the choice's name keeps its own. */
+        var labelOf = servers.Zip(labels).ToDictionary(p => p.First, p => p.Second);
+        foreach (var row in rows)
+        {
+            if (labelOf.TryGetValue(new JobHistoryFilterChoices.ServerChoice(row.ServerId, row.ServerName), out var label)) row.ServerLabel = label;
+        }
+
         var newIds = servers.Select(s => s.ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
-        if (newIds.SequenceEqual(existingIds)) return;
+        if (newIds.SequenceEqual(existingIds) && labels.SequenceEqual(ServerFilterComboBox.Items.OfType<ComboBoxItem>().Skip(1).Select(i => i.Content))) return;
 
         ServerFilterComboBox.SelectionChanged -= Filter_SelectionChanged;
 
         while (ServerFilterComboBox.Items.Count > 1)
             ServerFilterComboBox.Items.RemoveAt(1);
 
-        foreach (var (serverId, serverName) in servers)
+        foreach (var ((serverId, serverName), label) in servers.Zip(labels))
         {
             ServerFilterComboBox.Items.Add(new ComboBoxItem
             {
-                Content = serverName,
+                Content = label,
+                DataContext = serverName,
                 Tag = serverId.ToString(System.Globalization.CultureInfo.InvariantCulture)
             });
         }
@@ -690,12 +785,26 @@ public partial class JobHistoryTab : UserControl
         _filterPopup.IsOpen = true;
     }
 
-    private void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
+    internal void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
     {
         if (_filterPopup != null)
             _filterPopup.IsOpen = false;
 
         _filterManager?.SetFilter(e.FilterState);
+
+        /* A grid that a failed read emptied has no count, and its message says that the read failed. */
+        if (_lastRefreshed is null) return;
+
+        /* The count and the empty sentence follow the column filter. */
+        var shown = JobHistoryDataGrid.Items.Count;
+        JobCountIndicator.Text = _sharedCompleteFromUtc is null
+            ? JobHistoryCap.CountText(shown, _lastReadRowCount, RowCap)
+            : JobHistoryCap.SharedCountText(shown, RowCap);
+        if (_lastReadRowCount > 0)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, JobHistoryFilterChoices.NoRunsText(true));
+            NoJobsMessage.Visibility = shown == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private void FilterPopup_FilterCleared(object? sender, EventArgs e)
@@ -713,8 +822,14 @@ public partial class JobHistoryTab : UserControl
         UpdateStaleDataIndicator();
     }
 
-    private void UpdateStaleDataIndicator() =>
+    private void UpdateStaleDataIndicator()
+    {
         StaleDataIndicator.Update(LastRefreshedIndicator, ArchivalWarning, _lastRefreshed);
+        if (_refreshFailed)
+        {
+            LastRefreshedIndicator.Text = PerformanceMonitor.Ui.ShownServer.WithKeptNote(LastRefreshedIndicator.Text);
+        }
+    }
 
     #endregion
 

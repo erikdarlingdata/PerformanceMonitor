@@ -102,6 +102,21 @@ try {
       await draw();
       return { chips: all(main, (n) => n.className.startsWith("metric-chip") && n.textContent.startsWith("Database state")).map((n) => n.textContent) };
     },
+    /* #13667: the hover text of each card's CPU figure */
+    masterFigures: async () => {
+      const cpu = { total_cpu_percent: 12, cpu_percent: 10, cpu_severity: "Healthy" };
+      extraCards = [
+        { ...card(10, "srv-a", false), ...cpu, master_figures: true, master_figures_line: "LINE", master_figures_note: "WHOLE" },
+        { ...card(11, "srv-b", false), ...cpu },
+      ];
+      await draw();
+      const title = (name) => {
+        const own = all(main, (n) => n.className.startsWith("server-card") && n.textContent.includes(name))[0];
+        const chip = all(own, (n) => n.className.startsWith("metric-chip") && n.textContent.startsWith("Total CPU"))[0];
+        return all(chip, (n) => n.className === "value")[0].attrs.title ?? null;
+      };
+      return { marked: title("srv-a"), plain: title("srv-b") };
+    },
     gate: async () => {
       canEdit = false;
       await draw();
@@ -154,6 +169,23 @@ try {
       await click(silenceButtons(main)[0]);
       await draw(); /* the fleet read still says silenced for a moment */
       return { before, writes: writes(), after: silenceButtons(main).map((b) => b.textContent), confirms };
+    },
+    /* #13439: a plain silence beside a digest rule and a repeating mute that is open now */
+    unsilenceRepeating: async () => {
+      extraCards = [{ ...card(10, "srv-a", true), repeating_mute_active: true }];
+      const own = { id: "own-1", server_id: 10, action: "mute", state: "active" };
+      rules = [
+        own,
+        { ...own, id: "digest", action: "digest" },
+        { ...own, id: "nightly", recur_start_time: "22:00", recur_end_time: "06:00", in_window_now: true },
+      ];
+      await draw();
+      await click(silenceButtons(main)[0]);
+      return {
+        writes: writes().map((c) => c.method + " " + c.url),
+        notice: all(main, (n) => n.attrs.role === "status").map((n) => n.textContent),
+        repeatingMarks: all(main, (n) => n.attrs["data-repeating-mute"] === "true").length,
+      };
     },
     /* the invariant: every server the page shows as silenced (the bell's test, no reason condition) loses its rule */
     unsilenceAgrees: async () => {

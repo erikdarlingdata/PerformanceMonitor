@@ -12,6 +12,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Common.QueryTags;
 using PerformanceMonitorLite.Database;
@@ -110,6 +111,10 @@ public partial class LocalDataService
         var generation = _duckDb.ArchiveViewGeneration;
         var planCacheHot = ArchiveHoldsNothingFrom(await GetArchiveSpanAsync("query_stats", "collection_time", CancellationToken.None), startUtc);
         var queryStoreHot = ArchiveHoldsNothingFrom(await GetArchiveSpanAsync("query_store_stats", "collection_time", CancellationToken.None), startUtc);
+        var perDatabaseServers = (await GetStoredEngineEditionsAsync())
+            .Where(e => e.Value == CollectorEngineCapability.AzureSqlDatabaseEngineEdition && serverIds.Contains(e.Key))
+            .Select(e => e.Key)
+            .ToList();
         using var connection = await OpenConnectionAsync();
 
         var map = new Dictionary<(int Server, string Kind, string Key), int>();
@@ -240,9 +245,9 @@ GROUP BY server_id, database_name, schema_name, object_name", 3, ObjectTag);
             {
                 var sql = collapse
                     ? $@"
-WITH {BlockingWaits.WaitsCteSql(BlockingWaits.SqlDialect.DuckDb, "rw", $@"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms, database_name,
+WITH {BlockingWaits.WaitsCteSql(BlockingWaits.SqlDialect.DuckDb, "rw", $@"SELECT server_id, /*SCOPE:ev.*/ AS session_scope, blocked_spid, blocking_spid, event_time, wait_time_ms, database_name,
        blocked_client_app, blocked_login_name, blocked_host_name, blocking_client_app, blocking_login_name, blocking_host_name
-FROM {source(where)}", new[] { "server_id" })}
+FROM {source(where)}", new[] { "server_id", "session_scope" })}
 SELECT server_id, {side}_client_app, {side}_login_name, {side}_host_name, database_name,
        CAST(COALESCE(SUM(COALESCE(wait_time_ms, 0)), 0) AS DOUBLE), COUNT(*)
 FROM rw
@@ -252,7 +257,7 @@ SELECT server_id, {side}_client_app, {side}_login_name, {side}_host_name, databa
        CAST(COALESCE(SUM(COALESCE(wait_time_ms, 0)), 0) AS DOUBLE), COUNT(*)
 FROM {source($"{where} AND {BlockingWaits.NotSelfWaitSql}")}
 GROUP BY server_id, {side}_client_app, {side}_login_name, {side}_host_name, database_name";
-                await ReadRowsAsync(connection, sql, window, r =>
+                await ReadRowsAsync(connection, ApplySessionScope(sql, perDatabaseServers), window, r =>
                 {
                     var key = CallerOf(r, 1);
                     callerKeys.Add(key);

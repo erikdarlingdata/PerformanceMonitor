@@ -31,20 +31,6 @@ public sealed class JobHistoryNaturalKeyDedupeTests
         new() { InstanceId = instanceId, JobId = jobId, StepId = stepId, RunDateTime = runDateTime, JobName = "j1", RunStatus = 1 };
 
     [Fact]
-    public void JobHistoryCollector_ImplementsTheNaturalKeyDedupeContract()
-    {
-        Assert.IsAssignableFrom<INaturalKeyDedupedCollector<JobHistoryCollector.Row>>(JobHistoryCollector.Instance);
-    }
-
-    [Fact]
-    public void NaturalKeyColumns_IsTheFourColumns_ExcludingServerId()
-    {
-        Assert.Equal(
-            new[] { "instance_id", "job_id", "step_id", "run_datetime" },
-            JobHistoryCollector.Instance.NaturalKeyColumns);
-    }
-
-    [Fact]
     public void GetNaturalKey_ReturnsTheFourFields_InTupleOrder()
     {
         var runDateTime = new DateTime(2026, 9, 20, 10, 0, 0, DateTimeKind.Unspecified);

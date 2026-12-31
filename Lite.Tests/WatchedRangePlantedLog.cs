@@ -93,12 +93,28 @@ internal static class WatchedRangePlantedLog
     private static IEnumerable<Run> Hourly(string collector, int from, int to) =>
         Enumerable.Range(to, from - to + 1).Select(h => new Run(collector, h));
 
-    /// <summary>A short range with no good run in it or just before it: the next run caught up on all of it (#12948).</summary>
-    internal static void CheckBetweenTwoRuns(WatchedRange? range)
+    /// <summary>Ranges with no good run in them, by their ends in hours before the planted end. The next run that reads back covers one however
+    /// late it came (#12948, #13645), but not when nothing was recorded until then.</summary>
+    internal static readonly IReadOnlyList<(string Collector, double From, double To, WatchKind Kind)> InsideAPause =
+    [
+        ("deadlocks", 7.7, 7.1, WatchKind.AllClear),
+        ("ssrs_execution_log", 14, 11.5, WatchKind.AllClear),
+        ("default_trace_events", 13.5, 11.5, WatchKind.AllClear),
+        ("query_snapshots", 11, 9, WatchKind.NotWatched),
+        /* A lost run after the range, one before it, and a session that restarted in the pause. */
+        ("attention", 14.95, 14.05, WatchKind.NotWatched),
+        ("cpu_utilization", 24, 22, WatchKind.NotWatched),
+        ("pg_instance_events", 24, 22, WatchKind.NotWatched),
+        /* No run was due between two daily ones, so nothing looked (#13645). */
+        ("trace_flags", 10, 9.75, WatchKind.NotWatched),
+    ];
+
+    internal static void CheckInsideAPause(string collector, WatchKind kind, WatchedRange? range)
     {
         Assert.NotNull(range);
-        Assert.Null(range.LastOkUtc);
-        Assert.True(range.Judge().IsAllClear, $"{range.Judge().Sentence} from {range}");
+        Assert.Equal(0, range.OkRuns);
+        var verdict = range.Judge();
+        Assert.True(kind == verdict.Kind, $"{collector}: expected {kind}, got {verdict.Kind}: {verdict.Sentence} from {range}");
     }
 
     internal static void Check(Func<string, int, WatchedRange?> read, DateTime end)
@@ -115,7 +131,7 @@ internal static class WatchedRangePlantedLog
             {
                 Assert.Equal(end.AddHours(-h.From), range.HoleFromUtc);
                 Assert.Equal(end.AddHours(-h.To), range.HoleToUtc);
-                Assert.Contains("The longest gap in it is", verdict.Sentence!, StringComparison.Ordinal);
+                Assert.Contains($"{WatchedRange.DefaultTime(end.AddHours(-h.From))} to {WatchedRange.DefaultTime(end.AddHours(-h.To))}", verdict.Sentence!, StringComparison.Ordinal);
             }
         }
 
@@ -125,13 +141,18 @@ internal static class WatchedRangePlantedLog
         Expect("memory_clerks", 24, WatchKind.EveryRunFailed);
         Expect("latch_stats", 24, WatchKind.EveryRunFailed);
         Expect("blocked_process_report", 24, WatchKind.EveryRunFailed);
-        Assert.Equal("The blocked process threshold is 0 on this server, so no blocked process report was raised and nothing was watched.",
-            read("blocked_process_report", 24)!.Judge().Sentence);
+        /* #13750: a range that is over tells the setting in the past. */
+        foreach (var (to, setting) in new[] { (DateTime.UtcNow, "is 0 on this server"), (DateTime.UtcNow.AddHours(-1), "was 0 in this range") })
+        {
+            Assert.Equal($"The blocked process threshold {setting}, so no blocked process report was raised and nothing was watched.",
+                (read("blocked_process_report", 24)! with { StartUtc = to.AddHours(-24), EndUtc = to }).Judge().Sentence);
+        }
+
         Assert.Contains("no run finished its read (last: at ", read("latch_stats", 24)!.Judge().Sentence!, StringComparison.Ordinal);
         Expect("memory_grant_stats", 24, WatchKind.NotWatched);
         Expect("tempdb_stats", 24, WatchKind.PartlyWatched, 3, 0);
         Expect("perfmon_stats", 24, WatchKind.AllClear);
-        Expect("trace_flags", 4, WatchKind.AllClear);
+        Expect("trace_flags", 4, WatchKind.NotWatched);
         Expect("job_history", 24, WatchKind.PartlyWatched, 24, 0, (15, 8));
         Expect("system_health_events", 24, WatchKind.AllClear, 24, 0);
         Expect("deadlocks", 24, WatchKind.PartlyWatched, 24, 0, (15, 8));
@@ -141,7 +162,7 @@ internal static class WatchedRangePlantedLog
         Expect("cpu_utilization", 24, WatchKind.PartlyWatched, 20, 0);
         Expect("query_store", 24, WatchKind.PartlyWatched, 20, 0);
         Expect("memory_pressure_events", 24, WatchKind.PartlyWatched, 24, 0);
-        Assert.EndsWith(" The longest gap in it is 12 to 6.",
+        Assert.Contains(" 12 to 6",
             read("memory_pressure_events", 24)!.Judge(t => $"{(end - t).TotalHours:0}").Sentence, StringComparison.Ordinal);
         Expect("pg_instance_events", 24, WatchKind.PartlyWatched, 20, 0);
         Expect("pg_wait_insights", 24, WatchKind.PartlyWatched, 24, 8);

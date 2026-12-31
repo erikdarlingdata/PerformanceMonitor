@@ -13,6 +13,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage.FinOps;
@@ -27,7 +28,7 @@ public sealed partial class DarlingMcpFinOpsTools
         "storage_growth: database sizes, growth, fastest-growing tables.";
 
     internal const string StorageGrowthViewGuide =
-        "storage_growth answers one level at a time, picked by parameters, beside server, view, level and hours_back; hours_back sets the objects window: 24 (the default) means 30 days, otherwise a whole number of days from 7 to 90 (168 to 2160 hours) is the window; any other value is refused, and the databases level ignores it (its past sizes are fixed at 7 and 30 days). The window is window_days; growth is over it and the daily rate is that growth divided by window_days, so it is understated when the store holds less history than the window. A window over 30 days returns at most 12 objects (truncated says so), so 90 days of cells fit the 32 KB answer. No database_name: level databases, the section databases (status, message, database_count, truncated, rows) with up to 50 rows (limit sets the count here: 1 to 500, the default 10 meaning 50), ordered by growth_30d_mb descending (null last), then growth_7d_mb descending (null last), then database_name; database_count is the count before the cap. Rows are database_name, current_size_mb, size_7d_ago_mb, size_30d_ago_mb, growth_7d_mb, growth_30d_mb, daily_growth_rate_mb (2 places), growth_pct_30d (1 place), has_sibling_row, has_log_service_file and note (the desktop's note text, null when none); the past sizes, growth, rate and percent are null when the database has no snapshot at that age, never 0. database_name: level objects, the section database (status, message, row: that database's row, or status empty when it is not in the latest snapshot) and the section objects (status, message, window_days, object_count, truncated, days, rows). limit is the object top-N here, 1-20, default 10, and is refused above 20; the indexes level refuses any limit other than the default. Rows are in the desktop's growth order (growth over the window descending with null counted as 0, then schema.table ordinal) and carry object_name ('schema.table'), schema_name, table_name, reserved_mb, used_mb (1 place), total_rows, index_count, growth_mb (1 place; a table created in the window counts its whole size; null when the database has one snapshot only or the table's size is unknown), growth_pct (1 place), daily_growth_rate_mb (2 places) and cells. days lists each UTC day with a sample, ascending, as yyyy-MM-ddTHH:mm:ss.fffffffZ; cells has one [mb, band] per day, aligned to days: mb is the table's reserved MB that day (1 place), band an integer 0-7 from log1p(mb) scaled across all the cells from the smallest positive mb (band 0) to the largest (band 7; every cell is band 0 when all the positive cells are equal, or there is only one); with fewer than 20 rows shown (limit below 20, or a window over 30 days (at most 12 objects)) the bands scale over the rows shown; a day with no sample or 0 MB is [null, null]. database_name plus object_name ('schema.table', exactly as a row of the objects level, from the 20 fastest growers; the key is matched ordinal and case-sensitive with no bracket handling, and when two tables give the same key, only the first is reachable): level indexes, the section database and the section indexes (status, index_count, truncated, rows) with up to 30 rows ordered by index_id then index_name; rows are database_name, schema_name, table_name, index_name, index_type_desc, index_id, reserved_mb (1 place), total_rows, user_seeks, user_scans, user_lookups, total_reads, user_updates, last_user_access_server_local, and classification (Unused, Write-only or Active). last_user_access_server_local is the monitored server's own clock, not UTC, printed yyyy-MM-ddTHH:mm:ss with no Z, null when none. object_name without database_name, or an object_name not among those objects, is refused. Each section's status is ok, empty or not_collected; the whole answer is not_collected only when every section is gated for the server's engine, and empty only when every section is empty and none is gated. Times are UTC and end in Z except last_user_access_server_local.";
+        "storage_growth answers one level at a time, picked by parameters, beside server, view, level and hours_back; hours_back sets the objects window: 24 (the default) means 30 days, otherwise a whole number of days from 7 to 90 (168 to 2160 hours) is the window; any other value is refused, and the databases level ignores it (its past sizes are fixed at 7 and 30 days). The window is window_days; an object's growth runs from growth_from, the snapshot nearest window_days before the database's newest (within 25h, else the earliest in the window), to growth_to, the newest, and its daily rate is that growth divided by the days between the two (null under half a day). growth_from is null with one snapshot only. The daily rate of get_table_index_sizes is over all stored history. A window over 30 days returns at most 12 objects (truncated says so), so 90 days of cells fit the 32 KB answer. No database_name: level databases, the section databases (status, message, captured_at, snapshot_is_old, database_count, truncated, rows) with up to 50 rows (limit sets the count here: 1 to 500, the default 10 meaning 50), ordered by growth_30d_mb descending (null last), then growth_7d_mb descending (null last), then current_size_mb descending, then database_name; database_count is the count before the cap; captured_at is the server's newest size snapshot, which every row is from, and snapshot_is_old true means it is older than the collection should leave it, so the growth is not current. Rows are database_name, current_size_mb, size_7d_ago_mb, size_30d_ago_mb, growth_7d_mb, growth_30d_mb, daily_growth_rate_mb (2 places), growth_pct_30d (1 place), has_sibling_row, has_log_service_file and note (the desktop's note text, null when none); the past sizes, growth, rate and percent are counted back from the server's newest snapshot, and null when the database is not in the snapshot nearest that mark, or none lies within 25h of it, never 0; the rate is over the 30-day span, else the 7-day one. database_name: level objects, the section database (status, message, captured_at, snapshot_is_old, row: that database's row, or status empty when it is not in the latest snapshot) and the section objects (status, message, window_days, growth_from, growth_to, object_count, truncated, days, rows). object_count is the number of tables and indexed views in the database's newest snapshot, counted before the limit, and truncated says that rows leaves some of them out. limit is the object top-N here, 1-20, default 10, and is refused above 20; the indexes level refuses any limit other than the default. Rows are in the desktop's growth order (growth over the window descending with null counted as 0, then reserved_mb descending, then schema_name and table_name) and carry object_name ('schema.table'), schema_name, table_name, reserved_mb, used_mb (1 place), total_rows, index_count, growth_mb (1 place; a table created in the window counts its whole size; null when the database has one snapshot only or the table's size is unknown), growth_pct (1 place), daily_growth_rate_mb (2 places) and cells. days lists each UTC day with a sample, ascending, as yyyy-MM-ddTHH:mm:ss.fffffffZ; cells has one [mb, band] per day, aligned to days: mb is the table's reserved MB at the day's last snapshot (1 place), band an integer 0-7 from log1p(mb) scaled across all the cells from the smallest positive mb (band 0) to the largest (band 7; every cell is band 0 when all the positive cells are equal, or there is only one); with fewer than 20 rows shown (limit below 20, or a window over 30 days (at most 12 objects)) the bands scale over the rows shown; a day without a size there, or with 0 MB, is [null, null]. database_name plus object_name ('schema.table', exactly as a row of the objects level, from the 20 fastest growers; the key is matched ordinal and case-sensitive; only a name that holds a dot or a bracket stands in brackets, as in 'dbo.[a.b]'): level indexes, the section database and the section indexes (status, index_count, truncated, rows) with up to 30 rows ordered by index_id then index_name; rows are database_name, schema_name, table_name, index_name, index_type_desc, index_id, reserved_mb (1 place), total_rows, user_seeks, user_scans, user_lookups, total_reads, user_updates, last_user_access_server_local, and classification (Unused, Write-only or Active). last_user_access_server_local is the monitored server's own clock, not UTC, printed yyyy-MM-ddTHH:mm:ss with no Z, null when none. object_name without database_name, or an object_name not among those objects, is refused. Each section's status is ok, empty or not_collected; the whole answer is not_collected only when every section is gated for the server's engine, and empty only when every section is empty and none is gated. Times are UTC and end in Z except last_user_access_server_local.";
 
     /// <summary>The database list a default call returns: a response sized to the 32 KB target. A <c>limit</c> other than the default
     /// sets the count instead (#5238), up to <see cref="MaxStorageGrowthDatabaseRows"/>.</summary>
@@ -78,12 +79,13 @@ public sealed partial class DarlingMcpFinOpsTools
     /// <summary>How many discrete bands the heatmap cells fall into.</summary>
     internal const int StorageGrowthBandCount = 8;
 
-    /// <summary>The database ordering: 30-day growth descending (null last), then 7-day growth the same way, then name, so the order is total.</summary>
+    /// <summary>The database ordering: 30-day growth descending (null last), then 7-day growth the same way, then current size, largest first, then name, so the order is total.</summary>
     internal static List<StorageGrowthDto> OrderStorageGrowthDatabases(IEnumerable<StorageGrowthDto> rows) =>
         rows.OrderBy(r => r.Growth30dMb is null)
             .ThenByDescending(r => r.Growth30dMb ?? 0m)
             .ThenBy(r => r.Growth7dMb is null)
             .ThenByDescending(r => r.Growth7dMb ?? 0m)
+            .ThenByDescending(r => r.CurrentSizeMb)
             .ThenBy(r => r.DatabaseName, StringComparer.Ordinal)
             .ToList();
 
@@ -114,8 +116,8 @@ public sealed partial class DarlingMcpFinOpsTools
         note = AzureSiblingDatabaseSize.StorageGrowthNote(r.HasLogServiceFile, r.HasSiblingRow),
     };
 
-    /// <summary>The key an object is known by: <c>schema.table</c>.</summary>
-    internal static string StorageGrowthObjectKey(ObjectSizeGrowthDto o) => $"{o.SchemaName}.{o.TableName}";
+    /// <summary>The key an object is known by (<see cref="FinOpsHeatmapBuilder.ObjectKey"/>).</summary>
+    internal static string StorageGrowthObjectKey(ObjectSizeGrowthDto o) => FinOpsHeatmapBuilder.ObjectKey(o.SchemaName, o.TableName);
 
     /// <summary>
     /// The objects in the desktop's order (<see cref="FinOpsHeatmapBuilder.RankTopGrowers"/>), cut to <paramref name="limit"/>;
@@ -196,6 +198,7 @@ public sealed partial class DarlingMcpFinOpsTools
     internal static string BuildStorageGrowthDatabasesPayload(string server, int hoursBack, List<StorageGrowthDto> databases, int rowCap = MaxStorageGrowthDatabases)
     {
         var ordered = OrderStorageGrowthDatabases(databases);
+        var first = ordered.FirstOrDefault();
         return JsonSerializer.Serialize(new
         {
             server,
@@ -206,6 +209,8 @@ public sealed partial class DarlingMcpFinOpsTools
             {
                 status = "ok",
                 message = (string?)null,
+                captured_at = first?.SnapshotTime is DateTime capturedAt ? McpHelpers.FormatEffectiveStart(capturedAt) : null,
+                snapshot_is_old = first?.SnapshotIsOld ?? false,
                 database_count = ordered.Count,
                 truncated = ordered.Count > rowCap,
                 rows = ordered.Take(rowCap).Select(StorageGrowthDatabaseRow).ToList(),
@@ -215,7 +220,8 @@ public sealed partial class DarlingMcpFinOpsTools
 
     internal static string BuildStorageGrowthObjectsPayload(
         string server, int hoursBack, object database, IReadOnlyList<ObjectSizeGrowthDto> ranked, int objectCount,
-        IEnumerable<FinOpsObjectDaySample> samples, string? objectGate, int windowDays = StorageGrowthWindowDays)
+        IEnumerable<FinOpsObjectDaySample> samples, string? objectGate, int windowDays = StorageGrowthWindowDays,
+        DateTime? growthFrom = null, DateTime? growthTo = null)
     {
         var (days, rows) = StorageGrowthObjectRows(ranked, samples);
         return JsonSerializer.Serialize(new
@@ -230,6 +236,8 @@ public sealed partial class DarlingMcpFinOpsTools
                 status = SectionStatus(objectGate, ranked.Count),
                 message = objectGate == null ? null : NotCollectedMessage(objectGate),
                 window_days = windowDays,
+                growth_from = McpHelpers.FormatEffectiveStart(growthFrom),
+                growth_to = McpHelpers.FormatEffectiveStart(growthTo),
                 object_count = objectCount,
                 truncated = objectCount > ranked.Count,
                 days,
@@ -271,6 +279,8 @@ public sealed partial class DarlingMcpFinOpsTools
         {
             status = SectionStatus(gate, row == null ? 0 : 1),
             message = gate == null ? null : NotCollectedMessage(gate),
+            captured_at = row?.SnapshotTime is DateTime capturedAt ? McpHelpers.FormatEffectiveStart(capturedAt) : null,
+            snapshot_is_old = row?.SnapshotIsOld ?? false,
             row = row == null ? null : StorageGrowthDatabaseRow(row),
         };
     }
@@ -285,7 +295,7 @@ public sealed partial class DarlingMcpFinOpsTools
 
     internal static async Task<string> ReadStorageGrowthAsync(
         NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, int hoursBack, int limit,
-        string? databaseName, string? objectName, CancellationToken ct)
+        string? databaseName, string? objectName, CancellationToken ct, ILogger? logger = null)
     {
         if (StorageGrowthWindowDaysFor(hoursBack) is not int windowDays)
             return McpHelpers.Refusal("hours_back",
@@ -302,7 +312,7 @@ public sealed partial class DarlingMcpFinOpsTools
         var now = DateTime.UtcNow;
         NoteStorageGrowthWindow(databaseName, windowDays, now);
         var timeout = McpCommandDeadlines.ReadSeconds;
-        var databases = await DarlingFinOpsStorageGrowthReader.GetStorageGrowthAsync(postgres, resolved.ServerId, now, timeout, ct);
+        var databases = await DarlingFinOpsStorageGrowthReader.GetStorageGrowthAsync(postgres, resolved.ServerId, timeout, ct);
         var dbGate = databases.Count == 0 ? await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_size_stats", ct) : null;
 
         if (databaseName == null)
@@ -315,12 +325,13 @@ public sealed partial class DarlingMcpFinOpsTools
 
         var windowStart = DateTime.SpecifyKind(now.AddDays(-windowDays), DateTimeKind.Unspecified);
         /* Always the desktop's 20: the summary read and RankTopGrowers agree except when growth is null, which happens in two cases:
-           the database has a single snapshot (every row is null and the order is by key), or a table's current size is unknown (the SQL sorts that row last,
+           the database has a single snapshot (every row is null and the order is by size), or a table's current size is unknown (the SQL sorts that row last,
            the desktop's order counts it as 0); the re-rank keeps the desktop's order in both.
            limit and object_name are applied to that re-ranked set. */
         var topN = MaxStorageGrowthObjects;
-        var (objects, samples) = await DarlingFinOpsStorageGrowthReader.GetObjectGrowthHeatmapDataAsync(
+        var heatmap = await DarlingFinOpsStorageGrowthReader.GetObjectGrowthHeatmapDataAsync(
             postgres, resolved.ServerId, databaseName, windowStart, windowDays, topN, timeout, ct);
+        var (objects, samples) = heatmap;
         var objectGate = objects.Count == 0 ? await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", ct) : null;
 
         if (dbGate != null && objectGate != null) return dbGate;
@@ -334,7 +345,7 @@ public sealed partial class DarlingMcpFinOpsTools
 
         if (objectsLevel)
         {
-            return BuildStorageGrowthObjectsPayload(resolved.DisplayName, hoursBack, database, ranked.Take(Math.Min(limit, StorageGrowthObjectCap(windowDays))).ToList(), ranked.Count, samples, objectGate, windowDays);
+            return BuildStorageGrowthObjectsPayload(resolved.DisplayName, hoursBack, database, ranked.Take(Math.Min(limit, StorageGrowthObjectCap(windowDays))).ToList(), heatmap.ObjectCount, samples, objectGate, windowDays, heatmap.GrowthFrom, heatmap.GrowthTo);
         }
 
         var match = ranked.FirstOrDefault(o => string.Equals(StorageGrowthObjectKey(o), objectName, StringComparison.Ordinal));
@@ -345,6 +356,13 @@ public sealed partial class DarlingMcpFinOpsTools
         var indexes = await DarlingFinOpsStorageGrowthReader.GetObjectIndexDetailAsync(
             postgres, resolved.ServerId, databaseName, match.SchemaName, match.TableName, timeout, ct);
         var indexGate = indexes.Count == 0 ? await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", ct) : null;
-        return BuildStorageGrowthIndexesPayload(resolved.DisplayName, hoursBack, database, indexes, indexGate);
+        /* The role only explains the counters, so its failure never costs the rows (#13879). */
+        var secondary = await ExplainingRead.OrElseAsync(
+            token => DarlingReadableSecondaryDatabases.ReadAsync(postgres, resolved.ServerId, indexes.Select(i => ((string?)i.DatabaseName, i.CollectionTime)), timeout, token),
+            SecondaryCopies.NotKnown,
+            ex => logger?.LogWarning(ex, "The readable-secondary role could not be read, so {Tool} answers that it is not known.", "get_finops storage_growth"), ct);
+        return McpHelpers.WithReadableSecondaryNote(
+            BuildStorageGrowthIndexesPayload(resolved.DisplayName, hoursBack, database, indexes, indexGate),
+            secondary.NoteFor(indexes.Select(i => i.DatabaseName)));
     }
 }

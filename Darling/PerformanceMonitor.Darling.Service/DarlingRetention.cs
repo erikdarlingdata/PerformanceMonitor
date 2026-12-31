@@ -147,6 +147,9 @@ public static partial class DarlingRetention
     /// activity stay in the store. A year covers a projection's lookahead and the checks against it, and v2 reads a saved baseline that old.</summary>
     internal const int PerfCastSavedRetentionDays = 365;
 
+    /// <summary>How long a grant change of an agent identity stays in <c>collect.agent_permission_changes</c> (#14039).</summary>
+    internal const int AgentPermissionChangeRetentionDays = 365;
+
     /// <summary>A token is dead from the earlier of its revocation and its expiry; every row dead before <c>$1</c> goes.</summary>
     internal const string PersonalTokenPurgeSql =
         "DELETE FROM config.mcp_personal_token WHERE least(coalesce(revoked_at, expires_at), expires_at) < $1";
@@ -777,6 +780,22 @@ public static partial class DarlingRetention
             {
                 tablesPurged++;
                 totalRowsDeleted += commandsDeleted.Value;
+            }
+            else
+            {
+                tablesFailed++;
+            }
+
+            /* Here and not with the captures (#14039): a server with no marked identity writes none. */
+            var agentChangesDeleted = await PurgeOneAsync(
+                postgres, "collect.agent_permission_changes",
+                TimeSlicedDeleteSql("collect.agent_permission_changes", "capture_time"),
+                utcNow.AddDays(-AgentPermissionChangeRetentionDays), logger, cancellationToken,
+                pacer: walPacer);
+            if (agentChangesDeleted is not null)
+            {
+                tablesPurged++;
+                totalRowsDeleted += agentChangesDeleted.Value;
             }
             else
             {
@@ -1863,7 +1882,7 @@ public static partial class DarlingRetention
             tablesPurged = Math.Max(0, tablesPurged - (yieldGate?.TablesNotReached ?? 0));
             var yieldNote = yieldGate?.Describe();
 
-            var summary = new PurgeSummary(tablesPurged, totalRowsDeleted, totalChunksDropped, yieldGate?.TablesLeft ?? 0);
+            var summary = new PurgeSummary(tablesPurged, totalRowsDeleted, totalChunksDropped, yieldGate?.TablesLeft ?? 0, tablesFailed);
             if (yieldGate is { StoppedOnBudget: true })
             {
                 /* The first table not reached is named when there is one, so the log says where the unreached set starts
@@ -1934,7 +1953,7 @@ public static partial class DarlingRetention
             await DarlingObservability.LogRetentionRunAsync(
                 postgres, "ERROR", totalRowsDeleted + totalChunksDropped, sw.ElapsedMilliseconds,
                 runLabel is null ? ex.Message : $"{runLabel}: {ex.Message}", logger, cancellationToken);
-            return new PurgeSummary(tablesPurged, totalRowsDeleted, totalChunksDropped);
+            return new PurgeSummary(tablesPurged, totalRowsDeleted, totalChunksDropped, Failures: tablesFailed + 1);
         }
     }
 
@@ -2274,8 +2293,9 @@ public static partial class DarlingRetention
 /// rows (<paramref name="RowsDeleted"/>) and dropped Timescale chunks (<paramref name="ChunksDropped"/>).
 /// <see cref="TotalPurged"/> is the headline number the daily and <c>purge_now</c> logs report.
 /// <paramref name="TablesLeftOnBudget"/> (#5592) counts tables that still have rows because the pass stopped on its wall budget.
+/// <paramref name="Failures"/> counts tables whose purge failed, plus one when the sweep itself broke off.
 /// </summary>
-public readonly record struct PurgeSummary(int TablesPurged, int RowsDeleted, int ChunksDropped, int TablesLeftOnBudget = 0)
+public readonly record struct PurgeSummary(int TablesPurged, int RowsDeleted, int ChunksDropped, int TablesLeftOnBudget = 0, int Failures = 0)
 {
     /// <summary>True when the pass stopped on its wall budget with tables left (#5592).</summary>
     public bool StoppedOnBudget => TablesLeftOnBudget > 0;

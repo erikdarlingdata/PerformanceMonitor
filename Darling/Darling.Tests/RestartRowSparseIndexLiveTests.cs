@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -46,6 +47,151 @@ FROM generate_series(1, 2) s, generate_series(0, 287) sl, generate_series(1, 40)
     public Task ProcedureStats_NewChunkSkipsBatchesWithNoRestartRow_AndTheRowsStayTheSame() =>
         RunAsync("procedure_stats", ProcedureStatsSeed, IntervalRollupRestartRows.ProcedureStatsRestartRowsSql);
 
+    /// <summary>#14024: a store whose procedure_stats compresses by time gets the name order and keeps its sparse entries at the first pass, the second pass
+    /// leaves the settings row alone, and the chunk compressed before it keeps its order and its rows.</summary>
+    [Fact]
+    public async Task ProcedureStatsInTimeOrder_GetsTheNameOrderOnce_AndTheOldChunkStaysReadable()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        Assert.SkipUnless(scratch.TimescaleEnabled, "TimescaleDB is not enabled on this cluster.");
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var version = await TimescaleSupport.ReadTimescaleVersionAsync(connection, null, ct);
+        Assert.SkipWhen(version is null || version < TimescaleSupport.RestartRowSparseIndexMinVersion, "The sparse_index setting needs TimescaleDB 2.27 or later.");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await ExecAsync(connection, "ALTER TABLE collect.procedure_stats SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id', "
+            + $"timescaledb.compress_orderby = 'collection_time DESC', timescaledb.sparse_index = '{TimescaleSupport.ProcedureStatsSparseIndex}')", ct);
+        await ExecAsync(connection, ProcedureStatsSeed, ct, 1L, DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-5), DateTimeKind.Unspecified), true);
+        var chunk = (await ChunksAsync(connection, "procedure_stats", ct))[0].Qualified;
+        await ExecAsync(connection, $"SELECT compress_chunk('{chunk}')", ct);
+        const string rowHash = "SELECT count(*) || ':' || md5(string_agg(t::text, '|' ORDER BY t.collection_id)) FROM collect.procedure_stats AS t";
+        var rows = await TextAsync(connection, rowHash, ct);
+        var oldChunk = await TextAsync(connection, SettingsSql, ct, chunk);
+
+        await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
+
+        var settings = await TextAsync(connection, SettingsSql, ct, "collect.procedure_stats");
+        Assert.Contains("{object_name,collection_time}", settings, StringComparison.Ordinal);
+        Assert.Contains("minmax:\"sample_interval_seconds\"", await EntriesAsync(connection, "collect.procedure_stats", ct));
+        Assert.Contains("bloom:\"database_name\"", await EntriesAsync(connection, "collect.procedure_stats", ct));
+
+        await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
+
+        Assert.Equal(settings, await TextAsync(connection, SettingsSql, ct, "collect.procedure_stats"));
+        Assert.Contains("{collection_time}", oldChunk, StringComparison.Ordinal);
+        Assert.Equal(oldChunk, await TextAsync(connection, SettingsSql, ct, chunk));
+        Assert.Equal(rows, await TextAsync(connection, rowHash, ct));
+    }
+
+    /// <summary>#14120: a store that has the restart-row entry gets the bloom on query_text_digest at the next pass, once. The all-servers text search
+    /// then skips the batches of a newly compressed chunk that hold none of its texts, and lists the same rows.</summary>
+    [Fact]
+    public async Task QueryStatsWithTheRestartRowEntry_GetsTheDigestBloomOnce_AndTheTextSearchSkipsBatches()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        Assert.SkipUnless(scratch.TimescaleEnabled, "TimescaleDB is not enabled on this cluster.");
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var version = await TimescaleSupport.ReadTimescaleVersionAsync(connection, null, ct);
+        Assert.SkipWhen(version is null || version < TimescaleSupport.RestartRowSparseIndexMinVersion, "The sparse_index setting needs TimescaleDB 2.27 or later.");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await ExecAsync(connection, "SELECT set_chunk_time_interval('collect.query_stats', interval '1 day')", ct);
+        await ExecAsync(connection, "ALTER TABLE collect.query_stats SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id', "
+            + "timescaledb.compress_orderby = 'query_hash, collection_time DESC', "
+            + "timescaledb.sparse_index = 'minmax(sample_interval_seconds), bloom(query_hash, collection_time)')", ct);
+        await ExecAsync(connection, "SET search_path = " + PgSchemaGenerator.SearchPath, ct);
+        await ExecAsync(connection, "INSERT INTO collect.servers (server_id, server_name) VALUES (1, 'srv1'), (2, 'srv2')", ct);
+        await ExecAsync(connection, "INSERT INTO collect.query_text_dim (digest, query_text, last_seen) SELECT sha256(('text ' || h)::bytea), 'SELECT ' || h, timezone('UTC', now()) FROM generate_series(1, 40) h", ct);
+
+        var older = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-3), DateTimeKind.Unspecified);
+        var newer = older.AddDays(1);
+        await ExecAsync(connection, QueryStatsSeed, ct, 1L, older, false);
+        await ExecAsync(connection, QueryStatsSeed, ct, 2L, newer, false);
+        await ExecAsync(connection, "UPDATE collect.query_stats SET query_text_digest = sha256(('text ' || right(query_hash, 4)::int)::bytea)", ct);
+        var chunks = await ChunksAsync(connection, "query_stats", ct);
+        Assert.Equal(2, chunks.Count);
+        var wanted = new[] { "text 7", "text 23", "absent 1", "absent 2", "absent 3" };
+        var rows = await SearchRowsAsync(connection, wanted, older, ct);
+        Assert.Equal(4, rows.Count);
+
+        await ExecAsync(connection, $"SELECT compress_chunk('{chunks[0].Qualified}')", ct);
+        await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
+        var settings = await TextAsync(connection, SettingsSql, ct, "collect.query_stats");
+        await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
+        Assert.Equal(settings, await TextAsync(connection, SettingsSql, ct, "collect.query_stats"));
+        await ExecAsync(connection, $"SELECT compress_chunk('{chunks[1].Qualified}')", ct);
+        await ExecAsync(connection, "ANALYZE collect.query_stats", ct);
+
+        using var plan = await SearchPlanAsync(connection, new[] { "absent 1", "absent 2", "absent 3" }, older, ct);
+        var olderScan = ScanOf(plan.RootElement[0].GetProperty("Plan"), chunks[0].Name);
+        var newerScan = ScanOf(plan.RootElement[0].GetProperty("Plan"), chunks[1].Name);
+        Assert.Equal(23040, olderScan.Removed);
+        Assert.InRange(newerScan.Removed, 0, 23040 / 4);
+        Assert.Equal(rows, await SearchRowsAsync(connection, wanted, older, ct));
+
+        var entries = await EntriesAsync(connection, chunks[1].Qualified, ct);
+        Assert.Contains("minmax:\"sample_interval_seconds\"", entries);
+        Assert.Contains("bloom:[\"collection_time\", \"query_hash\"]", entries);
+    }
+
+    /// <summary>The all-servers text search's sample read over the two seeded days, by the digests of <paramref name="texts"/>.</summary>
+    private static NpgsqlCommand SearchCommand(NpgsqlConnection connection, string prefix, string[] texts, DateTime from)
+    {
+        var command = new NpgsqlCommand(prefix + DarlingMcpFindQueriesByTextTools.PlanCacheAllServersProbeSql, connection) { CommandTimeout = 300 };
+        command.Parameters.AddWithValue(texts.Select(t => System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(t))).ToArray());
+        command.Parameters.AddWithValue(50);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, from);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, from.AddDays(2));
+        command.Parameters.AddWithValue(Array.Empty<int>());
+        command.Parameters.AddWithValue(Array.Empty<string>());
+        command.Parameters.AddWithValue(Array.Empty<string>());
+        return command;
+    }
+
+    private static async Task<List<string>> SearchRowsAsync(NpgsqlConnection connection, string[] texts, DateTime from, CancellationToken ct)
+    {
+        var rows = new List<string>();
+        await using var command = SearchCommand(connection, "", texts, from);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add($"{reader.GetInt32(0)}|{reader.GetString(1)}|{reader.GetString(2)}|{reader.GetDateTime(3):O}|{reader.GetString(4)}");
+        }
+
+        return rows;
+    }
+
+    private static async Task<JsonDocument> SearchPlanAsync(NpgsqlConnection connection, string[] texts, DateTime from, CancellationToken ct)
+    {
+        await using var command = SearchCommand(connection, "EXPLAIN (ANALYZE, FORMAT JSON) ", texts, from);
+        return JsonDocument.Parse((string)(await command.ExecuteScalarAsync(ct))!);
+    }
+
+    /// <summary>A relation's compression order, with the version of its settings row: any later ALTER writes a new one.</summary>
+    private const string SettingsSql =
+        "SELECT cs.orderby::text || ' xmin ' || cs.xmin::text || ' ctid ' || cs.ctid::text FROM _timescaledb_catalog.compression_settings AS cs WHERE cs.relid = $1::regclass";
+
+    private static async Task<string> TextAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params object[] parameters)
+    {
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 300 };
+        foreach (var parameter in parameters)
+        {
+            command.Parameters.AddWithValue(parameter);
+        }
+
+        return (string)(await command.ExecuteScalarAsync(ct))!;
+    }
+
     private static async Task RunAsync(string table, string seed, string armSql)
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -62,7 +208,7 @@ FROM generate_series(1, 2) s, generate_series(0, 287) sl, generate_series(1, 40)
             await PgMigrations.MigrateAsync(connection, ct);
             var version = await TimescaleSupport.ReadTimescaleVersionAsync(connection, null, ct);
             Assert.SkipWhen(version is null || version < TimescaleSupport.RestartRowSparseIndexMinVersion, "The sparse_index setting needs TimescaleDB 2.27 or later.");
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             await ExecAsync(connection, $"SELECT set_chunk_time_interval('collect.{table}', interval '1 day')", ct);
             await ExecAsync(connection, TimescaleSupport.EnableCompressionSql("collect." + table), ct);

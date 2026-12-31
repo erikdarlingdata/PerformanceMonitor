@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using System.Windows.Media;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 using PerformanceMonitor.Darling.Storage;
@@ -52,7 +53,7 @@ LIMIT 1";
 SELECT cpu_percent,
        acu_utilization_percent,
        max_configured_acu,
-       " + DarlingPgCpuUtilizationReader.HasCapacityHistoryColumn + @"
+       " + DarlingPgCpuUtilizationReader.CapacityHistoryColumns + @"
 FROM pg_cpu_utilization c
 WHERE server_id = $1
 AND   collection_time >= $2
@@ -106,8 +107,8 @@ SELECT
 FROM newest";
 
     /// <summary>
-    /// Blocking in the window with its worst wait, plus the newest blocking event ever. XE blocked-process reports are preferred, the DMV
-    /// snapshot is the caller's fallback (AWS RDS has no XE). Max wait is in ms. $1 server_id, $2 window start, $3 the
+    /// Blocking in the window with its worst wait, plus the newest blocking event ever. XE blocked-process reports, plus the DMV
+    /// snapshots of each session scope without a report (AWS RDS has no XE). Max wait is in ms. $1 server_id, $2 window start, $3 the
     /// <see cref="EventWindowFloor"/> for $2 (naive UTC). #3895: $3 bounds the partition column. The "ever" reads take no floor.
     /// </summary>
     /* #5644 W1: the two counts are WAITS (BlockingWaits.WaitsCteSql), not report rows, as the fleet tile's are.
@@ -121,22 +122,22 @@ FROM newest";
 WITH dmv_src AS (
     /* #7028: ONE scan of the snapshots, shared by the wait count and the snapshot gate (reading them once for each
        took the statement to 1.3 times the buffers of the statement before the gate). */
-    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms FROM v_dmv_blocking_snapshots
+    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_dmv_blocking_snapshots
     WHERE server_id = $1 AND collection_time >= $3
 ),"
     + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "xe_waits",
-        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms FROM v_blocked_process_reports
-    WHERE server_id = $1 AND event_time >= $2 AND collection_time >= $3") + "," + BlockingWaits.WaitsCteSql(
+        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_blocked_process_reports
+    WHERE server_id = $1 AND event_time >= $2 AND collection_time >= $3", new[] { "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "dmv_waits",
-        @"SELECT blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms FROM dmv_src
-    WHERE event_time >= $2") + ","
+        @"SELECT blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, session_scope FROM dmv_src
+    WHERE event_time >= $2", new[] { "session_scope" }) + ","
     + DailySummarySql.BlockingSnapshotGateSql("dmv_gated", "$2", null, false, "$1", "$3", "dmv_src") + @"
 SELECT
     (SELECT COUNT(*)          FROM xe_waits),
     (SELECT MAX(wait_time_ms) FROM xe_waits),
-    (SELECT COUNT(*)          FROM dmv_waits),
-    (SELECT MAX(wait_time_ms) FROM dmv_waits),
+    (SELECT COUNT(*)          FROM " + BlockingWaits.DmvWaitsWithoutXeSql("xe_waits", "dmv_waits", new[] { "session_scope" }) + @" AS u),
+    (SELECT MAX(wait_time_ms) FROM " + BlockingWaits.DmvWaitsWithoutXeSql("xe_waits", "dmv_waits", new[] { "session_scope" }) + @" AS u),
     (SELECT MAX(event_time)   FROM v_blocked_process_reports WHERE server_id = $1),
     (SELECT MAX(event_time)   FROM v_dmv_blocking_snapshots   WHERE server_id = $1),
     (SELECT CAST(ROUND(MAX(peak_snapshot_wait_ms)) AS bigint) FROM dmv_gated)";
@@ -168,10 +169,11 @@ FROM
 (
     SELECT
         collection_time,
-        deadlocks - LAG(deadlocks) OVER (PARTITION BY database_name ORDER BY collection_time) AS raw_delta
+        CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @" THEN deadlocks - LAG(deadlocks) OVER series END AS raw_delta
     FROM pg_database_stats
     WHERE server_id = $1
     AND   collection_time >= $2
+    WINDOW series AS (PARTITION BY database_name ORDER BY collection_time)
 ) AS sampled";
 
     /// <summary>
@@ -287,6 +289,7 @@ LIMIT 1";
         double? acuUtilizationPercent = null;
         double? maxConfiguredAcu = null;
         var hasCapacityHistory = false;
+        var hasHourOfHistory = false;
         double? memoryMb = null;
         double? bufferPoolMb = null;
         var blockingCount = 0;
@@ -348,6 +351,7 @@ LIMIT 1";
                 acuUtilizationPercent = reader.IsDBNull(1) ? null : Convert.ToDouble(reader.GetValue(1));
                 maxConfiguredAcu = reader.IsDBNull(2) ? null : Convert.ToDouble(reader.GetValue(2));
                 hasCapacityHistory = reader.GetBoolean(3);
+                hasHourOfHistory = reader.GetBoolean(4);
             }
         }
 
@@ -412,7 +416,7 @@ LIMIT 1";
            machine's clock by skew still counts, the same as it does in the unscoped statement. */
         var scopeEnd = nowUtc.AddDays(1);
 
-        /* Blocking count + worst wait in the last hour (XE preferred, DMV fallback — same source for both). */
+        /* Blocking count + worst wait in the last hour (reports, plus the snapshots of each session scope without one). */
         await using (var command = _dataSource.CreateCommand(ServerSummaryBlockingSql))
         {
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
@@ -424,37 +428,27 @@ LIMIT 1";
             {
                 var xeCount = reader.IsDBNull(0) ? 0 : Convert.ToInt32(reader.GetValue(0));
                 var xeMaxWait = reader.IsDBNull(1) ? 0L : Convert.ToInt64(reader.GetValue(1));
+                var dmvCount = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2));
+                var dmvMaxWait = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3));
                 peakSnapshotWaitMs = reader.IsDBNull(6) ? 0L : Convert.ToInt64(reader.GetValue(6));
                 if (separate.Count > 0)
                 {
-                    /* The XE arm without the separately monitored databases' reports; the DMV arm and the
-                       XE-then-DMV fallback below are unchanged. */
+                    /* Both sources without the rows of the separately monitored databases. */
                     try
                     {
-                        (xeCount, xeMaxWait) = await ReadScopedBlockingAsync(serverId, windowStart, scopeEnd, separate, cancellationToken);
+                        (xeCount, xeMaxWait, dmvCount, dmvMaxWait, peakSnapshotWaitMs) = await ReadScopedBlockingAsync(serverId, windowStart, scopeEnd, separate, cancellationToken);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        /* A failed scoped read leaves the unscoped XE count and wait above: a double count
+                        /* A failed scoped read leaves the unscoped counts and waits above: a double count
                            is better than a card with no blocking figure. */
                         ViewerLogger.Warn("ViewerDataService", $"Scoped blocking read failed for server {serverId}; showing unscoped counts: {ex.Message}");
                     }
                 }
-                var dmvCount = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2));
-                var dmvMaxWait = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3));
 
-                /* Lite's fallback: use XE when it has any row this window, else the DMV snapshot. Both the
-                   count and the max wait come from whichever source wins, so they never disagree. */
-                if (xeCount > 0)
-                {
-                    blockingCount = xeCount;
-                    maxBlockingWaitMs = xeMaxWait;
-                }
-                else
-                {
-                    blockingCount = dmvCount;
-                    maxBlockingWaitMs = dmvMaxWait;
-                }
+                /* The DMV figures hold only the session scopes without a report, so the counts add up. */
+                blockingCount = xeCount + dmvCount;
+                maxBlockingWaitMs = Math.Max(xeMaxWait, dmvMaxWait);
 
                 /* Newest blocking event across both sources (unbounded) → "Last: N ago" when the window is
                    clear. Stored times are naive UTC; the tick subtraction against UtcNow is a true elapsed. */
@@ -581,6 +575,7 @@ LIMIT 1";
             AcuUtilizationPercent = acuUtilizationPercent,
             MaxConfiguredAcu = maxConfiguredAcu,
             HasCapacityHistory = hasCapacityHistory,
+            HasHourOfHistory = hasHourOfHistory,
             MemoryMb = memoryMb ?? hostMemoryMb,
             BufferPoolMb = bufferPoolMb,
             GrantedMemoryMb = memoryPressureRead ? grantedMemoryMb : null,
@@ -658,14 +653,13 @@ WHERE id = 1";
     /// EXTENSION_MISSING and NEVER_RUN count as neither. The deadlocks collector's band (and the PostgreSQL arm's, #3539) comes back too,
     /// null when it left no row, because the fleet deadlock total's coverage depends on it (#3029).
     /// </summary>
-    private async Task<(int Healthy, int Warning, int Failing, int NotCollected, int NoPermission, int Total, string? DeadlockBand, string? PgDeadlockBand, string? CpuBand)> GetCollectorHealthCountsAsync(int serverId, CancellationToken cancellationToken)
+    private async Task<(int Healthy, int Warning, int Failing, int NotCollected, int NoPermission, int Total, string? DeadlockBand, string? PgDeadlockBand, string? CpuBand)> GetCollectorHealthCountsAsync(int serverId, CancellationToken cancellationToken) =>
+        CollectorHealthCounts(await GetFleetCollectionHealthByServerAsync(cancellationToken), serverId);
+
+    /// <summary>The counts of <see cref="GetCollectorHealthCountsAsync"/> from a fleet answer the caller already has. A server it leaves out has no rows.</summary>
+    private static (int Healthy, int Warning, int Failing, int NotCollected, int NoPermission, int Total, string? DeadlockBand, string? PgDeadlockBand, string? CpuBand) CollectorHealthCounts(
+        Dictionary<int, List<CollectorHealthRow>> byServer, int serverId)
     {
-        /* #4226: the fleet-wide rollup-backed read, memoized, instead of this server's OWN raw
-           CollectionHealthSql scan — the Overview loader's per-server loop now shares one store round trip
-           (or a handful, on a cold cache) instead of issuing 43. A server absent from the fleet result (never
-           collected, or disabled between the fleet read and this call) reads as no rows, same as the old
-           per-server scan finding none. */
-        var byServer = await GetFleetCollectionHealthByServerAsync(cancellationToken);
         var rows = byServer.TryGetValue(serverId, out var serverRows) ? serverRows : new List<CollectorHealthRow>();
         /* #6828: the one shared tally, so a WARNING collector is not counted healthy here and the counts match get_collection_health's rows
            and the service's fleet card for the same server. */
@@ -713,7 +707,7 @@ WHERE id = 1";
 /// adaptations (#1262): <see cref="CpuPercentForAlert"/> is always total non-idle CPU, and connection status derives from collection freshness, not a
 /// live ping (<see cref="ClassifyFreshness"/>, <see cref="ApplyFreshness"/>).
 /// </summary>
-public sealed class ServerSummaryItem
+public sealed class ServerSummaryItem : StampedItem
 {
     /// <summary>This card's own server's clock (#8645), read from the fleet's held clocks, else the viewer machine's. <see cref="LastCollectionDisplay"/>
     /// converts on it in Server Time. Null on a hand-built card, which reads on the machine's clock.</summary>
@@ -755,14 +749,17 @@ public sealed class ServerSummaryItem
     /// <summary>True when the Database state row shows: collected, and at least one database deviates (#7647).</summary>
     public bool HasDatabaseStateDeviations => DatabaseStates is { Collected: true, Deviations.Count: > 0 };
 
+    /// <summary>The row shows for a deviation, and as "n/a" when the state is not collected (never a 0 or an OK).</summary>
+    public bool ShowsDatabaseState => HasDatabaseStateDeviations || DatabaseStates is { Collected: false };
+
     /// <summary>Database state value, "1 database" or "N databases" (the web chip's words).</summary>
-    public string DatabaseStateDisplay => DatabaseStates is { Collected: true, Deviations.Count: > 0 } ? (DatabaseStates.Deviations.Count == 1 ? "1 database" : $"{DatabaseStates.Deviations.Count} databases") : "";
+    public string DatabaseStateDisplay => DatabaseStates is { Collected: false } ? "n/a" : DatabaseStates is { Collected: true, Deviations.Count: > 0 } ? DatabaseStateCardRules.CountText(DatabaseStates.Deviations.Count) : "";
 
     /// <summary>Database state detail: the databases named, Critical first, at most <see cref="DarlingDatabaseStateDeviations.NamesShown"/> then "and N more".</summary>
-    public string DatabaseStateDetail => DatabaseStateReason;
+    public string DatabaseStateDetail => DatabaseStates is { Collected: false } ? DatabaseStateCardRules.NotCollected : DatabaseStateReason;
 
     /// <summary>The row's dot and value brush: the card's critical red when a Critical state bands the card, else its warning amber.</summary>
-    public SolidColorBrush DatabaseStateBrush => DatabaseStateCriticalCount > 0 ? s_criticalBrush : s_warningBrush;
+    public SolidColorBrush DatabaseStateBrush => DatabaseStates is { Collected: false } ? s_unknownBrush : DatabaseStateCriticalCount > 0 ? s_criticalBrush : s_warningBrush;
 
     /// <summary>True when the Identity capacity row shows.</summary>
     public bool HasIdentityCapacity => IdentityCapacity is { ColumnsAtBar: > 0 };
@@ -788,9 +785,13 @@ public sealed class ServerSummaryItem
 
     public string DisplayName { get; set; } = "";
 
+    /// <summary>The name the card shows (#14156): <see cref="DisplayName"/>, with the address when another server of the Overview has that
+    /// name too. For reading only: search and sort use <see cref="DisplayName"/>. <see cref="FleetOverviewLoad"/> sets it.</summary>
+    public string ShownName { get => field ?? DisplayName; set; }
+
     /// <summary>What a screen reader announces for an Overview card: UI Automation names a list item by its text, and the default text is
     /// the type name ("PerformanceMonitor.Darling.Viewer.ServerSummaryItem").</summary>
-    public override string ToString() => DisplayName;
+    public override string ToString() => ShownName;
 
     public string ServerName { get; set; } = "";
     public int ServerId { get; set; }
@@ -839,8 +840,13 @@ public sealed class ServerSummaryItem
     public double? AcuUtilizationPercent { get; set; }
 
     /// <summary>True when this target's stored Performance Insights rows of the last 7 days carry an ACU figure (#12274), so a reading with no
-    /// ACU figure is not read as plain RDS. Set with <see cref="AcuUtilizationPercent"/> from the same read.</summary>
+    /// ACU figure is not read as provisioned. Set with <see cref="AcuUtilizationPercent"/> from the same read.</summary>
     public bool HasCapacityHistory { get; set; }
+
+    /// <summary>True when this target's stored CPU rows go back at least an hour (#13481), from the same read.</summary>
+    public bool HasHourOfHistory { get; set; }
+
+    private bool KnownProvisioned => FleetCpuProvenance.IsKnownProvisioned(IsAurora, HasCapacityHistory, HasHourOfHistory);
 
     /// <summary>The configured ACU ceiling at this reading (#3281). Carried so
     /// <see cref="CpuDetail"/> can state the headroom in ACUs beside the percentage, which is what stops a
@@ -923,8 +929,14 @@ public sealed class ServerSummaryItem
     /// <summary>Whether the store says this target is an Azure flexible server (#12299), stamped from the registry row like <see cref="IsAurora"/>.</summary>
     public bool IsAzurePostgres { get; set; }
 
+    /// <summary>Whether the store says this target is a Cloud SQL or AlloyDB instance (#13213), stamped from the registry row like <see cref="IsAurora"/>.</summary>
+    public bool IsGooglePostgres { get; set; }
+
     /// <summary>Whether an Azure resource id is stored for this server (#12299): without one the Azure Monitor read cannot run.</summary>
     public bool HasAzureResourceId { get; set; }
+
+    /// <summary>Whether a Google resource name is stored for this server (#13213): without one the Google Cloud Monitoring read cannot run.</summary>
+    public bool HasGoogleResourceName { get; set; }
 
     /// <summary>
     /// Which collector produced this card's CPU number, and when there is none, which of the two reasons (#3267), through
@@ -933,17 +945,20 @@ public sealed class ServerSummaryItem
     /// </summary>
     public FleetCpuSource CpuSource =>
         FleetCpuProvenance.ClassifyCpuSource(
-            CpuPercent, InstanceCpuPercent, IsPostgres, IsAurora, IsPostgres ? HostCpuPercent : null, IsAzurePostgres, HasAzureResourceId, CpuCollectorBand);
+            CpuPercent, InstanceCpuPercent, IsPostgres, IsAurora, IsPostgres ? HostCpuPercent : null, IsAzurePostgres, HasAzureResourceId, CpuCollectorBand,
+            IsGooglePostgres, HasGoogleResourceName);
 
     /// <summary>
-    /// The words the card's CPU row says for the two Azure sources (#12299) and for Performance Insights off (#12431), and null for every other
+    /// The words the card's CPU row says for the two Azure sources (#12299), for Google Cloud Monitoring (#13213) and for Performance Insights off (#12431), and null for every other
     /// source, whose row reads as it did. An Azure Monitor reading is named for its source. A server with no resource id has nothing to wait on,
     /// so the row says what to set, and so does a target whose Performance Insights is off.
     /// </summary>
     internal static string? CpuSourceLabel(FleetCpuSource source) => source switch
     {
         FleetCpuSource.AzureMonitor => "Azure Monitor",
+        FleetCpuSource.GoogleMonitoring => "Google Cloud",
         FleetCpuSource.PreconditionAzureResourceId => "set the Azure resource id",
+        FleetCpuSource.PreconditionGoogleResourceName => "set the Google resource name",
         FleetCpuSource.PerformanceInsightsOff => "Performance Insights is off",
         _ => null,
     };
@@ -1216,7 +1231,7 @@ public sealed class ServerSummaryItem
                 parts.Add($"Last: {FormatMinutesAgo(LastDeadlockMinutesAgo.Value)}");
             }
 
-            return string.Join(" · ", parts);
+            return string.Join(", ", parts);
         }
     }
 
@@ -1268,7 +1283,7 @@ public sealed class ServerSummaryItem
                 parts.Add(DarlingPgInstanceReader.PendingRestartAdvisory(pg.PendingRestartCount, pg.PendingRestartSettings) ?? "");
             }
 
-            return string.Join(" · ", parts);
+            return string.Join(", ", parts);
         }
     }
 
@@ -1368,7 +1383,14 @@ public sealed class ServerSummaryItem
     public bool IsLoading { get; init; }
 
     /// <summary>The words the card's status line shows: "Loading…" on a card painted before its read returned (#11954), else <see cref="StatusDisplay"/>.</summary>
-    public string StatusLine => IsLoading ? "Loading…" : StatusDisplay;
+    public string StatusLine => IsLoading ? "Loading…" : StatusDisplay + Coverage;
+
+    /// <summary>", 4 of 6 measured" when some metrics have no reading, as the web card says (#12805).</summary>
+    private string Coverage => CardStatus != ServerCollectionStatus.AwaitingFirstCollection && MeasuredMetricCount < MetricCount
+        ? $", {MeasuredMetricCount} of {MetricCount} measured"
+        : "";
+
+    public string CpuLabel => IsPostgres && !IsOffline && TotalCpuPercent.HasValue ? "Total CPU:" : "CPU:";
 
     /// <summary>The colour of the card's status dot and line: grey while the card is loading, else <see cref="StatusBrush"/>.</summary>
     public SolidColorBrush StatusLineBrush => IsLoading ? MakeBrush("#888888") : StatusBrush;
@@ -1404,7 +1426,7 @@ public sealed class ServerSummaryItem
     /// which figure a server was banded on.</summary>
     public HealthSeverity CpuSeverity =>
         ServerHealthClassifier.CpuSeverity(
-            CpuPercentForAlert, FleetCpuProvenance.CapacityInputPercent(AcuUtilizationPercent, CpuPercentForAlert, CpuSource, IsAurora || HasCapacityHistory), CpuSource);
+            CpuPercentForAlert, FleetCpuProvenance.CapacityInputPercent(AcuUtilizationPercent, CpuPercentForAlert, CpuSource, KnownProvisioned), CpuSource);
 
     /// <summary>True when the resource semaphore shows grant waiters, timeouts, or forced grants. The raw
     /// reading, unqualified by whether there was anything to read — see
@@ -1541,7 +1563,7 @@ public sealed class ServerSummaryItem
         /* #3281: the three travel together. Without them <see cref="OverallMetricSeverity"/> and the
            worst-first score fall back to percent-of-allocated while <see cref="CpuSeverity"/> bands the
            ceiling, so the CPU dot goes green and this card's own border still turns red. */
-        CapacityUtilizationPercent = FleetCpuProvenance.CapacityInputPercent(AcuUtilizationPercent, CpuPercentForAlert, CpuSource, IsAurora || HasCapacityHistory),
+        CapacityUtilizationPercent = FleetCpuProvenance.CapacityInputPercent(AcuUtilizationPercent, CpuPercentForAlert, CpuSource, KnownProvisioned),
         CpuSource = CpuSource,
         HasMemoryPressure = MemoryPressureForBand,
         BlockingCount = BlockingCountForBand,

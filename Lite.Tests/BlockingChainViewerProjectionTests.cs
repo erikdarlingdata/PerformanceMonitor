@@ -1,5 +1,6 @@
 using System;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Common;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
@@ -43,6 +44,29 @@ public class BlockingChainViewerProjectionTests
     }
 
     /// <summary>
+    /// The clicked row's database picks its own chain when two databases of an Azure SQL Database server hold the same session ids
+    /// at the same time (#13667). Rows without a scope (every other engine) ignore the database.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheClickedRowsDatabase_PicksItsOwnChain(bool perDatabase)
+    {
+        BlockingPairRow Row(string database, int blocked, int blocking) => new()
+        {
+            EventTime = new DateTime(2026, 5, 22, 10, 0, 0), DatabaseName = database, SessionScope = perDatabase ? database : string.Empty,
+            BlockedSpid = blocked, BlockingSpid = blocking, WaitTimeMs = 1000, MonitorLoop = -1,
+        };
+        var rows = new[] { Row("SalesDb", 90, 82), Row("StockDb", 95, 90) };
+        var reconstruction = BlockingChainReconstructor.Reconstruct(rows, 50, 5000, 100_000, scopeByMonitorLoop: true);
+
+        BlockingChainModel Clicked(string database) => BlockingChainViewerProjection.BuildModelForSession(
+            reconstruction, -1, 90, 0, scope: BlockingChainReconstructor.ScopeOf(rows, database))!;
+        Assert.Equal(82, Clicked("SalesDb").Roots[0].Spid);
+        Assert.Equal(perDatabase ? 90 : 82, Clicked("StockDb").Roots[0].Spid);
+    }
+
+    /// <summary>
     /// The empty-state text the Block Chain window shows when no chain holds the session reads with plain
     /// punctuation: a comma after the time range, not a dash. Both apps show the same text.
     /// </summary>
@@ -50,6 +74,6 @@ public class BlockingChainViewerProjectionTests
     public void EmptyStateDetail_ReadsWithPlainPunctuation()
     {
         Assert.DoesNotContain("\u2014", BlockingChainViewerProjection.EmptyStateDetail, StringComparison.Ordinal);
-        Assert.Contains("in the selected time range, from either the", BlockingChainViewerProjection.EmptyStateDetail, StringComparison.Ordinal);
+        Assert.Contains("in this window, from either the", BlockingChainViewerProjection.EmptyStateDetail, StringComparison.Ordinal);
     }
 }

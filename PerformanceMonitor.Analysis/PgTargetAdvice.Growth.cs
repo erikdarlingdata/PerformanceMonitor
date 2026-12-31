@@ -20,9 +20,9 @@ namespace PerformanceMonitor.Analysis;
 /// then retention / archival, then partitioning by time.
 /// </summary>
 /// <remarks>
-/// Disk free space is not collected for a PostgreSQL target, so the card never says "the disk fills on Tuesday".
-/// Days-to-double is a straight-line extrapolation of the DATABASE at the lookback's slope, and the card names the
-/// volume's headroom as the figure the operator must bring. A slope is not a forecast: a one-off load reads as the
+/// Only some PostgreSQL targets have a collected free space, so the card never says when the disk fills: it names
+/// get_pg_capacity_forecast, which does, and the per-day figure to hold against the headroom where there is none.
+/// Days-to-double is a straight-line extrapolation of the DATABASE at the lookback's slope. A slope is not a forecast: a one-off load reads as the
 /// same bytes as a steady drift, and the anomaly beside this card tells them apart.
 /// The quoted bars are measured (#4404). The <c>withheld</c> shapes (nothing sized, too few samples) get their own
 /// card, so an unmeasurable fact never reads as "no growth".
@@ -52,9 +52,9 @@ public static partial class PgTargetAdvice
             "Ask the bloat question first: if PG_BLOAT_TREND fired on the same database the growth is dead space and the " +
             "remedy is autovacuum's, not storage. For growth that is data, retention or archival of the oldest rows " +
             "(counter-objective: the rows are gone from the live database) and partitioning by time so old partitions can " +
-            "be detached or dropped in O(1) (counter-objective: a migration of the table and every query's plan). Disk " +
-            "free space is not collected for a PostgreSQL target: bring the volume's headroom to the days-to-double figure " +
-            "yourself before deciding anything.");
+            "be detached or dropped in O(1) (counter-objective: a migration of the table and every query's plan). " +
+            "get_pg_capacity_forecast says when the volume fills, on a server whose free space is collected. Where it has " +
+            "none, bring the volume's headroom to the days-to-double figure yourself before deciding anything.");
 
     private static AdviceBlock ComposeDatabaseGrowth(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -92,11 +92,15 @@ public static partial class PgTargetAdvice
 
         var pctText = pctComputable ? $" ({Pct(pct)})" : " (from an earliest size of zero, no percentage to state)";
         var doublingText = doubling is { } dd && dd > 0 ? $"; at that slope it doubles in ~{FmtDays(dd)}" : string.Empty;
+        var measured = MeasuredSpan(spanHours, lookback);
+        var totalMeasured = MeasuredSpan(m.GetValueOrDefault(PgTargetScorer.GrowthTotalSpanHoursKey), lookback);
+        var leader = NamedObjects(m, PgTargetScorer.GrowthNamedBytesPrefix).Append((Name: db, Value: growth)).First();
+        var instanceCrossed = subject == PgTargetScorer.GrowthSubjectInstance && totalAvailable;
         var headline = graded
-            ? subject == PgTargetScorer.GrowthSubjectInstance && totalAvailable
-                ? $"The instance grew {FmtBytes(m.GetValueOrDefault(PgTargetScorer.GrowthTotalBytesKey))}{TotalPctText(m)} in {FmtDays(lookback)}: {FmtBytes(m.GetValueOrDefault(PgTargetScorer.GrowthTotalBytesPerDayKey))}/day, led by {db} at {FmtBytes(growth)}"
-                : $"{db} grew {FmtBytes(growth)}{pctText} in {FmtDays(lookback)}: {FmtBytes(perDay)}/day{doublingText}"
-            : $"{db} is the fastest-growing database at {FmtBytes(growth)}{pctText} over {FmtDays(lookback)}, under the line";
+            ? instanceCrossed
+                ? $"The instance grew {FmtBytes(m.GetValueOrDefault(PgTargetScorer.GrowthTotalBytesKey))}{TotalPctText(m)} in {totalMeasured}: {FmtBytes(m.GetValueOrDefault(PgTargetScorer.GrowthTotalBytesPerDayKey))}/day, led by {leader.Name} at {FmtBytes(leader.Value)}"
+                : $"{db} grew {FmtBytes(growth)}{pctText} in {measured}: {FmtBytes(perDay)}/day{doublingText}"
+            : $"{db} is the fastest-growing database at {FmtBytes(growth)}{pctText} over {measured}, under the line";
 
         var inv = new StringBuilder();
         inv.Append($"{db} measured {FmtBytes(first)} at its earliest sample inside the {lookback:0}-day lookback ending at the analysis window and {FmtBytes(latest)} at its latest ({samples:0} hourly samples, {FmtHours(spanHours)} apart at the ends): growth of {FmtBytes(growth)}{pctText}, {FmtBytes(perDay)} a day");
@@ -104,7 +108,7 @@ public static partial class PgTargetAdvice
             inv.Append($" ({Pct(pctPerDay)} a day)");
         inv.Append(". ");
         if (doubling is { } dbl && dbl > 0)
-            inv.Append($"At that slope the database is twice its current size in about {FmtDays(dbl)}, a straight-line extrapolation of the lookback's slope, not a forecast: a one-off load inside the fortnight reads as the same bytes as a steady drift. ");
+            inv.Append($"At that slope the database is twice its current size in about {FmtDays(dbl)}, a straight-line extrapolation of the slope over {measured}, not a forecast: a one-off load inside that span reads as the same bytes as a steady drift. ");
 
         if (totalAvailable)
         {
@@ -112,7 +116,7 @@ public static partial class PgTargetAdvice
             var tFirst = m.GetValueOrDefault(PgTargetScorer.GrowthTotalFirstBytesKey);
             var tLatest = m.GetValueOrDefault(PgTargetScorer.GrowthTotalLatestBytesKey);
             var tPerDay = m.GetValueOrDefault(PgTargetScorer.GrowthTotalBytesPerDayKey);
-            inv.Append($"The instance total moved from {FmtBytes(tFirst)} to {FmtBytes(tLatest)} over the same lookback: {FmtBytes(tGrowth)}{TotalPctText(m)}, {FmtBytes(tPerDay)} a day");
+            inv.Append($"The instance total moved from {FmtBytes(tFirst)} to {FmtBytes(tLatest)} over {totalMeasured}: {FmtBytes(tGrowth)}{TotalPctText(m)}, {FmtBytes(tPerDay)} a day");
             if (m.TryGetValue(PgTargetScorer.GrowthTotalDaysToDoubleKey, out var tdd) && tdd > 0)
                 inv.Append($", doubling in about {FmtDays(tdd)} on the same straight line");
             inv.Append(". ");
@@ -147,7 +151,7 @@ public static partial class PgTargetAdvice
         else if (bloat is not null)
             inv.Append($"PG_BLOAT_TREND fired in {bloat.DatabaseName ?? "another database"}, not one this trend names; the two findings do not share a cause on the evidence here. ");
         if (anomaly)
-            inv.Append("ANOMALY_PG_DATABASE_GROWTH co-fired: the instance's growth rate in this window is unusual against its own hour-of-week routine, so the fortnight's slope is happening now rather than being a step that already happened. ");
+            inv.Append("ANOMALY_PG_DATABASE_GROWTH co-fired: the instance's growth rate in this window is unusual against its own hour-of-week routine, so the measured slope is happening now rather than being a step that already happened. ");
 
         var rem = new StringBuilder();
         rem.Append("Ask the bloat question first. ");
@@ -157,7 +161,7 @@ public static partial class PgTargetAdvice
             rem.Append($"get_pg_table_bloat for {db} shows whether the bytes are live rows or dead ones; growth that is bloat has autovacuum's remedies, and a storage decision made on it buys disk for nothing. ");
         rem.Append($"For growth that is data: retention or archival of the oldest rows in the largest tables (get_pg_table_bloat ranks {db}'s tables by measured heap size) is the lever that shrinks the slope, counter-objective: the rows leave the live database, and a DELETE of that size is its own vacuum and WAL event, so the archive is a batch job, not a statement. ");
         rem.Append("Partitioning the largest time-keyed tables by range lets old partitions be detached or dropped in O(1) instead of deleted row by row, counter-objective: a migration of the table under load and a plan change for every query that reads it. ");
-        rem.Append($"Disk free space is NOT collected for a PostgreSQL target, so this card cannot say when the volume fills: bring the volume's headroom to the {FmtBytes(perDay)}/day figure yourself. ");
+        rem.Append($"get_pg_capacity_forecast says when the volume fills, on a server whose free space is collected. Where it has none, bring the volume's headroom to the {(instanceCrossed ? $"instance total's {FmtBytes(m.GetValueOrDefault(PgTargetScorer.GrowthTotalBytesPerDayKey))}" : FmtBytes(perDay))}/day figure yourself. ");
         rem.Append("Whatever the decision, watch the same fact over the next lookback: a slope that flattens after an archive was data; one that does not is a workload that grew.");
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd());
@@ -208,8 +212,8 @@ public static partial class PgTargetAdvice
             "the grade until then. Both bars are chosen, not measured; the fact carries threshold_lineage = 0.",
         Remediation:
             "A growth-rate deviation on its own is context: read PG_DATABASE_GROWTH for which database is growing and by how " +
-            "much over the fortnight, and get_pg_table_bloat for whether the new bytes are live rows or dead ones. A rate " +
-            "spike with no fortnight trend behind it is a load, a restore or a rebuild: find the job; a spike on top of a " +
+            "much over its lookback, and get_pg_table_bloat for whether the new bytes are live rows or dead ones. A rate " +
+            "spike with no growth trend behind it is a load, a restore or a rebuild: find the job; a spike on top of a " +
             "trend is the trend accelerating.");
 
     private static partial AdviceBlock? ComposeGrowthAnomaly(IReadOnlyDictionary<string, Fact> factsByKey)
@@ -238,11 +242,17 @@ public static partial class PgTargetAdvice
         {
             var db = string.IsNullOrEmpty(trend.ObjectName) ? "the fastest-growing database" : trend.ObjectName;
             sb.Append(" PG_DATABASE_GROWTH names ").Append(db).Append(" at ").Append(FmtBytes(KnobMeta(trend, PgTargetScorer.GrowthBytesKey) ?? trend.Value))
-              .Append(" over the fortnight").Append(trend.BaseSeverity > 0 ? ", over the line, so this rate is a trend accelerating." : ", under the line, so this rate is a load, not yet a trend.");
+              .Append(" over ").Append(MeasuredSpan(KnobMeta(trend, PgTargetScorer.GrowthSpanHoursKey) ?? 0, KnobMeta(trend, PgTargetScorer.GrowthLookbackDaysKey) ?? PgTargetScorer.GrowthLookbackDays))
+              .Append(trend.BaseSeverity > 0 ? ", over the line, so this rate is a trend accelerating." : ", under the line, so this rate is a load, not yet a trend.");
         }
 
         return block with { Investigation = block.Investigation + sb.ToString().TrimEnd() };
     }
+
+    /// <summary>The span the two end samples cover when it is more than a day short of the lookback, else the lookback.
+    /// The samples are hourly, so a full lookback spans slightly less than its days.</summary>
+    private static string MeasuredSpan(double spanHours, double lookbackDays) =>
+        spanHours > 0 && lookbackDays * 24 - spanHours > 24 ? FmtHours(spanHours) : FmtDays(lookbackDays);
 
     private static string FmtDays(double days) => days switch
     {

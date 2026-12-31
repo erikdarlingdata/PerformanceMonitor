@@ -28,6 +28,9 @@ public partial class IdentityCapacityTab : UserControl
     private readonly ScopedLoadGenerations _loads = new();
     private bool _binding;
 
+    /// <summary>The server whose figures are on screen (#13501).</summary>
+    internal PerformanceMonitor.Ui.ShownServer Shown { get; } = new();
+
     /// <summary>Raised with a short status message on load outcomes so the shell can show it.</summary>
     public event Action<string>? StatusChanged;
 
@@ -93,6 +96,7 @@ public partial class IdentityCapacityTab : UserControl
             if (_loads.Superseded(nameof(LoadCapacityAsync), gen)) return;
 
             Show(read);
+            Shown.Read(server.ServerId);
             LastRefreshedIndicator.Text = "Last refreshed " + ViewerTimeHelper.RefreshedStamp();
             StatusChanged?.Invoke($"identity capacity: refreshed {ViewerTimeHelper.RefreshedStamp()}");
         }
@@ -100,12 +104,28 @@ public partial class IdentityCapacityTab : UserControl
         {
             if (_loads.Superseded(nameof(LoadCapacityAsync), gen)) return;
 
+            ShowFailedRead(server);
+
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
             StatusChanged?.Invoke(ViewerRefreshFailure.Report("Identity Capacity", timer, ex));
         }
     }
 
-    private void Show(ViewerIdentityCapacityRead? read)
+    /// <summary>Another server's figures are emptied, this server's own stay with a note.</summary>
+    private void ShowFailedRead(DarlingServer server)
+    {
+        if (!Shown.MustEmpty(server.ServerId))
+        {
+            LastRefreshedIndicator.Text = PerformanceMonitor.Ui.ShownServer.WithKeptNote(LastRefreshedIndicator.Text);
+            return;
+        }
+
+        Show(null);
+        PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, PerformanceMonitor.Ui.ShownServer.EmptiedText, null);
+        LastRefreshedIndicator.Text = "";
+    }
+
+    internal void Show(ViewerIdentityCapacityRead? read)
     {
         if (read is null)
         {
@@ -116,13 +136,18 @@ public partial class IdentityCapacityTab : UserControl
             return;
         }
 
+        PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, "", null); // takes the last read's tooltip off
         StatusLine.Text = ViewerIdentityCapacityText.StatusLine(read);
+        if ((read.ShortMessage ?? read.Message) is { } brief)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, brief, read.ShortMessage is null ? null : read.Message);
+        }
         var columns = ViewerIdentityCapacityText.ColumnRows(read);
         var scans = ViewerIdentityCapacityText.ScanRows(read);
         ColumnsDataGrid.ItemsSource = columns;
         ScanDataGrid.ItemsSource = scans;
-        ColumnsEmptyMessage.Text = ViewerIdentityCapacityText.ColumnsEmptyText(read);
-        ScanEmptyMessage.Text = ViewerIdentityCapacityText.ScanEmptyText(read);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(ColumnsEmptyMessage, ViewerIdentityCapacityText.ColumnsEmptyText(read));
+        PerformanceMonitor.Ui.EmptyState.SetMessage(ScanEmptyMessage, ViewerIdentityCapacityText.ScanEmptyText(read));
         ColumnsEmptyMessage.Visibility = columns.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ScanEmptyMessage.Visibility = scans.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }

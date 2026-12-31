@@ -59,12 +59,22 @@ public static class DarlingPgIndexCandidateReader
             AND   operator = ANY($5::text[])
             ORDER BY database_name, schema_name, table_name, column_name, operator, query_id, collection_time DESC
         ) AS latest
+        /* A predicate that filtered nothing gives an index nothing to skip. */
+        WHERE rows_filtered > 0
+        /* A statement that the service itself sends names no candidate. */
+        AND   NOT EXISTS (
+            SELECT 1
+            FROM collect.pg_statement_text AS own
+            WHERE own.server_id = $1
+            AND   own.queryid = latest.query_id
+            AND   jsonb_array_length(own.own_entries) > 0
+        )
         ORDER BY rows_filtered DESC, database_name, schema_name, table_name, column_name, operator, query_id
         LIMIT $6
         """;
 
-    /* The index rows of the newest usage capture of each wanted table, the anchor GapsSql uses for the foreign key source: an index dropped or renamed since the previous capture is not in the newest one, so it is not listed
-       (#12317). The collector skips an index under 64 kB, so a table with no row here has indexes this read cannot see (the caller says "unknown"). */
+    /* The index rows of the newest usage capture that holds the table's database. A partial run can leave a database out, and an index dropped since
+       the capture before is not in the newest one (#12317, #13392). The collector skips an index under 64 kB, so a table with no row here reads "unknown". */
     /// <summary>$1 server_id, $2/$3 window (naive UTC), $4/$5/$6 database, schema and table names, position by position.</summary>
     public const string ExistingIndexesSql = """
         WITH wanted AS (
@@ -72,16 +82,13 @@ public static class DarlingPgIndexCandidateReader
             FROM unnest($4::text[], $5::text[], $6::text[]) AS w(database_name, schema_name, table_name)
         ),
         latest AS (
-            SELECT u.database_name, u.schema_name, u.table_name, max(u.collection_time) AS t
+            SELECT u.database_name, max(u.collection_time) AS t
             FROM pg_index_usage_stats AS u
-            JOIN wanted AS w
-              ON  w.database_name IS NOT DISTINCT FROM u.database_name
-              AND w.schema_name   IS NOT DISTINCT FROM u.schema_name
-              AND w.table_name    IS NOT DISTINCT FROM u.table_name
             WHERE u.server_id = $1
             AND   u.collection_time > $2
             AND   u.collection_time <= $3
-            GROUP BY u.database_name, u.schema_name, u.table_name
+            AND   EXISTS (SELECT 1 FROM wanted AS w WHERE w.database_name IS NOT DISTINCT FROM u.database_name)
+            GROUP BY u.database_name
         )
         SELECT DISTINCT ON (u.database_name, u.schema_name, u.table_name, u.index_name)
                u.database_name, u.schema_name, u.table_name, u.index_name, u.index_method, u.index_definition,
@@ -89,12 +96,30 @@ public static class DarlingPgIndexCandidateReader
         FROM pg_index_usage_stats AS u
         JOIN latest AS l
           ON  l.database_name IS NOT DISTINCT FROM u.database_name
-          AND l.schema_name   IS NOT DISTINCT FROM u.schema_name
-          AND l.table_name    IS NOT DISTINCT FROM u.table_name
           AND l.t = u.collection_time
+        JOIN wanted AS w
+          ON  w.database_name IS NOT DISTINCT FROM u.database_name
+          AND w.schema_name   IS NOT DISTINCT FROM u.schema_name
+          AND w.table_name    IS NOT DISTINCT FROM u.table_name
         WHERE u.server_id = $1
         ORDER BY u.database_name, u.schema_name, u.table_name, u.index_name, u.collection_time DESC
         """;
+
+    /// <summary>Whether the window holds any stored predicate, one that names a candidate or not. A run that could not read every database
+    /// logs a note, so it stores rows and is not a clean run.</summary>
+    public static async Task<bool> HoldsPredicatesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int timeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(
+            "SELECT EXISTS (SELECT 1 FROM pg_predicate_stats WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3)");
+        command.CommandTimeout = timeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
 
     public static Task<QualstatsRead> ReadQualstatsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, string? databaseName,

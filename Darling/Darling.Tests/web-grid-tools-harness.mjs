@@ -3,6 +3,9 @@
        node web-grid-tools-harness.mjs <path to the js folder> <scenario>
    Only the DOM is a stand-in; panels.js and util.js are the shipped modules. */
 import { pathToFileURL } from "node:url";
+import { letLongTimersGo } from "./harness-wait.mjs";
+
+letLongTimersGo();
 
 class FakeNode {
   constructor(tag) { this.style = {}; this.classList = { add: (c) => { this.className = (this.className + " " + c).trim(); }, remove: (c) => { this.className = this.className.split(" ").filter((x) => x !== c).join(" "); } }; this.tag = tag; this.children = []; this.attrs = {}; this.listeners = {}; this.parent = null; this._text = ""; this.className = ""; }
@@ -142,6 +145,49 @@ const scenarios = {
     out.headerClasses = ths(w).map((th) => String(th.className));
     out.cellClasses = tbodyOf(w).children[0].children.map((td) => String(td.className));
     out.labels = PG_LOGGING_AUDIT_COLUMNS.map((c) => c.label);
+  },
+  async schedulerExport() {
+    const { SCHEDULER_ISSUE_COLUMNS } = await import(pathToFileURL(process.argv[2] + "/pages/server-tabs/sql-events.js").href);
+    const at = "2026-01-02T03:04:05Z";
+    const srows = [{ event_time: at, problem: "deadlocked schedulers", opcode: "Begin" }, { event_time: at, problem: "deadlocked schedulers", opcode: "End" }];
+    const w = VIZ.table({ rows: srows }, { rowsKey: "rows", columns: SCHEDULER_ISSUE_COLUMNS, title: "Scheduler Issues" });
+    btn(w, "Export CSV").click();
+    out.csv = await csvOf();
+  },
+  async statementCells() {
+    /* #13252: shipped columns whose cell opens to the text it starts with. */
+    const js = (p) => import(pathToFileURL(process.argv[2] + p).href);
+    const { codeDisclosure } = await js("/pages/server-tabs/shared.js");
+    const { PG_LOGGING_AUDIT_COLUMNS } = await js("/pages/server-tabs/pg-activity.js");
+    const { detailColumn, bloatVerdict } = await js("/pg-grid-text.js");
+    const texts = [];
+    setNav({ clipboard: { writeText: async (t) => { texts.push(t); } } });
+    out.long = "SELECT a.id,\n       a.name\nFROM dbo.t AS a\nWHERE a.note = N'" + "x".repeat(120) + "'\nORDER BY a.tail";
+    const srows = [{ id: 1, q: out.long }, { id: 2, q: "SELECT 1" }, { id: 3, q: "-- statement text withheld (#4348)" }, { id: 4, q: null }];
+    const scols = [{ key: "id", label: "Id" }, { key: "q", label: "Query", render: (r) => codeDisclosure(r.q) }];
+    const make = () => VIZ.table({ rows: srows }, { rowsKey: "rows", columns: scols, title: "Statements" });
+    const w = make();
+    const tb = tbodyOf(w);
+    for (const i of [0, 1, 2]) {
+      tb.fire("click", { target: tb.children[i].children[1] });
+      btn(w, "Copy cell").click(); await flush();
+    }
+    tb.fire("click", { target: tb.children[0].children[1] });
+    btn(w, "Copy row").click(); await flush();
+    btn(w, "Copy all").click(); await flush();
+    const again = make(); // the 60 s repaint
+    out.marked = tbodyOf(again).children[0].children[1].className;
+    btn(again, "Copy cell").click(); await flush();
+    const advice = "Set it to 250. Lower values write more lines.";
+    const a = VIZ.table({ facets: [{ setting: "s", recommended: advice }] }, { rowsKey: "facets", columns: PG_LOGGING_AUDIT_COLUMNS, title: "Audit" });
+    const at = PG_LOGGING_AUDIT_COLUMNS.findIndex((c) => c.key === "recommended");
+    tbodyOf(a).fire("click", { target: tbodyOf(a).children[0].children[at] });
+    btn(a, "Copy cell").click(); await flush();
+    /* A paragraph with a short word of its own keeps the word, one without shows its first sentence. */
+    const v = VIZ.table({ rows: [{ f: "Bloat is unusual here. Look again." }, { f: "Low bloat. Nothing to do." }, { f: "1.2 GB. Never scanned." }, { f: "Bloat of this table cannot be estimated at all. Look again." }] }, { rowsKey: "rows", columns: [detailColumn("f", "F", (t) => (t.startsWith("Low") ? "Fine" : t.startsWith("1.2") ? "1.2 GB" : bloatVerdict(t)), "h")], title: "V" });
+    btn(v, "Copy all").click(); await flush();
+    out.advice = advice;
+    out.texts = texts;
   },
   async pickSurvivesRebuild() {
     const texts = [];

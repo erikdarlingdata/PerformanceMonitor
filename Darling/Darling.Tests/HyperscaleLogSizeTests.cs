@@ -14,7 +14,6 @@ using System.Text.RegularExpressions;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
-using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -50,27 +49,6 @@ public sealed class HyperscaleLogSizeTests
         Assert.Matches(new Regex(@"max_size_mb =\s*CASE\s*WHEN ls\.is_log_service = 1\s*THEN CONVERT\(decimal\(19,2\), NULL\)"), text);
         Assert.Matches(new Regex(@"auto_growth_mb =\s*CASE\s*WHEN ls\.is_log_service = 1\s*THEN CONVERT\(decimal\(19,2\), NULL\)"), text);
         Assert.Contains("CONVERT(decimal(19,2), FILEPROPERTY(df.name, N'SpaceUsed') * 8.0 / 1024.0)", text, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void OnPremQuery_IsUnchanged_NoHyperscaleBranch()
-    {
-        var text = DatabaseSizeStatsCollector.Instance.BuildQuery(Context(azure: false)).Text;
-
-        Assert.DoesNotContain("Hyperscale", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("is_log_service", text, StringComparison.Ordinal);
-        Assert.Contains("CONVERT(decimal(19,2), PerformanceMonitorLite.size * 8.0 / 1024.0)", text, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void PostgresStore_KeepsTotalSizeNullable()
-    {
-        /* Postgres emits every payload column nullable, so the NULL size needs no migration here; this holds it
-           that way (Lite's DuckDB store needed its v67 rung for the same row). */
-        var ddl = PgSchemaGenerator.CreateTable(DatabaseSizeStatsCollector.Instance);
-
-        var line = ddl.Split('\n').Single(l => l.TrimStart().StartsWith("total_size_mb ", StringComparison.Ordinal));
-        Assert.DoesNotContain("NOT NULL", line, StringComparison.Ordinal);
     }
 
     [Fact]

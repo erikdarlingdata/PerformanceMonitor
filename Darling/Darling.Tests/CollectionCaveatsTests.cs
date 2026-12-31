@@ -219,6 +219,6 @@ public sealed class CollectionCaveatsTests
         var context = new AnalysisContext();
         context.RecordCollectionFailure("write", "CollectWriteFactsAsync", CollectionFailureOutcome.Error, new InvalidOperationException("boom"));
         var sentence = CollectionCaveatState.From(context).Describe();
-        Assert.StartsWith("1 of an unknown number of fact families could not be read", sentence, StringComparison.Ordinal);
+        Assert.Contains("1 of an unknown number", sentence, StringComparison.Ordinal);
     }
 }

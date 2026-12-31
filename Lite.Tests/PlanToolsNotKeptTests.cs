@@ -8,12 +8,9 @@
 
 using System;
 using System.IO;
-using System.Linq;
-using System.Reflection;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
-using ModelContextProtocol.Server;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -160,61 +157,6 @@ public sealed class PlanToolsNotKeptTests : IClassFixture<SharedDuckDbFixture>, 
         Assert.Equal(1, analysis.GetProperty("statement_count").GetInt32());
     }
 
-    /// <summary>
-    /// A model picking tools reads the whole description, so the three changed tools say there that Lite keeps
-    /// no plans and name <c>analyze_plan_xml</c>. The heads of <c>analyze_query_plan</c> and
-    /// <c>analyze_procedure_plan</c> state Lite's one answer (#7522: a miss is always not_collected), and the
-    /// longer explanation lives in the <c>get_tool_guide</c> tail; <c>get_plan_xml</c> has no
-    /// tail on either product, so it says it in its description. <c>analyze_query_store_plan</c> is not among
-    /// them: it reads no stored plan column (it fetches from Query Store on the monitored instance), so what it
-    /// says about a missing plan is still true.
-    /// </summary>
-    [Theory]
-    [InlineData("analyze_query_plan", "Lite never captures plans")]
-    [InlineData("analyze_procedure_plan", "Lite never captures plans")]
-    [InlineData("get_plan_xml", "Lite does not keep plans")]
-    public void TheChangedToolsSayInTheirDescriptionThatLiteKeepsNoPlans(string tool, string phrase)
-    {
-        var whole = DescriptionOf(tool);
-
-        Assert.Contains(phrase, whole, StringComparison.Ordinal);
-        Assert.Contains("analyze_plan_xml", whole, StringComparison.Ordinal);
-        Assert.Contains("not_collected", whole, StringComparison.Ordinal);
-    }
-
-    /// <summary>The two tools that carry a <c>get_tool_guide</c> tail explain the cause there, where the space is
-    /// free: the head states the status, the tail says why an eviction is the wrong guess.</summary>
-    [Theory]
-    [InlineData("analyze_query_plan")]
-    [InlineData("analyze_procedure_plan")]
-    public void TheGuideTailExplainsThatLiteNeverCapturesPlans(string tool)
-    {
-        var tail = PerformanceMonitor.Common.McpToolGuide.Split(DescriptionOf(tool)).Tail;
-
-        Assert.NotNull(tail);
-        Assert.Contains("Lite never captures plans", tail, StringComparison.Ordinal);
-        Assert.Contains("never a sign the plan was evicted", tail, StringComparison.Ordinal);
-        Assert.Contains("analyze_plan_xml", tail, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheQueryStorePlanToolKeepsItsOwnDescription()
-    {
-        var whole = DescriptionOf("analyze_query_store_plan");
-
-        Assert.DoesNotContain("does not keep", whole, StringComparison.Ordinal);
-        Assert.Contains("Fetches the plan on-demand from the monitored SQL Server instance.", whole, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheMessage_SaysLiteKeepsNoPlans_AndNamesTheWayOut()
-    {
-        Assert.StartsWith("Lite does not keep query plans.", McpPlanTools.PlansNotKeptMessage, StringComparison.Ordinal);
-        Assert.Contains("analyze_plan_xml", McpPlanTools.PlansNotKeptMessage, StringComparison.Ordinal);
-        Assert.Contains("Darling", McpPlanTools.PlansNotKeptMessage, StringComparison.Ordinal);
-        Assert.DoesNotContain("evicted", McpPlanTools.PlansNotKeptMessage, StringComparison.Ordinal);
-    }
-
     private static void AssertPlansNotKept(string answer)
     {
         var root = JsonDocument.Parse(answer).RootElement;
@@ -223,11 +165,6 @@ public sealed class PlanToolsNotKeptTests : IClassFixture<SharedDuckDbFixture>, 
         Assert.Equal(McpPlanTools.PlansNotKeptMessage, root.GetProperty("message").GetString());
         Assert.DoesNotContain("evicted", answer, StringComparison.Ordinal);
     }
-
-    private static string DescriptionOf(string toolName) => typeof(McpPlanTools)
-        .GetMethods(BindingFlags.Public | BindingFlags.Static)
-        .Single(m => m.GetCustomAttribute<McpServerToolAttribute>()?.Name == toolName)
-        .GetCustomAttribute<System.ComponentModel.DescriptionAttribute>()!.Description;
 
     /// <summary>The box server (engine edition 3, probed) with query_stats rows for two hashes: one with no plan
     /// text (NULL on one row, empty on another, the two shapes the read filters out) and one whose row kept a

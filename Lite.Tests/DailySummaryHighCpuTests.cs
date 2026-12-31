@@ -57,20 +57,37 @@ public class DailySummaryHighCpuTests : IClassFixture<SharedDuckDbFixture>, IDis
 
     public void Dispose() => _seedConn?.Dispose();
 
-    private async Task SeedCpuAsync(DateTime time, int sqlCpu, int? otherCpu)
+    private async Task SeedCpuAsync(DateTime time, int sqlCpu, int? otherCpu, DateTime? measured = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var conn = await SeedConnectionAsync();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"INSERT INTO cpu_utilization_stats
             (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
-            VALUES ($1,$2,$3,'TestServer',$2,$4,$5)";
+            VALUES ($1,$2,$3,'TestServer',$6,$4,$5)";
         cmd.Parameters.Add(new DuckDBParameter { Value = _nextId-- });
         cmd.Parameters.Add(new DuckDBParameter { Value = time });
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = sqlCpu });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)otherCpu ?? DBNull.Value });
+        cmd.Parameters.Add(new DuckDBParameter { Value = measured ?? time });
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>#13645: one collection of the next day stores a busy sample measured the evening before, one at midnight and its newest.</summary>
+    [Fact]
+    public async Task HighCpuEvents_OfALateBatch_CountOnTheDayTheyWereMeasured()
+    {
+        var stored = _day.AddDays(1).AddHours(2);
+        await SeedCpuAsync(stored, 95, 0, _day.AddHours(23));
+        await SeedCpuAsync(stored, 90, 0, _day.AddDays(1));
+        await SeedCpuAsync(stored, 85, 0, stored.AddSeconds(-30));
+
+        var first = Assert.Single(await _dataService.GetDailySummaryRangeAsync(ServerId, _day, _day.AddDays(1)));
+        var second = Assert.Single(await _dataService.GetDailySummaryRangeAsync(ServerId, _day.AddDays(1), _day.AddDays(2)));
+
+        Assert.Equal(1, first.HighCpuEvents);
+        Assert.Equal(2, second.HighCpuEvents);
     }
 
     [Fact]

@@ -2,8 +2,8 @@
    panels.js (the line chart) and util.js (chartNote), with a stand-in DOM and a stub fetch that answers get_query_duration_trend and
    get_procedure_duration_trend with the scenario's `source`. It prints, for every panel on the Queries tab, the metric-note lines drawn.
    WebQueriesHourlyNoteBehaviourTests starts it as
-       node web-queries-hourly-note-harness.mjs <path to wwwroot/js> <source> [qs-hourly]
-   The whole js tree is copied into a scratch folder first, then charts.js (the SVG renderer needs a real browser) is replaced. */
+       node web-queries-hourly-note-harness.mjs <path to wwwroot/js> <source> [qs-hourly | qs-partial | qs-partial-unrated | qs-partial-newest | qs-rings | qs-rings-no-note]
+   The whole js tree is copied into a scratch folder first, then charts.js is replaced, except for the `qs-rings` replies, which draw the real chart. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 
 const jsDir = process.argv[2];
 const source = process.argv[3];
+const rings = String(process.argv[4]).startsWith("qs-rings");
 
 class FakeNode {
   constructor(tag, text) {
@@ -46,6 +47,15 @@ class FakeNode {
   addEventListener(type, listener) {
     (this.listeners[type] = this.listeners[type] || []).push(listener);
   }
+  closest() {
+    return null;
+  }
+  get offsetWidth() {
+    return 0;
+  }
+  getBoundingClientRect() {
+    return { left: 0, top: 0, width: 1000, height: 300 };
+  }
   set textContent(value) {
     this.children = [];
     this.text = String(value);
@@ -76,13 +86,13 @@ try {
      below is written AFTER the copy, so it still replaces the real file. */
   fs.cpSync(jsDir, scratch, { recursive: true });
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
-  fs.writeFileSync(
+  if (!rings) fs.writeFileSync(
     path.join(scratch, "charts.js"),
     "export const SERIES_COLORS = ['#111', '#222', '#333', '#444', '#555', '#666'];\n" +
       "export const CATEGORICAL_COLORS = SERIES_COLORS;\n" +
       "export function normalizeColor(color) { return color; }\n" +
       "export function renderLineChart() { return document.createElement('div'); }\n" +
-      "export function zoomableLineChart(spec) { (globalThis.__charts = globalThis.__charts || []).push({ title: spec.title, labels: (spec.series || []).map((x) => x.label), unit: spec.unit, points: (spec.points || []).length }); return document.createElement('div'); }\n" +
+      "export function zoomableLineChart(spec) { (globalThis.__charts = globalThis.__charts || []).push({ title: spec.title, labels: (spec.series || []).map((x) => x.label), unit: spec.unit, tick: spec.formatValue(1362, { step: 200 }), smallTick: spec.formatValue(0.4, { step: 0.2 }), tooltip: spec.formatValue(1362), points: (spec.points || []).length }); return document.createElement('div'); }\n" +
       "export function chartZoomScope() { return ''; }\n"
   );
   const load = (rel) => import(pathToFileURL(path.join(scratch, rel)).href);
@@ -103,6 +113,26 @@ const settle = async () => {
   for (let i = 0; i < 200; i++) await new Promise((r) => setImmediate(r));
 };
 
+/* Moves the pointer over the whole chart. `tooltipRows` is the number of tooltip lines under the time for each point, left to right, and
+   `ringed` holds the positions in that order of the points with a ring. */
+const ringsOf = (panel) => {
+  const all = (pick) => {
+    const nodes = [];
+    walk(panel, (n) => { if (pick(n)) nodes.push(n); });
+    return nodes;
+  };
+  const svgClass = (name) => all((n) => n.attrs.class === name);
+  const overlay = all((n) => n.listeners.mousemove)[0];
+  const rowsAt = new Map();
+  for (let x = 0; x <= 1000; x++) {
+    overlay.listeners.mousemove.forEach((move) => move({ clientX: x, clientY: 100 }));
+    const at = svgClass("hover-line")[0].attrs.x1;
+    if (at != null) rowsAt.set(Number(at), all((n) => hasClass(n, "t-row")).length);
+  }
+  const xs = [...rowsAt.keys()].sort((a, b) => a - b);
+  return { tooltipRows: xs.map((x) => rowsAt.get(x)), ringed: svgClass("partial-dot").map((c) => xs.indexOf(Number(c.attrs.cx))) };
+};
+
 const ROWS = [0, 1, 2].map((i) => ({ time: "2026-01-01T0" + i + ":00:00.0000000Z", value: 10 + i, executions_per_second: 2 + i }));
 const body = { source, bucket: "hourly", bucket_minutes: 60, trend: ROWS };
 /* The Query Store trend's real reply (DarlingMcpTrendTools.DescribeQueryStoreTrend): the source is "rollup+raw" or "raw" and never "hourly", the width is
@@ -114,6 +144,25 @@ const queryStoreBody = {
   routing: { raw_from: "2026-01-01T01:30:00.0000000Z" },
   trend: ROWS,
 };
+/* #13950: hourly intervals of which the newest is partial, and with `qs-partial` the first one too. `qs-partial-unrated` is that without any rate. */
+if (String(process.argv[4]).startsWith("qs-partial")) {
+  queryStoreBody.partial_note = { one: "1 point was read in part.", many: "{count} points were read in part.", ended_by: ROWS[2].time };
+  queryStoreBody.trend = ROWS.map((r, i) => ({
+    ...r,
+    interval_end: r.time.replace("T0" + i, "T0" + (i + 1)),
+    ...(i === 2 || (i === 0 && process.argv[4] !== "qs-partial-newest") ? { partial: true, covered_seconds: 600 } : {}),
+    ...(process.argv[4] === "qs-partial-unrated" ? { value: null, executions_per_second: null } : {}),
+  }));
+}
+/* #13975: five hourly intervals of today. The second, the fourth and the newest are partial, and the newest ended after the note's `ended_by`. */
+if (rings) {
+  const hour = 3600000;
+  const first = Math.floor(Date.now() / hour) * hour - 6 * hour;
+  const at = (i) => new Date(first + i * hour).toISOString();
+  queryStoreBody.routing = { raw_from: at(-1) };
+  queryStoreBody.trend = [0, 1, 2, 3, 4].map((i) => ({ time: at(i), interval_end: at(i + 1), value: 10 + i, ...(i === 1 || i === 3 || i === 4 ? { partial: true } : {}) }));
+  if (process.argv[4] === "qs-rings") queryStoreBody.partial_note = { one: "1 point was read in part.", many: "{count} points were read in part.", ended_by: at(4) };
+}
 globalThis.fetch = async (url) => {
   const u = String(url);
   const answer = u.includes("/get_query_store_duration_trend")
@@ -134,6 +183,8 @@ walk(holder, (node) => {
   walk(node, (x) => {
     if (hasClass(x, "mp-metric-note")) notes.push(x.textContent);
   });
-  found.push({ title: h3 && h3.children[0] ? h3.children[0].textContent : "", notes });
+  const title = h3 && h3.children[0] ? h3.children[0].textContent : "";
+  found.push({ title, notes, text: node.textContent });
+  if (rings && title === "Query Store Duration Trend") (globalThis.__charts = globalThis.__charts || []).push({ title, ...ringsOf(node) });
 });
 console.log(JSON.stringify({ panels: found, charts: globalThis.__charts || [], rejections }));

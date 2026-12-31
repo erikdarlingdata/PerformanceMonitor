@@ -53,12 +53,12 @@ internal static class DarlingBlockingReader
         public string? WaitResource { get; set; }
         public string? BlockedStatus { get; set; }
         public string? BlockedIsolationLevel { get; set; }
-        public long BlockedLogUsed { get; set; }
-        public int BlockedTransactionCount { get; set; }
+        /* #13737: a report's figures. Null on a snapshot row, which does not collect them. */
+        public long? BlockedLogUsed { get; set; }
+        public int? BlockedTransactionCount { get; set; }
         public string? BlockedClientApp { get; set; }
         public string? BlockedHostName { get; set; }
         public string? BlockedLoginName { get; set; }
-        public string? BlockingStatus { get; set; }
         public string? BlockingIsolationLevel { get; set; }
         public string? BlockingClientApp { get; set; }
         public string? BlockingHostName { get; set; }
@@ -71,8 +71,9 @@ internal static class DarlingBlockingReader
         public DateTime? BlockingLastBatchStartedUtc { get; set; }
         public DateTime? BlockedLastBatchCompletedUtc { get; set; }
         public DateTime? BlockingLastBatchCompletedUtc { get; set; }
-        public int BlockedPriority { get; set; }
-        public int BlockingPriority { get; set; }
+        /* #13737: 0 is the default priority, so a row that did not measure it is null. */
+        public int? BlockedPriority { get; set; }
+        public int? BlockingPriority { get; set; }
 
         /// <summary>#5632, DMV-snapshot rows only (the report XML has none of these three, so they are null on an XE report row unless a
         /// same-minute DMV row was folded in by BlockedProcessReportMerge, and the open transaction count is also on a report row,
@@ -83,11 +84,6 @@ internal static class DarlingBlockingReader
 
         /// <summary>#5632: when the head blocker's last request ended, in UTC. For an idle (<c>sleeping</c>) head it is how long it has been idle.</summary>
         public DateTime? BlockingLastRequestEndTimeUtc { get; set; }
-
-        /// <summary>#5632: the head blocker's open transaction count (<c>sys.dm_exec_sessions.open_transaction_count</c>). On a report row
-        /// it is the report's own <c>trancount</c> for the blocking process (#7497), null when the report has none or the row was stored
-        /// before V241; a folded DMV row's value fills it only when it is null.</summary>
-        public int? BlockingOpenTransactionCount { get; set; }
 
         /// <summary>#5632: exact bytes of transaction log the head blocker's open transactions have used, summed over every database.
         /// 0 is a transaction that has written no log (a kill rolls back nothing); null is a session with no transaction row.</summary>
@@ -177,7 +173,7 @@ internal static class DarlingBlockingReader
     /// upper limit so a late-collected event still lists. Columns 35 and 36 (#5236) are the store key.
     /// <para>Do not project the plan columns here: in a compressed chunk every named column is decompressed and then sorted,
     /// which spills. The flags come from <see cref="BlockedPlanFlagsSql"/> for the page's rows only.</para></summary>
-    private const string BlockedProcessReportsBody = """
+    private static string BlockedProcessReportsBody => """
         SELECT
             event_time,
             database_name,
@@ -217,7 +213,7 @@ internal static class DarlingBlockingReader
             collection_time,
             blocked_report_id,
             blocking_open_transaction_count,
-        """ + "\n    " + BlockingWaits.SelfWaitSql + " AS self_wait\n" + """
+        """ + "\n    " + BlockingWaits.SelfWaitSql + " AS self_wait,\n    " + SnapshotSessionScope.OfRow("") + " AS session_scope\n" + """
         FROM blocked_process_reports
         WHERE server_id = $1
         AND   event_time > $2
@@ -274,7 +270,8 @@ internal static class DarlingBlockingReader
             blocking_last_request_end_time,
             blocking_open_transaction_count,
             blocking_tran_log_bytes_used,
-            {{BlockingWaits.SelfWaitSql}} AS self_wait
+            {{BlockingWaits.SelfWaitSql}} AS self_wait,
+            {{SnapshotSessionScope.OfRow("")}} AS session_scope
         FROM v_dmv_blocking_snapshots
         WHERE server_id = $1
         AND   collection_time > $2
@@ -283,59 +280,6 @@ internal static class DarlingBlockingReader
         ORDER BY event_time DESC
         LIMIT $4
         """;
-
-    /// <summary>
-    /// #9518: for one window ($2, $3], the report collector's newest successful run's note and whether the DMV snapshot
-    /// collector had one. The newest run decides (<see cref="BlockedProcessThresholdOffNote"/>). Run only when no event is found.
-    /// <para>$1 server_id, $2/$3 window, $4 report collector name, $5 snapshot collector name.</para>
-    /// </summary>
-    public const string ReportsOffInWindowSql = """
-        SELECT
-            (
-                SELECT r.error_message
-                FROM v_collection_log AS r
-                WHERE r.server_id = $1
-                AND   r.collector_name = $4
-                AND   r.collection_time > $2
-                AND   r.collection_time <= $3
-                AND   r.status = 'SUCCESS'
-                ORDER BY r.collection_time DESC
-                LIMIT 1
-            ) AS newest_report_run_note,
-            EXISTS
-            (
-                SELECT 1
-                FROM v_collection_log AS s
-                WHERE s.server_id = $1
-                AND   s.collector_name = $5
-                AND   s.collection_time > $2
-                AND   s.collection_time <= $3
-                AND   s.status = 'SUCCESS'
-            ) AS snapshot_ran
-        """;
-
-    /// <summary>
-    /// Runs <see cref="ReportsOffInWindowSql"/>: true when the report collector's newest successful run in the window found
-    /// <c>blocked process threshold (s)</c> at 0 and the DMV snapshot collector ran in the window. Both are needed because the
-    /// sentence an empty answer adds says reports are off and snapshots still answer, true only of a window the snapshot
-    /// collector covered. False leaves the answer as it is.
-    /// </summary>
-    public static async Task<bool> ReportsOffWithSnapshotCoverAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
-    {
-        await using var command = postgres.CreateCommand(ReportsOffInWindowSql);
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-        DarlingMcpReadParameters.AddInt(command, serverId);
-        DarlingMcpReadParameters.AddTimestamp(command, startUtc);
-        DarlingMcpReadParameters.AddTimestamp(command, endUtc);
-        DarlingMcpReadParameters.AddText(command, BlockedProcessReportCollector.Instance.Name);
-        DarlingMcpReadParameters.AddText(command, DmvBlockingSnapshotCollector.Instance.Name);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        return await reader.ReadAsync(cancellationToken)
-            && !reader.IsDBNull(0)
-            && BlockedProcessThresholdOffNote.TryParse(reader.GetString(0))
-            && reader.GetBoolean(1);
-    }
 
     /// <summary>
     /// Recent blocked-process reports: XE rows plus DMV-fallback rows the XE session did not capture, merged and capped to the
@@ -429,7 +373,7 @@ internal static class DarlingBlockingReader
     }
 
     /// <summary>Maps one row of <see cref="BlockedProcessReportsSql"/> / <see cref="BlockedProcessReportsWithXmlSql"/>
-    /// (39 columns, in the SELECT's order; columns 35 and 36 are the row's store key, #5236, and the plan flags stay false until
+    /// (in the SELECT's order; columns 35 and 36 are the row's store key, #5236, and the plan flags stay false until
     /// <see cref="ReadBlockedPlanFlagsAsync"/> fills them for a page). One mapper for both, so the with-XML
     /// variant cannot drift a column from the unfiltered one.</summary>
     internal static BlockedProcessReadRow MapXeRow(DbDataReader reader, ServerClock clock)
@@ -447,8 +391,8 @@ internal static class DarlingBlockingReader
             LockMode = reader.IsDBNull(8) ? "" : reader.GetString(8),
             BlockedStatus = reader.IsDBNull(9) ? null : reader.GetString(9),
             BlockedIsolationLevel = reader.IsDBNull(10) ? null : reader.GetString(10),
-            BlockedLogUsed = reader.IsDBNull(11) ? 0 : reader.GetInt64(11),
-            BlockedTransactionCount = reader.IsDBNull(12) ? 0 : reader.GetInt32(12),
+            BlockedLogUsed = reader.IsDBNull(11) ? null : reader.GetInt64(11),
+            BlockedTransactionCount = reader.IsDBNull(12) ? null : reader.GetInt32(12),
             BlockedClientApp = reader.IsDBNull(13) ? null : reader.GetString(13),
             BlockedHostName = reader.IsDBNull(14) ? null : reader.GetString(14),
             BlockedLoginName = reader.IsDBNull(15) ? null : reader.GetString(15),
@@ -467,8 +411,8 @@ internal static class DarlingBlockingReader
             BlockingLastBatchStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 28),
             BlockedLastBatchCompletedUtc = DarlingServerClockReader.ToUtc(clock, reader, 29),
             BlockingLastBatchCompletedUtc = DarlingServerClockReader.ToUtc(clock, reader, 30),
-            BlockedPriority = reader.IsDBNull(31) ? 0 : reader.GetInt32(31),
-            BlockingPriority = reader.IsDBNull(32) ? 0 : reader.GetInt32(32),
+            BlockedPriority = reader.IsDBNull(31) ? null : reader.GetInt32(31),
+            BlockingPriority = reader.IsDBNull(32) ? null : reader.GetInt32(32),
             BlockedProcessReportXml = reader.IsDBNull(33) ? "" : reader.GetString(33),
             ContentiousObject = reader.IsDBNull(34) ? "" : reader.GetString(34),
             CollectionTime = reader.IsDBNull(35) ? null : reader.GetDateTime(35),
@@ -477,6 +421,7 @@ internal static class DarlingBlockingReader
             BlockingOpenTransactionCount = reader.IsDBNull(37) ? null : reader.GetInt32(37),
             /* #10168: the self_wait column (BlockingWaits.SelfWaitSql), the counting reads' rule. */
             SelfWait = !reader.IsDBNull(38) && reader.GetBoolean(38),
+            SessionScope = reader.IsDBNull(39) ? "" : reader.GetString(39),
         };
         ClearSentinelStamps(row);
         return row;
@@ -559,7 +504,7 @@ internal static class DarlingBlockingReader
         }
     }
 
-    /// <summary>Maps one row of <see cref="DmvBlockingSnapshotsSql"/> (25 columns, in the SELECT's order).</summary>
+    /// <summary>Maps one row of <see cref="DmvBlockingSnapshotsSql"/> (in the SELECT's order).</summary>
     internal static BlockedProcessReadRow MapDmvRow(DbDataReader reader, ServerClock clock)
     {
         return new BlockedProcessReadRow
@@ -590,6 +535,7 @@ internal static class DarlingBlockingReader
             BlockingOpenTransactionCount = reader.IsDBNull(22) ? null : reader.GetInt32(22),
             BlockingTranLogBytesUsed = reader.IsDBNull(23) ? null : reader.GetInt64(23),
             SelfWait = !reader.IsDBNull(24) && reader.GetBoolean(24),
+            SessionScope = reader.IsDBNull(25) ? "" : reader.GetString(25),
             Source = BlockedProcessAlertRow.DmvSnapshotSource,
         };
     }

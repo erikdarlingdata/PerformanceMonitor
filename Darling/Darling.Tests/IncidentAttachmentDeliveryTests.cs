@@ -412,7 +412,7 @@ public sealed class IncidentAttachmentDeliveryTests
         var stamp = utcNow ?? FixedUtc;
         var webhooks = new WebhookAlertService(
             settings, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance, history,
-            utcNow: () => stamp);
+            utcNow: () => stamp).OnAPacingClock();
         return new DarlingAlertDeliverer(settings, history, webhooks, NullLogger.Instance);
     }
 

@@ -66,11 +66,17 @@ public partial class ManageQueryTagsWindow : Window
     public ManageQueryTagsWindow(LocalDataService dataService, IReadOnlyList<ServerConnection> servers)
     {
         InitializeComponent();
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _reload++;
+        };
         _dataService = dataService;
         _model = new ManageQueryTagsModel(dataService);
+        ReadAssignments = tagId => Task.Run(() => _dataService.GetQueryTagAssignmentsAsync(tagId));
 
         _serverChoices = new List<QueryTagServerChoice> { new(null, "All servers") };
-        _serverChoices.AddRange(servers.Select(s => new QueryTagServerChoice(RemoteCollectorService.GetServerId(s), s.DisplayName)));
+        _serverChoices.AddRange(servers.Select(s => new QueryTagServerChoice(RemoteCollectorService.GetServerId(s), s.PickerName)));
         AssignServerBox.ItemsSource = _serverChoices;
         AssignServerBox.SelectedIndex = 0;
         RuleServerBox.ItemsSource = _serverChoices;
@@ -83,24 +89,53 @@ public partial class ManageQueryTagsWindow : Window
 
     private string ServerName(int? id) => id is null ? "All servers" : _serverChoices.FirstOrDefault(c => c.Id == id)?.Name ?? $"Server {id}";
 
+    private int _reload;
+    private bool _reselecting;
+    private bool _closed;
+    private int _assignmentsLoad;
+    private int? _shownAssignmentsTag;
+    private string? _assignmentsFailure;
+
+    /// <summary>The read of one tag's hand assignments. Tests replace it to choose which read ends last.</summary>
+    internal Func<int, Task<List<QueryTagAssignmentRow>>> ReadAssignments { get; set; }
+
     internal async Task ReloadAsync()
     {
+        /* #13606: a closed window has nowhere to show an answer or a failure. */
+        if (_closed)
+        {
+            return;
+        }
+
+        var reload = ++_reload;
         try
         {
-            _tags = await Task.Run(() => _dataService.GetQueryTagsAsync());
-            _rules = await Task.Run(() => _dataService.GetQueryTagRulesAsync());
+            var tags = await Task.Run(() => _dataService.GetQueryTagsAsync());
+            var rules = await Task.Run(() => _dataService.GetQueryTagRulesAsync());
+            /* #13606: a reload that began later owns the window. */
+            if (reload != _reload)
+            {
+                return;
+            }
+
+            (_tags, _rules) = (tags, rules);
             var selectedId = _selected?.Tag.Id;
             var roots = ManageQueryTagsModel.BuildTree(_tags).Select(r => new QueryTagNodeView(r)).ToList();
             TagTree.ItemsSource = roots;
             NoQueryTagsMessage.Visibility = roots.Count == 0 ? Visibility.Visible : Visibility.Collapsed; /* #8645 */
             _selected = selectedId is int id ? Flatten(ManageQueryTagsModel.BuildTree(_tags)).FirstOrDefault(i => i.Tag.Id == id) : null;
             ReloadRuleTags();
-            await ReloadAssignmentsAsync();
             ReloadRules();
+            await ReloadAssignmentsAsync();
         }
         catch (Exception ex)
         {
             AppLogger.Error("ManageQueryTags", "Failed to load query tags", ex);
+            if (reload != _reload)
+            {
+                return;
+            }
+
             MessageBox.Show(this, $"Could not load query tags: {ex.Message}", "Manage Query Tags", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -126,10 +161,22 @@ public partial class ManageQueryTagsWindow : Window
     private static IEnumerable<QueryTagTreeItem> Flatten(IEnumerable<QueryTagTreeItem> items) =>
         items.SelectMany(i => new[] { i }.Concat(Flatten(i.Children)));
 
+    /// <summary>
+    /// Shows the picked tag's hand assignments. Another tag's rows go at once, a read for a tag that is no longer picked is
+    /// dropped, and a failed read says so (#13606).
+    /// </summary>
     private async Task ReloadAssignmentsAsync()
     {
+        var load = ++_assignmentsLoad;
+        if (_assignmentsFailure is not null && StatusText.Text == _assignmentsFailure)
+        {
+            StatusText.Text = string.Empty;
+        }
+
+        _assignmentsFailure = null;
         if (_selected is null)
         {
+            _shownAssignmentsTag = null;
             AssignHeader.Text = "Select a tag";
             AssignGrid.ItemsSource = null;
             return;
@@ -137,25 +184,103 @@ public partial class ManageQueryTagsWindow : Window
 
         var tagId = _selected.Tag.Id;
         AssignHeader.Text = $"Hand assignments for ‘{_selected.Tag.Name}’";
-        var rows = await Task.Run(() => _dataService.GetQueryTagAssignmentsAsync(tagId));
-        AssignGrid.ItemsSource = rows.Select(r => new QueryTagAssignmentView(r, ServerName(r.ServerId))).ToList();
-    }
+        if (_shownAssignmentsTag != tagId)
+        {
+            _shownAssignmentsTag = null;
+            AssignGrid.ItemsSource = null;
+        }
 
-    private void ReloadRules() =>
-        RuleGrid.ItemsSource = _rules.Select(r => new QueryTagRuleView(
-            r, r.TagId is int t ? _tags.FirstOrDefault(x => x.Id == t)?.Name ?? $"#{t}" : "(from comment)", ServerName(r.ServerId))).ToList();
-
-    private async void TagTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
-    {
-        _selected = (e.NewValue as QueryTagNodeView)?.Item;
+        List<QueryTagAssignmentRow> rows;
         try
         {
-            await ReloadAssignmentsAsync();
+            rows = await ReadAssignments(tagId);
         }
         catch (Exception ex)
         {
             AppLogger.Error("ManageQueryTags", "Failed to load assignments", ex);
+            if (load == _assignmentsLoad)
+            {
+                StatusText.Text = _assignmentsFailure = $"The hand assignments of this tag could not be read: {ex.Message}";
+            }
+
+            return;
         }
+
+        if (load != _assignmentsLoad)
+        {
+            return;
+        }
+
+        _shownAssignmentsTag = tagId;
+        AssignGrid.ItemsSource = rows.Select(r => new QueryTagAssignmentView(r, ServerName(r.ServerId))).ToList();
+    }
+
+    /* New rows clear the grid's selection. The open rule is selected again over what was typed. A deleted rule's id can be used again. */
+    private void ReloadRules()
+    {
+        var opened = (RuleGrid.SelectedItem as QueryTagRuleView)?.Row;
+        var rows = _rules.Select(r => new QueryTagRuleView(
+            r, r.TagId is int t ? _tags.FirstOrDefault(x => x.Id == t)?.Name ?? $"#{t}" : "(from comment)", ServerName(r.ServerId))).ToList();
+        _reselecting = true;
+        try
+        {
+            RuleGrid.ItemsSource = rows;
+            RuleGrid.SelectedItem = rows.FirstOrDefault(v => v.Row.Id == opened?.Id && v.Row.CreatedAt == opened.CreatedAt);
+        }
+        finally
+        {
+            _reselecting = false;
+        }
+
+        if (opened is not null && RuleGrid.SelectedItem is QueryTagRuleView again)
+        {
+            RefreshForm(opened, again.Row);
+        }
+    }
+
+    /// <summary>Shows the stored values of <paramref name="now"/> in the fields still as <paramref name="opened"/> had them, and
+    /// keeps what was typed in the others.</summary>
+    private void RefreshForm(QueryTagRuleRow opened, QueryTagRuleRow now)
+    {
+        if (FieldBox.SelectedItem as string == opened.MatchField)
+        {
+            FieldBox.SelectedItem = now.MatchField;
+        }
+
+        if (PatternBox.Text == ShownPattern(opened))
+        {
+            PatternBox.Text = ShownPattern(now);
+        }
+
+        if ((RuleTagBox.SelectedItem as QueryTagRow)?.Id == opened.TagId)
+        {
+            RuleTagBox.SelectedItem = _tags.FirstOrDefault(t => t.Id == now.TagId);
+        }
+
+        if (PriorityBox.Text == ShownPriority(opened))
+        {
+            PriorityBox.Text = ShownPriority(now);
+        }
+
+        if (EnabledBox.IsChecked == opened.Enabled)
+        {
+            EnabledBox.IsChecked = now.Enabled;
+        }
+
+        if ((RuleServerBox.SelectedItem as QueryTagServerChoice)?.Id == opened.ServerId)
+        {
+            ChooseRuleServer(now.ServerId);
+        }
+    }
+
+    private static string ShownPattern(QueryTagRuleRow r) => r.MatchField == "text_tag" ? string.Empty : r.Pattern;
+
+    private static string ShownPriority(QueryTagRuleRow r) => r.Priority.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private async void TagTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
+    {
+        _selected = (e.NewValue as QueryTagNodeView)?.Item;
+        await ReloadAssignmentsAsync();
     }
 
     /* A write can wait up to 30 s for the local database. The work area is greyed out meanwhile, a busy store is
@@ -178,6 +303,9 @@ public partial class ManageQueryTagsWindow : Window
     /// <summary>Runs one write and reloads. Null when it was saved, otherwise what to show.</summary>
     private async Task<(string Text, MessageBoxImage Icon)?> TryWriteAsync(string doing, string logAction, Func<Task<QueryTagWriteOutcome>> write)
     {
+        /* The disabled work area loses the keyboard, and the reload replaces the rows of the tag tree and both lists. */
+        var focused = System.Windows.Input.FocusManager.GetFocusedElement(this) as UIElement;
+        var list = focused is null ? null : new UIElement[] { TagTree, RuleGrid, AssignGrid }.FirstOrDefault(c => c.IsAncestorOf(focused));
         WorkArea.IsEnabled = false;
         StatusText.Text = StoreBusyReport.WaitingText(doing);
         try
@@ -186,11 +314,20 @@ public partial class ManageQueryTagsWindow : Window
             StatusText.Text = outcome.Message;
             if (!outcome.Ok)
             {
+                if (outcome.Code == QueryTagStoreCodes.AssignmentChanged)
+                {
+                    ChangedAny = true;
+                    await ReloadAsync();
+                    focused = list ?? focused;
+                    StatusText.Text = outcome.Message;
+                }
+
                 return (outcome.Message, MessageBoxImage.Information);
             }
 
             ChangedAny = true;
             await ReloadAsync();
+            focused = list ?? focused;
             return null;
         }
         catch (StoreLockTimeoutException ex)
@@ -207,6 +344,7 @@ public partial class ManageQueryTagsWindow : Window
         finally
         {
             WorkArea.IsEnabled = true;
+            PerformanceMonitor.Ui.ServerListKeyboard.RestoreFocus(this, focused);
         }
     }
 
@@ -259,7 +397,7 @@ public partial class ManageQueryTagsWindow : Window
         if (dialog.ShowDialog() == true)
         {
             var colour = dialog.SelectedColour;
-            await WriteAsync("recolouring the tag", "Recolour tag", () => Task.Run(() => _model.RecolourTagAsync(id, colour)));
+            await WriteAsync("recoloring the tag", "Recolor tag", () => Task.Run(() => _model.RecolourTagAsync(id, colour)));
         }
     }
 
@@ -346,8 +484,8 @@ public partial class ManageQueryTagsWindow : Window
     {
         if (AssignGrid.SelectedItem is QueryTagAssignmentView view)
         {
-            var id = view.Row.Id;
-            await WriteAsync("removing the assignment", "Remove assignment", () => Task.Run(() => _model.RemoveAssignmentAsync(id)));
+            var shown = view.Row;
+            await WriteAsync("removing the assignment", "Remove assignment", () => Task.Run(() => _model.RemoveAssignmentAsync(shown)));
         }
     }
 
@@ -373,20 +511,25 @@ public partial class ManageQueryTagsWindow : Window
 
     private void RuleGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (RuleGrid.SelectedItem is not QueryTagRuleView view)
+        if (_reselecting || RuleGrid.SelectedItem is not QueryTagRuleView view)
         {
             return;
         }
 
         var r = view.Row;
         FieldBox.SelectedItem = r.MatchField;
-        PatternBox.Text = r.MatchField == "text_tag" ? string.Empty : r.Pattern;
+        PatternBox.Text = ShownPattern(r);
         RuleTagBox.SelectedItem = _tags.FirstOrDefault(t => t.Id == r.TagId);
-        PriorityBox.Text = r.Priority.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        PriorityBox.Text = ShownPriority(r);
         EnabledBox.IsChecked = r.Enabled;
-        /* A server that is not in the list gets its own choice: with nothing chosen the rule would be saved for all servers. */
-        var server = _serverChoices.FirstOrDefault(c => c.Id == r.ServerId);
-        var removed = server is null ? new QueryTagServerChoice(r.ServerId, $"server {r.ServerId} (removed)") : null;
+        ChooseRuleServer(r.ServerId);
+    }
+
+    /* A server that is not in the list gets its own choice: with nothing chosen the rule would be saved for all servers. */
+    private void ChooseRuleServer(int? id)
+    {
+        var server = _serverChoices.FirstOrDefault(c => c.Id == id);
+        var removed = server is null ? new QueryTagServerChoice(id, $"server {id} (removed)") : null;
         RuleServerBox.ItemsSource = removed is null ? _serverChoices : _serverChoices.Append(removed).ToList();
         RuleServerBox.SelectedItem = server ?? removed;
     }
@@ -401,13 +544,23 @@ public partial class ManageQueryTagsWindow : Window
                 return;
             }
 
-            await WriteAsync("adding the rule", "Add rule", () => Task.Run(() => _model.AddRuleAsync(form)));
+            if (await WriteAsync("adding the rule", "Add rule", () => Task.Run(() => _model.AddRuleAsync(form))))
+            {
+                /* The form holds the new rule's values: a save must not write them to the rule that was selected before. */
+                RuleGrid.SelectedItem = null;
+            }
         }
     }
 
     private async void SaveRule_Click(object sender, RoutedEventArgs e)
     {
-        if (RuleGrid.SelectedItem is QueryTagRuleView view && ReadForm() is { } form)
+        if (RuleGrid.SelectedItem is not QueryTagRuleView view)
+        {
+            StatusText.Text = "Select a rule to save.";
+            return;
+        }
+
+        if (ReadForm() is { } form)
         {
             var opened = view.Row;
             await WriteAsync("saving the rule", "Save rule", () => Task.Run(() => _model.UpdateRuleAsync(opened, form)));

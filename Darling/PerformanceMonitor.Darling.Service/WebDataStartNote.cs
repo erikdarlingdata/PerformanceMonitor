@@ -129,8 +129,11 @@ internal static class WebDataStartNote
            the event-time rule applies (EventTimeByRead) and a capped page names its oldest row (CappedByRead). get_blocking is fed
            by two tables (CompositeSourcesByRead); this entry names the first. */
         ["get_pg_deadlocks"] = "pg_deadlocks",
+        ["get_pg_deadlock_detail"] = "pg_deadlocks",
         ["get_pg_log_events"] = "pg_log_events",
+        ["get_pg_log_summary"] = "pg_log_events",
         ["get_pg_instance_events"] = "pg_instance_events",
+        ["get_instance_events"] = "instance_cloud_events",
         ["get_blocking"] = "blocked_process_reports",
         ["get_deadlocks"] = "deadlocks",
         ["get_deadlock_detail"] = "deadlocks",
@@ -157,6 +160,7 @@ internal static class WebDataStartNote
         /* The other PostgreSQL reads whose answers count or compare over the window (#11400). The tool's own note names answer
            fields and tables, so the page draws this one. Cron, progress and subscriptions are sparse (CollectorRunsByRead). */
         ["get_pg_autovacuum_workers"] = "pg_autovacuum_workers",
+        ["get_pg_bouncer"] = "pg_pgbouncer_pools",
         ["get_pg_cron_jobs"] = "pg_cron_job_runs",
         ["get_pg_disk_usage"] = "pg_disk_usage",
         ["get_pg_host_stats"] = "pg_host_stats",
@@ -219,6 +223,7 @@ internal static class WebDataStartNote
     internal static readonly IReadOnlyDictionary<string, string[]> CompositeSourcesByRead = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
         ["get_blocking"] = ["blocked_process_reports", "dmv_blocking_snapshots"],
+        ["get_pg_bouncer"] = ["pg_pgbouncer_pools", "pg_pgbouncer_stats", "pg_pgbouncer_clients"],
     };
 
     /// <summary>
@@ -317,6 +322,7 @@ internal static class WebDataStartNote
         ["get_pg_autovacuum_health"] = "tables_with_pending_maintenance",
         ["get_pg_autovacuum_workers"] = null,
         ["get_pg_blocking"] = "blocking_sampled",
+        ["get_pg_bouncer"] = null,
         ["get_pg_checkpoint_trend"] = "ok",
         ["get_pg_connection_trend"] = "ok",
         ["get_pg_connections"] = "ok",
@@ -325,15 +331,18 @@ internal static class WebDataStartNote
         ["get_pg_database_stats"] = "database_activity",
         ["get_pg_database_trend"] = "database_trend",
         ["get_pg_deadlocks"] = "deadlocks",
+        ["get_pg_deadlock_detail"] = "deadlock_detail",
         ["get_pg_disk_usage"] = null,
         ["get_pg_host_stats"] = null,
         ["get_pg_index_usage"] = "index_usage",
         ["get_pg_instance_events"] = null,
+        ["get_instance_events"] = null,
         ["get_pg_io_stats"] = "io_activity",
         ["get_pg_io_trend"] = "io_trend",
         ["get_pg_kernel_stats"] = null,
         ["get_pg_lock_stats"] = null,
         ["get_pg_log_events"] = "events",
+        ["get_pg_log_summary"] = "summary",
         ["get_pg_plans"] = null,
         ["get_pg_predicate_stats"] = null,
         ["get_pg_progress"] = null,
@@ -423,8 +432,11 @@ internal static class WebDataStartNote
 
         /* The PostgreSQL event logs, Blocking and Deadlocks (#4966): the window held no event. */
         ["get_pg_deadlocks"] = "empty",
+        ["get_pg_deadlock_detail"] = "empty",
         ["get_pg_log_events"] = "empty",
+        ["get_pg_log_summary"] = "empty",
         ["get_pg_instance_events"] = "empty",
+        ["get_instance_events"] = "empty",
         ["get_blocking"] = "empty",
         ["get_deadlocks"] = "empty",
         ["get_deadlock_detail"] = "empty",
@@ -448,11 +460,25 @@ internal static class WebDataStartNote
     };
 
     /// <summary>
-    /// The listed reads whose tool takes any window length (<see cref="McpHelpers.ValidateUncappedWindow"/>) rather than the
-    /// 168-hour ceiling: the collection log keeps 60 days, so a note that checked the shared ceiling would stay silent on
-    /// exactly the windows its tool exists for.
+    /// #13455: the reads whose figures come only from the samples inside the window, so what ran before the first of them is not in
+    /// the figures. A run stores a row, so a late first sample is a gap in collection. Only <c>get_pg_wait_sampling</c> has no row before the
+    /// first wait it ever counted: there the date is that wait's, although the collector ran before it. An autovacuum run without a worker stores a row too.
     /// </summary>
-    private static readonly HashSet<string> UncappedWindowReads = new(StringComparer.Ordinal) { "get_collection_log" };
+    internal static readonly IReadOnlySet<string> FirstSampleReads = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "get_pg_autovacuum_workers",
+        "get_pg_database_stats",
+        "get_pg_io_stats",
+        "get_pg_wait_sampling",
+        "get_pg_write_stats",
+    };
+
+    /// <summary>#13455: the reads of sparse rows, where no row means that nothing was seen, so the collector's good runs show a gap. The statement and
+    /// wait reads add up stored differences. A plan capture reads the log written since the run before it, so its first run covers a short gap too.</summary>
+    internal static readonly IReadOnlySet<string> FirstRunReads = new HashSet<string>(StringComparer.Ordinal) { "get_pg_plans", "get_pg_top_queries", "get_pg_wait_stats" };
+
+    /// <summary>#13455: the reads that take a window by its two ends (<c>window_start</c>, <c>window_end</c>) in place of <c>hours</c>.</summary>
+    internal static readonly IReadOnlySet<string> RangeReads = new HashSet<string>(StringComparer.Ordinal) { "get_pg_top_queries" };
 
     /// <summary>
     /// A window end as an <c>as_of</c> anchor the tools parse back to the same instant (to the millisecond): the web route
@@ -461,10 +487,10 @@ internal static class WebDataStartNote
     internal static string FormatWindowEnd(DateTime endUtc) =>
         endUtc.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
 
-    private static string? ValidateWindowFor(string tool, int hours, string? asOf, out DateTime endUtc) =>
-        UncappedWindowReads.Contains(tool)
-            ? DarlingReadWindow.ValidateUncapped(hours, asOf, out endUtc)
-            : DarlingReadWindow.Validate(hours, asOf, out endUtc);
+    /* The read's own validator has refused a window past its reach (168, 720 or no limit) and noted the window for the slow-read row, so this
+       only resolves the end (#13455). */
+    private static string? ResolveWindowEnd(double hours, string? asOf, out DateTime endUtc) =>
+        McpHelpers.ValidateUncappedWindow((int)Math.Ceiling(hours), asOf, out endUtc);
 
     /// <summary>
     /// Listed reads that list newest first under a row cap, reading <c>collection_time</c> (cap read as <c>truncated</c>,
@@ -524,7 +550,10 @@ internal static class WebDataStartNote
         /* PostgreSQL event logs, Blocking and Deadlocks (#4966). The PG deadlock rows carry occurred_at; the log page names its
            oldest row; get_blocking and the two deadlock tools name theirs in oldest_returned_event_time / _deadlock_time. */
         ["get_pg_deadlocks"] = new(null, "deadlocks", "occurred_at"),
+        ["get_pg_deadlock_detail"] = new(null, "deadlocks", "occurred_at"),
         ["get_pg_log_events"] = new("oldest_returned_at", null, null),
+        [CloudDataStart.PostgresRead] = new("oldest_returned_at", null, null),
+        [CloudDataStart.Read] = new("oldest_returned_at", null, null),
         ["get_blocking"] = new("oldest_returned_event_time", null, null),
         ["get_deadlocks"] = new("oldest_returned_deadlock_time", null, null),
         ["get_deadlock_detail"] = new("oldest_returned_deadlock_time", null, null),
@@ -573,6 +602,7 @@ internal static class WebDataStartNote
            no oldest field and no order word; the log page says "newest first"; the three SQL Server tools carry their oldest
            field and an order word. */
         ["get_pg_deadlocks"] = new(null, null, null, "deadlocks", "occurred_at", null),
+        ["get_pg_deadlock_detail"] = new(null, null, null, "deadlocks", "occurred_at", null),
         ["get_pg_log_events"] = new(null, null, "oldest_returned_at", null, null, "newest first"),
         ["get_blocking"] = new(null, null, "oldest_returned_event_time", null, null, "event_time_desc"),
         ["get_deadlocks"] = new(null, null, "oldest_returned_deadlock_time", null, null, "deadlock_time_desc"),
@@ -612,23 +642,67 @@ internal static class WebDataStartNote
     /// <summary>
     /// <paramref name="result"/> with the notice fields added when <paramref name="tool"/> is a listed grid read whose
     /// window starts before coverage, or a capped list (<see cref="CappedByRead"/>) that hit its cap. Else
-    /// <paramref name="result"/> itself. <paramref name="hoursBack"/> is the page's window (null or below 1: none) and
+    /// <paramref name="result"/> itself. <paramref name="hoursBack"/> is the page's window (null or 0: none) and
     /// <paramref name="asOf"/> its anchor.
-    /// <para>A tool may write the same three keys itself (#4966). They are stripped first, note added or not, so the page
-    /// sees only this method's note.</para>
+    /// <para>A tool may write the same three keys itself (#4966). This method's note replaces them. Without one, a tool that says its range was
+    /// cut keeps that, with the page's fields added, unless the store or the rows show the whole range (#13455).</para>
     /// </summary>
     internal static async Task<string> AddAsync(
-        NpgsqlDataSource postgres, string tool, string? server, int? hoursBack, string? asOf, string result,
-        ILogger? logger, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string tool, string? server, double? hoursBack, string? asOf, string result,
+        ILogger? logger, CancellationToken cancellationToken, DateTime? serverAddedUtc = null) =>
+        MarkEndsNow(asOf, await AddReasonAsync(postgres, tool, server, hoursBack, asOf, result, logger, serverAddedUtc, cancellationToken));
+
+    /// <summary>#13455: <see cref="AddAsync"/> for a window named by its two ends. A read outside <see cref="RangeReads"/>, or an end that is
+    /// missing or unreadable, gets no window.</summary>
+    internal static Task<string> AddForRangeAsync(
+        NpgsqlDataSource postgres, string tool, string? server, string? windowStart, string? windowEnd, string result,
+        ILogger? logger, CancellationToken cancellationToken, DateTime? serverAddedUtc = null)
     {
+        var named = RangeReads.Contains(tool)
+            & TryParseUtc(windowStart ?? "", out var start) & TryParseUtc(windowEnd ?? "", out var end) && end > start;
+        return AddAsync(
+            postgres, tool, server, named ? (end - start).TotalHours : null, named ? Instant(end) : null, result, logger, cancellationToken, serverAddedUtc);
+    }
+
+    /// <summary>The hint of a range nobody watched that ends now (#13245): the collector may be stopped, or its next run is not due yet.</summary>
+    internal const string EndsNowHint = "range_ends_now";
+
+    private static string MarkEndsNow(string? asOf, string answer)
+    {
+        if (!answer.Contains("\"not_watched\"", StringComparison.Ordinal)
+            || (asOf is not null && !(TryParseUtc(asOf, out var end) && end >= DateTime.UtcNow.AddMinutes(-5)))
+            || ParseNothingFound(answer) is not { } payload
+            || payload["hints"] is not JsonObject hints || TextOf(hints, "window_state") != "not_watched")
+        {
+            return answer;
+        }
+
+        hints[EndsNowHint] = true;
+        return payload.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    private static async Task<string> AddReasonAsync(
+        NpgsqlDataSource postgres, string tool, string? server, double? hoursBack, string? asOf, string result,
+        ILogger? logger, DateTime? serverAddedUtc, CancellationToken cancellationToken)
+    {
+        if (AddServerAddedLater(asOf, serverAddedUtc, result) is { } early)
+        {
+            return early;
+        }
+
+        if (await AddRunsAsync(postgres, tool, server, hoursBack, asOf, result, logger, cancellationToken) is { } judged)
+        {
+            return judged;
+        }
+
         var answered = await AddNoteAsync(postgres, tool, server, hoursBack, asOf, result, logger, cancellationToken);
         if (!ReferenceEquals(answered, result) || !(TableByRead.ContainsKey(tool) || StripOnlyReads.Contains(tool)))
         {
             return answered;
         }
 
-        /* No note was added, and the answer is still the tool's own: its three window-floor keys (in UTC, the MCP dialect) are not
-           the page's, so a covered range reaches the page without them, as a tool that never wrote them would send it. */
+        /* No note was added. A tool that says its range was cut keeps that, in the page's fields when its start can be read (#13455).
+           The keys of a covered range, or of a panel that shows only the newest capture, are removed. */
         try
         {
             if (JsonNode.Parse(result) is JsonObject own && ToolWindowFloorKeys.Any(own.ContainsKey))
@@ -636,6 +710,19 @@ internal static class WebDataStartNote
                 if (SaysRangeWasNotWatched(own))
                 {
                     return result;
+                }
+
+                if (!StripOnlyReads.Contains(tool) && SaysCut(own))
+                {
+                    if (hoursBack is not double hours || hours <= 0
+                        || TextOf(own, "effective_start") is not { } from || !TryParseUtc(from, out var start)
+                        || ResolveWindowEnd(hours, asOf, out var end) is not null)
+                    {
+                        return result;
+                    }
+
+                    AddDataStart(own, start, end.AddHours(-hours), end);
+                    return own.ToJsonString(McpHelpers.JsonOptions);
                 }
 
                 StripToolWindowFloor(own);
@@ -649,14 +736,208 @@ internal static class WebDataStartNote
         return result;
     }
 
+    private static bool SaysCut(JsonObject payload) =>
+        payload["window_truncated"] is JsonValue own && own.TryGetValue<bool>(out var cut) && cut;
+
+    /// <summary>The hint that holds the one sentence a panel shows for a range outside its data (#13185). The whole reason stays in the message.</summary>
+    internal const string RangeLineHint = "range_line";
+
+    /// <summary>
+    /// #13185: the answer for a past range that ends before the server was added, or null when the rule does not apply: an answer with rows,
+    /// one that names a setup step, or one with a sign that something was collected in or before the range. Reads nothing from the store.
+    /// </summary>
+    private static string? AddServerAddedLater(string? asOf, DateTime? serverAddedUtc, string result)
+    {
+        if (serverAddedUtc is not { } added || asOf is null || !TryParseUtc(asOf, out var end) || end > added
+            || ParseNothingFound(result) is not { } payload
+            || payload.ContainsKey("collected_through"))
+        {
+            return null;
+        }
+
+        var hints = payload["hints"] as JsonObject;
+        if (NamesAnotherReason(hints)
+            || TextOf(hints, "window_state") is "not_held"
+            || (TextOf(hints, "effective_start") is { } from && TryParseUtc(from, out var held) && held <= added))
+        {
+            return null;
+        }
+
+        /* The same shape and sentence as an answer the watched-range rule judged. */
+        var line = WatchedRange.AddedAfterRange(added.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC");
+        if (hints is null)
+        {
+            payload["hints"] = hints = new JsonObject();
+        }
+
+        hints["effective_start"] = null;
+        hints["effective_end"] = null;
+        hints["window_truncated"] = true;
+        hints["window_state"] = "not_watched";
+        hints["truncation_note"] = line;
+        hints[RangeLineHint] = line;
+        payload["status"] = "unavailable";
+        payload["message"] = LineFirst(line, payload);
+        return payload.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    /// <summary>
+    /// Reads whose answer does not say why its range is empty, each with its collector, whose runs give the reason (#13245). The first row of
+    /// three of them can come long after the first run, and two run hourly or daily. The write counters answer <c>empty</c> when nobody watched. From the other three that word means that rows were
+    /// read, or that a clean run fell in the range, so it stays.
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, string> CollectorOfUnexplainedRead = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["get_pg_sequence_capacity"] = "pg_sequence_capacity",
+        ["get_pg_top_functions"] = "pg_function_stats",
+        ["get_pg_wraparound_tables"] = "pg_wraparound_tables",
+        ["get_pg_write_stats"] = "pg_write_stats",
+    };
+
+    /// <summary>
+    /// #13245: the answer with one sentence on why its range is empty, or null when it stays as it is: rows, a setup step, an offline server, or
+    /// a range that was watched. A run that failed in the range gives no sentence, because the page then points at the collectors. Reads the
+    /// store only for an empty answer.
+    /// </summary>
+    private static async Task<string?> AddRunsAsync(
+        NpgsqlDataSource postgres, string tool, string? server, double? hoursBack, string? asOf, string result, ILogger? logger, CancellationToken cancellationToken)
+    {
+        if (!CollectorOfUnexplainedRead.TryGetValue(tool, out var collector)
+            || string.IsNullOrWhiteSpace(server) || hoursBack is not double hours || hours <= 0
+            || ParseNothingFound(result) is not { } payload
+            || (TextOf(payload, "status") == "empty" && tool != "get_pg_write_stats")
+            || payload.ContainsKey("collected_through")
+            || payload["hints"] is JsonObject own && (NamesAnotherReason(own) || own.ContainsKey("server_offline"))
+            || ResolveWindowEnd(hours, asOf, out var end) is not null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server, cancellationToken);
+            var start = end.AddHours(-hours);
+            if (error is not null
+                || await CollectorWatchReader.ReadAsync(postgres, resolved.ServerId, null, collector, start, end, cancellationToken) is not { } range)
+            {
+                return null;
+            }
+
+            var verdict = range.Judge();
+            if (range.OtherRuns > 0)
+            {
+                return verdict.Kind == WatchKind.EveryRunFailed ? Explained(payload, verdict.Sentence!, verdict.State, pageLine: false) : null;
+            }
+
+            if (range.OkRuns == 0 && range.LastOkUtc is null && end < DateTime.UtcNow.AddMinutes(-5)
+                && await FirstRowAfterAsync(postgres, collector, resolved.ServerId, end, cancellationToken) is { } first)
+            {
+                return Explained(payload, DataStartsAt(first), "not_held", dataStart: first);
+            }
+
+            if (range.LiesBetweenRuns && await CollectorWatchReader.IsSwitchedOnAsync(postgres, resolved.ServerId, collector, cancellationToken))
+            {
+                return Explained(payload, $"Collected {WatchedRange.HowOften(range.IntervalMinutes)}, and no run falls in this range.", "not_watched");
+            }
+
+            if (verdict.Kind is WatchKind.NotWatched or WatchKind.NotHeld)
+            {
+                return Explained(payload, verdict.BetweenRuns ? WatchedRange.DidNotRun(collector) : verdict.Sentence!, verdict.State);
+            }
+
+            if (range.OkRuns == 0)
+            {
+                return Explained(payload, WatchedRange.DidNotRun(collector), "not_watched");
+            }
+
+            return range is { RowsStored: 0, RefusedRowsStored: 0 }
+                ? Explained(payload, $"The {collector} collector ran in this range and stored no rows.", null)
+                : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ProbeFailed(result, ex, tool, logger, cancellationToken);
+            return null;
+        }
+    }
+
+    /// <summary>The panel's oldest row when it comes after the range and no good run or row does before, else null.</summary>
+    private static async Task<DateTime?> FirstRowAfterAsync(
+        NpgsqlDataSource postgres, string collector, int serverId, DateTime end, CancellationToken cancellationToken)
+    {
+        var source = DataWindowFloor.Source.ForSparseCollectorRuns(collector, DarlingRetention.EffectivePurgeRetentionDays(collector, 1));
+        return await DataWindowFloor.HoldsRowAtOrBeforeAsync(postgres, source, serverId, end, StorageCommandDeadlines.McpReadSeconds, cancellationToken)
+            ? null
+            : await DataWindowFloor.OldestRowAsync(postgres, source, serverId, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+    }
+
+    /// <summary>The answer with <paramref name="line"/> as its reason. A null <paramref name="state"/> is a range that was watched. Without
+    /// <paramref name="pageLine"/> the page words the state itself.</summary>
+    private static string Explained(JsonObject payload, string line, string? state, DateTime? dataStart = null, bool pageLine = true)
+    {
+        var hints = new JsonObject();
+        if (pageLine)
+        {
+            hints[RangeLineHint] = line;
+        }
+
+        if (state is not null)
+        {
+            payload["status"] = "unavailable";
+            hints["effective_start"] = dataStart is { } at ? Instant(at) : null;
+            hints["window_truncated"] = true;
+            hints["window_state"] = state;
+            hints["truncation_note"] = line;
+        }
+
+        payload["message"] = LineFirst(line, payload);
+        payload["hints"] = hints;
+        return payload.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    /// <summary>True for a window before collection started and for one whose rows are purged. The page writes the time in the browser's zone.</summary>
+    private static string DataStartsAt(DateTime start) =>
+        $"This panel's data starts at {start.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC, after this range.";
+
+    /// <summary>The parsed answer when its status says there is nothing to show, else null.</summary>
+    private static JsonObject? ParseNothingFound(string result)
+    {
+        try
+        {
+            return JsonNode.Parse(result) is JsonObject payload && TextOf(payload, "status") is "empty" or "unavailable" ? payload : null;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether an empty answer's hints give a reason that is not the range's place in time: a setup step, runs in the range, or samples in it.</summary>
+    private static bool NamesAnotherReason(JsonObject? hints) =>
+        TextOf(hints, "reason") is not null
+        || TextOf(hints, "window_state") is "all_clear" or "partly_watched" or "partly_read" or "every_run_failed"
+        || SampleCounts.Any(key => hints?[key] is JsonValue count && count.ToString() != "0");
+
+    private static readonly string[] SampleCounts = ["samples_in_window", "snapshots_in_window"];
+
+    private static string? TextOf(JsonObject? node, string key) =>
+        node?[key] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    /// <summary>The answer's message with <paramref name="line"/> in front, once, so a page that shows one sentence shows that one.</summary>
+    private static string LineFirst(string line, JsonObject payload)
+    {
+        var rest = (TextOf(payload, "message") ?? "").Replace(line, "", StringComparison.Ordinal).Replace("  ", " ", StringComparison.Ordinal).Trim();
+        return rest.Length == 0 ? line : line + " " + rest;
+    }
+
     private static async Task<string> AddNoteAsync(
-        NpgsqlDataSource postgres, string tool, string? server, int? hoursBack, string? asOf, string result,
+        NpgsqlDataSource postgres, string tool, string? server, double? hoursBack, string? asOf, string result,
         ILogger? logger, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(server)
-            || hoursBack is not int hours
-            || hours < 1
-            || !TryGetReadSources(tool, out var sources))
+            || hoursBack is not double hours
+            || hours <= 0
+            || !(TryGetReadSources(tool, out var sources) || TryGetNotStartedSource(tool, out sources)))
         {
             return result;
         }
@@ -673,15 +954,23 @@ internal static class WebDataStartNote
 
         /* #12836, #12880: a window ending before the data starts says so ("empty" only with its own end), else the note below
            applies. The other sparse reads probe only a past window: one ending now cannot lie before their table edge. */
-        if (payload is not null && (NotStartedReads.Contains(tool) || (asOf is not null && CollectorRunsByRead.ContainsKey(tool)))
+        Probe? probe = null;
+        var runsCount = NotStartedReads.Contains(tool) || (asOf is not null && CollectorRunsByRead.ContainsKey(tool));
+        if (payload is not null
+            && (runsCount || IsUnexplainedPastRange(tool, asOf, sources, payload))
             && payload["status"] is JsonValue word && word.TryGetValue<string>(out var said)
             && (said == "unavailable" || (said == "empty" && asOf is not null)))
         {
-            var answered = await AddNotStartedAsync(postgres, tool, server, hours, asOf, sources[0], payload, result, logger, cancellationToken);
-            if (!ReferenceEquals(answered, result))
+            (var answered, probe) = await AddNotStartedAsync(postgres, tool, server, hours, asOf, sources, runsCount, payload, result, logger, cancellationToken);
+            if (probe is null)
             {
                 return answered;
             }
+        }
+
+        if (NotStartedTableByRead.ContainsKey(tool))
+        {
+            return result;
         }
 
         /* A list at its row cap still gets the capped note below, which names the oldest row on the page. */
@@ -690,8 +979,9 @@ internal static class WebDataStartNote
             return result;
         }
 
-        /* Strips the parsed copy: a note goes out on it. The early returns below send `result` itself, and AddAsync strips the
-           tool's keys from that. */
+        /* Strips the parsed copy: a note goes out on it. The early returns below that send `result` itself have no answer about the range,
+           and AddReasonAsync then decides on the tool's keys. */
+        var toolSaysCut = payload is not null && SaysCut(payload);
         StripToolWindowFloor(payload);
 
         /* Rows, or the answer that says the read looked and found nothing (#4966, NothingFoundStatusByRead): an empty span
@@ -713,7 +1003,7 @@ internal static class WebDataStartNote
            earlier one the grid does not show. */
         if (CappedByRead.TryGetValue(tool, out var cappedSpec) && TryReadCappedStart(cappedSpec, payload, out var oldestShown, out var oldestText))
         {
-            if (ValidateWindowFor(tool, hours, asOf, out var cappedEnd) is not null)
+            if (ResolveWindowEnd(hours, asOf, out var cappedEnd) is not null)
             {
                 return result;
             }
@@ -725,7 +1015,7 @@ internal static class WebDataStartNote
             var cappedStart = cappedEnd.AddHours(-hours);
             if (oldestShown <= cappedStart)
             {
-                return result;
+                return toolSaysCut ? payload.ToJsonString(McpHelpers.JsonOptions) : result;
             }
 
             payload["window_truncated"] = true;
@@ -738,30 +1028,47 @@ internal static class WebDataStartNote
         /* A window no longer than the slack can never be called cut by the store: the coverage rule needs a start more
            than RawWindowFloor's 90 minutes after the window's own, and the probe reports none at or after the window's
            end, so a window of an hour or less always comes back covered. Skip the registry read and the floor read that
-           would say so (the capped list above does not use the probe and keeps its note at any length). */
-        if (TimeSpan.FromHours(hours) <= DurationTrendRouting.TruncationSlack)
+           would say so (the capped list above does not use the probe and keeps its note at any length). Only the first sample
+           or run of a DatesLateStart answer is looked up then. */
+        var withinSlack = TimeSpan.FromHours(hours) <= DurationTrendRouting.TruncationSlack;
+        var datesLateStart = DatesLateStart(tool, payload);
+        if (withinSlack && !datesLateStart)
         {
             return result;
         }
 
         try
         {
-            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server, cancellationToken);
-            if (error is not null || ValidateWindowFor(tool, hours, asOf, out var windowEnd) is not null)
+            probe ??= await ResolveProbeAsync(postgres, tool, server, hours, asOf, sources, cancellationToken);
+            if (probe is null)
             {
                 return result;
             }
 
-            if (EngineCounterTableByRead.TryGetValue(tool, out var counterTable)
-                && await DarlingPgTrendReader.GetWaitTrendArmAsync(postgres, resolved.ServerId, cancellationToken) == DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative
-                && TryGetSource(counterTable, out var counters))
-            {
-                sources = [counters];
-            }
-
+            var windowEnd = probe.WindowEnd;
             var windowStart = windowEnd.AddHours(-hours);
-            var dataStart = await DataWindowFloor.GetAsync(
-                postgres, sources, [resolved.ServerName], windowStart, windowEnd, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+            var lateSample = datesLateStart ? await LateStartAsync(postgres, tool, probe, windowStart, cancellationToken) : null;
+            var earlyEnd = datesLateStart ? await EarlyEndAsync(postgres, tool, probe, windowStart, logger, cancellationToken) : null;
+            DateTime? dataStart;
+            var unnoted = result;
+            if (CloudDataStart.Serves(tool))
+            {
+                var starts = await CloudDataStart.ReadAsync(postgres, tool, probe.ServerId, windowStart, windowEnd, cancellationToken);
+                dataStart = starts.TryGetValue(CloudDataStart.Events, out var events) ? events : null;
+                if (AddPanelStarts(payload, starts, windowStart, windowEnd))
+                {
+                    unnoted = payload.ToJsonString(McpHelpers.JsonOptions);
+                }
+            }
+            else if (withinSlack)
+            {
+                dataStart = null;
+            }
+            else
+            {
+                dataStart = await DataWindowFloor.GetAsync(
+                    postgres, probe.Sources, [probe.ServerName], windowStart, windowEnd, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+            }
 
             /* An event read follows the event-time rule (ViewerEventDataStart.Of): the earlier of the coverage start and the
                earliest event the page shows, or that event alone when the probe found no coverage but rows exist. Any other
@@ -777,16 +1084,47 @@ internal static class WebDataStartNote
                     : ViewerEventDataStart.Of(dataStart, ReadEarliestEvent(payload, eventTime.Field, eventTime.RowsKey, eventTime.TimeField));
             }
 
-            if (!RawWindowFloor.IsTruncated(start, windowStart))
+            /* The table can start long before a gap at the window's start (#13455). */
+            if (lateSample is { } late && (start is null || late > start))
             {
-                return result;
+                start = late;
             }
 
-            payload["window_truncated"] = true;
-            payload["effective_start"] = start!.Value.ToString("o", CultureInfo.InvariantCulture);
-            payload["truncation_note"] = ComposeStoreAvailability.BuildDataStartNotice(start.Value, windowStart, windowEnd);
-            AddInstants(payload, DataStartField, start.Value, windowStart, windowEnd);
-            return payload.ToJsonString();
+            if (!RawWindowFloor.IsTruncated(start, windowStart))
+            {
+                if (lateSample is { } sample)
+                {
+                    AddInstants(payload, FirstSampleField, sample, windowStart, windowEnd);
+                    return WithLastSample(payload.ToJsonString(McpHelpers.JsonOptions), earlyEnd, windowEnd);
+                }
+
+                /* An event on the page from before the coverage start shows that the range is not cut, whatever the tool says. */
+                if (toolSaysCut && EventTimeByRead.ContainsKey(tool))
+                {
+                    return payload.ToJsonString(McpHelpers.JsonOptions);
+                }
+
+                /* #13244: a null start is no proof, and an event's own time can reach before the collection, so only the store's start counts,
+                   without the 90-minute slack, which keeps the note quiet and proves nothing. A tool that
+                   dates its own first sample sees a gap over the start, which the store's start does not. */
+                if (toolSaysCut || dataStart is null || dataStart > windowStart || IsNothingFoundStatus(tool, payload))
+                {
+                    return WithLastSample(unnoted, earlyEnd, windowEnd);
+                }
+
+                /* #13625: estimated plans are stored by failed log reads too, so rows alone do not say that plans were captured. */
+                if (tool == "get_pg_plans"
+                    && !await DataWindowFloor.HoldsGoodRunAsync(postgres, probe.Sources[0], probe.ServerId, windowStart, windowEnd, StorageCommandDeadlines.McpReadSeconds, cancellationToken))
+                {
+                    return WithLastSample(unnoted, earlyEnd, windowEnd);
+                }
+
+                payload[RangeStartHeldField] = true;
+                return WithLastSample(payload.ToJsonString(McpHelpers.JsonOptions), earlyEnd, windowEnd);
+            }
+
+            AddDataStart(payload, start!.Value, windowStart, windowEnd);
+            return WithLastSample(payload.ToJsonString(), earlyEnd, windowEnd);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -794,47 +1132,221 @@ internal static class WebDataStartNote
         }
     }
 
+    /* #13455: whether a late first sample or run would change what the answer's figures cover. Performance Insights rows come from another table. */
+    private static bool DatesLateStart(string tool, JsonObject payload) =>
+        !IsNothingFoundStatus(tool, payload)
+        && (FirstRunReads.Contains(tool) || (FirstSampleReads.Contains(tool) && TextOf(payload, "source") != "performance_insights"));
+
+    /// <summary>#13455: the first sample in the window (<see cref="FirstSampleReads"/>) or the first run (<see cref="FirstRunReads"/>) when it comes
+    /// late, else null. Up to a twentieth of the window, a gap is too small to move an hourly rate.</summary>
+    private static async Task<DateTime?> LateStartAsync(NpgsqlDataSource postgres, string tool, Probe probe, DateTime windowStart, CancellationToken cancellationToken)
+    {
+        var minimumGap = MinimumGap(windowStart, probe.WindowEnd);
+        return FirstRunReads.Contains(tool)
+            ? await DataWindowFloor.FirstRunAfterGapAsync(
+                postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd, minimumGap, StorageCommandDeadlines.McpReadSeconds, cancellationToken)
+            : await DataWindowFloor.FirstSampleAfterGapAsync(
+                postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd, minimumGap, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+    }
+
+    private static TimeSpan MinimumGap(DateTime windowStart, DateTime windowEnd)
+    {
+        var twentieth = (windowEnd - windowStart) / 20;
+        return twentieth < DurationTrendRouting.TruncationSlack ? twentieth : DurationTrendRouting.TruncationSlack;
+    }
+
+    /// <summary>#13575: the last sample or run in the window when it comes long before the end, else null. The limits are those of <see cref="LateStartAsync"/>.</summary>
+    /// <remarks>A failure here leaves the end unnamed and keeps what the start of the window says.</remarks>
+    private static async Task<DateTime?> EarlyEndAsync(
+        NpgsqlDataSource postgres, string tool, Probe probe, DateTime windowStart, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await DataWindowFloor.LastSampleBeforeGapAsync(
+                postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd, MinimumGap(windowStart, probe.WindowEnd),
+                FirstRunReads.Contains(tool), StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            logger?.LogDebug(ex, "The data-end probe for {Tool} failed; the answer does not say where its data ends.", tool);
+            return null;
+        }
+    }
+
+    private static string WithLastSample(string answer, DateTime? lastSample, DateTime windowEnd)
+    {
+        if (lastSample is not { } last || JsonNode.Parse(answer) is not JsonObject payload)
+        {
+            return answer;
+        }
+
+        payload[LastSampleField] = Instant(last);
+        payload[WindowEndField] = Instant(windowEnd);
+        return payload.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    private static void AddDataStart(JsonObject into, DateTime start, DateTime windowStart, DateTime windowEnd)
+    {
+        into["window_truncated"] = true;
+        into["effective_start"] = start.ToString("o", CultureInfo.InvariantCulture);
+        into["truncation_note"] = ComposeStoreAvailability.BuildDataStartNotice(start, windowStart, windowEnd);
+        AddInstants(into, DataStartField, start, windowStart, windowEnd);
+    }
+
+    /// <summary>#13303: the start of each panel that does not show the reply's own list, when it lies inside the window. False when none does.</summary>
+    private static bool AddPanelStarts(JsonObject payload, IReadOnlyDictionary<string, DateTime> starts, DateTime windowStart, DateTime windowEnd)
+    {
+        var panels = new JsonObject();
+        foreach (var (panel, start) in starts)
+        {
+            if (panel != CloudDataStart.Events && RawWindowFloor.IsTruncated(start, windowStart))
+            {
+                var own = new JsonObject();
+                AddDataStart(own, start, windowStart, windowEnd);
+                panels[panel] = own;
+            }
+        }
+
+        if (panels.Count == 0)
+        {
+            return false;
+        }
+
+        payload[CloudDataStart.PanelStartsField] = panels;
+        return true;
+    }
+
     /// <summary>The reads whose answer for a window with nothing in it says where the store's data starts, if that is after the window (#12836).</summary>
     internal static readonly string[] NotStartedReads =
         ["get_pg_autovacuum_workers", "get_pg_connection_trend", "get_pg_connections", "get_pg_disk_usage", "get_pg_progress"];
 
-    /* Probes from the window's start to now, so it runs only for an answer that holds nothing. */
-    private static async Task<string> AddNotStartedAsync(
-        NpgsqlDataSource postgres, string tool, string server, int hours, string? asOf, DataWindowFloor.Source source,
+    /// <summary>
+    /// Reads that get no partial-window note here and still say where their data starts when a past range ends before it (#13185). For each,
+    /// one raw table that holds a row from the first normal run on decides whether the range is empty. A read that a rollup or an event table can answer stays out.
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, string> NotStartedTableByRead = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["get_file_io_trend"] = "file_io_stats",
+        ["get_lock_wait_trend"] = "wait_stats",
+        ["get_memory_trend"] = "memory_stats",
+        ["get_perfmon_trend"] = "perfmon_stats",
+        ["get_pg_plan_capture_readiness"] = "pg_plan_capture_readiness",
+        ["get_tempdb_trend"] = "tempdb_stats",
+        ["get_wait_trend"] = "wait_stats",
+    };
+
+    /// <summary>
+    /// The <see cref="TableByRead"/> tables that hold a row from the first normal run on, so their oldest row is where the data starts (#13185).
+    /// In any other table the oldest row can be the first deadlock or the first long query, long after collection began.
+    /// </summary>
+    internal static readonly IReadOnlySet<string> TablesFilledFromTheFirstRun = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "database_config", "latch_stats", "memory_grant_stats", "pg_cpu_utilization", "pg_database_stats", "pg_host_stats", "pg_io_stats",
+        "pg_kernel_stats", "pg_server_config", "pg_statement_stats", "pg_wait_stats", "pg_wraparound_stats", "pg_write_stats",
+        "server_config", "spinlock_stats", "wait_stats",
+    };
+
+    private static bool TryGetNotStartedSource(string tool, out IReadOnlyList<DataWindowFloor.Source> sources)
+    {
+        sources = NotStartedTableByRead.TryGetValue(tool, out var table) && TryGetSource(table, out var source) ? [source] : [];
+        return sources.Count > 0;
+    }
+
+    /// <summary>
+    /// #13185: an answer for a past range that holds nothing and names no other reason, so where the data starts is worth a probe. A read over
+    /// several tables is left out, because one table's start is not the panel's. A range that ends now cannot end before the data starts.
+    /// </summary>
+    private static bool IsUnexplainedPastRange(string tool, string? asOf, IReadOnlyList<DataWindowFloor.Source> sources, JsonObject payload) =>
+        sources.Count == 1
+        && asOf is not null && TryParseUtc(asOf, out var end) && end < DateTime.UtcNow.AddMinutes(-5)
+        && (NotStartedTableByRead.ContainsKey(tool)
+            || (TextOf(payload, "status") == "unavailable"
+                && (EngineCounterTableByRead.TryGetValue(tool, out var table) || TableByRead.TryGetValue(tool, out table))
+                && TablesFilledFromTheFirstRun.Contains(table)))
+        && !NamesAnotherReason(payload["hints"] as JsonObject);
+
+    /// <summary>What a data-start read needs: the registered server, the window's end and the tables that serve this server.</summary>
+    private sealed record Probe(int ServerId, string ServerName, DateTime WindowEnd, IReadOnlyList<DataWindowFloor.Source> Sources);
+
+    /// <summary>The probe for a read, or null for a server or a window it cannot use. An Aurora wait trend is served by the engine's counters (#13022).</summary>
+    private static async Task<Probe?> ResolveProbeAsync(
+        NpgsqlDataSource postgres, string tool, string server, double hours, string? asOf, IReadOnlyList<DataWindowFloor.Source> sources, CancellationToken cancellationToken)
+    {
+        var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server, cancellationToken);
+        if (error is not null || ResolveWindowEnd(hours, asOf, out var windowEnd) is not null)
+        {
+            return null;
+        }
+
+        if (EngineCounterTableByRead.TryGetValue(tool, out var counterTable)
+            && await DarlingPgTrendReader.GetWaitTrendArmAsync(postgres, resolved.ServerId, cancellationToken) == DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative
+            && TryGetSource(counterTable, out var counters))
+        {
+            sources = [counters];
+        }
+
+        return new Probe(resolved.ServerId, resolved.ServerName, windowEnd, sources);
+    }
+
+    /* The answer, and the probe when the data reaches into the window, so a partial-window note can still apply. No probe: the answer is
+       final. runsCount: a good run without rows starts the data too (NotStartedReads and the sparse reads), any other read needs a stored row. */
+    private static async Task<(string Answer, Probe? Next)> AddNotStartedAsync(
+        NpgsqlDataSource postgres, string tool, string server, double hours, string? asOf, IReadOnlyList<DataWindowFloor.Source> sources, bool runsCount,
         JsonObject payload, string result, ILogger? logger, CancellationToken cancellationToken)
     {
         try
         {
-            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server, cancellationToken);
-            if (error is not null || ValidateWindowFor(tool, hours, asOf, out var windowEnd) is not null)
+            if (await ResolveProbeAsync(postgres, tool, server, hours, asOf, sources, cancellationToken) is not { } probe)
             {
-                return result;
+                return (result, null);
             }
 
-            var windowStart = windowEnd.AddHours(-hours);
-            var first = await DataWindowFloor.GetAsync(
-                postgres, [source], [resolved.ServerName], windowStart, DateTime.UtcNow,
-                StorageCommandDeadlines.McpReadSeconds, cancellationToken);
-            if (first is not { } start || start <= windowEnd)
+            var source = probe.Sources[0];
+            /* The wait sampler stores nothing until something waits, so only the engine's counters give a wait trend its start. */
+            if (!runsCount && EngineCounterTableByRead.TryGetValue(tool, out var counters) && source.Relation != counters)
             {
-                return result;
+                return (result, null);
+            }
+
+            var windowStart = probe.WindowEnd.AddHours(-hours);
+            var first = runsCount
+                ? await DataWindowFloor.GetAsync(
+                    postgres, [source], [probe.ServerName], windowStart, DateTime.UtcNow,
+                    StorageCommandDeadlines.McpReadSeconds, goodRunsOnly: true, cancellationToken)
+                : await DataWindowFloor.OldestRowAsync(postgres, source, probe.ServerId, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+            if (first is not { } start)
+            {
+                return (result, null);
+            }
+
+            if (start <= probe.WindowEnd)
+            {
+                /* An oldest row before the window, in a read that found nothing, is a gap, and no start lies inside the window. */
+                return (result, runsCount || start > windowStart ? probe : null);
             }
 
             /* Data on both sides of the window is a gap in the collector's history, so the read's own sentence stands. */
-            if (await DataWindowFloor.HoldsRowAtOrBeforeAsync(postgres, source, resolved.ServerId, windowStart, StorageCommandDeadlines.McpReadSeconds, cancellationToken))
+            if (runsCount
+                && await DataWindowFloor.HoldsRowAtOrBeforeAsync(postgres, source, probe.ServerId, windowStart, StorageCommandDeadlines.McpReadSeconds, cancellationToken))
             {
-                return result;
+                return (result, null);
             }
 
-            /* The page puts the hinted instant, in the browser's zone, where the sentence names effective_start (emptyMessageText). */
-            /* True for a window before collection started and for one whose rows are purged. */
-            payload["message"] = "The store holds no data for this window: this panel's data starts at effective_start (see hints), after the window ends.";
-            payload["hints"] = new JsonObject { ["effective_start"] = Instant(start) };
-            return payload.ToJsonString(McpHelpers.JsonOptions);
+            var line = DataStartsAt(start);
+            payload["message"] = LineFirst(line, payload);
+            var hints = new JsonObject { ["effective_start"] = Instant(start), [RangeLineHint] = line };
+            if (TextOf(payload, "status") == "unavailable")
+            {
+                hints["window_state"] = "not_held";
+            }
+
+            payload["hints"] = hints;
+            return (payload.ToJsonString(McpHelpers.JsonOptions), null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return ProbeFailed(result, ex, tool, logger, cancellationToken);
+            return (ProbeFailed(result, ex, tool, logger, cancellationToken), null);
         }
     }
 
@@ -851,6 +1363,20 @@ internal static class WebDataStartNote
         logger?.LogDebug(exception, "The data-start probe for {Tool} failed; the grid is answered without a partial-window notice.", tool);
         return result;
     }
+
+    /// <summary>
+    /// #13244: true on an answer with rows when the coverage check ran and the data starts at or before the window's start. Absent when the
+    /// check was skipped (90 minutes or less), failed, or found no start or a later one, and when the tool said that its range was cut. It says nothing of the window's end.
+    /// </summary>
+    internal const string RangeStartHeldField = "range_start_held";
+
+    /// <summary>#13455: the first sample or run in the window, as a UTC instant, when it comes late enough to matter
+    /// (<see cref="LateStartAsync"/>) and too early for a note. The compare page takes its hourly rates from it.</summary>
+    internal const string FirstSampleField = "first_sample_utc";
+
+    /// <summary>#13575: the last sample or run in the window, as a UTC instant, when it comes long before the window's end
+    /// (<see cref="EarlyEndAsync"/>). The compare page ends the held time there.</summary>
+    internal const string LastSampleField = "last_sample_utc";
 
     /// <summary>Where the data starts, as a UTC instant: the coverage note's first field (<see cref="AddAsync"/>).</summary>
     internal const string DataStartField = "data_start_utc";

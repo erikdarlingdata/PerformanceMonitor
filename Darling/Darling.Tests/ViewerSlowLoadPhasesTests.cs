@@ -9,8 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Net;
-using System.Net.Sockets;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -25,7 +23,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #8549: a slow server-tab load must say which read was slow. Overview, Queries, Daily Summary, Collection Health, File I/O, Perfmon and
 /// Latches &amp; Spinlocks logged "no store phase timed" and counted the whole load as client work, because none of their reads was booked on
-/// the load's clock. The store here is a port nothing listens on, so every read fails at once; a failed read is still booked as a phase, so
+/// the load's clock. The store here is one that is down, so every read fails at once; a failed read is still booked as a phase, so
 /// the load's clock holds one named phase per read the tab started, which is what the SlowLoad line prints.
 /// </summary>
 [Collection("viewer-time-statics")]
@@ -115,12 +113,11 @@ public sealed class ViewerSlowLoadPhasesTests
     public void ALoadOfTheTab_BooksItsStoreReadsByName(string header, string expectedPhases)
     {
         var expected = expectedPhases.Split(',');
-        var port = FreePort();
         List<string> booked = new();
         RunThemed(async () =>
         {
             var tab = new ViewerServerTab(
-                new ViewerDataService(ClosedStore(port)),
+                new ViewerDataService(FailingStore),
                 new DarlingServer(1, "slow-load-phases", "slow-load-phases", true, null));
             var window = new Window { Content = tab, Width = 1600, Height = 900 };
             StaTestThread.ShowOffScreen(window);
@@ -137,7 +134,7 @@ public sealed class ViewerSlowLoadPhasesTests
 
                 var timer = new ViewerLoadTimer();
                 await tab.LoadInnerTabAsync(index, timer);
-                booked = await PhasesAsync(timer, expected.Length);
+                booked = await PhasesAsync(timer, expected);
             }
             finally
             {
@@ -341,7 +338,7 @@ public sealed class ViewerSlowLoadPhasesTests
         ViewerServerTab? shown = null;
         var isEmpty = false;
         var text = "";
-        LoadTabAndReadTheLine(
+        var line = LoadTabAndReadTheLine(
             new DarlingServer(1, "memory-watched", "memory-watched", true, null),
             tab =>
             {
@@ -371,6 +368,8 @@ public sealed class ViewerSlowLoadPhasesTests
 
         Assert.Equal(saysIt, isEmpty);
         Assert.Equal(saysIt ? PerformanceMonitor.Common.WatchVerdict.Unknown.Sentence : "", text);
+        /* #13050: the read is a step of its own, booked only when it runs. */
+        Assert.Equal(saysIt, line.Contains("Memory pressure watched range read", StringComparison.Ordinal));
     }
 
     /// <summary>Loads one inner tab of a server tab whose reads <paramref name="seam"/> has replaced, on a clock that always writes its line, and returns the line.</summary>
@@ -497,10 +496,11 @@ public sealed class ViewerSlowLoadPhasesTests
         AssertClientWorkIsOnlyTheDraws(line);
     }
 
-    /// <summary>A phase is booked by a watcher that finishes just after the read's own awaiter, so wait for the last one.</summary>
-    private static async Task<List<string>> PhasesAsync(ViewerLoadTimer timer, int expected)
+    /// <summary>A phase is booked by a watcher that finishes just after the read's own awaiter, so wait for the expected ones by name: a tab
+    /// can book reads beside them.</summary>
+    private static async Task<List<string>> PhasesAsync(ViewerLoadTimer timer, params string[] expected)
     {
-        for (var wait = 0; wait < 100 && timer.PhaseCount < expected; wait++)
+        for (var wait = 0; wait < 100 && expected.Except(timer.PhaseNames).Any(); wait++)
         {
             await Task.Delay(50);
         }
@@ -513,7 +513,8 @@ public sealed class ViewerSlowLoadPhasesTests
     /// when its watcher has not booked it as the load ends (#9249).</summary>
     private static string FailsAtOnceStore() => "Host=/no-such-socket-dir;Port=5432;Database=darling;Username=darling;Timeout=5";
 
-    private static string ClosedStore(int port) => $"Host=127.0.0.1;Port={port};Database=darling;Username=darling;Timeout=5";
+    /// <summary>A store whose every connection fails at once, for a load that only has to name its reads.</summary>
+    private static readonly string FailingStore = FastFailingStore.Endpoint + ";Database=darling;Username=darling;Timeout=5";
 
     /// <summary>Runs <paramref name="body"/> on the STA thread with the Viewer's theme resources in the application, as the tabs' cell styles need them.</summary>
     private static void RunThemed(Func<Task> body) => StaTestThread.Run(async () =>
@@ -548,20 +549,19 @@ public sealed class ViewerSlowLoadPhasesTests
     [Fact]
     public void AgentAlerts_ARefresh_BooksItsServerListRead_AndWritesASlowLoadLine()
     {
-        var port = FreePort();
         string? line = null;
         List<string> booked = new();
         RunThemed(async () =>
         {
             var tab = new AgentAlertsTab();
-            tab.Initialize(new ViewerDataService(ClosedStore(port)));
+            tab.Initialize(new ViewerDataService(FailingStore));
             var window = new Window { Content = tab, Width = 1200, Height = 800 };
             StaTestThread.ShowOffScreen(window);
             try
             {
                 var timer = SlowClock();
                 await tab.RefreshAsync(timer);
-                booked = await PhasesAsync(timer, 1);
+                booked = await PhasesAsync(timer, "server list read");
                 line = timer.Finish("Agent Alerts");
             }
             finally
@@ -579,20 +579,19 @@ public sealed class ViewerSlowLoadPhasesTests
     [Fact]
     public void AlertHistory_ALoad_BooksItsRead_AndWritesASlowLoadLine()
     {
-        var port = FreePort();
         string? line = null;
         List<string> booked = new();
         RunThemed(async () =>
         {
             var tab = new AlertsHistoryTab();
-            tab.Initialize(new ViewerDataService(ClosedStore(port)));
+            tab.Initialize(new ViewerDataService(FailingStore));
             var window = new Window { Content = tab, Width = 1200, Height = 800 };
             StaTestThread.ShowOffScreen(window);
             try
             {
                 var timer = SlowClock();
                 await tab.RefreshAlertsAsync(timer);
-                booked = await PhasesAsync(timer, 1);
+                booked = await PhasesAsync(timer, "alert history read");
                 line = timer.Finish("Alert History");
             }
             finally
@@ -614,7 +613,7 @@ public sealed class ViewerSlowLoadPhasesTests
     [InlineData("Database Resources", "database resources read")]
     [InlineData("Storage Growth", "storage growth read")]
     [InlineData("Locking & Contention", "locking databases read,index locking read,optimized locking note read,separately monitored read")]
-    [InlineData("Database Sizes", "database sizes read,table sizes read")]
+    [InlineData("Database Sizes", "database sizes read,table sizes read,fixed drives read")]
     [InlineData("Version Store (PVS)", "version store read,version store trend read")]
     [InlineData("High Impact", "high impact queries read")]
     [InlineData("Application Connections", "application connections read")]
@@ -633,13 +632,12 @@ public sealed class ViewerSlowLoadPhasesTests
     private static void FinOpsSubTabLoad(string header, string expectedPhases, int? drill)
     {
         var expected = expectedPhases.Split(',');
-        var port = FreePort();
         string? line = null;
         List<string> booked = new();
         RunThemed(async () =>
         {
             var tab = new FinOpsTab();
-            tab.Initialize(new ViewerDataService(ClosedStore(port)), serverStore: null);
+            tab.Initialize(new ViewerDataService(FailingStore), serverStore: null);
             var window = new Window { Content = tab, Width = 1600, Height = 900 };
             StaTestThread.ShowOffScreen(window);
             try
@@ -663,7 +661,7 @@ public sealed class ViewerSlowLoadPhasesTests
 
                 var timer = SlowClock();
                 await tab.LoadActiveSubTabGuardedAsync(timer, logSlowLoad: false);
-                booked = await PhasesAsync(timer, expected.Length);
+                booked = await PhasesAsync(timer, expected);
                 line = timer.Finish("FinOps");
             }
             finally
@@ -684,12 +682,11 @@ public sealed class ViewerSlowLoadPhasesTests
     [Fact]
     public void AlertHistory_AFirstOpen_CountsTheWaitAndTheLayout_AndWritesOneLine()
     {
-        var port = FreePort();
         var lines = new List<string>();
         RunThemed(async () =>
         {
             var tab = new AlertsHistoryTab { FirstOpenSlowThresholdMs = 0, SlowLoadSink = lines.Add };
-            tab.Initialize(new ViewerDataService(ClosedStore(port)));
+            tab.Initialize(new ViewerDataService(FailingStore));
             var window = new Window { Content = tab, Width = 1200, Height = 800 };
             StaTestThread.ShowOffScreen(window);
             try
@@ -828,20 +825,20 @@ public sealed class ViewerSlowLoadPhasesTests
     [Fact]
     public void JobHistory_ALoad_BooksTheGridRead_AndEachChoicesRead_OnItsOwn()
     {
-        var port = FreePort();
+        string[] expected = ["job history read", "category choices read", "server choices read", "data start read", "oldest retained read"];
         string? line = null;
         List<string> booked = new();
         RunThemed(async () =>
         {
             var tab = new JobHistoryTab();
-            tab.Initialize(new ViewerDataService(ClosedStore(port)));
+            tab.Initialize(new ViewerDataService(FailingStore));
             var window = new Window { Content = tab, Width = 1200, Height = 800 };
             StaTestThread.ShowOffScreen(window);
             try
             {
                 var timer = SlowClock();
                 await tab.RefreshJobsAsync(timer);
-                booked = await PhasesAsync(timer, 5);
+                booked = await PhasesAsync(timer, expected);
                 line = timer.Finish("Job History");
             }
             finally
@@ -851,7 +848,7 @@ public sealed class ViewerSlowLoadPhasesTests
         });
 
         /* The Category list read is what took 21 s in the field and wrote no line: it is booked apart from the grid's read and the server list. */
-        foreach (var phase in new[] { "job history read", "category choices read", "server choices read", "data start read", "oldest retained read" })
+        foreach (var phase in expected)
         {
             Assert.True(booked.Contains(phase), "got " + string.Join(",", booked) + " want " + phase);
         }
@@ -864,12 +861,11 @@ public sealed class ViewerSlowLoadPhasesTests
     [Fact]
     public void JobHistory_AFirstOpen_CountsTheWait_AndWritesOneLine()
     {
-        var port = FreePort();
         var lines = new List<string>();
         RunThemed(async () =>
         {
             var tab = new JobHistoryTab { FirstOpenSlowThresholdMs = 0, SlowLoadSink = lines.Add };
-            tab.Initialize(new ViewerDataService(ClosedStore(port)));
+            tab.Initialize(new ViewerDataService(FailingStore));
             var window = new Window { Content = tab, Width = 1200, Height = 800 };
             StaTestThread.ShowOffScreen(window);
             try
@@ -1046,15 +1042,6 @@ public sealed class ViewerSlowLoadPhasesTests
         Assert.Equal(1, called);
     }
 
-    private static int FreePort()
-    {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
-    }
-
     /// <summary>#9887: the Queries sub-tabs the slow-load line names, with the sub-tab's index, the read the line books for its rows and how many rows its held read answers.</summary>
     private static (int Index, string Read, int Rows, Func<Func<Task>, ViewerServerTab.QueriesSubTabReads> Reads) QueriesSubTab(string subTab)
     {
@@ -1110,7 +1097,7 @@ public sealed class ViewerSlowLoadPhasesTests
     /// <summary>Loads one Queries sub-tab whose store reads <paramref name="reads"/> hands in, on <paramref name="timer"/>, and returns the lines the load wrote.
     /// #9919: the tab's first-open clock, which the sub-tab pick below starts, has its threshold out of reach, so the only line a load writes is the one
     /// <paramref name="timer"/> decides: the test sets that clock's threshold.</summary>
-    private static List<string> LoadQueriesSubTab(int subTabIndex, ViewerServerTab.QueriesSubTabReads reads, ViewerLoadTimer timer, Func<Task>? whileLoading = null)
+    private static List<string> LoadQueriesSubTab(int subTabIndex, ViewerServerTab.QueriesSubTabReads reads, ViewerLoadTimer timer, Func<Task>? whileLoading = null, Action<ViewerServerTab>? loaded = null)
     {
         var lines = new List<string>();
         RunThemed(async () =>
@@ -1134,6 +1121,7 @@ public sealed class ViewerSlowLoadPhasesTests
                 }
 
                 await load;
+                loaded?.Invoke(tab);
             }
             finally
             {
@@ -1142,6 +1130,24 @@ public sealed class ViewerSlowLoadPhasesTests
         });
 
         return lines;
+    }
+
+    [Theory]
+    [InlineData(null, "No Query Store waits in this window.")]
+    [InlineData("Only part of this range was watched.", "Only part of this range was watched.")]
+    public void QueryStoreOverheadGrid_WithNoWaits_SaysWhy(string? note, string expected)
+    {
+        string? shown = null;
+        LoadQueriesSubTab(7, new ViewerServerTab.QueriesSubTabReads
+        {
+            ClutterDataStart = (_, _) => Task.FromResult<DateTime?>(null),
+            Clutter = (_, _) => Task.FromResult(new ViewerDataService.QueryStoreClutterResult(
+                new List<ViewerDataService.QueryStoreClutterRow>(), new ViewerDataService.QueryStoreOverheadSummary { WaitsNote = note })),
+        }, new ViewerLoadTimer(OutOfReachMs), loaded: tab =>
+            shown = ((Grid)((DataGrid)tab.FindName("QueryStoreOverheadGrid")).Parent).Children.OfType<TextBlock>()
+                .SingleOrDefault(block => block.Visibility == Visibility.Visible)?.Text);
+
+        Assert.Equal(expected, shown);
     }
 
     [Theory]
@@ -1200,7 +1206,7 @@ public sealed class ViewerSlowLoadPhasesTests
 
         var lines = LoadQueriesSubTab(index, reads(() => Task.CompletedTask), timer, async () =>
         {
-            booked = await PhasesAsync(timer, expected.Length);
+            booked = await PhasesAsync(timer, expected);
         });
 
         Assert.Equal(expected.OrderBy(n => n), booked.OrderBy(n => n));
@@ -1368,8 +1374,7 @@ public sealed class ViewerSlowLoadPhasesTests
             comparisonVisibility = ((DataGrid)tab.FindName(comparisonGridName)).Visibility;
         });
 
-        var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        Assert.Contains(statuses, s => s.Contains($"The comparison timed out after {seconds} s, pick it again to retry.", StringComparison.Ordinal));
+        Assert.Contains(statuses, s => s.Contains("The comparison timed out, pick it again to retry.", StringComparison.Ordinal));
         Assert.DoesNotContain(statuses, s => s.Contains("did not load", StringComparison.Ordinal) && s.Contains("comparison", StringComparison.OrdinalIgnoreCase));
         Assert.Equal(Visibility.Visible, gridVisibility);
         Assert.Equal(Visibility.Collapsed, comparisonVisibility);

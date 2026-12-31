@@ -49,7 +49,7 @@ public sealed class AnalyzeServerPerCallAnalysisServiceTests : IDisposable
         var serverManager = new ServerManager(configDir);
 
         var services = new ServiceCollection();
-        McpHostService.RegisterAnalysisService(services, duckDb, new SqlPlanFetcher(serverManager), serverManager, schedules: null);
+        McpHostService.RegisterAnalysisService(services, duckDb, new SqlPlanFetcher(serverManager, duckDb), serverManager, schedules: null);
 
         using var provider = services.BuildServiceProvider();
         var first = provider.GetRequiredService<AnalysisService>();
@@ -121,7 +121,7 @@ public sealed class AnalyzeServerOverlappingCallsTests : IClassFixture<SharedDuc
         /* The host's own registration; each call resolves its analysis service the way the MCP host resolves the
            tool method's parameter, once per tools/call. */
         var services = new ServiceCollection();
-        McpHostService.RegisterAnalysisService(services, _duckDb, new SqlPlanFetcher(_serverManager), _serverManager, schedules: null);
+        McpHostService.RegisterAnalysisService(services, _duckDb, new SqlPlanFetcher(_serverManager, _duckDb), _serverManager, schedules: null);
         using var provider = services.BuildServiceProvider();
         var serviceA = provider.GetRequiredService<AnalysisService>();
         var serviceB = provider.GetRequiredService<AnalysisService>();

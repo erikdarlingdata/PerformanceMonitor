@@ -31,33 +31,33 @@ public sealed class McpCpuTools
             var bucketError = TrendBuckets.Resolve(hours_back, bucket_minutes, 1, budget, out var bucketMinutes);
             if (bucketError != null) return bucketError;
 
-            /* sample_time is THIS server's local wall clock (#1262), so the window needs THIS server's
-               clock — not the desktop tab's. See McpServerLocalWindow. Since v63 (#3653 item 13) the offset
-               drives only the pre-rung fallback arm of the window: a row carrying sample_time_utc is selected
-               by that stored UTC instant, offset-free. The emitted sample_time stays the server-local stamp
-               (bucketed in SQL since #3960 — the tool used to average every sample to the minute here), the
-               frame this tool has always published. */
+            /* The points are placed on the time they were measured (#13535) and stamped on THIS server's wall clock (#1262), so the
+               read needs this server's clock, not the desktop tab's. See McpServerLocalWindow. */
             var serverClock = await McpServerLocalWindow.ClockForAsync(dataService, resolved.ServerId);
 
             var points = await dataService.GetCpuBucketsAsync(resolved.ServerId, hours_back, windowEnd, serverClock, bucketMinutes);
             if (points.Count == 0)
             {
                 /* #7005: the window notice, so an empty answer says whether the store holds the window. */
-                return await McpQueryTools.WithEmptyWindowNoticeAsync(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "cpu_utilization", awsRdsKind: AwsRdsKind.None)
                         /* #10212: the collector's newest run recorded a named precondition: say what to fix (the notice leaves a precondition bare). */
-                        ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "cpu_utilization")
+                        ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "cpu_utilization", range: (windowEnd.AddHours(-hours_back), windowEnd))
                         ?? McpHelpers.Status("unavailable", "No CPU utilization data available."),
-                    dataService, QueryWindowRelation.CpuUtilization, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "cpu_utilization_stats");
+                    dataService, QueryWindowRelation.CpuUtilization, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "cpu_utilization_stats"));
             }
 
             /* #3653 A15/A16: the source-cadence sentence is TrendPayloads.CpuCadenceNote, the one place both SKUs
                spell it — the ring buffer (RING_BUFFER_SCHEDULER_MONITOR, on-prem / Managed Instance / RDS) writes
                ONE record per minute, the 15-second cadence belongs to Azure SQL DB's sys.dm_db_resource_stats, and
                samples_in_bucket on every bucket is the measured count. */
-            return await McpQueryTools.WithDataWindowNoticeAsync(
+            /* #13645: the floor goes by collection_time, and a first run stores samples measured before it. */
+            var requestedStart = windowEnd.AddHours(-hours_back);
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithDataWindowNoticeAsync(
                 TrendPayloads.CpuUtilization(resolved.DisplayName, hours_back, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints, serverClock: true),
-                dataService, QueryWindowRelation.CpuUtilization, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "cpu_utilization_stats");
+                async () => LocalDataService.EarlierCoverageFloor(
+                    await dataService.GetQueryWindowFloorAsync(QueryWindowRelation.CpuUtilization, resolved.ServerId, requestedStart, windowEnd), points[0].StartUtc),
+                requestedStart, windowEnd, "cpu_utilization_stats"));
         }
         catch (Exception ex)
         {

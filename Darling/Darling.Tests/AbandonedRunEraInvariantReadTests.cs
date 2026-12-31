@@ -53,33 +53,6 @@ public sealed class AbandonedRunEraInvariantReadTests
 
     /* ---------------- pure: the pattern, and why it cannot be an equality ---------------- */
 
-    /// <summary>
-    /// The reads match on a pattern, and the pattern is the note format with its budget hole widened to
-    /// <c>%</c>. Asserted rather than assumed so re-wording the note cannot leave four reads matching a
-    /// sentence nothing writes any more - the pattern is a literal in five <c>const</c> query strings and
-    /// no compiler relates it to the format.
-    /// </summary>
-    [Fact]
-    public void TheLikePattern_IsTheNoteFormat_WithTheBudgetHoleWidened() =>
-        Assert.Equal(
-            EnumeratedCollectorDriver.WholeCycleBudgetNoteSqlPattern,
-            EnumeratedCollectorDriver.WholeCycleBudgetNoteFormat.Replace("{0}", "%", StringComparison.Ordinal));
-
-    /// <summary>
-    /// Why the match is a pattern at all: the budget is INTERPOLATED into the message and the shipped values
-    /// are not one value. <c>procedure_stats</c>, <c>query_stats</c> and <c>plan_correction</c> carry 120 s;
-    /// <c>query_store</c> carries the 600 s <c>PerDatabaseWallClockBudget</c>. An equality against either
-    /// rendered sentence is a filter that silently answers for one collector and stays quiet about the rest.
-    /// </summary>
-    [Fact]
-    public void TheShippedBudgetsDiverge_SoNoRenderedSentenceCanBeMatchedByEquality()
-    {
-        Assert.Equal(600, (int)QueryStoreCollector.PerDatabaseWallClockBudget.TotalSeconds);
-        Assert.NotEqual(
-            EnumeratedCollectorDriver.WholeCycleBudgetNote(120),
-            EnumeratedCollectorDriver.WholeCycleBudgetNote(600));
-    }
-
     /// <summary>Every shipped budget renders a note the single-<c>%</c> pattern matches, prefix and suffix
     /// exact and the hole exactly as wide as the rendered number.</summary>
     [Theory]

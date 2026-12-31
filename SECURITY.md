@@ -36,3 +36,4 @@ When using Performance Monitor:
 - Enable encryption for SQL Server connections
 - Keep your SQL Server instances patched and up to date
 - Review the [permissions](docs/permissions.md) and [authentication](docs/authentication.md) documentation for recommended security configurations
+- Read [Trust boundaries](docs/trust-boundaries.md) for each surface that takes outside input, the check that stands there, and what it does not stop

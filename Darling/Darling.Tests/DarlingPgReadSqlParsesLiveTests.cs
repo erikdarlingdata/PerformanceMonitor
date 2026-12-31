@@ -79,8 +79,6 @@ public sealed class DarlingPgReadSqlParsesLiveTests
         "DarlingPgColumnStatsReader.EvidenceStatusList",
         /* #12246: the database name shown for the shared relations row, a label and not a statement. */
         "DarlingPgDatabaseReader.SharedRelationsLabel",
-        /* #8970: a database name, spliced into the Long-Running Query read as a string literal. Not a statement, and the read it is spliced into is in the parse-checked population. */
-        "DarlingPgSessionStatesReader.ManagedMaintenanceDatabase",
         /* #7616: the pg_blocking capture predicate and the FROM ... WHERE clause built on it, spliced into PgBlockingCaptureCountsSql and
            PgBlockingCaptureCountsByServerSql (both in the parse-checked population). Not statements, and verified where they are spliced. */
         "DarlingPgBlockingReader.PgBlockingCaptureFilter",
@@ -107,10 +105,10 @@ public sealed class DarlingPgReadSqlParsesLiveTests
            leaves out anything listed here. TrendSql (a reader field, in the parse-checked population) splices it, and the anomaly read
            PgTargetAnomalyDetector.MaintenanceShapeWindowSql splices it too (parsed in PgTargetAnomalyTests), so it is verified where it is used. */
         "DarlingPgAutovacuumWorkersReader.BusyShareCtes",
-        /* #12274: the has_capacity_history column, one EXISTS expression spliced into the fleet card's Performance Insights read
+        /* #12274: the capacity history columns, two EXISTS expressions spliced into the fleet card's Performance Insights read
            (FleetPgCpuSql, in the parse-checked population) and the two viewer card reads (ServerSummaryPgCpuSql and the fleet summary read). Not a
            statement, and verified where it is spliced. */
-        "DarlingPgCpuUtilizationReader.HasCapacityHistoryColumn",
+        "DarlingPgCpuUtilizationReader.CapacityHistoryColumns",
         /* #6836: the window's WAL aggregate, one CASE expression spliced into PgTopQueriesSql (in the parse-checked
            population) and into the bad-actor detail read of PgTargetDrillDownCollector. Not a statement, and verified
            where it is spliced. */
@@ -123,6 +121,9 @@ public sealed class DarlingPgReadSqlParsesLiveTests
            PgOldVersionReadPathLiveTests and DarlingPgTopQueriesLiveTests). Not a statement, and verified where it is spliced. */
         "DarlingPgStatementReader.SeedLookbackSql",
         "DarlingPgStatementReader.IsServiceStatementSql",
+        /* #13854: the window totals of the rank statements and the kept-keys test of the figures statements, spliced into statements of the parse-checked population. */
+        "DarlingPgStatementReader.RankTotalsSql",
+        "DarlingPgStatementReader.KeptKeysSql",
         /* #3278's twin of the line above, and the same reasoning: an IN-list fragment built from
            EnumeratedCollectorDriver.FreshnessSuccessStatuses, so it is 'SUCCESS', 'SKIPPED' and not a
            statement. The query it is spliced into - CoverageEvidenceSql - IS in the parse-checked
@@ -192,6 +193,12 @@ public sealed class DarlingPgReadSqlParsesLiveTests
         /* #12291: the kernel read's newest, oldest, paired and differenced CTEs, one WITH list that ends before its next CTE, spliced into PgKernelStatsSql,
            PgKernelStatsPinnedSql and PgKernelStatsSummarySql, all in the parse-checked population. Not a statement alone, verified where it is spliced. */
         "DarlingPgKernelStatsReader.DifferencedCtes",
+
+        /* #13292: the two CTEs that find each profile reset, spliced into the sampled wait trend and the wait load trend, both in the parse-checked
+           population. */
+        "DarlingPgTrendReader.ResetCapturesCtes",
+        /* #13893: the per-collection CTEs spliced into both engine wait trend statements, both parse-checked. */
+        "DarlingPgTrendReader.EngineEventCollectionsCtes",
     };
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");

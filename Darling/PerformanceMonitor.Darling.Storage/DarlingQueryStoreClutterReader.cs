@@ -32,9 +32,15 @@ public static class DarlingQueryStoreClutterReader
     /// are deliberately not blended in.</summary>
     public const string CollectorName = "query_store";
 
-    /// <summary>The memory clerk that IS Query Store's in-memory footprint (<c>sys.dm_os_memory_clerks</c>
-    /// type <c>MEMORYCLERK_QUERYDISKSTORE</c>).</summary>
-    public const string QueryStoreMemoryClerk = "MEMORYCLERK_QUERYDISKSTORE";
+    /// <summary>The <c>sys.dm_os_memory_clerks</c> types Microsoft documents as Query Store's. Its footprint is their sum (#13737).</summary>
+    public static readonly string[] QueryStoreMemoryClerks =
+    [
+        "MEMORYCLERK_QUERYDISKSTORE",
+        "MEMORYCLERK_QUERYDISKSTORE_HASHMAP",
+        "MEMORYCLERK_QUERYDISKSTORE_STATS",
+        "CACHESTORE_QDSRUNTIMESTATS",
+        "USERSTORE_QDSSTMT",
+    ];
 
     /// <summary>The engine's "readable secondary" bit in <c>readonly_reason</c> — decoded by
     /// <c>QueryStoreReadonlyReason</c> as "database is a secondary replica", gated on by the collector.</summary>
@@ -104,7 +110,16 @@ public static class DarlingQueryStoreClutterReader
     /// <param name="MaxMemoryMb">The clerk's largest value in the window.</param>
     /// <param name="ClerkSamples">Captures on which the clerk appeared.</param>
     public sealed record ClerkRow(
-        DateTime? LatestCapture, int Captures, decimal? LatestMemoryMb, DateTime? LatestClerkCapture, decimal? MaxMemoryMb, int ClerkSamples);
+        DateTime? LatestCapture, int Captures, decimal? LatestMemoryMb, DateTime? LatestClerkCapture, decimal? MaxMemoryMb, int ClerkSamples)
+    {
+        /// <summary>The clerks stored at <see cref="LatestClerkCapture"/>, largest first. <see cref="LatestMemoryMb"/> is their sum.</summary>
+        public IReadOnlyList<ClerkPart> Parts { get; init; } = [];
+
+        /// <summary>The Query Store clerks that reading does not hold, so the sum leaves them out.</summary>
+        public IReadOnlyList<string> NotStored => QueryStoreMemoryClerks.Where(t => Parts.All(p => p.ClerkType != t)).ToList();
+    }
+
+    public sealed record ClerkPart(string ClerkType, decimal MemoryMb);
 
     /* ─────────────────────────── (a) read cost ─────────────────────────── */
 
@@ -1065,10 +1080,10 @@ public static class DarlingQueryStoreClutterReader
     }
 
     /// <summary>
-    /// The Query Store memory clerk over the window on ONE server, beside the newest capture of any clerk.
+    /// The Query Store memory clerks over the window on ONE server, summed per capture, beside the newest capture of any clerk.
     /// The collector stores only the top 25 clerks over 1 MB per cycle (<c>MemoryClerksCollector</c>), so absence from a capture is a
-    /// fact about RANK, not a zero. Equal stamps mean the clerk is in the current top 25, an older clerk stamp means it fell out, and
-    /// a null with captures present means it never made the cut. $1 server_id, $2/$3 window (naive UTC), $4 clerk type.
+    /// fact about RANK, not a zero. Equal stamps mean a Query Store clerk is in the current top 25, an older stamp means all fell out,
+    /// and a null with captures present means none made the cut. $1 server_id, $2/$3 window (naive UTC), $4 clerk types.
     /// </summary>
     public const string QueryStoreClerkSql = """
         WITH captures AS
@@ -1079,26 +1094,31 @@ public static class DarlingQueryStoreClutterReader
             AND   collection_time > $2
             AND   collection_time <= $3
         ),
-        clerk AS
+        reading AS
         (
-            SELECT memory_mb, collection_time
+            SELECT
+                collection_time,
+                SUM(memory_mb) AS memory_mb,
+                array_agg(clerk_type::text ORDER BY memory_mb DESC, clerk_type) AS clerk_types,
+                array_agg(memory_mb ORDER BY memory_mb DESC, clerk_type) AS clerk_memory_mb
             FROM v_memory_clerks
             WHERE server_id = $1
-            AND   clerk_type = $4
+            AND   clerk_type = ANY($4)
             AND   collection_time > $2
             AND   collection_time <= $3
+            GROUP BY collection_time
         ),
         latest AS
         (
-            SELECT memory_mb, collection_time
-            FROM clerk
+            SELECT *
+            FROM reading
             ORDER BY collection_time DESC
             LIMIT 1
         ),
         span AS
         (
             SELECT MAX(memory_mb) AS max_memory_mb, COUNT(*) AS clerk_samples
-            FROM clerk
+            FROM reading
         )
         SELECT
             c.latest_capture,
@@ -1106,7 +1126,9 @@ public static class DarlingQueryStoreClutterReader
             l.memory_mb,
             l.collection_time,
             s.max_memory_mb,
-            s.clerk_samples::int
+            s.clerk_samples::int,
+            l.clerk_types,
+            l.clerk_memory_mb
         FROM captures AS c
         CROSS JOIN span AS s
         LEFT JOIN latest AS l
@@ -1121,7 +1143,7 @@ public static class DarlingQueryStoreClutterReader
         command.Parameters.AddWithValue(serverId);
         AddTimestamp(command, startUtc);
         AddTimestamp(command, endUtc);
-        command.Parameters.AddWithValue(QueryStoreMemoryClerk);
+        command.Parameters.AddWithValue(QueryStoreMemoryClerks);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
@@ -1134,7 +1156,12 @@ public static class DarlingQueryStoreClutterReader
             reader.IsDBNull(2) ? null : reader.GetDecimal(2),
             reader.IsDBNull(3) ? null : reader.GetDateTime(3),
             reader.IsDBNull(4) ? null : reader.GetDecimal(4),
-            reader.GetInt32(5));
+            reader.GetInt32(5))
+        {
+            Parts = reader.IsDBNull(6)
+                ? []
+                : reader.GetFieldValue<string[]>(6).Zip(reader.GetFieldValue<decimal[]>(7), (type, mb) => new ClerkPart(type, mb)).ToList(),
+        };
     }
 
     /* ─────────────────────────── the fleet's SQL Server targets ─────────────────────────── */

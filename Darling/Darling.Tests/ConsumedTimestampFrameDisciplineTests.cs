@@ -21,12 +21,10 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #3208: a stored column holding the monitored server's LOCAL wall clock, handed to a consumer that
-/// assumes naive UTC. Four guards already exist and none of them reaches this boundary — the gap is a
+/// assumes naive UTC. Three guards already exist and none of them reaches this boundary — the gap is a
 /// diagonal, not a hole in any one of them:
 ///
 /// <list type="bullet">
-/// <item><c>CreationTimeClockFrameDisciplineTests</c> has the right discriminator shape and is rooted only
-/// at the two Analysis trees, so neither <c>Service/Mcp/</c> nor either viewer is in its globs.</item>
 /// <item><c>StoreSqlClockDisciplineTests</c> has the right roots — <c>Mcp/</c> included — but hunts a naive
 /// column compared against a BARE CLOCK, and disclaims projections outright at its own <c>:42-46</c>:
 /// "a bare clock in a SET, a VALUES row or a projection is a different defect shape … deliberately out of
@@ -196,6 +194,9 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     private static readonly (string Table, string Column, ClockFrame Frame, string EvidenceFile, string Evidence, string Why)[]
         NonTsqlProvenance =
     [
+        ("agent_activity", "event_time", ClockFrame.Utc,
+            "PerformanceMonitor.Collectors/AgentActivityCollector.cs", ".UtcDateTime",
+            "parsed in C# from the event's timestamp attribute, which is UTC"),
         ("blocked_process_reports", "blocked_last_tran_started", ClockFrame.ServerLocal,
             "PerformanceMonitor.Collectors/BlockedProcessReportCollector.cs", "lasttranstarted",
             "parsed in C# from the blocked-process-report XML, whose attributes carry the server's local clock"),
@@ -233,6 +234,21 @@ public sealed class ConsumedTimestampFrameDisciplineTests
             "PerformanceMonitor.Collectors/DmvBlockingSnapshotCollector.cs", "context.CollectionTime",
             "stamped by the host from the collection cycle's own clock, which is naive UTC — so on a "
             + "DMV-fallback row this UTC column sits beside two server-local *_last_tran_started ones"),
+        ("instance_cloud_metrics", "metric_time", ClockFrame.Utc,
+            "Darling/PerformanceMonitor.Darling.Service/Targets/GoogleCloudClient.cs", "DateTimeStyles.AdjustToUniversal",
+            "read from the cloud provider's API, not with T-SQL; the reader converts its instants to UTC; #13241"),
+        ("instance_cloud_events", "event_time", ClockFrame.Utc,
+            "Darling/PerformanceMonitor.Darling.Service/Targets/GoogleOperationsIngestor.cs", "DateTimeStyles.AdjustToUniversal",
+            "read from the cloud provider's API, not with T-SQL; the reader converts its instants to UTC; #13241"),
+        ("instance_cloud_state", "observed_time", ClockFrame.Utc,
+            "Darling/PerformanceMonitor.Darling.Service/Targets/GoogleInstancesIngestor.cs", "DateTime.UtcNow",
+            "stamped by the host when it reads the cloud provider's API; #13241"),
+        ("instance_cloud_state", "current_apply_date", ClockFrame.Utc,
+            "Darling/PerformanceMonitor.Darling.Service/Targets/GoogleInstancesIngestor.cs", "DateTimeStyles.AdjustToUniversal",
+            "read from the cloud provider's API, not with T-SQL; the reader converts its instants to UTC; #13241"),
+        ("instance_cloud_state", "auto_applied_after_date", ClockFrame.Utc,
+            "Darling/PerformanceMonitor.Darling.Service/Targets/GoogleInstancesIngestor.cs", "DateTimeStyles.AdjustToUniversal",
+            "read from the cloud provider's API, not with T-SQL; the reader converts its instants to UTC; #13241"),
         ("tempdb_stats", "holder_begin_time", ClockFrame.Utc,
             "PerformanceMonitor.Collectors/TempDbStatsCollector.cs", "DATEDIFF(SECOND, GETDATE(), GETUTCDATE())",
             "sys.dm_tran_database_transactions stamps the server's local clock; the collector's SQL moves it to UTC with the offset in force before storing, so the store holds one clock; #8881"),

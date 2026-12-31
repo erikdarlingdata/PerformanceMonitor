@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Notifications;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
@@ -65,6 +66,24 @@ public sealed class AlertHistoryRowClockTests : IClassFixture<SharedDuckDbFixtur
         AlertTime = alertTimeUtc,
         Clock = clock,
     };
+
+    /// <summary>
+    /// #13802: Newest Sample reads on the clock of the Time column beside it, whose zone its heading names, and carries no "UTC".
+    /// </summary>
+    [Fact]
+    public void NewestSample_ReadsOnTheClockOfTheTimeColumn()
+    {
+        var row = Row(1, Utc(2026, 7, 1, 15, 45), Eastern());
+        row.ContextJson = AlertContextSerializer.Serialize(new AlertContext
+        {
+            NewestSample = new AlertNewestSample("CPU", new DateTime(2026, 7, 1, 15, 43, 29, DateTimeKind.Utc), TimeSpan.FromSeconds(320)),
+        });
+
+        ServerTimeHelper.CurrentDisplayMode = TimeDisplayMode.ServerTime;
+        Assert.Equal("Newest CPU sample: 11:43:29, 5m 20s old", row.NewestSampleDisplay);
+        ServerTimeHelper.CurrentDisplayMode = TimeDisplayMode.UTC;
+        Assert.Equal("Newest CPU sample: 15:43:29, 5m 20s old", row.NewestSampleDisplay);
+    }
 
     // ── the row's own conversion ─────────────────────────────────────────────────
 

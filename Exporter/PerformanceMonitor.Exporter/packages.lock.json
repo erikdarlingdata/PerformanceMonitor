@@ -326,7 +326,7 @@
         "dependencies": {
           "Microsoft.Bcl.Cryptography": "[11.0.1, )",
           "Microsoft.Data.SqlClient": "[8.0.0, )",
-          "PerformanceMonitor.Common": "[3.16.0, )",
+          "PerformanceMonitor.Common": "[3.17.0, )",
           "System.Security.Cryptography.Pkcs": "[10.0.16, )",
           "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }

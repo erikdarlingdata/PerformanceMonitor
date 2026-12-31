@@ -116,6 +116,9 @@ public sealed class SqlServerTargetProvider : ITargetProvider
     public string WithDatabase(string connectionString, string databaseName)
         => new SqlConnectionStringBuilder(connectionString) { InitialCatalog = databaseName }.ConnectionString;
 
+    public string WithoutOpenRetry(string connectionString)
+        => new SqlConnectionStringBuilder(connectionString) { ConnectRetryCount = 0 }.ConnectionString;
+
     /// <summary>
     /// Enumeration runs against <c>master</c>, so the plan carries its own connection string: on an Azure SQL DB logical
     /// server the configured entry points at one user database, and <c>sys.databases</c> there lists only itself.

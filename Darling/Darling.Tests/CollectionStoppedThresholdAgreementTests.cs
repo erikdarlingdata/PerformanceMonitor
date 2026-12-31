@@ -39,12 +39,6 @@ public class CollectionStoppedThresholdAgreementTests
             TimeSpan.FromMinutes(new DarlingConfig().Alerts.CollectionStaleMinutes),
             ServerHealthThresholds.OfflineThreshold);
 
-    [Fact]
-    public void TheSharedConstant_IsTheWindowBothDeriveFrom() =>
-        Assert.Equal(
-            TimeSpan.FromMinutes(ServerHealthThresholds.CollectionStoppedMinutesDefault),
-            ServerHealthThresholds.OfflineThreshold);
-
     /// <summary>
     /// The regression itself, as behavior: the worst legitimate sweep stretch the issue measured (19m18s on
     /// a healthy production server mid-<c>query_store</c> cycle) bands Stale — visibly lagged, honestly

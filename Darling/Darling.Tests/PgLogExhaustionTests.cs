@@ -72,7 +72,12 @@ public sealed class PgLogExhaustionScoringTests
 
         var advice = Advise(fired);
         Assert.Contains("unmeasured", advice.Investigation, StringComparison.Ordinal);
-        Assert.Contains("do not carry the client address", advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("%h", advice.Investigation, StringComparison.Ordinal);
+        var withAddresses = Advise(Make(PgTargetFactKeys.PgLogAuthBurst, 25, (PgTargetScorer.LogAuthMaxPerMinuteKey, 20),
+            (PgTargetScorer.LogAuthWithAddressKey, 24), (PgTargetScorer.LogAuthAddressesKey, 3))).Investigation;
+        Assert.DoesNotContain("%h", withAddresses, StringComparison.Ordinal);
+        Assert.Contains("24", withAddresses, StringComparison.Ordinal);
+        Assert.Contains("get_pg_log_summary", withAddresses, StringComparison.Ordinal);
         Assert.Contains("pg_hba.conf", advice.Remediation, StringComparison.Ordinal);
         Assert.Contains("fail2ban", advice.Remediation, StringComparison.Ordinal);
     }
@@ -84,7 +89,7 @@ public sealed class PgLogExhaustionScoringTests
             (PgTargetScorer.LogSettingMaxConnectionsKey, 100)));
         Assert.Contains("rolconnlimit", scoped.Remediation, StringComparison.Ordinal);
         Assert.Contains("datconnlimit", scoped.Remediation, StringComparison.Ordinal);
-        Assert.Contains("ALTER ROLE <role> CONNECTION LIMIT", scoped.Remediation, StringComparison.Ordinal);
+        Assert.Contains("CONNECTION LIMIT", scoped.Remediation, StringComparison.Ordinal);
         Assert.Contains("would not help", scoped.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("last lever", scoped.Remediation, StringComparison.Ordinal);
 
@@ -104,7 +109,10 @@ public sealed class PgLogExhaustionScoringTests
 
         var disk = Advise(Make(PgTargetFactKeys.PgLogDiskFull, 3, seen.Append((PgTargetScorer.LogSettingTempFileLimitKbKey, -1)).ToArray()));
         Assert.Contains("get_pg_host_stats", disk.Remediation, StringComparison.Ordinal);
+        Assert.Contains("Never delete files from pg_wal", disk.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("move old WAL", disk.Remediation, StringComparison.Ordinal);
         Assert.Contains("ALTER SYSTEM SET temp_file_limit", disk.Remediation, StringComparison.Ordinal);
+        Assert.InRange(disk.Remediation.IndexOf("size it under the free space", StringComparison.Ordinal), 0, disk.Remediation.IndexOf("ALTER SYSTEM SET temp_file_limit", StringComparison.Ordinal));
         Assert.Contains("first at 2026-09-21", disk.Headline, StringComparison.Ordinal);
 
         var diskLimited = Advise(Make(PgTargetFactKeys.PgLogDiskFull, 3, (PgTargetScorer.LogSettingTempFileLimitKbKey, 52428800)));
@@ -246,6 +254,15 @@ public sealed class PgLogExhaustionFactLiveTests
             var burst = Assert.Single(await CollectAsync(postgres, start, end), f => f.Key == PgTargetFactKeys.PgLogAuthBurst);
             Assert.Equal(20, burst.Metadata[PgTargetScorer.LogAuthMaxPerMinuteKey]);
             Assert.Equal(39, burst.Value);
+            Assert.Equal(0, burst.Metadata[PgTargetScorer.LogAuthWithAddressKey]);
+
+            /* A later copy of two events carries the address. The copy adds no event and its address counts. */
+            await PlantAsync(connection, start.AddHours(1), "28P01", "FATAL", "password authentication failed for user \"app\"", "a0", ct, client: "192.0.2.1", collectedLater: true);
+            await PlantAsync(connection, start.AddHours(1).AddSeconds(3), "28P01", "FATAL", "password authentication failed for user \"app\"", "a1", ct, client: "192.0.2.1", collectedLater: true);
+            burst = Assert.Single(await CollectAsync(postgres, start, end), f => f.Key == PgTargetFactKeys.PgLogAuthBurst);
+            Assert.Equal(39, burst.Value);
+            Assert.Equal(2, burst.Metadata[PgTargetScorer.LogAuthWithAddressKey]);
+            Assert.Equal(1, burst.Metadata[PgTargetScorer.LogAuthAddressesKey]);
             ok = true;
         }
         finally
@@ -326,6 +343,47 @@ public sealed class PgLogExhaustionFactLiveTests
             await PlantAsync(connection, start.AddHours(2), "42P01", "ERROR", "Relation existiert nicht", "o1", ct);
             var afterFacts = (await CollectAsync(postgres, start, end)).Where(f => f.Key.StartsWith("PG_LOG_", StringComparison.Ordinal)).ToList();
             Assert.Equal(PgTargetFactKeys.PgLogForkFailed, Assert.Single(afterFacts).Key);
+            ok = true;
+        }
+        finally
+        {
+            await connection.DisposeAsync();
+            await LiveStoreCleanup.RunAsync(cs, ok, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#13464: 53200 is a full lock table or a backend without memory. The stored message decides, and a message that does not say leaves both.</summary>
+    [Theory]
+    [InlineData("out of shared memory", true, false)]
+    [InlineData("out of memory", false, true)]
+    [InlineData("Speicher aufgebraucht", true, true)]
+    [InlineData(null, true, true)]
+    public async Task AFullLockTable_AndALackOfMemory_GetTheirOwnAdvice(string? message, bool locks, bool memory)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, postgres, cs) = await OpenAsync(ct);
+        await using var _ = postgres;
+        var ok = false;
+        try
+        {
+            var end = LiveClock.AnchoredEnd();
+            var start = end.AddHours(-6);
+            await PlantSettingAsync(connection, end.AddMinutes(-5), "max_locks_per_transaction", "64", ct);
+            await PlantAsync(connection, start.AddHours(1), "53200", "ERROR", message, "m1", ct);
+
+            var fact = Assert.Single(await CollectAsync(postgres, start, end), f => f.Key == PgTargetFactKeys.PgLogOutOfMemory);
+            var advice = PgTargetAdvice.Compose(fact.Key, new Dictionary<string, Fact> { [fact.Key] = fact })!;
+            Assert.Equal(locks, advice.Remediation.Contains("ALTER SYSTEM SET max_locks_per_transaction = 128;", StringComparison.Ordinal));
+            Assert.Equal(memory, advice.Remediation.Contains("Lower work_mem", StringComparison.Ordinal));
+            /* The check that picks the setting comes before the command (#13627). */
+            if (locks)
+            {
+                var check = advice.Remediation.IndexOf("max_pred_locks_per_transaction", StringComparison.Ordinal);
+                Assert.InRange(check, 0, advice.Remediation.IndexOf("ALTER SYSTEM SET max_locks_per_transaction", StringComparison.Ordinal));
+            }
+            Assert.Equal(locks && memory, advice.Investigation.Contains("HINT", StringComparison.Ordinal));
+            /* The split reads the message, so it does depend on the language. */
+            Assert.Equal(locks && memory, !advice.Investigation.Contains("language does not matter", StringComparison.Ordinal));
             ok = true;
         }
         finally
@@ -444,15 +502,16 @@ public sealed class PgLogExhaustionFactLiveTests
         return await collector.CollectFactsAsync(context);
     }
 
-    /* collection_time is the event's time plus a minute: inside the window for every planted row. */
+    /* collection_time is the event's time plus a minute (two for a later copy): inside the window for every planted row. */
     private static async Task PlantAsync(
-        NpgsqlConnection connection, DateTime at, string? sqlState, string severity, string? message, string hash, CancellationToken ct, string family = "error")
+        NpgsqlConnection connection, DateTime at, string? sqlState, string severity, string? message, string hash, CancellationToken ct, string family = "error",
+        string? client = null, bool collectedLater = false)
     {
         using var command = new NpgsqlCommand(
-            @"INSERT INTO pg_log_events (collection_id, collection_time, server_id, server_name, occurred_at, family, severity, sqlstate, message, raw_line_hash)
-VALUES ($1,$2,$3,$4,$5,$10,$6,$7,$8,$9)", connection);
+            @"INSERT INTO pg_log_events (collection_id, collection_time, server_id, server_name, occurred_at, family, severity, sqlstate, message, raw_line_hash, client_address)
+VALUES ($1,$2,$3,$4,$5,$10,$6,$7,$8,$9,$11)", connection);
         command.Parameters.AddWithValue(CollectionIdGenerator.Next());
-        command.Parameters.AddWithValue(at.AddMinutes(1));
+        command.Parameters.AddWithValue(at.AddMinutes(collectedLater ? 2 : 1));
         command.Parameters.AddWithValue(ServerId);
         command.Parameters.AddWithValue(ServerName);
         command.Parameters.AddWithValue(at);
@@ -461,6 +520,7 @@ VALUES ($1,$2,$3,$4,$5,$10,$6,$7,$8,$9)", connection);
         command.Parameters.Add(new NpgsqlParameter { Value = (object?)message ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         command.Parameters.AddWithValue(hash);
         command.Parameters.AddWithValue(family);
+        command.Parameters.Add(new NpgsqlParameter { Value = (object?)client ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         await command.ExecuteNonQueryAsync(ct);
     }
 

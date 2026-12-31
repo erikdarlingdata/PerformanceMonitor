@@ -33,6 +33,25 @@ public partial class LocalDataService
         return Convert.ToBoolean(await probe.ExecuteScalarAsync());
     }
 
+    /// <summary>The predicate that keeps one snapshot of <paramref name="relation"/>: the server's newest, or with
+    /// <paramref name="asOfUtc"/> its newest at or before that time (#13582), searched from <c>$first</c> to <c>$first+1</c>
+    /// (<see cref="AddAsOf"/>). An as-of read uses the archive view: the time range prunes its files. $1 is the server.</summary>
+    private static string NewestSnapshotClause(string relation, DateTime? asOfUtc, int first = 2)
+    {
+        if (asOfUtc is null)
+            return $"collection_time = (SELECT MAX(collection_time) FROM {relation} WHERE server_id = $1)";
+        var range = $"collection_time >= ${first} AND collection_time <= ${first + 1}";
+        return $"{range} AND collection_time = (SELECT MAX(collection_time) FROM {relation} WHERE server_id = $1 AND {range})";
+    }
+
+    /// <summary>Adds the two search bounds of <see cref="NewestSnapshotClause"/>; nothing without an as-of time.</summary>
+    private static void AddAsOf(DuckDBCommand command, DateTime? asOfUtc, TimeSpan lookback)
+    {
+        if (asOfUtc is not DateTime at) return;
+        command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(at - lookback, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(at, DateTimeKind.Unspecified) });
+    }
+
     /// <summary>#7216: the relation that answers "the newest server_properties row that carries a utc_offset_minutes". Archival moves
     /// only OLDER rows out, so when the hot table holds a non-NULL offset for the server, the newest such row is in it and the view
     /// need not be read. Otherwise (a pre-v42 store whose rows predate the column, or a server whose rows are all archived) the view
@@ -93,6 +112,7 @@ mem_latest AS (
         buffer_pool_mb,
         max_workers_count,
         current_workers_count,
+        collection_time,
         CAST(total_server_memory_mb AS DECIMAL(10,2)) / NULLIF(target_server_memory_mb, 0) AS memory_ratio
     FROM " + memoryRelation + @"
     WHERE server_id = $1
@@ -126,7 +146,24 @@ grants AS (
     WHERE server_id = $1
     AND   COALESCE(resource_semaphore_id, 0) = 0 /* #7676: regular semaphore only, as before the small-query row (id 1) was collected */
     AND   collection_time >= $2
-)
+),
+/* #13748: the roles below count the forwarder of a distributed group as a secondary. */
+ag_local AS (
+    SELECT collection_time, lower(ag_name) AS ag, role_desc
+    FROM v_ag_replica_states
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   is_local
+    AND   role_desc IN ('PRIMARY', 'SECONDARY')
+),
+dag_local AS (
+    SELECT collection_time, lower(member_ag_name) AS ag, role_desc
+    FROM v_dag_link_states
+    WHERE server_id = $1
+    AND   collection_time >= CAST($2 AS timestamp) - INTERVAL '1 hour'
+    AND   is_local
+    AND   role_desc IN ('PRIMARY', 'SECONDARY')
+)," + DistributedGroupRole.RoleRowsCtes + @"
 SELECT
     c.avg_cpu_pct,
     c.max_cpu_pct,
@@ -148,7 +185,22 @@ SELECT
     g.grant_utilization_pct,
     s.engine_edition,
     s.edition,
-    s.ag_replica_role
+    /* #13432: the replica roles of the window, by the trend's rule for a day: from the Availability Group snapshots, else from the window's own
+       server_properties rows, else from the newest row before it. */
+    COALESCE(
+        (SELECT STRING_AGG(DISTINCT a.role, '|') FROM ag_role_rows AS a),
+        (SELECT STRING_AGG(DISTINCT l.role, '|')
+         FROM dag_role_rows AS l
+         WHERE l.collection_time >= $2
+         HAVING MAX(l.role) = 'SECONDARY'),
+        (SELECT STRING_AGG(DISTINCT p.ag_replica_role, '|')
+         FROM " + propertiesRelation + @" AS p
+         WHERE p.server_id = $1
+         AND   p.collection_time >= $2),
+        s.ag_replica_role) AS replica_roles,
+    /* #13443: the newest memory row has no time bound, so the read says when it was taken and whether the window holds it. */
+    m.collection_time AS memory_collected,
+    m.collection_time >= $2 AS memory_in_window
 FROM cpu_stats c
 CROSS JOIN mem_latest m
 LEFT JOIN server_info s ON true
@@ -169,6 +221,9 @@ LEFT JOIN grants g ON true";
         /* NULL is "not collected" (an Azure SQL Database), not 0 workers in use: it shows as n/a and the verdict reads it as unknown. */
         int? currentWorkers = reader.IsDBNull(10) ? null : Convert.ToInt32(reader.GetValue(10));
 
+        /* #13443: a memory row from before the window is shown with its time and decides nothing. */
+        var memoryIsStale = !reader.GetBoolean(20);
+
         /* memory_ratio is still SELECTed and still displayed — it is a real fact about the instance — but it
            is no longer part of the verdict: Total over Target Server Memory converges at 1.0 on any warmed
            server, so it reported every server as under-provisioned (#2246).
@@ -176,21 +231,24 @@ LEFT JOIN grants g ON true";
            A window with no CPU sample at all has no verdict: its NULL average read as 0% CPU would call the
            server OVER_PROVISIONED. The row's empty status is its no-verdict value; the tab shows "No Data". */
         /* #7705: a secondary replica's own load does not size it, so it gets the not-judged verdict whatever it measured. */
-        var isAgSecondary = ProvisioningVerdict.IsSecondaryReplicaRole(reader.IsDBNull(18) ? null : reader.GetString(18));
+        var (isAgSecondary, roleChanged) = ProvisioningVerdict.DayRole(reader.IsDBNull(18) ? null : reader.GetString(18));
         var status = reader.IsDBNull(0) ? "" : ProvisioningVerdict.Evaluate(
             avgCpu, maxCpu, p95Cpu,
             maxGrantWaiters: reader.IsDBNull(12) ? 0L : ToInt64(reader.GetValue(12)),
             grantTimeouts: reader.IsDBNull(13) ? 0L : ToInt64(reader.GetValue(13)),
             forcedGrants: reader.IsDBNull(14) ? 0L : ToInt64(reader.GetValue(14)),
             grantUtilizationPercent: reader.IsDBNull(15) ? 0m : Convert.ToDecimal(reader.GetValue(15)),
-            maxWorkers: maxWorkers,
-            currentWorkers: currentWorkers,
+            maxWorkers: memoryIsStale ? 0 : maxWorkers,
+            currentWorkers: memoryIsStale ? null : currentWorkers,
             engineEdition: reader.IsDBNull(16) ? null : Convert.ToInt32(reader.GetValue(16)),
             edition: reader.IsDBNull(17) ? null : reader.GetString(17),
             cpuSamples: reader.IsDBNull(3) ? 0L : ToInt64(reader.GetValue(3)),
-            stolenMemoryPercent: ProvisioningVerdict.StolenMemoryPercent(
-                reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4)), reader.IsDBNull(7) ? 0 : Convert.ToInt32(reader.GetValue(7))),
-            isAgSecondary: isAgSecondary);
+            stolenMemory: memoryIsStale ? null : new StolenMemory(
+                reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4)),
+                reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5)),
+                reader.IsDBNull(7) ? 0 : Convert.ToInt32(reader.GetValue(7))),
+            isAgSecondary: isAgSecondary,
+            replicaRoleChanged: roleChanged);
 
         return new UtilizationEfficiencyRow
         {
@@ -213,7 +271,10 @@ LEFT JOIN grants g ON true";
             CurrentWorkersCount = currentWorkers,
             CpuCount = reader.IsDBNull(11) ? 0 : Convert.ToInt32(reader.GetValue(11)),
             EngineEdition = reader.IsDBNull(16) ? 0 : Convert.ToInt32(reader.GetValue(16)),
-            IsAgSecondary = isAgSecondary
+            IsAgSecondary = isAgSecondary,
+            ReplicaRoleChanged = roleChanged,
+            MemoryCollectedUtc = reader.GetDateTime(19),
+            MemoryIsStale = memoryIsStale
         };
     }
 
@@ -283,6 +344,7 @@ daily_mem AS (
     SELECT
         d.day,
         AVG(total_server_memory_mb) AS avg_total_mb,
+        AVG(target_server_memory_mb) AS avg_target_mb,
         AVG(buffer_pool_mb) AS avg_buffer_pool_mb,
         AVG(CAST(total_server_memory_mb AS DECIMAL(10,2)) / NULLIF(target_server_memory_mb, 0)) AS avg_memory_ratio,
         MAX(max_workers_count) AS max_workers_count,
@@ -312,6 +374,63 @@ daily_grants AS (
     AND   COALESCE(resource_semaphore_id, 0) = 0 /* #7676: regular semaphore only, as before the small-query row (id 1) was collected */
     AND   collection_time >= $2
     GROUP BY d.day
+),
+/* #13432: a day takes the local replica's roles from the minute-by-minute Availability Group snapshots. As server_properties does, a server that is
+   the primary of any group reads PRIMARY, but the forwarder of a distributed group is a secondary (#13748). RESOLVING and an unknown role are neither. */
+ag_local AS (
+    SELECT collection_time, lower(ag_name) AS ag, role_desc
+    FROM v_ag_replica_states
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   is_local
+    AND   role_desc IN ('PRIMARY', 'SECONDARY')
+),
+dag_local AS (
+    SELECT collection_time, lower(member_ag_name) AS ag, role_desc
+    FROM v_dag_link_states
+    WHERE server_id = $1
+    AND   collection_time >= CAST($2 AS timestamp) - INTERVAL '1 hour'
+    AND   is_local
+    AND   role_desc IN ('PRIMARY', 'SECONDARY')
+)," + DistributedGroupRole.RoleRowsCtes + @",
+daily_ag_role AS (
+    SELECT d.day, STRING_AGG(DISTINCT r.role, '|') AS roles
+    FROM days d
+    JOIN ag_role_rows r
+      ON r.collection_time >= d.start_utc
+     AND r.collection_time < d.end_utc
+    GROUP BY d.day
+),
+/* Without group snapshots, the link rows still name a day of a forwarder (#13748). */
+daily_dag_role AS (
+    SELECT d.day, STRING_AGG(DISTINCT r.role, '|') AS roles
+    FROM days d
+    JOIN dag_role_rows r
+      ON r.collection_time >= d.start_utc
+     AND r.collection_time < d.end_utc
+    GROUP BY d.day
+    HAVING MAX(r.role) = 'SECONDARY'
+),
+role_rows AS MATERIALIZED (
+    SELECT collection_time, engine_edition, edition, ag_replica_role
+    FROM v_server_properties
+    WHERE server_id = $1
+),
+/* A day without such a snapshot takes the roles of its own server_properties rows, or of the newest row before it when it has none. A day
+   before the first row has no role. */
+role_from AS (
+    SELECT d.day, d.end_utc, COALESCE(MIN(r.collection_time) FILTER (WHERE r.collection_time >= d.start_utc), MAX(r.collection_time)) AS from_utc
+    FROM days d
+    JOIN role_rows r ON r.collection_time < d.end_utc
+    GROUP BY d.day, d.end_utc
+),
+daily_role AS (
+    SELECT f.day, STRING_AGG(DISTINCT r.ag_replica_role, '|') AS roles
+    FROM role_from f
+    JOIN role_rows r
+      ON r.collection_time >= f.from_utc
+     AND r.collection_time < f.end_utc
+    GROUP BY f.day
 )
 SELECT
     c.day,
@@ -330,14 +449,17 @@ SELECT
     c.cpu_samples,
     m.avg_total_mb,
     m.avg_buffer_pool_mb,
-    sp.ag_replica_role
+    COALESCE(a.roles, l.roles, r.roles),
+    m.avg_target_mb
 FROM daily_cpu c
 LEFT JOIN daily_mem m ON m.day = c.day
 LEFT JOIN daily_grants g ON g.day = c.day
+LEFT JOIN daily_role r ON r.day = c.day
+LEFT JOIN daily_ag_role a ON a.day = c.day
+LEFT JOIN daily_dag_role l ON l.day = c.day
 LEFT JOIN (
-    SELECT engine_edition, edition, ag_replica_role
-    FROM v_server_properties
-    WHERE server_id = $1
+    SELECT engine_edition, edition
+    FROM role_rows
     ORDER BY collection_time DESC
     LIMIT 1
 ) sp ON true
@@ -361,9 +483,13 @@ ORDER BY c.day";
             var maxWorkers = reader.IsDBNull(9) ? 0 : Convert.ToInt32(reader.GetValue(9));
             var currentWorkers = reader.IsDBNull(10) ? (int?)null : Convert.ToInt32(reader.GetValue(10));
             var engineEdition = reader.IsDBNull(11) ? (int?)null : Convert.ToInt32(reader.GetValue(11));
-            decimal? stolenMemoryPercent = reader.IsDBNull(14) || reader.IsDBNull(15)
+            StolenMemory? stolenMemory = reader.IsDBNull(14) || reader.IsDBNull(15)
                 ? null
-                : ProvisioningVerdict.StolenMemoryPercent(Convert.ToDouble(reader.GetValue(14)), Convert.ToDouble(reader.GetValue(15)));
+                : new StolenMemory(
+                    Convert.ToDouble(reader.GetValue(14)),
+                    reader.IsDBNull(17) ? null : Convert.ToDouble(reader.GetValue(17)),
+                    Convert.ToDouble(reader.GetValue(15)));
+            var (isSecondary, roleChanged) = ProvisioningVerdict.DayRole(reader.IsDBNull(16) ? null : reader.GetString(16));
             var status = ProvisioningVerdict.Evaluate(
                 avgCpu, maxCpu, p95Cpu,
                 maxGrantWaiters: reader.IsDBNull(5) ? 0L : ToInt64(reader.GetValue(5)),
@@ -375,10 +501,9 @@ ORDER BY c.day";
                 engineEdition: reader.IsDBNull(11) ? null : Convert.ToInt32(reader.GetValue(11)),
                 edition: reader.IsDBNull(12) ? null : reader.GetString(12),
                 cpuSamples: ToInt64(reader.GetValue(13)),
-                stolenMemoryPercent: reader.IsDBNull(14) || reader.IsDBNull(15)
-                    ? null
-                    : ProvisioningVerdict.StolenMemoryPercent(Convert.ToDouble(reader.GetValue(14)), Convert.ToDouble(reader.GetValue(15))),
-                isAgSecondary: ProvisioningVerdict.IsSecondaryReplicaRole(reader.IsDBNull(16) ? null : reader.GetString(16)));
+                stolenMemory: stolenMemory,
+                isAgSecondary: isSecondary,
+                replicaRoleChanged: roleChanged);
 
             var day = reader.GetDateTime(0);
             items.Add(new ProvisioningTrendRow
@@ -391,11 +516,11 @@ ORDER BY c.day";
                 P95CpuPct = p95Cpu,
                 MemoryRatio = memRatio,
                 Status = status,
-                StolenMemoryPct = stolenMemoryPercent,
+                StolenMemoryPct = stolenMemory?.Percent,
                 /* The reason comes from the same place as the verdict, as the badge's does. */
                 StatusReason = status == ProvisioningVerdict.UnderProvisioned
-                    ? ProvisioningVerdict.UnderProvisionedReason(p95Cpu, maxGrantWaiters, grantTimeouts, forcedGrants, maxWorkers, currentWorkers, stolenMemoryPercent, engineEdition)
-                    : null
+                    ? ProvisioningVerdict.UnderProvisionedReason(p95Cpu, maxGrantWaiters, grantTimeouts, forcedGrants, maxWorkers, currentWorkers, stolenMemory, engineEdition)
+                    : roleChanged ? ProvisioningVerdict.NotJudgedRoleChangedExplanation : null
             });
         }
         return items;

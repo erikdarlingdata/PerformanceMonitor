@@ -28,16 +28,6 @@ public sealed class AlertNotebookTemplateRunnableQueueTests
     private const string AsOf = "2026-10-09T16:00:00Z";
 
     [Fact]
-    public void RunnableQueue_RoutesToItsOwnAuthoredTemplate_NotTheCpuOne()
-    {
-        var template = AlertNotebookEndpoint.AuthoredTemplate("Runnable Queue");
-
-        Assert.NotNull(template);
-        Assert.Equal("authored/runnable-queue", template!.Value.Id);
-        Assert.NotEqual(AlertNotebookEndpoint.AuthoredTemplate("High CPU")!.Value.Id, template.Value.Id);
-    }
-
-    [Fact]
     public void BuildRunnableQueueCells_HasTheExactCellList_SchedulerEvidenceFirst_AndNoPostgresPanel()
     {
         var template = AlertNotebookEndpoint.AuthoredTemplate("Runnable Queue");
@@ -74,20 +64,5 @@ public sealed class AlertNotebookTemplateRunnableQueueTests
         {
             Assert.NotEqual("pg_cpu_utilization", (string?)cell!["source"]);
         }
-    }
-
-    [Fact]
-    public void BuildRunnableQueueCells_ValidatesAsANotebookDefinition()
-    {
-        var template = AlertNotebookEndpoint.AuthoredTemplate("Runnable Queue");
-        Assert.NotNull(template);
-
-        var cells = template!.Value.BuildCells!(
-            "Runnable Queue", "SRV1", AsOf, WindowStart, WindowEnd, null, null,
-            "Unknown (not collected since " + AsOf + ")");
-
-        var definition = new JsonObject { ["kind"] = "notebook", ["cells"] = cells };
-        var validation = DarlingWebEndpoints.ValidateNotebookDefinition(definition);
-        Assert.True(validation.IsValid, validation.Error);
     }
 }

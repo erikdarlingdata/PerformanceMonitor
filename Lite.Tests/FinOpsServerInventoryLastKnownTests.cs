@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
@@ -228,6 +229,41 @@ public sealed class FinOpsServerInventoryLastKnownTests : IDisposable
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
+    /// <summary>#13906: a changed server list leaves the rows, so neither the next load nor its failure may write over them.</summary>
+    [Fact]
+    public async Task AfterTheServerListChanged_NoMessageIsDrawnOverTheListedServers()
+    {
+        var server = Unreachable("inv-list-changed", 3);
+        var initializer = await StoreAsync(server);
+        var problems = OnTheInventory(new LocalDataService(initializer), new[] { server }, (_, _, _) => [], async (tab, grid, message) =>
+        {
+            /* The server stays selected, so the refresh starts no read of another sub-tab. */
+            var populating = typeof(FinOpsTab).GetField("_populatingServers", Instance)!;
+            populating.SetValue(tab, true);
+            var selector = Find<ComboBox>(tab, "ServerSelector");
+            selector.ItemsSource = new[] { server };
+            selector.SelectedItem = server;
+            populating.SetValue(tab, false);
+
+            var found = new List<string>();
+            tab.RefreshServerList();
+            var load = (Task)typeof(FinOpsTab).GetMethod("LoadServerInventoryAsync", Instance)!.Invoke(tab, new object[] { true })!;
+            if (load.IsCompleted) found.Add("the second load ended before its message could be read");
+            if (message.Visibility == Visibility.Visible) found.Add($"\"{message.Text}\" is drawn over the rows while the list loads again");
+            await load;
+
+            tab.RefreshServerList();
+            Func<int, ServerClock?> fail = _ => throw new InvalidOperationException("a load that fails");
+            typeof(FinOpsTab).GetField("_openTabClock", Instance)!.SetValue(tab, fail);
+            await (Task)typeof(FinOpsTab).GetMethod("LoadServerInventoryAsync", Instance)!.Invoke(tab, new object[] { true })!;
+            if (message.Visibility == Visibility.Visible) found.Add($"\"{message.Text}\" is drawn over the rows after a failed load");
+            if (grid.Items.Count != 1) found.Add($"the inventory lists {grid.Items.Count} servers after a failed load, not the one it had");
+            return found;
+        });
+
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
     /// <summary>A fresh store from the product's template, with one collected <c>server_properties</c> row per server in <paramref name="withRows"/>.</summary>
     private async Task<DuckDbInitializer> StoreAsync(params ServerConnection[] withRows)
     {
@@ -260,7 +296,8 @@ public sealed class FinOpsServerInventoryLastKnownTests : IDisposable
     /// Opens the FinOps tab over <paramref name="dataService"/> and <paramref name="servers"/> in a Dark-themed window on the STA thread,
     /// runs the Server Inventory load once, and hands the grid, its empty sentence and its count to <paramref name="check"/>.
     /// </summary>
-    private List<string> OnTheInventory(LocalDataService dataService, IReadOnlyList<ServerConnection> servers, Func<DataGrid, TextBlock, TextBlock, List<string>> check)
+    private List<string> OnTheInventory(LocalDataService dataService, IReadOnlyList<ServerConnection> servers, Func<DataGrid, TextBlock, TextBlock, List<string>> check,
+        Func<FinOpsTab, DataGrid, TextBlock, Task<List<string>>>? then = null)
     {
         var configDir = Path.Combine(_tempDir, "config");
         Directory.CreateDirectory(configDir);
@@ -295,10 +332,14 @@ public sealed class FinOpsServerInventoryLastKnownTests : IDisposable
                     Reveal(grid);
                     Settle(window);
 
-                    await (Task)typeof(FinOpsTab).GetMethod("LoadServerInventoryAsync", Instance)!.Invoke(tab, new object[] { true })!;
+                    var load = (Task)typeof(FinOpsTab).GetMethod("LoadServerInventoryAsync", Instance)!.Invoke(tab, new object[] { true })!;
+                    /* #13906: a grid that was never filled says it is loading. The checks below see what replaced that. */
+                    if (!load.IsCompleted) Assert.Equal(PerformanceMonitor.Ui.ReadPart.LoadingText, Find<TextBlock>(tab, "NoServerInventoryMessage").Text);
+                    await load;
                     Settle(window);
 
                     problems.AddRange(check(grid, Find<TextBlock>(tab, "NoServerInventoryMessage"), Find<TextBlock>(tab, "ServerInventoryCountIndicator")));
+                    if (then is not null) problems.AddRange(await then(tab, grid, Find<TextBlock>(tab, "NoServerInventoryMessage")));
                 }
                 finally
                 {

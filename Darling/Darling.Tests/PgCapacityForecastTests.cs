@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
@@ -157,5 +158,110 @@ public sealed class PgCapacityForecastTests
         Assert.Equal(200 * Gb, autoscaled.Limit);
         Assert.Equal(AsOf.AddDays(131).Date, autoscaled.DateUtc);
         Assert.Equal(AsOf.AddDays(31).Date, Volume(AsOf.AddDays(-3)).DateUtc);
+    }
+
+    [Fact]
+    public void Azure_DatesTheReadOnlyPointOfTheNewestSize_AndKeepsTheHistoryOfADiskThatGrew()
+    {
+        /* Used is 100 GB and grows 1 GB a day to 129. The disk grows from 150 to 200 GB on day 20, and free is missing on the newest day. */
+        List<R.CloudDay> Rows(double size) => Enumerable.Range(0, 30).SelectMany(i => new[]
+        {
+            new R.CloudDay("srv", "storage_used", (100 + i) * Gb, AsOf.AddDays(-(29 - i))),
+            new R.CloudDay("srv", "storage_free", ((i < 20 ? 150 : size) - 100 - i) * Gb, AsOf.AddDays(-(29 - i))),
+        }).Where(r => r.Metric == "storage_used" || r.AtUtc < AsOf).ToList();
+
+        var large = PgCapacityForecast.Build(Data(engine: MonitoredEngineKind.AzurePostgres, cloud: Rows(200)), AsOf).Disk.Volumes.Single();
+        Assert.Equal("Azure storage (srv)", large.Name);
+        Assert.Equal(190 * Gb, large.Limit!.Value, 0);
+        Assert.Equal(129 * Gb, large.Used);
+        Assert.Equal(AsOf.AddDays(61).Date, large.DateUtc);
+
+        /* Under 100 GB the 5 GiB point comes first. */
+        var small = PgCapacityForecast.Build(Data(engine: MonitoredEngineKind.AzurePostgres, cloud:
+            [new R.CloudDay("srv", "storage_used", 20 * Gb, AsOf), new R.CloudDay("srv", "storage_free", 12 * Gb, AsOf)]), AsOf).Disk.Volumes.Single();
+        Assert.Equal(27 * Gb, small.Limit);
+    }
+
+    /// <summary>The connection read stops at the last UTC midnight, so a server's first day has samples and no row.</summary>
+    [Fact]
+    public void Connections_WithNoFullDayYet_AreShortOfHistory()
+    {
+        var first = PgCapacityForecast.Build(Data(), AsOf).Connections;
+        Assert.Equal(PgCapacityReasons.TooLittleHistory, first.Reason);
+        Assert.NotNull(first.LimitAtUtc);
+    }
+
+    [Fact]
+    public void CloudSql_NamesTheMissingResourceName_ThenDatesTheWholeDisk()
+    {
+        var none = PgCapacityForecast.Build(Data(engine: MonitoredEngineKind.CloudSqlPostgres), AsOf).Disk;
+        Assert.Equal(PgCapacityReasons.NoData, none.Reason);
+        Assert.Contains("Google resource name", none.Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("system_stats", none.Sentence, StringComparison.Ordinal);
+
+        /* Used is 100 GB and grows 1 GB a day to 129 on a disk of 150. */
+        var cloud = Enumerable.Range(0, 30).SelectMany(i => new[]
+        {
+            new R.CloudDay("orders-db", "storage_used", (100 + i) * Gb, AsOf.AddDays(-(29 - i))),
+            new R.CloudDay("orders-db", "storage_free", (50 - i) * Gb, AsOf.AddDays(-(29 - i))),
+        }).ToList();
+        var disk = PgCapacityForecast.Build(Data(engine: MonitoredEngineKind.CloudSqlPostgres, cloud: cloud), AsOf).Disk;
+        var volume = disk.Volumes.Single();
+        Assert.StartsWith(PgTargetAdvice.GoogleStorageName, volume.Name, StringComparison.Ordinal);
+        Assert.Equal(150 * Gb, volume.Limit!.Value, 0);
+        Assert.Equal(AsOf.AddDays(21).Date, volume.DateUtc);
+        Assert.Contains("automatic storage increase", disk.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AlloyDb_NeverGetsADiskDate()
+        => Assert.Equal(PgCapacityReasons.AlloyDbStorageGrows,
+            PgCapacityForecast.Build(Data(engine: MonitoredEngineKind.AlloyDbPostgres), AsOf).Disk.Reason);
+
+    [Fact]
+    public void Azure_WithNoRowsOrNoSize_SaysWhy()
+    {
+        var none = PgCapacityForecast.Build(Data(engine: MonitoredEngineKind.AzurePostgres), AsOf).Disk;
+        Assert.Equal(PgCapacityReasons.NoData, none.Reason);
+        Assert.Contains("resource id", none.Sentence, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("system_stats", none.Sentence, StringComparison.Ordinal);
+
+        var usedOnly = PgCapacityForecast.Build(Data(engine: MonitoredEngineKind.AzurePostgres, cloud: [new R.CloudDay("srv", "storage_used", 20 * Gb, AsOf)]), AsOf).Disk;
+        Assert.Equal(PgCapacityReasons.LimitNotCollected, usedOnly.Reason);
+    }
+
+    /// <summary>No other finding reads these platforms' storage, so the forecast finding covers a volume that is low or full (#13469).</summary>
+    [Theory]
+    [InlineData("postgres", 8, false)]
+    [InlineData("postgres", 8, true)]
+    [InlineData("postgres", 0, false)]
+    [InlineData(MonitoredEngineKind.AzurePostgres, 8, false)]
+    [InlineData(MonitoredEngineKind.AzurePostgres, 0, false)]
+    [InlineData(MonitoredEngineKind.AzurePostgres, -2, false)]
+    [InlineData(MonitoredEngineKind.CloudSqlPostgres, 8, false)]
+    [InlineData(MonitoredEngineKind.CloudSqlPostgres, 0, false)]
+    public void AManagedVolumeThatIsLowOrFull_HasAFinding_AndStatesNoDateItDoesNotHave(string engine, double leftGb, bool growing)
+    {
+        /* A disk of 100 GB. Azure's limit is 5 GB below that. */
+        var freeNow = leftGb + (engine == MonitoredEngineKind.AzurePostgres ? 5 : 0);
+        var cloud = Enumerable.Range(0, growing ? 30 : 1).SelectMany(ago =>
+        {
+            var at = AsOf.AddDays(-ago);
+            var free = freeNow + ago;
+            return engine == "postgres"
+                ? new[] { new R.CloudDay("db", "FreeStorageSpace", free * Gb, at), new R.CloudDay("db", "AllocatedStorage", 100 * Gb, at) }
+                : [new R.CloudDay("db", "storage_free", free * Gb, at), new R.CloudDay("db", "storage_used", (100 - free) * Gb, at)];
+        }).ToList();
+
+        var fact = PgTargetDiskForecastFinding.ToFact(PgCapacityForecast.BuildDisk(Data(engine, cloud), AsOf), 1);
+
+        Assert.NotNull(fact);
+        Assert.Contains("(db)", fact.ObjectName, StringComparison.Ordinal);
+        var severity = PgTargetScorer.ScoreBase(fact);
+        Assert.True(leftGb > 0 ? severity >= 0.5 : severity == 1.0, $"severity {severity}");
+        var advice = PgTargetAdvice.Compose(fact.Key, new Dictionary<string, Fact> { [fact.Key] = fact })!;
+        Assert.Contains("(db)", advice.Headline, StringComparison.Ordinal);
+        Assert.Equal(growing, (advice.Headline + advice.Investigation).Contains("2026-", StringComparison.Ordinal));
+        Assert.Equal(growing, fact.Metadata.ContainsKey(PgTargetAdvice.DiskForecastGrowthKey));
     }
 }

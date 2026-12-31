@@ -45,7 +45,8 @@ public sealed record ServerInventoryDto(
     DateTime? LastCollectedUtc,
     int? UtcOffsetMinutes = null,
     string? TimeZoneId = null,
-    string? VirtualMachineType = null);
+    string? VirtualMachineType = null,
+    string? ConnectionKey = null);
 
 /// <summary>
 /// The FinOps Server Inventory reads: the COLLECTED <c>server_properties</c> table joined to the <c>servers</c> registry, with the
@@ -96,7 +97,8 @@ cpu_24h AS (
     /// <summary>The newest memory row per server.</summary>
     private const string MemoryLatestCte = @"/* The worker counts feed the verdict (memory_ratio used to feed this read's own CASE, and that CASE was the #2246 bug), and the
    physical memory and buffer pool of the same newest row feed the health score, exactly as the Utilization read takes them
-   (DarlingFinOpsUtilizationReader). A server with no memory row has no row here (CROSS JOIN LATERAL), no Utilization card and no score. */
+   (DarlingFinOpsUtilizationReader). A server with no memory row in the 24 hours has no row here (CROSS JOIN LATERAL), so an old reading
+   decides neither the verdict nor the score (#13443). */
 mem_latest AS (
     SELECT
         s.server_id,
@@ -104,12 +106,14 @@ mem_latest AS (
         latest.current_workers_count,
         latest.total_physical_memory_mb,
         latest.buffer_pool_mb,
-        latest.total_server_memory_mb
+        latest.total_server_memory_mb,
+        latest.target_server_memory_mb
     FROM servers s
     CROSS JOIN LATERAL (
-        SELECT max_workers_count, current_workers_count, total_physical_memory_mb, buffer_pool_mb, total_server_memory_mb
+        SELECT max_workers_count, current_workers_count, total_physical_memory_mb, buffer_pool_mb, total_server_memory_mb, target_server_memory_mb
         FROM v_memory_stats
         WHERE server_id = s.server_id
+        AND   collection_time >= $1
         ORDER BY collection_time DESC
         LIMIT 1
     ) AS latest
@@ -231,15 +235,17 @@ idle_dbs AS (
     st.free_mb,
     c.cpu_samples,
     m.total_server_memory_mb,
-    props.ag_replica_role
+    COALESCE(dag_role.ag_replica_role, ag_role.ag_replica_role, props.ag_replica_role),
+    m.target_server_memory_mb
 FROM servers s
 LEFT JOIN LATERAL (
-    SELECT engine_edition, edition, ag_replica_role
+    SELECT server_id, collection_time, engine_edition, edition, ag_replica_role
     FROM server_properties
     WHERE server_id = s.server_id
     ORDER BY collection_time DESC
     LIMIT 1
 ) AS props ON true
+" + NewestAgRoleJoin + "\n" + DagForwarderJoin + @"
 LEFT JOIN cpu_24h c ON c.server_id = s.server_id
 LEFT JOIN mem_latest m ON m.server_id = s.server_id
 LEFT JOIN storage_totals st ON st.server_id = s.server_id
@@ -247,9 +253,79 @@ LEFT JOIN idle_dbs id ON id.server_id = s.server_id
 LEFT JOIN grants g ON g.server_id = s.server_id
 WHERE s.server_id <> 0";
 
+    /// <summary>The local replica's role from the newest Availability Group snapshot taken since the <c>props</c> row (#13616), in that row's
+    /// spelling. The primary of any group reads Primary, RESOLVING and an unknown role are neither. No row: the <c>props</c> role stands.</summary>
+    internal const string NewestAgRoleJoin = @"LEFT JOIN LATERAL (
+    SELECT CASE a.role_desc WHEN 'PRIMARY' THEN 'Primary' ELSE 'Secondary' END AS ag_replica_role, a.collection_time AS taken
+    FROM ag_replica_states AS a
+    WHERE a.server_id = props.server_id
+    AND   a.collection_time >= props.collection_time
+    AND   a.is_local
+    AND   a.role_desc IN ('PRIMARY', 'SECONDARY')
+    ORDER BY a.collection_time DESC, a.role_desc
+    LIMIT 1
+) AS ag_role ON true";
+
+    /// <summary>#13748: the role of a primary that is a secondary through a distributed group (<see cref="DistributedGroupRole"/>), after
+    /// <see cref="NewestAgRoleJoin"/>. The newest link snapshot decides, when it is no more than an hour older than the row the role comes from.
+    /// A local primary group that is not the secondary of a distributed group leaves the server a primary, unless that group snapshot is more
+    /// than an hour older than the link snapshot (#13879). So does a local group that is only the primary in the link snapshot itself, and
+    /// a later link run that found no distributed group.</summary>
+    internal const string DagForwarderJoin = @"LEFT JOIN LATERAL (
+    SELECT '" + DistributedGroupRole.SecondaryRole + @"' AS ag_replica_role
+    FROM (
+        SELECT MAX(n.collection_time) AS taken
+        FROM dag_link_states AS n
+        WHERE n.server_id = props.server_id
+        AND   n.collection_time >= COALESCE(ag_role.taken, props.collection_time) - INTERVAL '1 hour'
+        AND   n.is_local
+        AND   n.role_desc IN ('PRIMARY', 'SECONDARY')
+    ) AS link
+    WHERE COALESCE(ag_role.ag_replica_role, props.ag_replica_role) = 'Primary'
+    AND   NOT EXISTS (
+        SELECT 1
+        FROM collection_log AS g
+        WHERE g.server_id = props.server_id
+        AND   g.collection_time > link.taken
+        AND   g.collector_name = 'dag_link_states'
+        AND   " + DistributedGroupRole.EmptyRunSql + @")
+    AND   (
+        SELECT MIN(r.role_desc)
+        FROM (
+            SELECT MAX(f.role_desc) AS role_desc
+            FROM dag_link_states AS f
+            WHERE f.server_id = props.server_id
+            AND   f.collection_time = link.taken
+            AND   f.is_local
+            AND   f.role_desc IN ('PRIMARY', 'SECONDARY')
+            GROUP BY lower(f.member_ag_name)
+        ) AS r) = 'SECONDARY'
+    AND   NOT EXISTS (
+        SELECT 1
+        FROM ag_replica_states AS g
+        WHERE g.server_id = props.server_id
+        AND   g.collection_time = COALESCE(ag_role.taken, (
+            SELECT MAX(x.collection_time)
+            FROM ag_replica_states AS x
+            WHERE x.server_id = props.server_id
+            AND   x.collection_time >= props.collection_time - INTERVAL '1 hour'
+            AND   x.is_local))
+        AND   g.collection_time >= link.taken - INTERVAL '1 hour'
+        AND   g.is_local
+        AND   g.role_desc = 'PRIMARY'
+        AND   NOT EXISTS (
+            SELECT 1
+            FROM dag_link_states AS f
+            WHERE f.server_id = props.server_id
+            AND   f.collection_time = link.taken
+            AND   f.is_local
+            AND   f.role_desc = 'SECONDARY'
+            AND   lower(f.member_ag_name) = lower(g.ag_name)))
+) AS dag_role ON true";
+
     /// <summary>The per-server memory, grant and property columns the fleet read selects, in <see cref="FleetQueries.Base"/>'s order: server id, max workers,
     /// current workers, grant waiters, grant timeouts, forced grants, grant utilization, engine edition, edition, physical memory, buffer pool, the
-    /// memory row's server id, total server memory, AG replica role. It roots the answer at <c>servers</c>, so every registered server has a row.</summary>
+    /// memory row's server id, total server memory, AG replica role, target server memory. It roots the answer at <c>servers</c>, so every registered server has a row.</summary>
     private const string BaseSelect = @"
 SELECT
     s.server_id,
@@ -265,15 +341,17 @@ SELECT
     m.buffer_pool_mb,
     m.server_id AS mem_server_id,
     m.total_server_memory_mb,
-    props.ag_replica_role
+    COALESCE(dag_role.ag_replica_role, ag_role.ag_replica_role, props.ag_replica_role),
+    m.target_server_memory_mb
 FROM servers s
 LEFT JOIN LATERAL (
-    SELECT engine_edition, edition, ag_replica_role
+    SELECT server_id, collection_time, engine_edition, edition, ag_replica_role
     FROM server_properties
     WHERE server_id = s.server_id
     ORDER BY collection_time DESC
     LIMIT 1
 ) AS props ON true
+" + NewestAgRoleJoin + "\n" + DagForwarderJoin + @"
 LEFT JOIN mem_latest m ON m.server_id = s.server_id
 LEFT JOIN grants g ON g.server_id = s.server_id
 WHERE s.server_id <> 0";
@@ -521,7 +599,7 @@ active_dbs AS (
     }
 
     /// <summary>
-    /// The fleet read's single-statement columns (the ordinals the <c>Fleet...For</c> readers use, 0 to 21), filled from the four reads. A column
+    /// The fleet read's single-statement columns (the ordinals the <c>Fleet...For</c> readers use, 0 to 22), filled from the four reads. A column
     /// whose read has no row for the server stays NULL, as the single statement's LEFT JOINs left it.
     /// </summary>
     private static System.Data.DataTable JoinFleetRows(
@@ -532,12 +610,12 @@ active_dbs AS (
         var covered = new HashSet<int>(coverageRows.Select(r => (int)r[0]!));
 
         var table = new System.Data.DataTable();
-        for (var i = 0; i < 22; i++) table.Columns.Add("c" + i, typeof(object));
+        for (var i = 0; i < 23; i++) table.Columns.Add("c" + i, typeof(object));
 
         foreach (var b in baseRows)
         {
             var id = (int)b[0]!;
-            var row = new object?[22];
+            var row = new object?[23];
             Array.Fill(row, DBNull.Value);
             row[0] = id;
             if (cpu.TryGetValue(id, out var c))
@@ -569,6 +647,7 @@ active_dbs AS (
             row[16] = b[11];
             row[20] = b[12];
             row[21] = b[13];
+            row[22] = b[14];
             table.Rows.Add(row);
         }
 
@@ -635,7 +714,7 @@ active_dbs AS (
     /// <summary>
     /// The Server Inventory health score for one fleet-read row: the same score the Utilization view shows, from the same inputs and window
     /// (<see cref="FinOpsUtilizationFigures.HealthScore(bool, decimal, int, int, decimal)"/>): 24-hour p95 CPU, the newest memory row's buffer pool over
-    /// physical memory, and the free share of the newest database-size snapshot. Null when the window holds no CPU sample or the server has no memory row.
+    /// physical memory, and the free share of the newest database-size snapshot. Null when the window holds no CPU sample or no memory row.
     /// Ordinals: 1 avg CPU, 5 p95 CPU, 14 physical memory, 15 buffer pool, 16 memory-row server id, 17 allocated MB, 18 free MB.
     /// </summary>
     public static int? FleetHealthScoreFor(System.Data.Common.DbDataReader reader)
@@ -674,8 +753,9 @@ active_dbs AS (
             engineEdition: reader.IsDBNull(12) ? null : Convert.ToInt32(reader.GetValue(12)),
             edition: reader.IsDBNull(13) ? null : reader.GetString(13),
             cpuSamples: reader.IsDBNull(19) ? 0L : Convert.ToInt64(reader.GetValue(19)),
-            stolenMemoryPercent: (decimal)FinOpsUtilizationFigures.StolenMemoryPct(
+            stolenMemory: new StolenMemory(
                 reader.IsDBNull(20) ? 0 : Convert.ToInt32(reader.GetValue(20)),
+                reader.IsDBNull(22) ? 0 : Convert.ToInt32(reader.GetValue(22)),
                 reader.IsDBNull(15) ? 0 : Convert.ToInt32(reader.GetValue(15))),
             isAgSecondary: ProvisioningVerdict.IsSecondaryReplicaRole(reader.IsDBNull(21) ? null : reader.GetString(21)));
     }
@@ -714,7 +794,8 @@ SELECT
     sp.collection_time,
     sp.sqlserver_start_time,
     sp.host_os_version,
-    sp.ag_replica_role,
+    /* #13616: a failover stores no properties row, so a newer Availability Group snapshot decides the role. */
+    COALESCE(dag_role.ag_replica_role, ag_role.ag_replica_role, sp.ag_replica_role) AS ag_replica_role,
     s.is_enabled,
     COALESCE(s.monthly_cost_usd, 0) AS monthly_cost_usd,
     /* #2359: real collection freshness, which is NOT what sp.collection_time means. server_properties
@@ -724,7 +805,8 @@ SELECT
     /* #7176: the zone id and offset that turn sqlserver_start_time (server-local) into UTC. Appended LAST so no existing reader ordinal moves. */
     sp.utc_offset_minutes,
     sp.time_zone_id,
-    sp.virtual_machine_type
+    sp.virtual_machine_type,
+    s.server_name AS connection_key
 FROM (
     SELECT DISTINCT ON (server_id)
         server_id, edition, product_version, product_level, product_update_level,
@@ -735,6 +817,9 @@ FROM (
     ORDER BY server_id, collection_time DESC
 ) sp
 JOIN servers s ON s.server_id = sp.server_id
+CROSS JOIN LATERAL (SELECT sp.server_id, sp.collection_time, sp.ag_replica_role) AS props
+{NewestAgRoleJoin}
+{DagForwarderJoin}
 WHERE $1
    OR s.is_enabled
    OR EXISTS (SELECT 1 FROM config.config_monitored_servers c WHERE c.server_id = s.server_id)
@@ -783,7 +868,8 @@ ORDER BY s.is_enabled DESC, server_name";
                 LastCollectedUtc: reader.IsDBNull(19) ? null : reader.GetDateTime(19),
                 UtcOffsetMinutes: reader.IsDBNull(20) ? null : reader.GetInt32(20),
                 TimeZoneId: reader.IsDBNull(21) ? null : reader.GetString(21),
-                VirtualMachineType: reader.IsDBNull(22) ? null : reader.GetString(22)));
+                VirtualMachineType: reader.IsDBNull(22) ? null : reader.GetString(22),
+                ConnectionKey: reader.GetString(23)));
         }
         return items;
     }

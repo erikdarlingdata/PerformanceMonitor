@@ -99,7 +99,7 @@ public static class DatabasesLeftOut
     /// shared sentence (<see cref="CollectorRunFacts.ProcedureStatsEmpty"/>) comes first. Shared by the Viewer and Lite
     /// so the two cannot drift.
     /// </summary>
-    public static string? ProcedureBanner(IReadOnlyList<string>? leftOut, int rowCount, CollectorRunFacts? facts, int hoursBack)
+    public static string? ProcedureBanner(IReadOnlyList<string>? leftOut, int rowCount, CollectorRunFacts? facts, int hoursBack, WatchVerdict? watched)
     {
         var sentence = PageSentence(leftOut);
         if (sentence is null)
@@ -109,7 +109,7 @@ public static class DatabasesLeftOut
 
         if (rowCount == 0 && facts is not null)
         {
-            var (_, message) = facts.ProcedureStatsEmpty(hoursBack, leftOut!.Count);
+            var (_, message) = facts.ProcedureStatsEmpty(hoursBack, leftOut!.Count, watched);
             return message + " " + sentence;
         }
 

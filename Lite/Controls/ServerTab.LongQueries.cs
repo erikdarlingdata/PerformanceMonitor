@@ -25,8 +25,8 @@ public partial class ServerTab
     /// database, so the banner must not say it is on the server.
     /// </summary>
     internal static string LongQueriesDisabledText(bool isAzureSqlDatabase) =>
-        "The long-query completion trace is OFF for this server. It is opt-in because a completion trace adds overhead "
-        + "on busy servers. Turn it on in Settings → Collector Schedules → Edit (Default or per-server), then tick "
+        "The long-query completion trace is off for this server because it adds load on busy servers. "
+        + "Turn it on in Settings → Collector Schedules → Edit (Default or per-server), then tick "
         + "the 'long_query_completions' Enabled box. "
         + LongQueryCompletionsCollector.SessionScopeSentence(isAzureSqlDatabase);
 
@@ -72,34 +72,70 @@ public partial class ServerTab
         await RefreshAllDataAsync(Helpers.LoadStarter.Refresh);
     }
 
-    private async Task RefreshLongQueriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    /* The failure that stands on the grid, until a read answers. */
+    private string? _longQueriesReadFailure;
+
+    /// <summary>A failed read is no quiet period (#13508), and leaves no rows of an earlier read (#13806).</summary>
+    private void ShowLongQueriesReadFailed(string failure)
     {
-        LongQueriesDisabledWarning.Text = LongQueriesDisabledText(_isAzureSqlDatabase);
+        BeginEmptyLoad(LongQueryCompletionsGrid);
+        _longQueriesReadFailure = failure;
+        _longQueryFilterMgr!.UpdateData([]);
+        LongQueriesWindowTruncatedBanner.Text = "";
+        LongQueriesWindowTruncatedBanner.Visibility = Visibility.Collapsed;
+        EmptyState.SetText(LongQueryCompletionsGrid, failure);
+        EmptyState.Show(LongQueryCompletionsGrid, isEmpty: true);
+    }
+
+    private async Task<string?> RefreshLongQueriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    {
+        EmptyState.SetShortened(LongQueriesDisabledWarning, LongQueriesDisabledText(_isAzureSqlDatabase), null);
         var traceEnabled = _isLongQueryTraceEnabled();
         LongQueriesDisabledWarning.Visibility = traceEnabled
             ? Visibility.Collapsed
             : Visibility.Visible;
-        /* The banner above the grid says the trace is off and where its switch is, so the grid's own empty text does not say it
-           again (#8307): with the trace on or off it reads as the grid of a trace with nothing in the window. */
-        EmptyState.SetText(LongQueryCompletionsGrid, LongQueriesEmptyText.Text(traceEnabled: true));
+        /* The banner says the trace is off and where its switch is, so an empty grid shows no second message then (#8307, #12805). */
+        var ownText = traceEnabled ? LongQueriesEmptyText.Text(traceEnabled: true) : "";
+        if (_longQueriesReadFailure is null) EmptyState.SetText(LongQueryCompletionsGrid, ownText);
 
         var includeMonitor = LongQueriesIncludeMonitorCheckBox.IsChecked == true;
         try
         {
+            var failed = new TabReadFailures();
             var task = Task.Run(() => SafeQueryAsync(() =>
-                QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetRecentLongQueryCompletionsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, tags: tags, includeMonitor: includeMonitor))));
+                QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetRecentLongQueryCompletionsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, tags: tags, includeMonitor: includeMonitor)), failed.Of("long query completions")));
             await task;
+            if (task.Result is null)
+            {
+                ShowLongQueriesReadFailed(failed.Text("long query completions"));
+                return failed.First;
+            }
+
+            if (_longQueriesReadFailure is not null)
+            {
+                _longQueriesReadFailure = null;
+                EmptyState.SetText(LongQueryCompletionsGrid, ownText);
+            }
+
             _longQueryFilterMgr!.UpdateData(task.Result);
 
             /* View-only DESCENDING-by-duration sort — never flips the reader's chronological ORDER BY. */
             SetDefaultSortIfNone(LongQueryCompletionsGrid, "DurationMicroseconds", ListSortDirection.Descending);
             var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-            await ShowEmptyGridWatchedAsync(LongQueryCompletionsGrid, LongQueriesWindowTruncatedBanner, task.Result.Count, LongQueriesEmptyText.Text(traceEnabled: true),
-                () => RefreshCappedGridBannerAsync(QueryWindowRelation.LongQueryCompletions, LongQueriesWindowTruncatedBanner, windowStart, windowEnd, task.Result, LocalDataService.LongQueryGridCap, LongQueryRowTimeUtc));
+            Task<PerformanceMonitor.Common.WatchVerdict?> BannerAsync() =>
+                RefreshCappedGridBannerAsync(QueryWindowRelation.LongQueryCompletions, LongQueriesWindowTruncatedBanner, windowStart, windowEnd, task.Result, LocalDataService.LongQueryGridCap, LongQueryRowTimeUtc);
+            /* With the trace off the banner speaks and the grid stays silent. */
+            if (traceEnabled)
+                await ShowEmptyGridWatchedAsync(LongQueryCompletionsGrid, LongQueriesWindowTruncatedBanner, "long_query_completions", task.Result.Count, LongQueriesEmptyText.Text(traceEnabled: true), BannerAsync, (windowStart, windowEnd),
+                    () => LossSentenceAsync("long_query_completions", LongQueriesEmptyText.Text(traceEnabled: true), windowStart, windowEnd));
+            else
+                await BannerAsync();
+            return null;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshLongQueriesAsync failed: {ex.Message}");
+            LongQueriesWindowTruncatedBanner.Visibility = Visibility.Collapsed; // it can describe an earlier range
+            return LogReadFailure("the watched range of the long queries", ex);
         }
     }
 }

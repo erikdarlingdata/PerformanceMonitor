@@ -240,30 +240,33 @@ public sealed partial class ViewerDataService
         return CollectorRuntimePrecondition.CollectorLastRunFrom(reader);
     }
 
+    /// <summary>Why a collector did not ask its source at the end of a range, or null when it did (#13242).</summary>
+    public Task<string?> GetDidNotLookReasonAsync(int serverId, string collectorName, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        CollectorOutcomeStatements.DidNotLookReasonAsync(
+            _dataSource, serverId, collectorName, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+
+    /// <summary>Why the cloud events of a SQL Server can end before the range does, or null when they were read (#13242).</summary>
+    public Task<string?> GetCloudEventsStoppedReasonAsync(DarlingServer server, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        CollectorOutcomeStatements.StoppedReasonAsync(
+            _dataSource, server.ServerId, "instance_cloud_events", endUtc,
+            server.IsAzureSql ? server.HasAzureResourceId ? null : "No Azure resource id is set."
+                : server.IsCloudSql && !server.HasGoogleResourceName ? "No Google resource name is set." : null,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+
     /// <summary>
-    /// The latest run's status, explanation and time for one collector and server, or all null when it has no run (#6861), from
-    /// <see cref="CollectorOutcomeStatements.LatestCollectorOutcomeSql"/>, the statement the service's get_* tools read for their <c>precondition</c> answer.
+    /// The status, explanation and time of the run that explains an empty surface, or all null when there is none (#6861), from
+    /// <see cref="CollectorOutcomeStatements.ReadOutcomeAsync"/>, the read of the service's get_* tools for their <c>precondition</c> answer.
     /// The tab note for a collector that recorded a named skip such as PERMISSIONS is built from it.
     /// </summary>
-    public async Task<(string? Status, string? ErrorMessage, DateTime? ObservedUtc)> GetLatestCollectorOutcomeAsync(
-        int serverId, string collectorName, CancellationToken cancellationToken = default)
-    {
-        await using var command = _dataSource.CreateCommand(CollectorOutcomeStatements.LatestCollectorOutcomeSql);
-        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = collectorName });
-        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+    public Task<(string? Status, string? ErrorMessage, DateTime? ObservedUtc)> GetLatestCollectorOutcomeAsync(
+        int serverId, string collectorName, CancellationToken cancellationToken = default) =>
+        GetLatestCollectorOutcomeAsync(serverId, collectorName, null, cancellationToken);
 
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            return (null, null, null);
-        }
-
-        return (
-            reader.IsDBNull(0) ? null : reader.GetString(0),
-            reader.IsDBNull(1) ? null : reader.GetString(1),
-            reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc));
-    }
+    /// <summary>The same for a surface over a range, which a run after a past range does not explain (#13447).</summary>
+    public Task<(string? Status, string? ErrorMessage, DateTime? ObservedUtc)> GetLatestCollectorOutcomeAsync(
+        int serverId, string collectorName, (DateTime StartUtc, DateTime EndUtc)? range, CancellationToken cancellationToken = default) =>
+        CollectorOutcomeStatements.ReadOutcomeAsync(
+            _dataSource, serverId, collectorName, range, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
 }
 
 /// <summary>

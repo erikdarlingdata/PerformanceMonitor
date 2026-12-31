@@ -5,6 +5,7 @@ using System.Numerics;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.PlanAnalysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
@@ -63,6 +64,7 @@ WHERE server_id = $1
 AND   collection_time >= $2
 AND   collection_time <= $3
 AND   sample_interval_seconds IS DISTINCT FROM 0
+AND   " + QueryHashIdentity.KnownSql("query_hash") + @"
 GROUP BY database_name, query_hash
 HAVING SUM(delta_execution_count) >= 100
 ORDER BY SUM(delta_worker_time)::DOUBLE PRECISION / GREATEST(SUM(delta_execution_count), 1) *
@@ -144,7 +146,9 @@ LIMIT 5";
         {
             /* #7256: reads the hot table alone when the query_snapshots archive holds nothing at or after the window start. The read can run twice when
                an archive rebuild lands mid-read, so it returns the fact and it is added once, after a read has succeeded. */
-            var activeQueries = await new LocalDataService(_duckDb).ReadWindowSkippingEmptyArchiveAsync(
+            var data = new LocalDataService(_duckDb);
+            var sessionScope = await data.SessionScopeAsync(context.ServerId);
+            var activeQueries = await data.ReadWindowSkippingEmptyArchiveAsync(
                 "query_snapshots", "collection_time", context.TimeRangeStart, ReadAsync, context.CancellationToken);
             if (activeQueries != null)
             {
@@ -166,13 +170,14 @@ SELECT
     MAX(total_elapsed_time_ms) AS max_elapsed_ms,
     COUNT(CASE WHEN dop > 1 THEN 1 END) AS parallel_count,
     MAX(dop) AS max_dop,
-    COUNT(DISTINCT session_id) AS distinct_sessions
+    COUNT(DISTINCT (/*SCOPE:*/, session_id)) FILTER (WHERE session_id IS NOT NULL) AS distinct_sessions,
+    {FactCollectorHelpers.PageLatchUpDatabaseColumns}
 FROM v_query_snapshots
 WHERE server_id = $1
 AND   collection_time >= $2
 AND   collection_time <= $3
 AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}";
-            cmd.CommandText = cmd.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
+            cmd.CommandText = sessionScope(cmd.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal));
 
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
@@ -191,7 +196,7 @@ AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramN
             var maxDop = reader.IsDBNull(5) ? 0L : ToInt64(reader.GetValue(5));
             var distinctSessions = reader.IsDBNull(6) ? 0L : ToInt64(reader.GetValue(6));
 
-            return new Fact
+            var activeFact = new Fact
             {
                 Source = "queries",
                 Key = "ACTIVE_QUERIES",
@@ -208,6 +213,8 @@ AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramN
                     ["distinct_sessions"] = distinctSessions
                 }
             };
+            FactCollectorHelpers.AddPageLatchUpDatabases(activeFact.Metadata, reader, 7);
+            return activeFact;
             }
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))

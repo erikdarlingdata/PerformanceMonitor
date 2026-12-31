@@ -205,7 +205,7 @@ public sealed class QueryStoreBackgroundIndexesTests
        chunk it builds. The Query Store backfill writes backdated rows into older chunks as well as the newest, under
        the collector's 10 s COPY deadline, so no chunk is safe to lock and no background index targets that table. */
     [Fact]
-    public void TheBackgroundIndexes_AreTheBrinThenTheWideBtreeThenTheLatestBtreeThenTheNonRegularAndNullStartBtreesThenTheQueryBtreesWideThenLatest_ThenTheStatementTextBtrees_ThenTheGridDailyRankingBtree_ThenTheHintAndTagSightingBtrees_AndNoneTargetsTheRawHypertable()
+    public void TheBackgroundIndexes_AreTheBrinThenTheWideBtreeThenTheLatestBtreeThenTheNonRegularAndNullStartBtreesThenTheQueryBtreesWideThenLatest_ThenTheStatementTextBtrees_ThenTheGridDailyRankingBtree_ThenTheHintAndTagSightingBtrees_ThenTheHashTableBtrees_AndNoneTargetsTheRawHypertable()
     {
         Assert.Equal(
             new[]
@@ -223,6 +223,8 @@ public sealed class QueryStoreBackgroundIndexesTests
                 QueryStoreBackgroundIndexes.HostHourlyUniqueIndexName,
                 QueryStoreBackgroundIndexes.QueryStoreHintIdentityIndexName,
                 QueryStoreBackgroundIndexes.QueryTagSightingsKeySeenIndexName,
+                QueryStoreBackgroundIndexes.HashHourlyHourHashIndexName,
+                QueryStoreBackgroundIndexes.HashDailyDayHashIndexName,
             },
             QueryStoreBackgroundIndexes.All.Select(spec => spec.IndexName).ToArray());
 

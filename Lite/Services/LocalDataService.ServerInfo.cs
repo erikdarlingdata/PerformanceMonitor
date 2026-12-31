@@ -8,10 +8,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -83,6 +85,28 @@ LIMIT 1";
     public async Task<ServerClock?> GetServerClockAsync(int serverId)
     {
         using var connection = await OpenConnectionAsync();
+        return await ReadServerClockAsync(connection, serverId);
+    }
+
+    /// <summary><see cref="GetServerClockAsync"/> for several servers on one connection, so a page waits for the store lock once (#14023).
+    /// A server with no clock has no entry.</summary>
+    internal async Task<Dictionary<int, ServerClock>> GetServerClocksAsync(IEnumerable<int> serverIds)
+    {
+        var clocks = new Dictionary<int, ServerClock>();
+        using var connection = await OpenConnectionAsync();
+        foreach (var serverId in serverIds.Distinct())
+        {
+            if (await ReadServerClockAsync(connection, serverId) is { } clock)
+            {
+                clocks[serverId] = clock;
+            }
+        }
+
+        return clocks;
+    }
+
+    private async Task<ServerClock?> ReadServerClockAsync(LockedConnection connection, int serverId)
+    {
         using var command = connection.CreateCommand();
         command.CommandText = ServerClockSqlFor(await ServerPropertiesWithOffsetRelationAsync(connection, serverId));
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -114,15 +138,15 @@ LIMIT 1";
     /// server's newest whatever the filter. Darling twin: <c>GetLatestDatabaseSizesAsync</c>.</para>
     /// </summary>
     public async Task<List<DatabaseSizeStatsRow>> GetLatestDatabaseSizeStatsAsync(
-        int serverId, IReadOnlyList<string>? databaseNames = null)
+        int serverId, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
         /* #7216: the newest-snapshot lookup has no time bound, so through the v_ view it read every archived row of database_size_stats.
            The hot table holds the newest snapshot of any server still being collected; the view is read only for a server with no
            hot row (collection stopped and archival moved every row out), which still shows the last values it had. */
-        var sizeRelation = await HotTableHasServerAsync(connection, "database_size_stats", serverId) ? "database_size_stats" : "v_database_size_stats";
-        var dbClause = BuildDbInClause(databaseNames, "database_name", 2, out var dbValues);
+        var sizeRelation = asOfUtc is null && await HotTableHasServerAsync(connection, "database_size_stats", serverId) ? "database_size_stats" : "v_database_size_stats";
+        var dbClause = BuildDbInClause(databaseNames, "database_name", asOfUtc is null ? 2 : 4, out var dbValues);
         command.CommandText = $@"
 SELECT database_name, file_name, file_type_desc, physical_name,
        total_size_mb, used_size_mb, auto_growth_mb, max_size_mb,
@@ -130,10 +154,11 @@ SELECT database_name, file_name, file_type_desc, physical_name,
        collection_time, file_id, is_percent_growth, growth_pct
 FROM {sizeRelation}
 WHERE server_id = $1
-AND   collection_time = (SELECT MAX(collection_time) FROM {sizeRelation} WHERE server_id = $1){dbClause}
+AND   {NewestSnapshotClause(sizeRelation, asOfUtc)}{dbClause}
 ORDER BY lower(database_name), database_name, file_type_desc, file_name";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        AddAsOf(command, asOfUtc, PerformanceMonitor.Common.AsOfSnapshot.HourlyLookback);
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
 

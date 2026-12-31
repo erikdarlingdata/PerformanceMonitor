@@ -41,11 +41,7 @@ public sealed class ScratchPostgresDropLiveTests
                 }
 
                 /* Stands in for the launcher's next wake, which would start the clone's scheduler on its own. */
-                await using (var start = new NpgsqlCommand("SELECT _timescaledb_functions.start_background_workers()", connection))
-                {
-                    start.CommandTimeout = 120;
-                    await start.ExecuteNonQueryAsync(ct);
-                }
+                await ScratchPostgres.StartSchedulerAsync(connection, ct);
 
                 await using (var make = new NpgsqlCommand(
                     "CREATE PROCEDURE public.sleep_10745(job_id int, config jsonb) LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_catalog.pg_sleep(5); END $$", connection))

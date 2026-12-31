@@ -20,7 +20,6 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>
 /// The #3893 guard and composer for a 7-day fleet collection-health read over <c>collect.collection_health_hourly</c>
 /// (#4226), shared by the service and the WPF viewer so they cannot drift (#2530). <c>DarlingFleetReader</c> wraps it.
-/// <c>FreshStoreWatermarkTests</c> scans this file for the guard's catch clause.
 /// </summary>
 public static class CollectionHealthRollupSupport
 {
@@ -53,7 +52,7 @@ public static class CollectionHealthRollupSupport
         "error_message LIKE '%" + PartialDatabaseFailureNote.Marker + "%'";
 
     /// <summary>The work memory the fleet collection-health reads run with (#8570), raised to 64 MB with a transaction-local <c>set_config</c> inside
-    /// <see cref="OpenWorkMemReadAsync"/>'s transaction. At the 4 MB default the planner over-counts the two-level raw read's groups and picks a sort
+    /// the transaction of <see cref="OpenWorkMemReadAsync"/> or of the batch of <c>CreateWorkMemReadBatch</c>. At the 4 MB default the planner over-counts the two-level raw read's groups and picks a sort
     /// over a hash aggregate, two to three times slower. Same value as <c>PgFactCollector.PlanRegressionWorkMemSql</c> (#5812), which lives in an
     /// assembly the service and viewer reach only through this one. Raise-only: a session at 64 MB or more keeps its value, because lowering it could
     /// change the plan (at 128 MB the lab plan lost its parallel arm).</summary>
@@ -117,23 +116,65 @@ public static class CollectionHealthRollupSupport
         }
     }
 
-    /// <summary>Opens a connection, begins a transaction and runs <see cref="FleetReadWorkMemSql"/> in it, so the fleet
-    /// collection-health read the caller runs next gets its own work memory (#8570, as #5812 does for the plan regression
-    /// read). The caller disposes the scope after the reader has closed.</summary>
+    /// <summary>Opens a connection, begins a transaction and runs <see cref="FleetReadWorkMemSql"/> in it, so the
+    /// reads the caller runs next get their own work memory (#8570, as #5812 does for the plan regression
+    /// read). A single read takes <c>CreateWorkMemReadBatch</c>, which needs one trip. The caller disposes the scope after the reader has closed.</summary>
     public static Task<WorkMemReadScope> OpenWorkMemReadAsync(
         NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
         OpenScopeAsync(postgres, FleetReadWorkMemSql, commandTimeoutSeconds, cancellationToken);
 
+    /// <summary>#14091: <see cref="OpenWorkMemReadAsync"/> as one REPEATABLE READ snapshot, for a read whose statements must agree on the
+    /// rows.</summary>
+    public static Task<WorkMemReadScope> OpenWorkMemSnapshotReadAsync(
+        NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
+        OpenScopeAsync(postgres, FleetReadWorkMemSql, commandTimeoutSeconds, cancellationToken, System.Data.IsolationLevel.RepeatableRead);
+
+    /// <summary>#13938: a batch of <see cref="FleetReadWorkMemSql"/> and <paramref name="sql"/>, whose command is the last one. One batch is one
+    /// trip and one implicit transaction, which ends with it, so the larger work memory is the read's alone. The rows are the reader's second
+    /// result.</summary>
+    public static NpgsqlBatch CreateWorkMemReadBatch(NpgsqlDataSource postgres, string sql, int commandTimeoutSeconds) =>
+        WithWorkMemRead(postgres.CreateBatch(), sql, commandTimeoutSeconds);
+
+    /// <summary>The same batch on the caller's own connection, which must have no transaction open.</summary>
+    public static NpgsqlBatch CreateWorkMemReadBatch(NpgsqlConnection connection, string sql, int commandTimeoutSeconds) =>
+        WithWorkMemRead(connection.CreateBatch(), sql, commandTimeoutSeconds);
+
+    private static NpgsqlBatch WithWorkMemRead(NpgsqlBatch batch, string sql, int commandTimeoutSeconds)
+    {
+        batch.Timeout = commandTimeoutSeconds;
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(FleetReadWorkMemSql));
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(sql));
+        return batch;
+    }
+
     /// <summary>#10111: the same short transaction on a connection of its own, with <see cref="TopQueriesParallelTupleCostSql"/> run
     /// and work memory left alone, for the MCP Top Queries hourly read (a larger work memory changed its plan with no gain in the lab).
     /// The caller disposes the scope after the reader has closed.</summary>
-    public static async Task<WorkMemReadScope> OpenParallelTupleCostReadAsync(
-        NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    public static Task<WorkMemReadScope> OpenParallelTupleCostReadAsync(
+        NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
+        OpenScopeAsync(postgres, scope => scope.LowerTopQueriesParallelTupleCostAsync(commandTimeoutSeconds, cancellationToken), commandTimeoutSeconds, cancellationToken);
+
+    /// <summary>#14024: the same short transaction as one REPEATABLE READ snapshot, for a read whose statements must agree on the rows. With
+    /// <paramref name="prefetchHeap"/> plain index scans are off (<see cref="WorkMemReadScope.AllowIndexScansAsync"/>), for many scattered heap
+    /// pages (#14007). The caller disposes the scope after the reader has closed.</summary>
+    public static Task<WorkMemReadScope> OpenSnapshotReadAsync(
+        NpgsqlDataSource postgres, bool prefetchHeap, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
+        /* A chunk compressed for the first time after the snapshot keeps its rows in the read: compress_chunk truncates it and writes the rows frozen
+           into a new compressed chunk, so every snapshot sees them (TimescaleDB 2.13 and later with the default compress_truncate_behaviour,
+           https://github.com/timescale/timescaledb/commit/8767de658b). */
+        OpenScopeAsync(
+            postgres,
+            scope => prefetchHeap ? scope.AllowIndexScansAsync(false, commandTimeoutSeconds, cancellationToken) : Task.CompletedTask,
+            commandTimeoutSeconds, cancellationToken, System.Data.IsolationLevel.RepeatableRead);
+
+    private static async Task<WorkMemReadScope> OpenScopeAsync(
+        NpgsqlDataSource postgres, Func<WorkMemReadScope, Task> applySetting, int commandTimeoutSeconds, CancellationToken cancellationToken,
+        System.Data.IsolationLevel isolation = System.Data.IsolationLevel.ReadCommitted)
     {
-        var scope = await OpenScopeAsync(postgres, null, commandTimeoutSeconds, cancellationToken);
+        var scope = await OpenScopeAsync(postgres, (string?)null, commandTimeoutSeconds, cancellationToken, isolation);
         try
         {
-            await scope.LowerTopQueriesParallelTupleCostAsync(commandTimeoutSeconds, cancellationToken);
+            await applySetting(scope);
             return scope;
         }
         catch
@@ -144,12 +185,13 @@ public static class CollectionHealthRollupSupport
     }
 
     private static async Task<WorkMemReadScope> OpenScopeAsync(
-        NpgsqlDataSource postgres, string? firstStatementSql, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string? firstStatementSql, int commandTimeoutSeconds, CancellationToken cancellationToken,
+        System.Data.IsolationLevel isolation = System.Data.IsolationLevel.ReadCommitted)
     {
         var connection = await postgres.OpenConnectionAsync(cancellationToken);
         try
         {
-            var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            var transaction = await connection.BeginTransactionAsync(isolation, cancellationToken);
             try
             {
                 if (firstStatementSql is not null)
@@ -287,6 +329,30 @@ JOIN _timescaledb_catalog.hypertable h ON h.id = ca.mat_hypertable_id
 WHERE ca.user_view_schema = 'collect'
 AND   ca.user_view_name = '" + TimescaleSupport.CollectionHealthHourlyView + @"'
 AND   has_table_privilege(format('%I.%I', h.schema_name, h.table_name), 'SELECT')";
+
+    /// <summary>#13938: <see cref="RollupProbeSql"/>, <see cref="WatermarkSql"/> and <see cref="MaterializationNameSql"/> as one row, so they cost one
+    /// trip. The last two name TimescaleDB's catalog, which a plain PostgreSQL store cannot parse, so <c>query_to_xml</c> runs them and only
+    /// where the rollup exists.</summary>
+    public static readonly string RollupMarkSql = $@"
+SELECT p.present,
+       (xpath('/table/row/mark/text()', m.facts))[1]::text::timestamp AS mark,
+       (xpath('/table/row/materialization/text()', m.facts))[1]::text AS materialization
+FROM ({RollupProbeSql} AS present) AS p
+CROSS JOIN LATERAL
+(
+    SELECT CASE WHEN p.present
+                THEN query_to_xml('{$"SELECT ({WatermarkSql}) AS mark, ({MaterializationNameSql}) AS materialization".Replace("'", "''", StringComparison.Ordinal)}', false, false, '')
+           END AS facts
+) AS m";
+
+    /// <summary>The row of <see cref="RollupMarkSql"/>.</summary>
+    public readonly record struct RollupMark(bool Exists, DateTime? Watermark, string? Materialization);
+
+    /// <summary>Reads the row of <see cref="RollupMarkSql"/> from the reader's current result.</summary>
+    public static async Task<RollupMark> ReadRollupMarkAsync(NpgsqlDataReader reader, CancellationToken cancellationToken) =>
+        await reader.ReadAsync(cancellationToken)
+            ? new RollupMark(reader.GetBoolean(0), reader.IsDBNull(1) ? null : reader.GetDateTime(1), reader.IsDBNull(2) ? null : reader.GetString(2))
+            : default;
 
     /// <summary>
     /// <see cref="MissingHoursSql"/> answered from the materialization (<see cref="MaterializationNameSql"/>) instead of
@@ -450,44 +516,44 @@ GROUP BY server_id, collector_name";
     /// raw alongside the rollup (#4477), unless there are more than <see cref="MaxRepairableHoleHours"/>, which means raw. A guard read that fails
     /// is a failed guard, availability-first: raw is always exact, only slower. That includes a value the client cannot convert (#3973).
     /// </summary>
-    public static async Task<RollupPlan> RollupPlanAsync(
-        NpgsqlDataSource postgres, DateTime headEnd, CancellationToken cancellationToken)
+    public static Task<RollupPlan> RollupPlanAsync(
+        NpgsqlDataSource postgres, DateTime headEnd, CancellationToken cancellationToken) =>
+        RollupPlanAsync(postgres.CreateCommand, headEnd, null, cancellationToken);
+
+    /// <summary>The same choice on the caller's own connection. <paramref name="mark"/> is the answer of <see cref="RollupMarkSql"/> when the
+    /// caller has read it with its own statements (#13938), and null reads it here.</summary>
+    public static Task<RollupPlan> RollupPlanAsync(
+        NpgsqlConnection connection, DateTime headEnd, RollupMark? mark, CancellationToken cancellationToken) =>
+        RollupPlanAsync(sql => new NpgsqlCommand(sql, connection) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds }, headEnd, mark, cancellationToken);
+
+    private static async Task<RollupPlan> RollupPlanAsync(
+        Func<string, NpgsqlCommand> createCommand, DateTime headEnd, RollupMark? knownMark, CancellationToken cancellationToken)
     {
         try
         {
-            await using (var probe = postgres.CreateCommand(RollupProbeSql))
+            if (knownMark is not { } rollup)
             {
-                probe.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-                if (await probe.ExecuteScalarAsync(cancellationToken) is not true)
-                {
-                    return RollupPlan.Unusable;
-                }
+                await using var find = createCommand(RollupMarkSql);
+                find.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+                await using var found = await find.ExecuteReaderAsync(cancellationToken);
+                rollup = await ReadRollupMarkAsync(found, cancellationToken);
             }
 
-            DateTime? watermark;
-            await using (var read = postgres.CreateCommand(WatermarkSql))
+            if (!rollup.Exists)
             {
-                read.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-                watermark = await read.ExecuteScalarAsync(cancellationToken) is DateTime w ? w : null;
+                return RollupPlan.Unusable;
             }
 
-            if (watermark is not { } mark || mark <= headEnd)
+            if (rollup.Watermark is not { } mark || mark <= headEnd)
             {
                 return RollupPlan.Clean; // nothing whole below the watermark inside the window: all real-time, nothing to hole
             }
 
             /* #6969: the hour scan reads the materialization's bucket index when the catalog names it and this role may
                read it, the aggregate itself (the old, slower statement) when it does not. */
-            string? materialization;
-            await using (var find = postgres.CreateCommand(MaterializationNameSql))
-            {
-                find.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-                materialization = await find.ExecuteScalarAsync(cancellationToken) as string;
-            }
-
             var holes = new List<DateTime>();
-            await using (var missing = postgres.CreateCommand(
-                materialization is null ? MissingHoursSql : MissingHoursFromMaterializationSql(materialization)))
+            await using (var missing = createCommand(
+                rollup.Materialization is { } materialization ? MissingHoursFromMaterializationSql(materialization) : MissingHoursSql))
             {
                 missing.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
                 AddTimestamp(missing, headEnd);

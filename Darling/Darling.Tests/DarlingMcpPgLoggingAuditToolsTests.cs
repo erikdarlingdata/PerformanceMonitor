@@ -111,7 +111,7 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
         Assert.Equal(DarlingPgLoggingAudit.JudgedSettings, audit.Facets.Select(f => f.Setting).ToArray());
         Assert.All(audit.Facets, f => Assert.Equal(DarlingPgLoggingAudit.Off, f.Verdict));
         Assert.False(audit.Managed);
-        Assert.Contains("no rds.* parameter", audit.HostingEvidence, StringComparison.Ordinal);
+        Assert.Contains("rds.*", audit.HostingEvidence, StringComparison.Ordinal);
         Assert.Equal(Stamp, audit.CapturedAt);
 
         foreach (var facet in audit.Facets)
@@ -292,6 +292,27 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
         Assert.Contains("SET log_autoanalyze_min_duration = 0", facet.Remedy, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("cloudsql.supported_extensions", "database flag", "Google")]
+    [InlineData("alloydb.supported_extensions", "database flag", "Google")]
+    [InlineData("azure.extensions", "server parameter", "Azure")]
+    public void AProvidersOwnSetting_MakesTheServerManaged_WithThatProvidersRemedy(string setting, string where, string provider)
+    {
+        var rows = Pg19(Recommended());
+        rows.Add(Row(setting, "pg_stat_statements", context: "postmaster"));
+        var audit = DarlingPgLoggingAudit.Audit(rows);
+        var remedy = FacetOf(audit, "log_autovacuum_min_duration").Remedy;
+
+        Assert.True(audit.Managed);
+        Assert.Contains(provider, audit.HostingName, StringComparison.Ordinal);
+        Assert.All(audit.Facets, f => Assert.Contains("get_pg_log_events", f.Consumer, StringComparison.Ordinal));
+        Assert.All(audit.Facets, f => Assert.Equal(provider == "Google", f.Consumer.Contains("Google resource name", StringComparison.Ordinal)));
+        Assert.All(audit.Facets, f => Assert.Equal(provider == "Azure", f.Consumer.Contains("logfiles.download_enable", StringComparison.Ordinal)));
+        Assert.Contains(where, remedy, StringComparison.Ordinal);
+        Assert.DoesNotContain("parameter group", remedy, StringComparison.Ordinal);
+        Assert.DoesNotContain("ALTER SYSTEM SET", remedy, StringComparison.Ordinal);
+    }
+
     /// <summary>On a managed 19 the remedy is the parameter-group form for the analyze setting.</summary>
     [Fact]
     public void OnPostgres19_ManagedRemedy_NamesTheAnalyzeSettingInTheParameterGroup()
@@ -444,7 +465,7 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
         foreach (var facet in new[] { FacetOf(audit, "log_temp_files"), FacetOf(audit, "log_checkpoints") })
         {
             Assert.Equal(DarlingPgLoggingAudit.Unknown, facet.Verdict);
-            Assert.Contains("IS in the stored snapshot", facet.CostNote, StringComparison.Ordinal);
+            Assert.Contains("is in the stored snapshot", facet.CostNote, StringComparison.Ordinal);
             Assert.Contains("'" + facet.Value + "'", facet.CostNote, StringComparison.Ordinal);
             Assert.DoesNotContain("not in the stored snapshot", facet.CostNote, StringComparison.Ordinal);
             Assert.Contains("could not read", facet.Remedy, StringComparison.Ordinal);
@@ -467,8 +488,8 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
         var audit = DarlingPgLoggingAudit.Audit(rows);
         var pending = FacetOf(audit, "log_lock_waits");
         Assert.True(pending.PendingRestart);
-        Assert.Contains("pending_restart is TRUE", pending.RestartNote, StringComparison.Ordinal);
-        Assert.Contains("RUNNING one", pending.RestartNote, StringComparison.Ordinal);
+        Assert.Contains("pending_restart is true", pending.RestartNote, StringComparison.Ordinal);
+        Assert.Contains("running one", pending.RestartNote, StringComparison.Ordinal);
         Assert.Contains("does not carry the file's value", pending.RestartNote, StringComparison.Ordinal);
 
         var plain = FacetOf(audit, "log_checkpoints");
@@ -526,7 +547,7 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
             Assert.StartsWith("Set " + facet.Setting + " = ", facet.Remedy, StringComparison.Ordinal);
             Assert.Contains("parameter group", facet.Remedy, StringComparison.Ordinal);
             Assert.Contains("ALTER SYSTEM is refused", facet.Remedy, StringComparison.Ordinal);
-            Assert.Contains("WITHOUT a reboot", facet.Remedy, StringComparison.Ordinal);
+            Assert.Contains("without a reboot", facet.Remedy, StringComparison.Ordinal);
             Assert.DoesNotContain("pg_reload_conf", facet.Remedy, StringComparison.Ordinal);
         }
 
@@ -553,7 +574,7 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
 
         var forcedStatic = FacetOf(audit, "log_checkpoints");
         Assert.Equal("restart", forcedStatic.ChangeNeeds);
-        Assert.Contains("RESTART", forcedStatic.Remedy, StringComparison.Ordinal);
+        Assert.Contains("Then restart", forcedStatic.Remedy, StringComparison.Ordinal);
 
         var plain = FacetOf(audit, "log_lock_waits");
         Assert.Equal("reload", plain.ChangeNeeds);
@@ -563,6 +584,21 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
         var managed = DarlingPgLoggingAudit.Audit(rows);
         Assert.Contains("needs a reboot", FacetOf(managed, "log_checkpoints").Remedy, StringComparison.Ordinal);
         Assert.Contains("to connections opened after it", FacetOf(managed, "log_connections").Remedy, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13898: a file or parameter group is a reason for log_checkpoints off only when the row's source is not default.</summary>
+    [Theory]
+    [InlineData("default", false)]
+    [InlineData("configuration file", true)]
+    public void CheckpointsOff_NamesAFileOnlyWhenTheSourceIsNotDefault(string source, bool namesFile)
+    {
+        var rows = AllOff();
+        Replace(rows, Row("log_checkpoints", "off", source: source));
+
+        var facet = FacetOf(DarlingPgLoggingAudit.Audit(rows), "log_checkpoints");
+
+        Assert.Equal(source, facet.Source);
+        Assert.Equal(namesFile, facet.CostNote.Contains("file or parameter group", StringComparison.Ordinal));
     }
 
     /// <summary>

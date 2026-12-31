@@ -41,7 +41,7 @@ const { buildTimeline } = await load("/pages/server-tabs/pg-timeline-model.js");
 const { readTool } = await load("/util.js");
 
 const at = "2026-01-05T00:00:00Z";
-const noData = "The store holds no data for this window: this panel's data starts at effective_start (see hints), after the window ends.";
+const noData = "This panel's data starts at 2026-01-05 00:00:00 UTC, after this range.";
 const nothingRead = "Nothing was read for this window.";
 const partNote = "Only the newer part of the window was read.";
 const finding = "Looked and found nothing.";
@@ -50,7 +50,7 @@ const toolPart = { ...part, truncation_note: "The tool's own words for the newer
 /* Each shape, for a read that answers with a finding (no message) and for one that answers with a message. */
 const answers = (words) => ({
   /* The web's own answer for a window that ends before the data starts: its message and hints on the tool's answer. */
-  pastWindow: { status: "empty", ...words, message: noData, hints: { effective_start: at } },
+  pastWindow: { status: "empty", ...words, message: noData, hints: { effective_start: at, range_line: noData } },
   /* The tool's answer for a window with no kept collection (a gap). */
   nothingKept: { status: "empty", ...words, hints: { window_truncated: true, truncation_note: nothingRead } },
   /* The same range once the service says "unavailable" for it (#12948). */

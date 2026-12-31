@@ -30,47 +30,61 @@ public sealed partial class ViewerDataService
 {
     /// <summary>
     /// Blocking-duration aggregate per minute, the severity companion to <see cref="BlockingTrendSql"/> with the same
-    /// XE-preferred / DMV-fallback selection, so the two reconcile: XE buckets on <c>event_time</c>, and the DMV snapshot counts
-    /// only when XE has no rows in the window. COUNT(*) is <c>bigint</c> (GetInt64), SUM of a bigint is <c>numeric</c> (cast back)
+    /// XE-preferred / DMV-fallback selection, so the two reconcile: XE buckets on <c>event_time</c>, and DMV snapshot rows count
+    /// only for a scope (<see cref="SnapshotSessionScope"/>) with no XE row in the window (#13667). COUNT(*) is <c>bigint</c> (GetInt64), SUM of a bigint is <c>numeric</c> (cast back)
     /// and AVG is cast to <c>double precision</c>. $1 server_id, $2 window start, $3 window end (naive UTC), $4 the
     /// <see cref="EventWindowFloor"/> for $2 (the hypertables partition on <c>collection_time</c>, so an event-time window alone
-    /// excludes no chunk, #4229), $5 the database filter on BOTH arms (#5244). The last column names the arm that answered. Both
+    /// excludes no chunk, #4229), $5 the database filter on BOTH arms (#5244). The last column names the arms counted. Both
     /// arms leave out a parallel query waiting on itself (<see cref="BlockingWaits.NotSelfWaitSql"/>, #6645, #6705).
     /// </summary>
     public const string BlockingDurationStatsSql = $"""
         WITH bpr AS (
             SELECT
                 DATE_TRUNC('minute', event_time) AS bucket,
+                {SnapshotSessionScope.OfRowUnqualified} AS session_scope,
                 COUNT(*) AS event_count,
                 CAST(SUM(wait_time_ms) AS bigint) AS total_duration_ms,
                 MAX(wait_time_ms) AS max_duration_ms,
-                CAST(AVG(wait_time_ms) AS double precision) AS avg_duration_ms,
-                'blocked-process-report' AS source
+                COUNT(wait_time_ms) AS timed_count,
+                '{BlockingWaits.ReportSource}' AS source
             FROM v_blocked_process_reports
             WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
             AND   collection_time >= $4
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
             AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
-            GROUP BY DATE_TRUNC('minute', event_time)
+            GROUP BY 1, 2
         ),
         dmv AS (
             SELECT
                 DATE_TRUNC('minute', event_time) AS bucket,
+                {SnapshotSessionScope.OfRowUnqualified} AS session_scope,
                 COUNT(*) AS event_count,
                 CAST(SUM(wait_time_ms) AS bigint) AS total_duration_ms,
                 MAX(wait_time_ms) AS max_duration_ms,
-                CAST(AVG(wait_time_ms) AS double precision) AS avg_duration_ms,
-                'DMV snapshot' AS source
+                COUNT(wait_time_ms) AS timed_count,
+                '{BlockingWaits.SnapshotSource}' AS source
             FROM v_dmv_blocking_snapshots
             WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
             AND   collection_time >= $4
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
             AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
-            GROUP BY DATE_TRUNC('minute', event_time)
+            AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {SnapshotSessionScope.IsPerDatabaseServer})
+            GROUP BY 1, 2
         )
-        SELECT bucket, event_count, total_duration_ms, max_duration_ms, avg_duration_ms, source FROM bpr
-        UNION ALL
-        SELECT bucket, event_count, total_duration_ms, max_duration_ms, avg_duration_ms, source FROM dmv WHERE NOT EXISTS (SELECT 1 FROM bpr)
+        SELECT
+            bucket,
+            CAST(SUM(event_count) AS bigint) AS event_count,
+            CAST(SUM(total_duration_ms) AS bigint) AS total_duration_ms,
+            MAX(max_duration_ms) AS max_duration_ms,
+            CAST(SUM(total_duration_ms) / NULLIF(SUM(timed_count), 0) AS double precision) AS avg_duration_ms,
+            {BlockingWaits.CombinedSourceSql} AS source
+        FROM (
+            SELECT bucket, event_count, total_duration_ms, max_duration_ms, timed_count, source FROM bpr
+            UNION ALL
+            SELECT bucket, event_count, total_duration_ms, max_duration_ms, timed_count, source FROM dmv
+            WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
+        ) AS arms
+        GROUP BY bucket
         ORDER BY bucket
         """;
 

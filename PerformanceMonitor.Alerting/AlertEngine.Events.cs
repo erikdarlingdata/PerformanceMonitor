@@ -37,6 +37,12 @@ public sealed partial class AlertEngine
         /// named from. Refreshed every pass the plan appears.</summary>
         public ForcePlanFailureInfo LastSeen { get; set; }
 
+        /// <summary>When a check last returned this plan (#13785). It stands for the collection of a row without a stamp.</summary>
+        public DateTime LastSeenAt { get; set; }
+
+        /// <summary>The first check in a row that did not return this plan (#13785), or null while it is returned.</summary>
+        public DateTime? AbsentSince { get; set; }
+
         /// <summary>The <see cref="ForcePlanFailureInfo.ObservedAtUtc"/> of the row this plan last FIRED on
         /// (#3579), or null when it has not fired since it entered the active set or the adapter supplied no
         /// stamp. Set on fire only — including a muted fire, which stamps it exactly as it stamps the
@@ -56,6 +62,12 @@ public sealed partial class AlertEngine
 
         public bool IsRepeat { get; set; }
     }
+
+    private static readonly string[] ForcePlanCollectors = ["query_store"];
+
+    /* What follows the plan's name in its clear. The restart check finds a plan's clear by it. */
+    private const string ForcePlanCleared = " no longer failing to force";
+    private const string ForcePlanClearedUnread = " resolved - ";
 
     /* ---------------- anomalous Agent jobs (Lite AlertEngine.cs:557-632) ---------------- */
 
@@ -382,7 +394,7 @@ public sealed partial class AlertEngine
     /// A null read is no verdict, and the read has no freshness limit.
     /// </summary>
     private async Task CheckDatabaseStateAsync(
-        string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
+        string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
     {
         if (!_settings.DatabaseStateEnabled)
         {
@@ -507,6 +519,12 @@ public sealed partial class AlertEngine
                     }
                 });
 
+                AlertContextBuilders.KeyBySubject(stateContext, fingerprintServer, DatabaseStateTokens.MetricName, dbName);
+                /* #13544: one incident per database, whatever its state, so the notification cooldown holds a second state
+                   back. A change from the announced state skips it. cooldownKey still limits each state. */
+                var announcedState = _announcedDatabaseState.TryGetValue((key, dbName), out var announced) ? announced : db.LastAlertedState;
+                stateContext.EscalationBypassesCooldown = !string.IsNullOrEmpty(announcedState)
+                    && !string.Equals(announcedState, db.StateDesc, StringComparison.OrdinalIgnoreCase);
                 AlertSampleAge.Stamp(stateContext, "database state", db.NewestSampleUtc, now);
                 var detailText = AlertContextBuilders.ContextToDetailText(stateContext);
 
@@ -520,7 +538,10 @@ public sealed partial class AlertEngine
                        Sales2024 stored 2024 as its current value. 0 is the state-only sentinel. */
                     NumericCurrentValue: 0, NumericThresholdValue: 0,
                     Muted: mute.Muted, Hold: mute.Hold, Severity: severity,
-                    ShortMessage: shortMessage), ct);
+                    ShortMessage: shortMessage)
+                {
+                    Subject = dbName,
+                }, ct);
                 AfterFire(DatabaseStateTokens.MetricName, _lastDatabaseStateAlert, cooldownKey, now, alertCooldown, delivery);
 
                 /* Stamped AFTER delivery so a fire whose every channel failed (#4752) is retried after the
@@ -537,8 +558,10 @@ public sealed partial class AlertEngine
                    operator's mute silently became irreversible for as long as the state held. Skipping the
                    stamp costs a repeat inside the mute (invisible by definition, and exactly the pre-#2166
                    cooldown behavior) and keeps unmuting meaningful. */
-                if (!mute.Silenced && !FailedSendBackoff.EveryChannelFailed(delivery))
+                /* #13544: nor when the notification cooldown held the send, because nobody was told. */
+                if (!mute.Silenced && !FailedSendBackoff.EveryChannelFailed(delivery) && !FailedSendBackoff.HeldByCooldown(delivery))
                 {
+                    _announcedDatabaseState[(key, dbName)] = db.StateDesc;
                     await _stateStore.SaveDatabaseStateAlertedAsync(key, dbName, db.StateDesc);
                 }
             }
@@ -580,6 +603,7 @@ public sealed partial class AlertEngine
             foreach (var dbName in recovered)
             {
                 active.Remove(dbName);
+                _announcedDatabaseState.TryRemove((key, dbName), out _);
 
                 /* #2166 falling edge: forget the announced state as well as the in-memory cooldown, or the
                    edge only ever triggers once per database. Cleared even when suppressed — suppression
@@ -592,7 +616,8 @@ public sealed partial class AlertEngine
                     await NotifyResolutionAsync(new AlertResolution(
                         key, serverName, DatabaseStateTokens.MetricName,
                         "Database State Resolved",
-                        $"{serverName}: {dbName} back to expected state"), ct);
+                        $"{serverName}: {dbName} back to expected state",
+                        Subject: dbName), ct);
                 }
             }
         }
@@ -812,19 +837,30 @@ public sealed partial class AlertEngine
     /// <summary>The metric name of the Severe Error alert (#8890). A webhook automation key like every metric name.</summary>
     public const string SevereErrorMetric = "Severe Error";
 
-    /// <summary>How far back, in minutes, each pass reads the errors the system_health collector STORED (#8890). The collector runs every 5 minutes by
-    /// default, so this covers several of its runs and a late one. An error stored longer ago than this is history: turning the alert on later, or starting
+    /// <summary>How far back, in minutes, each pass reads the errors the system_health and default trace collectors STORED (#8890). Each runs every few
+    /// minutes by default, so this covers several of their runs and a late one. An error stored longer ago than this is history: turning the alert on later, or starting
     /// the host, never announces an old error.</summary>
     public const int SevereErrorLookbackMinutes = 30;
 
     /// <summary>The most databases one message lists in its detail (#8890). The rest are named as a count; the count line still counts every error.</summary>
     public const int SevereErrorDetailDatabases = 10;
 
-    /// <summary>The edge-trigger watermark row that remembers the newest collection time of the errors the Severe Error alert judged (#8890), so a host
-    /// restart does not repeat an error. The value is an <see cref="InstanceEventMark"/>.</summary>
+    /// <summary>The edge-trigger watermark row that remembers the newest collection time of the system_health errors the Severe Error alert judged (#8890), so
+    /// a host restart does not repeat an error. The value is an <see cref="InstanceEventMark"/>.</summary>
     public const string SevereErrorFiredMetric = "Severe Error fired newest";
 
-    /// <summary>Per-server memory of the newest collection time the Severe Error check judged (#8890), as an <see cref="InstanceEventMark"/>.</summary>
+    /// <summary>The same watermark row for the default trace's errors (#14009).</summary>
+    public const string SevereErrorTraceFiredMetric = "Severe Error fired newest trace";
+
+    /// <summary>The sources of the Severe Error alert, each with its own watermark row (#14009). The two collectors store at different times, so one shared
+    /// mark would pass over an error of one source stored just before a judged error of the other.</summary>
+    private static readonly (SevereErrorSources Source, string FiredMetric)[] SevereErrorWatermarks =
+    [
+        (SevereErrorSources.SystemHealth, SevereErrorFiredMetric),
+        (SevereErrorSources.DefaultTrace, SevereErrorTraceFiredMetric),
+    ];
+
+    /// <summary>Per server and source, the newest collection time the Severe Error check judged (#8890), as an <see cref="InstanceEventMark"/>.</summary>
     private sealed class SevereErrorFired
     {
         public bool Seeded;
@@ -838,37 +874,63 @@ public sealed partial class AlertEngine
         public int? Saved;
     }
 
-    /// <summary>#10179: saves <c>min(Mark, floors)</c> when it differs from what the store holds. Called at the end of every pass, so a floor that appears or
+    /// <summary>#10179: per source, saves <c>min(Mark, floors)</c> when it differs from what the store holds. Called at the end of every pass, so a floor that appears or
     /// clears with no new error is saved too, and a quiet pass writes nothing. A failed save leaves <see cref="SevereErrorFired.Saved"/> alone, so the next pass retries.</summary>
-    private async Task SaveSevereErrorMarkIfChangedAsync(SevereErrorFired fired, string key, CancellationToken ct)
+    private async Task SaveSevereErrorMarksIfChangedAsync(string key, CancellationToken ct)
     {
-        if (fired.Mark is not { } mark)
+        foreach (var (source, firedMetric) in SevereErrorWatermarks)
         {
-            return;
-        }
+            if (!_severeErrorFired.TryGetValue((key, source), out var fired) || fired.Mark is not { } mark)
+            {
+                continue;
+            }
 
-        var save = fired.UnsentFloor.Count > 0 ? Math.Min(mark, fired.UnsentFloor.Values.Min()) : mark;
-        if (fired.Saved != save && await SaveInstanceEventMarkAsync(key, SevereErrorFiredMetric, save, ct))
+            var save = fired.UnsentFloor.Count > 0 ? Math.Min(mark, fired.UnsentFloor.Values.Min()) : mark;
+            if (fired.Saved != save && await SaveInstanceEventMarkAsync(key, firedMetric, save, ct))
+            {
+                fired.Saved = save;
+            }
+        }
+    }
+
+    /// <summary>Holds a number's errors for a later pass, and keeps each source's saved mark below its own errors among them (#10179, #14009).</summary>
+    private void HoldSevereErrors(string key, int number, List<SevereErrorEventInfo> group)
+    {
+        _heldSevereErrors[(key, number)] = group;
+        ClearSevereErrorFloors(key, number);
+        foreach (var ofSource in group.GroupBy(e => e.Source))
         {
-            fired.Saved = save;
+            _severeErrorFired[(key, ofSource.Key)].UnsentFloor[number] = ofSource.Min(e => InstanceEventMark(e.CollectedAtUtc)) - 1;
+        }
+    }
+
+    private void ClearSevereErrorFloors(string key, int number)
+    {
+        foreach (var (source, _) in SevereErrorWatermarks)
+        {
+            if (_severeErrorFired.TryGetValue((key, source), out var fired))
+            {
+                fired.UnsentFloor.Remove(number);
+            }
         }
     }
 
     /// <summary>
-    /// The Severe Error alert (#8890), off by default: the severity 20 or higher errors (including 823 and 824) system_health stored.
+    /// The Severe Error alert (#8890), off by default: the severity 20 or higher errors (including 823 and 824) system_health stored,
+    /// and the severity 19 errors the default trace stored (#14009).
     /// <list type="bullet">
     /// <item>Each pass keeps errors from the last <see cref="SevereErrorLookbackMinutes"/> stored after the newest collection
-    /// already judged, the mark saved through <see cref="IAlertStateStore"/> so a restart does not repeat one.</item>
-    /// <item>New errors group into one message per error number. A number in cooldown is held in memory and goes out with the
+    /// already judged from the same source, the mark saved through <see cref="IAlertStateStore"/> so a restart does not repeat one.</item>
+    /// <item>New errors group into one message per error number, whatever their source. A number in cooldown is held in memory and goes out with the
     /// next one or when the cooldown ends.</item>
     /// <item>823, 824 and severity 22 or higher are Critical, the rest Warning.</item>
-    /// <item>A send reaching no channel is retried (#10179, <see cref="AfterFire"/>), and the saved mark stays below held errors
-    /// until one lands. A switched-off alert or suppressed server drops held errors and saves the mark, so they never go out late.</item>
+    /// <item>A send reaching no channel is retried (#10179, <see cref="AfterFire"/>), and each saved mark stays below held errors
+    /// until one lands. A switched-off alert or suppressed server drops held errors and saves the marks, so they never go out late.</item>
     /// </list>
-    /// No resolution. Azure SQL Database is skipped. A failed read logs and skips the pass.
+    /// No resolution. Azure SQL Database is skipped. A failed read is logged and skips only its own source.
     /// </summary>
     private async Task CheckSevereErrorsAsync(
-        AlertServerSnapshot snapshot, string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
+        AlertServerSnapshot snapshot, string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
     {
         if (!_settings.SevereErrorEnabled || suppressed || snapshot.IsAzureSqlDb)
         {
@@ -879,45 +941,38 @@ public sealed partial class AlertEngine
                 _heldSevereErrors.TryRemove(heldKey, out _);
             }
 
-            if (_severeErrorFired.TryGetValue(key, out var off))
+            foreach (var (source, _) in SevereErrorWatermarks)
             {
-                off.UnsentFloor.Clear();
-                await SaveSevereErrorMarkIfChangedAsync(off, key, ct);
+                if (_severeErrorFired.TryGetValue((key, source), out var off))
+                {
+                    off.UnsentFloor.Clear();
+                }
             }
 
-            return;
-        }
-
-        List<SevereErrorEventInfo> errors;
-        var readClock = Stopwatch.StartNew();
-        try
-        {
-            errors = await _readAdapter.GetSevereErrorsAsync(key, now.AddMinutes(-SevereErrorLookbackMinutes), ct);
-            _checkFailures.Succeeded((key, "severe errors"));
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            LogCheckFailure(key, "severe errors", ex, "Failed to check severe errors for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
-            _readFailures?.RecordReadFailure(key, "severe errors", readClock.ElapsedMilliseconds);
+            await SaveSevereErrorMarksIfChangedAsync(key, ct);
             return;
         }
 
         var fresh = new List<SevereErrorEventInfo>();
-        int? newMark = null;
-        var fired = _severeErrorFired.GetOrAdd(key, _ => new SevereErrorFired());
-        if (errors.Count > 0)
+        var bySource = new List<(SevereErrorFired Fired, List<SevereErrorEventInfo> Errors)>();
+        foreach (var (source, firedMetric) in SevereErrorWatermarks)
         {
-            /* What was judged is read only when an error is in hand, which is rare: an ordinary sweep reads the window and nothing else. */
+            /* A source that cannot be read keeps its mark, and the other source is judged. */
+            var ofSource = await ReadSevereErrorsAsync(source, key, serverName, now.AddMinutes(-SevereErrorLookbackMinutes), ct);
+
+            /* What was judged is read only when an error of the source is in hand, which is rare: an ordinary sweep reads the window and nothing else. */
+            if (ofSource.Count == 0)
+            {
+                continue;
+            }
+
+            var fired = _severeErrorFired.GetOrAdd((key, source), _ => new SevereErrorFired());
             if (!fired.Seeded)
             {
                 var seedClock = Stopwatch.StartNew();
                 try
                 {
-                    fired.Mark = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, SevereErrorFiredMetric);
+                    fired.Mark = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, firedMetric);
                     fired.Saved = fired.Mark;
                     fired.Seeded = true;
                 }
@@ -929,18 +984,24 @@ public sealed partial class AlertEngine
                 {
                     LogCheckFailure(key, "severe errors seed", ex, "Failed to read what the severe error alert fired for {Server} after {ElapsedMs} ms: {Message}", serverName, seedClock.ElapsedMilliseconds, ex.Message);
                     _readFailures?.RecordReadFailure(key, "severe errors seed", seedClock.ElapsedMilliseconds);
-                    return;
+                    continue;
                 }
             }
 
-            /* The mark is the collection time: each collector run stores its batch at one time, minutes apart, while two runs can each store errors of the
-               same second, so an error-time mark in whole seconds would pass over the second run's errors. */
+            bySource.Add((fired, ofSource));
+        }
+
+        /* No mark moves before every read is done: a cancel between them ends the pass, and an error already passed would never be sent.
+           The mark is the collection time, not the error time: two collector runs can each store errors of the same second, so a mark in whole seconds
+           of error time would pass over the second run's. */
+        foreach (var (fired, ofSource) in bySource)
+        {
             var lastMark = fired.Mark;
-            fresh = errors.Where(e => lastMark is not { } m || InstanceEventMark(e.CollectedAtUtc) > m).ToList();
-            if (fresh.Count > 0)
+            var freshOfSource = ofSource.Where(e => lastMark is not { } m || InstanceEventMark(e.CollectedAtUtc) > m).ToList();
+            if (freshOfSource.Count > 0)
             {
-                newMark = fresh.Max(e => InstanceEventMark(e.CollectedAtUtc));
-                fired.Mark = newMark;
+                fired.Mark = freshOfSource.Max(e => InstanceEventMark(e.CollectedAtUtc));
+                fresh.AddRange(freshOfSource);
             }
         }
 
@@ -967,31 +1028,60 @@ public sealed partial class AlertEngine
             if (_lastSevereErrorAlert.TryGetValue(cooldownKey, out var lastAlert) && now - lastAlert < alertCooldown)
             {
                 /* #10179: held in memory only, so the saved mark stays below it until it is sent. A restart in the cooldown reads it again. */
-                _heldSevereErrors[cooldownKey] = group;
-                fired.UnsentFloor[number] = group.Min(e => InstanceEventMark(e.CollectedAtUtc)) - 1;
+                HoldSevereErrors(key, number, group);
                 continue;
             }
 
-            var delivery = await FireSevereErrorAsync(key, serverName, serverId, number, group, now, ct);
+            var delivery = await FireSevereErrorAsync(key, serverName, serverId, fingerprintServer, number, group, now, ct);
             _lastSevereErrorAlert[cooldownKey] = now;
             AfterFire(SevereErrorMetric, _lastSevereErrorAlert, cooldownKey, now, alertCooldown, delivery);
             if (EveryChannelFailed(delivery))
             {
                 /* #10179: nothing reached an operator, so the errors stay held for the retry and the saved mark stays below them. */
-                _heldSevereErrors[cooldownKey] = group;
-                fired.UnsentFloor[number] = group.Min(e => InstanceEventMark(e.CollectedAtUtc)) - 1;
+                HoldSevereErrors(key, number, group);
                 continue;
             }
 
             _heldSevereErrors.TryRemove(cooldownKey, out _);
-            fired.UnsentFloor.Remove(number);
+            ClearSevereErrorFloors(key, number);
         }
 
-        await SaveSevereErrorMarkIfChangedAsync(fired, key, ct);
+        await SaveSevereErrorMarksIfChangedAsync(key, ct);
+    }
+
+    /// <summary>One source's stored errors. A failed read is logged and recorded, and returns none.</summary>
+    private async Task<List<SevereErrorEventInfo>> ReadSevereErrorsAsync(
+        SevereErrorSources source, string key, string serverName, DateTime collectedSinceUtc, CancellationToken ct)
+    {
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            var errors = await (source == SevereErrorSources.DefaultTrace
+                ? _readAdapter.GetSevereTraceErrorsAsync(key, collectedSinceUtc, ct)
+                : _readAdapter.GetSevereErrorsAsync(key, collectedSinceUtc, ct));
+            _checkFailures.Succeeded((key, source == SevereErrorSources.DefaultTrace ? "severe errors of the default trace" : "severe errors"));
+            return errors;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (source == SevereErrorSources.DefaultTrace)
+        {
+            LogCheckFailure(key, "severe errors of the default trace", ex, "Failed to check severe errors of the default trace for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, "severe errors of the default trace", readClock.ElapsedMilliseconds);
+            return [];
+        }
+        catch (Exception ex)
+        {
+            LogCheckFailure(key, "severe errors", ex, "Failed to check severe errors for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, "severe errors", readClock.ElapsedMilliseconds);
+            return [];
+        }
     }
 
     private async Task<AlertDelivery?> FireSevereErrorAsync(
-        string key, string serverName, int? serverId, int errorNumber, List<SevereErrorEventInfo> errors, DateTime now, CancellationToken ct)
+        string key, string serverName, int? serverId, string fingerprintServer, int errorNumber, List<SevereErrorEventInfo> errors, DateTime now, CancellationToken ct)
     {
         const string format = "yyyy-MM-dd HH:mm:ss";
         var ordered = errors.OrderBy(e => e.EventTimeUtc).ToList();
@@ -1027,6 +1117,7 @@ public sealed partial class AlertEngine
                 ("Message", message),
             }
         });
+        AlertContextBuilders.KeyBySubject(context, fingerprintServer, SevereErrorMetric, number);
         AlertSampleAge.Stamp(context, "severe error", newest.CollectedAtUtc, now);
 
         /* A database-scoped mute rule matches when every error of the number is in that one database. */
@@ -1040,7 +1131,7 @@ public sealed partial class AlertEngine
         return await FireAsync(new AlertOutcome(
             key, serverName, SevereErrorMetric,
             $"Error {number}, severity {maxSeverity}, {count}x, last {last}",
-            $"Severity {SevereErrorAlertRule.MinimumSeverity}+ or error 823/824",
+            $"Severity {SevereErrorAlertRule.DefaultTraceSeverity}+ or error 823/824",
             context, AlertContextBuilders.ContextToDetailText(context),
             NumericCurrentValue: ordered.Count, NumericThresholdValue: null,
             Muted: mute.Muted, Severity: severity,
@@ -1056,7 +1147,7 @@ public sealed partial class AlertEngine
     /// stops appearing announces a recovery, and a row without a stamp repeats on cooldown. Poison Wait has the same guard (#2704).</para>
     /// </summary>
     private async Task CheckForcePlanFailuresAsync(
-        string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
+        string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
     {
         if (!_settings.ForcePlanFailureEnabled)
         {
@@ -1132,22 +1223,26 @@ public sealed partial class AlertEngine
                 /* #7068: a plan the open fire names was announced before the restart: its observation is that fire's time and its
                    cooldown clock starts there, so only an observation made after it is news. */
                 var planName = $"{failure.DatabaseName} query {failure.QueryId} plan {failure.PlanId}";
-                /* Judged by the newest open row that names THIS plan (database, query and plan id each equal): its clear names it
-                   too ("...: db query Q plan P no longer failing to force", the plan id ended by the words that follow it), so
-                   another plan's clear, plan 22's for plan 2, leaves this one's fire open. */
+                /* Judged by the newest open row that names THIS plan (database, query and plan id each equal). Its clear names it
+                   too, with or without a reason, and the words after the plan id keep plan 22's clear from closing plan 2. */
                 if (standing?.OpenFor(
                         fire => AlertContextSerializer.ContextJsonHasDetailFields(
                             fire.ContextJson,
                             ("Database", failure.DatabaseName),
                             ("Query ID", failure.QueryId.ToString(CultureInfo.InvariantCulture)),
                             ("Plan ID", failure.PlanId.ToString(CultureInfo.InvariantCulture))),
-                        clear => clear.DetailText is { } text && text.Contains($": {planName} no longer failing to force", StringComparison.Ordinal)) is { } standingFire)
+                        clear => clear.DetailText is { } text
+                            && (text.Contains($": {planName}{ForcePlanCleared}", StringComparison.Ordinal)
+                                || text.Contains($": {planName}{ForcePlanClearedUnread}", StringComparison.Ordinal))) is { } standingFire)
                 {
                     plan.LastAlertedObservedAtUtc = standingFire.FireAtUtc;
                     plan.Paged = true;
                     _lastForcePlanAlert.TryAdd(key + "|" + planKey, standingFire.FireAtUtc);
                 }
             }
+
+            plan.LastSeenAt = now;
+            plan.AbsentSince = null;
 
             /* #3579: the observation guard. The row's stamp is the collection that produced the rise; if it
                is not NEWER than the one this plan last fired on, this pass is re-reading an observation the
@@ -1213,6 +1308,7 @@ public sealed partial class AlertEngine
                         ("Total Failures", failure.TotalFailures.ToString(CultureInfo.InvariantCulture)),
                     }
                 });
+                AlertContextBuilders.KeyBySubject(heldContext, fingerprintServer, ForcePlanTokens.MetricName, planKey);
                 AlertSampleAge.Stamp(heldContext, "query store", failure.ObservedAtUtc, now);
 
                 await FireAsync(new AlertOutcome(
@@ -1230,7 +1326,10 @@ public sealed partial class AlertEngine
                     }),
                     Severity: ForcePlanTokens.SeverityFor(failure),
                     ShortMessage: $"{failure.DatabaseName} plan {failure.PlanId} failed to force {failure.FailureDelta}x ({heldReasonText})",
-                    Hold: new AlertHold("failed once, pages if it fails again within 24 hours")), ct);
+                    Hold: new AlertHold("failed once, pages if it fails again within 24 hours"))
+                {
+                    Subject = planKey,
+                }, ct);
             }
             else if (!suppressed && !sameObservation && plan.IsRepeat && CooldownElapsed(_lastForcePlanAlert, cooldownKey, now, alertCooldown))
             {
@@ -1273,6 +1372,7 @@ public sealed partial class AlertEngine
                     }
                 });
 
+                AlertContextBuilders.KeyBySubject(context, fingerprintServer, ForcePlanTokens.MetricName, planKey);
                 AlertSampleAge.Stamp(context, "query store", failure.ObservedAtUtc, now);
                 var detailText = AlertContextBuilders.ContextToDetailText(context);
 
@@ -1283,7 +1383,10 @@ public sealed partial class AlertEngine
                     Context: context, DetailText: detailText,
                     NumericCurrentValue: failure.FailureDelta, NumericThresholdValue: null,
                     Muted: mute.Muted, Hold: mute.Hold, Severity: ForcePlanTokens.SeverityFor(failure),
-                    ShortMessage: $"{failure.DatabaseName} plan {failure.PlanId} failed to force {failure.FailureDelta}x ({reasonText})"), ct);
+                    ShortMessage: $"{failure.DatabaseName} plan {failure.PlanId} failed to force {failure.FailureDelta}x ({reasonText})")
+                {
+                    Subject = planKey,
+                }, ct);
                 AfterFire(ForcePlanTokens.MetricName, _lastForcePlanAlert, cooldownKey, now, alertCooldown, delivery);
 
                 /* #4752: the observation was stamped before delivery. A fire nobody received puts back the
@@ -1299,13 +1402,31 @@ public sealed partial class AlertEngine
 
         /* Plans that were alerting and no longer are: the counter stopped rising, because the force was
            removed, the plan became reproducible again, or the query stopped running. All three mean "no
-           longer failing", which is what the recovery says — deliberately not claiming it was fixed. */
+           longer failing", which is what the recovery says — deliberately not claiming it was fixed.
+           #13785: a query_store run that stopped or missed the database also returns no row, so a paged plan needs a later read. */
         if (active.Count > 0)
         {
             var recovered = active.Where(p => !current.ContainsKey(p.Key)).ToList();
+            IReadOnlyList<CollectorReads>? reads = null;
             foreach (var (planKey, recoveredPlan) in recovered)
             {
                 var lastSeen = recoveredPlan.LastSeen;
+                string? unreadReason = null;
+                if (recoveredPlan.Paged && !DatabaseNamePattern.MatchesAny(excluded, lastSeen.DatabaseName))
+                {
+                    recoveredPlan.AbsentSince ??= now;
+                    var seenAt = DateTime.SpecifyKind(lastSeen.ObservedAtUtc ?? recoveredPlan.LastSeenAt, DateTimeKind.Unspecified);
+                    var verdict = EventAlertStanding.Judge(
+                        [new AlertEventSource([lastSeen.DatabaseName], 1, seenAt, seenAt)],
+                        reads ??= _readAdapter.GetCollectorReads(key, ForcePlanCollectors), recoveredPlan.AbsentSince.Value, now, "forced plan");
+                    if (verdict.StaysOpen)
+                    {
+                        continue;
+                    }
+
+                    unreadReason = verdict.Reason;
+                }
+
                 /* Removing the plan drops its #3579 observation memory with it, deliberately: a plan that
                    recovers and later fails again is a new episode and starts with no memory, exactly as the
                    cooldown clock beside it does. */
@@ -1319,7 +1440,9 @@ public sealed partial class AlertEngine
                     await NotifyResolutionAsync(new AlertResolution(
                         key, serverName, ForcePlanTokens.MetricName,
                         "Forced Plan Failing Resolved",
-                        $"{serverName}: {lastSeen.DatabaseName} query {lastSeen.QueryId} plan {lastSeen.PlanId} no longer failing to force"), ct);
+                        $"{serverName}: {lastSeen.DatabaseName} query {lastSeen.QueryId} plan {lastSeen.PlanId}{(unreadReason is null ? ForcePlanCleared : ForcePlanClearedUnread + unreadReason)}",
+                        Subject: planKey,
+                        NotRechecked: unreadReason is not null), ct);
                 }
             }
         }

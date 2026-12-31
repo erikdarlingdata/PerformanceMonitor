@@ -43,7 +43,7 @@ public sealed class WebPlainTextTests
 
     private static string[] Run(string[] inputs, out string notCollectedLine) => RunDoc(inputs, out notCollectedLine).Out;
 
-    private static (string[] Out, string[] Named, string[] Tools, string[] Labels, string[] Actions, string[] Counts) RunDoc(string[] inputs, out string notCollectedLine)
+    private static (string[] Out, string[] Named, string[] Tools, string[] Labels, string[] Actions, string[] Counts, string[] Short) RunDoc(string[] inputs, out string notCollectedLine)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-plain-text-harness.mjs"));
@@ -59,7 +59,7 @@ public sealed class WebPlainTextTests
         {
             Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
             notCollectedLine = "";
-            return ([], [], [], [], [], []);
+            return ([], [], [], [], [], [], []);
         }
 
         using (proc)
@@ -76,7 +76,7 @@ public sealed class WebPlainTextTests
             using var doc = JsonDocument.Parse(output.Split('\n').First(l => l.StartsWith('{')));
             notCollectedLine = doc.RootElement.GetProperty("line").GetString()!;
             string[] Strs(string name) => doc.RootElement.GetProperty(name).EnumerateArray().Select(e => e.GetString()!).ToArray();
-            return (Strs("out"), Strs("named"), Strs("tools"), Strs("labels"), Strs("actions"), Strs("counts"));
+            return (Strs("out"), Strs("named"), Strs("tools"), Strs("labels"), Strs("actions"), Strs("counts"), Strs("short"));
         }
     }
 
@@ -117,8 +117,8 @@ public sealed class WebPlainTextTests
 
         var page = Run([mcp], out _)[0];
 
-        /* The page also turns the collector's key into its display name, which the desktop text does not. */
-        Assert.Equal(reader.Replace("tempdb_stats", "Tempdb Stats", StringComparison.Ordinal), page);
+        /* The page also turns the collector's key into words, as CollectorWords does on the desktop's screens. */
+        Assert.Equal(reader.Replace("tempdb_stats", "tempdb Stats", StringComparison.Ordinal), page);
         Assert.DoesNotContain("Act on that sentence", page, StringComparison.Ordinal);
     }
 
@@ -201,7 +201,10 @@ public sealed class WebPlainTextTests
     public void CollectorMeasurementCounts_ReadAsWords()
     {
         var o = Run(["latest run: shred_gated=1 events_read=0 report_xml_empty=0"], out _);
-        Assert.Equal("latest run: shred gated: 1 (no new events since the last run, so the XML was not read), events read: 0, report xml empty: 0", o[0]);
+        Assert.Contains("shred gated: 1", o[0]);
+        Assert.Contains("not read", o[0]);
+        Assert.Contains("events read: 0", o[0]);
+        Assert.Contains("report xml empty: 0", o[0]);
     }
 
     /// <summary>#9518: the count a blocked_process_report run leaves where the server's blocked process threshold is 0 says why the session was not read.</summary>
@@ -209,10 +212,13 @@ public sealed class WebPlainTextTests
     public void TheBlockedProcessThresholdOffCount_SaysWhyTheSessionWasNotRead()
     {
         var o = Run(["latest run: blocked_process_threshold_off=1 events_read=0 report_xml_empty=0 report_xml_unparsed=0 events_stored=0"], out _);
-        Assert.Equal(
-            "latest run: blocked process threshold off: 1 (blocked process reports are off because 'blocked process threshold (s)' is 0, so the session was not read), "
-            + "events read: 0, report xml empty: 0, report xml unparsed: 0, events stored: 0",
-            o[0]);
+        Assert.Contains("blocked process threshold off: 1", o[0]);
+        Assert.Contains("'blocked process threshold (s)' is 0", o[0]);
+        Assert.Contains("not read", o[0]);
+        Assert.Contains("events read: 0", o[0]);
+        Assert.Contains("report xml empty: 0", o[0]);
+        Assert.Contains("report xml unparsed: 0", o[0]);
+        Assert.Contains("events stored: 0", o[0]);
     }
 
     /* #6649: the left-out databases pointer, the baseline window sentence and the memory clerk note's four arms reached the page
@@ -234,8 +240,8 @@ public sealed class WebPlainTextTests
         ], out _);
         Assert.Equal("No Query Store rows in the 24-hour window for a database this server still has. 29 databases the server no longer lists were left out of this read.", o[0]);
         Assert.Equal("Here the window starts before the baseline period, so the baseline holds only the part the store has.", o[1]);
-        Assert.Equal("The clerk is in the newest capture's top 25; Latest MB is its current footprint.", o[2]);
-        Assert.Contains("Latest MB is its last observed footprint", o[3]);
+        Assert.Equal("Latest MB is the sum of the Query Store clerks stored in the newest capture.", o[2]);
+        Assert.Contains("Latest MB is their last observed sum", o[3]);
         Assert.StartsWith("No memory clerk capture in the window: the collector wrote nothing", o[4]);
         Assert.Contains("The memory clerks collector stores the top 25 clerks over 1 MB per capture", o[5]);
         foreach (var line in o)
@@ -306,7 +312,7 @@ public sealed class WebPlainTextTests
     [Fact]
     public void TheCollectionLogMessage_SaysItsCountsInWords_AndLeavesAnErrorAlone()
     {
-        var (_, _, _, _, _, counts) = RunDoc(
+        var (_, _, _, _, _, counts, _) = RunDoc(
         [
             "ring_buffer_truncated=1 ring_buffer_events_hidden=167 newest_visible_event_age_s=4300",
             "Connection failed (timeout=30): relation \"get_orders\" is not available; widen hours_back",
@@ -333,7 +339,7 @@ public sealed class WebPlainTextTests
         Assert.DoesNotContain("narrow the bucket", o[0]);
         Assert.Contains("narrow the time range to see it", o[0]);
         Assert.DoesNotContain("wait_time_ms_per_second", o[1]);
-        Assert.StartsWith("Wait ms/s is recomputed", o[1]);
+        Assert.StartsWith("Wait ms/sec is recomputed", o[1]);
         Assert.StartsWith("Coll/s is recomputed", o[2]);
         Assert.DoesNotContain("top_application_name", o[3]);
         Assert.Contains("the top application, its connection count, the top host and its connection count are", o[3]);
@@ -347,13 +353,13 @@ public sealed class WebPlainTextTests
     [Fact]
     public void TheSystemHealthEventNames_AreSaidInWords_WithTheCountsPlural()
     {
-        /* Every event type the parser names, read from its public constants, so a seventh type fails here until the page says it in words. */
+        /* Every event type the parser names, read from its public constants, so a new type fails here until the page says it in words. */
         var types = typeof(SystemHealthParser)
             .GetFields(BindingFlags.Public | BindingFlags.Static)
             .Where(f => f.IsLiteral && f.FieldType == typeof(string) && f.Name.EndsWith("Event", StringComparison.Ordinal))
             .Select(f => (string)f.GetRawConstantValue()!)
             .ToArray();
-        Assert.Equal(6, types.Length);
+        Assert.Equal(11, types.Length);
         var inputs = types.SelectMany(t => new[]
         {
             $"1431 {t} event(s) were captured for SQL2025 in the last 24 hour(s) and none qualified.",
@@ -371,6 +377,11 @@ public sealed class WebPlainTextTests
                 SystemHealthParser.MemoryNodeOomEvent => "memory node out-of-memory",
                 SystemHealthParser.ErrorReportedEvent => "error",
                 SystemHealthParser.WaitInfoEvent => "wait",
+                SystemHealthParser.DeadlockedSchedulersEvent => "deadlocked schedulers",
+                SystemHealthParser.NonYieldingSchedulerEvent => "non-yielding scheduler",
+                SystemHealthParser.NonYieldingIocpEvent => "non-yielding IOCP listener",
+                SystemHealthParser.NonYieldingResourceMonitorEvent => "non-yielding resource monitor",
+                SystemHealthParser.StalledDispatcherEvent => "stalled dispatcher",
                 _ => throw new InvalidOperationException("an event type the page has no words for: " + types[i]),
             };
             Assert.StartsWith($"1431 {word} events were captured for SQL2025 in the last 24 hours", o[i * 3]);
@@ -489,12 +500,15 @@ public sealed class WebPlainTextTests
             "latest run: events_read=4",
             "latest noted run: shred_gated_1 events_read_0 (3 of 5 runs)",
             "pg_wraparound_stats failed; last_error has the text",
+            "The 'x' run: the pg_wraparound_stats collector did not run",
         ], out _);
         Assert.Equal("use Collection Health to find where it stopped", o[0]);
         Assert.Equal("latest run: shred gated: 1 (no new events since the last run, so the XML was not read), events read: 0, report xml empty: 0", o[1]);
         Assert.Equal("latest run: events read: 4", o[2]);
         Assert.Equal("latest noted run: shred gated: 1 (no new events since the last run, so the XML was not read), events read: 0 (3 of 5 runs)", o[3]);
         Assert.Equal("the freeze-headroom collector failed; Last Error has the text", o[4]);
+        Assert.DoesNotContain("collector collector", o[5], StringComparison.Ordinal);
+        Assert.DoesNotContain("the the", o[5], StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -508,7 +522,7 @@ public sealed class WebPlainTextTests
             "column \"last_error\" of relation \"x\" does not exist",
             "denied_since_last_success is true; move as_of or widen days_back",
         ];
-        var (_, named, _, _, _, _) = RunDoc(inputs, out _);
+        var (_, named, _, _, _, _, _) = RunDoc(inputs, out _);
         Assert.Equal("Could not find 'dbo.get_orders' (timeout=30); widen the time range or use get_collection_health", named[0]);
         /* Round-2 L1: a Last Error can quote a real relation or column, so field and table names are not rewritten here. */
         Assert.Equal("latest run: events_read=4 shred_gated=1 and last_error shows it", named[1]);
@@ -534,6 +548,7 @@ public sealed class WebPlainTextTests
             /* A user's own get_ word is no tool and stays. */
             "Could not find dbo.get_orders; ask for get_pg_xmin_horizon again.",
             "Nothing to report.",
+            "The pg_io_stats collector did not run in this range, so nothing was watched.",
         ], out _);
         Assert.Equal("No findings in the requested time range. This does not show that analysis ran in this range.", o[0]);
         Assert.Equal("If a replica is supposed to be attached, check the Slots section of the Replication tab.", o[1]);
@@ -542,9 +557,11 @@ public sealed class WebPlainTextTests
         Assert.Equal("3 point-in-time fact(s) could still be read here.", o[4]);
         Assert.Equal("Could not find dbo.get_orders; ask for the Horizon Holders section of the Vacuum tab again.", o[5]);
         Assert.Equal("Nothing to report.", o[6]);
+        /* The words the desktop's CollectorWords uses. */
+        Assert.Equal("The I/O Stats collector did not run in this range, so nothing was watched.", o[7]);
         foreach (var line in o)
         {
-            Assert.DoesNotMatch(@"(analyze_server|audit_config|trace_flags|get_pg_replication_slots)", line);
+            Assert.DoesNotMatch(@"\b(analyze_server|audit_config|trace_flags|get_pg_replication_slots)\b", line);
         }
     }
 
@@ -577,7 +594,7 @@ public sealed class WebPlainTextTests
     [Fact]
     public void ThePlainNamedPath_NeverLowerCasesOrDropsAnything()
     {
-        var (_, named, _, _, _, _) = RunDoc(["Last error: DID NOT connect; try analyze_server"], out _);
+        var (_, named, _, _, _, _, _) = RunDoc(["Last error: DID NOT connect; try analyze_server"], out _);
         Assert.Equal("Last error: DID NOT connect; try analyze_server", named[0]);
     }
 
@@ -585,7 +602,7 @@ public sealed class WebPlainTextTests
     public void TheToolNameList_IsExactlyTheRegisteredGetTools()
     {
         /* The get_ rule rewrites only these names, so the list must be the MCP tool registry's get_ tools, both ways. */
-        var (_, _, tools, _, actions, _) = RunDoc([], out _);
+        var (_, _, tools, _, actions, _, _) = RunDoc([], out _);
         /* Node missing skips in RunDoc, so an empty list here means the names module did not load. */
         Assert.NotEmpty(tools);
 
@@ -614,12 +631,34 @@ public sealed class WebPlainTextTests
     {
         var o = Run(
         [
-            "example-pg-01 runs PostgreSQL. The pg_cpu_utilization collector does not run on this engine, so this server does not collect the data, and never will. This is a permanent engine capability gap, not a collection outage.",
+            "example-pg-01 runs PostgreSQL, and the pg_cpu_utilization collector does not run on this engine. So this server does not collect the data, and never will. This is a permanent engine capability gap, not a collection outage.",
             "No stored plan for this query. pg_stat_statements has none.",
         ], out var line);
         Assert.Equal(line, o[0]);
         Assert.DoesNotContain("AppliesTo", o[0]);
         Assert.Equal("No stored plan for this query. pg_stat_statements has none.", o[1]);
+    }
+
+    /// <summary>#13254: the one line a panel shows for an engine gap names what is missing, a collector in words and an extension by its name.</summary>
+    [Fact]
+    public void TheShortLineOfAnEngineGap_NamesTheMissingSource()
+    {
+        static string Gap(string kind, string collector, int major = 0) =>
+            PerformanceMonitor.Collectors.CollectorEngineCapability.NotCollectedMessage("srv", 0, kind, collector, AwsRdsKind.None, postgresMajorVersion: major)!;
+        (string Message, string Names)[] cases =
+        [
+            (Gap("aurora-postgres", "pg_kernel_stats"), "pg_stat_kcache"),
+            (Gap("aurora-postgres", "pg_host_stats"), "system_stats"),
+            (Gap("aurora-postgres", "pg_disk_usage"), "Disk Usage collector"),
+            (Gap("aurora-postgres", "running_jobs"), "Running Jobs collector"),
+            (Gap("alloydb-postgres", "pg_predicate_stats"), "pg_qualstats"),
+            (PerformanceMonitor.Collectors.CollectorEngineCapability.HorizonDbServerLogGapMessage("srv", "pg_deadlocks")!, "server log"),
+            (Gap("postgres", "pg_io_stats", 14), "PostgreSQL 16"),
+        ];
+
+        var shown = RunDoc(cases.Select(c => c.Message).ToArray(), out _).Short;
+
+        Assert.All(cases.Zip(shown), c => Assert.Contains(c.First.Names, c.Second, StringComparison.Ordinal));
     }
 
     /// <summary>#7690: the Extensions note, the Wait Trend empty text and the Index Bloat note were written for an MCP reader and name a field

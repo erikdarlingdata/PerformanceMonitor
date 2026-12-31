@@ -9,11 +9,13 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Database;
 using Microsoft.Data.SqlClient;
 using PerformanceMonitor.Ui;
@@ -202,6 +204,10 @@ ORDER BY bucket";
     }
         }
 
+    /// <summary>#13415: Query Store has physical I/O reads, log bytes and tempdb space from SQL Server 2017, and the store holds 0 for them on a
+    /// 2016 server, so the grid and history reads give null there. An unknown version keeps the stored figures.</summary>
+    private async Task<bool> IsSql2016Async(int serverId) => await GetSqlMajorVersionAsync(serverId) == 13;
+
     public async Task<List<QueryStoreRow>> GetQueryStoreTopQueriesAsync(int serverId, int hoursBack = 24, int top = 50, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, string? executionType = null, string? moduleName = null, QueryTagReadScope? tags = null, bool untilExhausted = false, Action<TimeSpan>? onClockAhead = null, CancellationToken ct = default)
     {
         /* #11757: the grid read of a pass a newer request superseded stops. The token reaches the read lock wait, the connection open and each
@@ -223,7 +229,18 @@ ORDER BY bucket";
         if (clockAhead is { } ahead) onClockAhead?.Invoke(ahead);
         var collectionFloorTime = startTime.AddDays(-1) - (clockAhead ?? TimeSpan.Zero);
         /* #11695: a window that reaches into the archive reads the hot table and the archive files that can hold a row at or after the floor. */
-        return await ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", collectionFloorTime, ReadAsync, ct);
+        var pageRows = await ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", collectionFloorTime, ReadAsync, ct);
+        if (pageRows.Count > 0 && await IsSql2016Async(serverId))
+        {
+            foreach (var row in pageRows)
+            {
+                row.AvgNumPhysicalIoReads = row.MinNumPhysicalIoReads = row.MaxNumPhysicalIoReads = null;
+                row.AvgLogBytesUsed = row.MinLogBytesUsed = row.MaxLogBytesUsed = null;
+                row.AvgTempdbSpaceUsed = row.MinTempdbSpaceUsed = row.MaxTempdbSpaceUsed = null;
+            }
+        }
+
+        return pageRows;
 
         async Task<List<QueryStoreRow>> ReadAsync(string relation)
         {
@@ -513,8 +530,8 @@ ORDER BY p.page_ord";
                 ExecutionTypeDesc = reader.IsDBNull(19) ? "" : reader.GetString(19),
                 FirstExecutionTime = reader.IsDBNull(20) ? (DateTime?)null : reader.GetDateTime(20),
                 AvgClrTimeMs = reader.IsDBNull(21) ? 0 : ToDouble(reader.GetValue(21)),
-                AvgTempdbSpaceUsed = reader.IsDBNull(22) ? 0 : ToDouble(reader.GetValue(22)),
-                AvgLogBytesUsed = reader.IsDBNull(23) ? 0 : ToDouble(reader.GetValue(23)),
+                AvgTempdbSpaceUsed = reader.IsDBNull(22) ? null : ToDouble(reader.GetValue(22)),
+                AvgLogBytesUsed = reader.IsDBNull(23) ? null : ToDouble(reader.GetValue(23)),
                 PlanType = reader.IsDBNull(24) ? "" : reader.GetString(24),
                 ForceFailureCount = reader.IsDBNull(25) ? 0 : Convert.ToInt64(reader.GetValue(25)),
                 LastForceFailureReason = reader.IsDBNull(26) ? "" : reader.GetString(26),
@@ -533,16 +550,16 @@ ORDER BY p.page_ord";
                 MaxClrTimeMs = reader.IsDBNull(39) ? 0 : ToDouble(reader.GetValue(39)),
                 MinRowcount = reader.IsDBNull(40) ? 0 : ToDouble(reader.GetValue(40)),
                 MaxRowcount = reader.IsDBNull(41) ? 0 : ToDouble(reader.GetValue(41)),
-                MinLogBytesUsed = reader.IsDBNull(42) ? 0 : ToDouble(reader.GetValue(42)),
-                MaxLogBytesUsed = reader.IsDBNull(43) ? 0 : ToDouble(reader.GetValue(43)),
-                MinTempdbSpaceUsed = reader.IsDBNull(44) ? 0 : ToDouble(reader.GetValue(44)),
-                MaxTempdbSpaceUsed = reader.IsDBNull(45) ? 0 : ToDouble(reader.GetValue(45)),
+                MinLogBytesUsed = reader.IsDBNull(42) ? null : ToDouble(reader.GetValue(42)),
+                MaxLogBytesUsed = reader.IsDBNull(43) ? null : ToDouble(reader.GetValue(43)),
+                MinTempdbSpaceUsed = reader.IsDBNull(44) ? null : ToDouble(reader.GetValue(44)),
+                MaxTempdbSpaceUsed = reader.IsDBNull(45) ? null : ToDouble(reader.GetValue(45)),
                 AvgMemoryMb = reader.IsDBNull(46) ? 0 : ToDouble(reader.GetValue(46)),
                 MinMemoryMb = reader.IsDBNull(47) ? 0 : ToDouble(reader.GetValue(47)),
                 MaxMemoryMb = reader.IsDBNull(48) ? 0 : ToDouble(reader.GetValue(48)),
-                AvgNumPhysicalIoReads = reader.IsDBNull(49) ? 0 : ToDouble(reader.GetValue(49)),
-                MinNumPhysicalIoReads = reader.IsDBNull(50) ? 0 : ToDouble(reader.GetValue(50)),
-                MaxNumPhysicalIoReads = reader.IsDBNull(51) ? 0 : ToDouble(reader.GetValue(51)),
+                AvgNumPhysicalIoReads = reader.IsDBNull(49) ? null : ToDouble(reader.GetValue(49)),
+                MinNumPhysicalIoReads = reader.IsDBNull(50) ? null : ToDouble(reader.GetValue(50)),
+                MaxNumPhysicalIoReads = reader.IsDBNull(51) ? null : ToDouble(reader.GetValue(51)),
                 ReplicaRole = reader.IsDBNull(52) ? null : reader.GetString(52)
             };
             candidateRows.Add(candidate);
@@ -598,8 +615,8 @@ ORDER BY p.page_ord";
                 }
             }
 
-            /* The old statement's WHERE (NOT LIKE is case sensitive, a prefix test) and LIMIT $4, in page_ord order. */
-            if (text is not null && text.StartsWith("WAITFOR", StringComparison.Ordinal))
+            /* The WAITFOR prefix test (#13797) and LIMIT $4, in page_ord order. */
+            if (text is not null && PerformanceMonitor.Common.WaitForText.StartsWithWaitFor(text))
             {
                 continue;
             }
@@ -633,23 +650,33 @@ ORDER BY p.page_ord";
 
     /// <summary>
     /// Gets query store comparison between a current time range and a baseline range.
-    /// Uses weighted averages (execution_count * avg_metric) for accurate aggregation.
+    /// Uses weighted averages (execution_count * avg_metric) for accurate aggregation. Each range is [start, end) by interval start (#13342).
+    /// <paramref name="excludedDatabases"/> leave both ranges before the top 100 are picked (#13437).
     /// </summary>
     public async Task<List<QueryStatsComparisonItem>> GetQueryStoreComparisonAsync(
         int serverId,
         DateTime currentStart, DateTime currentEnd,
         DateTime baselineStart, DateTime baselineEnd,
-        IReadOnlyList<string>? databaseNames = null)
+        IReadOnlyList<string>? databaseNames = null,
+        IReadOnlyList<string>? excludedDatabases = null,
+        QueryTagReadScope? tags = null)
     {
         using var _q = TimeQuery("GetQueryStoreComparisonAsync", "v_query_store_stats comparison");
         /* #7256: a window that starts after the newest archived row reads the hot table alone. */
-        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", currentStart < baselineStart ? currentStart : baselineStart, ReadAsync, CancellationToken.None);
+        var firstStart = currentStart < baselineStart ? currentStart : baselineStart;
+        var collectionFloor = await QueryStoreCollectionFloorAsync(serverId, firstStart);
+        return await ComparisonTop.ReadAsync(candidates => ReadWindowSkippingEmptyArchiveAsync(
+            "query_store_stats", "collection_time", collectionFloor, relation => ReadAsync(relation, candidates), CancellationToken.None));
 
-        async Task<List<QueryStatsComparisonItem>> ReadAsync(string relation)
+        async Task<List<QueryStatsComparisonItem>> ReadAsync(string relation, int candidates)
         {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        var dbClause = BuildDbInClause(databaseNames, "database_name", 6, out var dbValues);
+        var dbClause = BuildDbInClause(databaseNames, "database_name", 7, out var dbValues);
+        dbClause += BuildDbExcludeClause(excludedDatabases, "database_name", 7 + dbValues.Count, out var excludedValues);
+        dbValues.AddRange(excludedValues);
+        /* #13522: the tag cuts both windows before their first 100 are picked. */
+        dbClause += QueryTagReadScope.HashToken("query_hash");
 
         command.CommandText = @"
 WITH deduped_current AS (
@@ -681,7 +708,11 @@ WITH deduped_current AS (
         ) AS rn
     FROM v_query_store_stats
     WHERE server_id = $1
-    AND   collection_time > $2 AND collection_time <= $3" + dbClause + @"
+    /* #13342: intervals by their start, so each counts whole in one window. The collection bounds are pruning, not filters. */
+    AND   COALESCE(interval_start_time_utc, collection_time) >= $2
+    AND   COALESCE(interval_start_time_utc, collection_time) < $3
+    AND   collection_time >= $2 - to_seconds(CAST($6 AS BIGINT))
+    AND   collection_time <= $3 + INTERVAL '" + PerformanceMonitor.Collectors.QueryStoreCollectionCeiling.Hours + " hours'" + dbClause + @"
 ),
 deduped_baseline AS (
     SELECT
@@ -701,7 +732,11 @@ deduped_baseline AS (
         ) AS rn
     FROM v_query_store_stats
     WHERE server_id = $1
-    AND   collection_time > $4 AND collection_time <= $5" + dbClause + @"
+    /* #13342: intervals by their start, so each counts whole in one window. The collection bounds are pruning, not filters. */
+    AND   COALESCE(interval_start_time_utc, collection_time) >= $4
+    AND   COALESCE(interval_start_time_utc, collection_time) < $5
+    AND   collection_time >= $4 - to_seconds(CAST($6 AS BIGINT))
+    AND   collection_time <= $5 + INTERVAL '" + PerformanceMonitor.Collectors.QueryStoreCollectionCeiling.Hours + " hours'" + dbClause + @"
 ),
 top_current AS (
     SELECT database_name, query_hash
@@ -709,7 +744,7 @@ top_current AS (
     WHERE rn = 1
     AND   execution_count > 0
     GROUP BY database_name, query_hash
-    ORDER BY SUM(execution_count) DESC, query_hash, database_name /* #11493: a tie at the cut of 100 keeps one order */
+    ORDER BY SUM(execution_count) DESC, query_hash, database_name /* #11493: a tie at the cut keeps one order */
     LIMIT 100
 ),
 top_baseline AS (
@@ -718,7 +753,7 @@ top_baseline AS (
     WHERE rn = 1
     AND   execution_count > 0
     GROUP BY database_name, query_hash
-    ORDER BY SUM(execution_count) DESC, query_hash, database_name /* #11493: a tie at the cut of 100 keeps one order */
+    ORDER BY SUM(execution_count) DESC, query_hash, database_name /* #11493: a tie at the cut keeps one order */
     LIMIT 100
 ),
 top_hashes AS (
@@ -827,15 +862,20 @@ SELECT 2, database_name, query_hash,
        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
        collection_id, collection_time, query_id
 FROM baseline_winner;";
+        command.CommandText = ComparisonTop.WithCandidates(command.CommandText, candidates);
 
+        if (tags is not null) command.CommandText = tags.Apply(command.CommandText, 7 + dbValues.Count);
         command.CommandText = SwapArchiveView(command.CommandText, "query_store_stats", relation);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = currentStart });
         command.Parameters.Add(new DuckDBParameter { Value = currentEnd });
         command.Parameters.Add(new DuckDBParameter { Value = baselineStart });
         command.Parameters.Add(new DuckDBParameter { Value = baselineEnd });
+        command.Parameters.Add(new DuckDBParameter { Value = (long)Math.Ceiling((firstStart - collectionFloor).TotalSeconds) });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        foreach (var id in tags?.ParameterValues ?? [])
+            command.Parameters.Add(new DuckDBParameter { Value = id });
 
         var items = new List<QueryStatsComparisonItem>();
         var currentKeys = new Dictionary<(string?, string?), List<(long, DateTime)>>();
@@ -906,7 +946,7 @@ FROM baseline_winner;";
 
     /// <summary>
     /// The selected Query Store row's execution timeline for the grid to slicer overlay (#683), deduped per interval and placed by
-    /// interval start so it agrees with the bars (#1921). <see cref="GetQueryStoreHistoryAsync"/> is keyed on collection_time and cannot serve it.
+    /// interval start so it agrees with the bars (#1921). <see cref="GetQueryStoreHistoryAsync"/> lists every snapshot at its collection_time and cannot serve it.
     /// </summary>
     public async Task<List<QueryStoreItemTimelinePoint>> GetQueryStoreItemTimelineAsync(
         int serverId, string databaseName, long queryId, long planId,
@@ -1009,7 +1049,9 @@ ORDER BY point_time";
         }
 
     /// <summary>
-    /// Collection-level history for all plans of a Query Store query, so plan switches and regressions are visible over time.
+    /// Collection-level history for all plans of a Query Store query, so plan switches and regressions are visible over time. The window is the
+    /// grid's (<see cref="GetQueryStoreTopQueriesAsync"/>), by interval start, so every snapshot of an interval that starts in it is listed and
+    /// the total is the grid's (#13341).
     /// Not deduped per interval (#1841): it is the raw per-collection list, and a total over it takes
     /// <see cref="QueryStoreHistoryRow.TotalExecutions"/> (#5306), which keeps the latest snapshot of each interval.
     /// runtime_stats_interval_id and replica_role are projected for that dedup and are not shown in the grid.
@@ -1017,9 +1059,22 @@ ORDER BY point_time";
     public async Task<List<QueryStoreHistoryRow>> GetQueryStoreHistoryAsync(int serverId, string databaseName, long queryId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null)
     {
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc: null);
+        /* #10959: the grid's floor, a day below the window and lower for a server whose clock runs ahead. */
+        var collectionFloor = await QueryStoreCollectionFloorAsync(serverId, startTime);
 
-        /* #7256: a window that starts after the newest archived row reads the hot table alone. */
-        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", startTime, ReadAsync, CancellationToken.None);
+        /* #7256, #11695: the hot table, and the archive files that can hold a row at or after the floor. */
+        var snapshots = await ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", collectionFloor, ReadAsync, CancellationToken.None);
+        if (snapshots.Count > 0 && await IsSql2016Async(serverId))
+        {
+            foreach (var row in snapshots)
+            {
+                row.AvgNumPhysicalReads = row.MinNumPhysicalReads = row.MaxNumPhysicalReads = null;
+                row.AvgLogMb = row.MinLogMb = row.MaxLogMb = null;
+                row.AvgTempdbMb = row.MinTempdbMb = row.MaxTempdbMb = null;
+            }
+        }
+
+        return snapshots;
 
         async Task<List<QueryStoreHistoryRow>> ReadAsync(string relation)
         {
@@ -1083,8 +1138,11 @@ FROM v_query_store_stats
 WHERE server_id = $1
 AND   database_name = $2
 AND   query_id = $3
-AND   collection_time > $4
-AND   collection_time <= $5
+AND   COALESCE(interval_start_time_utc, collection_time) >= $4
+AND   COALESCE(interval_start_time_utc, collection_time) < $5
+-- Pruning bounds, as the grid's: they drop no row the window keeps.
+AND   collection_time >= $6
+AND   collection_time <= $5 + INTERVAL '30 days'
 ORDER BY collection_time";
 
         command.CommandText = SwapArchiveView(command.CommandText, "query_store_stats", relation);
@@ -1093,6 +1151,7 @@ ORDER BY collection_time";
         command.Parameters.Add(new DuckDBParameter { Value = queryId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });
         command.Parameters.Add(new DuckDBParameter { Value = endTime });
+        command.Parameters.Add(new DuckDBParameter { Value = collectionFloor });
 
         var items = new List<QueryStoreHistoryRow>();
         using var reader = await command.ExecuteReaderAsync();
@@ -1114,15 +1173,15 @@ ORDER BY collection_time";
                 ExecutionTypeDesc = reader.IsDBNull(11) ? "" : reader.GetString(11),
                 FirstExecutionTime = reader.IsDBNull(12) ? (DateTime?)null : reader.GetDateTime(12),
                 ModuleName = reader.IsDBNull(13) ? "" : reader.GetString(13),
-                AvgNumPhysicalReads = reader.IsDBNull(14) ? 0 : ToDouble(reader.GetValue(14)),
-                MinNumPhysicalReads = reader.IsDBNull(15) ? 0 : ToDouble(reader.GetValue(15)),
-                MaxNumPhysicalReads = reader.IsDBNull(16) ? 0 : ToDouble(reader.GetValue(16)),
+                AvgNumPhysicalReads = reader.IsDBNull(14) ? null : ToDouble(reader.GetValue(14)),
+                MinNumPhysicalReads = reader.IsDBNull(15) ? null : ToDouble(reader.GetValue(15)),
+                MaxNumPhysicalReads = reader.IsDBNull(16) ? null : ToDouble(reader.GetValue(16)),
                 AvgClrTimeMs = reader.IsDBNull(17) ? 0 : ToDouble(reader.GetValue(17)),
                 MinClrTimeMs = reader.IsDBNull(18) ? 0 : ToDouble(reader.GetValue(18)),
                 MaxClrTimeMs = reader.IsDBNull(19) ? 0 : ToDouble(reader.GetValue(19)),
-                AvgLogMb = reader.IsDBNull(20) ? 0 : ToDouble(reader.GetValue(20)),
-                MinLogMb = reader.IsDBNull(21) ? 0 : ToDouble(reader.GetValue(21)),
-                MaxLogMb = reader.IsDBNull(22) ? 0 : ToDouble(reader.GetValue(22)),
+                AvgLogMb = reader.IsDBNull(20) ? null : ToDouble(reader.GetValue(20)),
+                MinLogMb = reader.IsDBNull(21) ? null : ToDouble(reader.GetValue(21)),
+                MaxLogMb = reader.IsDBNull(22) ? null : ToDouble(reader.GetValue(22)),
                 PlanId = reader.IsDBNull(23) ? 0 : reader.GetInt64(23),
                 MinDurationMs = reader.IsDBNull(24) ? 0 : ToDouble(reader.GetValue(24)),
                 MaxDurationMs = reader.IsDBNull(25) ? 0 : ToDouble(reader.GetValue(25)),
@@ -1139,9 +1198,9 @@ ORDER BY collection_time";
                 AvgMemoryMb = reader.IsDBNull(36) ? 0 : ToDouble(reader.GetValue(36)),
                 MinMemoryMb = reader.IsDBNull(37) ? 0 : ToDouble(reader.GetValue(37)),
                 MaxMemoryMb = reader.IsDBNull(38) ? 0 : ToDouble(reader.GetValue(38)),
-                AvgTempdbMb = reader.IsDBNull(39) ? 0 : ToDouble(reader.GetValue(39)),
-                MinTempdbMb = reader.IsDBNull(40) ? 0 : ToDouble(reader.GetValue(40)),
-                MaxTempdbMb = reader.IsDBNull(41) ? 0 : ToDouble(reader.GetValue(41)),
+                AvgTempdbMb = reader.IsDBNull(39) ? null : ToDouble(reader.GetValue(39)),
+                MinTempdbMb = reader.IsDBNull(40) ? null : ToDouble(reader.GetValue(40)),
+                MaxTempdbMb = reader.IsDBNull(41) ? null : ToDouble(reader.GetValue(41)),
                 PlanType = reader.IsDBNull(42) ? "" : reader.GetString(42),
                 IsForcedPlan = !reader.IsDBNull(43) && reader.GetBoolean(43),
                 ForceFailureCount = reader.IsDBNull(44) ? 0 : reader.GetInt64(44),
@@ -1288,6 +1347,47 @@ OPTION(RECOMPILE);',
         }
     }
 
+    /// <summary>
+    /// <see cref="FetchQueryStorePlansAsync"/> with a connection of its own for each database (#13652), for an Azure SQL Database server, where
+    /// a connection reads one database only. At most <see cref="LivePlanFetchConnections"/> databases are open at once, all inside the one
+    /// <paramref name="budget"/>. A database that cannot be opened is named in Problems and the others are still read.
+    /// </summary>
+    internal static Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> FetchQueryStorePlansPerDatabaseAsync(
+        Func<string, string> connectionStringFor, IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget,
+        CancellationToken cancellationToken) =>
+        ReadQueryStorePlansPerDatabaseAsync(
+            planIdsByDatabase, budget,
+            async (databaseName, token) =>
+            {
+                var connection = new SqlConnection(connectionStringFor(databaseName));
+                try
+                {
+                    await connection.OpenAsync(token);
+                }
+                catch
+                {
+                    connection.Dispose();
+                    throw;
+                }
+
+                return (connection, (name, planIds, seconds, readToken) => ReadDatabasePlansAsync(connection, name, planIds, seconds, readToken));
+            },
+            cancellationToken);
+
+    /// <summary>
+    /// #13652: opens one database's own connection and gives the read bound to it. The loop disposes the connection after the read. Null when
+    /// the worker's connection is used, which its worker owns.
+    /// </summary>
+    internal delegate Task<(IDisposable? Connection, QueryStoreDatabasePlanRead Read)> QueryStoreDatabaseOpen(
+        string databaseName, CancellationToken cancellationToken);
+
+    /// <summary>The loop of <see cref="FetchQueryStorePlansPerDatabaseAsync"/> over <paramref name="open"/> (a test seam).</summary>
+    internal static Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> ReadQueryStorePlansPerDatabaseAsync(
+        IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget, QueryStoreDatabaseOpen open,
+        CancellationToken cancellationToken, TimeProvider? clock = null) =>
+        ReadOpenedQueryStorePlansAsync(
+            planIdsByDatabase, budget, (_, _) => Task.FromResult(open), LivePlanFetchConnections, clock ?? TimeProvider.System, cancellationToken);
+
     /// <summary>#11245: the most connections one live plan fetch opens, one database in flight on each.</summary>
     internal const int LivePlanFetchConnections = 4;
 
@@ -1318,17 +1418,31 @@ OPTION(RECOMPILE);',
     /// #11245: the loop with a connection per worker. Worker 0 starts taking databases at once and each other worker joins when its own start
     /// returns, so a slow extra open never delays the reads the first connection can already make.
     /// </summary>
-    internal static async Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> ReadQueryStorePlansAsync(
+    internal static Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> ReadQueryStorePlansAsync(
         IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget, QueryStorePlanWorkerStart start,
-        CancellationToken cancellationToken, int concurrency = 1)
+        CancellationToken cancellationToken, int concurrency = 1) =>
+        ReadOpenedQueryStorePlansAsync(
+            planIdsByDatabase, budget,
+            async (worker, token) =>
+            {
+                var read = await start(worker, token);
+                return (_, _) => Task.FromResult<(IDisposable?, QueryStoreDatabasePlanRead)>((null, read));
+            },
+            concurrency, TimeProvider.System, cancellationToken);
+
+    /// <summary>The one loop under both forms: a worker starts, then for each database it takes it opens, reads and disposes.</summary>
+    private static async Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> ReadOpenedQueryStorePlansAsync(
+        IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget,
+        Func<int, CancellationToken, Task<QueryStoreDatabaseOpen>> start, int concurrency, TimeProvider clock, CancellationToken cancellationToken)
     {
-        var started = System.Diagnostics.Stopwatch.StartNew();
+        var startedAt = clock.GetTimestamp();
+        TimeSpan Elapsed() => clock.GetElapsedTime(startedAt);
         var plans = new Dictionary<(string DatabaseName, long PlanId), string>();
         var problems = new Dictionary<string, string>(StringComparer.Ordinal);
         var slow = new HashSet<string>(StringComparer.Ordinal);
         var gate = new object();
 
-        int SecondsLeft() => Math.Max(1, (int)Math.Ceiling((budget - started.Elapsed).TotalSeconds));
+        int SecondsLeft() => Math.Max(1, (int)Math.Ceiling((budget - Elapsed()).TotalSeconds));
 
         /* #11245: up to <concurrency> databases are read at once, each worker taking the next one not yet taken. */
         var databases = planIdsByDatabase.ToList();
@@ -1339,10 +1453,10 @@ OPTION(RECOMPILE);',
 
         async Task WorkAsync(int worker)
         {
-            QueryStoreDatabasePlanRead read;
+            QueryStoreDatabaseOpen open;
             try
             {
-                read = await start(worker, allTaken.Token);
+                open = await start(worker, allTaken.Token);
             }
             catch (Exception)
             {
@@ -1360,15 +1474,19 @@ OPTION(RECOMPILE);',
                 }
 
                 var (databaseName, planIds) = (databases[i].Key, databases[i].Value);
-                if (started.Elapsed >= budget || cancellationToken.IsCancellationRequested)
+                if (Elapsed() >= budget || cancellationToken.IsCancellationRequested)
                 {
                     lock (gate) problems[databaseName] = "the budget ran out before this database was read";
                     continue;
                 }
 
-                var readStarted = started.Elapsed;
+                /* Null until the database's connection is open: a slow login says nothing about its Query Store (#12925). */
+                TimeSpan? readStarted = null;
+                IDisposable? connection = null;
                 try
                 {
+                    (connection, var read) = await open(databaseName, cancellationToken);
+                    readStarted = Elapsed();
                     var found = await read(databaseName, planIds, SecondsLeft(), cancellationToken);
                     lock (gate)
                     {
@@ -1388,11 +1506,13 @@ OPTION(RECOMPILE);',
                        not yet taken are named by the caller below. */
                     lock (gate)
                     {
-                        problems[databaseName] = "the budget ran out while this database was being read";
+                        problems[databaseName] = readStarted is null
+                            ? "the budget ran out while the connection to this database was opening"
+                            : "the budget ran out while this database was being read";
 
                         /* #12908: a database is slow only when its own read had half the budget or more. One that started late was cut
                            by the time the others took. */
-                        var readUntil = started.Elapsed < budget ? started.Elapsed : budget;
+                        var readUntil = Elapsed() is var now && now < budget ? now : budget;
                         if (readUntil - readStarted >= budget / 2)
                             slow.Add(databaseName);
 
@@ -1407,6 +1527,10 @@ OPTION(RECOMPILE);',
                 catch (SqlException ex)
                 {
                     lock (gate) problems[databaseName] = "the database could not be read (" + PerformanceMonitorLite.Mcp.McpQueryStoreLivePlans.Short(ex.Message) + ")";
+                }
+                finally
+                {
+                    connection?.Dispose();
                 }
             }
         }
@@ -1448,6 +1572,10 @@ OPTION(RECOMPILE);',
         return await CutPlanReadException.ReadRowsAsync(command, cancellationToken);
     }
 
+    /// <summary>#13950: how many points the chart's note counts as read only in part, unrated ones included.</summary>
+    internal static int QueryStorePartialCount(IEnumerable<QueryTrendPoint> points, DateTime endedByUtc) =>
+        QueryStorePartialPoints.Count(points.Select(p => (p.CollectionTime, p.IntervalEnd, p.PartialCoveredSeconds)), endedByUtc);
+
     /// <summary>
     /// Query Store duration trend, each interval's work placed when it ran (#1841).
     /// <para>Rows are cumulative per-interval snapshots, deduped per interval and placed at
@@ -1475,6 +1603,20 @@ OPTION(RECOMPILE);',
 
         var dbClause = BuildDbInClause(databaseNames, "database_name", 4, out var dbValues);
         var floorIndex = 4 + dbValues.Count;
+        var reads = await ReadQueryStoreReadThroughAsync(connection, serverId, startTime, endTime);
+        var readThroughSql = ReadThroughSql(reads, floorIndex + 1, out var readThroughValues);
+        var nowIndex = floorIndex + 1 + readThroughValues.Count;
+        var holesSql = HolesSql(await ReadQueryStoreHolesAsync(connection, serverId, startTime, endTime, databaseNames), nowIndex + 1, out var holeValues);
+        /* A run leaves the running interval out when it read it less than RefreshEvery before, and stores no row for a quiet database. The database's stamp
+           says when the last run that read it began. One without a stamp, such as one read from a replica, was read at most RefreshEvery before the last run. */
+        var readsThroughSql = reads.Known
+            ? string.Create(CultureInfo.InvariantCulture, $"GREATEST(snapshot_time, open_read, last_read - INTERVAL '{QueryStoreOpenIntervalState.RefreshEvery.TotalMinutes} minutes')")
+            : "GREATEST(snapshot_time, open_read)";
+        /* #13927: no run read the end of an interval in a hole, so only the last read before the hole counts. One that ended after a hole was read after its
+           end, but without the plans that last ran in the hole, so it is marked and rated over its whole length. So is one that holds a part of another
+           database's hole, because that database can have no row in the point. */
+        var coveredThroughSql = string.Create(CultureInfo.InvariantCulture,
+            $"CASE WHEN hole_from IS NOT NULL THEN GREATEST(snapshot_time, hole_from - INTERVAL '{QueryStoreOpenIntervalState.RefreshEvery.TotalMinutes} minutes') ELSE {readsThroughSql} END");
 
         command.CommandText = @"
 WITH placed AS
@@ -1484,6 +1626,7 @@ WITH placed AS
     -- cycle that last fetched it. Both halves are needed; see the method remarks for why dedup alone
     -- collapses this series and placement alone leaves it inflated.
     SELECT
+        database_name,
         interval_start_time_utc AS point_time,
         interval_end_time_utc,
         execution_count,
@@ -1492,6 +1635,7 @@ WITH placed AS
     FROM
     (
         SELECT
+            database_name,
             interval_start_time_utc,
             interval_end_time_utc,
             execution_count,
@@ -1530,6 +1674,7 @@ WITH placed AS
     -- collection time is not measured from an interval start, so it keeps the gap to the previous point
     -- below (#4765).
     SELECT
+        database_name,
         collection_time AS point_time,
         CAST(NULL AS TIMESTAMP) AS interval_end_time_utc,
         execution_count,
@@ -1541,12 +1686,97 @@ WITH placed AS
     AND   collection_time < $3
     AND   interval_start_time_utc IS NULL" + dbClause + @"
 ),
+open_reads AS MATERIALIZED
+(
+    -- Per database, the start of the last run that read its running interval, on the clock of collection_time. The collector reads a value that is
+    -- no unix time, or a later one than now, as no stamp, and so does this.
+    SELECT
+        substr(state_key, " + (QueryStoreOpenIntervalState.WatermarkKeyPrefix.Length + 1).ToString(CultureInfo.InvariantCulture) + @") AS name,
+        CASE WHEN TRY_CAST(state_value AS BIGINT) BETWEEN 1 AND CAST($" + nowIndex + @" AS BIGINT) THEN make_timestamp(TRY_CAST(state_value AS BIGINT) * 1000000) END AS began
+    FROM collector_state
+    WHERE server_id = $1
+    AND   collector_name = '" + QueryStoreOpenIntervalState.StateCollectorName + @"'
+    AND   starts_with(state_key, '" + QueryStoreOpenIntervalState.WatermarkKeyPrefix + @"')
+),
+holes AS MATERIALIZED
+(
+    " + holesSql + @"
+),
+per_database AS
+(
+    -- #13895: one row per point, database and interval length. Each database is rated over its own time: the covered time when open, its
+    -- interval when whole. Its totals are scaled from that time to the point's longest interval, so the sums below over interval_seconds
+    -- are the sum of the databases' rates.
+    SELECT
+        point_time,
+        interval_end_time_utc,
+        executions AS stored_executions,
+        CASE WHEN rated_seconds > 0 AND rated_seconds <> longest_seconds THEN duration_ms * longest_seconds / rated_seconds ELSE duration_ms END AS duration_ms,
+        CASE WHEN rated_seconds > 0 AND rated_seconds <> longest_seconds THEN executions * longest_seconds / rated_seconds ELSE executions END AS executions,
+        CASE WHEN covered_seconds < own_seconds OR reaches_hole THEN rated_seconds END AS open_covered_seconds
+    FROM
+    (
+        SELECT
+            *,
+            CASE WHEN covered_seconds < own_seconds THEN covered_seconds ELSE own_seconds END AS rated_seconds,
+            MAX(own_seconds) OVER (PARTITION BY point_time) AS longest_seconds
+        FROM
+        (
+            SELECT
+                point_time,
+                interval_end_time_utc,
+                duration_ms,
+                executions,
+                reaches_hole,
+                extract(epoch FROM (date_trunc('second', interval_end_time_utc) - date_trunc('second', point_time))) AS own_seconds,
+                -- NULL for an interval that was read after its end.
+                CASE WHEN hole_from IS NOT NULL OR interval_end_time_utc > GREATEST(last_read, open_read)
+                     THEN extract(epoch FROM (date_trunc('second', " + coveredThroughSql + @") - date_trunc('second', point_time)))
+                END AS covered_seconds
+            FROM
+            (
+                SELECT
+                    g.*,
+                    " + readThroughSql + @" AS last_read,
+                    COALESCE(o.began, TIMESTAMP '1970-01-01') AS open_read,
+                    (
+                        SELECT MAX(h.from_time)
+                        FROM holes AS h
+                        WHERE h.name = g.database_name
+                        AND   g.interval_end_time_utc > h.from_time
+                        AND   g.interval_end_time_utc <= h.to_time
+                    ) AS hole_from,
+                    EXISTS
+                    (
+                        SELECT 1
+                        FROM holes AS h
+                        WHERE g.point_time < h.to_time
+                        AND   g.interval_end_time_utc > h.mark_from
+                    ) AS reaches_hole
+                FROM
+                (
+                    SELECT
+                        point_time,
+                        database_name,
+                        interval_end_time_utc,
+                        MAX(snapshot_time) AS snapshot_time,
+                        SUM(execution_count * avg_duration_us / 1000.0) AS duration_ms,
+                        SUM(execution_count) AS executions
+                    FROM placed
+                    GROUP BY point_time, database_name, interval_end_time_utc
+                ) AS g
+                LEFT JOIN open_reads AS o ON o.name = g.database_name
+            ) AS r
+        ) AS d
+    ) AS w
+),
 raw AS
 (
     SELECT
         point_time,
-        SUM(execution_count * avg_duration_us / 1000.0) AS total_duration_ms,
-        SUM(execution_count) AS total_executions,
+        SUM(duration_ms) AS total_duration_ms,
+        SUM(executions) AS total_executions,
+        SUM(stored_executions) AS stored_executions,
         -- #11187: the interval's stored end, null for a point whose rows stored none (arm 2, or collected before the column). The latest end when databases sharing the start differ in interval length (#11192).
         MAX(interval_end_time_utc) AS interval_end,
         -- #4765: the interval's OWN length, its stored end less its start. Query Store stores no row for an
@@ -1554,29 +1784,23 @@ raw AS
         -- every quiet interval before it. Only a point whose rows stored no end (collected before the column)
         -- keeps that gap, as sample_interval_seconds does (#3540).
         COALESCE(extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))), extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time))))) AS interval_seconds,
-        -- #8575: an interval whose end is still in the future is OPEN: it has run only until the newest snapshot that stored one of
-        -- its rows, so that is the time its totals cover. NULL for a closed interval, whose own length stays the denominator.
-        CASE WHEN date_trunc('second', MAX(interval_end_time_utc)) > date_trunc('second', timezone('UTC', now()))
-             THEN extract(epoch FROM (date_trunc('second', MAX(snapshot_time)) - date_trunc('second', point_time)))
-        END AS open_covered_seconds
-    FROM placed
+        -- #13895: the shortest covered time of the databases whose interval was not read after its end or that holds a part of a skipped range (#13927). NULL when there is none.
+        MIN(open_covered_seconds) AS open_covered_seconds
+    FROM per_database
     GROUP BY point_time
 ),
 rated AS
 (
-    -- #8575: an open interval is partial when its covered time is under its whole length. It is then rated over that covered time,
-    -- and left unrated (NULL, so no rate below) when that is under 60 seconds: a rate over a few seconds is noise. A closed
-    -- interval has no covered time and keeps its own interval_seconds.
+    -- #8575: a rate over under 60 seconds is noise. One open database under that leaves the point unrated (NULL, so no rate below),
+    -- because a rate without that database's work would look complete.
     SELECT
         point_time,
         total_duration_ms,
         total_executions,
+        stored_executions,
         interval_end,
-        CASE WHEN open_covered_seconds < interval_seconds
-             THEN CASE WHEN open_covered_seconds >= 60 THEN open_covered_seconds END
-             ELSE interval_seconds
-        END AS interval_seconds,
-        CASE WHEN open_covered_seconds < interval_seconds THEN open_covered_seconds END AS covered_seconds
+        CASE WHEN open_covered_seconds IS NULL OR open_covered_seconds >= 60 THEN interval_seconds END AS interval_seconds,
+        open_covered_seconds AS covered_seconds
     FROM raw
 )
 SELECT
@@ -1586,8 +1810,8 @@ SELECT
     CASE WHEN interval_seconds > 0 THEN total_duration_ms / interval_seconds END AS duration_ms_per_second,
     CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second,
     /* #8073: the interval's stored executions, a count the store holds whether or not the interval's length is knowable. */
-    CAST(total_executions AS BIGINT) AS execution_count,
-    /* #8575: the seconds an OPEN interval's rates cover, null on a closed interval. */
+    CAST(stored_executions AS BIGINT) AS execution_count,
+    /* #8575: the shortest time a partial interval's rates cover, null on any other. */
     covered_seconds,
     /* #11187: the interval's stored end, so a consumer need not guess the span from the gap to the next point. */
     interval_end
@@ -1601,6 +1825,11 @@ ORDER BY point_time";
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
         command.Parameters.Add(new DuckDBParameter { Value = collectionFloor });
+        foreach (var value in readThroughValues)
+            command.Parameters.Add(new DuckDBParameter { Value = value });
+        command.Parameters.Add(new DuckDBParameter { Value = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
+        foreach (var value in holeValues)
+            command.Parameters.Add(new DuckDBParameter { Value = value });
 
         var items = new List<QueryTrendPoint>();
         using var reader = await command.ExecuteReaderAsync();
@@ -1614,7 +1843,7 @@ ORDER BY point_time";
                 Value = reader.IsDBNull(1) ? null : ToDouble(reader.GetValue(1)),
                 ExecutionCount = reader.IsDBNull(3) ? null : ToInt64(reader.GetValue(3)),
                 ExecutionsPerSecond = reader.IsDBNull(2) ? null : ToDouble(reader.GetValue(2)),
-                /* #8575: the open interval's covered seconds, the statement's last column; null on a closed one. */
+                /* #8575: a partial interval's covered seconds; null on any other. */
                 PartialCoveredSeconds = reader.IsDBNull(4) ? null : ToDouble(reader.GetValue(4)),
                 /* #11187: the interval's stored end, the statement's last column; null where the point stored none. */
                 IntervalEnd = reader.IsDBNull(5) ? null : reader.GetDateTime(5)
@@ -1664,8 +1893,8 @@ public class QueryStoreRow
     public string ExecutionTypeDesc { get; set; } = "";
     public DateTime? FirstExecutionTime { get; set; }
     public double AvgClrTimeMs { get; set; }
-    public double AvgTempdbSpaceUsed { get; set; }
-    public double AvgLogBytesUsed { get; set; }
+    public double? AvgTempdbSpaceUsed { get; set; }
+    public double? AvgLogBytesUsed { get; set; }
     public string PlanType { get; set; } = "";
     public long ForceFailureCount { get; set; }
     public string LastForceFailureReason { get; set; } = "";
@@ -1687,16 +1916,16 @@ public class QueryStoreRow
     public double MaxClrTimeMs { get; set; }
     public double MinRowcount { get; set; }
     public double MaxRowcount { get; set; }
-    public double MinLogBytesUsed { get; set; }
-    public double MaxLogBytesUsed { get; set; }
-    public double MinTempdbSpaceUsed { get; set; }
-    public double MaxTempdbSpaceUsed { get; set; }
+    public double? MinLogBytesUsed { get; set; }
+    public double? MaxLogBytesUsed { get; set; }
+    public double? MinTempdbSpaceUsed { get; set; }
+    public double? MaxTempdbSpaceUsed { get; set; }
     public double AvgMemoryMb { get; set; }
     public double MinMemoryMb { get; set; }
     public double MaxMemoryMb { get; set; }
-    public double AvgNumPhysicalIoReads { get; set; }
-    public double MinNumPhysicalIoReads { get; set; }
-    public double MaxNumPhysicalIoReads { get; set; }
+    public double? AvgNumPhysicalIoReads { get; set; }
+    public double? MinNumPhysicalIoReads { get; set; }
+    public double? MaxNumPhysicalIoReads { get; set; }
     /// <summary>
     /// Whether the row's plan can be asked for: it names a plan. The grid's read carries no plan text, so the inline View
     /// button fetches the plan from the monitored server's Query Store by this plan id when it is clicked.
@@ -1732,9 +1961,9 @@ public class QueryStoreHistoryRow
     public string ModuleName { get; set; } = "";
 
     // Number of physical IO reads (avg/min/max)
-    public double AvgNumPhysicalReads { get; set; }
-    public double MinNumPhysicalReads { get; set; }
-    public double MaxNumPhysicalReads { get; set; }
+    public double? AvgNumPhysicalReads { get; set; }
+    public double? MinNumPhysicalReads { get; set; }
+    public double? MaxNumPhysicalReads { get; set; }
 
     // CLR time, already converted to ms in SQL (avg/min/max)
     public double AvgClrTimeMs { get; set; }
@@ -1742,9 +1971,9 @@ public class QueryStoreHistoryRow
     public double MaxClrTimeMs { get; set; }
 
     // Log bytes used, already converted to MB in SQL (avg/min/max)
-    public double AvgLogMb { get; set; }
-    public double MinLogMb { get; set; }
-    public double MaxLogMb { get; set; }
+    public double? AvgLogMb { get; set; }
+    public double? MinLogMb { get; set; }
+    public double? MaxLogMb { get; set; }
 
     // Per-plan identity + min/max spreads + memory/tempdb + plan-forcing metadata,
     // for parity with the Dashboard Query Store drilldown (QueryExecutionHistoryWindow).
@@ -1764,9 +1993,9 @@ public class QueryStoreHistoryRow
     public double AvgMemoryMb { get; set; }
     public double MinMemoryMb { get; set; }
     public double MaxMemoryMb { get; set; }
-    public double AvgTempdbMb { get; set; }
-    public double MinTempdbMb { get; set; }
-    public double MaxTempdbMb { get; set; }
+    public double? AvgTempdbMb { get; set; }
+    public double? MinTempdbMb { get; set; }
+    public double? MaxTempdbMb { get; set; }
     public string PlanType { get; set; } = "";
     public bool IsForcedPlan { get; set; }
     public long ForceFailureCount { get; set; }

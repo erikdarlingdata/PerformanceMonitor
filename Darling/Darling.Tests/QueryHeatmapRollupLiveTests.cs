@@ -70,7 +70,7 @@ public sealed class QueryHeatmapRollupLiveTests
             Assert.SkipWhen(!timescaleEnabled, "The live #8570 heat map tests need TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-            await Exec(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             return new Store(scratch, connection);
@@ -191,11 +191,254 @@ public sealed class QueryHeatmapRollupLiveTests
                 }
             }
 
+            /* #13812: the most-executed query becomes a WAITFOR shell. Its cells are named by the next query, with the counts they had, on both routes. */
+            var before = await RawAsync(pg, HeatmapMetric.Duration, start, end, 60, ct);
+            Assert.Contains(before, r => r.TopQueryHash == "0xHM008" && r.QueryCount > 1);
+            await Exec(connection, "UPDATE collect.query_stats SET query_text = 'WaitFor Delay ''00:00:01''' WHERE query_hash = '0xHM008'", ct);
+            var after = await RawAsync(pg, HeatmapMetric.Duration, start, end, 60, ct);
+            Assert.DoesNotContain(after, r => r.TopQueryHash == "0xHM008" && r.QueryCount > 1);
+            Assert.Equal(before.Select(r => (r.TimeBucket, r.BucketIndex, r.QueryCount)), after.Select(r => (r.TimeBucket, r.BucketIndex, r.QueryCount)));
+            var fromRollup = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+                pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), 60, 5000, 80, ct);
+            Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, fromRollup.Source);
+            Assert.Equal(after, fromRollup.Rows);
+
             bodySucceeded = true;
         }
         finally
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// #13812: a cell takes the name of its first query that is no WAITFOR shell, however many shells rank above it and also when a shell has no
+    /// hash, from rollup hours and from the raw hour behind them. A cell of shells alone keeps the first one's name. The raw read is the oracle.
+    /// </summary>
+    [Fact]
+    public async Task RollupRoute_NamesACellByItsFirstQueryBelowEveryShell()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = NewTimeline();
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var connection = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            (int Hour, string[] Ranked, string Name)[] cells =
+            [
+                (-5, ["W1", "W2", "W3", "REAL", "LOW"], "REAL"),
+                (-4, ["W7", "REAL"], "REAL"),
+                (-3, ["W1", "W2", "W3", "W4", "W5", "W6", "REAL", "LOW"], "REAL"),
+                (-2, ["W2", "W1"], "W2"),
+                (-1, ["W1", "W2", "W3", "W4", "W5", "W6"], "W1"),
+                (0, ["W3", "W2", "W1", "W7", "W4", "W5", "LOW", "REAL"], "LOW"),
+            ];
+            foreach (var (hour, ranked, _) in cells)
+            {
+                for (var i = 0; i < ranked.Length; i++)
+                {
+                    var executions = 100 - i;
+                    await InsertAsync(connection, t.End.AddHours(hour).AddMinutes(10), ranked[i], executions, executions * 5_000, ct);
+                }
+            }
+
+            await Exec(connection, "UPDATE collect.query_stats SET query_text = 'WAITFOR DELAY ' || length(query_hash) WHERE query_hash LIKE 'W%'", ct);
+            await RefreshAsync(connection, t.End.AddHours(-7), t.End, ct);
+            var (pg, coverage) = await OpenAsync(scratch, ct);
+            await using var _ = pg;
+            var start = t.End.AddHours(-6).AddMinutes(5);
+            var end = t.End.AddMinutes(30);
+
+            foreach (var bin in new[] { 60, 70, 240 })
+            {
+                var routed = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+                    pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), bin, 5000, 80, ct);
+                Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, routed.Source);
+                if (bin != 70) /* A 70-minute bin splits an hour's raw rows and not its rollup row. */
+                {
+                    Assert.Equal(await RawAsync(pg, HeatmapMetric.Duration, start, end, bin, ct), routed.Rows);
+                }
+
+                if (bin == 60)
+                {
+                    Assert.Equal(
+                        cells.Select(c => (t.End.AddHours(c.Hour), c.Name, (long)c.Ranked.Length)),
+                        routed.Rows.OrderBy(r => r.TimeBucket).Select(r => (r.TimeBucket, r.TopQueryHash, r.QueryCount)));
+                }
+
+                Assert.All(routed.Rows, r => Assert.Equal(r.TopQueryHash.StartsWith('W'), r.TopQueryText.StartsWith("WAITFOR", StringComparison.Ordinal)));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>#13856: a zero or NULL hash is shared by statements that have nothing in common, so its rollup cell shows the text of none of them,
+    /// and a WAITFOR that is the newest of them does not give the cell to another query.</summary>
+    [Fact]
+    public async Task RollupRoute_ShowsNoStatementOfAZeroHash()
+    {
+        const string Zero = "0x0000000000000000";
+        var ct = TestContext.Current.CancellationToken;
+        var t = NewTimeline();
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var connection = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            await InsertAsync(connection, t.End.AddHours(-4).AddMinutes(10), Zero, 100, 500_000, ct);
+            await InsertAsync(connection, t.End.AddHours(-3).AddMinutes(10), "0xREAL", 100, 500_000, ct);
+            await InsertAsync(connection, t.End.AddHours(-2).AddMinutes(10), Zero, 50, 250_000, ct);
+            await Exec(connection, "UPDATE collect.query_stats SET query_text = 'SELECT newest' WHERE delta_execution_count = 50", ct);
+            foreach (var (hour, ranked) in new (int, string[])[] { (-6, [Zero, "0xLOW"]), (-5, ["0xSHELL", "NONE", "0xLOW"]), (-1, [Zero, "NONE"]) })
+            {
+                for (var i = 0; i < ranked.Length; i++)
+                {
+                    await InsertAsync(connection, t.End.AddHours(hour).AddMinutes(20), ranked[i], 40 - i, (40 - i) * 5_000, ct);
+                }
+            }
+
+            await Exec(connection, "UPDATE collect.query_stats SET query_text = 'WAITFOR DELAY' WHERE query_hash = '0xSHELL' OR collection_time = (SELECT MAX(collection_time) FROM collect.query_stats)", ct);
+            await Exec(connection, "UPDATE collect.query_stats SET query_hash = NULL WHERE query_hash = 'NONE'", ct);
+            await RefreshAsync(connection, t.End.AddHours(-7), t.End, ct);
+            var (pg, coverage) = await OpenAsync(scratch, ct);
+            await using var _ = pg;
+
+            var routed = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+                pg, coverage, ServerId, HeatmapMetric.Duration, t.End.AddHours(-6), t.End, DatabaseFilter.One(null), 60, 5000, 80, ct);
+
+            Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, routed.Source);
+            Assert.Equal([Zero, "", Zero, "0xREAL", Zero, Zero], routed.Rows.OrderBy(r => r.TimeBucket).Select(r => r.TopQueryHash));
+            Assert.Equal("SELECT 0xREAL", routed.Rows.Single(r => r.TopQueryHash == "0xREAL").TopQueryText);
+            Assert.All(routed.Rows.Where(r => r.TopQueryHash != "0xREAL"), r => Assert.StartsWith("-- no text", r.TopQueryText, StringComparison.Ordinal));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>A cell topped by a NULL hash keeps that name and its count, also when another hash ties it, and takes no text of the hash below.</summary>
+    [Fact]
+    public async Task RollupRoute_KeepsACellANullHashTops()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = NewTimeline();
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var connection = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            foreach (var (hour, hash, executions) in new[] { (-3, "NONE", 40), (-3, "0xLOW", 30), (-2, "NONE", 40), (-2, "0xTIE", 40), (-1, "0xTOP", 40), (-1, "NONE", 30) })
+            {
+                await InsertAsync(connection, t.End.AddHours(hour).AddMinutes(10), hash, executions, executions * 5_000, ct);
+            }
+
+            await Exec(connection, "UPDATE collect.query_stats SET query_hash = NULL WHERE query_hash = 'NONE'", ct);
+            await RefreshAsync(connection, t.End.AddHours(-5), t.End, ct);
+            var (pg, coverage) = await OpenAsync(scratch, ct);
+            await using var _ = pg;
+
+            var routed = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+                pg, coverage, ServerId, HeatmapMetric.Duration, t.End.AddHours(-4), t.End, DatabaseFilter.One(null), 60, 5000, 80, ct);
+
+            Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, routed.Source);
+            var rows = routed.Rows.OrderBy(r => r.TimeBucket).ToList();
+            Assert.Equal([("", 2L), ("", 2L), ("0xTOP", 2L)], rows.Select(r => (r.TopQueryHash, r.QueryCount)));
+            Assert.All(rows.Take(2), r => Assert.StartsWith("-- no text", r.TopQueryText, StringComparison.Ordinal));
+            Assert.Equal("SELECT 0xTOP", rows[2].TopQueryText);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>#13896: the text of a hash that only a compressed chunk holds is looked up in the batches whose hash range can hold it, not in every
+    /// batch of the chunk.</summary>
+    [Fact]
+    public async Task TextLookup_InACompressedChunk_ReadsOnlyTheBatchesThatCanHoldTheHash()
+    {
+        const int hashes = 5000;
+        const int batchRows = 1000; /* The most rows TimescaleDB puts in one batch. */
+        var ct = TestContext.Current.CancellationToken;
+        var t = NewTimeline();
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var connection = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            /* The raw reads at the edges of the window remove no row of the seeded chunk: every batch holds only 12:10, outside both edges. */
+            var hour = t.End.Date.AddDays(-3).AddHours(12);
+            var start = hour.AddDays(-1).AddMinutes(5);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, query_text,
+                      delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, total_logical_reads, sample_interval_seconds)
+                  SELECT $1::bigint + k, $2::timestamp, $3, $4, 'Alpha', '0xHM' || lpad(k::text, 5, '0'), '0xSH' || k, 'SELECT ' || k, e.n, e.n * 5000, e.n * 5000, 100, 1000, 3600
+                  FROM generate_series(1, $5::int) AS k
+                  CROSS JOIN LATERAL (SELECT CASE WHEN k = $5::int / 2 THEN 100 ELSE 1 END AS n) AS e",
+                CollectionIdGenerator.Next() + 1_000_000_000L, hour.AddMinutes(10), ServerId, ServerName, hashes);
+            await RefreshAsync(connection, start.Date, t.End, ct);
+            await Exec(connection, TimescaleSupport.EnableCompressionSql(QueryStatsCollector.Instance), ct);
+            await Exec(connection, "SELECT compress_chunk(c, if_not_compressed => true) FROM show_chunks('collect.query_stats') AS c", ct);
+            await Exec(connection, "ANALYZE collect.query_stats", ct);
+            string chunk;
+            await using (var command = new NpgsqlCommand("SELECT chunk_name FROM timescaledb_information.chunks WHERE hypertable_name = 'query_stats' AND is_compressed", connection))
+            {
+                chunk = (string)(await command.ExecuteScalarAsync(ct))!;
+            }
+
+            var (pg, coverage) = await OpenAsync(scratch, ct);
+            await using var _ = pg;
+            var plan = DarlingQueryHeatmapReader.PlanRollup(coverage, HeatmapMetric.Duration, 60, start, t.End);
+            Assert.NotNull(plan);
+
+            var root = await ExplainAsync(pg, DarlingQueryHeatmapReader.BuildQueryHeatmapRollupSql(HeatmapMetric.Duration, plan!.HourlyRelation), start, t.End, 60, plan, ct);
+            var scans = ExecutedScans(root, chunk).ToList();
+            Assert.Equal(1, scans.Sum(s => s.Returned));
+            var removed = scans.Sum(s => s.Removed);
+            Assert.True(removed < batchRows, $"the lookup of one hash read and threw away {removed} rows of a compressed chunk of {hashes}");
+
+            var routed = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+                pg, coverage, ServerId, HeatmapMetric.Duration, start, t.End, DatabaseFilter.One(null), 60, 5000, 80, ct);
+            var cell = Assert.Single(routed.Rows);
+            Assert.Equal(("0xHM02500", "SELECT 2500", (long)hashes), (cell.TopQueryHash, cell.TopQueryText, cell.QueryCount));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>The rows each executed scan of <paramref name="chunk"/> returned and removed by its filter, over all its loops.</summary>
+    private static IEnumerable<(double Returned, double Removed)> ExecutedScans(JsonElement node, string chunk)
+    {
+        if (node.TryGetProperty("Relation Name", out var relation) && relation.GetString() == chunk && node.GetProperty("Actual Loops").GetDouble() is > 0 and var loops)
+        {
+            yield return (node.GetProperty("Actual Rows").GetDouble() * loops, node.TryGetProperty("Rows Removed by Filter", out var removed) ? removed.GetDouble() * loops : 0);
+        }
+
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var scan in children.EnumerateArray().SelectMany(child => ExecutedScans(child, chunk)))
+            {
+                yield return scan;
+            }
         }
     }
 
@@ -469,6 +712,10 @@ public sealed class QueryHeatmapRollupLiveTests
 
     private static async Task<long> PagesAsync(
         NpgsqlDataSource pg, string sql, DateTime start, DateTime end, int bin, DarlingQueryHeatmapReader.HeatmapRollupPlan? plan, CancellationToken ct)
+        => ExplainBuffers.DataPages(await ExplainAsync(pg, sql, start, end, bin, plan, ct));
+
+    private static async Task<JsonElement> ExplainAsync(
+        NpgsqlDataSource pg, string sql, DateTime start, DateTime end, int bin, DarlingQueryHeatmapReader.HeatmapRollupPlan? plan, CancellationToken ct)
     {
         await using var command = pg.CreateCommand("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql);
         DarlingMcpReadParameters.AddWindow(command, ServerId, start, end);
@@ -483,6 +730,6 @@ public sealed class QueryHeatmapRollupLiveTests
 
         var json = (string)(await command.ExecuteScalarAsync(ct))!;
         using var doc = JsonDocument.Parse(json);
-        return ExplainBuffers.DataPages(doc.RootElement[0].GetProperty("Plan").Clone());
+        return doc.RootElement[0].GetProperty("Plan").Clone();
     }
 }

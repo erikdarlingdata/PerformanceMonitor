@@ -38,10 +38,10 @@ public static class QueryTagSightingWriter
     public const int TextSampleChars = QueryTagSchema.TextSampleMaxLength;
 
     /// <summary>
-    /// The most rows one statement carries. A flush larger than this is several statements, so a buffer at its cap is
-    /// not one multi-megabyte parameter. The value is threaded into the loop below, never written in the SQL (#3684).
+    /// The most rows one statement carries. Each statement commits by itself with its own time limit, so on a slow store
+    /// a larger flush keeps the parts that landed (#13111). Threaded into the loop below, never written in the SQL (#3684).
     /// </summary>
-    public const int RowsPerStatement = 10_000;
+    public const int RowsPerStatement = 2_000;
 
     /// <summary>
     /// How far behind <c>now()</c> a plain re-sighting stamps <c>last_seen</c>: below the cursor of the map extend
@@ -155,12 +155,25 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
 
     /// <summary>
     /// How many rows of a <see cref="WriteAsync"/> are in the store, kept current as each statement lands, so a caller whose
-    /// write was cancelled knows which rows to keep (#5985).
+    /// write was cancelled or failed knows which rows to keep (#5985).
     /// </summary>
     internal sealed class WriteProgress
     {
         public int Written { get; set; }
+
+        /// <summary>
+        /// The message of a failure that can pass by itself (#13111), or null. When set, the rows from <see cref="Written"/> on
+        /// are worth another flush, and the caller logs the failure.
+        /// </summary>
+        public string? PassingFailure { get; set; }
     }
+
+    /// <summary>
+    /// A client-side timeout or an unavailable store: the same rows can land at the next flush. Bad data or a missing table
+    /// would fail again every time (#13111).
+    /// </summary>
+    private static bool CanPass(Exception ex) =>
+        ex is NpgsqlException { InnerException: TimeoutException } || StoreStopNotice.IsStoreUnavailable(ex);
 
     /// <summary>
     /// Puts rows in the seven-part identity order (server, kind, key, application, login, host, database). Every writer upserts in this
@@ -181,8 +194,9 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
     }
 
     /// <summary>
-    /// Upserts collapsed rows in <see cref="SortByIdentity"/> order. The first failure other than cancellation is logged
-    /// and ends the write. A cancellation escapes, and <paramref name="progress"/> says how many rows landed.
+    /// Upserts collapsed rows in <see cref="SortByIdentity"/> order. The first failure other than cancellation ends the write
+    /// and is logged, or left to the caller in <see cref="WriteProgress.PassingFailure"/>. A cancellation escapes, and
+    /// <paramref name="progress"/> says how many rows landed.
     /// <para>#9794: the shutdown flush passes <paramref name="stopNotice"/>, which absorbs store-unavailable failures
     /// instead of a Warning.</para>
     /// </summary>
@@ -193,7 +207,8 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
         CancellationToken cancellationToken,
         WriteProgress? progress = null,
         StoreStopNotice? stopNotice = null,
-        QueryTagSightingSeenCache? seen = null)
+        QueryTagSightingSeenCache? seen = null,
+        int commandTimeoutSeconds = CommandTimeoutSeconds)
     {
         int written = 0;
         for (int start = 0; start < rows.Count; start += RowsPerStatement)
@@ -227,7 +242,7 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
                 }
 
                 await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.QueryTags, cancellationToken).ConfigureAwait(false);
-                await using var command = new NpgsqlCommand(UpsertSql, connection) { CommandTimeout = CommandTimeoutSeconds };
+                await using var command = new NpgsqlCommand(UpsertSql, connection) { CommandTimeout = commandTimeoutSeconds };
                 var serverIds = new int[partLength];
                 var counts = new long[partLength];
                 for (int i = 0; i < partLength; i++)
@@ -257,10 +272,10 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
                        and the stamp statement's snapshot comes after it, so a purge move that holds the lock (and may delete rows
                        this batch would stamp) makes the batch skip its stamps, and one that has finished is visible to the stamp
                        statement. The skipped keys are stamped by their next flush. */
-                    await using var gate = new NpgsqlCommand(QueryTagSightingStamps.StampGateSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+                    await using var gate = new NpgsqlCommand(QueryTagSightingStamps.StampGateSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
                     if (await gate.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
                     {
-                        await using var stamp = new NpgsqlCommand(QueryTagSightingStamps.StampSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+                        await using var stamp = new NpgsqlCommand(QueryTagSightingStamps.StampSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
                         AddIdentityParameters(stamp, part, partStart, partLength);
                         stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = ReSightingBackdate });
                         stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = ReSightingRefreshWidth });
@@ -287,6 +302,13 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
                 if (stopNotice is not null && StoreStopNotice.IsStoreUnavailable(ex))
                 {
                     stopNotice.NotWritten(string.Create(CultureInfo.InvariantCulture, $"{rows.Count - start} query-tag sighting(s)"));
+                    return written;
+                }
+
+                /* The shutdown flush has no next flush to keep rows for. */
+                if (progress is not null && stopNotice is null && CanPass(ex))
+                {
+                    progress.PassingFailure = ex.Message;
                     return written;
                 }
 

@@ -400,19 +400,58 @@ public sealed class ArchiveSortedRowGroupSizeTests : IDisposable
     }
 
     /// <summary>
-    /// Retention deletes an expired file under the write lock. A source removed after the cut's row-count check has no file at
-    /// its name for the swap to replace: the cut drops its temp and the file stays gone.
+    /// Retention deletes an expired file under the write lock, and a repair replaces one. The cut of a source that was removed or
+    /// replaced after its row-count check drops its temp: the file stays gone, or stays as the repair left it.
     /// </summary>
-    [Fact]
-    public void ASourceRemovedBeforeTheSwap_IsNotBroughtBack()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASourceRemovedOrReplacedBeforeTheSwap_IsNotBroughtBack(bool replaced)
     {
         WriteUnsorted(DayFile, 30_000);
+        byte[]? repaired = null;
         var service = NewService(sortedRowGroupSize: 4096);
-        service.AfterRecutMergedForTests = _ => File.Delete(DayPath);
+        service.AfterRecutMergedForTests = _ =>
+        {
+            File.Delete(DayPath);
+            if (replaced)
+            {
+                repaired = File.ReadAllBytes(WriteUnsorted(DayFile, 20_000));
+            }
+        };
 
         service.CompactParquetFiles();
 
-        Assert.Empty(Directory.GetFiles(_archiveDir));
+        Assert.Equal(replaced ? [DayFile] : [], Directory.GetFiles(_archiveDir).Select(Path.GetFileName).ToArray());
+        Assert.True(repaired is null || repaired.AsSpan().SequenceEqual(File.ReadAllBytes(DayPath)), "the replaced file came back");
+    }
+
+    /// <summary>#13998: a cut dropped for a changed source is tried again once its temporary file can be deleted. A pass that finds it still held
+    /// leaves the file for a later one. A folder of that name stands in for the file another program holds.</summary>
+    [Fact]
+    public void ADroppedCut_WithATempThatCannotBeDeleted_IsTriedAgain()
+    {
+        var file = WriteUnsorted(DayFile, 30_000);
+        var service = NewService(sortedRowGroupSize: 4096);
+        string? held = null;
+        service.AfterRecutMergedForTests = temp =>
+        {
+            held = temp;
+            File.SetLastWriteTimeUtc(DayPath, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            File.Delete(temp);
+            Directory.CreateDirectory(temp);
+        };
+
+        service.CompactParquetFiles();
+
+        Assert.NotNull(held);
+        Assert.NotEqual(4096, MaxGroupRows(file));
+        service.AfterRecutMergedForTests = null;
+        service.CompactParquetFiles();
+        Assert.NotEqual(4096, MaxGroupRows(file));
+        Directory.Delete(held);
+        service.CompactParquetFiles();
+        Assert.Equal(4096, MaxGroupRows(file));
     }
 
     /// <summary>

@@ -91,13 +91,15 @@ public partial class ServerTab : UserControl
     /// constant "Available", not a reading, so it reads n/a there.
     /// </summary>
     internal static string SystemMemoryStateText(string storedState, bool isAzureSqlDatabase) =>
-        isAzureSqlDatabase ? ServerHardwareScope.NotApplicable : storedState;
+        isAzureSqlDatabase ? ServerHardwareScope.NotApplicable
+            : string.IsNullOrWhiteSpace(storedState) ? "--" : storedState;
 
     /// <summary>
     /// The Memory Overview's SQL memory model. An Azure SQL Database stores "N/A", shown as n/a like the other figures it cannot read.
     /// </summary>
     internal static string? MemoryModelText(string? model) =>
-        string.Equals(model, "N/A", StringComparison.OrdinalIgnoreCase) ? ServerHardwareScope.NotApplicable : model;
+        string.IsNullOrWhiteSpace(model) ? "--"
+            : string.Equals(model, "N/A", StringComparison.OrdinalIgnoreCase) ? ServerHardwareScope.NotApplicable : model;
 
 
     /// <summary>
@@ -159,6 +161,13 @@ public partial class ServerTab : UserControl
             otherPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("OtherCpu"));
             ChartStyle.StyleScatter(otherPlot);
             _cpuHover?.Add(otherPlot, "Other");
+
+            var totalCpu = data.Select(d => d.TotalCpu.HasValue ? (double)d.TotalCpu.Value : double.NaN).ToArray();
+            var totalPlot = CpuChart.Plot.Add.TimeSeries(times, totalCpu);
+            totalPlot.LegendText = "Total";
+            totalPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("TotalCpu"));
+            ChartStyle.StyleScatter(totalPlot);
+            _cpuHover?.Add(totalPlot, "Total");
         }
 
         /* A point whose stored wall time names two instants sits at the first of them, so the hover words it
@@ -182,7 +191,8 @@ public partial class ServerTab : UserControl
         CpuChart.Refresh();
     }
 
-    private void UpdateMemoryChart(List<MemoryTrendPoint> data, List<MemoryTrendPoint> grantData, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    /// <summary>Draws the Memory Overview. A null list is a read that failed: its lines are left out.</summary>
+    private void UpdateMemoryChart(List<MemoryTrendPoint>? data, List<MemoryTrendPoint>? grantData, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         ClearChart(MemoryChart);
         _memoryHover?.Clear();
@@ -193,35 +203,40 @@ public partial class ServerTab : UserControl
         double xMax = rangeEnd.ToOADate();
 
         /* #8644: a window with no rows is the one empty look, not an empty plot on the default -10 to 10 axes. */
-        if (data.Count == 0) { RefreshEmptyChart(MemoryChart, "Memory", ""); return; }
+        if (data is null ? grantData is not { Count: > 0 } : data.Count == 0) { RefreshEmptyChart(MemoryChart, "Memory", ""); return; }
 
+        var failed = data is null;
+        data ??= [];
         var times = data.Select(d => d.CollectionTime.ToOADate()).ToArray();
         var totalMem = data.Select(d => d.TotalServerMemoryMb / 1024.0).ToArray();
         var targetMem = data.Select(d => d.TargetServerMemoryMb / 1024.0).ToArray();
         var bufferPool = data.Select(d => d.BufferPoolMb / 1024.0).ToArray();
 
-        var totalPlot = MemoryChart.Plot.Add.TimeSeries(times, totalMem);
-        totalPlot.LegendText = "Total Server Memory";
-        totalPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("TotalServerMemory"));
-        ChartStyle.StyleScatter(totalPlot);
-        _memoryHover?.Add(totalPlot, "Total Server Memory");
+        var planCache = data.Select(d => d.PlanCacheMb / 1024.0).ToArray();
 
-        var targetPlot = MemoryChart.Plot.Add.TimeSeries(times, targetMem);
-        targetPlot.LegendText = "Target Memory";
-        targetPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("TargetMemory"));
-        ChartStyle.StyleScatter(targetPlot);
-        targetPlot.LineStyle.Pattern = LinePattern.Dashed;
-        _memoryHover?.Add(targetPlot, "Target Memory");
+        void AddMemoryLine(string name, string color, double[] values, bool dashed = false)
+        {
+            if (failed) return;
+            var plot = MemoryChart.Plot.Add.TimeSeries(times, values);
+            plot.LegendText = name;
+            plot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor(color));
+            ChartStyle.StyleScatter(plot);
+            if (dashed) plot.LineStyle.Pattern = LinePattern.Dashed;
+            _memoryHover?.Add(plot, name);
+        }
 
-        var bpPlot = MemoryChart.Plot.Add.TimeSeries(times, bufferPool);
-        bpPlot.LegendText = "Buffer Pool";
-        bpPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("BufferPool"));
-        ChartStyle.StyleScatter(bpPlot);
-        _memoryHover?.Add(bpPlot, "Buffer Pool");
+        AddMemoryLine("Total Server Memory", "TotalServerMemory", totalMem);
+        AddMemoryLine("Target Memory", "TargetMemory", targetMem, dashed: true);
+        AddMemoryLine("Buffer Pool", "BufferPool", bufferPool);
+        AddMemoryLine("Plan Cache", "PlanCache", planCache);
 
-        /* Memory grants trend line — show zero line when no grant data */
+        /* Memory grants trend line — show zero line when no grant data, and no line when its read failed (null) */
         double[] grantTimes, grantMb;
-        if (grantData.Count > 0)
+        if (grantData is null)
+        {
+            grantTimes = grantMb = [];
+        }
+        else if (grantData.Count > 0)
         {
             grantTimes = grantData.Select(d => d.CollectionTime.ToOADate()).ToArray();
             grantMb = grantData.Select(d => d.TotalGrantedMb / 1024.0).ToArray();
@@ -232,18 +247,22 @@ public partial class ServerTab : UserControl
             grantMb = new[] { 0.0, 0.0 };
         }
 
-        var grantPlot = MemoryChart.Plot.Add.TimeSeries(grantTimes, grantMb);
-        grantPlot.LegendText = "Memory Grants";
-        grantPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("MemoryGrants"));
-        ChartStyle.StyleScatter(grantPlot);
-        _memoryHover?.Add(grantPlot, "Memory Grants");
+        if (grantData is not null)
+        {
+            var grantPlot = MemoryChart.Plot.Add.TimeSeries(grantTimes, grantMb);
+            grantPlot.LegendText = "Memory Grants";
+            grantPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("MemoryGrants"));
+            ChartStyle.StyleScatter(grantPlot);
+            if (grantData.Count == 0) PerformanceMonitor.Ui.ChartAxisStart.Baseline(grantPlot);
+            _memoryHover?.Add(grantPlot, "Memory Grants");
+        }
 
         MemoryChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
         MemoryChart.Plot.Axes.SetLimitsX(ChartXStart(MemoryChart.Plot, xMin, xMax), xMax);
         ReapplyAxisColors(MemoryChart);
         MemoryChart.Plot.YLabel("GB");
 
-        var maxVal = MemoryOverviewYMax(totalMem, targetMem, bufferPool, grantMb);
+        var maxVal = MemoryOverviewYMax(totalMem, targetMem, bufferPool, planCache, grantMb);
         SetChartYLimitsWithLegendPadding(MemoryChart, 0, maxVal);
 
         ShowChartLegend(MemoryChart);
@@ -387,17 +406,21 @@ public partial class ServerTab : UserControl
             .Where(d => d.MemoryIndicatorsProcess >= 2 || d.MemoryIndicatorsSystem >= 2)
             .OrderBy(d => d.SampleTime));
 
+        /* Settled before the bars are placed, because an hour's slot is its part of the axis (#13512). */
+        var axisStart = ChartAxisStart.XStartWith(xMin, xMax, ServerDataStartUtc, pressureRows.Count > 0 ? pressureRows[0].SampleTime : null);
+
         bool hasData = false;
         int maxBarCount = 0;
 
         if (pressureRows.Count > 0)
         {
-            /* #8109: binned on the display zone's hour, where the ticks are; each hour's two stacks sit inside that hour, either side of its midpoint. */
+            /* #8109: binned on the display zone's hour, where the ticks are; each hour's two stacks sit inside the part of that hour the axis shows (#13512). */
             var hours = MemoryPressureBars.Place(
                 pressureRows.Select(d => (d.SampleTime, d.MemoryIndicatorsProcess, d.MemoryIndicatorsSystem)),
-                GetPickerZone());
-
-            double barSize = MemoryPressureBars.BarSize;
+                GetPickerZone(),
+                DateTime.FromOADate(axisStart),
+                rangeEnd);
+            var hoverTimes = MemoryPressureBars.HourByPosition(hours);
 
             var sqlMediumColor = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("SqlPressureMedium"));
             var sqlSevereColor = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("SqlPressureSevere"));
@@ -417,6 +440,7 @@ public partial class ServerTab : UserControl
                 int osSevere = h.OsSevere;
                 double sqlX = h.SqlStackPosition;
                 double osX = h.OsStackPosition;
+                double barSize = h.BarSize;
 
                 if (sqlMedium > 0)
                     sqlMediumBars.Add(new ScottPlot.Bar { Position = sqlX, ValueBase = 0, Value = sqlMedium, Size = barSize, FillColor = sqlMediumColor, LineWidth = 0 });
@@ -441,31 +465,31 @@ public partial class ServerTab : UserControl
                 {
                     var bp = MemoryPressureEventsChart.Plot.Add.Bars(sqlMediumBars);
                     bp.LegendText = "SQL Server (medium)";
-                    _memoryPressureEventsHover?.Add(bp, "SQL Server (medium)");
+                    _memoryPressureEventsHover?.Add(bp, "SQL Server (medium)", hoverTimes);
                 }
                 if (sqlSevereBars.Count > 0)
                 {
                     var bp = MemoryPressureEventsChart.Plot.Add.Bars(sqlSevereBars);
                     bp.LegendText = "SQL Server (severe)";
-                    _memoryPressureEventsHover?.Add(bp, "SQL Server (severe)");
+                    _memoryPressureEventsHover?.Add(bp, "SQL Server (severe)", hoverTimes);
                 }
                 if (osMediumBars.Count > 0)
                 {
                     var bp = MemoryPressureEventsChart.Plot.Add.Bars(osMediumBars);
                     bp.LegendText = "Operating System (medium)";
-                    _memoryPressureEventsHover?.Add(bp, "Operating System (medium)");
+                    _memoryPressureEventsHover?.Add(bp, "Operating System (medium)", hoverTimes);
                 }
                 if (osSevereBars.Count > 0)
                 {
                     var bp = MemoryPressureEventsChart.Plot.Add.Bars(osSevereBars);
                     bp.LegendText = "Operating System (severe)";
-                    _memoryPressureEventsHover?.Add(bp, "Operating System (severe)");
+                    _memoryPressureEventsHover?.Add(bp, "Operating System (severe)", hoverTimes);
                 }
             }
         }
 
         MemoryPressureEventsChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
-        MemoryPressureEventsChart.Plot.Axes.SetLimitsX(ChartXStart(MemoryPressureEventsChart.Plot, xMin, xMax), xMax);
+        MemoryPressureEventsChart.Plot.Axes.SetLimitsX(axisStart, xMax);
         ReapplyAxisColors(MemoryPressureEventsChart);
         MemoryPressureEventsChart.Plot.YLabel("events/hour");
         PerformanceMonitor.Ui.ChartStyle.UseCountAxis(MemoryPressureEventsChart); // #7606: a count, whole-number ticks
@@ -476,8 +500,14 @@ public partial class ServerTab : UserControl
             ShowChartLegend(MemoryPressureEventsChart);
         }
 
+        /* #13855: empty axes read as a chart that failed to draw. An unwatched range replaces this sentence with its own. */
+        EmptyState.Show(MemoryPressureEventsChart, !hasData, MemoryPressureBars.EmptyText(data.Count), clearOfBaseline: true);
         MemoryPressureEventsChart.Refresh();
         ShowEngineGap(MemoryPressureEventsNoDataMessage, "memory_pressure_events", pressureRows.Count, keepsOwnEmptyText: true);
+        /* #12805: the text stands in the plot's place, as on every other empty card, not over its gridlines. */
+        MemoryPressureEventsChart.Visibility = MemoryPressureEventsNoDataMessage.Visibility == System.Windows.Visibility.Visible
+            ? System.Windows.Visibility.Hidden
+            : System.Windows.Visibility.Visible;
     }
 
     private void UpdateTempDbChart(List<TempDbRow> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
@@ -588,23 +618,17 @@ public partial class ServerTab : UserControl
         double xMin = rangeStart.ToOADate();
         double xMax = rangeEnd.ToOADate();
 
-        /* #8644: a window with no rows is the one empty look, not an empty plot on the default -10 to 10 axes. */
-        if (data.Count == 0) { RefreshEmptyChart(TempDbFileIoChart, "tempdb File I/O Latency", ""); return; }
+        /* #8644: a window with nothing to draw (no rows, or no reads and writes) is the one empty look, not an empty plot on the default -10 to 10 axes. */
+        if (data.All(d => d.AvgReadLatencyMs is null && d.AvgWriteLatencyMs is null)) { RefreshEmptyChart(TempDbFileIoChart, "tempdb File I/O Latency", ""); return; }
 
-        var files = data
-            .GroupBy(d => d.DatabaseName)
-            .OrderByDescending(g => g.Sum(d => d.AvgReadLatencyMs + d.AvgWriteLatencyMs))
-            .Take(12)
-            .ToList();
+        var files = FileIoChartFiles.TempDbChartFiles(data, d => d.DatabaseName, d => d.AvgReadLatencyMs, d => d.AvgWriteLatencyMs);
 
         double maxLatency = 0;
         int colorIdx = 0;
 
         foreach (var fileGroup in files)
         {
-            var points = fileGroup.OrderBy(d => d.CollectionTime).ToList();
-            var times = points.Select(d => d.CollectionTime.ToOADate()).ToArray();
-            var latency = points.Select(d => d.AvgReadLatencyMs + d.AvgWriteLatencyMs).ToArray();
+            var (times, latency) = FileIoChartFiles.LatencyLine(fileGroup, d => d.CollectionTime, d => FileIoChartFiles.ReadPlusWrite(d.AvgReadLatencyMs, d.AvgWriteLatencyMs));
             var color = ScottPlot.Color.FromHex(SeriesColors[colorIdx % SeriesColors.Length]);
             colorIdx++;
 
@@ -673,9 +697,12 @@ public partial class ServerTab : UserControl
 
         foreach (var dbGroup in readFiles)
         {
-            var points = dbGroup.OrderBy(d => d.CollectionTime).ToList();
-            var times = points.Select(d => d.CollectionTime.ToOADate()).ToArray();
-            var readLatency = points.Select(d => d.AvgReadLatencyMs).ToArray();
+            var (times, readLatency) = FileIoChartFiles.LatencyLine(dbGroup, d => d.CollectionTime, d => d.AvgReadLatencyMs);
+            if (times.Length == 0)
+            {
+                continue;
+            }
+
             var color = ColorOf(dbGroup.Key);
 
             var readPlot = FileIoReadChart.Plot.Add.TimeSeries(times, readLatency);
@@ -688,10 +715,10 @@ public partial class ServerTab : UserControl
             /* Queued I/O overlay: dashed lines showing the queue wait portion of latency */
             if (hasQueuedData)
             {
-                var queuedReadLatency = points.Select(d => d.AvgQueuedReadLatencyMs).ToArray();
+                var (queuedTimes, queuedReadLatency) = FileIoChartFiles.LatencyLine(dbGroup, d => d.CollectionTime, d => d.AvgQueuedReadLatencyMs);
                 if (queuedReadLatency.Any(v => v > 0))
                 {
-                    var qReadPlot = FileIoReadChart.Plot.Add.TimeSeries(times, queuedReadLatency);
+                    var qReadPlot = FileIoReadChart.Plot.Add.TimeSeries(queuedTimes, queuedReadLatency);
                     qReadPlot.LegendText = $"{dbGroup.Key} (queued)";
                     qReadPlot.Color = color;
                     ChartStyle.StyleScatter(qReadPlot);
@@ -703,9 +730,12 @@ public partial class ServerTab : UserControl
 
         foreach (var dbGroup in writeFiles)
         {
-            var points = dbGroup.OrderBy(d => d.CollectionTime).ToList();
-            var times = points.Select(d => d.CollectionTime.ToOADate()).ToArray();
-            var writeLatency = points.Select(d => d.AvgWriteLatencyMs).ToArray();
+            var (times, writeLatency) = FileIoChartFiles.LatencyLine(dbGroup, d => d.CollectionTime, d => d.AvgWriteLatencyMs);
+            if (times.Length == 0)
+            {
+                continue;
+            }
+
             var color = ColorOf(dbGroup.Key);
 
             var writePlot = FileIoWriteChart.Plot.Add.TimeSeries(times, writeLatency);
@@ -717,10 +747,10 @@ public partial class ServerTab : UserControl
 
             if (hasQueuedData)
             {
-                var queuedWriteLatency = points.Select(d => d.AvgQueuedWriteLatencyMs).ToArray();
+                var (queuedTimes, queuedWriteLatency) = FileIoChartFiles.LatencyLine(dbGroup, d => d.CollectionTime, d => d.AvgQueuedWriteLatencyMs);
                 if (queuedWriteLatency.Any(v => v > 0))
                 {
-                    var qWritePlot = FileIoWriteChart.Plot.Add.TimeSeries(times, queuedWriteLatency);
+                    var qWritePlot = FileIoWriteChart.Plot.Add.TimeSeries(queuedTimes, queuedWriteLatency);
                     qWritePlot.LegendText = $"{dbGroup.Key} (queued)";
                     qWritePlot.Color = color;
                     ChartStyle.StyleScatter(qWritePlot);
@@ -730,21 +760,35 @@ public partial class ServerTab : UserControl
             }
         }
 
-        FileIoReadChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
-        FileIoReadChart.Plot.Axes.SetLimitsX(ChartXStart(FileIoReadChart.Plot, xMin, xMax), xMax);
-        ReapplyAxisColors(FileIoReadChart);
-        FileIoReadChart.Plot.YLabel("ms");
-        SetChartYLimitsWithLegendPadding(FileIoReadChart, 0, readMax > 0 ? readMax : 10);
-        ShowChartLegend(FileIoReadChart, oneRow: true);
-        FileIoReadChart.Refresh();
+        if (FileIoReadChart.Plot.PlottableList.Count == 0)
+        {
+            RefreshEmptyChart(FileIoReadChart, "Read Latency", "");
+        }
+        else
+        {
+            FileIoReadChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
+            FileIoReadChart.Plot.Axes.SetLimitsX(ChartXStart(FileIoReadChart.Plot, xMin, xMax), xMax);
+            ReapplyAxisColors(FileIoReadChart);
+            FileIoReadChart.Plot.YLabel("ms");
+            SetChartYLimitsWithLegendPadding(FileIoReadChart, 0, readMax > 0 ? readMax : 10);
+            ShowChartLegend(FileIoReadChart, oneRow: true);
+            FileIoReadChart.Refresh();
+        }
 
-        FileIoWriteChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
-        FileIoWriteChart.Plot.Axes.SetLimitsX(ChartXStart(FileIoWriteChart.Plot, xMin, xMax), xMax);
-        ReapplyAxisColors(FileIoWriteChart);
-        FileIoWriteChart.Plot.YLabel("ms");
-        SetChartYLimitsWithLegendPadding(FileIoWriteChart, 0, writeMax > 0 ? writeMax : 10);
-        ShowChartLegend(FileIoWriteChart, oneRow: true);
-        FileIoWriteChart.Refresh();
+        if (FileIoWriteChart.Plot.PlottableList.Count == 0)
+        {
+            RefreshEmptyChart(FileIoWriteChart, "Write Latency", "");
+        }
+        else
+        {
+            FileIoWriteChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
+            FileIoWriteChart.Plot.Axes.SetLimitsX(ChartXStart(FileIoWriteChart.Plot, xMin, xMax), xMax);
+            ReapplyAxisColors(FileIoWriteChart);
+            FileIoWriteChart.Plot.YLabel("ms");
+            SetChartYLimitsWithLegendPadding(FileIoWriteChart, 0, writeMax > 0 ? writeMax : 10);
+            ShowChartLegend(FileIoWriteChart, oneRow: true);
+            FileIoWriteChart.Refresh();
+        }
     }
 
     private void UpdateFileIoThroughputCharts(List<FileIoThroughputPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
@@ -890,7 +934,7 @@ public partial class ServerTab : UserControl
         LockWaitTrendChart.Refresh();
     }
 
-    internal void UpdateBlockingTrendChart(List<TrendPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    internal void UpdateBlockingTrendChart(List<TrendPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate, IReadOnlyList<(double From, double To)>? unwatched = null)
     {
         ClearChart(BlockingTrendChart);
         ApplyTheme(BlockingTrendChart);
@@ -930,53 +974,25 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        /* Build arrays with zero baseline between data points for spike effect */
-        var expandedTimes = new List<double>();
-        var expandedCounts = new List<double>();
-
-        /* Add zero at start */
-        expandedTimes.Add(rangeStart.ToOADate());
-        expandedCounts.Add(0);
-
-        foreach (var point in data.OrderBy(d => d.Time))
-        {
-            var time = point.Time.ToOADate();
-            /* Go to zero just before the spike */
-            expandedTimes.Add(time - 0.0001);
-            expandedCounts.Add(0);
-            /* Spike up */
-            expandedTimes.Add(time);
-            expandedCounts.Add(point.Count);
-            /* Back to zero just after */
-            expandedTimes.Add(time + 0.0001);
-            expandedCounts.Add(0);
-        }
-
-        /* Add zero at end */
-        expandedTimes.Add(rangeEnd.ToOADate());
-        expandedCounts.Add(0);
-
-        var plot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(BlockingTrendChart.Plot.Add.Scatter(expandedTimes.ToArray(), expandedCounts.ToArray()), expandedTimes[2]); /* synthetic spike baseline (±0.0001d offsets), NOT a cadence series - gap-breaking would lock onto the artificial deltas (#1944 review) */
+        var plot = PerformanceMonitor.Ui.EventSeries.Add(BlockingTrendChart.Plot, data.Select(d => (d.Time, (double)d.Count)), rangeStart, rangeEnd, unwatched, ChartPalette.SeriesColor("Blocking"), dots: false);
         /* #7219: the read counts blocked-process reports, or DMV snapshot rows when the window holds no reports, so the legend, hover
            and axis name the arm that answered. The axis title stays short (the legend has the width): three star-height charts stack here. */
         var sources = data.Select(d => d.Source).ToList();
         plot.LegendText = PerformanceMonitor.Ui.BlockingTrendLabels.LegendFor(sources);
-        plot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("Blocking"));
-        plot.MarkerSize = 0; /* No markers, just lines */
         if (_blockingTrendHover != null) _blockingTrendHover.Unit = PerformanceMonitor.Ui.BlockingTrendLabels.UnitFor(sources);
         _blockingTrendHover?.Add(plot, PerformanceMonitor.Ui.BlockingTrendLabels.HoverNameFor(sources));
 
         BlockingTrendChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
         BlockingTrendChart.Plot.Axes.SetLimitsX(ChartXStart(BlockingTrendChart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
         ReapplyAxisColors(BlockingTrendChart);
-        BlockingTrendChart.Plot.YLabel(PerformanceMonitor.Ui.BlockingTrendLabels.AnsweredBySnapshot(sources) ? "snapshots/min" : "reports/min");
+        BlockingTrendChart.Plot.YLabel(PerformanceMonitor.Ui.BlockingTrendLabels.AxisUnitFor(sources));
         PerformanceMonitor.Ui.ChartStyle.UseCountAxis(BlockingTrendChart); // #7606: a count, whole-number ticks
         SetChartYLimitsWithLegendPadding(BlockingTrendChart, 0, data.Max(d => d.Count));
         ShowChartLegend(BlockingTrendChart);
         BlockingTrendChart.Refresh();
     }
 
-    internal void UpdateDeadlockTrendChart(List<TrendPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    internal void UpdateDeadlockTrendChart(List<TrendPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate, IReadOnlyList<(double From, double To)>? unwatched = null)
     {
         ClearChart(DeadlockTrendChart);
         ApplyTheme(DeadlockTrendChart);
@@ -995,7 +1011,7 @@ public partial class ServerTab : UserControl
         }
 
         _deadlockTrendHover?.Clear();
-        EmptyState.Show(DeadlockTrendChart, data.Count == 0, "No deadlocks in the selected time window.", clearOfBaseline: true);
+        EmptyState.Show(DeadlockTrendChart, data.Count == 0, NoDeadlocksText, clearOfBaseline: true);
         if (data.Count == 0)
         {
             /* No deadlocks — show a flat line at zero so the chart looks active */
@@ -1016,36 +1032,8 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        /* Build arrays with zero baseline between data points for spike effect */
-        var expandedTimes = new List<double>();
-        var expandedCounts = new List<double>();
-
-        /* Add zero at start */
-        expandedTimes.Add(rangeStart.ToOADate());
-        expandedCounts.Add(0);
-
-        foreach (var point in data.OrderBy(d => d.Time))
-        {
-            var time = point.Time.ToOADate();
-            /* Go to zero just before the spike */
-            expandedTimes.Add(time - 0.0001);
-            expandedCounts.Add(0);
-            /* Spike up */
-            expandedTimes.Add(time);
-            expandedCounts.Add(point.Count);
-            /* Back to zero just after */
-            expandedTimes.Add(time + 0.0001);
-            expandedCounts.Add(0);
-        }
-
-        /* Add zero at end */
-        expandedTimes.Add(rangeEnd.ToOADate());
-        expandedCounts.Add(0);
-
-        var plot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(DeadlockTrendChart.Plot.Add.Scatter(expandedTimes.ToArray(), expandedCounts.ToArray()), expandedTimes[2]); /* synthetic spike baseline (±0.0001d offsets), NOT a cadence series - gap-breaking would lock onto the artificial deltas (#1944 review) */
+        var plot = PerformanceMonitor.Ui.EventSeries.Add(DeadlockTrendChart.Plot, data.Select(d => (d.Time, (double)d.Count)), rangeStart, rangeEnd, unwatched, ChartPalette.SeriesColor("Deadlocks"), dots: false);
         plot.LegendText = "Deadlocks";
-        plot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("Deadlocks"));
-        plot.MarkerSize = 0; /* No markers, just lines */
         _deadlockTrendHover?.Add(plot, "Deadlocks");
 
         DeadlockTrendChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
@@ -1068,9 +1056,13 @@ public partial class ServerTab : UserControl
     internal static double AddWaitingTaskBars(ScottPlot.Plot plot, ChartHoverHelper? hover, List<WaitingTaskTrendPoint> data, double windowStartOa, double windowEndOa)
         => StackedBarTrend.Add(plot, hover, data, d => d.CollectionTime, d => d.WaitType, d => d.TotalWaitMs, windowStartOa, windowEndOa);
 
-    /// <summary>#7571: the Blocked Sessions chart's bars, one stack per collection time with the databases stacked on it (see <see cref="AddWaitingTaskBars"/>).</summary>
+    /// <summary>#7571: the Blocked Sessions chart's bars, one stack per collection time with the databases stacked on it (see <see cref="AddWaitingTaskBars"/>).
+    /// A bar is an average per collection, so the axis shows decimals when one is a fraction (#13858).</summary>
     internal static double AddBlockedSessionBars(ScottPlot.Plot plot, ChartHoverHelper? hover, List<BlockedSessionTrendPoint> data, double windowStartOa, double windowEndOa)
-        => StackedBarTrend.Add(plot, hover, data, d => d.CollectionTime, d => d.DatabaseName, d => d.BlockedCount, windowStartOa, windowEndOa);
+    {
+        PerformanceMonitor.Ui.ChartStyle.UseAverageCountAxis(plot, data.Select(d => d.BlockedCount));
+        return StackedBarTrend.Add(plot, hover, data, d => d.CollectionTime, d => d.DatabaseName, d => d.BlockedCount, windowStartOa, windowEndOa);
+    }
 
     private void UpdateCurrentWaitsDurationChart(List<WaitingTaskTrendPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
@@ -1164,7 +1156,6 @@ public partial class ServerTab : UserControl
         CurrentWaitsBlockedChart.Plot.Axes.SetLimitsX(ChartXStart(CurrentWaitsBlockedChart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
         ReapplyAxisColors(CurrentWaitsBlockedChart);
         CurrentWaitsBlockedChart.Plot.YLabel("count");
-        PerformanceMonitor.Ui.ChartStyle.UseCountAxis(CurrentWaitsBlockedChart); // #7606: a count, whole-number ticks
         SetChartYLimitsWithLegendPadding(CurrentWaitsBlockedChart, 0, globalMax > 0 ? globalMax : 1);
         ShowChartLegend(CurrentWaitsBlockedChart);
         CurrentWaitsBlockedChart.Refresh();
@@ -1267,7 +1258,19 @@ public partial class ServerTab : UserControl
            the point left unrated is the window's first one when it stored no end (nothing to difference
            against). */
         var rated = data.Where(d => d.HasRate).ToList();
-        if (rated.Count == 0) { RefreshEmptyChart(QueryStoreDurationTrendChart, "Query Store Duration", "ms/sec"); return; }
+        var endedBy = QueryStorePartialPoints.EndedBy();
+        var partial = LocalDataService.QueryStorePartialCount(data, endedBy);
+        var marked = Enumerable.Range(0, rated.Count)
+            .Where(i => QueryStorePartialPoints.IsPartial(rated[i].CollectionTime, rated[i].IntervalEnd, rated[i].PartialCoveredSeconds, endedBy)).ToList();
+        /* #13950: in the card and not as the plot's title, which would take its height from all four trend plots. */
+        SetCardNote(QueryStoreDurationTrendChart, QueryStorePartialPoints.ShortNote(partial, marked.Count > 0), QueryStorePartialPoints.Note(partial, marked.Count > 0));
+        if (rated.Count == 0)
+        {
+            if (partial > 0) _chartHelper.RefreshSentenceChart(QueryStoreDurationTrendChart, QueryStorePartialPoints.NoRateText, "ms/sec");
+            else RefreshEmptyChart(QueryStoreDurationTrendChart, "Query Store Duration", "ms/sec");
+            return;
+        }
+
 
         var (rangeStart, rangeEnd) = GetChartWindow(hoursBack, fromDate, toDate);
         double xMin = rangeStart.ToOADate();
@@ -1281,7 +1284,8 @@ public partial class ServerTab : UserControl
         plot.LegendText = "Query Store Duration";
         plot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("QueryStoreDuration"));
         ChartStyle.StyleScatter(plot);
-        _queryStoreDurationTrendHover?.Add(plot, "Query Store Duration");
+        _queryStoreDurationTrendHover?.Add(plot, "Query Store Duration", PartialPointMarks.Details(times, marked));
+        PartialPointMarks.Add(QueryStoreDurationTrendChart.Plot, times, values, marked, ChartPalette.SeriesColor("QueryStoreDuration"));
         MarkDiscontinuities(QueryStoreDurationTrendChart, discontinuities);
 
         QueryStoreDurationTrendChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
@@ -1388,7 +1392,7 @@ public partial class ServerTab : UserControl
         {
             var t = DisplayZone.ToDisplay(result.TimeBuckets[i], GetPickerZone());
             return t.ToString("M/d HH:mm");
-        }, horizontal: true);
+        }, horizontal: true, timeOf: i => DisplayZone.ToDisplay(result.TimeBuckets[i], GetPickerZone()));
         QueryHeatmapChart.Plot.Axes.Bottom.TickGenerator = xTicks;
         QueryHeatmapChart.Plot.Axes.Bottom.TickLabelStyle.ForeColor = QueryHeatmapChart.Plot.Axes.Left.TickLabelStyle.ForeColor;
 
@@ -1495,17 +1499,49 @@ public partial class ServerTab : UserControl
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
-            var metric = (HeatmapMetric)HeatmapMetricCombo.SelectedIndex;
-            var result = await System.Threading.Tasks.Task.Run(() => _dataService.GetQueryHeatmapAsync(_serverId, metric, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
-            UpdateQueryHeatmapChart(result);
-            /* #4966: the metric re-reads over the tab's current window, so the banner is asked over it too, and is handed the
-               result just drawn: the notice names that chart's first column. */
-            await RefreshQueryHeatmapBannerAsync(result, hoursBack, fromDate, toDate);
+            if (await LoadQueryHeatmapAsync(hoursBack, fromDate, toDate) is { } failure) SayQueriesPick(QueryHeatmapSubTabIndex, failure);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] HeatmapMetric_SelectionChanged failed: {ex.Message}");
         }
+    }
+
+    /// <summary>Reads and draws the heatmap of the picked metric. Only the newest load draws (#13502) and clears the failure of an earlier one from the status line.
+    /// Returns its own failure for that line, null when it drew and when a newer load answers.</summary>
+    private async System.Threading.Tasks.Task<string?> LoadQueryHeatmapAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    {
+        var mine = BeginLoad(_heatmapReads, hoursBack, fromDate, toDate);
+        var metric = (HeatmapMetric)HeatmapMetricCombo.SelectedIndex;
+        HeatmapResult result;
+        try
+        {
+            result = await StripReadAsync("QueryHeatmap", fromDate, () => System.Threading.Tasks.Task.Run(() => _dataService.GetQueryHeatmapAsync(_serverId, metric, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] The read of the query heatmap failed: {ex.Message}");
+            if (!mine.IsNewest) return null;
+            var failure = ReadFailedText("the query heatmap", ex);
+            (_lastHeatmapResult, _heatmapPlottable) = (null, null); // the hover and the drill read these
+            QueryHeatmapWindowTruncatedBanner.Visibility = Visibility.Collapsed;
+            ClearChart(QueryHeatmapChart);
+            ApplyTheme(QueryHeatmapChart);
+            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryHeatmapChart, failure);
+            return SubTabNotRead(QueryHeatmapSubTabIndex);
+        }
+
+        AppLogger.Info("ServerTab", $"[{_server.DisplayName}] Heatmap: {result.TimeBuckets.Length} time buckets, {result.Intensities.GetLength(0)}x{result.Intensities.GetLength(1)} grid");
+        /* #11264: the read ends here, so the "First load of ..." line does not count the chart build or the banner probe as read time. */
+        TabFirstLoad.RowsHanded();
+        if (!mine.IsNewest) return null;
+        PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryHeatmapChart, null);
+        UpdateQueryHeatmapChart(result);
+        SayQueriesPick(QueryHeatmapSubTabIndex, null);
+        /* #4966: where the stored query_stats rows start, over the SAME UTC window the heatmap read, worded from the
+           first column of the chart just drawn. */
+        await RefreshQueryHeatmapBannerAsync(result, hoursBack, fromDate, toDate, mine);
+        return null;
     }
 
     /// <summary>
@@ -1515,6 +1551,20 @@ public partial class ServerTab : UserControl
     {
         _chartHelper.ClearChart(chart);
         MarkAllZero(chart); // #8144: a cleared chart has drawn nothing, so the card stops saying "0 throughout"
+    }
+
+    /* While the note's box is over the charts, they say nothing of their own. The note shows only with no rows. */
+    private void SilenceChartsUnder(System.Windows.Controls.TextBlock note, params ScottPlot.WPF.WpfPlot[] charts)
+    {
+        if (note.Visibility != Visibility.Visible)
+            return;
+
+        foreach (var chart in charts)
+        {
+            ClearChart(chart);
+            ApplyTheme(chart);
+            chart.Refresh();
+        }
     }
 
     /// <summary>
@@ -1559,7 +1609,7 @@ public partial class ServerTab : UserControl
         var allZero = true;
         foreach (var plottable in chart.Plot.PlottableList)
         {
-            if (!plottable.LegendItems.Any()) continue;
+            if (!plottable.LegendItems.Any() || PerformanceMonitor.Ui.ChartAxisStart.IsBaseline(plottable)) continue;
             var limits = plottable.GetAxisLimits();
             if (!double.IsFinite(limits.Bottom) || !double.IsFinite(limits.Top)) continue;
             seen = true;
@@ -1582,9 +1632,11 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>One plain line in the chart card's subtitle, as the tempdb chart's log holder line (#8881); null or empty clears it and the card takes no room for it.</summary>
-    private static void SetCardNote(ScottPlot.WPF.WpfPlot chart, string? text)
+    private static void SetCardNote(ScottPlot.WPF.WpfPlot chart, string? text, string? detail = null)
     {
-        if (CardOf(chart) is { } card) card.Subtitle = text ?? string.Empty;
+        if (CardOf(chart) is not { } card) return;
+        card.Subtitle = text ?? string.Empty;
+        card.SubtitleDetail = detail;
     }
 
     /// <summary>The blocking charts name the collector that answered ("blocked-process-report" or "DMV snapshot") in their card's subtitle; null or no recognised source clears it.</summary>
@@ -1726,8 +1778,7 @@ public partial class ServerTab : UserControl
         var outages = TimeSeriesGaps.OutagesAcross(series.Select(s => s.Xs));
         foreach (var line in series)
         {
-            var (gapXs, gapYs) = TimeSeriesGaps.BreakAtGaps(line.Xs, line.MaxMs, outages);
-            var scatter = chart.Plot.Add.Scatter(gapXs, gapYs);
+            var scatter = chart.Plot.Add.TimeSeries(line.Xs, line.MaxMs, outages);
             scatter.LegendText = line.Collector;
             scatter.Color = ScottPlot.Color.FromHex(SeriesColors[colorIdx % SeriesColors.Length]);
             scatter.LineWidth = 2;
@@ -1758,7 +1809,13 @@ public partial class ServerTab : UserControl
         double xMax = rangeEnd.ToOADate();
 
         /* #8644: a window with no rows is the one empty look, not an empty plot on the default -10 to 10 axes. */
-        if (data.Count == 0) { RefreshEmptyChart(CollectorDurationChart, "Collector Duration", ""); return; }
+        /* #12805: the chart keeps only successful runs, so the Collection Log beside it can list runs while this is empty. */
+        if (data.Count == 0)
+        {
+            _chartHelper.RefreshSentenceChart(CollectorDurationChart, "No successful run in this window.", "");
+            MarkAllZero(CollectorDurationChart);
+            return;
+        }
 
         /* One series per collector, each point a bucket's slowest successful run (the read keeps only the runs the chart
            has always drawn: SUCCESS with a duration). */

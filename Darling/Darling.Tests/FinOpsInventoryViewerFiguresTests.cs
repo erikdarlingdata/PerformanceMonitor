@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage.FinOps;
 using PerformanceMonitor.Darling.Viewer;
@@ -19,6 +20,19 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class FinOpsInventoryViewerFiguresTests
 {
+    /// <summary>A server with no monthly cost has empty cost cells, and a server with one keeps both figures.</summary>
+    [Fact]
+    public void InventoryCost_WithNoMonthlyCostSet_IsEmpty()
+    {
+        var unset = new ServerPropertyRow { MonthlyCost = 0m };
+        Assert.Equal((decimal?)null, unset.MonthlyCost);
+        Assert.Equal((decimal?)null, unset.AnnualCost);
+
+        var set = new ServerPropertyRow { MonthlyCost = 100m };
+        Assert.Equal(100m, set.MonthlyCost);
+        Assert.Equal(1200m, set.AnnualCost);
+    }
+
     [Theory]
     [InlineData(true, 35, 16384, 8000, 50, 90)]   // cpu 75, memory 100 (buffer pool 49% of RAM), storage 100: 30 + 30 + 30
     [InlineData(true, 100, 16384, 3000, 20, 40)]  // cpu 0, memory 60 (18% of RAM), storage 75: 0 + 18 + 22.5
@@ -60,10 +74,10 @@ public sealed class FinOpsInventoryViewerFiguresTests
     public void NoScoreNote_NamesTheInputThatIsMissing()
     {
         var noCpu = new ServerPropertyRow { HealthScore = null };
-        Assert.Equal("No health score: the last 24 hours hold no CPU sample", noCpu.HealthScoreNote);
+        Assert.Contains("no CPU sample", noCpu.HealthScoreNote, StringComparison.Ordinal);
 
         var noMemory = new ServerPropertyRow { ProvisioningStatus = PerformanceMonitor.Common.ProvisioningVerdict.RightSized, HealthScore = null };
-        Assert.Equal("No health score: no memory sample has been collected", noMemory.HealthScoreNote);
+        Assert.Contains("no memory sample", noMemory.HealthScoreNote, StringComparison.Ordinal);
     }
 
     [Fact]

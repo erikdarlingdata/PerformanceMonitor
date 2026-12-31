@@ -14,6 +14,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using PerformanceMonitor.Common.Tags;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
@@ -103,28 +104,55 @@ public partial class ManageTagsWindow : Window
 
     private TagNode? _selectedNode;
 
+    private readonly PerformanceMonitor.Ui.ReloadOrder _reloads = new();
+
+    /// <summary>Reads the tags and their servers. Tests replace it to choose which read ends last.</summary>
+    internal Func<Task<(List<ServerTag> Tags, List<ServerTagAssignment> Assignments)>> ReadTags { get; set; }
+
     /// <summary>True once anything changed, so the caller reloads the sidebar tree on close.</summary>
     public bool ChangedAny { get; private set; }
 
     public ManageTagsWindow(LocalDataService dataService, IReadOnlyList<ServerConnection> servers)
     {
         InitializeComponent();
+        Closed += (_, _) => _reloads.Close();
 
         _dataService = dataService;
+        /* #5457: both reads run on the pool, not the dispatcher: each takes the store read lock, which an archive or
+           compaction pass can hold, and the window would stop pumping input for as long. */
+        ReadTags = async () => (
+            await Task.Run(() => _dataService.GetServerTagsAsync()),
+            await Task.Run(() => _dataService.GetServerTagAssignmentsAsync()));
         _servers = servers;
         ServerCheckList.ItemsSource = _serverItems;
 
         Loaded += async (_, _) => await ReloadTagsAsync();
     }
 
+    /// <summary>
+    /// An assignment was saved. A reload that began before the save can hold the state without it, so the tags are read again
+    /// when one ran beside the save (#13606).
+    /// </summary>
+    private Task ReloadIfOneRanBesideAsync(int? mark) => _reloads.RanBeside(mark) ? ReloadTagsAsync() : Task.CompletedTask;
+
     private async Task ReloadTagsAsync()
     {
+        if (_reloads.Closed)
+        {
+            return;
+        }
+
+        var load = _reloads.Begin();
         try
         {
-            /* #5457: both reads run on the pool, not the dispatcher: each takes the store read lock, which an archive or
-               compaction pass can hold, and the window would stop pumping input for as long. */
-            _tags = await Task.Run(() => _dataService.GetServerTagsAsync());
-            var assignments = await Task.Run(() => _dataService.GetServerTagAssignmentsAsync());
+            var (tags, assignments) = await ReadTags();
+            /* #13606: a reload that began later owns the list. */
+            if (!_reloads.IsNewest(load))
+            {
+                return;
+            }
+
+            _tags = tags;
 
             _assignedServersByTag = new Dictionary<int, HashSet<int>>();
             foreach (var a in assignments)
@@ -138,14 +166,23 @@ public partial class ManageTagsWindow : Window
                 set.Add(a.ServerId);
             }
 
+            var focusedServer = FocusedServerId();
             BuildTree();
             RefreshMembers();
+            FocusServer(focusedServer);
         }
         catch (Exception ex)
         {
             AppLogger.Error("ManageTags", "Failed to load tags", ex);
-            MessageBox.Show(this, $"Could not load tags: {ex.Message}", "Manage Tags",
-                MessageBoxButton.OK, MessageBoxImage.Error);
+            if (_reloads.IsNewest(load))
+            {
+                MessageBox.Show(this, $"Could not load tags: {ex.Message}", "Manage Tags",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+        finally
+        {
+            _reloads.End(load);
         }
     }
 
@@ -312,6 +349,11 @@ public partial class ManageTagsWindow : Window
         }
     }
 
+    private int? FocusedServerId() => PerformanceMonitor.Ui.ServerListKeyboard.FocusedRowId<ServerCheckItem, int>(ServerCheckList, i => i.ServerId);
+
+    /// <summary>Disabling the list and rebuilding its rows both take the keyboard off the server's box (#13879).</summary>
+    private void FocusServer(int? serverId) => PerformanceMonitor.Ui.ServerListKeyboard.RestoreRowFocus<ServerCheckItem, int>(ServerCheckList, serverId, i => i.ServerId);
+
     private void RefreshMembers()
     {
         _serverItems.Clear();
@@ -370,6 +412,7 @@ public partial class ManageTagsWindow : Window
         }
 
         var tagId = _selectedNode.Tag.Id;
+        var mark = _reloads.Mark();
         try
         {
             if (!await WriteWhileWaitingAsync(
@@ -399,6 +442,7 @@ public partial class ManageTagsWindow : Window
             }
 
             ChangedAny = true;
+            await ReloadIfOneRanBesideAsync(mark);
         }
         catch (Exception ex)
         {
@@ -421,6 +465,7 @@ public partial class ManageTagsWindow : Window
         }
 
         var tagId = _selectedNode.Tag.Id;
+        var mark = _reloads.Mark();
         var ids = _serverItems.Where(i => i.IsChecked != assign).Select(i => i.ServerId).ToList();
         if (ids.Count == 0)
         {
@@ -464,6 +509,7 @@ public partial class ManageTagsWindow : Window
             }
 
             ChangedAny = true;
+            await ReloadIfOneRanBesideAsync(mark);
         }
         catch (Exception ex)
         {
@@ -483,6 +529,8 @@ public partial class ManageTagsWindow : Window
        (TabLoadsOffUiThreadTests reads that at the call), so the window stays responsive for the whole wait. */
     private async Task<bool> WriteWhileWaitingAsync(string doing, string logAction, Func<Task> write, bool reloadAfterBusy = false, Action<string>? onBusy = null)
     {
+        var focusedServer = FocusedServerId();
+        var focused = FocusManager.GetFocusedElement(this) as UIElement;
         TagWorkArea.IsEnabled = false;
         WriteWaitText.Text = StoreBusyReport.WaitingText(doing);
         WriteWaitText.Visibility = Visibility.Visible;
@@ -518,6 +566,14 @@ public partial class ManageTagsWindow : Window
         {
             WriteWaitText.Visibility = Visibility.Collapsed;
             TagWorkArea.IsEnabled = true;
+            if (focusedServer is null)
+            {
+                PerformanceMonitor.Ui.ServerListKeyboard.RestoreFocus(this, focused);
+            }
+            else
+            {
+                FocusServer(focusedServer);
+            }
         }
     }
 
@@ -621,7 +677,7 @@ public partial class ManageTagsWindow : Window
             var recolouredId = _selectedNode.Tag.Id;
             var colour = dialog.SelectedColour;
             if (!await WriteWhileWaitingAsync(
-                    "setting the tag colour", "Set tag colour",
+                    "setting the tag color", "Set tag color",
                     () => Task.Run(() => _dataService.SetServerTagColorAsync(recolouredId, colour))))
             {
                 return;
@@ -633,7 +689,7 @@ public partial class ManageTagsWindow : Window
         catch (Exception ex)
         {
             AppLogger.Error("ManageTags", "Set tag colour failed", ex);
-            MessageBox.Show(this, $"Could not set the tag colour: {ex.Message}", "Manage Tags",
+            MessageBox.Show(this, $"Could not set the tag color: {ex.Message}", "Manage Tags",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }

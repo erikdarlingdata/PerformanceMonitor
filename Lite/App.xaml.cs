@@ -251,8 +251,7 @@ public partial class App : Application
        NT AUTHORITY service logins. The settings.json reader below REPLACES a list when its key is PRESENT,
        even with an empty array, so an operator who clears a list in the Settings window (which always writes
        both keys) has cleared it for good; a key that is ABSENT leaves the seed standing. Persisted as two JSON
-       arrays beside alert_excluded_databases, edited on the Settings window's Alerts tab as comma-separated
-       text. */
+       arrays beside alert_excluded_databases, edited on the Settings window's Alerts tab, one per line. */
     public static List<string> AlertLongRunningQueryExcludedProgramNamePrefixes { get; set; } = LongRunningQueryExclusions.DefaultProgramNamePrefixes.ToList();
     public static List<string> AlertLongRunningQueryExcludedLogins { get; set; } = LongRunningQueryExclusions.DefaultLogins.ToList();
     public static List<string> AlertExcludedDatabases { get; set; } = new();
@@ -537,9 +536,11 @@ public partial class App : Application
     /// <summary>
     /// Saves the SMTP password to Windows Credential Manager. A blank password removes the entry. Returns null on success,
     /// otherwise a sentence for the user saying why not (#5772). The log line and the sentence never carry the password.
+    /// The entry is stored under <paramref name="login"/>, by default the live one.
     /// </summary>
-    public static string? SaveSmtpPassword(string password)
+    public static string? SaveSmtpPassword(string password, string? login = null)
     {
+        login ??= SmtpUsername;
         const string name = "SMTP password";
         try
         {
@@ -557,7 +558,7 @@ public partial class App : Application
             }
 
             var result = credService.TrySaveCredential(
-                SmtpCredentialKey, string.IsNullOrEmpty(SmtpUsername) ? "smtp" : SmtpUsername, password);
+                SmtpCredentialKey, string.IsNullOrEmpty(login) ? "smtp" : login, password);
             if (result.Succeeded)
             {
                 return null;
@@ -756,6 +757,7 @@ public partial class App : Application
            still lands in the log. The watcher that re-applies an outside edit starts after the logger. */
         ThemeManager.OverridesFilePath = Path.Combine(ConfigDirectory, ThemeColorOverrides.FileName);
         ThemeManager.LogWarning = message => AppLogger.Warn("Theme", message);
+        BackgroundCancelSource.LogWarning = message => AppLogger.Warn("App", message);
         ThemeManager.LogInfo = message => AppLogger.Info("Theme", message);
 
         // Apply saved color theme before the main window is shown
@@ -952,10 +954,10 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// The shutdown the exit channel asks for (an upgrade handoff or <c>--stop</c>). A headless instance has no window to
-    /// close, so it runs the window's closing cleanup itself and then shuts the application down (#9142).
+    /// The shutdown that the exit channel (an upgrade handoff or <c>--stop</c>) and the tray's Exit ask for: the main window's
+    /// closing work first, then the end of the application (#9142, #14088).
     /// </summary>
-    private async void RequestShutdown()
+    internal async void RequestShutdown()
     {
         if (_startupPlan.Headless)
             AppLogger.Info("App", "Headless instance asked to shut down.");
@@ -977,26 +979,100 @@ public partial class App : Application
             _ = ShutDownAsync(code);
         });
 
+    private Task ShutDownAsync(int exitCode) => EndAfterClosingWorkAsync(_mainWindow, () => Shutdown(exitCode));
+
     /// <summary>
-    /// A headless instance has no window to close, so it runs the window's closing cleanup itself. A throwing cleanup is logged and
-    /// shutdown goes on: <see cref="Application.Shutdown(int)"/> closes the never-shown window ignoring its Closing cancel (#9142).
+    /// Waits for the window's closing work, then calls <paramref name="shutDown"/>. The wait comes first because WPF ignores the
+    /// cancel in the window's Closing handler once <see cref="Application.Shutdown(int)"/> closes the window (#14088).
     /// </summary>
-    private async Task ShutDownAsync(int exitCode)
+    internal static async Task EndAfterClosingWorkAsync(MainWindow? window, Action shutDown)
     {
-        if (_startupPlan.Headless && _mainWindow is { } host)
+        if (window is not null)
+        {
+            await window.RunShutdownCleanupAsync();
+        }
+
+        shutDown();
+    }
+
+    /// <summary>Windows waits about five seconds for the answer to a session end, then may end the process.</summary>
+    private static readonly TimeSpan s_sessionEndLimit = TimeSpan.FromSeconds(4);
+
+    /// <summary>
+    /// Finishes the closing work before it returns, because Windows may end the process as soon as the session end is answered,
+    /// and WPF shuts down right after this method (#14138).
+    /// </summary>
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        AppLogger.Info("App", $"The Windows session is ending ({e.ReasonSessionEnding}), so Lite is closing.");
+        _stopRequested.Cancel();
+
+        if (!FinishClosingWorkForSessionEnd(_mainWindow, s_sessionEndLimit))
+        {
+            AppLogger.Warn("App", "The closing work was not done before the end of the Windows session.");
+        }
+
+        AppLogger.Flush();
+        base.OnSessionEnding(e);
+    }
+
+    /// <summary>
+    /// Runs or joins the closing work and returns true when it ended within <paramref name="limit"/>. The dispatcher keeps running
+    /// meanwhile, because the steps continue on this thread.
+    /// </summary>
+    internal static bool FinishClosingWorkForSessionEnd(MainWindow? window, TimeSpan limit)
+    {
+        if (window is null)
+        {
+            return true;
+        }
+
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer(DispatcherPriority.Send) { Interval = limit };
+        timer.Tick += (_, _) => frame.Continue = false;
+        timer.Start();
+
+        window.ShortenShutdownWaits(limit);
+        var work = window.RunShutdownCleanupAsync();
+        _ = work.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+        Dispatcher.PushFrame(frame);
+        timer.Stop();
+        return work.IsCompleted;
+    }
+
+    /// <summary>Closes Lite and starts the downloaded update. <paramref name="apply"/> normally ends the process itself (#14088).</summary>
+    internal Task RestartIntoUpdateAsync(Action apply) =>
+        RestartAfterClosingWorkAsync(
+            _mainWindow,
+            apply,
+            ex => MessageBox.Show(
+                $"The update could not be installed: {ex.Message}\n\nCollection has stopped, so Lite closes now. Start it again to go on with the present version.",
+                "Update Failed",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error),
+            () => Shutdown(0));
+
+    /// <summary>
+    /// Waits for the window's closing work, then applies the update. Collection has stopped by then, so an apply that throws or
+    /// returns still ends in <paramref name="shutDown"/>.
+    /// </summary>
+    internal static Task RestartAfterClosingWorkAsync(MainWindow? window, Action apply, Action<Exception> tellUser, Action shutDown) =>
+        EndAfterClosingWorkAsync(window, () =>
         {
             try
             {
-                await host.RunShutdownCleanupAsync();
+                /* The apply ends the process without OnExit, which is what flushes the log otherwise. */
+                AppLogger.Flush();
+                apply();
             }
             catch (Exception ex)
             {
-                AppLogger.Error("App", "Headless shutdown cleanup failed", ex);
+                AppLogger.Error("App", "The update could not be applied. Lite is closing.", ex);
+                tellUser(ex);
             }
-        }
 
-        Shutdown(exitCode);
-    }
+            shutDown();
+        });
 
     /// <summary>#9184: ends a headless start's retry wait when the instance is asked to shut down.</summary>
     internal CancellationToken StopRequested => _stopRequested.Token;

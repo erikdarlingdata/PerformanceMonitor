@@ -1219,6 +1219,7 @@ public sealed class DarlingWebHostService : BackgroundService
                service is registered between the builder and the pin. The helper lives with the MCP host, which
                pins its own builder with it; see DarlingMcpHostService.PinForwardedHeadersOff. */
             DarlingMcpHostService.PinForwardedHeadersOff(builder.Services);
+            DarlingHostBinding.LimitRequestDrain(builder.Services);
 
             var listenerCertificate = serverCertificate;
             builder.WebHost.ConfigureKestrel(options =>
@@ -1296,6 +1297,9 @@ public sealed class DarlingWebHostService : BackgroundService
                has to run on the BUILDER, ahead of Build() - see ConfigureResponseCompression's own doc for why
                this is a method the live-HTTP test calls too rather than a block copied into it. */
             ConfigureResponseCompression(builder.Services);
+
+            /* #12805: the tolerance the web's PerfCast read reports, as the MCP host registers it. */
+            builder.Services.AddSingleton(new PerfCastGuardrailSetting(config.PerfCast.GuardrailToleranceCpuPoints));
 
             _app = builder.Build();
             /* #4214 part 2 / round-1 review Low 3: trimmed copy, not config.Postgres itself — see the

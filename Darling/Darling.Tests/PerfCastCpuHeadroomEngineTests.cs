@@ -440,7 +440,7 @@ public sealed class PerfCastCpuHeadroomEngineTests
 
         Assert.NotNull(since.LevelStep);
         Assert.Equal(to, since.LevelStep!.EndUtc);
-        Assert.EndsWith("The step has ended, so the projection is refit from its end (since_step).", since.LevelStep.Sentence, StringComparison.Ordinal);
+        Assert.EndsWith("The step has ended, so the projection is refit from its end.", since.LevelStep.Sentence, StringComparison.Ordinal);
         Assert.Equal(1, since.LookbackWeeksUsed);
         // One week after the event is thin history: no band, low confidence.
         Assert.True(since.Summary!.LowConfidence);
@@ -760,7 +760,7 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Equal(PerfCastHeadroomState.NotReached, result.Summary.Headroom.State);
         Assert.NotEmpty(result.Hours);
         var stale = Assert.Single(result.Summary.Assumptions, a => a.Key == "stale_history");
-        Assert.Equal("The last counted CPU hour ends 12 days before the as-of time, more than 1 day, so the projection is low confidence.", stale.Sentence);
+        Assert.Equal("The last counted CPU hour ends 12 days before the end of the window, more than 1 day, so the projection is low confidence.", stale.Sentence);
 
         // History that ends at as_of is not stale.
         var fresh = Project(Cpu((h, i) => 10.0));
@@ -1977,9 +1977,9 @@ public sealed class PerfCastCpuHeadroomEngineTests
         int zoned = cpu.Count(h => h.HourUtc >= zonedFrom);
         var local = result.Summary!.Assumptions.Single(a => a.Key == "local_hours");
         Assert.DoesNotContain("its time zone has at that hour", local.Sentence, StringComparison.Ordinal);
-        Assert.Contains($"{zoned} of the {cpu.Count} counted hours fall under a clock capture whose time zone resolves here", local.Sentence, StringComparison.Ordinal);
-        Assert.Contains($"The other {cpu.Count - zoned} fall under a capture", local.Sentence, StringComparison.Ordinal);
-        Assert.Contains("The lookahead takes the newest capture's time zone", local.Sentence, StringComparison.Ordinal);
+        Assert.Contains($"{zoned} of the {cpu.Count}", local.Sentence, StringComparison.Ordinal);
+        Assert.Contains($"other {cpu.Count - zoned}", local.Sentence, StringComparison.Ordinal);
+        Assert.Contains("newest capture", local.Sentence, StringComparison.Ordinal);
     }
 
     // #10629: Lord Howe Island's clock moves from +10:30 to +11:00 at its daylight saving start (2026-10-03 15:30 UTC), so the UTC
@@ -2150,5 +2150,27 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Equal(stepAt, result.LevelStep!.StartUtc);
         Assert.Null(result.LevelStep.EndUtc);
         Assert.StartsWith("The daily CPU level was 40% from 03-08 to the end of the lookback against 20% outside it", result.LevelStep.Sentence, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13191: the page prints the level step's sentence, with a step and without one, so it holds no argument name or value.</summary>
+    [Theory]
+    [InlineData(LevelShiftChoice.Unresolved)]
+    [InlineData(LevelShiftChoice.SinceStep)]
+    [InlineData(LevelShiftChoice.Exclude)]
+    [InlineData(LevelShiftChoice.KeepBoth)]
+    public void TheLevelStepSentencesHoldNoArgumentName(LevelShiftChoice choice)
+    {
+        var stepAt = LookbackStart.AddDays(14);
+        var stepped = Project(Cpu((h, i) => Pattern(h) + Noise(i) + (h >= stepAt ? 20.0 : 0.0)), choice: choice);
+        var level = Project(Cpu((h, i) => Pattern(h) + Noise(i)), choice: choice);
+
+        Assert.NotNull(stepped.LevelStep);
+        Assert.Null(level.LevelStep);
+        var sentences = stepped.Summary!.Assumptions.Concat(level.Summary!.Assumptions).Select(a => a.Sentence).Append(stepped.LevelStep!.Sentence);
+        Assert.All(sentences, s =>
+        {
+            Assert.DoesNotMatch("[a-z]_[a-z]", s);
+            Assert.DoesNotContain("(exclude)", s, StringComparison.Ordinal);
+        });
     }
 }

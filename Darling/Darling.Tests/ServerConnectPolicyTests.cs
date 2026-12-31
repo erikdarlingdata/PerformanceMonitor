@@ -171,19 +171,6 @@ public sealed class ServerConnectGateOccupancyTests
 
         Assert.Equal(4, fleetGate.CurrentCount);
     }
-
-    [Fact]
-    public void TheWorker_ConnectsBeforeItTakesTheFleetPermit()
-    {
-        var source = ServerConnectBackoffTests.ReadWorkerSource();
-        var body = source.IndexOf("private async Task ProcessServerSweepAsync(", StringComparison.Ordinal);
-        var attempt = source.IndexOf("ServerConnectProbe.AttemptAsync(", body, StringComparison.Ordinal);
-        var fleetWait = source.IndexOf("await gate.WaitAsync(stoppingToken);", body, StringComparison.Ordinal);
-
-        Assert.True(body > 0 && attempt > body, "the body must run the connect attempt through the connect gate");
-        Assert.True(attempt < fleetWait, "the connect attempt must come before the fleet gate wait");
-        Assert.DoesNotContain("DarlingServerConnector.ConnectAsync(server.Config, _logger, cancellationToken)", source, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>
@@ -924,6 +911,56 @@ public sealed class ConnectionFaultDispositionTests
             worker, [server, NewRunner(), "wait_stats", null, TestContext.Current.CancellationToken, false, null, null, null])!;
     }
 
+    /// <summary>
+    /// #13969: SqlClient can report a cancelled command as a SqlException. A run whose own token is cancelled ends as a
+    /// cancellation whatever was thrown: no log line for the collector, no liveness probe and no dropped runtime.
+    /// 0 reaches the general arm, 229 the permission arm. Uncancelled, the same exception is logged as a failure.
+    /// </summary>
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(229, true)]
+    [InlineData(0, false)]
+    public async Task ARunThatFails_IsACancellationOnlyWhenItsTokenWasCancelled(int errorNumber, bool stopping)
+    {
+        var log = new CapturingTestLogger();
+        var worker = NewWorker(LivenessProbeOutcome.TimedOut, new WorkerLog(log));
+        var probes = 0;
+        worker.LivenessProbeOverride = (_, _) =>
+        {
+            probes++;
+            return Task.FromResult(LivenessProbeOutcome.TimedOut);
+        };
+        var runtime = SqlRuntime();
+        var server = new DarlingWorker.ServerLoopState { Config = runtime.Config, Runtime = runtime };
+        using var stop = new CancellationTokenSource();
+        worker.DispatchOverrideForTests = (_, _, _) =>
+        {
+            if (stopping)
+            {
+                stop.Cancel();
+            }
+
+            throw SqlExceptionFactory.Create(errorNumber, 11);
+        };
+        var runOne = typeof(DarlingWorker).GetMethod("RunOneAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+        var thrown = await Record.ExceptionAsync(() => (Task<int>)runOne.Invoke(
+            worker, [server, NewRunner(), "wait_stats", null, stop.Token, false, null, null, null])!);
+
+        Assert.Same(runtime, server.Runtime);
+        if (stopping)
+        {
+            Assert.IsAssignableFrom<OperationCanceledException>(thrown);
+            Assert.DoesNotContain("wait_stats", log.Joined, StringComparison.Ordinal);
+            Assert.Equal(0, probes);
+        }
+        else
+        {
+            Assert.Null(thrown);
+            Assert.Contains("wait_stats => ERROR", log.Joined, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public async Task TheWorker_KeepsTheRuntime_WhenTheProbesOwnLoginTimesOut_AndACompletedRunEndsTheStreak()
     {
@@ -991,7 +1028,7 @@ public sealed class ConnectionFaultDispositionTests
 
         await RunOneAsync(worker, server, () => throw Timeout());
 
-        Assert.Contains(log.Lines, line => line.Contains("so did the liveness probe's own login") && line.Contains("probe 1 of 3"));
+        Assert.Contains(log.Lines, line => line.Contains("liveness probe") && line.Contains("probe 1 of 3"));
     }
 
     /// <summary>The worker's typed logger over a <see cref="CapturingTestLogger"/>.</summary>

@@ -102,8 +102,8 @@ public sealed class FinOpsServerSwitchTests
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    /* The fleet-wide inventory and the on-demand index analysis grids are not part of the per-server load. */
-    private static readonly string[] NotPerServer = { "_serverInventoryFilterMgr", "_indexSummaryFilterMgr", "_indexDetailFilterMgr" };
+    /* The server inventory is fleet-wide. */
+    private static readonly string[] NotPerServer = { "_serverInventoryFilterMgr" };
 
     private static ServerConnection Server(string name) =>
         new() { Id = Guid.NewGuid().ToString(), ServerName = name, DisplayName = name, IsEnabled = true };
@@ -202,7 +202,7 @@ public sealed class FinOpsHealthBadgeNoCpuTests
 /// <summary>
 /// Storage Growth's "7d ago" and "30d ago" baselines are the snapshot NEAREST each mark, and only within one day of it. The old read
 /// took the newest snapshot at or before the mark however far before, so a database with a 20-day-old sample called it "7d ago".
-/// With no snapshot near the mark the size is null (n/a, tooltip "No sample from N days ago") and Growth % uses only a real baseline.
+/// With no snapshot near the mark the size is null (n/a, tooltip "No sample from N days before the newest") and Growth % uses only a real baseline.
 /// </summary>
 public sealed class FinOpsStorageGrowthBaselineTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
@@ -262,8 +262,8 @@ VALUES ($1, $2, $3, 'GrowthSrv', $4, 7, 1, 'ROWS', $5, $6, $7, NULL)";
         Assert.Null(row.Growth7dMb);
         Assert.Null(row.Growth30dMb);
         Assert.Null(row.GrowthPct30d);
-        Assert.Equal("No sample from 7 days ago", row.Size7dAgoNote);
-        Assert.Equal("No sample from 30 days ago", row.Size30dAgoNote);
+        Assert.Equal("No sample from 7 days before the newest", row.Size7dAgoNote);
+        Assert.Equal("No sample from 30 days before the newest", row.Size30dAgoNote);
     }
 
     [Fact]
@@ -287,6 +287,21 @@ VALUES ($1, $2, $3, 'GrowthSrv', $4, 7, 1, 'ROWS', $5, $6, $7, NULL)";
         Assert.Null(row.Size30dAgoNote);
     }
 
+    /// <summary>#13831: databases of equal growth are listed by current size, largest first.</summary>
+    [Fact]
+    public async Task DatabasesOfEqualGrowth_AreListedByCurrentSize()
+    {
+        foreach (var (database, size) in new[] { ("a_small", 10.0), ("b_large", 900.0), ("c_middle", 300.0) })
+        {
+            await SeedAsync(database, size, 30);
+            await SeedAsync(database, size, 0);
+        }
+
+        var rows = await new LocalDataService(_duckDb).GetStorageGrowthAsync(ServerId);
+
+        Assert.Equal(["b_large", "c_middle", "a_small"], rows.Select(r => r.DatabaseName).ToArray());
+    }
+
     [Fact]
     public async Task ASampleOver1DayFromTheMark_IsNotABaseline()
     {
@@ -299,6 +314,43 @@ VALUES ($1, $2, $3, 'GrowthSrv', $4, 7, 1, 'ROWS', $5, $6, $7, NULL)";
 
         Assert.Null(row.Size7dAgoMb);
         Assert.Null(row.Growth7dMb);
+    }
+
+    /// <summary>#13890: collection stopped 7.5 or 30.5 days ago and the store holds one hour. An hour is no 7-day or 30-day growth.</summary>
+    [Theory]
+    [InlineData(7.5)]
+    [InlineData(30.5)]
+    public async Task AServerThatStoppedNearAMark_HasNoGrowthOrRate_FromAnHourOfHistory(double stoppedDaysAgo)
+    {
+        await SeedAsync("stopped", 500, stoppedDaysAgo + 1 / 24d);
+        await SeedAsync("stopped", 1000, stoppedDaysAgo);
+
+        var row = await ReadAsync("stopped");
+
+        Assert.Equal(1000m, row.CurrentSizeMb);
+        Assert.Equal((null, null, null, null), (row.Growth7dMb, row.Growth30dMb, row.DailyGrowthRateMb, row.GrowthPct30d));
+        Assert.Equal((null, null), (row.Size7dAgoMb, row.Size30dAgoMb));
+    }
+
+    /// <summary>#13890: the marks count back from the newest snapshot, so a server that stopped 60 hours ago keeps its 7-day and 30-day growth.</summary>
+    [Fact]
+    public async Task AServerThatStopped60HoursAgo_KeepsItsGrowthOverExactly7And30Days()
+    {
+        for (var age = 0; age <= 40; age++)
+            await SeedAsync("stopped", 220 - 3 * age, 2.5 + age);
+
+        var row = await ReadAsync("stopped");
+
+        Assert.Equal((21m, 90m, 3m), (row.Growth7dMb, row.Growth30dMb, row.DailyGrowthRateMb));
+        Assert.Equal((199m, 130m), (row.Size7dAgoMb, row.Size30dAgoMb));
+
+        /* #13906: the hourly collection stopped, so the level names its newest snapshot. A collection every two days has not. */
+        Assert.Equal(Collected.AddDays(-2.5), row.OldSnapshotUtc);
+        var everyTwoDays = new LocalDataService(_duckDb) { CollectorFrequencyMinutes = (_, _) => 2880 };
+        Assert.Null(Assert.Single(await everyTwoDays.GetStorageGrowthAsync(ServerId)).OldSnapshotUtc);
+        Assert.Equal("1 database. Growth is counted back from the newest snapshot, collected 2026-03-04 05:06.",
+            PerformanceMonitor.Common.SizeSnapshotAge.CountLine(1, "2026-03-04 05:06"));
+        Assert.Equal("2 databases", PerformanceMonitor.Common.SizeSnapshotAge.CountLine(2, null));
     }
 
     [Fact]
@@ -332,7 +384,7 @@ VALUES ($1, $2, $3, 'GrowthSrv', $4, 7, 1, 'ROWS', $5, $6, $7, NULL)";
         Assert.Null(row.Size30dAgoMb);
         Assert.Null(row.Growth30dMb);
         Assert.Null(row.GrowthPct30d);
-        Assert.Equal("No sample from 30 days ago", row.Size30dAgoNote);
+        Assert.Equal("No sample from 30 days before the newest", row.Size30dAgoNote);
     }
 
     [Fact]

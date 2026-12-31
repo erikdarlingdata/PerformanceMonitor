@@ -50,6 +50,8 @@ const writes = [];
 let listReads = 0;
 let canEdit = true;
 let entries = [];
+/* The registry rows a scenario serves in place of the usual ones. */
+let registry = null;
 let writeReply = (req) => ({ status: 200, body: { status: "created", id: 1 } });
 const confirms = [];
 window.confirm = (m) => { confirms.push(m); return true; };
@@ -64,7 +66,7 @@ globalThis.fetch = async (url, init) => {
   }
   let body = {};
   if (u.startsWith("/api/session")) body = { can_edit: canEdit };
-  else if (u.startsWith("/api/admin/servers")) body = { servers: [{ server_id: 7, server_name: "srv-a", display_name: "Server A" }, { server_id: 9, server_name: "srv-b" }] };
+  else if (u.startsWith("/api/admin/servers")) body = { servers: registry || [{ server_id: 7, server_name: "srv-a", display_name: "Server A" }, { server_id: 9, server_name: "srv-b" }, { server_id: 11, server_name: "10.0.0.1", display_name: "Twin" }, { server_id: 12, server_name: "10.0.0.2", display_name: "Twin" }] };
   else if (u.includes("/get_known_patterns")) { listReads++; body = { entries_returned: entries.length, known_patterns: entries }; }
   return { status: 200, ok: true, text: async () => JSON.stringify(body) };
 };
@@ -97,7 +99,7 @@ try {
   const scenarios = {
     async save() {
       const main = newMain(); await page.renderKnownPatterns(main);
-      button(main, "New known pattern").fire("click");
+      button(main, "New Known Pattern").fire("click");
       out.zoneDefault = field(main, "time_zone").attrs.value;
       out.browserZone = util.browserZoneOrBlank();
       out.serverChoices = field(main, "server_id").children.map((o) => o.attrs.value + "=" + o.textContent);
@@ -122,7 +124,7 @@ try {
       const gate = new Promise((r) => (release = r));
       writeReply = async () => { await gate; return { status: 200, body: { status: "created", id: 1 } }; };
       const main = newMain(); await page.renderKnownPatterns(main);
-      button(main, "New known pattern").fire("click");
+      button(main, "New Known Pattern").fire("click");
       type(main, "note", "Nightly backup runs here.");
       const save = button(main, "Save");
       save.fire("click");
@@ -137,7 +139,7 @@ try {
       out.formClosed = !field(main, "note");
       out.rows = bodyRows(main).length;
       writeReply = () => ({ status: 400, body: { status: "invalid", error: "A known pattern needs a note: what the operator knows about it." } });
-      button(main, "New known pattern").fire("click");
+      button(main, "New Known Pattern").fire("click");
       button(main, "Save").fire("click");
       await tick();
       out.refusalShown = !!role(main, "refusal");
@@ -151,12 +153,12 @@ try {
       writeReply = async () => { await new Promise((r) => (release = r)); return { status: 200, body: { status: "created", id: 1 } }; };
       const main = newMain(); await page.renderKnownPatterns(main);
       const readsAtStart = listReads;
-      button(main, "New known pattern").fire("click");
+      button(main, "New Known Pattern").fire("click");
       type(main, "note", "First entry.");
       button(main, "Save").fire("click");
       await tick();
       button(main, "Cancel").fire("click");
-      button(main, "New known pattern").fire("click");
+      button(main, "New Known Pattern").fire("click");
       type(main, "note", "Second entry.");
       const second = field(main, "note");
       entries = [entry({ note: "First entry." })];
@@ -177,12 +179,12 @@ try {
       writeReply = async () => { await new Promise((r) => (release = r)); return { status: 400, body: { status: "invalid", error: "A known pattern needs a note: what the operator knows about it." } }; };
       const main = newMain(); await page.renderKnownPatterns(main);
       const readsAtStart = listReads;
-      button(main, "New known pattern").fire("click");
+      button(main, "New Known Pattern").fire("click");
       type(main, "metric_name", "High CPU");
       button(main, "Save").fire("click");
       await tick();
       button(main, "Cancel").fire("click");
-      button(main, "New known pattern").fire("click");
+      button(main, "New Known Pattern").fire("click");
       type(main, "note", "Second entry.");
       const second = field(main, "note");
       release();
@@ -196,7 +198,7 @@ try {
     },
     async badWindow() {
       const main = newMain(); await page.renderKnownPatterns(main);
-      button(main, "New known pattern").fire("click");
+      button(main, "New Known Pattern").fire("click");
       type(main, "note", "Known quiet.");
       type(main, "time_of_day", "02:00");
       out.refused = [];
@@ -213,7 +215,7 @@ try {
     },
     async halfTypedTime() {
       const main = newMain(); await page.renderKnownPatterns(main);
-      button(main, "New known pattern").fire("click");
+      button(main, "New Known Pattern").fire("click");
       type(main, "note", "Known quiet.");
       field(main, "time_of_day").validity = { badInput: true };
       button(main, "Save").fire("click"); await tick();
@@ -223,7 +225,7 @@ try {
     },
     async halfTypedExpiry() {
       const main = newMain(); await page.renderKnownPatterns(main);
-      button(main, "New known pattern").fire("click");
+      button(main, "New Known Pattern").fire("click");
       type(main, "note", "Known quiet.");
       field(main, "expires_at_utc").validity = { badInput: true };
       button(main, "Save").fire("click"); await tick();
@@ -241,7 +243,7 @@ try {
     },
     async anyScope() {
       const main = newMain(); await page.renderKnownPatterns(main);
-      button(main, "New known pattern").fire("click");
+      button(main, "New Known Pattern").fire("click");
       type(main, "note", "Known quiet.");
       button(main, "Save").fire("click"); await tick();
       out.body = writes[0].req;
@@ -249,7 +251,7 @@ try {
     async refusal() {
       writeReply = () => ({ status: 400, body: { status: "invalid", error: "A known pattern needs a note: what the operator knows about it." } });
       const main = newMain(); await page.renderKnownPatterns(main);
-      button(main, "New known pattern").fire("click");
+      button(main, "New Known Pattern").fire("click");
       type(main, "metric_name", "High CPU");
       button(main, "Save").fire("click"); await tick();
       out.refusal = role(main, "refusal") ? role(main, "refusal").textContent : null;
@@ -280,6 +282,23 @@ try {
       button(main, "Save").fire("click"); await tick();
       out.writes = writes.map((w) => ({ method: w.method, url: w.url, req: w.req }));
     },
+    /* #12805: the metric box suggests names and takes any text, and a cleared zone box is sent as null. */
+    async metricAndZone() {
+      const main = newMain(); await page.renderKnownPatterns(main);
+      button(main, "New Known Pattern").fire("click");
+      const listId = field(main, "metric_name").attrs.list;
+      out.choices = main.find((n) => n.tag === "datalist" && n.attrs.id === listId).flatMap((d) => d.children.map((o) => o.attrs.value));
+      type(main, "metric_name", "Custom:abc");
+      type(main, "time_of_day", "02:00");
+      type(main, "time_zone", "");
+      type(main, "note", "n");
+      entries = [entry({ time_zone: null })];
+      button(main, "Save").fire("click"); await tick();
+      button(main, "Edit").fire("click");
+      out.editZone = field(main, "time_zone").attrs.value;
+      button(main, "Save").fire("click"); await tick();
+      out.sent = writes.map((w) => ({ metric: w.req.metric_name, zone: w.req.time_zone }));
+    },
     async remove() {
       entries = [entry()];
       writeReply = () => ({ status: 200, body: { status: "deleted", id: 5 } });
@@ -290,18 +309,33 @@ try {
       out.confirmAsked = confirms.length;
       out.rowsAfter = bodyRows(main).length;
     },
+    async disabledServer() {
+      registry = [
+        { server_id: 1, server_name: "sql-a.example.com", display_name: "Sales Reporting", status: "Enabled" },
+        { server_id: 2, server_name: "sql-b.example.com", display_name: "Sales Reporting", status: "Disabled" },
+        { server_id: 3, server_name: "sql-c.example.com", display_name: "Billing", status: "Enabled" },
+      ];
+      const main = newMain(); await page.renderKnownPatterns(main);
+      button(main, "New Known Pattern").fire("click");
+      const box = field(main, "server_id");
+      const textOf = (value) => box.children.find((o) => o.attrs.value === value).textContent;
+      out.texts = ["1", "2", "3"].map(textOf);
+      out.openTitleIsPick = box.attrs.title === textOf("");
+      type(main, "server_id", "2");
+      out.changedTitleIsPick = box.attrs.title === textOf("2");
+    },
     async readOnly() {
       canEdit = false;
       entries = [entry()];
       const main = newMain(); await page.renderKnownPatterns(main);
-      out.newButton = !!button(main, "New known pattern");
+      out.newButton = !!button(main, "New Known Pattern");
       out.editButton = !!button(main, "Edit");
       out.deleteButton = !!button(main, "Delete");
       out.rows = bodyRows(main).length;
     },
     async counter() {
       const main = newMain(); await page.renderKnownPatterns(main);
-      button(main, "New known pattern").fire("click");
+      button(main, "New Known Pattern").fire("click");
       type(main, "note", "x".repeat(501));
       out.over = role(main, "note-counter").textContent;
       out.overClass = role(main, "note-counter").className;
@@ -309,9 +343,9 @@ try {
       out.under = role(main, "note-counter").textContent;
     },
     async pure() {
-      out.timeOnlyZone = page.formToBody({ time_of_day: "02:00", time_zone: "", note: "n" }, "Europe/Paris");
-      out.noTimeNoZone = page.formToBody({ time_zone: "Europe/Paris", window_minutes: "30", note: "n" }, "Europe/Paris");
-      out.negativeServer = page.formToBody({ server_id: "-1714925380", note: "n" }, "UTC");
+      out.timeOnlyZone = page.formToBody({ time_of_day: "02:00", time_zone: "", note: "n" });
+      out.noTimeNoZone = page.formToBody({ time_zone: "Europe/Paris", window_minutes: "30", note: "n" });
+      out.negativeServer = page.formToBody({ server_id: "-1714925380", note: "n" });
       out.interpret400 = page.interpretWrite(400, { status: "invalid", error: "The refusal." });
       out.interpret404 = page.interpretWrite(404, { status: "not_found" }).kind;
       out.interpret403 = page.interpretWrite(403, {}).kind;

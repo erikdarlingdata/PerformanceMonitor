@@ -830,7 +830,7 @@ public sealed class ServerEpochTests
             WaitStatsCollector.Instance.StateKeys);
         /* #8884: cpu_utilization also keeps the memory dump stamp and the one a rise replaced. */
         Assert.Equal(
-            new[] { ServerEpoch.IdentityStateKey, ServerEpoch.IdentityPreviousStateKey, InstanceEvents.MemoryDumpsStateKey, InstanceEvents.MemoryDumpsPreviousStateKey },
+            new[] { ServerEpoch.IdentityStateKey, ServerEpoch.IdentityPreviousStateKey, InstanceEvents.MemoryDumpsStateKey, InstanceEvents.MemoryDumpsPreviousStateKey, CpuUtilizationCollector.RingPositionStateKey },
             CpuUtilizationCollector.Instance.StateKeys);
         Assert.Equal(
             new[] { ServerEpoch.StatementsStateKey, ServerEpoch.StatementsPreviousStateKey, ServerEpoch.StatementsDeallocStateKey },

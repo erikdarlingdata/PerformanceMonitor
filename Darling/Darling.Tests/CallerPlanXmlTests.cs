@@ -189,6 +189,8 @@ public sealed class CallerPlanXmlTests
     [Fact]
     public void EveryRealFixturePlan_IsNotRefused_AndStillParsesAndAnalyzes()
     {
+        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212). */
+        using var still = SensitiveStatements.UseReadClock(static () => TimeSpan.Zero);
         var files = FixtureFiles();
         Assert.NotEmpty(files);
 
@@ -223,6 +225,8 @@ public sealed class CallerPlanXmlTests
     [Fact]
     public void AnalyzePlanXml_AtTheLimit_IsNotRefused()
     {
+        /* The filter's time limit is measured on a clock that stands still, so a busy machine cannot run it out (#13212). */
+        using var still = SensitiveStatements.UseReadClock(static () => TimeSpan.Zero);
         var result = DarlingMcpPlanTools.AnalyzePlanXml(ElementWithAttributes(CallerPlanXml.MaxAttributesPerElement));
 
         using var doc = JsonDocument.Parse(result);

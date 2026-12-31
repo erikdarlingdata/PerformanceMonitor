@@ -15,7 +15,7 @@ The coordinator fills these per wave, in every brief:
 
 ## At dispatch
 
-- Dispatch each lane as a `lane` agent (Claude Code: `subagent_type: "lane"`) where the harness defines that type. It runs on the default tier (Sonnet) in its own worktree, with the skill loaded and a context watchdog attached. Where that type does not exist, use a general agent on the default tier with worktree isolation (Claude Code: `isolation: "worktree"`). Put the orders in its brief.
+- Dispatch each lane as a `lane` agent (Claude Code: `subagent_type: "lane"`) where the harness defines that type. It runs on the default tier, the model and effort that the user's guardrails name for normal work, in its own worktree, with the skill loaded and a context watchdog attached. Where that type does not exist, use a general agent on the default tier with worktree isolation (Claude Code: `isolation: "worktree"`). Put the orders in its brief.
 - A lane that fixes review findings also runs on the default tier. The top tier reviews, and the default tier fixes what the review found.
 - Give each lane its own rig port.
 - Isolated worktrees live under `.claude/worktrees/` inside the repo, so a repo-scanning test must not exclude that path.

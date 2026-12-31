@@ -120,6 +120,13 @@ function axesOf(host) {
 
 const out = {};
 
+/* The right axis' numbers and unit take the second line's colour through `style`, which the stylesheet's axis fill does not override. */
+{
+  const host = charts.renderLineChart({ xKey: "t", points: rows([1, 2, 3, 4]), series: [{ key: "a", label: "A", color: "#f00" }], series2: { key: "a", label: "B", color: "#0000ff", unit: "MB" } });
+  const second = find(host, (n) => n.tag === "text" && n.attrs.style === "fill:#0000ff");
+  out.rightColoured = { numbers: second.filter((n) => !cls(n).includes("axis-unit")).length, captions: second.filter((n) => cls(n).includes("axis-unit")).map((n) => n.textContent) };
+}
+
 /* The three charts the issue names: tiny values on a millisecond, a rate and a percent axis. */
 const small = rows([0.1, 0.4, 0.2, 0.9, 0.3, 0.6, 0.05]);
 const ms = (v, o) => util.applyFormat("ms", v, o);
@@ -218,6 +225,28 @@ const composedAxes = (panel, values, values2) => {
 };
 const composedPlain = composedAxes({ viz: "line", unit: "mb", measure: "memory" }, [42000, 51000, 60000, 58000]);
 const composedOverlay = composedAxes({ viz: "line", unit: "mb", measure: "memory", overlay: { measure: "other", unit: "mb" } }, [42000, 51000, 60000, 58000], [10000, 20000, 30000, 24000]);
+/* #13995: a composed pie, drawn from n rows of value 10 under a Top N. What it writes in the center, on each slice and in the legend. */
+const composedPie = (n, topN, additive) => {
+  const holder = new FakeNode("div");
+  const rows = Array.from({ length: n }, (_, i) => ({ wait_type: "w" + i, value: 10 }));
+  compose.renderComposedResult({ sql: "", rows, additive }, { viz: "pie", measure: "m", topN, groupBy: ["wait_type"] })
+    .filter(Boolean).forEach((node) => holder.appendChild(node));
+  const texts = (name) => find(holder, (node) => cls(node).split(" ").includes(name)).map((node) => node.textContent);
+  return {
+    total: texts("pie-center"),
+    label: texts("pie-center-label"),
+    slices: find(holder, (node) => node.tag === "title").map((node) => node.textContent),
+    legend: texts("leg-val"),
+    note: texts("chart-note"),
+  };
+};
+out.pie = {
+  full: composedPie(4, 4),
+  short: composedPie(2, 4),
+  fewAverages: composedPie(2, 4, false),
+  pooled: composedPie(12, 20),
+  averages: composedPie(12, 12, false),
+};
 const mbPanel = (values) => {
   const holder = new FakeNode("div");
   holder.appendChild(panels.VIZ.line({ trend: rows(values) }, { rowsKey: "trend", xKey: "t", series: [{ key: "a", label: "A" }], format: "mb" }));
@@ -253,6 +282,7 @@ out.byteAxis = {
   mbExpected: ["0 MB", MBw(20), MBw(40), MBw(60)],
   small: sizePanel([120, 340, 500, 410], "bytes").leftLabels,
   cell: [0, 900, 1536, 2 * 1024 * 1024, 3 * 1024 * 1024 * 1024].map((v) => util.fmtBytes(v)),
+  terabytes: util.fmtBytes(1.75 * 1024 ** 4),
   mapIndex: [900, 2048].map(util.fmtBytes),
 };
 out.memoryAxis = {

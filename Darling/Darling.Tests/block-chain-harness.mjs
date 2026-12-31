@@ -58,6 +58,7 @@ const pgAnswer = (over = {}) => ({
   roots: [
     pgNode(100, { query: "SELECT '" + HOSTILE + "'" }, [pgNode(101, {}, [pgNode(102)])]),
     { ...pgNode(300, { state: null, query: null }), kind: "cycle", backend_id: null, members: [pgNode(300), pgNode(301)], children: [pgNode(310)] },
+    pgNode(0, { state: "prepared transaction", backend_id: null, query: null }),
   ],
   ...over,
 });
@@ -77,7 +78,7 @@ try {
 
   const tick = () => new Promise((r) => setTimeout(r, 30));
   const walk = (n, acc = []) => { acc.push(n); n.children.forEach((c) => walk(c, acc)); return acc; };
-  const row = { event_time: "2026-01-01T12:00:00.0000000", blocked_spid: 58, blocked_ecid: 0, blocking_spid: 55 };
+  const row = { event_time: "2026-01-01T12:00:00.0000000", blocked_spid: 58, blocked_ecid: 0, blocking_spid: 55, database_name: "SalesDb" };
   const button = (cell) => cell.all("button")[0];
   /* The tree as the DOM holds it: each li's title and the titles of the li's directly under it. */
   const shape = (cell) => walk(cell).filter((n) => n.tag === "li").map((li) => ({

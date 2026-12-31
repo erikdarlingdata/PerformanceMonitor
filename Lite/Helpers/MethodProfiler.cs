@@ -203,6 +203,9 @@ public sealed class MethodTimingContext : IDisposable
 
     public double ElapsedMs => _stopwatch.Elapsed.TotalMilliseconds;
 
+    /// <summary>A store read passes this to its connection open, and the entry then names the lock wait apart from the work (#14022).</summary>
+    internal ReadPhaseTimer Phases { get; } = new();
+
     private bool _cancelled;
 
     /// <summary>
@@ -235,9 +238,11 @@ public sealed class MethodTimingContext : IDisposable
             return;
         }
 
+        var elapsedMs = _stopwatch.Elapsed.TotalMilliseconds;
         MethodProfiler.LogSlowMethod(
-            _startTime, DateTime.Now, _stopwatch.Elapsed.TotalMilliseconds,
-            _context, _memberName, _filePath, _lineNumber);
+            _startTime, DateTime.Now, elapsedMs,
+            Phases.HasPhases ? $"{_context} ({Phases.DescribeAgainstElapsed(elapsedMs)})" : _context,
+            _memberName, _filePath, _lineNumber);
 
         GC.SuppressFinalize(this);
     }

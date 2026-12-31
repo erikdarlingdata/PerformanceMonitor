@@ -34,8 +34,7 @@ namespace Darling.Tests;
 ///
 /// <para><b>What is pinned, and why each.</b> The scorer admits a fact on the fleet-measured busy floor and lands it
 /// in a CONTEXT band (half to all of <c>BadActorContextBand</c>, linear in share — under the story line, in share
-/// order) stamping <c>share_band</c> and <c>threshold_lineage = 0</c>; the floor exit stamps 1 (the rule
-/// <c>PgTargetThresholdLineageTests</c> / <c>PgTargetMeasuredLineageTests</c> enforce on the source, this pins the
+/// order) stamping <c>share_band</c> and <c>threshold_lineage = 0</c>; the floor exit stamps 1 (this pins the
 /// behaviour). The FOUR grading cases of the ruling are exercised through the real gate arithmetic and the real
 /// scorer: a 0.60 statement whose own normal is 0.58 ± 0.03 grades LOW (no anomaly; context); the same 0.60 against
 /// 0.10 ± 0.02 grades HIGH through the anomaly (the shared deviation ramp) and lifts its card; an untrustworthy own

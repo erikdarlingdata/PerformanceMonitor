@@ -96,6 +96,20 @@ public sealed class DarlingMcpQueryTagRuleToolsLiveTests
 
     private static string Refusal(string json) => (string)Parse(json)["refusal"]!;
 
+    /// <summary>#13742: after a timeout the caller is told to try again, and only to narrow what the call left wide.</summary>
+    [Theory]
+    [InlineData(7, 24, false, true)]
+    [InlineData(null, 24, true, true)]
+    [InlineData(7, 7, false, false)]
+    public void AfterATimeout_OnlyTheArgumentsLeftWideAreNamed(int? serverId, int windowHours, bool namesServer, bool namesWindow)
+    {
+        var advice = DarlingMcpQueryTagRuleTools.AfterTimeout(serverId, windowHours, 7);
+
+        Assert.Equal(namesServer, advice.Contains("server_id", StringComparison.Ordinal));
+        Assert.Equal(namesWindow, advice.Contains("window_hours", StringComparison.Ordinal));
+        Assert.Contains("again", advice, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void WithWritesOff_TheThreeRuleWritesAreNotServed_AndTheTwoReadsAre()
     {

@@ -488,9 +488,10 @@ public sealed class CollectorEngineCapabilityMovingGateTests
             .Select(c => c.Name)
             .ToArray();
         /* #12099: pg_standby_stats is the second argued gap, after pg_disk_usage. An Aurora reader reports pg_is_in_recovery() = true but reads shared storage and has no WAL receiver, replay pause or recovery conflicts of its own, so the collector would store a row of NULLs every minute on every reader. The read says so with the engine as the reason. */
+        /* #12875: the two Patroni collectors read a self-hosted server's Patroni, and Aurora runs none. */
         /* #12551: pg_kernel_stats and pg_predicate_stats read an extension Aurora does not offer. */
         Assert.Equal(
-            new[] { "pg_disk_usage", "pg_host_stats", "pg_kernel_stats", "pg_predicate_stats", "pg_standby_stats" },
+            new[] { "pg_disk_usage", "pg_host_stats", "pg_kernel_stats", "pg_patroni_cluster", "pg_patroni_history", "pg_predicate_stats", "pg_standby_stats" },
             auroraGaps.Order(StringComparer.Ordinal));
 
         /* Stock PostgreSQL is where the Aurora-only surfaces become a real gap (#2532), so the two tokens
@@ -550,7 +551,7 @@ public sealed class CollectorEngineCapabilityMovingGateTests
             "aurora-01", CollectorEngineCapability.UnknownEngineEdition, MonitoredEngineKind.AuroraPostgres, "wait_stats", awsRdsKind: AwsRdsKind.None);
 
         Assert.NotNull(dialect);
-        Assert.Contains("aurora-01 runs Aurora PostgreSQL.", dialect, StringComparison.Ordinal);
+        Assert.Contains("aurora-01 runs Aurora PostgreSQL,", dialect, StringComparison.Ordinal);
         Assert.Contains("is written for SQL Server", dialect, StringComparison.Ordinal);
         Assert.Contains("and never runs against another engine", dialect, StringComparison.Ordinal);
 
@@ -558,7 +559,7 @@ public sealed class CollectorEngineCapabilityMovingGateTests
             "pg-01", CollectorEngineCapability.UnknownEngineEdition, MonitoredEngineKind.Postgres, "pg_wait_stats", awsRdsKind: AwsRdsKind.None);
 
         Assert.NotNull(ownGate);
-        Assert.Contains("pg-01 runs PostgreSQL.", ownGate, StringComparison.Ordinal);
+        Assert.Contains("pg-01 runs PostgreSQL,", ownGate, StringComparison.Ordinal);
         Assert.Contains("does not run on this engine", ownGate, StringComparison.Ordinal);
         Assert.Contains("the aurora_stat_system_waits() cumulative wait counters", ownGate, StringComparison.Ordinal);
         Assert.Contains("and never will.", ownGate, StringComparison.Ordinal);
@@ -618,7 +619,7 @@ public sealed class CollectorEngineCapabilityMovingGateTests
         var mirrored = CollectorEngineCapability.NotCollectedMessage(
             "box-01", 3, MonitoredEngineKind.SqlServer, "pg_wait_stats", awsRdsKind: AwsRdsKind.None);
         Assert.NotNull(mirrored);
-        Assert.Contains("box-01 runs SQL Server.", mirrored, StringComparison.Ordinal);
+        Assert.Contains("box-01 runs SQL Server,", mirrored, StringComparison.Ordinal);
         Assert.Contains("is written for PostgreSQL", mirrored, StringComparison.Ordinal);
 
         /* A SQL Server read about a SQL Server target whose collector runs everywhere: untouched. */

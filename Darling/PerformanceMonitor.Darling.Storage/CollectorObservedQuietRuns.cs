@@ -80,12 +80,22 @@ CROSS JOIN LATERAL
         int commandTimeoutSeconds,
         CancellationToken cancellationToken)
     {
-        var results = new Dictionary<(int ServerId, string CollectorName), ObservedQuietGaps>();
         if (requests.Count == 0)
         {
-            return results;
+            return new Dictionary<(int ServerId, string CollectorName), ObservedQuietGaps>();
         }
 
+        await using var batch = dataSource.CreateBatch();
+        batch.Timeout = commandTimeoutSeconds;
+        batch.BatchCommands.Add(CreateBatchCommand(requests, windowStart));
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        return await ReadRowsAsync(reader, cancellationToken);
+    }
+
+    /// <summary><see cref="FleetRunsSql"/> with <paramref name="requests"/> bound, for a batch.</summary>
+    internal static NpgsqlBatchCommand CreateBatchCommand(
+        IReadOnlyList<(int ServerId, string CollectorName, DateTime? BreakTime)> requests, DateTime windowStart)
+    {
         var serverIds = new int[requests.Count];
         var collectors = new string[requests.Count];
         var breaks = new DateTime?[requests.Count];
@@ -98,8 +108,7 @@ CROSS JOIN LATERAL
                 : null;
         }
 
-        await using var command = dataSource.CreateCommand(FleetRunsSql);
-        command.CommandTimeout = commandTimeoutSeconds;
+        var command = new NpgsqlBatchCommand(FleetRunsSql);
         command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = serverIds });
         command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = collectors });
         command.Parameters.Add(new NpgsqlParameter<DateTime?[]> { TypedValue = breaks });
@@ -108,7 +117,14 @@ CROSS JOIN LATERAL
             TypedValue = DateTime.SpecifyKind(windowStart, DateTimeKind.Unspecified)
         });
         command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = ObservedQuietGaps.GapFloorMinutes });
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return command;
+    }
+
+    /// <summary>The runs and gaps of each request, from the reader's current result.</summary>
+    internal static async Task<Dictionary<(int ServerId, string CollectorName), ObservedQuietGaps>> ReadRowsAsync(
+        NpgsqlDataReader reader, CancellationToken cancellationToken)
+    {
+        var results = new Dictionary<(int ServerId, string CollectorName), ObservedQuietGaps>();
         while (await reader.ReadAsync(cancellationToken))
         {
             results[(reader.GetInt32(0), reader.GetString(1))] = new ObservedQuietGaps(

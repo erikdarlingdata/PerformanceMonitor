@@ -103,7 +103,7 @@ public sealed class DarlingMcpHealthParserToolsSurfaceAndSqlTests
         /* Windows on event_time (the XE @timestamp — the event's real time), NOT collection_time, on the
            category's own event_type ($4), newest first — the viewer's choice. */
         Assert.Contains("event_time <= $3", sql, StringComparison.Ordinal);
-        Assert.Contains("event_type = $4", sql, StringComparison.Ordinal);
+        Assert.Contains("event_type = ANY($4)", sql, StringComparison.Ordinal);
         Assert.Contains("ORDER BY event_time DESC", sql, StringComparison.Ordinal);
     }
 
@@ -135,7 +135,7 @@ public sealed class DarlingMcpHealthParserToolsSurfaceAndSqlTests
         Assert.Contains("SELECT MAX(collection_time)", ofType, StringComparison.Ordinal);
         Assert.Contains("FROM v_system_health_events", ofType, StringComparison.Ordinal);
         Assert.Contains("WHERE server_id = $1", ofType, StringComparison.Ordinal);
-        Assert.Contains("event_type = $2", ofType, StringComparison.Ordinal);
+        Assert.Contains("event_type = ANY($2)", ofType, StringComparison.Ordinal);
         Assert.Contains("event_xml IS NOT NULL", ofType, StringComparison.Ordinal);
         Assert.DoesNotContain("event_time", ofType, StringComparison.Ordinal);
         Assert.DoesNotContain("collection_log", ofType, StringComparison.Ordinal);

@@ -21,11 +21,8 @@
  *     mode-aware Server/Local/UTC zone (ViewerTimeHelper.CurrentDisplayZone) only draws the tick labels and
  *     the crosshair label (Server mode uses the collected server time zone or
  *     server_properties.utc_offset_minutes, matching Lite's per-server ServerTimeHelper shift).
- *     The CPU lane's sample_time is the monitored server's LOCAL wall clock, so GetCpuUtilizationAsync
- *     de-skews it to naive UTC in SQL before it is plotted too (#1262: per-batch offset =
- *     round(MAX(sample_time) over the batch - collection_time) to 15 min, recovered from the batch — a
- *     data correction independent of the display mode). The CPU lane therefore aligns with the
- *     collection_time lanes on any server timezone; a UTC server is unchanged.
+ *     The CPU lane plots the UTC time each sample was measured, which GetCpuUtilizationAsync works out in SQL
+ *     (CpuSampleTimeSql), so it aligns with the collection_time lanes whatever the server's clock and zone.
  * Deliberately dropped for v1 (noted in the PR): Lite's comparison-range ghost-line overlay (the whole
  * comparisonRange block, AddGhostLine, ComparisonLabel). The "Show Active Queries at This Time"
  * drill-down event is wired by the host ServerTab — ViewerServerTab.xaml.cs subscribes
@@ -66,6 +63,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
            the viewport is shorter, instead of clipping the last lane under the window with no scrollbar. */
         LanesGrid.MinHeight = LanesGrid.RowDefinitions.Sum(r => r.MinHeight);
         BackCaptions();
+        ColorSeriesNames();
         /* No Unloaded → Dispose() handler: WPF fires Unloaded for transient
            reasons (tab virtualization, layout rebuilds) and Dispose() clears
            the crosshair manager's lane list, permanently breaking the crosshair
@@ -413,6 +411,8 @@ public partial class CorrelatedTimelineLanesControl : UserControl
         foreach (var (chart, sides) in emptyLanes)
         {
             var sentence = await _dataService!.EmptyLaneSentenceAsync(server, _serverId, startUtc, endUtc, ViewerServerTab.BannerTime, sides);
+            if (sentence is null && chart == BlockingChart && !cancel.IsCancellationRequested)
+                sentence = await _dataService!.BlockingLaneLossSentenceAsync(_serverId, EmptySentence(chart), startUtc, endUtc, ViewerServerTab.BannerTime);
             if (cancel.IsCancellationRequested)
                 return 0;
             ShowUnwatchedLane(chart, sentence);
@@ -749,7 +749,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     /// <summary>The sentence an empty lane shows, the one the other charts use.</summary>
     private string EmptySentence(ScottPlot.WPF.WpfPlot chart) => $"No {LaneName(chart)} data in this window";
 
-    /// <summary>The empty lanes whose range was not watched, with the whole sentence each one shows (#13021).</summary>
+    /// <summary>The empty lanes whose range was not watched or lost events, with the whole sentence each one shows (#13021).</summary>
     private readonly Dictionary<ScottPlot.WPF.WpfPlot, (ScottPlot.Plottables.Annotation Note, string Sentence)> _unwatchedLanes = [];
 
     /// <summary>Puts <paramref name="unwatched"/> in place of the lane's empty sentence. Null keeps the empty sentence (#13021).</summary>
@@ -759,7 +759,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             return;
 
         note.LabelFontSize = UnwatchedFontSize;
-        _unwatchedLanes[chart] = (note, unwatched);
+        _unwatchedLanes[chart] = (note, CollectorWords.InWords(unwatched));
         WrapUnwatchedLane(chart);
     }
 
@@ -877,6 +877,23 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             caption.Background = brush;
             caption.Padding = new Thickness(4, 0, 4, 0);
         }
+    }
+
+    /// <summary>#12805: a two-series lane has no legend, so each name in its caption takes its series' own color.</summary>
+    private void ColorSeriesNames()
+    {
+        CpuCaptionSql.Foreground = SeriesBrush("SqlCpu");
+        CpuCaptionTotal.Foreground = SeriesBrush("TotalCpu");
+        BlockingCaptionBlocking.Foreground = SeriesBrush("Blocking");
+        BlockingCaptionDeadlocks.Foreground = SeriesBrush("Deadlocks");
+    }
+
+    private static System.Windows.Media.SolidColorBrush SeriesBrush(string series)
+    {
+        var c = ScottPlot.Color.FromHex(ChartPalette.SeriesColor(series));
+        var brush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(c.R, c.G, c.B));
+        brush.Freeze();
+        return brush;
     }
 
     /// <summary>#8162: the height a lane that shows no X labels keeps under its plot: its tick marks.</summary>

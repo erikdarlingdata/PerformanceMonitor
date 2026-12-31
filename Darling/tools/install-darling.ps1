@@ -2726,6 +2726,16 @@ if ($AddOperator) {
 }
 
 # -- 4. Create or upgrade the service -------------------------------------------------------------
+# Runs sc.exe with one command line, handed over verbatim, and returns its exit code. Process.Start keeps the handle of the process,
+# where the one from Start-Process -PassThru can have no exit code when sc.exe ends at once (#13690). Kept byte-identical in
+# install-darling.ps1 and upgrade-darling.ps1.
+function Invoke-ScLine([string]$argLine) {
+    $info = New-Object System.Diagnostics.ProcessStartInfo("$env:SystemRoot\System32\sc.exe", $argLine)
+    $info.UseShellExecute = $false
+    $process = [System.Diagnostics.Process]::Start($info)
+    try { $process.WaitForExit(); return $process.ExitCode } finally { $process.Dispose() }
+}
+
 # $existing was resolved back at 1b, which needs to know fresh-versus-upgrade before it decides whether a
 # bad install location is a refusal or a question. Nothing between there and here creates or removes the
 # service, so it is the same answer.
@@ -2733,22 +2743,22 @@ if ($AddOperator) {
 # parses its command line, which is why "`"$serviceExe`"" registered the path bare, so the value has to go in as
 # "\"path\"" (the outer pair is stripped, the \" pair is kept). How PowerShell turns a quoted native argument into a
 # command line differs between Windows PowerShell 5.1 and PowerShell 7.x (and by $PSNativeCommandArgumentPassing), so
-# the command line is handed over verbatim as ONE string through Start-Process, which behaves the same in all of them.
+# the command line is handed over verbatim as ONE string, which behaves the same in all of them.
 function Invoke-ScWithQuotedBinPath([string]$verb, [string]$restOfLine) {
     $argLine = "$verb `"$serviceName`" binPath= `"\`"$serviceExe\`"`" $restOfLine".TrimEnd()
-    $p = Start-Process -FilePath "$env:SystemRoot\System32\sc.exe" -ArgumentList $argLine -Wait -PassThru -NoNewWindow
-    return $p.ExitCode
+    return Invoke-ScLine $argLine
 }
 
 # #11703: the service stops the managed PostgreSQL store when Windows sends it SERVICE_CONTROL_PRESHUTDOWN, which arrives before
 # Windows signals the store's hidden console (a PostgreSQL 18 shutdown checkpoint under live writers is the PANIC and the crash
 # recovery on the next start). SCM waits at most the service's preshutdown timeout for it to report STOPPED, and the default is
-# 10 seconds since Windows 10 1703 (3 minutes before that), which the worker's stop (its drains and flushes, up to 50 seconds,
-# and the store's pg_ctl stop, up to 90) can outlast. 155 seconds is the service's host shutdown timeout of 140 seconds
+# 10 seconds since Windows 10 1703 (3 minutes before that), which the service's stop (its web, MCP, metrics and Slack hosts, up to
+# 40 seconds, the worker's drains and flushes, up to 50, and the store's pg_ctl stop, up to 210) can outlast. 315 seconds is the
+# service's host shutdown timeout of 300 seconds
 # (DarlingWindowsServiceLifetime.ServiceShutdownTimeout, set only for a service) plus 15 for the process to exit. Keep it equal to
 # DarlingWindowsServiceLifetime.PreshutdownTimeout, upgrade-darling.ps1 and docs/darling/install.md. ChangeServiceConfig2 reaches SCM
 # at once, where a direct write of the PreshutdownTimeout registry value is read only at the next boot, and sc.exe has no switch for it.
-$preshutdownTimeoutMilliseconds = 155000
+$preshutdownTimeoutMilliseconds = 315000
 function Set-DarlingPreshutdownTimeout([string]$name, [int]$milliseconds) {
     if (-not ('DarlingScmPreshutdown' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -2852,8 +2862,8 @@ if ($MsiPhase) {
 elseif ($existing) {
     Write-Host "Service already exists - upgrading its binPath in place (config, store data, and credentials untouched)."
     if ($existing.Status -ne 'Stopped') {
-        Stop-Service -Name $serviceName -Force
-        (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
+        Stop-Service -Name $serviceName -Force -NoWait
+        (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromMinutes(6))
     }
 
     $scExit = Invoke-ScWithQuotedBinPath 'config' ''
@@ -3826,7 +3836,7 @@ function Wait-DarlingServiceReady([string]$serviceName, [string]$logDirectory, [
         $verdict = Get-DarlingStartupVerdict $entries
         foreach ($step in @(
                 @{ Pattern = '^Loaded configuration from'; Text = 'darling.json read' },
-                @{ Pattern = '^Postgres store ready'; Text = 'store created and migrated' })) {
+                @{ Pattern = '^Postgres store ready'; Text = 'store ready and migrated' })) {
             if (-not $reported.ContainsKey($step.Text) -and @($entries | Where-Object { $_.Text -match $step.Pattern }).Count -gt 0) {
                 $reported[$step.Text] = $true
                 Write-Host ("  [{0,3}s] {1}" -f $elapsed, $step.Text)
@@ -3897,12 +3907,12 @@ else {
     Start-Service -Name $serviceName
     (Get-Service -Name $serviceName).WaitForStatus('Running', [TimeSpan]::FromSeconds(60))
 }
-Write-Host "Service is Running. Its first start unpacks the bundled Postgres, runs initdb (up to 3 minutes), migrates the store and starts collection." -ForegroundColor Green
+Write-Host "Service is Running. Its first start unpacks the bundled Postgres, creates the store if there is none yet (up to 3 minutes), migrates it and starts collection." -ForegroundColor Green
 Write-Host "Waiting for it to be ready (up to $([int]($readyTimeoutSeconds / 60)) minutes). It has not hung; do not stop it..." -ForegroundColor Cyan
 $ready = Wait-DarlingServiceReady $serviceName $serviceLogDirectory $startedAt $readyTimeoutSeconds
 $startupProblem = $null
 if ($ready.State -eq 'Ready') {
-    Write-Host "Service is ready: the store is created and collection has started ($($ready.Seconds) seconds)." -ForegroundColor Green
+    Write-Host "Service is ready: the store is up and collection has started ($($ready.Seconds) seconds)." -ForegroundColor Green
 }
 else {
     $startupProblem = switch ($ready.State) {

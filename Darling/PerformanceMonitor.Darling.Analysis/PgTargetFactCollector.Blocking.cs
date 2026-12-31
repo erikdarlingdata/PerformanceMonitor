@@ -14,6 +14,8 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Analysis;
@@ -75,6 +77,7 @@ AND   c.collection_time = (
           AND   collection_time >= $3
           AND   collection_time <= $2)
 AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+AND   coalesce(c.source, '') NOT IN ('user', 'database', 'database user')
 /* V138 (#3691): server-wide rows only. pg_server_config now also holds the per-database and per-role
    overrides, which repeat a setting's NAME under a different scope; this read is keyed on the name, so an
    override row would shadow the server-wide value. The inner MAX(collection_time) is per SERVER and needs
@@ -187,7 +190,11 @@ top_fingerprint AS (
     LIMIT 1
 ),
 looked AS (
-    SELECT COUNT(*) AS log_captures
+    SELECT
+        COUNT(*)                                                                             AS log_captures,
+        MAX(collection_time)                                                                 AS last_log_read_at,
+        MAX(collection_time) FILTER (WHERE error_message LIKE ANY ($4::TEXT[]))              AS last_lost_lines_at,
+        MAX(collection_time) FILTER (WHERE error_message LIKE ANY ($5::TEXT[]))              AS last_behind_at
     FROM collection_log
     WHERE server_id = $1
     AND   collection_time >= $2
@@ -207,9 +214,23 @@ SELECT
     (SELECT waits FROM top_relation)                AS top_relation_waits,
     (SELECT statement_fingerprint FROM top_fingerprint) AS top_fingerprint,
     (SELECT waits FROM top_fingerprint)             AS top_fingerprint_waits,
-    l.log_captures
+    l.log_captures,
+    l.last_log_read_at,
+    l.last_lost_lines_at,
+    l.last_behind_at
 FROM shape AS s
 CROSS JOIN looked AS l";
+
+    /// <summary><c>$4</c> of <see cref="PgTargetLockWaitEventsSql"/>: LIKE patterns for the notes of a successful log read that left lines out for good.</summary>
+    public static string[] LostLogLinesPatterns { get; } =
+        [.. PgServerLogTail.LostLinesNotes.Select(ContainsPattern)];
+
+    /// <summary><c>$5</c> of <see cref="PgTargetLockWaitEventsSql"/>: LIKE patterns for the notes of a run that did not reach the end of the log. The next read goes on from there.</summary>
+    public static string[] LogReadBehindPatterns { get; } =
+        [ContainsPattern(PgServerLogTail.GoogleLogBehindNoteWords), ContainsPattern(CollectorHealthClassifier.DidNotLookNoteWords)];
+
+    private static string ContainsPattern(string words) =>
+        "%" + words.Replace(@"\", @"\\", StringComparison.Ordinal).Replace("%", @"\%", StringComparison.Ordinal).Replace("_", @"\_", StringComparison.Ordinal) + "%";
 
     /// <summary>
     /// Long-running <c>active</c> statements on client backends at or over <c>$4</c> ms, grouped by runner, longest first.
@@ -295,8 +316,8 @@ LIMIT 25";
             var windowEnd = AsNaive(context.TimeRangeEnd);
 
             var settings = await ReadBlockingSettingsAsync(connection, context);
-            var chainEmitted = await ReadBlockingChainAsync(connection, context, facts, settings, windowEnd);
-            await ReadLockWaitEventsAsync(connection, context, facts, settings, windowEnd, chainEmitted);
+            var lastBlockingAt = await ReadBlockingChainAsync(connection, context, facts, settings, windowEnd);
+            await ReadLockWaitEventsAsync(connection, context, facts, settings, windowEnd, lastBlockingAt);
             await ReadLongRunningQueryAsync(connection, context, facts, windowEnd);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
@@ -493,7 +514,7 @@ LIMIT 25";
     /// <see cref="PgTargetScorer.BlockingMaxBlockedQueryMsKey"/> grades. <c>captures_total</c> keeps sampled captures from reading
     /// as events. No edge gives no fact.
     /// </summary>
-    private async Task<bool> ReadBlockingChainAsync(
+    private async Task<DateTime?> ReadBlockingChainAsync(
         NpgsqlConnection connection, AnalysisContext context, List<Fact> facts, PgBlockingSettings settings, DateTime windowEnd)
     {
         var captures = new List<PgBlockingCapture>();
@@ -534,7 +555,7 @@ LIMIT 25";
         }
 
         if (captures.Count == 0)
-            return false;
+            return null;
 
         /* The denominator, by alias to the reader get_pg_blocking uses. */
         long capturesTotal = 0, capturesWithBlockingLogged = 0;
@@ -591,7 +612,7 @@ LIMIT 25";
             _logger?.LogDebug(
                 "[PgTargetFactCollector] CollectBlockingFactsAsync on server {ServerId} ({ServerName}) saw {Captures} capture(s) of blocking edges, all of them cycles with no head; no chain fact this pass.",
                 context.ServerId, context.ServerName, captures.Count);
-            return false;
+            return null;
         }
 
         var named = tallies
@@ -609,7 +630,7 @@ LIMIT 25";
             Value = Math.Max(0, maxBlockedQueryMs) / 1_000.0,
             ServerId = context.ServerId,
             DatabaseName = string.IsNullOrEmpty(head.DatabaseName) ? null : head.DatabaseName,
-            ObjectName = $"{(string.IsNullOrEmpty(head.ApplicationName) ? "(no application_name)" : head.ApplicationName)} as {(string.IsNullOrEmpty(head.Username) ? "(unknown role)" : head.Username)}",
+            ObjectName = head.Pid == 0 ? "A prepared transaction" : $"{(string.IsNullOrEmpty(head.ApplicationName) ? "(no application_name)" : head.ApplicationName)} as {(string.IsNullOrEmpty(head.Username) ? "(unknown role)" : head.Username)}",
             Metadata =
             {
                 [PgTargetScorer.BlockingMaxBlockedQueryMsKey] = Math.Max(0, maxBlockedQueryMs),
@@ -640,25 +661,27 @@ LIMIT 25";
             fact.Metadata["peak_age_s"] = Math.Max(0, (windowEnd - AsNaive(at)).TotalSeconds);
 
         facts.Add(fact);
-        return true;
+        return captures[^1].CapturedAt;
     }
 
     /* ── the events: the engine's own record ── */
 
     /// <summary>
     /// <c>PG_LOCK_WAIT_EVENTS</c>. Events give a graded fact. No events is a measured zero (<c>no_events = 1</c>) only with
-    /// <c>log_lock_waits</c> on and the log collector running, else <c>unavailable</c>. An event that arrived settles it
+    /// <c>log_lock_waits</c> on, a log read at or after the last sampled blocking and no lines left out in the window, else <c>unavailable</c>. An event that arrived settles it
     /// whatever the snapshot says.
-    /// <para>The silent shapes are emitted only beside a chain fact (<paramref name="chainEmitted"/>), so a quiet server has no
+    /// <para>The silent shapes are emitted only beside a chain fact (<paramref name="lastBlockingAt"/> is its newest capture), so a quiet server has no
     /// facts.</para>
     /// </summary>
     private async Task ReadLockWaitEventsAsync(
-        NpgsqlConnection connection, AnalysisContext context, List<Fact> facts, PgBlockingSettings settings, DateTime windowEnd, bool chainEmitted)
+        NpgsqlConnection connection, AnalysisContext context, List<Fact> facts, PgBlockingSettings settings, DateTime windowEnd, DateTime? lastBlockingAt)
     {
         using var cmd = new NpgsqlCommand(PgTargetLockWaitEventsSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
         cmd.Parameters.AddWithValue(context.ServerId);
         cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
         cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+        cmd.Parameters.AddWithValue(LostLogLinesPatterns);
+        cmd.Parameters.AddWithValue(LogReadBehindPatterns);
 
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
         if (!await reader.ReadAsync(context.CancellationToken))
@@ -675,8 +698,11 @@ LIMIT 25";
         var topRelationWaits = reader.IsDBNull(8) ? 0L : ToInt64(reader.GetValue(8));
         var topFingerprintWaits = reader.IsDBNull(10) ? 0L : ToInt64(reader.GetValue(10));
         var logCaptures = reader.IsDBNull(11) ? 0L : ToInt64(reader.GetValue(11));
+        var lastLogReadAt = reader.IsDBNull(12) ? (DateTime?)null : reader.GetDateTime(12);
+        var lastLostLinesAt = reader.IsDBNull(13) ? (DateTime?)null : reader.GetDateTime(13);
+        var lastBehindAt = reader.IsDBNull(14) ? (DateTime?)null : reader.GetDateTime(14);
 
-        if (lines == 0 && !chainEmitted)
+        if (lines == 0 && lastBlockingAt is null)
             return;
 
         var fact = new Fact
@@ -708,10 +734,13 @@ LIMIT 25";
         if (lastEventAt is { } last)
             fact.Metadata["last_event_age_s"] = Math.Max(0, (windowEnd - AsNaive(last)).TotalSeconds);
 
+        if (lastLogReadAt is { } logRead)
+            fact.Metadata[PgTargetScorer.LockWaitLogReadAtKey] = new DateTimeOffset(DateTime.SpecifyKind(logRead, DateTimeKind.Utc)).ToUnixTimeSeconds();
+
         if (lines == 0)
         {
-            /* The three silences, told apart. Precedence: the setting first (off means the engine wrote nothing, whether
-               or not anyone read the log), then the reader (on, but nobody collected), then the measured zero. */
+            /* The silences, told apart. Precedence: the setting first (off means the engine wrote nothing, whether or not
+               anyone read the log), then the reader (nobody collected, not since the blocking, or not all of the log), then the measured zero. */
             if (settings.LogLockWaitsOn == false)
             {
                 fact.Metadata[PgTargetScorer.LockWaitUnavailableKey] = 1;
@@ -726,6 +755,18 @@ LIMIT 25";
             {
                 fact.Metadata[PgTargetScorer.LockWaitUnavailableKey] = 1;
                 fact.Metadata[PgTargetScorer.LockWaitReasonLogCollectorSilentKey] = 1;
+            }
+            /* The engine writes the line only once the wait has lasted deadlock_timeout, which can end after the sample that saw it. */
+            else if (lastLogReadAt < lastBlockingAt?.AddMilliseconds(settings.DeadlockTimeoutMs))
+            {
+                fact.Metadata[PgTargetScorer.LockWaitUnavailableKey] = 1;
+                fact.Metadata[PgTargetScorer.LockWaitReasonLogReadTooEarlyKey] = 1;
+            }
+            /* The zero speaks of the whole window, and no later run returns to lost lines. A read that is behind has caught up once a later run says nothing. */
+            else if (lastLostLinesAt is not null || (lastBehindAt is not null && lastBehindAt == lastLogReadAt))
+            {
+                fact.Metadata[PgTargetScorer.LockWaitUnavailableKey] = 1;
+                fact.Metadata[PgTargetScorer.LockWaitReasonLogReadIncompleteKey] = 1;
             }
             else
             {

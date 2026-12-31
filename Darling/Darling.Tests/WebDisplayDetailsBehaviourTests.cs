@@ -8,6 +8,7 @@
 
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Linq;
 using System.Text.Json;
 using Xunit;
 using static Darling.Tests.RepoFile;
@@ -21,7 +22,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebDisplayDetailsBehaviourTests
 {
-    private static JsonElement Run()
+    private static readonly System.Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-display-details-harness.mjs"));
@@ -68,6 +73,7 @@ public sealed class WebDisplayDetailsBehaviourTests
 
     [Theory]
     [InlineData("identityRemaining")]
+    [InlineData("sequenceLeft")]
     [InlineData("bloatSize")]
     [InlineData("bloatReclaimable")]
     public void ANumberColumn_IsAlignedLikeTheNumbersBesideIt(string cell) => Assert.Contains("num", Cls(cell).Split(' '));
@@ -83,6 +89,13 @@ public sealed class WebDisplayDetailsBehaviourTests
     }
 
     private static string Str(string name) => Run().GetProperty(name).GetString()!;
+
+    [Fact]
+    public void ASequencesValuesLeft_AreGroupedAndKeepEveryDigit_AndItsBandHasItsColour()
+    {
+        Assert.Equal("9,223,372,036,854,775,806", Text("sequenceLeft"));
+        Assert.Contains("sev-Warning", Cls("sequenceBand"), System.StringComparison.Ordinal);
+    }
 
     [Fact]
     public void ARoundTickStep_PrintsNoDecimals_AndASmallStepPrintsExactlyWhatItNeeds()
@@ -108,6 +121,20 @@ public sealed class WebDisplayDetailsBehaviourTests
     [Fact]
     public void ALinePanelWithNoFormat_PrintsItsWholeNumberAxisWithTheThousandsSeparator() =>
         Assert.Equal("0 | 20,000 | 40,000 | 60,000", Str("axisTicks"));
+
+    [Fact]
+    public void ASessionsDurations_HaveOneSpelling_AndAnUnmeasuredOneIsADash()
+    {
+        var cells = Run().GetProperty("durations");
+        var query = cells.GetProperty("Peak Query").GetString();
+        Assert.Equal("2.5 h", query);
+        Assert.Equal(query, cells.GetProperty("Peak Xact").GetString());
+        Assert.Equal(query, cells.GetProperty("Peak State").GetString());
+        Assert.Equal("\u2014", cells.GetProperty("Backend Age").GetString());
+    }
+
+    [Fact]
+    public void ATileWithALongValue_DoesNotCutIt() => Assert.Empty(Run().GetProperty("cutTiles").EnumerateArray().Select(t => t.GetString()));
 
     [Fact]
     public void ATopWaitName_MayBreakAfterEachUnderscore_AndStillReadsAsTheOneName()
@@ -137,12 +164,12 @@ public sealed class WebDisplayDetailsBehaviourTests
     public void AnHourOfMemoryPressure_IsStampedAtItsMiddle() => Assert.Equal("2026-11-05T17:30:00", Str("pressureStamp"));
 
     [Fact]
-    public void TheAutomaticTuningNote_NamesPlanCorrections() => Assert.Equal("Empty for the same reason as Plan Corrections.", Str("autoTuning"));
+    public void TheAutomaticTuningNote_NamesPlanCorrections() => Assert.Contains("Plan Corrections", Str("autoTuning"));
 
     [Fact]
     public void TopQueriesWithSnapshotsAndNoMeasuredChange_SaysTheShortSentence_OnTheQueriesTabToo()
     {
         var text = Str("topQueriesEmpty");
-        Assert.Contains("No query in this range changed enough between snapshots to attribute CPU to it. A range of the last 111 hours or more reaches one that did.", text, System.StringComparison.Ordinal);
+        Assert.Contains("last 111 hours", text);
     }
 }

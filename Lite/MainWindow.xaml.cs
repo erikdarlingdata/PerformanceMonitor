@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Threading.Tasks;
 using System.Linq;
 using System.Xml.Linq;
@@ -45,17 +46,22 @@ public partial class MainWindow : Window
     private RemoteCollectorService? _collectorService;
     private CollectionBackgroundService? _backgroundService;
     private AnalysisNotificationService? _analysisNotificationService;
-    private CancellationTokenSource? _backgroundCts;
+    /* The app-lifetime token, cancelled once at the close. It exists before the start's first wait, so a tab opened during the start has it (#14064). */
+    private readonly CancellationTokenSource _backgroundCts = new();
     private SystemTrayService? _trayService;
     private WindowResumeGuard? _resumeGuard;
     private readonly Dictionary<string, TabItem> _openServerTabs = new();
+    private readonly Dictionary<string, Task> _openingServers = new();   // server ids whose tab is not added yet (#13517)
+
+    /// <summary>The connection check an open waits for, the server manager's own unless a test sets it.</summary>
+    internal Func<string, Task<ServerConnectionStatus>>? CheckServerOnOpen { get; set; }
 
     /* What the status bar says after the server's first collection ("Data loaded", or the collection error), by server id.
        Switching to a server's tab words the status bar from this, so "Data loaded" is not lost on the way back (F19). */
     private readonly Dictionary<string, string> _serverStatusSuffix = new();
 
-    private const string ReadyCollectionActive = "Ready - Collection active";
-    private const string ReadyCollectionStarting = "Ready - Collection starting";
+    private const string ReadyCollectionActive = "Collection active";
+    private const string ReadyCollectionStarting = "Collection starting";
 
     /// <summary>
     /// The status bar's text once the window is up: "Collection active" when a collection cycle has run or is running, else
@@ -205,6 +211,7 @@ public partial class MainWindow : Window
     /// fire on identical rules under identical metric names.</summary>
     private readonly Services.AgAlertEvaluator _agAlertEvaluator;
     private readonly Services.DagAlertEvaluator _dagAlertEvaluator = new();
+    private Services.AgentIdentityAlertEvaluator? _agentIdentityAlerts;
 
     /// <summary>#5642: when the current connection to each server began collecting, the alert snapshot's
     /// <c>WatchingSinceUtc</c>. Keyed by the connection's id, the key <see cref="_previousConnectionStates"/> uses.</summary>
@@ -252,9 +259,10 @@ public partial class MainWindow : Window
         /* #9853: the phases of this constructor, in the start-up timeline the store open reports. */
         Helpers.StartupTimeline.MarkPhase("MainWindow InitializeComponent");
         _windowState.Attach(this);
+        OverviewItemsControl.ItemsSource = _overviewShown;
         LoadOverviewSortMode();
-        /* #8221: a card's band brushes are read from the theme when it is bound, so a theme change binds the cards again. */
-        ThemeManager.ThemeChanged += _ => ApplyOverviewView();
+        /* #8221: a card's band brushes are read from the theme when it is bound, so a theme change makes every card read them again. */
+        ThemeManager.ThemeChanged += _ => _overviewSummaries.ForEach(card => card.NotifyStamped());
 
         // Initialize services (with loggers wired to AppLogger)
         _databaseInitializer = new DuckDbInitializer(App.DatabasePath, new AppLoggerAdapter<DuckDbInitializer>());
@@ -512,7 +520,7 @@ public partial class MainWindow : Window
             var storedServerNames = App.HadLiteDataAtStart ? await Task.Run(ReadStoredServerNames) : [];
             _serverManager.BindHostsOnFirstRun(App.HadLiteDataAtStart, storedServerNames);
 
-            /* #5775: remove route credentials no route points at (a crash between writing a new generation and the row, or a
+            /* #5775: remove route credentials this database left over (a crash between writing a new generation and the row, or a
                delete that failed). Off the UI thread and not awaited: the sweep takes the write lock briefly, logs only a count
                and never throws. It runs once the file is open, which the store's constructor above cannot wait for. */
             _ = Task.Run(() => NotificationRouteStore.SweepOrphanedSecretsAsync());
@@ -543,6 +551,8 @@ public partial class MainWindow : Window
             {
                 History = housekeepingHistory
             };
+            /* #13367: before the pages, the collectors and the MCP server read the archive. */
+            await Task.Run(archiveService.RepairUnfinishedWorkAtStartupAsync);
             var retentionService = new RetentionService(App.ArchiveDirectory, new AppLoggerAdapter<RetentionService>())
             {
                 History = housekeepingHistory
@@ -565,11 +575,7 @@ public partial class MainWindow : Window
                door, and a survey queued behind a long archival could not be interrupted by anything: not a
                shutdown, not the operator closing the window. The service is already written to be abandoned
                at every one of those points (#2465) — the marker is withheld and the next launch redoes the
-               work — so what was missing was only a token that can actually fire.
-
-               The CTS is created here rather than at its old site a few lines below purely so this call can
-               have it; it is still the same single app-lifetime source, cancelled once in MainWindow_Closing. */
-            _backgroundCts = new CancellationTokenSource();
+               work — so what was missing was only a token that can actually fire. */
             _ = Task.Run(() => sliceRepair.RepairOnStartupAsync(_backgroundCts.Token));
 
             /* #5477: build the statement filter's first-call costs off the startup path, so the first alert with a
@@ -614,8 +620,6 @@ public partial class MainWindow : Window
             // Start background collection off the UI thread: DuckDB.NET is synchronous and there is no
             // ConfigureAwait(false), so starting from the Loaded handler would run collection, checkpoint and archive
             // on the dispatcher and freeze the window. The UI reads DuckDB on its own timers.
-            /* #2761 moved the CTS construction above the slice-repair launch so that call can take the same
-               app-lifetime token; this stays the only place the background service is started with it. */
             _ = Task.Run(() => _backgroundService.StartAsync(_backgroundCts.Token));
 
             /* #5820: the investigation expiry sweep, every 60 seconds whatever the MCP settings say: a lapsed claim is
@@ -649,6 +653,7 @@ public partial class MainWindow : Window
             {
                 RegisteredAtUtcLookup = serverId => Mcp.ServerResolver.RegisteredAtUtc(_serverManager, serverId),
                 EngineGatedLookup = (serverId, collector) => Mcp.McpEngineCapability.IsEngineGated(_serverManager, serverId, collector),
+                LiveEngineEditionLookup = serverId => Mcp.McpEngineCapability.LiveEngineEditionOf(_serverManager, serverId),
             };
 
             /* #1812: the adapter's snapshot-freshness bound needs the server's EFFECTIVE running_jobs
@@ -660,7 +665,8 @@ public partial class MainWindow : Window
                 LocalDataService.ForAlerts(_databaseInitializer),
                 serverId => ResolveCollectorCadenceForAlerts(serverId, "running_jobs"),
                 /* #1839: the same resolution for the blocking snapshot the total-wait gate reads. */
-                serverId => ResolveCollectorCadenceForAlerts(serverId, "dmv_blocking_snapshot"));
+                serverId => ResolveCollectorCadenceForAlerts(serverId, "dmv_blocking_snapshot"),
+                ResolveCollectorCadenceForAlerts);
 
             /* Phase-5 forwarding: construct the shared alert engine once, over Lite's five seam
                implementations — live App.* thresholds, the DuckDB read adapter, the DuckDB
@@ -692,6 +698,13 @@ public partial class MainWindow : Window
                    on this SKU either. Passed explicitly rather than defaulted inside the engine so a test
                    constructs its own and cannot pollute this one. */
                 readFailures: AlertReadFailureCounter.Shared);
+
+            _agentIdentityAlerts = new Services.AgentIdentityAlertEvaluator(
+                new Database.AgentIdentityStore(_databaseInitializer),
+                new LiteAlertDeliverer(_emailAlertService, _muteRuleService, _serverManager, () => _trayService, Dispatcher),
+                _muteRuleService.IsAlertMuted,
+                () => TimeSpan.FromMinutes(App.AlertCooldownMinutes),
+                new AppLoggerAdapter<Services.AgentIdentityAlertEvaluator>());
 
             /* Load mute rules from the local store. A failed read THROWS — the store reports a fault as a
                fault rather than as an empty rule set — and it is swallowed here for the reason Darling
@@ -904,8 +917,17 @@ public partial class MainWindow : Window
             Hardcodet.Wpf.TaskbarNotification.BalloonIcon.Info);
     }
 
-    private bool _closingCleanupStarted;
-    private bool _closingCleanupDone;
+    /* Set when the closing work starts and completed when it has ended, so every way out waits for the same run (#14088). */
+    private TaskCompletionSource? _closingCleanup;
+    private bool ClosingCleanupStarted => _closingCleanup is not null;
+    private bool ClosingCleanupDone => _closingCleanup is { Task.IsCompleted: true };
+
+    private static readonly TimeSpan s_shutdownWaitLimit = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan s_sessionEndSaveLimit = TimeSpan.FromSeconds(1);
+
+    /* Linked into every wait of the closing work, because Windows ends the process a few seconds after it announces the session end (#14138). */
+    private readonly CancellationTokenSource _sessionEndWaits = new();
+    private bool _sessionEnding;
 
     private async void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
@@ -914,9 +936,9 @@ public partial class MainWindow : Window
            continuations below could be abandoned mid-flight (the graceful collector stop was
            effectively dead on the common close path). Cancel this close, run the cleanup to
            completion, then Close() again; the second pass returns early and closes for real. */
-        if (_closingCleanupDone) return;
+        if (ClosingCleanupDone) return;
         e.Cancel = true;
-        if (_closingCleanupStarted) return;
+        if (ClosingCleanupStarted) return;
 
         await RunShutdownCleanupAsync();
 
@@ -926,78 +948,205 @@ public partial class MainWindow : Window
            InternalClose → VerifyNotClosing() throws "Cannot ... call Close ... while a Window is
            closing" (#1050 follow-up). BeginInvoke lets this Closing event fully unwind — clearing
            _isClosing — before the real close runs; the second pass returns early on
-           _closingCleanupDone and the window closes for real. */
+           ClosingCleanupDone and the window closes for real. */
         _ = Dispatcher.BeginInvoke(new Action(Close));
     }
 
     /// <summary>
-    /// The shutdown work: stop the tray, collection, MCP and timers, then close the store. Runs once. The window's Closing
-    /// handler runs it, and a headless instance (no window to close) runs it directly when it is asked to stop (#9142).
+    /// The shutdown work: stop the tray, collection, MCP and timers, then close the store. It runs once, and every caller
+    /// waits for the end of that run (#14088). It never throws: a failure is logged, and the exit goes on.
     /// </summary>
     internal async Task RunShutdownCleanupAsync()
     {
-        if (_closingCleanupStarted) return;
-        _closingCleanupStarted = true;
+        if (_closingCleanup is { } running)
+        {
+            await running.Task;
+            return;
+        }
 
-        // Dispose system tray
-        _resumeGuard?.Dispose();
-        _trayService?.Dispose();
+        var ended = new TaskCompletionSource();
+        _closingCleanup = ended;
+        try
+        {
+            await StopServicesAndCloseStoreAsync();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("MainWindow", "The closing work failed. Lite closes anyway.", ex);
+        }
+        finally
+        {
+            ended.SetResult();
+        }
+    }
+
+    /// <summary>
+    /// The steps of <see cref="RunShutdownCleanupAsync"/>. A step that gets a longer limit here also needs a longer wait in
+    /// <c>SingleInstanceCoordinator</c>, which ends the process of an old build that is not gone in time.
+    /// </summary>
+    private async Task StopServicesAndCloseStoreAsync()
+    {
+        /* Not on the tab's Unloaded, which a switch to another main tab also raises. */
+        RunClosingStep("index analysis", FinOpsContent.CancelIndexAnalysis);
+
+        RunClosingStep("resume guard", () => _resumeGuard?.Dispose());
+        RunClosingStep("system tray", () => _trayService?.Dispose());
         AppDomain.CurrentDomain.FirstChanceException -= _databaseInitializer.OnFirstChanceException;
 
-        // Stop background collection with timeout
-        _backgroundCts?.Cancel();
+        RunClosingStep("background cancellation", _backgroundCts.Cancel);
 
-        await StopMcpServerAsync();
+        await RunClosingStepAsync("MCP server", StopMcpServerAsync);
 
-        if (_backgroundService != null)
+        /* #14064: one limit for the background service and the runs of the server tabs together. They all stop on _backgroundCts. */
+        using (var shutdownCts = NewShutdownWaitLimit())
         {
-            try
+            await RunClosingStepAsync("background service", async () =>
             {
-                using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                await _backgroundService.StopAsync(shutdownCts.Token);
-            }
-            catch (OperationCanceledException)
+                if (_backgroundService != null)
+                {
+                    try
+                    {
+                        await _backgroundService.StopAsync(shutdownCts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        /* Shutdown timed out, proceeding anyway */
+                    }
+                }
+            });
+
+            await RunClosingStepAsync("server tab collection", async () =>
             {
-                /* Shutdown timed out, proceeding anyway */
-            }
+                if (_collectorService != null && !await _collectorService.WaitForTabRunsAsync(shutdownCts.Token))
+                {
+                    AppLogger.Warn("MainWindow", "The collection of an open server tab had not ended at the close. What it was storing can be incomplete until its next run.");
+                }
+            });
         }
+
+        /* #14023: no next pass follows, so state still in memory is written now, unless the store is damaged. The wait has a limit, because a
+           long read or export can hold the lock and the window stays open until this returns. */
+        await RunClosingStepAsync("collector state", async () =>
+        {
+            if (_collectorService is { } collectorService
+                && !_databaseInitializer.LocalDatabaseHealth.CollectionStopped
+                && !await SaveCollectorStateAtCloseAsync(collectorService))
+            {
+                AppLogger.Warn("MainWindow", "The last collector state could not be stored at the close. The next start goes on from the state before it.");
+            }
+        });
 
         /* #5820: the sweep loop ends on _backgroundCts, cancelled above; a pass in flight gets the same five seconds. */
-        if (_investigationSweepLoop != null)
+        await RunClosingStepAsync("investigation sweep", async () =>
         {
-            try
+            if (_investigationSweepLoop != null)
             {
-                await _investigationSweepLoop.WaitAsync(TimeSpan.FromSeconds(5));
+                try
+                {
+                    await _investigationSweepLoop.WaitAsync(s_shutdownWaitLimit, _sessionEndWaits.Token);
+                }
+                catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+                {
+                    /* Shutdown timed out, proceeding anyway */
+                }
             }
-            catch (TimeoutException)
-            {
-                /* Shutdown timed out, proceeding anyway */
-            }
-        }
+        });
 
         /* #3916 PR B: drop the analysis hold-back queue unstamped once collection has stopped — a page queued
            at close is not a delivery, so nothing holds its story and the next launch re-attempts it. */
-        _analysisNotificationService?.Dispose();
+        RunClosingStep("analysis notifications", () => _analysisNotificationService?.Dispose());
 
         // Stop all server tab refresh timers
         foreach (var tab in _openServerTabs.Values)
         {
             if (tab.Content is ServerTab serverTab)
             {
-                serverTab.StopRefresh();
+                RunClosingStep("server tab refresh", serverTab.StopRefresh);
             }
         }
 
-        _statusTimer.Stop();
-        CollectionAgeTimer.Stop();
+        RunClosingStep("status timer", _statusTimer.Stop);
+        RunClosingStep("collection age timer", CollectionAgeTimer.Stop);
 
         /* Close the sentinel connection (#4262) now that collection/archival can no longer run against
            it — dispose is a write-lock acquire, and by this point nothing should still be holding a read
            lock behind it. */
-        _databaseInitializer.Dispose();
-
-        _closingCleanupDone = true;
+        await RunClosingStepAsync("local database", async () =>
+        {
+            if (_sessionEnding)
+            {
+                /* Its lock wait would hold this thread, and the limit of the session end is a timer on this thread. */
+                await Task.Run(_databaseInitializer.Dispose);
+            }
+            else
+            {
+                _databaseInitializer.Dispose();
+            }
+        });
     }
+
+    /// <summary>The Windows session ends: every wait of the closing work ends after half of <paramref name="limit"/>, also in a run that has started.</summary>
+    internal void ShortenShutdownWaits(TimeSpan limit)
+    {
+        _sessionEnding = true;
+        _sessionEndWaits.CancelAfter(limit / 2);
+    }
+
+    private CancellationTokenSource NewShutdownWaitLimit()
+    {
+        var source = CancellationTokenSource.CreateLinkedTokenSource(_sessionEndWaits.Token);
+        source.CancelAfter(s_shutdownWaitLimit);
+        return source;
+    }
+
+    /// <summary>Stores the collector state. At the end of a Windows session the write gets one second, also when it waits already.</summary>
+    private async Task<bool> SaveCollectorStateAtCloseAsync(RemoteCollectorService collectorService)
+    {
+        var lockBudget = _sessionEnding ? s_sessionEndSaveLimit : LocalDataService.WriteLockBudget;
+        var save = Task.Run(() => collectorService.SaveUnsavedCollectorStateAsync(lockBudget, CancellationToken.None));
+        try
+        {
+            return await save.WaitAsync(_sessionEndWaits.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                return await save.WaitAsync(s_sessionEndSaveLimit);
+            }
+            catch (TimeoutException)
+            {
+                return false;
+            }
+        }
+    }
+
+    private static void RunClosingStep(string step, Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception ex)
+        {
+            LogFailedClosingStep(step, ex);
+        }
+    }
+
+    private static async Task RunClosingStepAsync(string step, Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            LogFailedClosingStep(step, ex);
+        }
+    }
+
+    private static void LogFailedClosingStep(string step, Exception ex) =>
+        AppLogger.Error("MainWindow", $"A step of the closing work failed ({step}). The steps after it still run.", ex);
 
     private void ServerTabControl_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -1090,7 +1239,7 @@ public partial class MainWindow : Window
 
             _mcpService = new McpHostService(_dataService!, _serverManager, _muteRuleService, _databaseInitializer, mcpSettings.Port, InvestigationStore, mcpToken, mcpSettings.AllowTokenlessLoopback, _scheduleManager, mcpSettings.AllowWrites, mcpSettings.AllowInvestigations, mcpSettings.DataDetail, _pseudonymKeys, mcpSettings.AllowServerAdmin, McpServerAdminHooksFor(mcpSettings.AllowWindowsAuthOverUnverifiedTls));
             _mcpDataDetail = mcpSettings.DataDetail;
-            _ = _mcpService.StartAsync(_backgroundCts!.Token);
+            _ = _mcpService.StartAsync(_backgroundCts.Token);
         }
         catch (Exception ex)
         {
@@ -1132,7 +1281,7 @@ public partial class MainWindow : Window
         {
             try
             {
-                using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                using var shutdownCts = NewShutdownWaitLimit();
                 await _mcpService.StopAsync(shutdownCts.Token);
             }
             catch (OperationCanceledException)
@@ -1287,14 +1436,14 @@ public partial class MainWindow : Window
             selectedServerId = serverTab.ServerId;
         }
 
-        PaintCollectorHealth(CollectorHealthText, _collectorService.GetHealthSummary(selectedServerId));
+        PaintCollectorHealth(CollectorHealthText, _collectorService.GetHealthSummary(selectedServerId), allServers: selectedServerId is null);
     }
 
     /// <summary>
     /// Paints the status bar's collector-health text (#4679). Use <c>SetResourceReference</c>: a copied brush keeps the
     /// old theme's colour after a theme switch. Every Lite and Viewer theme declares <c>CriticalTextBrush</c>.
     /// </summary>
-    internal static void PaintCollectorHealth(TextBlock text, CollectorHealthSummary health)
+    internal static void PaintCollectorHealth(TextBlock text, CollectorHealthSummary health, bool allServers = false)
     {
         if (health.TotalCollectors == 0)
         {
@@ -1303,16 +1452,18 @@ public partial class MainWindow : Window
             return;
         }
 
+        var scope = allServers ? " (all servers)" : "";
+
         if (health.LoggingFailures > 0)
         {
-            text.Text = $"Logging: BROKEN ({health.LoggingFailures} failures)";
+            text.Text = $"Logging: failing ({health.LoggingFailures})";
             text.SetResourceReference(TextBlock.ForegroundProperty, "CriticalTextBrush");
-            text.ToolTip = $"collection_log INSERT is failing.\nThis means collector errors are invisible.\nCheck the log file for details.";
+            text.ToolTip = "Collector errors cannot be saved, so they do not show. Check the log file.";
         }
         else if (health.ErroringCollectors > 0)
         {
             var names = string.Join(", ", health.Errors.Select(e => e.CollectorName));
-            text.Text = $"Collectors: {health.ErroringCollectors} erroring";
+            text.Text = $"Collectors: {health.ErroringCollectors} erroring{scope}";
             text.SetResourceReference(TextBlock.ForegroundProperty, "CriticalTextBrush");
             text.ToolTip = $"Failing: {names}\n\n" +
                 string.Join("\n", health.Errors.Select(e =>
@@ -1324,14 +1475,14 @@ public partial class MainWindow : Window
                increment ConsecutiveErrors, so without this branch the status bar
                would show OK while a blocking, deadlock or long-query capture is dead. */
             var names = string.Join(", ", health.XeSessionFailures.Select(e => e.CollectorName));
-            text.Text = $"Capture down: {names}";
+            text.Text = $"Sessions down: {names}";
             text.SetResourceReference(TextBlock.ForegroundProperty, "CriticalTextBrush");
             text.ToolTip = string.Join("\n", health.XeSessionFailures.Select(e =>
                 $"{e.CollectorName}: {e.XeSessionMessage}"));
         }
         else
         {
-            text.Text = $"Collectors: {health.TotalCollectors} OK";
+            text.Text = $"Collectors: {health.TotalCollectors} OK{scope}";
             text.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundBrush");
             /* No tooltip of its own: the status bar part's style shows the whole text while the part is trimmed. */
             text.ClearValue(FrameworkElement.ToolTipProperty);
@@ -1351,6 +1502,10 @@ public partial class MainWindow : Window
             "long_query_completions" => "long-query",
             _ => name,
         }));
+
+    /// <summary>#13634: an answer that comes first is drawn and checked for alerts, and an older one never replaces it.</summary>
+    private readonly ReloadOrder _overviewOrder = new();
+    private readonly ReloadOrder _tagsOrder = new();
 
     /// <param name="manual">True for every caller but the status timer: a refresh somebody asked for always runs. The
     /// timer's tick passes false and is skipped by <see cref="OverviewRefreshGate"/> when no collector round has finished and less than its time floor has passed (#10946).</param>
@@ -1372,7 +1527,15 @@ public partial class MainWindow : Window
 
         var servers = _serverManager.GetAllServers();
         OverviewSortToolbar.Visibility = servers.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        if (servers.Count == 0) return;
+        var load = _overviewOrder.Begin();
+        if (servers.Count == 0)
+        {
+            /* Shown like any answer, so an older refresh that ends later does not put the removed servers back. */
+            _overviewOrder.Show(load);
+            _overviewSummaries = [];
+            ApplyOverviewView();
+            return;
+        }
 
         await LoadServerTagsAsync();
         /* #2020 2b-i-b: fold the freshly-loaded tags into the sidebar tree — the flat SetAll in
@@ -1390,10 +1553,11 @@ public partial class MainWindow : Window
                 {
                     /* IsCardFor matches a card to its server with GetServerId, so the card is built under that same id. */
                     var serverId = RemoteCollectorService.GetServerId(server);
-                    var summary = await Task.Run(() => _dataService.GetServerSummaryAsync(serverId, server.DisplayNameWithIntent, server.RegisteredAtUtc));
+                    var (serverName, shownName, displayName) = (server.ServerName, server.PickerName, server.DisplayNameWithIntent);
+                    var summary = await Task.Run(() => _dataService.GetServerSummaryAsync(serverId, displayName, server.RegisteredAtUtc));
                     if (summary != null)
                     {
-                        summary.ServerName = server.ServerName;
+                        summary.TakeNames(serverName, shownName);
                         summary.Clock = await ReadOverviewClockAsync(serverId, refreshClocks);
                         summary.IsSilenced = _alertStateService.IsServerSilenced(server.Id);
                         summary.IsEnabled = server.IsEnabled;
@@ -1411,6 +1575,9 @@ public partial class MainWindow : Window
                 }
             }
 
+            /* A later refresh already asked for the alert check on fresher cards, so the older cards are dropped whole. */
+            if (!_overviewOrder.Show(load)) return;
+
             StampTagPills(summaries);
             _overviewSummaries = summaries;
             ApplyOverviewView();
@@ -1426,12 +1593,16 @@ public partial class MainWindow : Window
             /* #9084: a server whose collection is off is not swept: no alert is raised for it and no live msdb read goes to it. */
             /* #11847: one sweep in flight (a round that ends during a sweep leaves one pending, latest wins), so a sweep never overlaps the next.
                The servers' checks run together inside it. Not awaited here: a sweep must not hold the refresh. */
-            _ = (_alertSweeps ??= new AlertSweepRunner(CheckPerformanceAlerts)).RequestAsync(DisabledServerGate.SummariesToSweep(summaries, servers));
+            _ = (_alertSweeps ??= new AlertSweepRunner(CheckPerformanceAlerts, () => _alertReadAdapter?.BeginRound())).RequestAsync(DisabledServerGate.SummariesToSweep(summaries, servers));
         }
         catch (Exception ex)
         {
             /* A failed refresh shows nothing new, so the next tick reads again instead of waiting for the next round. */
-            _overviewRefreshGate.Forget();
+            if (!_overviewOrder.Replaced(load))
+            {
+                _overviewRefreshGate.Forget();
+            }
+
             AppLogger.Info("Overview", $"RefreshOverviewAsync failed: {ex.Message}");
         }
     }
@@ -1560,6 +1731,9 @@ public partial class MainWindow : Window
     /// view off the full fleet without a store round-trip (<see cref="RefreshOverviewAsync"/> refills it).</summary>
     private List<ServerSummaryItem> _overviewSummaries = new();
 
+    /// <summary>#13958: the one list <c>OverviewItemsControl</c> is bound to. It is changed in place, so a card that stays on the page is not built again.</summary>
+    private readonly ObservableCollection<ServerSummaryItem> _overviewShown = new();
+
     /// <summary>Live name filter over the Overview cards. Re-composes the view; the search itself is a cheap
     /// in-memory pass, so running it per keystroke is fine.</summary>
     private void OverviewSearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyOverviewView();
@@ -1573,9 +1747,10 @@ public partial class MainWindow : Window
             .Where(s => ServerOverviewFilter.Matches(OverviewSearchBox?.Text, SearchFields(s)))
             .ToList();
 
-        OverviewItemsControl.ItemsSource = ServerOverviewSort.Order(
+        var sorted = ServerOverviewSort.Order(
             filtered, App.OverviewSortMode,
-            s => s.ShownCpuPercentForAlert, s => s.DisplayName, s => s.ServerId);
+            s => s.ShownCpuPercentForAlert, s => s.DisplayName, s => s.ServerId, s => s.SeverityRank);
+        KeyedList.Apply(_overviewShown, sorted, card => card.ServerId);
 
         /* #5352: a search that matched nothing says so (same sentence as the viewer) rather than leaving a blank grid. */
         var noMatch = _overviewSummaries.Count > 0 && filtered.Count == 0;
@@ -1592,7 +1767,7 @@ public partial class MainWindow : Window
     /// Overview and sidebar use.</summary>
     private static string?[] SearchFields(ServerSummaryItem s)
     {
-        var fields = new List<string?> { s.DisplayName, s.ServerName };
+        var fields = new List<string?> { s.DisplayName, s.ServerName, s.ShownName };
         foreach (var pill in s.TagPills)
         {
             fields.Add(pill.Name);
@@ -1615,6 +1790,7 @@ public partial class MainWindow : Window
     {
         if (_dataService == null) return;
 
+        var load = _tagsOrder.Begin();
         try
         {
             /* #5457: both reads run off the UI thread, in one hop. This runs on every Overview refresh, and a read
@@ -1624,6 +1800,8 @@ public partial class MainWindow : Window
             var dataService = _dataService;
             var (tags, assignments) = await Task.Run(async () =>
                 (await dataService.GetServerTagsAsync(), await dataService.GetServerTagAssignmentsAsync()));
+            if (!_tagsOrder.Show(load)) return;
+
             _tags = tags;
 
             var map = new Dictionary<int, HashSet<int>>();
@@ -1646,11 +1824,9 @@ public partial class MainWindow : Window
 
     /// <summary>Attaches each server's tags (as coloured pills) to its Overview summary, joining the loaded tag
     /// list through <see cref="ServerTagPill.ForServer"/>: ordered by tag name so a card is stable, each pill
-    /// carrying the names of the tags above it for the search (#7984). A server with no tags keeps its empty default.</summary>
+    /// carrying the names of the tags above it for the search (#7984). A server with no tags gets none, so the pill of a tag that was taken away goes.</summary>
     private void StampTagPills(IReadOnlyList<ServerSummaryItem> summaries)
     {
-        if (_tags.Count == 0 || _serverTagIds.Count == 0) return;
-
         foreach (var summary in summaries)
         {
             summary.TagPills = _serverTagIds.TryGetValue(summary.ServerId, out var tagIds) && tagIds.Count > 0
@@ -1703,8 +1879,22 @@ public partial class MainWindow : Window
 
     /// <param name="server">The server to open or focus.</param>
     /// <param name="incident">#5847: when set, the tab opens on its Blocking or Deadlocks grid over this window.</param>
-    private async Task ConnectToServerAsync(ServerConnection server, (AlertChainView View, DateTime FromUtc, DateTime ToUtc)? incident)
+    internal async Task ConnectToServerAsync(ServerConnection server, (AlertChainView View, DateTime FromUtc, DateTime ToUtc)? incident)
     {
+        /* #13517: a second open waits for the first. WhenAny, so the first's failure is not thrown here again. This open can
+           resume before the first one does (by dispatcher priority), so it takes the finished entry out itself. */
+        while (_openingServers.TryGetValue(server.Id, out var opening))
+        {
+            await Task.WhenAny(opening);
+            ForgetOpening(server.Id, opening);
+        }
+
+        /* #14064: the app can close during any wait of this method. The window and the store are then not to be used any more. */
+        if (ClosingCleanupStarted)
+        {
+            return;
+        }
+
         // Check if tab already open
         if (_openServerTabs.TryGetValue(server.Id, out var existingTab))
         {
@@ -1716,6 +1906,112 @@ public partial class MainWindow : Window
             return;
         }
 
+        var adding = AddServerTabAsync(server);
+        _openingServers[server.Id] = adding;
+        (ServerTab Tab, TabItem Item)? added;
+        try
+        {
+            added = await adding;
+        }
+        finally
+        {
+            ForgetOpening(server.Id, adding);
+        }
+
+        if (added is not { } opened)
+        {
+            return;
+        }
+
+        var (serverTab, tabItem) = opened;
+
+        /* #8535: DuckDB's own memory beside the process's, so a walk's growth reads as DuckDB or not DuckDB straight from the log. */
+        _databaseInitializer.LogServerTabMemoryInBackground(server.DisplayName, opened: true);
+
+        // Show the tab control, hide empty state
+        EmptyStatePanel.Visibility = Visibility.Collapsed;
+        ServerTabControl.Visibility = Visibility.Visible;
+
+        _serverManager.UpdateLastConnected(server.Id);
+
+        // #5847: a tab opened from an alert's link starts on that alert's view; the first refresh below reads it.
+        if (incident is { } first)
+        {
+            await serverTab.ShowIncidentAsync(first.View, first.FromUtc, first.ToUtc, reload: false);
+        }
+
+        if (ClosingCleanupStarted)
+        {
+            return;
+        }
+
+        // Show existing historical data immediately
+        serverTab.RefreshData();
+
+        // Then collect fresh data and refresh again
+        if (_collectorService != null)
+        {
+            var collecting = $"Collecting data from {server.DisplayNameWithIntent}...";
+            StatusText.Text = collecting;
+            try
+            {
+                await _collectorService.StartTabOpenRunAsync(server, _backgroundCts.Token);
+                if (ClosingCleanupStarted) return;
+                serverTab.FirstCollectionFinished();
+                /* The collectors reached the server, so a connection status the cycle's check has not filled in yet is checked
+                   now: the status bar, the Overview card and the sidebar dot then say the same thing about this server. */
+                if (_serverManager.GetConnectionStatus(server.Id).IsOnline is null)
+                    await _serverManager.CheckConnectionAsync(server.Id);
+                if (ClosingCleanupStarted) return;
+                var collectionOff = !server.IsEnabled && !await serverTab.HasCollectedAsync();
+                if (ClosingCleanupStarted) return;
+                _serverStatusSuffix[server.Id] = collectionOff ? CollectionOffSuffix : "Data loaded";
+                /* #8304: worded from the connection check, so a server the check could not reach is called offline, not connected:
+                   its collectors just ran and reached nothing, and the tab shows stored data. When the person has moved to another
+                   tab meanwhile, the collecting line is replaced only while it is still what the bar shows. */
+                if (ServerTabControl.SelectedItem == tabItem)
+                {
+                    WordSelectedServerTabStatus();
+                }
+                else if (StatusText.Text == collecting)
+                {
+                    StatusText.Text = ServerTabStatusText(_serverManager.GetConnectionStatus(server.Id).IsOnline, server.DisplayNameWithIntent, _serverStatusSuffix[server.Id]);
+                }
+                serverTab.RefreshData();
+                UpdateCollectorHealth();
+                _ = RefreshOverviewAsync();
+            }
+            catch (Exception) when (ClosingCleanupStarted)
+            {
+                /* The close stopped the run, or closed the store under a read above: not a collection error. */
+            }
+            catch (Exception ex)
+            {
+                serverTab.FirstCollectionFinished();
+                serverTab.RefreshData();
+                _serverStatusSuffix[server.Id] = $"Collection error: {ex.Message}";
+                StatusText.Text = ConnectedStatusText(server.DisplayNameWithIntent, _serverStatusSuffix[server.Id]);
+            }
+        }
+        else
+        {
+            serverTab.FirstCollectionFinished();
+            StatusText.Text = $"Connected to {server.DisplayNameWithIntent}";
+        }
+    }
+
+    /// <summary>Drops the server's entry only while it is still <paramref name="opening"/>: a later open may have put its own.</summary>
+    private void ForgetOpening(string serverId, Task opening)
+    {
+        if (_openingServers.TryGetValue(serverId, out var held) && ReferenceEquals(held, opening))
+        {
+            _openingServers.Remove(serverId);
+        }
+    }
+
+    /// <summary>Connects to a server that has no tab and adds its tab, or returns null when the person did not go on to connect or the app is closing.</summary>
+    private async Task<(ServerTab Tab, TabItem Item)?> AddServerTabAsync(ServerConnection server)
+    {
         /* A server whose host this user has not confirmed opens Edit Server instead, once, with the sentence saying what
            changed: saving it (with the password entered again where the server has one) confirms the host, and only then
            does this connect. Closing it connects to nothing. */
@@ -1727,7 +2023,7 @@ public partial class MainWindow : Window
             RefreshServerList();
             if (!saved || _serverManager.HostChange(server) != null)
             {
-                return;
+                return null;
             }
 
             StatusText.Text = string.Empty;
@@ -1751,14 +2047,24 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "Checking server connection...";
             // Allow interactive auth (MFA) when user explicitly opens a server
-            status = await _serverManager.CheckConnectionAsync(server.Id, allowInteractiveAuth: true);
+            status = await (CheckServerOnOpen?.Invoke(server.Id)
+                ?? _serverManager.CheckConnectionAsync(server.Id, allowInteractiveAuth: true));
+            if (ClosingCleanupStarted)
+            {
+                return null;
+            }
         }
 
         var utcOffset = status.UtcOffsetMinutes ?? 0;
         var serverTab = new ServerTab(server, _databaseInitializer, _serverManager.CredentialResolver, utcOffset, status.HasMsdbAccess, status.SqlEngineEdition, awsRdsKind: CollectorEngineCapability.AwsRdsKindOf(status.IsAwsRds, status.IsAwsRdsWebOrExpress),
             isLongQueryTraceEnabled: () => _scheduleManager.GetScheduleForServer(server.Id, "long_query_completions")?.Enabled ?? false,
             queryStoreHealthSchedule: () => _scheduleManager.GetScheduleForServer(server.Id, "query_store_health"),
-            sqlMajorVersion: status.SqlMajorVersion);
+            sqlMajorVersion: status.SqlMajorVersion,
+            collectorRunTimes: new Mcp.McpCollectorRunTimes(_scheduleManager, _serverManager),
+            isCloudSql: status.IsCloudSql)
+        {
+            CollectorService = () => _collectorService,
+        };
         var tabHeader = CreateTabHeader(server);
         var tabItem = new TabItem
         {
@@ -1785,37 +2091,8 @@ public partial class MainWindow : Window
                 }
             });
         };
-        Func<Task> refreshHandler = async () =>
-        {
-            if (_collectorService != null)
-            {
-                /* Registered with the reset gate for the whole run, the way the scheduled sweep and the
-                   tab-open sweep are. Unregistered, the size-triggered reset could delete monitor.duckdb
-                   while these collectors held connections to it; connections opened afterwards attach to
-                   the deleted instance, the reset's re-initialization binds to it too, and everything
-                   collected until the next restart is lost. The registration belongs here and not inside
-                   RunCollectorAsync: that method also runs inside the registered sweeps, and a nested
-                   registration there would wait out the reset's drain timeout. */
-                using var collectionScope = await CollectionResetGate.BeginCollectionAsync();
-
-                /* #7215: this server's turn, so these runs and a scheduled sweep or tab-open run on the same server never share its
-                   telemetry slot. */
-                using var serverTurn = await _collectorService.AcquireServerRunAsync(server);
-
-                var onLoadCollectors = _scheduleManager.GetOnLoadCollectorsForServer(server.Id);
-                foreach (var collector in onLoadCollectors)
-                {
-                    try
-                    {
-                        await _collectorService.RunCollectorAsync(server, collector.Name);
-                    }
-                    catch (Exception ex)
-                    {
-                        AppLogger.Info("MainWindow", $"Re-collection of {collector.Name} failed: {ex.Message}");
-                    }
-                }
-            }
-        };
+        Func<Task> refreshHandler = () =>
+            _collectorService?.StartOnLoadRunAsync(server, _backgroundCts.Token) ?? Task.CompletedTask;
 
         serverTab.AlertCountsChanged += alertHandler;
         serverTab.ApplyTimeRangeRequested += timeRangeHandler;
@@ -1834,67 +2111,7 @@ public partial class MainWindow : Window
         ServerTabControl.Items.Add(tabItem);
         ServerTabControl.SelectedItem = tabItem;
 
-        /* #8535: DuckDB's own memory beside the process's, so a walk's growth reads as DuckDB or not DuckDB straight from the log. */
-        _databaseInitializer.LogServerTabMemoryInBackground(server.DisplayName, opened: true);
-
-        // Show the tab control, hide empty state
-        EmptyStatePanel.Visibility = Visibility.Collapsed;
-        ServerTabControl.Visibility = Visibility.Visible;
-
-        _serverManager.UpdateLastConnected(server.Id);
-
-        // #5847: a tab opened from an alert's link starts on that alert's view; the first refresh below reads it.
-        if (incident is { } first)
-        {
-            await serverTab.ShowIncidentAsync(first.View, first.FromUtc, first.ToUtc, reload: false);
-        }
-
-        // Show existing historical data immediately
-        serverTab.RefreshData();
-
-        // Then collect fresh data and refresh again
-        if (_collectorService != null)
-        {
-            var collecting = $"Collecting data from {server.DisplayNameWithIntent}...";
-            StatusText.Text = collecting;
-            try
-            {
-                await Task.Run(() => _collectorService.RunAllCollectorsForServerAsync(server));
-                serverTab.FirstCollectionFinished();
-                /* The collectors reached the server, so a connection status the cycle's check has not filled in yet is checked
-                   now: the status bar, the Overview card and the sidebar dot then say the same thing about this server. */
-                if (_serverManager.GetConnectionStatus(server.Id).IsOnline is null)
-                    await _serverManager.CheckConnectionAsync(server.Id);
-                var collectionOff = !server.IsEnabled && !await serverTab.HasCollectedAsync();
-                _serverStatusSuffix[server.Id] = collectionOff ? CollectionOffSuffix : "Data loaded";
-                /* #8304: worded from the connection check, so a server the check could not reach is called offline, not connected:
-                   its collectors just ran and reached nothing, and the tab shows stored data. When the person has moved to another
-                   tab meanwhile, the collecting line is replaced only while it is still what the bar shows. */
-                if (ServerTabControl.SelectedItem == tabItem)
-                {
-                    WordSelectedServerTabStatus();
-                }
-                else if (StatusText.Text == collecting)
-                {
-                    StatusText.Text = ServerTabStatusText(_serverManager.GetConnectionStatus(server.Id).IsOnline, server.DisplayNameWithIntent, _serverStatusSuffix[server.Id]);
-                }
-                serverTab.RefreshData();
-                UpdateCollectorHealth();
-                _ = RefreshOverviewAsync();
-            }
-            catch (Exception ex)
-            {
-                serverTab.FirstCollectionFinished();
-                serverTab.RefreshData();
-                _serverStatusSuffix[server.Id] = $"Collection error: {ex.Message}";
-                StatusText.Text = ConnectedStatusText(server.DisplayNameWithIntent, _serverStatusSuffix[server.Id]);
-            }
-        }
-        else
-        {
-            serverTab.FirstCollectionFinished();
-            StatusText.Text = $"Connected to {server.DisplayNameWithIntent}";
-        }
+        return (serverTab, tabItem);
     }
 
     /// <summary>
@@ -2068,7 +2285,7 @@ public partial class MainWindow : Window
                         if (hasLowDisk) extras.Add("low disk");
                         if (hasFailedJob) extras.Add("failed job");
                         var extraLine = extras.Count > 0 ? $"\n{string.Join(", ", extras)}" : "";
-                        text.ToolTip = $"Blocking: {blockingCount}, Deadlocks: {deadlockCount}{extraLine}\nClick to dismiss · Right-click for options";
+                        text.ToolTip = $"Blocking: {blockingCount}, Deadlocks: {deadlockCount}{extraLine}\nClick to dismiss. Right-click for options.";
                     }
                 }
                 else
@@ -2182,6 +2399,22 @@ public partial class MainWindow : Window
                 AcknowledgeServerBadge(kvp.Key);
             }
         }
+    }
+
+    /// <summary>#12805: points the Overview card's Silence / Unsilence pair at the card's server, so both run the badge menu's handlers.</summary>
+    private void OverviewCard_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: Services.ServerSummaryItem card, ContextMenu: { } menu })
+        {
+            return;
+        }
+
+        var server = card.FindServer(_serverManager.GetAllServers());
+        var silenced = server != null && _alertStateService.IsServerSilenced(server.Id);
+        var items = menu.Items.OfType<MenuItem>().ToList();
+        items[0].Tag = items[1].Tag = server?.Id;
+        items[0].IsEnabled = server != null && !silenced;
+        items[1].IsEnabled = silenced;
     }
 
     private void SilenceServer_Click(object sender, RoutedEventArgs e)
@@ -2308,12 +2541,19 @@ public partial class MainWindow : Window
         }
     }
 
-    /* #5904: the read-only investigations panel. Modeless, so it can stay open beside the servers; it reads through the
+    /* #5904: the investigations panel. Modeless, so it can stay open beside the servers; it reads through the
        store at Full, as the operator's own window (mcp.dataDetail masks agents over MCP only, so _mcpDataDetail is not used here). */
     private void InvestigationsButton_Click(object sender, RoutedEventArgs e)
     {
-        var reader = new PerformanceMonitorLite.Investigations.InvestigationPanelReader(InvestigationStore);
-        new PerformanceMonitorLite.Windows.InvestigationsWindow(reader) { Owner = this }.Show();
+        var reader = new PerformanceMonitorLite.Investigations.InvestigationPanelReader(InvestigationStore,
+            sharedNames: () => ServerConnection.SharedNames(_serverManager.GetAllServers(), s => s.DisplayNameWithIntent));
+        var agentIdentities = _dataService is { } dataService
+            ? new PerformanceMonitorLite.Windows.AgentIdentitiesViewModel(
+                new Database.AgentIdentityStore(_databaseInitializer),
+                () => AgentIdentityServers.CoveredAsync(_serverManager, dataService),
+                () => AgentIdentityServers.Names(_serverManager))
+            : null;
+        new PerformanceMonitorLite.Windows.InvestigationsWindow(reader, agentIdentities) { Owner = this }.Show();
     }
 
     private async void ManageTagsButton_Click(object sender, RoutedEventArgs e)
@@ -2740,6 +2980,7 @@ public partial class MainWindow : Window
         _collectorService?.ClearHealthForServer(removedServerId);
         _agAlertEvaluator.Forget(removedServerId);
         _dagAlertEvaluator.Forget(removedServerId);
+        _agentIdentityAlerts?.Forget(removedServerId);
         _watchingSince.Forget(server.Id);
         _alertStateService.RemoveServerState(server.Id);
         /* #4795: the connection alert keeps its own per-server state, keyed by the connection's id rather than the

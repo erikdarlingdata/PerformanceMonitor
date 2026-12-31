@@ -37,13 +37,15 @@ public partial class ServerTab : UserControl
     private const int SystemEventsCpuTasksSubTabIndex = 8;
     private const int SystemEventsIoIssuesSubTabIndex = 9;
     private const int SystemEventsDefaultTraceSubTabIndex = 10;
+    private const int SystemEventsEntriesSubTabIndex = 11;
 
     /// <summary>Tab 18, System Events. Loads the active sub-tab only. The two chart sub-tabs share one SYSTEM feed, so one load renders both.</summary>
-    private async System.Threading.Tasks.Task RefreshSystemEventsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async System.Threading.Tasks.Task<string?> RefreshSystemEventsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
+        var subTab = SystemEventsSubTabControl.SelectedIndex;
         try
         {
-            switch (SystemEventsSubTabControl.SelectedIndex)
+            switch (subTab)
             {
                 case SystemEventsSchedulerIssuesSubTabIndex:
                     await LoadSchedulerIssuesAsync(hoursBack, fromDate, toDate);
@@ -69,6 +71,9 @@ public partial class ServerTab : UserControl
                 case SystemEventsIoIssuesSubTabIndex:
                     await LoadIoIssuesAsync(hoursBack, fromDate, toDate);
                     break;
+                case SystemEventsEntriesSubTabIndex:
+                    await LoadSystemHealthEntriesAsync(hoursBack, fromDate, toDate);
+                    break;
                 case SystemEventsDefaultTraceSubTabIndex:
                     await LoadDefaultTraceEventsAsync(hoursBack, fromDate, toDate);
                     break;
@@ -77,19 +82,20 @@ public partial class ServerTab : UserControl
                 case SystemEventsCorruptionSubTabIndex:
                 case SystemEventsContentionSubTabIndex:
                 default:
-                    await RefreshSystemHealthChartsAsync(hoursBack, fromDate, toDate);
-                    break;
+                    return await RefreshSystemHealthChartsAsync(hoursBack, fromDate, toDate);
             }
+
+            return null;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshSystemEventsAsync failed: {ex.Message}");
+            return FailSystemEvents(subTab, ex);
         }
     }
 
     private async System.Threading.Tasks.Task LoadSchedulerIssuesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
-        var data = await Task.Run(() => _dataService.GetSchedulerIssuesAsync(_serverId, hoursBack, fromDate, toDate));
+        var data = await StripReadAsync("SchedulerIssues", fromDate, () => Task.Run(() => _dataService.GetSchedulerIssuesAsync(_serverId, hoursBack, fromDate, toDate)));
         _seSchedulerFilterMgr!.UpdateData(data);
         SchedulerIssuesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
         await ShowEventPanelAsync(SchedulerIssuesNoDataMessage, SchedulerIssuesWindowTruncatedBanner, QueryWindowRelation.SystemHealthEvents, "system_health_events", data.Count, hoursBack, fromDate, toDate);
@@ -151,11 +157,41 @@ public partial class ServerTab : UserControl
         await ShowEventPanelAsync(IoIssuesNoDataMessage, IoIssuesWindowTruncatedBanner, QueryWindowRelation.SystemHealthEvents, "system_health_events", data.Count, hoursBack, fromDate, toDate);
     }
 
+    private async System.Threading.Tasks.Task LoadSystemHealthEntriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    {
+        var data = await Task.Run(() => _dataService.GetSystemHealthAsync(_serverId, hoursBack, fromDate, toDate));
+        var rows = SystemHealthEntryRow.NewestFirst(data);
+        ShowSystemHealthEntries(rows);
+        await ShowPanelNoteAsync(SystemHealthEntriesNoDataMessage, SystemHealthEntriesWindowTruncatedBanner,
+            () => RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, SystemHealthEntriesWindowTruncatedBanner, hoursBack, fromDate, toDate, rows.Count));
+    }
+
+    internal const string SystemHealthEntriesEmptyText = "No system_health entries in this window.";
+    internal const string SystemHealthEntriesFailedText = "The system_health entries could not be read.";
+
+    internal void ShowSystemHealthEntries(List<SystemHealthEntryRow> rows)
+    {
+        _seEntriesFilterMgr!.UpdateData(rows);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(SystemHealthEntriesNoDataMessage, SystemHealthEntriesEmptyText);
+        ShowEventEmptyState(SystemHealthEntriesNoDataMessage, rows.Count, "system_health_events");
+        SystemHealthEntriesCountIndicator.Text = rows.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(rows.Count, "entry", "entries") : "";
+    }
+
+    internal void ShowSystemHealthEntriesReadFailed(string failure = SystemHealthEntriesFailedText)
+    {
+        _seEntriesFilterMgr!.UpdateData(new List<SystemHealthEntryRow>());
+        PerformanceMonitor.Ui.EmptyState.SetMessage(SystemHealthEntriesNoDataMessage, failure);
+        SystemHealthEntriesNoDataMessage.Visibility = Visibility.Visible;
+        SystemHealthEntriesCountIndicator.Text = "";
+    }
+
     private async System.Threading.Tasks.Task LoadDefaultTraceEventsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
-        var data = await Task.Run(() => _dataService.GetDefaultTraceEventsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
+        var page = await Task.Run(() => _dataService.GetNewestDefaultTraceEventsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
+        var data = page.Rows;
         _seDefaultTraceFilterMgr!.UpdateData(data);
-        DefaultTraceCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
+        DefaultTraceCountIndicator.Text = DefaultTraceCountText.For(data.Count, page.Cuts);
+        DefaultTraceCountIndicator.ToolTip = DefaultTraceCountText.ToolTip(page.Cuts, t => ServerTimeHelper.FormatServerTime(t));
         await ShowEventPanelAsync(DefaultTraceNoDataMessage, DefaultTraceWindowTruncatedBanner, QueryWindowRelation.DefaultTraceEvents, "default_trace_events", data.Count, hoursBack, fromDate, toDate);
     }
 
@@ -209,16 +245,16 @@ public partial class ServerTab : UserControl
         TextBlock message, TextBlock banner, QueryWindowRelation relation, string collectorName, int rowCount, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         message.Visibility = Visibility.Collapsed;
-        await ShowSkipNoteAsync(message, collectorName, rowCount);
+        await ShowSkipNoteAsync(message, collectorName, rowCount, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate));
         ShowEventEmptyState(message, rowCount, collectorName);
-        await ShowEmptyPanelWatchedAsync(message, banner, () => RefreshStoredWindowBannerAsync(relation, banner, hoursBack, fromDate, toDate, rowCount));
+        await ShowPanelNoteAsync(message, banner, () => RefreshStoredWindowBannerAsync(relation, banner, hoursBack, fromDate, toDate, rowCount));
     }
 
     /// <summary>An event grid's text for no rows. Where its collector does not run on this engine it says that.</summary>
     private void ShowEventEmptyState(TextBlock message, int rowCount, string collectorName)
     {
         if (EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, awsRdsKind: AwsRdsKind.None) is { } gap)
-            message.Text = gap;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(message, gap);
         message.Visibility = rowCount == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -226,7 +262,8 @@ public partial class ServerTab : UserControl
     /// #12900: a grid with no rows whose collector's latest run was a named skip says that in place of its all-clear. The
     /// engine sentence wins, and a failed read leaves the grid's own text.
     /// </summary>
-    private async System.Threading.Tasks.Task ShowSkipNoteAsync(TextBlock message, string collectorName, int rowCount)
+    private async System.Threading.Tasks.Task ShowSkipNoteAsync(
+        TextBlock message, string collectorName, int rowCount, (DateTime StartUtc, DateTime EndUtc) range)
     {
         if (EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, awsRdsKind: AwsRdsKind.None) is not null)
             return;
@@ -236,7 +273,7 @@ public partial class ServerTab : UserControl
         {
             try
             {
-                skip = await System.Threading.Tasks.Task.Run(() => SkippedRunNoteAsync(_dataService, _serverId, _server.DisplayName, collectorName));
+                skip = await System.Threading.Tasks.Task.Run(() => SkippedRunNoteAsync(_dataService, _serverId, _server.DisplayName, collectorName, range));
             }
             catch (Exception ex) when (!ReadScope.IsCancelled)
             {
@@ -247,32 +284,27 @@ public partial class ServerTab : UserControl
         SetSkipNote(message, skip);
     }
 
-    /// <summary>The sentence for a collector whose latest run was a named skip, or null when it was not.</summary>
-    internal static async System.Threading.Tasks.Task<string?> SkippedRunNoteAsync(LocalDataService data, int serverId, string serverName, string collectorName)
+    /// <summary>The sentence for a collector whose latest run was a named skip, or null when it was not. Over a past <paramref name="range"/>
+    /// that is the newest run inside it (#13447).</summary>
+    internal static async System.Threading.Tasks.Task<string?> SkippedRunNoteAsync(
+        LocalDataService data, int serverId, string serverName, string collectorName, (DateTime StartUtc, DateTime EndUtc)? range = null)
     {
-        var (status, errorMessage, observedUtc) = await data.GetLatestCollectorOutcomeAsync(serverId, collectorName);
+        var (status, errorMessage, observedUtc) = await data.GetLatestCollectorOutcomeAsync(serverId, collectorName, range);
         return CollectorRuntimePrecondition.IsNamedSkip(status)
-            ? CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(serverName, collectorName, status, errorMessage, observedUtc)
+            ? CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(
+                serverName, collectorName, status, errorMessage, observedUtc, pastRange: PerformanceMonitor.Common.WatchedRange.IsPast(range))
             : null;
     }
 
-    /* The sub-tab's own Refresh button runs only its loader, so the nothing-collected note is put back here too. */
     private void SetSkipNote(TextBlock message, string? skip)
     {
         if (message.Tag is not string ownText)
             message.Tag = ownText = message.Text;
 
-        message.Text = skip ?? NothingNote ?? ownText;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(message, skip ?? NothingNote ?? ownText);
     }
 
     /// <summary>The per-sub-tab Refresh button reloads the active System Events sub-tab over the toolbar's
-    /// current window (mirrors the other tabs' toolbar-driven refresh). It skips RefreshVisibleTabAsync, so it learns the
-    /// engine edition itself before the loader words its empty state.</summary>
-    private async void SystemEventsRefresh_Click(object sender, RoutedEventArgs e)
-    {
-        var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
-
-        await RefreshEngineEditionAsync();
-        await RefreshSystemEventsAsync(hoursBack, fromDate, toDate);
-    }
+    /// current window. It goes through the refresh coordinator, so an older refresh cannot end after it (#13502).</summary>
+    private async void SystemEventsRefresh_Click(object sender, RoutedEventArgs e) => await RefreshVisibleTabOnlyAsync();
 }

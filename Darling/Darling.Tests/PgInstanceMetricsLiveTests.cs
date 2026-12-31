@@ -49,7 +49,7 @@ public sealed class PgInstanceMetricsLiveTests
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private static DarlingWorker NewWorker(NpgsqlDataSource postgres) => new(
+    internal static DarlingWorker NewWorker(NpgsqlDataSource postgres) => new(
         NullLogger<DarlingWorker>.Instance,
         NullLoggerFactory.Instance,
         new McpRuntimeState(),
@@ -275,7 +275,7 @@ public sealed class PgInstanceMetricsLiveTests
 
             /* Nothing stored and nothing read: the answer names the missing grant rather than reading as a quiet instance. */
             var answer = JsonDocument.Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct)).RootElement;
-            Assert.Contains(RdsCloudWatchReader.GetMetricDataAction, answer.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Contains(RdsCloudWatchReader.GetMetricDataAction, answer.GetProperty("signals_note").GetString(), StringComparison.Ordinal);
 
             /* With an event stored the answer carries the events and says the same in signals_note. */
             await DarlingMcpTestData.ExecAsync(
@@ -380,6 +380,38 @@ public sealed class PgInstanceMetricsLiveTests
             await DeleteRowsAsync(connection, ct);
             await RunAsync(NewWorker(postgres), runtime, RunnerFor(500, 2000), Collector, ct);
             Assert.Equal(["AllocatedStorage=536870912000", "FreeStorageSpace=40000000000", "MaxAllocatedStorage=2147483648000"], await StoredAsync(connection, ct));
+        });
+    }
+
+    /// <summary>#13384: size rows stored under the identifier as it was typed are read as the same instance as the lower-case rows.</summary>
+    [Fact]
+    public async Task RowsStoredUnderAnIdentifierWithCapitals_AreReadAsTheSameInstance()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance metrics test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            var newest = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddMinutes(-4));
+            var older = DateTime.SpecifyKind(newest.AddHours(-1), DateTimeKind.Unspecified);
+            await DarlingMcpTestData.ExecAsync(
+                connection, ct,
+                "INSERT INTO collect.pg_instance_metrics (collection_id, collection_time, server_id, server_name, metric_time, source_id, metric_name, metric_value, unit) "
+                + "VALUES (1, $2, $1, $3, $2, 'Solo', 'AllocatedStorage', 1, 'bytes')", ServerId, older, ServerName);
+
+            var cloudWatch = new DimensionAwareCloudWatch();
+            cloudWatch.Series[("FreeStorageSpace", "DBInstanceIdentifier=solo")] = (newest, 40_000_000_000);
+            var ingestor = new RdsInstanceMetricsIngestor(
+                postgres, cloudWatchClientFactory: _ => cloudWatch, rdsClientFactory: _ => new SizedRds(500, null),
+                verifier: RdsEndpointVerifier.ForTests(enforce: true, loginProbe: (_, _) => Task.FromResult<string?>(null)));
+
+            await ingestor.IngestAsync(ServerId, ServerName, "Solo" + InstanceHost[4..], cancellationToken: ct);
+
+            var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(
+                postgres, ServerId, newest.AddHours(-2), DateTime.UtcNow.AddMinutes(1), cancellationToken: ct);
+            Assert.Equal(
+                [("solo", "AllocatedStorage", 536_870_912_000d), ("solo", "FreeStorageSpace", 40_000_000_000d)],
+                signals.Select(s => (s.SourceId, s.MetricName, s.Value)));
         });
     }
 

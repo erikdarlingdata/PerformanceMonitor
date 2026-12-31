@@ -69,6 +69,7 @@ globalThis.fetch = async (url) => {
 const settle = () => new Promise((r) => setTimeout(r, 40));
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "finops-web-details-7706-"));
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
+const tabsScratch = fs.mkdtempSync(path.join(os.tmpdir(), "finops-web-details-7706-tabs-"));
 const count = (text, part) => text.split(part).length - 1;
 
 try {
@@ -125,6 +126,23 @@ try {
   out.pvsEmptyNoted = emptyNoted.textContent.includes(note) && emptyNoted.textContent.includes("No PVS rows for DbS");
   out.pvsEmptyNoNote = (await build(versionStore, "get_pvs_stats", emptyReply({}))).textContent.includes("availability group");
 
+  // 6b. #13781: the Persistent Version Store panel of the File I/O tab says the same, with rows and on the empty reply. That tab needs the shipped charts.js.
+  fs.cpSync(jsDir, tabsScratch, { recursive: true });
+  fs.writeFileSync(path.join(tabsScratch, "package.json"), '{ "type": "module" }');
+  const { SERVER_TABS } = await import(pathToFileURL(path.join(tabsScratch, "pages", "server-tabs.js")).href);
+  const ioPanel = async (payload) => {
+    reads.get_pvs_stats = payload;
+    const panels = SERVER_TABS.find((t) => t.id === "io").build("srv-a", { hours: 24, label: "Last 24 hours", signal: new AbortController().signal }).flat(9);
+    await settle();
+    return panels.find((p) => p && p.tag && all(p).some((n) => n.tag === "h3" && n.textContent.startsWith("Persistent Version Store"))).textContent;
+  };
+  const ioRows = await ioPanel(pvs(note));
+  const ioEmpty = await ioPanel(emptyReply({ secondary_replica_note: note }));
+  out.io = {
+    rows: count(ioRows, note), rowsDrawn: ioRows.includes("master"), rowsNoNote: (await ioPanel(pvs(null))).includes("availability group"),
+    empty: count(ioEmpty, note), emptySaid: ioEmpty.includes("No PVS rows for DbS"), emptyNoNote: (await ioPanel(emptyReply({}))).includes("availability group"),
+  };
+
   // 7. Storage Growth: sizes read as mbfit, a blank baseline is a dash with the sentence as its hint, the button column does not sort.
   const sg = await build(storageGrowth, "get_finops", {
     status: "ok", server: "srv-a", view: "storage_growth",
@@ -132,19 +150,20 @@ try {
       status: "ok", database_count: 1, truncated: false,
       rows: [{
         database_name: "Sales", current_size_mb: 648, size_7d_ago_mb: 256, size_7d_ago_note: null,
-        size_30d_ago_mb: null, size_30d_ago_note: "No sample from 30 days ago",
+        size_30d_ago_mb: null, size_30d_ago_note: "No sample from 30 days before the newest",
         growth_7d_mb: 392, growth_30d_mb: null, daily_growth_rate_mb: 0.5, growth_pct_30d: null,
       }],
     },
   });
   const nodes = all(sg);
   out.cells = nodes.filter((n) => n.tag === "td").map((n) => n.textContent);
-  const dash = nodes.find((n) => n.tag === "span" && n.attrs.title === "No sample from 30 days ago");
+  const dash = nodes.find((n) => n.tag === "span" && n.attrs.title === "No sample from 30 days before the newest");
   out.dashHint = dash ? dash.textContent : null;
   // A sortable header carries the sort arrow span (sort-ind); the button column's header must not.
   out.headers = nodes.filter((n) => n.tag === "th").map((n) => [n.textContent, n.children.some((c) => /\bsort-ind\b/.test(c.className))]);
 
   process.stdout.write(JSON.stringify(out));
 } finally {
+  fs.rmSync(tabsScratch, { recursive: true, force: true });
   fs.rmSync(scratch, { recursive: true, force: true });
 }

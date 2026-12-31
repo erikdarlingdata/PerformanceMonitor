@@ -32,9 +32,10 @@ internal static class PgBlockChainRead
     /// <summary>The Viewer's reconstruction limits.</summary>
     public const int MaxDepth = 50, MaxPairs = 5000, StepBudget = 100_000;
 
-    /// <summary>The chain's model, or null when the session is in no reconstructed chain in the window.</summary>
+    /// <summary>The chain's model, or null when the session is in no reconstructed chain in the window. <paramref name="databaseName"/>
+    /// is the clicked row's: on Azure SQL Database it tells two databases' equal session ids apart (#13667), null matches any.</summary>
     public static async Task<BlockingChainModel?> ReadModelAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime eventTimeUtc, int spid, int ecid, int commandTimeoutSeconds,
+        NpgsqlDataSource postgres, int serverId, DateTime eventTimeUtc, int spid, int ecid, string? databaseName, int commandTimeoutSeconds,
         CancellationToken cancellationToken)
     {
         var start = eventTimeUtc.AddMinutes(-ChainWindowMinutes);
@@ -68,15 +69,16 @@ internal static class PgBlockChainRead
         /* The clicked row's monitor_loop scopes the match, as the Viewer's row carries it. The web row does not, so it is found
            here by its own key (event time, blocked session); a row that cannot be found falls back to the Viewer's
            monitor_loop-agnostic match. The lowest monitor_loop wins a tie so the answer does not depend on read order. */
+        var scope = BlockingChainReconstructor.ScopeOf(rows, databaseName);
         var monitorLoop = rows
-            .Where(r => r.EventTime == eventTimeUtc && r.BlockedSpid == spid && r.BlockedEcid == ecid && r.MonitorLoop.HasValue)
+            .Where(r => (scope is null || r.SessionScope == scope) && r.EventTime == eventTimeUtc && r.BlockedSpid == spid && r.BlockedEcid == ecid && r.MonitorLoop.HasValue)
             .Select(r => r.MonitorLoop)
             .OrderBy(m => m)
             .FirstOrDefault();
 
         var reconstruction = BlockingChainReconstructor.Reconstruct(
             rows, MaxDepth, MaxPairs, StepBudget, scopeByMonitorLoop: true);
-        var chain = BlockingChainReconstructor.FindChainForSession(reconstruction, monitorLoop, spid, ecid);
+        var chain = BlockingChainReconstructor.FindChainForSession(reconstruction, monitorLoop, spid, ecid, scope);
         if (chain == null)
             return null;
 

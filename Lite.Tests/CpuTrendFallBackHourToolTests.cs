@@ -12,6 +12,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -120,6 +121,42 @@ public sealed class CpuTrendFallBackHourToolTests : IClassFixture<SharedDuckDbFi
         Assert.Equal("2026-11-01T00:00:00", stamp.Substring(0, 19));
     }
 
+    /// <summary>#13645: a first collection stores samples measured before it, and the notice starts no later than the first point.</summary>
+    [Fact]
+    public async Task TheWindowNotice_StartsNoLaterThanTheFirstPoint()
+    {
+        await SeedServerClockAsync();
+        var stored = new DateTime(2026, 11, 1, 7, 0, 0);
+        await SeedCpuAsync(new DateTime(2026, 11, 1, 1, 5, 0), new DateTime(2026, 11, 1, 6, 5, 0), sqlCpu: 10, stored);
+        await SeedCpuAsync(new DateTime(2026, 11, 1, 1, 59, 30), new DateTime(2026, 11, 1, 6, 59, 30), sqlCpu: 20, stored);
+
+        var root = JsonDocument.Parse(await McpCpuTools.GetCpuUtilization(new LocalDataService(_duckDb), _serverManager, ServerName, 12, AsOfUtc.ToString("o"), 5)).RootElement;
+
+        Assert.True(root.TryGetProperty("samples", out var samples), root.GetRawText());
+        Assert.Equal(2, samples.GetArrayLength());
+        Assert.True(root.GetProperty("window_truncated").GetBoolean());
+        Assert.Equal(
+            new DateTime(2026, 11, 1, 6, 5, 0),
+            DateTimeOffset.Parse(root.GetProperty("effective_start").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal).UtcDateTime);
+    }
+
+    /// <summary>#13645: no stored edition, and the live connection says Azure SQL Database, whose stamps are exact UTC. A batch stored
+    /// 40 minutes late keeps its times.</summary>
+    [Fact]
+    public async Task ALateBatch_WithNoStoredEdition_GoesByTheLiveConnectionsEdition()
+    {
+        var stored = new DateTime(2026, 11, 1, 7, 0, 0);
+        var older = new DateTime(2026, 11, 1, 6, 0, 0);
+        var newest = new DateTime(2026, 11, 1, 6, 20, 0);
+        await SeedCpuAsync(older, older, sqlCpu: 10, stored);
+        await SeedCpuAsync(newest, newest, sqlCpu: 20, stored);
+
+        var service = new LocalDataService(_duckDb) { LiveEngineEditionLookup = id => id == _serverId ? 5 : 0 };
+        var points = await service.GetCpuBucketsAsync(_serverId, 4, AsOfUtc, ServerClock.Utc, bucketMinutes: 5);
+
+        Assert.Equal(new[] { older, newest }, points.Select(p => p.BucketStart).ToArray());
+    }
+
     private async Task<DuckDBConnection> SeedConnectionAsync()
     {
         if (_seedConn is null)
@@ -149,7 +186,7 @@ public sealed class CpuTrendFallBackHourToolTests : IClassFixture<SharedDuckDbFi
         await cmd.ExecuteNonQueryAsync();
     }
 
-    private async Task SeedCpuAsync(DateTime sampleTimeLocal, DateTime? sampleTimeUtc, int sqlCpu)
+    private async Task SeedCpuAsync(DateTime sampleTimeLocal, DateTime? sampleTimeUtc, int sqlCpu, DateTime? storedAt = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var conn = await SeedConnectionAsync();
@@ -160,7 +197,7 @@ public sealed class CpuTrendFallBackHourToolTests : IClassFixture<SharedDuckDbFi
             VALUES ($1, $2, $3, $4, $5, $6, 5, $7)";
         void P(object v) => cmd.Parameters.Add(new DuckDBParameter { Value = v });
         P(_nextId++);
-        P(DateTime.SpecifyKind((sampleTimeUtc ?? sampleTimeLocal.AddHours(5)).AddMinutes(1), DateTimeKind.Unspecified));
+        P(DateTime.SpecifyKind(storedAt ?? (sampleTimeUtc ?? sampleTimeLocal.AddHours(5)).AddMinutes(1), DateTimeKind.Unspecified));
         P(_serverId);
         P(ServerName);
         P(DateTime.SpecifyKind(sampleTimeLocal, DateTimeKind.Unspecified));

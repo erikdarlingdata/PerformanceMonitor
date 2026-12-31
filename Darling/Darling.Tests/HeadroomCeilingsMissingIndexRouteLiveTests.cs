@@ -211,46 +211,45 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
         await RowAsync(c, ct, At(27, 8, 0), "Sales", "0x53", 60, "s_near", nearText);
     }
 
+    /// <summary>The seeded, refreshed and compressed store every test clones. Its dates are fixed, so it does not age.</summary>
+    private static readonly PreparedStore Seeded = new(PreparedStore.Aggregates, async (c, _, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(c, ct, "SELECT set_chunk_time_interval('collect.query_stats', INTERVAL '1 day')");
+        await DarlingMcpTestData.ExecAsync(c, ct, TimescaleSupport.EnableCompressionSql(QueryStatsCollector.Instance));
+        await PgTableTuning.ApplyAsync(c, NullLogger.Instance, ct);
+        await DarlingMcpTestData.RegisterServerAsync(c, BoxId, BoxServer, ct);
+        await SeedAsync(c, ct);
+        await RefreshAsync(c, ct, RollupFloor, RollupCeiling);
+        /* 0x08's raw rows expire after the rollup holds their hour, as raw retention drops them. */
+        await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.query_stats WHERE query_hash = '0x08'");
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "SELECT compress_chunk(k, if_not_compressed => true) FROM show_chunks('collect.query_stats', older_than => $1::timestamp) AS k",
+            DarlingMcpTestData.Naive(CompressBefore));
+        await using (var count = new NpgsqlCommand(
+            "SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = 'collect' AND hypertable_name = 'query_stats' AND is_compressed", c))
+        {
+            Assert.True(Convert.ToInt64(await count.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture) >= 2, "fewer than two compressed query_stats chunks");
+        }
+
+        await using (var oldest = new NpgsqlCommand("SELECT min(collection_time) FROM collect.query_stats", c))
+        {
+            Assert.Equal(DarlingMcpTestData.Naive(OldestRaw), (DateTime)(await oldest.ExecuteScalarAsync(ct))!);
+        }
+
+        await DarlingMcpTestData.ExecAsync(c, ct, "ANALYZE collect.query_stats");
+    });
+
     private static async Task WithStoreAsync(Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the missing_index route live tests (they mint their own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var scratch = await Seeded.CloneAsync(cs!, ct);
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         await c.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(c, ct);
-        /* #1922: the probe enables on its own connection, so an unpreloaded TimescaleDB cannot kill the one this test keeps using. */
-        Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The missing_index route test needs TimescaleDB.");
-        await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
-        await DarlingMcpTestData.ExecAsync(c, ct, "SELECT _timescaledb_functions.stop_background_workers()");
-        await DarlingMcpTestData.ExecAsync(c, ct, "SELECT set_chunk_time_interval('collect.query_stats', INTERVAL '1 day')");
-        await DarlingMcpTestData.ExecAsync(c, ct, TimescaleSupport.EnableCompressionSql(QueryStatsCollector.Instance));
-        await PgTableTuning.ApplyAsync(c, NullLogger.Instance, ct);
-        await DarlingMcpTestData.RegisterServerAsync(c, BoxId, BoxServer, ct);
         var bodySucceeded = false;
         try
         {
-            await SeedAsync(c, ct);
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(c, null, ct);
-            await RefreshAsync(c, ct, RollupFloor, RollupCeiling);
-            /* 0x08's raw rows expire after the rollup holds their hour, as raw retention drops them. */
-            await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.query_stats WHERE query_hash = '0x08'");
-            await DarlingMcpTestData.ExecAsync(c, ct,
-                "SELECT compress_chunk(k, if_not_compressed => true) FROM show_chunks('collect.query_stats', older_than => $1::timestamp) AS k",
-                DarlingMcpTestData.Naive(CompressBefore));
-            await using (var count = new NpgsqlCommand(
-                "SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = 'collect' AND hypertable_name = 'query_stats' AND is_compressed", c))
-            {
-                Assert.True(Convert.ToInt64(await count.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture) >= 2, "fewer than two compressed query_stats chunks");
-            }
-
-            await using (var oldest = new NpgsqlCommand("SELECT min(collection_time) FROM collect.query_stats", c))
-            {
-                Assert.Equal(DarlingMcpTestData.Naive(OldestRaw), (DateTime)(await oldest.ExecuteScalarAsync(ct))!);
-            }
-
-            await DarlingMcpTestData.ExecAsync(c, ct, "ANALYZE collect.query_stats");
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
             s_scratchConnectionString.Value = scratch.ConnectionString;
             await body(postgres, c, ct);

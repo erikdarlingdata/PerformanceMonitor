@@ -15,6 +15,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using Npgsql;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -38,6 +39,14 @@ public sealed class ViewerUnsavedEditsTests
         }
 
         Assert.True(done(), "the window did not get there");
+    }
+
+    /// <summary>#13515: with no expected state an integrity state deviates, and a transient one waits.</summary>
+    [Fact]
+    public void ADatabaseStateRow_WithNoExpectedState_DeviatesOnlyInAnIntegrityState()
+    {
+        Assert.True(new DatabaseStateOverridesWindow.EditRow { CurrentState = "SUSPECT", ExpectedState = DatabaseStateTokens.NotSetText }.IsDeviating);
+        Assert.False(new DatabaseStateOverridesWindow.EditRow { CurrentState = "RESTORING", ExpectedState = DatabaseStateTokens.NotSetText }.IsDeviating);
     }
 
     private static DatabaseStateOverridesWindow.EditRow StateRow(DatabaseStateOverridesWindow window, string name) =>
@@ -75,6 +84,7 @@ public sealed class ViewerUnsavedEditsTests
             var window = new DatabaseStateOverridesWindow(viewer, TwoServers);
             window.AskUnsaved = () => { asked++; return answer; };
             await UntilAsync(() => window.StatesGrid.Items.Count == 2);
+            var notSet = StateRow(window, "alpha").ExpectedState;
             StateRow(window, "alpha").ExpectedState = "OFFLINE";
 
             window.ServerCombo.SelectedIndex = 1;
@@ -92,7 +102,124 @@ public sealed class ViewerUnsavedEditsTests
             window.ServerCombo.SelectedIndex = 1;
             await UntilAsync(() => window.StatesGrid.Items.Count == 2);
             Assert.Equal((5, 1), (asked, window.ServerCombo.SelectedIndex));
-            Assert.Equal("ONLINE", StateRow(window, "alpha").ExpectedState);
+            Assert.Equal(notSet, StateRow(window, "alpha").ExpectedState);
+            window.Close();
+        });
+    }
+
+    /// <summary>#13502: while a newly picked view is read, Move to folder cannot move the view that was picked before.</summary>
+    [Fact]
+    public async Task CustomViews_MoveWaitsForThePickedView()
+    {
+        const string definition = "{\"panels\":[{\"read\":\"get_wait_stats\",\"viz\":\"table\",\"params\":{\"hours\":4}}]}";
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        var store = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+        await using var viewer = new ViewerDataService(store);
+        Assert.IsType<CustomViewResult.Ok>(await viewer.CreateCustomViewAsync("One", null, definition, null, ct));
+        Assert.IsType<CustomViewResult.Ok>(await viewer.CreateCustomViewAsync("Two", null, definition, null, ct));
+        StaTestThread.Run(async () =>
+        {
+            using var theme = new Theme();
+            var window = new CustomViewsWindow(viewer);
+            var load = typeof(CustomViewsWindow).GetMethod("LoadAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            await (Task)load.Invoke(window, [null])!;
+            await UntilAsync(() => window.MoveButton.IsEnabled);
+
+            var release = new TaskCompletionSource();
+            var read = window.ReadView;
+            window.ReadView = async id =>
+            {
+                await release.Task;
+                return await read(id);
+            };
+            window.ViewsGrid.SelectedItem = window.ViewsGrid.Items.OfType<CustomViewRow>().Single(r => r.Name == "Two");
+            Assert.False(window.MoveButton.IsEnabled);
+
+            release.SetResult();
+            await UntilAsync(() => window.MoveButton.IsEnabled);
+            Assert.StartsWith("Two", window.EditorHeader.Text, StringComparison.Ordinal);
+            window.Close();
+        });
+    }
+
+    /// <summary>#13502: while a picked view is read the old text cannot be changed or saved, and a save that ends then leaves the pick alone. A new view still saves.</summary>
+    [Fact]
+    public async Task CustomViews_ASaveLeavesTheNewerPickAlone_AndTheEditorWaitsForIt()
+    {
+        const string definition = "{\"panels\":[{\"read\":\"get_wait_stats\",\"viz\":\"table\",\"params\":{\"hours\":4}}]}";
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        var store = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+        await using var viewer = new ViewerDataService(store);
+        Assert.IsType<CustomViewResult.Ok>(await viewer.CreateCustomViewAsync("One", null, definition, null, ct));
+        Assert.IsType<CustomViewResult.Ok>(await viewer.CreateCustomViewAsync("Two", null, definition, null, ct));
+        StaTestThread.Run(async () =>
+        {
+            const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            using var theme = new Theme();
+            var window = new CustomViewsWindow(viewer);
+            await (Task)typeof(CustomViewsWindow).GetMethod("LoadAsync", hidden)!.Invoke(window, [null])!;
+            await UntilAsync(() => window.SaveButton.IsEnabled);
+            CustomViewRow Listed(string name) => window.ViewsGrid.Items.OfType<CustomViewRow>().Single(r => r.Name == name);
+            string? Picked() => (window.ViewsGrid.SelectedItem as CustomViewRow)?.Name;
+            Assert.Equal("One", Picked());
+
+            var release = new TaskCompletionSource();
+            var read = window.ReadView;
+            window.ReadView = async id =>
+            {
+                await release.Task;
+                return await read(id);
+            };
+            var list = window.ViewsGrid.ItemsSource;
+            Click(window.SaveButton);
+            window.ViewsGrid.SelectedItem = Listed("Two");
+            Assert.Equal((false, false, true), (window.SaveButton.IsEnabled, window.ValidateButton.IsEnabled, window.DefinitionBox.IsReadOnly));
+
+            await UntilAsync(() => !ReferenceEquals(list, window.ViewsGrid.ItemsSource));
+            Assert.Equal("Two", Picked());
+            release.SetResult();
+            await UntilAsync(() => window.SaveButton.IsEnabled);
+            Assert.StartsWith("Two", window.EditorHeader.Text, StringComparison.Ordinal);
+
+            typeof(CustomViewsWindow).GetMethod("StartNew", hidden)!.Invoke(window, ["Three", null, null, definition]);
+            Assert.True(window.SaveButton.IsEnabled);
+            Click(window.SaveButton);
+            await UntilAsync(() => Picked() == "Three");
+            window.Close();
+        });
+    }
+
+    /// <summary>#13502: text typed while the save runs stays in the editor as an unsaved change, and a second save stores it.</summary>
+    [Fact]
+    public async Task CustomViews_TextTypedDuringASave_StaysUnsaved()
+    {
+        static string Definition(int hours) => "{\"panels\":[{\"read\":\"get_wait_stats\",\"viz\":\"table\",\"params\":{\"hours\":" + hours + "}}]}";
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        var store = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+        await using var viewer = new ViewerDataService(store);
+        Assert.IsType<CustomViewResult.Ok>(await viewer.CreateCustomViewAsync("One", null, Definition(4), null, ct));
+        StaTestThread.Run(async () =>
+        {
+            const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            using var theme = new Theme();
+            var window = new CustomViewsWindow(viewer);
+            await (Task)typeof(CustomViewsWindow).GetMethod("LoadAsync", hidden)!.Invoke(window, [null])!;
+            await UntilAsync(() => window.SaveButton.IsEnabled);
+            bool Dirty() => (bool)typeof(CustomViewsWindow).GetField("_dirty", hidden)!.GetValue(window)!;
+
+            window.DefinitionBox.Text = Definition(5);
+            Click(window.SaveButton);
+            window.DefinitionBox.Text = Definition(6);
+            await UntilAsync(() => window.EditorHeader.Text.Contains("version 2", StringComparison.Ordinal));
+            Assert.Equal((Definition(6), true), (window.DefinitionBox.Text, Dirty()));
+
+            Click(window.SaveButton);
+            await UntilAsync(() => window.EditorHeader.Text.Contains("version 3", StringComparison.Ordinal));
+            Assert.False(Dirty());
+            Assert.Contains("6", window.DefinitionBox.Text, StringComparison.Ordinal);
             window.Close();
         });
     }
@@ -102,6 +229,42 @@ public sealed class ViewerUnsavedEditsTests
 
     private static System.Collections.Generic.IEnumerable<DependencyObject> Logical(DependencyObject root) =>
         LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>().SelectMany(c => Logical(c).Prepend(c));
+
+    [Fact]
+    public async Task DatabaseStates_ADatabaseWithNoExpectedState_ShowsNoState_AndCanGetItsCurrentOne()
+    {
+        await using var scratch = await MigratedStoreAsync(TestContext.Current.CancellationToken);
+        await SeedStatesAsync(scratch);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        /* The read learns no baseline from RESTORING, and learns ONLINE for beta. */
+        await ExecAsync(scratch, "UPDATE collect.database_states SET state_desc = 'RESTORING' WHERE database_name = 'alpha'");
+        StaTestThread.Run(async () =>
+        {
+            using var theme = new Theme();
+            var window = new DatabaseStateOverridesWindow(viewer, TwoServers) { AskUnsaved = () => MessageBoxResult.No };
+            StaTestThread.ShowOffScreen(window);
+            ComboBox? Box(string name) => window.StatesGrid.Items.Count == 2 ? window.ExpectedColumn.GetCellContent(StateRow(window, name)) as ComboBox : null;
+            await UntilAsync(() => Box("alpha")?.SelectedItem is not null && Box("beta")?.SelectedItem is not null);
+
+            var notSet = Assert.IsType<string>(Box("alpha")!.SelectedItem);
+            Assert.NotEqual("RESTORING", notSet);
+            Assert.Equal("ONLINE", Box("beta")!.SelectedItem);
+            Assert.Contains(notSet, Box("alpha")!.Items.OfType<string>());
+            Assert.DoesNotContain(notSet, Box("beta")!.Items.OfType<string>());
+
+            /* Nothing was touched, so nothing is written. */
+            Assert.True(await window.SaveAsync());
+            Assert.True(string.IsNullOrEmpty((await viewer.GetDatabaseStateExpectationsAsync(1)).Single(r => r.DatabaseName == "alpha").ExpectedState));
+
+            window.StatesGrid.CurrentCell = new DataGridCellInfo(StateRow(window, "alpha"), window.ExpectedColumn);
+            Assert.True(window.StatesGrid.BeginEdit());
+            Box("alpha")!.SelectedItem = "RESTORING";
+            Assert.True(await window.SaveAsync());
+            var stored = (await viewer.GetDatabaseStateExpectationsAsync(1)).Single(r => r.DatabaseName == "alpha");
+            Assert.Equal(("RESTORING", true), (stored.ExpectedState, stored.IsUserOverride));
+            window.Close();
+        });
+    }
 
     [Fact]
     public async Task DatabaseStates_ASave_LeavesAStateThatChangedSinceTheRead_AndNamesIt()

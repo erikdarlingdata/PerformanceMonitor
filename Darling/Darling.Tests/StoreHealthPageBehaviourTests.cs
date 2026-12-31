@@ -68,7 +68,7 @@ public sealed class StoreHealthPageBehaviourTests
     {
         var never = Result.Value.GetProperty("neverReset");
         var notes = never.GetProperty("note").EnumerateArray().Select(n => n.GetString()!).ToArray();
-        Assert.Contains(notes, n => n.Contains("per-day columns are empty", StringComparison.Ordinal) && n.Contains("never reset", StringComparison.Ordinal));
+        Assert.Contains(notes, n => n.Contains("Per-day columns are empty", StringComparison.Ordinal) && n.Contains("never reset", StringComparison.Ordinal));
         Assert.DoesNotContain(never.GetProperty("noteAfterReset").EnumerateArray().Select(n => n.GetString()!), n => n.Contains("per-day columns", StringComparison.Ordinal));
         Assert.StartsWith("before ", never.GetProperty("postmasterCell").GetString()!, StringComparison.Ordinal);
         Assert.DoesNotContain("before", never.GetProperty("resetCell").GetString()!, StringComparison.Ordinal);
@@ -116,7 +116,7 @@ public sealed class StoreHealthPageBehaviourTests
         Assert.EndsWith(" (4 min ago)", line, StringComparison.Ordinal);
         Assert.Contains("2026", line, StringComparison.Ordinal);
         Assert.Equal(
-            "The store's tables and indexes are read at most once every 5 min. A refresh inside that time shows the same read; after it, a refresh shows the last read at once and a new read runs behind it.",
+            "Table and index figures are read at most once every 5 min. Refreshing sooner shows the same figures.",
             first.GetProperty("readLineTitle")[0].GetString());
 
         var indexLines = Result.Value.GetProperty("afterIndexes").GetProperty("indexSummary").EnumerateArray().Select(t => t.GetString()!).ToArray();
@@ -232,7 +232,18 @@ public sealed class StoreHealthPageBehaviourTests
     {
         var clean = Result.Value.GetProperty("cleanCoverage");
         Assert.Equal(0, clean.GetProperty("headings").GetInt32());
-        Assert.Contains("Every partition", clean.GetProperty("text").GetString()!, StringComparison.Ordinal);
+        Assert.Contains("All partitions", clean.GetProperty("text").GetString()!, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13781: a part that answers with old figures says so once, in the section it is about.</summary>
+    [Theory]
+    [InlineData("incomplete")]
+    [InlineData("whole")]
+    public void APartWithOldFigures_ShowsItsNoteOnce_InItsOwnSection(string coverage)
+    {
+        var drawn = Result.Value.GetProperty("stale").GetProperty(coverage).EnumerateArray()
+            .SelectMany(s => s[1].EnumerateArray().Select(t => s[0].GetInt32() + " " + t.GetString()!.Split(" part ")[0])).ToArray();
+        Assert.Equal(new[] { "1 The autovacuum settings", "4 The tables", "7 The indexes", "8 The partition index coverage" }, drawn);
     }
 
     [Fact]
@@ -242,7 +253,7 @@ public sealed class StoreHealthPageBehaviourTests
         Assert.True(left.GetProperty("indexGridRows").GetInt32() > 0, "the index rows are still drawn");
         var text = left.GetProperty("text").GetString()!;
         Assert.Contains("coverage was left out", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("Every partition", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("All partitions", text, StringComparison.Ordinal);
     }
 
     [Fact]

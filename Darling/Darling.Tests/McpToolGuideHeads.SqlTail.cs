@@ -30,7 +30,7 @@ public sealed class McpToolGuideHeadsSqlTailTests
     private static readonly (string Tool, string Fact)[] HeadFacts =
     [
         ("get_query_store_clutter", "Clutter (read_cost/plan_churn/config) is per DATABASE"),
-        ("get_query_store_clutter", "qs_overhead (waits/memory clerk) is per SERVER"),
+        ("get_query_store_clutter", "qs_overhead (waits/memory clerks) is per SERVER"),
         ("get_query_store_clutter", "No rows answers unavailable, never a clean bill"),
         ("get_query_store_clutter", "Verdict Unknown means unmeasured, never quietly Healthy"),
         ("get_query_store_clutter", "REPLICAS: excluded, verdict Unknown, never a defect"),

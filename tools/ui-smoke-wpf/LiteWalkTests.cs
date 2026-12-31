@@ -171,7 +171,8 @@ public sealed class LiteWalkTests : WalkBase
     }
 
     /// <summary>The two auto-sized edit dialogs (#8804): each is opened from Settings, shot with its screen position logged
-    /// ("DIALOG ..." lines), and closed. Both open with every field they can show.</summary>
+    /// ("DIALOG ..." lines), and closed. Both open with every field they can show. The mute rule dialog is also driven
+    /// (<see cref="WalkBase.DriveMuteRules"/>).</summary>
     private void MeasureEditDialogs(AutomationElement main)
     {
         Safely("lite settings", () =>
@@ -194,11 +195,7 @@ public sealed class LiteWalkTests : WalkBase
             Safely("lite mute dialog", () =>
             {
                 Step("Muting tab", () => SelectTab(settings, "Muting & triage"));
-                var rules = OpenWindow("Mute Rules window", () => Find(settings, "ManageMuteRulesButton").AsButton().Invoke(), "RulesGrid");
-                var dialog = OpenWindow("mute dialog", () => Find(rules, "AddRuleButton").AsButton().Invoke(), "ExpirationCombo");
-                ShotDialog("31-lite-mute-dialog", dialog);
-                CloseWindow("close mute dialog", dialog, "ExpirationCombo");
-                CloseWindow("close Mute Rules window", rules, "RulesGrid");
+                DriveMuteRules("31-lite", () => Find(settings, "ManageMuteRulesButton").AsButton().Invoke());
             });
 
             CloseWindow("close Settings", settings, "SettingsTabs");

@@ -26,7 +26,7 @@ public partial class PersonIdentityDialog : Window
     {
         InitializeComponent();
         _saver = new DialogSave(this, SaveButton, ErrorText);
-        HeaderText.Text = "Map an identity to " + personName;
+        HeaderText.Text = "Add sign-in for " + personName;
         WebHelp.Text = PeopleText.WebKeyHelp;
     }
 

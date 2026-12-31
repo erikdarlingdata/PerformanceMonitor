@@ -35,7 +35,7 @@ public enum FleetCpuSource
     /// <summary>AWS Performance Insights' <c>os.cpuUtilization.total.avg</c> (#2719), with no per-process split. It is percent of
     /// the currently allocated capacity, so this arm bands on <c>acu_utilization_percent</c>
     /// (<see cref="FleetCpuProvenance.CpuBandInputPercent"/>).
-    /// <para>Aurora and plain RDS PostgreSQL both produce one (#12274). Plain RDS has no ACU figure and bands on the reading
+    /// <para>Aurora and plain RDS PostgreSQL both produce one (#12274). Plain RDS and provisioned Aurora have no ACU figure and band on the reading
     /// (<see cref="FleetCpuProvenance.CapacityInputPercent"/>).</para></summary>
     PerformanceInsights,
 
@@ -67,6 +67,14 @@ public enum FleetCpuSource
     /// <c>EXTENSION_MISSING</c>, the named skip it records when Performance Insights is not enabled on the instance. It is a setting on the
     /// target, not a collection gap, so a consumer says to turn Performance Insights on and does not send anyone to collection health.</summary>
     PerformanceInsightsOff,
+
+    /// <summary>A Cloud SQL or AlloyDB instance's CPU from Google Cloud Monitoring (#13213), stored in <c>pg_cpu_utilization</c> one row per
+    /// minute. Like <see cref="AzureMonitor"/> it is a share of fixed compute with no capacity figure to band on.</summary>
+    GoogleMonitoring,
+
+    /// <summary>A Cloud SQL or AlloyDB instance with NO Google resource name stored (#13213): the twin of
+    /// <see cref="PreconditionAzureResourceId"/>. The Google Cloud Monitoring read cannot run until the name is set.</summary>
+    PreconditionGoogleResourceName,
 }
 
 /// <summary>
@@ -89,6 +97,8 @@ public static class FleetCpuProvenance
     /// <param name="hostCpuPercent">A self-hosted target's host CPU from <c>pg_host_stats</c> (#12100), or null.</param>
     /// <param name="isAzurePostgres">Whether the store says the target is an Azure flexible server (#12299).</param>
     /// <param name="hasAzureResourceId">Whether an Azure resource id is stored. The Azure Monitor read needs one.</param>
+    /// <param name="isGooglePostgres">Whether the store says the target is a Cloud SQL or AlloyDB instance (#13213).</param>
+    /// <param name="hasGoogleResourceName">Whether a Google resource name is stored. The Google Cloud Monitoring read needs one.</param>
     /// <param name="cpuCollectorBand">The <c>pg_cpu_utilization</c> collector band, or null where the engine does not run it
     /// (#12431). <c>EXTENSION_MISSING</c> with no reading means Performance Insights is off; any other band keeps
     /// <see cref="FleetCpuSource.NotCollected"/>.</param>
@@ -100,7 +110,9 @@ public static class FleetCpuProvenance
         double? hostCpuPercent = null,
         bool isAzurePostgres = false,
         bool hasAzureResourceId = false,
-        string? cpuCollectorBand = null)
+        string? cpuCollectorBand = null,
+        bool isGooglePostgres = false,
+        bool hasGoogleResourceName = false)
     {
         if (ringBufferCpuPercent.HasValue)
         {
@@ -125,13 +137,18 @@ public static class FleetCpuProvenance
 
         if (instanceCpuPercent.HasValue)
         {
-            return FleetCpuSource.PerformanceInsights;
+            return isPostgres && isGooglePostgres ? FleetCpuSource.GoogleMonitoring : FleetCpuSource.PerformanceInsights;
         }
 
         /* #12100: the self-hosted source, after the two that existed, so no target that had one of them changes arm. */
         if (hostCpuPercent.HasValue && isPostgres)
         {
             return FleetCpuSource.HostStats;
+        }
+
+        if (isPostgres && isGooglePostgres && !hasGoogleResourceName)
+        {
+            return FleetCpuSource.PreconditionGoogleResourceName;
         }
 
         /* #12431: no reading and the collector's own band says Performance Insights is off, a setting on the target and not a collection gap. */
@@ -180,20 +197,30 @@ public static class FleetCpuProvenance
             : totalNonIdleCpuPercent;
 
     /// <summary>
-    /// The capacity percentage a Performance Insights reading bands on (#12274). Aurora keeps its ACU figure. Plain RDS has none
-    /// and fixed capacity, so its CPU is the saturation figure. A Performance Insights reading on a non-Aurora target is plain RDS,
-    /// since self-hosted never has one.
+    /// The one rule for "known to be provisioned" that the High CPU alert, both fleet cards and the analysis share (#13481): no stored
+    /// capacity figure in the last 7 days. An Aurora target also needs an hour of history, since a Serverless one just added has no
+    /// capacity figure yet.
+    /// </summary>
+    /// <param name="isAurora">Whether the store says the target is Aurora PostgreSQL.</param>
+    /// <param name="hasCapacityHistory">Whether a stored row of the last 7 days carries a capacity figure.</param>
+    /// <param name="hasHourOfHistory">Whether the stored rows go back at least an hour.</param>
+    public static bool IsKnownProvisioned(bool isAurora, bool hasCapacityHistory, bool hasHourOfHistory) =>
+        !hasCapacityHistory && (!isAurora || hasHourOfHistory);
+
+    /// <summary>
+    /// The capacity percentage a Performance Insights reading bands on (#12274). Aurora Serverless keeps its ACU figure. Plain RDS and
+    /// provisioned Aurora have none and fixed capacity, so their CPU is the saturation figure.
     /// </summary>
     /// <param name="acuUtilizationPercent">The stored ACU percent, or null.</param>
     /// <param name="instanceCpuPercent">The reading's instance CPU percent.</param>
     /// <param name="source">The card's CPU source.</param>
-    /// <param name="isAurora">Whether the store says the target is Aurora PostgreSQL.</param>
+    /// <param name="knownProvisioned"><see cref="IsKnownProvisioned"/>'s answer for the target.</param>
     public static double? CapacityInputPercent(
         double? acuUtilizationPercent,
         double? instanceCpuPercent,
         FleetCpuSource source,
-        bool isAurora) =>
-        (source == FleetCpuSource.PerformanceInsights || source == FleetCpuSource.AzureMonitor) && !isAurora && !acuUtilizationPercent.HasValue
+        bool knownProvisioned) =>
+        source is FleetCpuSource.PerformanceInsights or FleetCpuSource.AzureMonitor or FleetCpuSource.GoogleMonitoring && knownProvisioned && !acuUtilizationPercent.HasValue
             ? instanceCpuPercent
             : acuUtilizationPercent;
 

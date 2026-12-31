@@ -397,7 +397,7 @@ public static class SqlLimitsEngine
             SqlLimitKind.WorkerThreads,
             "worker threads",
             used,
-            new("worker threads", max, "threads", "max_workers_count"),
+            new("worker threads", max, "threads", "the instance's max worker threads"),
             crossed,
             Untested: true,
             sentence,
@@ -635,7 +635,7 @@ public static class SqlLimitsEngine
             var (sizeShown, capShown) = MbShown(size, cap);
             var basis = objectiveBinds
                 ? $"the largest database the service objective {objective} allows"
-                : $"the database's own MaxSizeInBytes of {capShown}";
+                : $"the database's own max size of {capShown}";
             findings.Add(new(
                 SqlLimitKind.DatabaseSize,
                 db.Key,
@@ -644,8 +644,8 @@ public static class SqlLimitsEngine
                 size >= cap,
                 Untested: false,
                 objectiveBinds
-                    ? $"The data files of {db.Key} total {sizeShown} of the {capShown} the service objective {objective} allows, which is lower than its MaxSizeInBytes."
-                    : $"The data files of {db.Key} total {sizeShown} of its MaxSizeInBytes of {capShown}"
+                    ? $"The data files of {db.Key} total {sizeShown} of the {capShown} the service objective {objective} allows, which is lower than its own max size."
+                    : $"The data files of {db.Key} total {sizeShown} of its own max size of {capShown}"
                         + (objectiveRow?.MaxDatabaseSizeMb is not { } objectiveAllows
                             ? "."
                             : objectiveAllows == maxMb
@@ -1694,10 +1694,10 @@ public static class SqlLimitsEngine
                 SqlLimitKind.IdentityColumn,
                 name,
                 c.PercentUsed,
-                new("identity values", 100, "percent", "the projection get_identity_capacity makes"),
+                new("identity values", 100, "percent", "the last value the column's data type can hold"),
                 c.AtLimit,
                 Untested: false,
-                $"The identity column {name} is {c.PercentUsed.ToString("0.##", Inv)}% used{when} (from get_identity_capacity).",
+                $"The identity column {name} is {c.PercentUsed.ToString("0.##", Inv)}% used{when}.",
                 null,
                 null,
                 c.ProjectedExhaustionUtc));

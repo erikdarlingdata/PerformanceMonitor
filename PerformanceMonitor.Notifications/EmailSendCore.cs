@@ -25,6 +25,10 @@ namespace PerformanceMonitor.Notifications;
 /// </summary>
 public sealed class EmailSendCore
 {
+    /// <summary>The refusal for the text of an SMTP port box, or null with the port when it is one (#13624).</summary>
+    public static string? PortRefusal(string? text, out int port) =>
+        int.TryParse(text, out port) && port is >= 1 and <= 65535 ? null : "SMTP port must be between 1 and 65535.";
+
     /// <summary>The most addresses one recipient list holds.</summary>
     public const int MaxRecipients = 50;
 

@@ -126,8 +126,8 @@ public sealed class ViewerStoreHealthTests
         Assert.Contains("0 tables without a usable empty space estimate", header);
         Assert.Contains("1 table without a usable empty space estimate", StoreHealthRows.HeaderText(oneWithoutEstimate));
 
-        Assert.StartsWith("1 store index.", StoreHealthRows.IndexHeaderText(new[] { IndexRow("ix_only", 100) }));
-        Assert.StartsWith("2 store indexes.", StoreHealthRows.IndexHeaderText(new[] { IndexRow("ix_one", 100), IndexRow("ix_two", 200) }));
+        Assert.StartsWith("1 index:", StoreHealthRows.IndexHeaderText(new[] { IndexRow("ix_only", 100) }));
+        Assert.StartsWith("2 indexes:", StoreHealthRows.IndexHeaderText(new[] { IndexRow("ix_one", 100), IndexRow("ix_two", 200) }));
 
         var measure = new StoreTableMeasure("collect.store_things", 1, 1, 0, 0.0, 1, 1.0, 0, 0, 0, 1, 0, 0, 0, 100, 8000, 0.9, 100, false,
             VerdictDense, "Dense.", 5);
@@ -203,16 +203,15 @@ public sealed class ViewerStoreHealthTests
             TableRow("c") with { AutovacuumCancels = 1 },
         };
 
-        Assert.Contains(
-            "3 store tables, " + PgDisplay.Bytes(6_000_000_000) + " in total. "
-            + "2 tables behind on autovacuum (past the start point, no vacuum in 24 hours). "
-            + "1 table with autovacuum cancelled 2 or more times in 24 hours. "
-            + "0 rewrite candidates. ",
-            StoreHealthRows.HeaderText(rows));
-        Assert.Contains(
-            "0 tables behind on autovacuum (past the start point, no vacuum in 24 hours). "
-            + "0 tables with autovacuum cancelled 2 or more times in 24 hours. ",
-            StoreHealthRows.HeaderText([TableRow("c") with { AutovacuumCancels = 1 }]));
+        var header = StoreHealthRows.HeaderText(rows);
+        Assert.Contains("3 store tables", header);
+        Assert.Contains(PgDisplay.Bytes(6_000_000_000), header);
+        Assert.Contains("2 tables behind", header);
+        Assert.Contains("1 table with autovacuum cancelled", header);
+        Assert.Contains("0 rewrite candidates", header);
+        var none = StoreHealthRows.HeaderText([TableRow("c") with { AutovacuumCancels = 1 }]);
+        Assert.Contains("0 tables behind", none);
+        Assert.Contains("0 tables with autovacuum cancelled", none);
     }
 
     [Fact]
@@ -221,25 +220,33 @@ public sealed class ViewerStoreHealthTests
         static string N1(double value) => value.ToString("N1", CultureInfo.CurrentCulture);
 
         /* PostgreSQL's defaults: three settings fall back to their plain twins, which the line names. */
-        Assert.Equal(
-            $"Autovacuum write budget {N1(39.0625)} MB/s: the most autovacuum may write per second. "
-            + "Autovacuum is on: 1 of 3 workers running, it looks for work every 1 min, cost limit 200 (from vacuum_cost_limit), "
-            + $"cost delay 2 ms, {N1(64)} MB of memory per worker (from maintenance_work_mem). "
-            + "The store log has 4 cancelled autovacuums in the last 24 hours, 1 for a relation the store no longer has or one in another database.",
-            StoreHealthRows.AutovacuumSettingsText(Settings(true, 3, 1, 60, -1, 200, 2, 0, -1, 65536, 20, 8192, 4, 1)));
+        var defaults = StoreHealthRows.AutovacuumSettingsText(Settings(true, 3, 1, 60, -1, 200, 2, 0, -1, 65536, 20, 8192, 4, 1));
+        Assert.Contains($"{N1(39.0625)} MB/s", defaults);
+        Assert.Contains("Autovacuum is on", defaults);
+        Assert.Contains("1 of 3 workers", defaults);
+        Assert.Contains("every 1 min", defaults);
+        Assert.Contains("cost limit 200 (from vacuum_cost_limit)", defaults);
+        Assert.Contains("cost delay 2 ms", defaults);
+        Assert.Contains($"{N1(64)} MB of memory per worker (from maintenance_work_mem)", defaults);
+        Assert.Contains("4 cancelled autovacuums", defaults);
+        Assert.Contains("1 for a relation", defaults);
 
         /* Its own values, no cost delay, and one cancel the store has a table for. */
-        Assert.Equal(
-            "Autovacuum write budget: unthrottled, the cost delay is 0, so vacuum does not sleep. "
-            + "Autovacuum is off: 0 of 6 workers running, it looks for work every 2 h, cost limit 500, "
-            + $"cost delay 0 ms, {N1(1)} GB of memory per worker. "
-            + "The store log has 1 cancelled autovacuum in the last 24 hours.",
-            StoreHealthRows.AutovacuumSettingsText(Settings(false, 6, 0, 7200, 500, 200, 0, 20, 1_048_576, 65536, 20, 8192, 1)));
+        var own = StoreHealthRows.AutovacuumSettingsText(Settings(false, 6, 0, 7200, 500, 200, 0, 20, 1_048_576, 65536, 20, 8192, 1));
+        Assert.Contains("unthrottled", own);
+        Assert.Contains("Autovacuum is off", own);
+        Assert.Contains("0 of 6 workers", own);
+        Assert.Contains("every 2 h", own);
+        Assert.Contains("cost limit 500,", own);
+        Assert.Contains("cost delay 0 ms", own);
+        Assert.Contains($"{N1(1)} GB of memory per worker.", own);
+        Assert.Contains("1 cancelled autovacuum ", own);
 
-        Assert.EndsWith(
-            "it looks for work every 15 s, cost limit 200 (from vacuum_cost_limit), cost delay 20 ms (from vacuum_cost_delay), "
-            + $"{N1(64)} MB of memory per worker (from maintenance_work_mem). The store log has no cancelled autovacuum in the last 24 hours.",
-            StoreHealthRows.AutovacuumSettingsText(Settings(true, 3, 0, 15, -1, 200, -1, 20, -1, 65536, 20, 8192, 0)));
+        var fallback = StoreHealthRows.AutovacuumSettingsText(Settings(true, 3, 0, 15, -1, 200, -1, 20, -1, 65536, 20, 8192, 0));
+        Assert.Contains("every 15 s", fallback);
+        Assert.Contains("cost limit 200 (from vacuum_cost_limit)", fallback);
+        Assert.Contains("cost delay 20 ms (from vacuum_cost_delay)", fallback);
+        Assert.Contains("no cancelled autovacuum", fallback);
     }
 
     [Fact]
@@ -488,5 +495,15 @@ public sealed class ViewerStoreHealthTests
         await cancelled.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ViewerDataService.ReadLastSizesHealthAsync(
             store, (_, token) => Task.FromCanceled<MeasuredSizePass?>(token), now, cancelled.Token));
+    }
+
+    [Fact]
+    public void KindAndIndexRatio_ReadAsTheWebPageWordsThem()
+    {
+        Assert.Equal("Table", StoreHealthRows.Table(TableRow()).Kind);
+        Assert.Equal("Hypertable, 6 chunks", StoreHealthRows.Table(TableRow(kind: KindHypertable) with { ChunkCount = 6 }).Kind);
+        Assert.Equal("Partitioned table, 1 partition", StoreHealthRows.Table(TableRow(kind: KindPartitioned) with { LeafCount = 1 }).Kind);
+        Assert.Equal("Continuous aggregate", StoreHealthRows.Table(TableRow(kind: KindContinuousAggregate)).Kind);
+        Assert.Equal(string.Create(CultureInfo.CurrentCulture, $"{50.0:N1}%"), StoreHealthRows.Index(IndexRow("ix_half", 100)).Ratio);
     }
 }

@@ -1,7 +1,11 @@
 relation,kind,export,note
 ag_database_replica_states,collected,yes,
 ag_replica_states,collected,yes,
+agent_activity,collected,yes,what each marked agent login ran
+agent_alert_marks,internal,no,when each standing agent identity alert last went out and the newest agent_alerts capture the Agent Alert Fired alert has handled
 agent_alerts,collected,yes,
+agent_permission_changes,internal,no,one row per agent grant that appeared or vanished
+agent_permission_snapshots,collected,yes,the grants of each marked agent identity
 agent_status,collected,yes,
 aggregate_compression_order_history,internal,no,aggregate compression order changes
 analysis_collection_caveats,internal,no,caveats noted on analysis runs
@@ -39,12 +43,16 @@ default_trace_events,collected,yes,
 dmv_blocking_baseline,derived,derived,plain view over the raw table
 dmv_blocking_snapshots,collected,yes,
 file_io_stats,collected,yes,
+fixed_drive_stats,collected,yes,one row per fixed drive of a SQL Server host
 fleet_sweep_runs,internal,no,fleet sweep runs
 fleet_sweep_server_verdicts,internal,no,fleet sweep verdicts
 fleet_sweep_watch_items,internal,no,fleet sweep watch items
 fleet_sweep_would_have_paged,internal,no,fleet sweep dry-run pages
 identity_capacity,collected,yes,
 index_object_stats,collected,yes,
+instance_cloud_events,collected,yes,
+instance_cloud_metrics,collected,yes,
+instance_cloud_state,collected,yes,
 job_history,collected,yes,
 job_history_category_coverage,internal,no,coverage of the job history rollup
 job_history_category_hourly,derived,derived,hourly job history by category
@@ -107,12 +115,21 @@ pg_io_stats_hourly_state,internal,no,rollup progress
 pg_kernel_stats,collected,yes,
 pg_lock_stats,collected,yes,
 pg_log_events,collected,yes,
+pg_patroni_cluster,collected,yes,
+pg_patroni_history,collected,yes,
+pg_pgbouncer_clients,collected,yes,
+pg_pgbouncer_pools,collected,yes,
+pg_pgbouncer_stats,collected,yes,
 pg_plan_capture,collected,yes,
 pg_plan_capture_readiness,collected,yes,
 pg_predicate_stats,collected,yes,
 pg_progress,collected,yes,
 pg_replication_slot_stats,collected,yes,
 pg_replication_stats,collected,yes,
+pg_schema_capture_state,internal,no,which databases the schema pass has read and since when
+pg_schema_changes,collected,yes,
+pg_schema_object_state,internal,no,the last read definition of each PostgreSQL catalog object
+pg_security_checks,collected,yes,
 pg_sequence_capacity,collected,yes,
 pg_server_config,collected,yes,
 pg_session_states,collected,yes,
@@ -185,6 +202,8 @@ query_stats_io_hour_counts,derived,derived,sample count per server and hour of t
 query_stats_io_hourly,derived,derived,rollup view
 query_stats_pick_hourly,derived,derived,hourly best text and plan pick per hash kept 3 days
 query_stats_server_hourly,derived,derived,hourly query stats sums by server for the PerfCast resize
+query_stats_top_list,derived,derived,one row per stored top query list: each day of the io daily and today so far
+query_stats_top_pair,derived,derived,the database and query hash pairs of each stored top query list
 query_store_closed_day_built,internal,no,which days of the Query Store closed-day rollups are built
 query_store_closed_day_tick,internal,no,when the closed-day rollups last looked for new rows
 query_store_clutter_collections_daily,derived,derived,daily count of Query Store collections by database
@@ -234,6 +253,7 @@ query_store_text_seen,internal,no,liveness stamp of each Query Store statement t
 query_store_top_daily,derived,derived,per-day top Query Store statements
 query_store_top_daily_built,internal,no,which days are built
 query_store_top_hourly,derived,derived,per-hour top Query Store statements
+query_store_trend_hourly,derived,derived,hourly Query Store interval totals for the duration trend
 query_store_watermarks,internal,no,Query Store read progress
 query_store_watermarks_coverage,internal,no,Query Store read coverage
 query_tag_sighting_stamps,collected,yes,last time a tag sighting that is still being seen was seen (nothing rebuilds it)

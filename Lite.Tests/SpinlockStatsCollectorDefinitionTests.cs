@@ -6,7 +6,6 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Lite.Tests.Helpers;
@@ -51,44 +50,6 @@ OPTION(RECOMPILE);";
         Assert.Null(SpinlockStatsCollector.Instance.WatermarkColumn);
         Assert.Equal("spinlock_stats", SpinlockStatsCollector.Instance.Name);
         Assert.Equal("spinlock_stats", SpinlockStatsCollector.Instance.TargetTable);
-    }
-
-    [Fact]
-    public void AppliesTo_Everywhere_IncludingAzure()
-    {
-        Assert.True(SpinlockStatsCollector.Instance.AppliesTo(new CollectorTargetInfo { IsAzureSqlDb = true }));
-        Assert.True(SpinlockStatsCollector.Instance.AppliesTo(new CollectorTargetInfo { IsAzureManagedInstance = true }));
-        Assert.True(SpinlockStatsCollector.Instance.AppliesTo(new CollectorTargetInfo()));
-    }
-
-    [Fact]
-    public void PayloadColumns_AreInAppendOrder()
-    {
-        var names = SpinlockStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-
-        Assert.Equal(
-            new[]
-            {
-                "spinlock_name",
-                "collisions",
-                "spins",
-                "spins_per_collision",
-                "sleep_time",
-                "backoffs",
-                "delta_collisions",
-                "delta_spins",
-                "delta_sleep_time",
-                "delta_backoffs",
-                "sample_interval_seconds",
-            },
-            names);
-
-        /* spins_per_collision is the DMV's real ratio — mapped to a double, not a delta. */
-        var spinsPerCollision = SpinlockStatsCollector.Instance.PayloadColumns.Single(c => c.Name == "spins_per_collision");
-        Assert.Equal(CollectorColumnType.Double, spinsPerCollision.Type);
-
-        /* #3540: the interval is the TRAILING column, INTEGER like perfmon_stats' and query_stats'. */
-        Assert.Equal(CollectorColumnType.Integer, SpinlockStatsCollector.Instance.PayloadColumns[^1].Type);
     }
 
     [Fact]

@@ -63,6 +63,28 @@ public sealed class ProcedureStatsRankedWinnersDetailLiveTests
             Assert.Equal(read.WinnerRows, read.RowsRead);
         });
 
+    /// <summary>#14024: over a compressed chunk the detail statement opens only the batches that can hold the winners.</summary>
+    [Fact]
+    public Task DetailStatement_OpensOnlyTheWinnersBatches_InACompressedChunk() =>
+        WithStoreAsync(async (connection, ct) =>
+        {
+            await SeedAsync(connection, databases: 1, names: 300, Hours, ct);
+            await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
+            await using (var compress = new NpgsqlCommand("SELECT compress_chunk(c) FROM show_chunks('collect.procedure_stats') AS c", connection))
+            {
+                await compress.ExecuteNonQueryAsync(ct);
+            }
+
+            List<string?> databaseKeys = ["Db0"], schemaKeys = [SchemaOf(100)], objectKeys = ["usp_100"];
+            var (sql, parameters) = ViewerDataService.BuildRankedWinnersDetail(databaseKeys, schemaKeys, objectKeys);
+            var read = await ReadDetailAsync(connection, sql, parameters, databaseKeys, schemaKeys, objectKeys, ct);
+
+            Assert.Equal((long)Hours * 12, Assert.Single(read.Rows).TotalExecutions);
+            var scans = TopProceduresMidSeekNullKeyLiveTests.ColumnarScans(read.Plan).ToList();
+            Assert.NotEmpty(scans);
+            Assert.InRange(scans.Sum(s => s.Batches), 1, 4);
+        });
+
     /// <summary>The winners: name n (1 to <paramref name="count"/>) won in database n % <paramref name="databases"/> only. Names 7, 14, ... have a NULL
     /// schema, names 1, 8, ... an empty one, and the rest "dbo" (see <see cref="SeedAsync"/>).</summary>
     internal static (List<string?> Databases, List<string?> Schemas, List<string?> Objects) WinnerKeys(int count, int databases)
@@ -213,10 +235,7 @@ ORDER BY t, random()", connection))
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
 
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await using (var index = new NpgsqlCommand(ProcedureStatsNameIndex.CreateSql, connection))

@@ -53,6 +53,18 @@ public sealed class FileIoHyperscaleLogSizeTests
     }
 
     [Fact]
+    public void TheMcpRow_WithNoReadsOrNoWrites_HasNoLatencyForThatSide()
+    {
+        var noReads = Payload(Row("AppDb_data", "ROWS", sizeMb: 1) with { DeltaReads = 0, DeltaStallReadMs = 0 });
+        var noWrites = Payload(Row("AppDb_data", "ROWS", sizeMb: 1) with { DeltaWrites = 0, DeltaStallWriteMs = 0 });
+
+        Assert.Equal(JsonValueKind.Null, noReads.GetProperty("avg_read_latency_ms").ValueKind);
+        Assert.Equal(2.0, noReads.GetProperty("avg_write_latency_ms").GetDouble());
+        Assert.Equal(5.0, noWrites.GetProperty("avg_read_latency_ms").GetDouble());
+        Assert.Equal(JsonValueKind.Null, noWrites.GetProperty("avg_write_latency_ms").ValueKind);
+    }
+
+    [Fact]
     public void TheRowNote_IsTheSharedLabel_AndOnlyWhenThereIsNoSize()
     {
         Assert.Equal(FileIoStatsCollector.NoSizeLabel, Row("AppDb_log", "LOG", sizeMb: null).SizeNote);

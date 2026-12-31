@@ -52,7 +52,7 @@ CROSS JOIN LATERAL
     /* $1 server ids, $2 the freshness cutoff. */
     private const string FleetSummaryPgCpuSql = @"
 SELECT DISTINCT ON (server_id) server_id, cpu_percent, acu_utilization_percent, max_configured_acu,
-       " + DarlingPgCpuUtilizationReader.HasCapacityHistoryColumn + @"
+       " + DarlingPgCpuUtilizationReader.CapacityHistoryColumns + @"
 FROM pg_cpu_utilization c
 WHERE server_id = ANY($1)
 AND   collection_time >= $2
@@ -115,19 +115,19 @@ CROSS JOIN LATERAL
     /* $1 server ids, $2 window start, $3 its EventWindowFloor. The per-server statement's reports, snapshots, waits and gate, over every id at once. */
     private static readonly string FleetSummaryBlockingSql = @"
 WITH dmv_src AS (
-    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms FROM v_dmv_blocking_snapshots
+    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_dmv_blocking_snapshots
     WHERE server_id = ANY($1) AND collection_time >= $3
 ),"
         + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.Postgres, "xe_waits",
-            @"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms FROM v_blocked_process_reports
-    WHERE server_id = ANY($1) AND event_time >= $2 AND collection_time >= $3", new[] { "server_id" }) + "," + BlockingWaits.WaitsCteSql(
+            @"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_blocked_process_reports
+    WHERE server_id = ANY($1) AND event_time >= $2 AND collection_time >= $3", new[] { "server_id", "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.Postgres, "dmv_waits",
-            @"SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms FROM dmv_src
-    WHERE event_time >= $2", new[] { "server_id" }) + ","
+            @"SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, session_scope FROM dmv_src
+    WHERE event_time >= $2", new[] { "server_id", "session_scope" }) + ","
         + DailySummarySql.BlockingSnapshotGateSql("dmv_gated", "$2", null, false, null, "$3", "dmv_src") + @",
 xe AS (SELECT server_id, COUNT(*) AS c, MAX(wait_time_ms) AS m FROM xe_waits GROUP BY server_id),
-dmv AS (SELECT server_id, COUNT(*) AS c, MAX(wait_time_ms) AS m FROM dmv_waits GROUP BY server_id),
+dmv AS (SELECT server_id, COUNT(*) AS c, MAX(wait_time_ms) AS m FROM " + BlockingWaits.DmvWaitsWithoutXeSql("xe_waits", "dmv_waits", new[] { "server_id", "session_scope" }) + @" AS u GROUP BY server_id),
 peak AS (SELECT server_id, CAST(ROUND(MAX(peak_snapshot_wait_ms)) AS bigint) AS p FROM dmv_gated GROUP BY server_id)
 SELECT
     s.server_id,
@@ -150,7 +150,7 @@ SELECT
     (SELECT MAX(deadlock_time) FROM v_deadlocks WHERE server_id = s.server_id)
 FROM unnest($1::int[]) AS s(server_id)";
 
-    private const string FleetSummaryPgDeadlockSql = @"
+    internal const string FleetSummaryPgDeadlockSql = @"
 SELECT s.server_id, d.cnt, d.last_seen, d.intervals
 FROM unnest($1::int[]) AS s(server_id)
 CROSS JOIN LATERAL
@@ -163,10 +163,11 @@ CROSS JOIN LATERAL
     (
         SELECT
             collection_time,
-            deadlocks - LAG(deadlocks) OVER (PARTITION BY database_name ORDER BY collection_time) AS raw_delta
+            CASE WHEN NOT " + PostmasterRestart.OtherNodeByStatsResetSql + @" THEN deadlocks - LAG(deadlocks) OVER series END AS raw_delta
         FROM pg_database_stats
         WHERE server_id = s.server_id
         AND   collection_time >= $2
+        WINDOW series AS (PARTITION BY database_name ORDER BY collection_time)
     ) AS sampled
 ) AS d";
 
@@ -185,7 +186,7 @@ CROSS JOIN LATERAL
 
     private sealed record CpuRow(double? Sql, double? Other);
 
-    private sealed record PgCpuRow(double? Cpu, double? Acu, double? MaxAcu, bool HasCapacityHistory);
+    private sealed record PgCpuRow(double? Cpu, double? Acu, double? MaxAcu, bool HasCapacityHistory, bool HasHourOfHistory);
 
     private sealed record MemoryRow(double? TotalMb, double? BufferPoolMb);
 
@@ -199,21 +200,50 @@ CROSS JOIN LATERAL
 
     private sealed record PgDeadlockRow(long Count, DateTime? Last, long Intervals);
 
+    /// <summary>One statement of the fleet read, booked on <paramref name="timer"/> as <paramref name="part"/> with its wait for a connection (#13938).</summary>
     private async Task<Dictionary<int, T>> ReadFleetRowsAsync<T>(
-        string sql, int[] ids, Action<NpgsqlCommand> bind, Func<NpgsqlDataReader, T> read, CancellationToken cancellationToken)
+        ViewerLoadTimer? timer, string part, string sql, int[] ids, Action<NpgsqlCommand> bind, Func<NpgsqlDataReader, T> read, CancellationToken cancellationToken)
     {
         var rows = new Dictionary<int, T>();
-        await using var command = _dataSource.CreateCommand(sql);
-        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = ids });
-        bind(command);
-        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-        while (await reader.ReadAsync(cancellationToken))
+        var started = timer?.ElapsedMs ?? 0;
+        long? connected = null;
+        try
         {
-            rows[reader.GetInt32(0)] = read(reader);
-        }
+            /* ConfigureAwait(false) down to the last row: the UI thread is laying out cards meanwhile, and would hold each step back. */
+            var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken)).ConfigureAwait(false);
+            await using var connectionScope = connection.ConfigureAwait(false);
+            connected = timer?.ElapsedMs;
+            var command = new NpgsqlCommand(sql, connection) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds };
+            await using var commandScope = command.ConfigureAwait(false);
+            command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = ids });
+            bind(command);
+            var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken)).ConfigureAwait(false);
+            await using var readerScope = reader.ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                rows[reader.GetInt32(0)] = read(reader);
+            }
 
-        return rows;
+            return rows;
+        }
+        finally
+        {
+            timer?.BookPart(new ViewerLoadTimer.LoadPart(FleetOverviewLoad.FleetPhase, part, started, timer.ElapsedMs, (connected ?? timer.ElapsedMs) - started));
+        }
+    }
+
+    /// <summary>Books <paramref name="read"/>, already started, as a part of the fleet read. Its wait for a connection is inside its time.</summary>
+    internal static async Task<T> BookFleetPartAsync<T>(ViewerLoadTimer? timer, string part, Task<T> read, Func<string>? note = null, Func<string?>? steps = null)
+    {
+        var started = timer?.ElapsedMs ?? 0;
+        try
+        {
+            return await read.ConfigureAwait(false);
+        }
+        finally
+        {
+            timer?.BookPart(new ViewerLoadTimer.LoadPart(FleetOverviewLoad.FleetPhase, part, started, timer.ElapsedMs, null, note?.Invoke(), steps?.Invoke()));
+        }
     }
 
     private static double? Dbl(NpgsqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : Convert.ToDouble(reader.GetValue(ordinal));
@@ -222,18 +252,28 @@ CROSS JOIN LATERAL
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(value, DateTimeKind.Unspecified) });
 
     /// <summary>Test seam (#12862): the collector health read the fleet summaries start with their statements.</summary>
-    internal Func<CancellationToken, Task>? FleetHealthReadOverride { get; set; }
+    internal Func<CancellationToken, Task<Dictionary<int, List<CollectorHealthRow>>>>? FleetHealthReadOverride { get; set; }
 
     /// <summary>
     /// The Overview cards of <paramref name="servers"/> in one set-based pass (#11968), without the facts the <c>Read...ExtraAsync</c>
     /// methods read. The caller stamps the registry facts and applies freshness. A failed statement throws and the caller falls back to
     /// the per-server reads.
     /// </summary>
-    public async Task<FleetSummaryRead> GetServerSummariesAsync(
+    public Task<FleetSummaryRead> GetServerSummariesAsync(
         IReadOnlyList<DarlingServer> servers,
         DateTime nowUtc,
         DeadlockRateThresholds? deadlockTiers,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetServerSummariesAsync(servers, nowUtc, deadlockTiers, null, cancellationToken);
+
+    /// <summary>The same read, with each of its reads booked on <paramref name="timer"/>. With <paramref name="deadlockTiers"/> null the caller
+    /// stamps the tiers before it shows a card (#13938).</summary>
+    internal async Task<FleetSummaryRead> GetServerSummariesAsync(
+        IReadOnlyList<DarlingServer> servers,
+        DateTime nowUtc,
+        DeadlockRateThresholds? deadlockTiers,
+        ViewerLoadTimer? timer,
+        CancellationToken cancellationToken)
     {
         var cards = new Dictionary<int, ServerSummaryItem>(servers.Count);
         var whole = new HashSet<int>();
@@ -242,20 +282,23 @@ CROSS JOIN LATERAL
             return new FleetSummaryRead(cards, whole);
         }
 
+        var ids = servers.Select(s => s.ServerId).ToArray();
+
         /* An Azure master with separately monitored databases scopes its blocking and deadlock counts with reads of its own: read whole, per server. A
-           failed lookup is the unscoped reading, as GetSeparatelyMonitoredAsync gives it. */
-        var scopedMasters = await ReadScopedMasterIdsAsync(servers.Select(s => s.ServerId).ToArray(), cancellationToken);
-        foreach (var server in servers.Where(s => scopedMasters.Contains(s.ServerId)))
+           failed lookup is the unscoped reading, as GetSeparatelyMonitoredAsync gives it. #13938: it runs beside the statements below, which
+           read every id, and a whole card's rows from them are not used. */
+        async Task ReadWholeCardsAsync()
         {
-            cards[server.ServerId] = await GetServerSummaryAsync(server.ServerId, server.DisplayName, deadlockTiers, cancellationToken);
-            whole.Add(server.ServerId);
+            var scopedMasters = await BookFleetPartAsync(timer, "scoped masters", ReadScopedMasterIdsAsync(ids, cancellationToken));
+            foreach (var server in servers.Where(s => scopedMasters.Contains(s.ServerId)))
+            {
+                cards[server.ServerId] = await BookFleetPartAsync(
+                    timer, $"scoped master {server.DisplayName}", GetServerSummaryAsync(server.ServerId, server.DisplayName, deadlockTiers, cancellationToken));
+                whole.Add(server.ServerId);
+            }
         }
 
-        var ids = servers.Select(s => s.ServerId).Where(id => !whole.Contains(id)).ToArray();
-        if (ids.Length == 0)
-        {
-            return new FleetSummaryRead(cards, whole);
-        }
+        var wholeTask = ReadWholeCardsAsync();
 
         var window = ServerHealthThresholds.DeadlockRateMinimumWindow;
         var windowStart = DateTime.SpecifyKind(nowUtc - window, DateTimeKind.Unspecified);
@@ -263,26 +306,26 @@ CROSS JOIN LATERAL
         var scopeEnd = nowUtc.AddDays(1);
         var pgCpuCutoff = nowUtc - DarlingPgCpuUtilizationReader.Freshness;
 
-        var cpuTask = ReadFleetRowsAsync(FleetSummaryCpuSql, ids,
+        var cpuTask = ReadFleetRowsAsync(timer, "cpu", FleetSummaryCpuSql, ids,
             c =>
             {
                 AddTimestamp(c, nowUtc);
                 c.Parameters.Add(new NpgsqlParameter<int> { TypedValue = CpuReadingFreshnessSql.FloorMinutes });
             },
             r => new CpuRow(Dbl(r, 1), Dbl(r, 2)), cancellationToken);
-        var pgCpuTask = ReadFleetRowsAsync(FleetSummaryPgCpuSql, ids, c => AddTimestamp(c, pgCpuCutoff),
-            r => new PgCpuRow(Dbl(r, 1), Dbl(r, 2), Dbl(r, 3), r.GetBoolean(4)), cancellationToken);
-        var memoryTask = ReadFleetRowsAsync(FleetSummaryMemorySql, ids, _ => { },
+        var pgCpuTask = ReadFleetRowsAsync(timer, "pg cpu", FleetSummaryPgCpuSql, ids, c => AddTimestamp(c, pgCpuCutoff),
+            r => new PgCpuRow(Dbl(r, 1), Dbl(r, 2), Dbl(r, 3), r.GetBoolean(4), r.GetBoolean(5)), cancellationToken);
+        var memoryTask = ReadFleetRowsAsync(timer, "memory", FleetSummaryMemorySql, ids, _ => { },
             r => new MemoryRow(Dbl(r, 1), Dbl(r, 2)), cancellationToken);
-        var pressureTask = ReadFleetRowsAsync(FleetSummaryMemoryPressureSql, ids, _ => { },
+        var pressureTask = ReadFleetRowsAsync(timer, "memory grants", FleetSummaryMemoryPressureSql, ids, _ => { },
             r => new PressureRow(
                 r.IsDBNull(1) ? 0 : Convert.ToInt64(r.GetValue(1)), r.IsDBNull(2) ? 0 : Convert.ToInt64(r.GetValue(2)),
                 r.IsDBNull(3) ? 0 : Convert.ToInt64(r.GetValue(3)), Dbl(r, 4), r.IsDBNull(5) ? null : r.GetDateTime(5)), cancellationToken);
-        var threadsTask = ReadFleetRowsAsync(FleetSummaryThreadsSql, ids, _ => { },
+        var threadsTask = ReadFleetRowsAsync(timer, "threads", FleetSummaryThreadsSql, ids, _ => { },
             r => new ThreadsRow(
                 r.IsDBNull(1) ? null : Convert.ToInt32(r.GetValue(1)), r.IsDBNull(2) ? null : Convert.ToInt32(r.GetValue(2)),
                 r.IsDBNull(3) ? 0 : Convert.ToInt32(r.GetValue(3)), r.IsDBNull(4) ? 0L : Convert.ToInt64(r.GetValue(4))), cancellationToken);
-        var blockingTask = ReadFleetRowsAsync(FleetSummaryBlockingSql, ids,
+        var blockingTask = ReadFleetRowsAsync(timer, "blocking", FleetSummaryBlockingSql, ids,
             c =>
             {
                 AddTimestamp(c, windowStart);
@@ -293,29 +336,35 @@ CROSS JOIN LATERAL
                 r.IsDBNull(3) ? 0 : Convert.ToInt32(r.GetValue(3)), r.IsDBNull(4) ? 0L : Convert.ToInt64(r.GetValue(4)),
                 r.IsDBNull(5) ? null : r.GetDateTime(5), r.IsDBNull(6) ? null : r.GetDateTime(6),
                 r.IsDBNull(7) ? 0L : Convert.ToInt64(r.GetValue(7))), cancellationToken);
-        var deadlockTask = ReadFleetRowsAsync(FleetSummaryDeadlockSql, ids,
+        var deadlockTask = ReadFleetRowsAsync(timer, "deadlocks", FleetSummaryDeadlockSql, ids,
             c =>
             {
                 AddTimestamp(c, windowStart);
                 AddTimestamp(c, collectionFloor);
             },
             r => new DeadlockRow(r.IsDBNull(1) ? 0 : Convert.ToInt32(r.GetValue(1)), r.IsDBNull(2) ? null : r.GetDateTime(2)), cancellationToken);
-        var pgDeadlockTask = ReadFleetRowsAsync(FleetSummaryPgDeadlockSql, ids, c => AddTimestamp(c, windowStart),
+        var pgDeadlockTask = ReadFleetRowsAsync(timer, "pg deadlocks", FleetSummaryPgDeadlockSql, ids, c => AddTimestamp(c, windowStart),
             r => new PgDeadlockRow(
                 r.IsDBNull(1) ? 0L : Convert.ToInt64(r.GetValue(1)), r.IsDBNull(2) ? null : r.GetDateTime(2),
                 r.IsDBNull(3) ? 0L : Convert.ToInt64(r.GetValue(3))), cancellationToken);
-        var lastCollectionTask = ReadFleetRowsAsync(FleetSummaryLastCollectionSql, ids, _ => { },
+        var lastCollectionTask = ReadFleetRowsAsync(timer, "last collection", FleetSummaryLastCollectionSql, ids, _ => { },
             r => r.GetDateTime(1), cancellationToken);
-        var pgBlockingTask = DarlingPgBlockingReader.GetPgBlockingCaptureCountsByServerAsync(_dataSource, ids, windowStart, scopeEnd, cancellationToken);
-        var agTask = DarlingAgReplicaBands.ReadAsync(_dataSource, null, nowUtc, ViewerReadScope.Effective(cancellationToken));
-        var clocksTask = _alertClocks.GetAsync(cancellationToken);
+        var pgBlockingTask = BookFleetPartAsync(timer, "pg blocking",
+            DarlingPgBlockingReader.GetPgBlockingCaptureCountsByServerAsync(_dataSource, ids, windowStart, scopeEnd, cancellationToken));
+        var agTask = BookFleetPartAsync(timer, "availability groups",
+            DarlingAgReplicaBands.ReadAsync(_dataSource, null, nowUtc, ViewerReadScope.Effective(cancellationToken)));
+        var clocksTask = BookFleetPartAsync(timer, "server clocks", _alertClocks.GetAsync(cancellationToken));
         /* #12862: the collector health read needs none of the twelve's answers, so it starts with them. The loop below takes its
-           rows from the same single-flight cache. */
-        var healthTask = (FleetHealthReadOverride ?? GetFleetCollectionHealthByServerAsync)(cancellationToken);
+           rows from this answer: the cache can have expired by then, when the whole cards took longer. */
+        var (healthRead, healthSource) = FleetHealthReadOverride is { } replaced
+            ? (replaced(cancellationToken), static () => "replaced")
+            : StartFleetCollectionHealthRead(cancellationToken);
+        var healthTask = BookFleetPartAsync(timer, "collector health", healthRead, healthSource,
+            () => healthSource() == "cached" ? null : FleetHealthReadSteps);
 
         await Task.WhenAll(
             cpuTask, pgCpuTask, memoryTask, pressureTask, threadsTask, blockingTask, deadlockTask, pgDeadlockTask, lastCollectionTask,
-            pgBlockingTask, agTask, clocksTask, healthTask);
+            pgBlockingTask, agTask, clocksTask, healthTask, wholeTask);
 
         var cpu = await cpuTask;
         var pgCpu = await pgCpuTask;
@@ -329,6 +378,7 @@ CROSS JOIN LATERAL
         var pgBlocking = await pgBlockingTask;
         var agProblems = await agTask;
         var clocks = await clocksTask;
+        var health = await healthTask;
 
         foreach (var server in servers.Where(s => !whole.Contains(s.ServerId)))
         {
@@ -344,9 +394,9 @@ CROSS JOIN LATERAL
             pgDeadlocks.TryGetValue(id, out var pd);
             var pgCaptures = pgBlocking.TryGetValue(id, out var pbc) ? pbc : new DarlingPgBlockingReader.PgBlockingCaptureCounts(0, 0, null, null);
 
-            /* The same choice the per-server read makes: XE when it has any wait in the window, else the DMV snapshots, both figures from the one source. */
-            var blockingCount = b is not null && b.XeCount > 0 ? b.XeCount : b?.DmvCount ?? 0;
-            var maxBlockingWait = b is not null && b.XeCount > 0 ? b.XeMax : b?.DmvMax ?? 0L;
+            /* As the per-server read: the reports, plus the snapshots of each session scope without one. */
+            var blockingCount = b is null ? 0 : b.XeCount + b.DmvCount;
+            var maxBlockingWait = b is null ? 0L : Math.Max(b.XeMax, b.DmvMax);
             DateTime? lastBlocking = b?.XeLast;
             if (b?.DmvLast is { } dmvLast && (!lastBlocking.HasValue || dmvLast > lastBlocking.Value))
             {
@@ -365,7 +415,7 @@ CROSS JOIN LATERAL
             }
 
             var (healthy, warning, failing, notCollected, noPermission, total, deadlockBand, pgDeadlockBand, cpuBand) =
-                await GetCollectorHealthCountsAsync(id, cancellationToken);
+                CollectorHealthCounts(health, id);
 
             cards[id] = new ServerSummaryItem
             {
@@ -379,6 +429,7 @@ CROSS JOIN LATERAL
                 AcuUtilizationPercent = pg?.Acu,
                 MaxConfiguredAcu = pg?.MaxAcu,
                 HasCapacityHistory = pg?.HasCapacityHistory ?? false,
+                HasHourOfHistory = pg?.HasHourOfHistory ?? false,
                 MemoryMb = m?.TotalMb,
                 BufferPoolMb = m?.BufferPoolMb,
                 GrantedMemoryMb = p.ReadAt >= windowStart ? p.GrantedMb : null,
@@ -426,6 +477,9 @@ CROSS JOIN LATERAL
     /// <summary>The gate every extras read takes a permit from (#11968), so at most <see cref="ViewerExtrasGate.MaxAtOnce"/> hold a connection together.
     /// A test swaps it to watch the reads.</summary>
     internal ViewerExtrasGate ExtrasGate { get; set; } = ViewerExtrasGate.Shared;
+
+    /// <summary>#13911: this store's last good extras, shown on a reload's cards while they are read again.</summary>
+    internal FleetOverviewLoad.KeptFacts OverviewFacts { get; } = new();
 
     /// <summary>The identity-capacity chip of every server in <paramref name="serverIds"/>, from one scan read, one snapshot read and one exclusions read.</summary>
     public async Task<Action<ServerSummaryItem>> ReadIdentityCapacityExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
@@ -475,11 +529,12 @@ CROSS JOIN LATERAL
     /// The database-protection chip of every server in <paramref name="serverIds"/> (#11968). Fleet-wide inputs are read once
     /// (thresholds only when a capture came back). Each capture is read through <see cref="ExtrasGate"/> and judged by
     /// <see cref="ProtectionChipOf"/>, as <see cref="GetDatabaseProtectionChipAsync"/> does. A failed capture read leaves
-    /// that server with no chip. A store older than V223 has no table and no chip.
+    /// that server with no chip and in <see cref="FleetOverviewLoad.ExtrasRead.NotRead"/>. A store older than V223 has no table and no chip, which is no failure.
     /// </summary>
-    public async Task<Action<ServerSummaryItem>> ReadDatabaseProtectionExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
+    internal async Task<FleetOverviewLoad.ExtrasRead> ReadDatabaseProtectionExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
         var captures = new Dictionary<int, (List<DatabaseProtectionFact> Facts, DateTime Newest)>();
+        var notRead = new HashSet<int>();
         var lanes = ViewerReadFanOut.Lanes(serverIds.Distinct().ToList());
         var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         await Task.WhenAll(lanes.Select(async lane =>
@@ -505,6 +560,10 @@ CROSS JOIN LATERAL
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     ViewerLogger.Warn("Overview", $"database protection read failed for server {serverId}: {ex.Message}");
+                    lock (captures)
+                    {
+                        notRead.Add(serverId);
+                    }
                 }
             }
         }));
@@ -525,16 +584,18 @@ CROSS JOIN LATERAL
             }
         }
 
-        return card =>
-        {
-            if (chips.TryGetValue(card.ServerId, out var chip))
-            {
-                card.DatabaseProtectionChipValue = chip.Value;
-                card.DatabaseProtectionOverdueCount = chip.Count;
-                card.DatabaseProtectionChipDetail = chip.Detail;
-            }
-        };
+        return new FleetOverviewLoad.ExtrasRead(ProtectionStep(chips), notRead);
     }
+
+    /// <summary>The step that puts each server's chip on its card. The load keeps it until the next read ends, so it holds the chips alone and not
+    /// the captures they came from (#13911). A server with no chip is cleared: the card may hold the earlier read's.</summary>
+    private static Action<ServerSummaryItem> ProtectionStep(Dictionary<int, (string? Value, string? Detail, int Count)> chips) => card =>
+    {
+        var chip = chips.GetValueOrDefault(card.ServerId);
+        card.DatabaseProtectionChipValue = chip.Value;
+        card.DatabaseProtectionOverdueCount = chip.Count;
+        card.DatabaseProtectionChipDetail = chip.Detail;
+    };
 
     /// <summary>The ids among <paramref name="ids"/> that are Azure SQL Database masters with databases monitored as their own targets (one read of the master
     /// candidates, and of the registry only when there is one). A failed lookup is none, the unscoped reading <see cref="GetSeparatelyMonitoredAsync"/> falls back to.</summary>

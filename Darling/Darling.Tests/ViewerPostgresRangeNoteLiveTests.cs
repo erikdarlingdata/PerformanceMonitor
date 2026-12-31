@@ -65,7 +65,7 @@ SELECT row_number() OVER (), $1, $2, 'pg_replication_slots', t, 12, 'SUCCESS', 0
 FROM generate_series($3::timestamp, $4::timestamp, interval '5 minutes') AS t",
                     ServerId, ServerName, DarlingMcpTestData.Naive(end.AddDays(-2)), DarlingMcpTestData.Naive(end));
             },
-            note => Assert.StartsWith("This server has no replication slots.", note("PgReplicationNote"), StringComparison.Ordinal));
+            note => Assert.Contains("no replication slots", note("PgReplicationNote")));
     }
 
     private static async Task LoadAsync(

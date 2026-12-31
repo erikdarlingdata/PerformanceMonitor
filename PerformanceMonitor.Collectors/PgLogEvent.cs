@@ -21,7 +21,7 @@ namespace PerformanceMonitor.Collectors;
 /// <param name="SqlState">From a <c>%e</c> prefix or a verbose entry's front (#12075), or null.</param>
 /// <param name="DatabaseName">From the prefix or message, or null.</param>
 /// <param name="UserName">From the prefix or message, or null.</param>
-/// <param name="ApplicationName">From the message, or null.</param>
+/// <param name="ApplicationName">From the message, else the log record or prefix, or null.</param>
 /// <param name="Pid">The backend that wrote the line.</param>
 /// <param name="Message">Prose as written (#3944). An auto_explain report keeps only its duration line, and quoted SQL in
 /// a syntax error is normalized (#3996).</param>
@@ -46,7 +46,8 @@ public readonly record struct PgLogEvent(
     string? Context,
     string? StatementFingerprint,
     string RawLineHash,
-    PgLogEventMetrics Metrics)
+    PgLogEventMetrics Metrics,
+    string? ClientAddress = null)
 {
     /// <summary><see cref="PgLogEntry.RankOf"/> over <see cref="Severity"/>: seriousness order, not <c>log_min_messages</c>'.</summary>
     public int SeverityRank => PgLogEntry.RankOf(Severity);
@@ -78,7 +79,7 @@ public readonly record struct PgLogEvent(
             SqlState: entry.SqlState,
             DatabaseName: databaseName ?? entry.DatabaseName,
             UserName: userName ?? entry.UserName,
-            ApplicationName: applicationName,
+            ApplicationName: applicationName ?? entry.ApplicationName,
             Pid: entry.Pid,
             /* #3944: the message, and the prose of the detail and context, as PostgreSQL wrote them. #3920: a
                DETAIL can carry other sessions' SQL (a deadlock's `Process N: query` lines, a crash's `Failed
@@ -97,7 +98,8 @@ public readonly record struct PgLogEvent(
             /* Stamped by the classifier under the store's key (#4004); see the summary. */
             StatementFingerprint: null,
             RawLineHash: string.Empty,
-            Metrics: metrics);
+            Metrics: metrics,
+            ClientAddress: entry.ClientAddress ?? PgLogClientAddress.FromMessage(entry.Message));
     }
 }
 

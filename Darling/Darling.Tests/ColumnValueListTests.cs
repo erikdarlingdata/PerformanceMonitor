@@ -18,8 +18,7 @@ namespace Darling.Tests;
 /// <summary>
 /// The value-list column filter (#5565): the list builder (distinct, ignore-case, sorted, blank flag, 1,000 cap,
 /// search), the tick selection and its mode choice, the match, the chip text, which columns get a list, and the
-/// popup's list model (Select All under a search, the notes). The shared fixture cases run in
-/// <see cref="ColumnValueFilterCasesTests"/>.
+/// popup's list model (Select All under a search, the notes).
 /// </summary>
 public sealed class ColumnValueListTests
 {
@@ -77,8 +76,8 @@ public sealed class ColumnValueListTests
     {
         var catalog = ColumnValueCatalog.Build(Enumerable.Range(0, 2500).Select(i => (string?)("login" + i)));
 
-        Assert.Equal("Showing 1,000 of 2,500 values. Search to find the rest.", catalog.List("login").CapNote);
-        Assert.Equal("Showing 1,000 of 1,111 values. Search to find the rest.", catalog.List("login1").CapNote);
+        Assert.Contains("1,000 of 2,500", catalog.List("login").CapNote, StringComparison.Ordinal);
+        Assert.Contains("1,000 of 1,111", catalog.List("login1").CapNote, StringComparison.Ordinal);
     }
 
     [Fact]

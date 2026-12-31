@@ -118,14 +118,9 @@ public sealed class QueryStoreCorrectedRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct),
-            "the dev fixture is expected to have TimescaleDB installed");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         /* Fixed instants, not now-relative: every assertion below is an exact arithmetic identity, and a
            window that drifted across an hour boundary between seeding and asserting would turn a real
@@ -151,7 +146,6 @@ public sealed class QueryStoreCorrectedRollupLiveTests
             firstExecution: hour.AddHours(2).AddSeconds(3), snapshots: 5, secondsApart: 60,
             avgDurationUs: 300, avgCpuUs: 90, ct: ct);
 
-        await EnsureAggregatesWithoutRefreshPoliciesAsync(connection, ct);
         await RefreshAllAsync(connection, ct);
 
         /* ── 1. THE DEDUP ITSELF. L1 collapses 496 raw rows to ONE, holding the interval's LAST snapshot.
@@ -223,13 +217,9 @@ public sealed class QueryStoreCorrectedRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct));
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         var oldest = now.Date.AddDays(-SeedDepthDays);
@@ -243,8 +233,6 @@ public sealed class QueryStoreCorrectedRollupLiveTests
                 avgDurationUs: 100, avgCpuUs: 40, ct: ct);
         }
 
-        await EnsureAggregatesWithoutRefreshPoliciesAsync(connection, ct);
-
         /* Bring the ORIGINAL pair fully up to date, and leave the corrected one SHORT. This is the precise
            state that makes a single-consumer gate wrong: by the old rule raw is "covered". */
         await RefreshRangeAsync(connection, TimescaleSupport.QueryStoreStatsHourlyView, oldest.AddDays(-1), now.AddDays(1), ct);
@@ -256,12 +244,7 @@ public sealed class QueryStoreCorrectedRollupLiveTests
             "the ORIGINAL rollup must fully cover raw here, or the test is not exercising the case where a " +
             "single-consumer gate would wrongly arm.");
 
-        /* L1 must NOT cover raw. Asserted as "does not reach raw's oldest row" rather than "is empty",
-           because empty is the wrong invariant to pin: this is a live store whose refresh policies were just
-           removed, and TimescaleDB runs a new policy's first check IMMEDIATELY (#1564) — so under suite load
-           a job could materialize the recent window before the removal lands, and the test would fail on a
-           technicality while the property it exists to prove still held. Shallow-or-empty is the real
-           precondition, and it is what the gate itself reads. */
+        /* L1 must not cover raw yet. Shallow or empty is the precondition that the gate itself reads. */
         var l1FloorBefore = await FloorAsync(connection, TimescaleSupport.QueryStoreStatsIntervalHourlyView, ct);
         Assert.True(l1FloorBefore is null || l1FloorBefore > rawOldestBefore,
             $"the corrected interval layer should not yet reach raw's oldest row (L1 {l1FloorBefore:O}, raw {rawOldestBefore:O}).");
@@ -312,13 +295,9 @@ public sealed class QueryStoreCorrectedRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct));
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var day = new DateTime(2026, 3, 4, 0, 0, 0, DateTimeKind.Unspecified);
 
@@ -369,7 +348,6 @@ public sealed class QueryStoreCorrectedRollupLiveTests
                 (day.AddDays(2).AddMinutes(40), 33L),
             }, ct);
 
-        await EnsureAggregatesWithoutRefreshPoliciesAsync(connection, ct);
         await RefreshAllAsync(connection, ct);
 
         /* ── 1. L2 ITSELF: one row per interval per DAY, holding that interval's last snapshot of the day. The
@@ -440,13 +418,9 @@ public sealed class QueryStoreCorrectedRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct));
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         var oldest = now.Date.AddDays(-SeedDepthDays);
@@ -457,8 +431,6 @@ public sealed class QueryStoreCorrectedRollupLiveTests
                 firstExecution: oldest.AddHours(offset), snapshots: 3, secondsApart: 120,
                 avgDurationUs: 100, avgCpuUs: 40, ct: ct);
         }
-
-        await EnsureAggregatesWithoutRefreshPoliciesAsync(connection, ct);
 
         /* Materialize L1 and BOTH #1849 consumers over everything — the state a store running that build is
            in. Only the #1869 layer is left short, so the gate's verdict turns entirely on the third consumer. */
@@ -487,9 +459,7 @@ public sealed class QueryStoreCorrectedRollupLiveTests
                 $"reading only the #1849 consumers would wrongly arm ({consumer} {floor:O}, L1 {l1Floor:O}).");
         }
 
-        /* Shallow-or-empty, not empty: refresh policies were stripped, but TimescaleDB runs a new policy's
-           first check IMMEDIATELY (#1564), so under suite load a job can materialize the recent window before
-           the removal lands. Shallow is the real precondition and it is what the gate itself reads. */
+        /* Shallow or empty is the precondition that the gate itself reads. */
         var dayGrainSourceFloorBefore = await FloorAsync(connection, TimescaleSupport.QueryStoreStatsIntervalDailyView, ct);
         Assert.True(dayGrainSourceFloorBefore is null || dayGrainSourceFloorBefore > l1Floor,
             $"the day-grain dedup layer should not yet reach L1's oldest bucket (L2 {dayGrainSourceFloorBefore:O}, L1 {l1Floor:O}).");
@@ -544,13 +514,9 @@ public sealed class QueryStoreCorrectedRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct));
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         var oldest = now.Date.AddDays(-SeedDepthDays);
@@ -562,8 +528,6 @@ public sealed class QueryStoreCorrectedRollupLiveTests
                 firstExecution: oldest.AddHours(offset), snapshots: 3, secondsApart: 120,
                 avgDurationUs: 100, avgCpuUs: 40, ct: ct);
         }
-
-        await EnsureAggregatesWithoutRefreshPoliciesAsync(connection, ct);
 
         /* ── 1. A HEALTHY, FULLY-COVERED STORE. Every consumer materialized over everything L1 holds. ── */
         foreach (var view in new[]
@@ -596,8 +560,7 @@ public sealed class QueryStoreCorrectedRollupLiveTests
         var l1Floor = await FloorAsync(connection, TimescaleSupport.QueryStoreStatsIntervalHourlyView, ct);
         Assert.NotNull(l1Floor);
 
-        /* Shallow-or-empty rather than empty: the rebuild re-attaches a refresh policy whose first check runs
-           IMMEDIATELY (#1564), so under suite load the recent window can materialize before the strip lands. */
+        /* Shallow or empty is the precondition that the gate itself reads. */
         var newConsumerFloor = await FloorAsync(connection, TimescaleSupport.QueryStoreStatsIntervalDailyView, ct);
         Assert.True(newConsumerFloor is null || newConsumerFloor > l1Floor,
             $"the rebuilt consumer should not already cover L1, or there is no coverage gap to re-hold on " +
@@ -652,13 +615,9 @@ public sealed class QueryStoreCorrectedRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct));
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         var oldest = now.Date.AddDays(-SeedDepthDays);
@@ -674,8 +633,6 @@ public sealed class QueryStoreCorrectedRollupLiveTests
         /* The second subject: a raw tier on a completely different rollup family, so "one bad probe does not
            stop the others" is a claim about independent policies rather than about one relation twice. */
         await SeedQueryStatsAsync(connection, oldest, now, ct);
-
-        await EnsureAggregatesWithoutRefreshPoliciesAsync(connection, ct);
 
         foreach (var view in new[]
         {
@@ -768,14 +725,9 @@ public sealed class QueryStoreCorrectedRollupLiveTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct),
-            "the dev fixture is expected to have TimescaleDB installed");
-        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var postFixHour = new DateTime(2026, 5, 6, 9, 0, 0, DateTimeKind.Unspecified);
         var preFixHour = postFixHour.AddHours(1);
@@ -809,7 +761,6 @@ public sealed class QueryStoreCorrectedRollupLiveTests
             intervalStart: preFixHour, collectionTime: preFixHour.AddMinutes(5),
             sliceCounts: [100L, 25L], avgDurationUs: 100, avgCpuUs: 50, ct: ct);
 
-        await EnsureAggregatesWithoutRefreshPoliciesAsync(connection, ct);
         await RefreshAllAsync(connection, ct);
 
         /* ── 1. L1 collapses each interval to one row. Post-fix that row IS the interval's truth. ── */
@@ -895,7 +846,6 @@ VALUES
             await command.ExecuteNonQueryAsync(ct);
         }
     }
-
 
     /// <summary>
     /// Plants one Query Store interval as <paramref name="snapshots"/> CUMULATIVE re-collections of the same
@@ -1007,13 +957,8 @@ VALUES
     }
 
     /// <summary>
-    /// Builds the aggregates, then strips every REFRESH policy the sweep attached.
-    ///
-    /// <para>TimescaleDB runs a new policy's first check IMMEDIATELY rather than on its next interval
-    /// (#1564/#1567), so the background scheduler starts materializing within seconds of the ensure sweep.
-    /// These tests refresh manually and deterministically and assert on exact floors and exact sums, so a
-    /// concurrent background refresh is pure interference: it moves a floor mid-assertion and it collides
-    /// with a manual refresh as 55P03. Same reason PayloadDimensionLiveTests strips them.</para>
+    /// Builds the aggregates, then removes every refresh policy the sweep attached, as
+    /// <see cref="PreparedStore.AggregatesWithoutRefreshPolicies"/> does.
     /// </summary>
     private static async Task EnsureAggregatesWithoutRefreshPoliciesAsync(NpgsqlConnection connection, CancellationToken ct)
     {
@@ -1044,76 +989,17 @@ VALUES
             TimescaleSupport.QueryStoreStatsDayGrainDailyView,
         })
         {
-            /* Same 55P03 window as the ranged refresh below, and the same answer — this loop runs immediately
-               after the aggregates are built, which is exactly when the scheduler is busiest. */
-            await RefreshWithRetryAsync(
-                () => new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}', NULL, NULL)", connection),
-                ct);
+            await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}', NULL, NULL)", connection);
+            await refresh.ExecuteNonQueryAsync(ct);
         }
     }
 
-    /// <summary>
-    /// Materializes a range, retrying while TimescaleDB reports a CONCURRENT REFRESH (55P03).
-    ///
-    /// <para><b>Why the retry, and why it is not papering over anything.</b>
-    /// <see cref="EnsureAggregatesWithoutRefreshPoliciesAsync"/> strips every refresh policy, but it can only do
-    /// so AFTER <c>EnsureContinuousAggregatesAsync</c> has created them — and TimescaleDB runs a new policy's
-    /// first check IMMEDIATELY rather than on its next interval (#1564/#1567). So there is a window, measured in
-    /// the time between two statements, where the background scheduler is already materializing the view this
-    /// test is about to refresh by hand, and the two collide as 55P03.</para>
-    ///
-    /// <para>The window is real but tiny, which is why it went unnoticed until CI lost the race: it is a
-    /// scheduler-timing coincidence, so it fires under load rather than reproducibly, and more classes building
-    /// aggregates concurrently on one cluster makes it likelier. Retrying is the correct response rather than a
-    /// workaround — a refresh is idempotent, the losing side is simply early, and the ALTERNATIVE (asserting the
-    /// first attempt wins) is asserting something the engine never promised. Bounded, so a genuine deadlock
-    /// still fails the test rather than hanging it.</para>
-    /// </summary>
-    private static Task RefreshRangeAsync(NpgsqlConnection connection, string view, DateTime from, DateTime to, CancellationToken ct) =>
-        RefreshWithRetryAsync(
-            () =>
-            {
-                var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}', $1::timestamp, $2::timestamp)", connection);
-                refresh.Parameters.AddWithValue(from);
-                refresh.Parameters.AddWithValue(to);
-                return refresh;
-            },
-            ct);
-
-    /// <summary>
-    /// Runs a refresh, retrying while TimescaleDB reports a CONCURRENT REFRESH (55P03).
-    ///
-    /// <para><b>Why the retry, and why it is not papering over anything.</b>
-    /// <see cref="EnsureAggregatesWithoutRefreshPoliciesAsync"/> strips every refresh policy, but it can only do
-    /// so AFTER <c>EnsureContinuousAggregatesAsync</c> has created them — and TimescaleDB runs a new policy's
-    /// first check IMMEDIATELY rather than on its next interval (#1564/#1567). So there is a window, the length
-    /// of two statements, in which the background scheduler is already materializing the very view the test is
-    /// about to refresh by hand, and the two collide as 55P03.</para>
-    ///
-    /// <para>The window is real but tiny, which is why it went unnoticed until CI lost the race: it is a
-    /// scheduler-timing coincidence, so it fires under load rather than reproducibly, and more classes building
-    /// aggregates concurrently on one cluster makes it likelier. Retrying is the correct response rather than a
-    /// workaround — a refresh is idempotent, the losing side is merely early, and the alternative is asserting
-    /// that the first attempt wins, which the engine never promised. Bounded, so a genuine stall still fails
-    /// the test rather than hanging it.</para>
-    /// </summary>
-    private static async Task RefreshWithRetryAsync(Func<NpgsqlCommand> command, CancellationToken ct)
+    private static async Task RefreshRangeAsync(NpgsqlConnection connection, string view, DateTime from, DateTime to, CancellationToken ct)
     {
-        const int maxAttempts = 12;
-
-        for (var attempt = 1; ; attempt++)
-        {
-            try
-            {
-                await using var refresh = command();
-                await refresh.ExecuteNonQueryAsync(ct);
-                return;
-            }
-            catch (PostgresException ex) when (ex.SqlState == "55P03" && attempt < maxAttempts)
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
-            }
-        }
+        await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}', $1::timestamp, $2::timestamp)", connection);
+        refresh.Parameters.AddWithValue(from);
+        refresh.Parameters.AddWithValue(to);
+        await refresh.ExecuteNonQueryAsync(ct);
     }
 
     private sealed record IntervalRow(long QueryId, long? IntervalId, long ExecutionCount, long SampleCount);

@@ -61,7 +61,7 @@ public sealed class ProcedureStatsHourLedgerLiveTests
 
         public static async Task<Rig> OpenAsync(CancellationToken ct, bool timescale)
         {
-            var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+            var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
             var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
             await PgMigrations.MigrateAsync(connection, ct);
@@ -71,7 +71,7 @@ public sealed class ProcedureStatsHourLedgerLiveTests
                 Assert.SkipWhen(!enabled, "The live count-guard test needs TimescaleDB.");
                 await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
                 Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-                await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+                await ScratchPostgres.StopSchedulerAsync(connection, ct);
                 await DarlingMcpTestData.RegisterServerAsync(connection, ServerA, NameA, ct);
                 await DarlingMcpTestData.RegisterServerAsync(connection, ServerB, NameB, ct);
                 await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);

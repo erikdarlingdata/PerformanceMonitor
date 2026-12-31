@@ -40,12 +40,14 @@ public static class MonitoredEngineVersion
     /// <param name="postgresMajorVersion">Raw <c>postgres_major_version</c> (V100, #2653). PostgreSQL arm only.</param>
     /// <param name="sqlEngineEdition">Raw <c>sql_engine_edition</c> (<c>SERVERPROPERTY('EngineEdition')</c>) or null.
     /// SQL Server arm only, for the two Azure editions.</param>
+    /// <param name="isHorizonDb">True when the host is an Azure HorizonDB cluster. Azure PostgreSQL only, ignored for any other kind.</param>
     public static string DescribeEngineVersion(
-        string? engineKind, int? sqlMajorVersion, int? postgresMajorVersion, int? sqlEngineEdition)
+        string? engineKind, int? sqlMajorVersion, int? postgresMajorVersion, int? sqlEngineEdition,
+        bool isHorizonDb = false)
     {
         if (MonitoredEngineKind.IsPostgres(engineKind))
         {
-            var engine = MonitoredEngineKind.DescribeEngineKind(engineKind);
+            var engine = MonitoredEngineKind.DescribeEngineKind(engineKind, isHorizonDb);
 
             return postgresMajorVersion is > 0
                 ? engine + " " + postgresMajorVersion.Value.ToString(CultureInfo.InvariantCulture)

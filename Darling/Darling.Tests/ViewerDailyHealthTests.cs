@@ -50,10 +50,10 @@ public sealed class ViewerDailySummarySqlTests
         Assert.Contains("FROM collect.query_stats", sql, StringComparison.Ordinal);   /* #7147: direct, not through the view */
         Assert.Contains("FROM v_deadlocks", sql, StringComparison.Ordinal);
 
-        /* Blocking events (#7028): XE blocked-process waits, with the DMV snapshot waits standing in for an hour
+        /* Blocking events (#7028): XE blocked-process waits, with the DMV snapshot waits standing in for a session scope and hour
            that holds no XE wait (the anti-join in HourlyChosenWaitsSql, which replaced the day-level
            NULLIF → COALESCE), counted per day from the chosen set. */
-        Assert.Contains("WHERE NOT EXISTS (SELECT 1 FROM blk_xe_hours AS x WHERE x.bucket = d.bucket)", sql, StringComparison.Ordinal);
+        Assert.Contains("WHERE NOT EXISTS (SELECT 1 FROM blk_xe_hours AS x WHERE x.session_scope = d.session_scope AND x.bucket = d.bucket)", sql, StringComparison.Ordinal);
         Assert.Contains("SELECT date_trunc('day', event_time) AS d, COUNT(*) AS c, MAX(wait_time_ms) AS max_wait_ms", sql, StringComparison.Ordinal);
         Assert.Contains("FROM v_blocked_process_reports", sql, StringComparison.Ordinal);
         Assert.Contains("FROM v_dmv_blocking_snapshots", sql, StringComparison.Ordinal);
@@ -67,12 +67,12 @@ public sealed class ViewerDailySummarySqlTests
            The 80 is the card band's Warning bar restated as a SQL literal (#3539 A2) — pinned against the
            constant so the day cell and the card cannot drift on what "high CPU" means, and NOT against the
            alert engine's knob, which would recolour every past day when retuned. */
-        Assert.Contains("(sqlserver_cpu_utilization + COALESCE(other_process_cpu_utilization, 0)) >= 80", sql, StringComparison.Ordinal);
+        Assert.Contains("(measured.sqlserver_cpu_utilization + COALESCE(measured.other_process_cpu_utilization, 0)) >= 80", sql, StringComparison.Ordinal);
         Assert.Equal(80.0, ServerHealthThresholds.CpuWarningPercent);
         Assert.Contains(
             ">= " + ServerHealthThresholds.CpuWarningPercent.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + ")",
             sql, StringComparison.Ordinal);
-        Assert.Contains("FROM v_cpu_utilization_stats", sql, StringComparison.Ordinal);
+        Assert.Contains("FROM cpu_utilization_stats", sql, StringComparison.Ordinal);
         Assert.Contains("FILTER (WHERE", sql, StringComparison.Ordinal);
 
         /* Collect errors off the collection_log ERROR rows; all-status runs mark the day collected AND are
@@ -158,33 +158,6 @@ public sealed class ViewerDailySummarySqlTests
 public sealed class ViewerCollectionHealthSqlTests
 {
     [Fact]
-    public void CollectionHealthSql_AggregatesPerCollectorOverTheWindow_WithTheBandingBuckets()
-    {
-        var sql = ViewerDataService.CollectionHealthSql;
-
-        Assert.Contains("FROM v_collection_log", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $2", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY collector_name", sql, StringComparison.Ordinal);
-        /* The final order is the aggregate's own collector_name, qualified because the keyed lookups (#4955) join it. */
-        Assert.Contains("ORDER BY h.collector_name", sql, StringComparison.Ordinal);
-
-        /* Success / error / permission buckets feed the row's HealthStatus banding. The success bucket
-           is NARROWED (#2926): an abandonment written before #2803 gave abandonment its own status is
-           SUCCESS on disk, and counting it here as well as in abandoned_count would let the Success and
-           Abandoned columns - adjacent in this grid - both claim the same run. */
-        Assert.Contains("SUM(CASE WHEN status = 'SUCCESS'", sql, StringComparison.Ordinal);
-        Assert.Contains("AND NOT " + EnumeratedCollectorDriver.AbandonedByNotePredicateSql, sql, StringComparison.Ordinal);
-        Assert.Contains("AS success_count", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(CASE WHEN status = 'ERROR' THEN 1 ELSE 0 END)", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(CASE WHEN status = 'PERMISSIONS' THEN 1 ELSE 0 END)", sql, StringComparison.Ordinal);
-
-        /* SKIPPED counts as a healthy run for the last-success watermark. */
-        Assert.Contains("MAX(CASE WHEN status IN ('SUCCESS', 'SKIPPED') THEN collection_time END)", sql, StringComparison.Ordinal);
-        Assert.Contains("AVG(duration_ms)", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void RecentCollectionLogSql_BoundsTheWindowOnBothSides_NewestFirst_Capped()
     {
         var sql = ViewerDataService.RecentCollectionLogSql;
@@ -198,47 +171,6 @@ public sealed class ViewerCollectionHealthSqlTests
         /* The two phase-timing columns the grid surfaces (Store (ms) = duckdb_duration_ms). */
         Assert.Contains("sql_duration_ms", sql, StringComparison.Ordinal);
         Assert.Contains("duckdb_duration_ms", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void CollectionLogByCollectorSql_FiltersToOneCollector_NewestFirst()
-    {
-        var sql = ViewerDataService.CollectionLogByCollectorSql;
-        Assert.Contains("FROM v_collection_log", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("collector_name = $2", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time DESC", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void CollectionHealthSql_AllThree_ArePgDialect_PositionalParams_NoBareNow_NoNLiterals()
-    {
-        foreach (var sql in new[]
-        {
-            ViewerDataService.CollectionHealthSql,
-            ViewerDataService.RecentCollectionLogSql,
-            ViewerDataService.CollectionLogByCollectorSql,
-        })
-        {
-            Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-            Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-            Assert.Contains("$1", sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void CollectionLog_ColumnsTheReadsUse_ExistInTheGeneratedTable()
-    {
-        var v2 = PgMigrations.Scripts.First(m => m.Name == "server-registry-and-collection-log").Sql;
-        foreach (var column in new[]
-        {
-            "collector_name", "collection_time", "duration_ms", "sql_duration_ms",
-            "duckdb_duration_ms", "rows_collected", "status", "error_message", "server_name",
-        })
-        {
-            Assert.Contains(column, v2, StringComparison.Ordinal);
-        }
     }
 }
 

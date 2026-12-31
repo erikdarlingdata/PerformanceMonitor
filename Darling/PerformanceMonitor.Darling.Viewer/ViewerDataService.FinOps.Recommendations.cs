@@ -121,13 +121,14 @@ public sealed partial class ViewerDataService
         string edition,
         int majorVersion,
         int cpuCount,
-        IReadOnlyList<string> tdeDbNames,
+        IReadOnlyList<string>? tdeDbNames,
         decimal monthlyCost,
         string agReplicaRole,
-        bool isHadrEnabled)
+        bool isHadrEnabled,
+        LicensedCores? licensedCores = null)
     {
         return FinOpsRecommendationFigures.EditionAudit(
-            edition, majorVersion, cpuCount, tdeDbNames, monthlyCost, agReplicaRole, isHadrEnabled)
+            edition, majorVersion, cpuCount, tdeDbNames, monthlyCost, agReplicaRole, isHadrEnabled, licensedCores)
             .Select(RecommendationRow.From).ToList();
     }
 
@@ -166,15 +167,53 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The recommendations with databases this node holds only as an AG secondary copy left to the primary's findings (#5558), plus the
-    /// tab's note. The set comes from stored AG snapshots and fails open: stale or missing data, a standalone server and Azure SQL Database skip nothing.
+    /// tab's note and the checks that failed. It throws when every check failed (#13501). The set comes from stored AG snapshots and fails open: stale or missing data, a standalone server and Azure SQL Database skip nothing.
     /// </summary>
-    public async Task<(List<RecommendationRow> Rows, string? SkippedNote)> GetRecommendationsWithNoteAsync(
+    public async Task<(List<RecommendationRow> Rows, string? SkippedNote, FinOpsCheckFailures Failures)> GetRecommendationsWithNoteAsync(
         int serverId, decimal monthlyCost, CancellationToken cancellationToken = default)
     {
-        var secondary = await PgSecondaryReplicaScope.ReadAsync(_dataSource, serverId, DateTime.UtcNow, logger: null, cancellationToken);
-        var rows = await GetRecommendationsAsync(serverId, monthlyCost, secondary, cancellationToken);
-        return (rows, AgReplicaScope.SkippedNote(secondary));
+        var secondary = await PgSecondaryReplicaScope.ReadAsync(_dataSource, serverId, DateTime.UtcNow, withForwarders: true, logger: null, cancellationToken);
+        var failures = new FinOpsCheckFailures();
+        var rows = await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(_dataSource, serverId, monthlyCost,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, failures.Add, secondary, cancellationToken: cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        failures.ThrowIfAllFailed(DarlingFinOpsRecommendationsReader.CheckLabels, rows.Count);
+        return (rows.Select(RecommendationRow.From).ToList(), AgReplicaScope.SkippedNote(secondary), failures);
     }
+
+    /// <summary>
+    /// What the Recommendations sub-tab shows for one server. A PostgreSQL target gets the AWS cost checks when it is on Aurora or
+    /// RDS (#12842), with the web page's words, and the not-collected line otherwise.
+    /// </summary>
+    public async Task<RecommendationsView> GetRecommendationsViewAsync(DarlingServer server, CancellationToken cancellationToken = default)
+    {
+        if (!server.IsPostgres)
+        {
+            var (sqlRows, note, failures) = await GetRecommendationsWithNoteAsync(server.ServerId, server.MonthlyCostUsd, cancellationToken);
+            var checksFailed = failures.Names.Count > 0;
+            return new(sqlRows, failures.NoteWith(note), checksFailed ? null : "No recommendations, or not enough data yet.", ChecksFailed: checksFailed);
+        }
+
+        var aws = await DarlingPgAwsCostReader.ReadIfAwsAsync(_dataSource, server.ServerId, server.DisplayName, server.EngineKind,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+        if (aws is not var (answer, _))
+        {
+            return new([], null, FinOpsServerChoice.PostgresNotCollected, NotCollected: true);
+        }
+
+        var rows = answer.Recommendations.Select(RecommendationRow.From).ToList();
+        var lines = PgAwsCostFigures.ScreenLines(answer.Checks);
+        return new(rows, lines.Count > 0 ? string.Join("\n", lines) : null,
+            answer.Checks.All(c => c.Status == PgAwsCostFigures.Ok) ? PgAwsCostFigures.NoFindingsText : null,
+            PgAwsCostFigures.NoEstimateText);
+    }
+}
+
+/// <summary>The Recommendations sub-tab's content. A null <c>EmptyText</c> shows nothing under an empty grid: the note says why.</summary>
+public sealed record RecommendationsView(List<RecommendationRow> Rows, string? Note, string? EmptyText,
+    string NoEstimateText = RecommendationsView.NoCostEstimateText, bool NotCollected = false, bool ChecksFailed = false)
+{
+    public const string NoCostEstimateText = "No estimate: set this server's Monthly Cost ($) to see savings.";
 }
 
 /// <summary>

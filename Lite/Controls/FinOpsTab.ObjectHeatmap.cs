@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using PerformanceMonitor.Common;
@@ -31,6 +32,9 @@ public partial class FinOpsTab : UserControl
     private enum StorageDrillLevel { Parent, Objects, Indexes }
 
     private StorageDrillLevel _storageLevel = StorageDrillLevel.Parent;
+
+    /* One count text for each drill level. The label on screen is bound to the text of the level it shows. */
+    private readonly TextBlock[] _storageCounts = [.. Enum.GetValues<StorageDrillLevel>().Select(_ => new TextBlock())];
     private string _objDrillDb = "";
     private string _objDrillSchema = "";
     private string _objDrillTable = "";
@@ -46,16 +50,33 @@ public partial class FinOpsTab : UserControl
     private int GetObjectHeatmapDaysBack() =>
         Math.Max(1, (int)Math.Ceiling(LiteTimeRange.HoursBackOf(ObjectHeatmapWindowPicker, 720) / 24.0));
 
-    /// <summary>Resets the Storage Growth drill back to the per-database parent view (server change / refresh).</summary>
+    /// <summary>A server change: back to the databases, with no count and no kept rows of the server before.</summary>
     private void ResetStorageDrill()
     {
         _objDrillDb = _objDrillSchema = _objDrillTable = "";
+        foreach (var level in Enum.GetValues<StorageDrillLevel>())
+        {
+            StorageCount(level).Text = "";
+        }
+
+        foreach (var grid in new[] { StorageGrowthDataGrid, ObjectGrowthDetailGrid, ObjectIndexDetailGrid })
+        {
+            ReadParts[grid].Forget();
+        }
+
         ShowStorageView(StorageDrillLevel.Parent);
     }
+
+    private TextBlock StorageCount(StorageDrillLevel level) => _storageCounts[(int)level];
+
+    private void BindStorageCount(StorageDrillLevel level) =>
+        StorageGrowthCountIndicator.SetBinding(TextBlock.TextProperty,
+            new Binding(nameof(TextBlock.Text)) { Source = StorageCount(level), Mode = BindingMode.TwoWay });
 
     private void ShowStorageView(StorageDrillLevel level)
     {
         _storageLevel = level;
+        BindStorageCount(level);
         StorageParentView.Visibility = level == StorageDrillLevel.Parent ? Visibility.Visible : Visibility.Collapsed;
         StorageObjectView.Visibility = level == StorageDrillLevel.Objects ? Visibility.Visible : Visibility.Collapsed;
         StorageIndexView.Visibility = level == StorageDrillLevel.Indexes ? Visibility.Visible : Visibility.Collapsed;
@@ -68,7 +89,7 @@ public partial class FinOpsTab : UserControl
         StorageBreadcrumb.Text = level switch
         {
             StorageDrillLevel.Objects => $"Storage Growth  ›  {_objDrillDb}",
-            StorageDrillLevel.Indexes => $"Storage Growth  ›  {_objDrillDb}  ›  {_objDrillSchema}.{_objDrillTable}",
+            StorageDrillLevel.Indexes => $"Storage Growth  ›  {_objDrillDb}  ›  {FinOpsHeatmapBuilder.ObjectKey(_objDrillSchema, _objDrillTable)}",
             _ => "Storage Growth"
         };
     }
@@ -103,8 +124,7 @@ public partial class FinOpsTab : UserControl
     {
         if (!IsLoaded || _dataService == null) return;
         if (_storageLevel != StorageDrillLevel.Objects || string.IsNullOrEmpty(_objDrillDb)) return;
-        var serverId = GetSelectedServerId();
-        if (serverId != 0) await LoadObjectGrowthAsync(serverId, _objDrillDb);
+        await LoadShownObjectsAsync();
     }
 
     private async Task DrillToObjectsAsync(string databaseName)
@@ -114,18 +134,26 @@ public partial class FinOpsTab : UserControl
         if (serverId == 0) return;
         _objDrillDb = databaseName;
         ShowStorageView(StorageDrillLevel.Objects);
-        await LoadObjectGrowthAsync(serverId, databaseName);
+        await LoadShownObjectsAsync();
     }
+
+    /* A stopped drill reads again only while its level is still open (#13891). The objects stay behind the index level. */
+    private Task LoadShownObjectsAsync() => LoadShownAsync(nameof(LoadObjectGrowthAsync), serverId =>
+        _storageLevel == StorageDrillLevel.Parent ? Task.CompletedTask : LoadObjectGrowthAsync(serverId, _objDrillDb));
+
+    private Task LoadShownIndexesAsync() => LoadShownAsync(nameof(LoadObjectIndexDetailAsync), serverId =>
+        _storageLevel != StorageDrillLevel.Indexes ? Task.CompletedTask : LoadObjectIndexDetailAsync(serverId, _objDrillDb, _objDrillSchema, _objDrillTable));
 
     private async Task DrillToIndexesAsync(string databaseName, string schemaName, string tableName)
     {
         if (string.IsNullOrEmpty(tableName)) return;
         var serverId = GetSelectedServerId();
         if (serverId == 0) return;
+        _objDrillDb = databaseName;
         _objDrillSchema = schemaName;
         _objDrillTable = tableName;
         ShowStorageView(StorageDrillLevel.Indexes);
-        await LoadObjectIndexDetailAsync(serverId, databaseName, schemaName, tableName);
+        await LoadShownIndexesAsync();
     }
 
     private async Task LoadObjectGrowthAsync(int serverId, string databaseName)
@@ -133,44 +161,75 @@ public partial class FinOpsTab : UserControl
         if (_dataService == null) return;
 
         var gen = _loads.Claim(nameof(LoadObjectGrowthAsync));
+        /* #13957: the range names the figures too, so another range empties the part as another database does. */
+        ReadParts[ObjectGrowthDetailGrid].Reading((databaseName, ObjectHeatmapWindowPicker.Value), (serverId, databaseName, ObjectHeatmapWindowPicker.Value));
+        var (level, drilled) = (_storageLevel, (GetSelectedServerId(), _objDrillDb));
+        /* The index level is a drill of these rows and Back returns to them, so they bind behind it. */
+        bool Left() => (GetSelectedServerId(), _objDrillDb) != drilled || (_storageLevel != level && _storageLevel == StorageDrillLevel.Parent);
 
         try
         {
             var days = GetObjectHeatmapDaysBack();
             /* The heatmap's columns are days of the selected time display on the selected server's clock, the days the FinOps day tables count. */
             var dayZone = await SelectedServerDayZoneAsync(serverId);
-            var (objects, samples) = await Task.Run(() => _dataService.GetObjectGrowthHeatmapDataAsync(serverId, databaseName, days, dayZone: dayZone));
+            var heatmap = await Task.Run(() => _dataService.GetObjectGrowthHeatmapDataAsync(serverId, databaseName, days, dayZone: dayZone));
             if (_loads.Superseded(nameof(LoadObjectGrowthAsync), gen)) return;
+            if (Left()) return;
+            var (objects, samples) = heatmap;
 
             // One canonical, deterministic top-of-chart-first ranking drives BOTH the companion grid and
             // the heatmap rows, so they can never disagree (and stay identical across Dashboard/Lite).
             var orderedKeys = FinOpsHeatmapBuilder.RankTopGrowers(
-                objects.Select(o => ($"{o.SchemaName}.{o.TableName}", (double)(o.Growth30dMb ?? 0m))), objects.Count);
-            var byKey = objects.ToDictionary(o => $"{o.SchemaName}.{o.TableName}");
+                objects.Select(o => (FinOpsHeatmapBuilder.ObjectKey(o.SchemaName, o.TableName), (double)(o.Growth30dMb ?? 0m))), objects.Count);
+            var byKey = objects.ToDictionary(o => FinOpsHeatmapBuilder.ObjectKey(o.SchemaName, o.TableName));
             var orderedObjects = orderedKeys.Select(k => byKey[k]).ToList();
 
             ObjectGrowthDetailGrid.ItemsSource = orderedObjects;
-            StorageGrowthCountIndicator.Text = orderedObjects.Count > 0 ? CountText.Plural(orderedObjects.Count, "object") : "";
+            StorageCount(StorageDrillLevel.Objects).Text = ObjectGrowthText.Count(orderedObjects.Count, heatmap.ObjectCount);
+            ObjectGrowthSpan.Text = ObjectGrowthText.Span(heatmap.GrowthFrom, heatmap.GrowthTo,
+                at => ServerTimeHelper.FormatInstant(at, dayZone, "yyyy-MM-dd HH:mm"));
+            ObjectGrowthSpan.Visibility = ObjectGrowthSpan.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             ObjectGrowthNoDataMessage.Visibility = orderedObjects.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-            // Heatmap rows are bottom-to-top: the renderer flips vertically (row 0 = bottom), so reverse
-            // the top-first ranking to put the biggest grower at the TOP of the chart.
-            var rowKeysBottomToTop = Enumerable.Reverse(orderedKeys).ToList();
-            _objHeatmapMatrix = FinOpsHeatmapBuilder.BuildMatrix(rowKeysBottomToTop, samples);
-            _objHeatmapHandle = FinOpsHeatmapRenderer.Render(
-                ObjectGrowthHeatmapChart,
-                _objHeatmapMatrix,
-                "Reserved (MB)",
-                $"{databaseName}: Object Reserved Footprint",
-                _objHeatmapHandle);
-            _objHeatmapPlottable = _objHeatmapHandle.Plottable;
-            /* The hover reads the matrix the chart drew, whose columns include the days with no sample. */
-            _objHeatmapMatrix = _objHeatmapHandle.Matrix ?? _objHeatmapMatrix;
+            RenderObjectHeatmap(databaseName, orderedKeys, samples);
+            MarkShown(ObjectGrowthDetailGrid, serverId, gen);
+        }
+        catch (Exception) when (ReadScope.IsCancelled)
+        {
+            /* Stopped, as in LoadUtilizationAsync. */
         }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load object growth heatmap: {ex.Message}", ex);
+            if (!Left()) ShowFailedRead(nameof(LoadObjectGrowthAsync), gen, serverId, ObjectGrowthDetailGrid);
         }
+    }
+
+    private void RenderObjectHeatmap(string databaseName, IReadOnlyList<string> orderedKeys, IReadOnlyList<FinOpsObjectDaySample> samples)
+    {
+        // Heatmap rows are bottom-to-top: the renderer flips vertically (row 0 = bottom), so reverse
+        // the top-first ranking to put the biggest grower at the TOP of the chart.
+        var rowKeysBottomToTop = Enumerable.Reverse(orderedKeys).ToList();
+        _objHeatmapMatrix = FinOpsHeatmapBuilder.BuildMatrix(rowKeysBottomToTop, samples);
+        _objHeatmapHandle = FinOpsHeatmapRenderer.Render(
+            ObjectGrowthHeatmapChart,
+            _objHeatmapMatrix,
+            "Reserved (MB)",
+            $"{databaseName}: Object Reserved Footprint",
+            _objHeatmapHandle);
+        _objHeatmapPlottable = _objHeatmapHandle.Plottable;
+        /* The hover reads the matrix the chart drew, whose columns include the days with no sample. */
+        _objHeatmapMatrix = _objHeatmapHandle.Matrix ?? _objHeatmapMatrix;
+    }
+
+    /// <summary>Nothing is known of the drilled database, so the chart has no title and its hover text closes.</summary>
+    private void EmptyObjectHeatmap()
+    {
+        if (_objHeatmapPopup is not null) _objHeatmapPopup.IsOpen = false;
+        if (_objHeatmapHandle is null) return;
+        RenderObjectHeatmap("", [], []);
+        ObjectGrowthHeatmapChart.Plot.Title("");
+        ObjectGrowthHeatmapChart.Refresh();
     }
 
     private async Task LoadObjectIndexDetailAsync(int serverId, string databaseName, string schemaName, string tableName)
@@ -178,18 +237,29 @@ public partial class FinOpsTab : UserControl
         if (_dataService == null) return;
 
         var gen = _loads.Claim(nameof(LoadObjectIndexDetailAsync));
+        var table = (serverId, databaseName, schemaName, tableName);
+        ReadParts[ObjectIndexDetailGrid].Reading(table, table);
+        var drilled = (GetSelectedServerId(), _storageLevel, _objDrillDb, _objDrillSchema, _objDrillTable);
+        bool Left() => (GetSelectedServerId(), _storageLevel, _objDrillDb, _objDrillSchema, _objDrillTable) != drilled;
 
         try
         {
-            var data = await Task.Run(() => _dataService.GetObjectIndexDetailAsync(serverId, databaseName, schemaName, tableName));
+            var (data, secondaryNote) = await Task.Run(() => _dataService.GetObjectIndexDetailWithNoteAsync(serverId, databaseName, schemaName, tableName));
             if (_loads.Superseded(nameof(LoadObjectIndexDetailAsync), gen)) return;
+            if (Left()) return;
             ObjectIndexDetailGrid.ItemsSource = data;
-            StorageGrowthCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "index", "indexes") : "";
+            StorageCount(StorageDrillLevel.Indexes).Text = data.Count > 0 ? CountText.Plural(data.Count, "index", "indexes") + (secondaryNote is null ? "" : ". " + secondaryNote) : "";
             ObjectIndexNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            MarkShown(ObjectIndexDetailGrid, serverId, gen);
+        }
+        catch (Exception) when (ReadScope.IsCancelled)
+        {
+            /* Stopped, as in LoadUtilizationAsync. */
         }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load object index detail: {ex.Message}", ex);
+            if (!Left()) ShowFailedRead(nameof(LoadObjectIndexDetailAsync), gen, serverId, ObjectIndexDetailGrid);
         }
     }
 

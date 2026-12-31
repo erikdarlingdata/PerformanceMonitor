@@ -86,7 +86,7 @@ public sealed class ViewerProceduresDailyMidLiveTests
                 ("less than a whole day", D0.AddDays(3).AddHours(5), D0.AddDays(4).AddHours(4), false),
             };
 
-            var ceilingText = "materialized only to " + DateTime.SpecifyKind(D0.AddDays(10), DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
+            var builtTo = D0.AddDays(10);
             var orders = new HashSet<string>(StringComparer.Ordinal);
             foreach (var (label, start, end, mid) in cases)
             {
@@ -100,7 +100,7 @@ public sealed class ViewerProceduresDailyMidLiveTests
                 AssertSameSorts(label, reference, actual, orders);
                 if (label.StartsWith("end past the io hourly's ceiling", StringComparison.Ordinal))
                 {
-                    Assert.Contains(ceilingText, actual.HourlyEdgesNote, StringComparison.Ordinal);
+                    Assert.Equal(builtTo, actual.HourlyEdges?.MaterializedTo);
                 }
             }
 
@@ -186,7 +186,7 @@ public sealed class ViewerProceduresDailyMidLiveTests
             var after = await ReadAsync(store, start, end, dailyMidOff: false, ct);
             Assert.Equal(Shape(before.Rows), Shape(after.Rows));
             Assert.Equal(before.HourlyFirstBucket, after.HourlyFirstBucket);
-            Assert.Equal(before.HourlyEdgesNote, after.HourlyEdgesNote);
+            Assert.Equal(before.HourlyEdges, after.HourlyEdges);
 
             var hourlyAlone = await ReadAsync(store, start, end, dailyMidOff: true, ct);
             Assert.True(
@@ -252,7 +252,7 @@ public sealed class ViewerProceduresDailyMidLiveTests
         Assert.Equal(reference.Tier, actual.Tier);
         Assert.Equal(reference.IoRoute, actual.IoRoute);
         Assert.Equal(reference.HourlyFirstBucket, actual.HourlyFirstBucket);
-        Assert.Equal(reference.HourlyEdgesNote, actual.HourlyEdgesNote);
+        Assert.Equal(reference.HourlyEdges, actual.HourlyEdges);
         Assert.True(reference.HourlyFirstBucket is not null, $"{label}: the window should hold buckets");
     }
 
@@ -337,10 +337,7 @@ public sealed class ViewerProceduresDailyMidLiveTests
                     "The io rollups are TimescaleDB continuous aggregates.");
                 await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
-                await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-                {
-                    await stop.ExecuteNonQueryAsync(ct);
-                }
+                await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
                 await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
                 await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);

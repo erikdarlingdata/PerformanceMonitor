@@ -114,7 +114,7 @@ try {
   // column position moves with the grid's leading columns (and with whether the seat can edit).
   const metricIndex = (main) => {
     const t = main.all("table")[0];
-    const i = t ? t.children[0].children[0].children.findIndex((th) => th.textContent.trim().startsWith("Metric")) : -1;
+    const i = t ? t.children[0].children[0].children.findIndex((th) => th.textContent.trim().startsWith("Alert Type")) : -1;
     if (i < 0) throw new Error("the Alert History grid has no Metric header");
     return i;
   };
@@ -138,7 +138,26 @@ try {
       const metas = [];
       (function walk(n) { if (n.className === "meta") metas.push(n); for (const c of n.children || []) walk(c); })(main);
       out.meta = metas.map((m) => m.textContent);
+      servers.servers = [{ server_name: "host-1:sales", display_name: "host-1" }, { server_name: "host-1:hr", display_name: "host-1" },
+        { server_name: "10.0.0.1", display_name: "Twin" }, { server_name: "10.0.0.2", display_name: "Twin" }, { server_name: "srv-a", display_name: "Server A" }];
+      const twins = newMain();
+      await renderAlerts(twins);
+      out.twinLabels = byLabel(twins, "Server").children.map((o) => o.textContent);
       out.optionLabel = (byLabel(main, "Server").children.find((o) => o.attrs.value === "srv-a") || { textContent: null }).textContent;
+    },
+    /* #13761: the Triage page with an address that names no alert, then one that names a server only. */
+    async triageWithoutAlert() {
+      /* Its imports need the whole charts.js, so it loads from a copy without the stand-in. */
+      const whole = path.join(scratch, "whole");
+      fs.cpSync(jsDir, whole, { recursive: true });
+      const { renderTriage } = await import(pathToFileURL(path.join(whole, "pages", "triage.js")).href);
+      const asked = () => urls.filter((u) => u.includes("/api/triage") || u.includes("/api/alert-notebook")).length;
+      const main = newMain();
+      urls.length = 0; await renderTriage(main, ""); await settle();
+      out.asked = asked();
+      out.links = main.all("a").map((a) => a.attrs.href);
+      urls.length = 0; await renderTriage(newMain(), "server=srv-a"); await settle();
+      out.askedForServer = asked();
     },
     async reads() {
       alertsReply = { alerts: [row(1)], truncated: false };

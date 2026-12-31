@@ -104,7 +104,7 @@ public sealed class WebPeopleBehaviourTests
         var notice = Run("notice").GetProperty("notice").GetString()!;
 
         Assert.DoesNotContain("Nothing reads a grant", notice, StringComparison.Ordinal);
-        Assert.Contains("An approve grant lets that person approve", notice, StringComparison.Ordinal);
+        Assert.Contains("An approve grant covers only", notice, StringComparison.Ordinal);
     }
 
     [Fact]

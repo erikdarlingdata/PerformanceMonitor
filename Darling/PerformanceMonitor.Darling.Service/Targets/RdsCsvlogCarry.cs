@@ -186,7 +186,7 @@ internal static class RdsCsvlogCarry
 }
 
 /// <summary>
-/// The per-instance csvlog carry every RDS csvlog reader shares (#4053). Keyed by instance, with the file name inside:
+/// The csvlog carry every RDS csvlog reader shares (#4053). Keyed by monitored server and instance, with the file name inside:
 /// a new file resets the carry and counts one discard. The carry advances only when the resume marker or file position
 /// does, never on a replay.
 /// <para>One book per ingestor, never shared: each consumes its own resume marker once per read, so a shared book
@@ -217,7 +217,7 @@ internal sealed class RdsCsvlogCarryBook
     /// The carry to parse this chunk with, and what <see cref="Commit"/> needs. The key is null for a null or empty
     /// <paramref name="resumeKey"/> (non-RDS host, first read). A rotation's discard counts only when the commit fires.
     /// </summary>
-    /// <param name="resumeKey">The chunk's <c>ResumeMarker.Key</c> ("instance|file").</param>
+    /// <param name="resumeKey">The chunk's <c>ResumeMarker.Key</c> (<see cref="RdsLogSource.PositionKey"/>).</param>
     /// <param name="startsAtFileStart">True when the read started at offset 0, the only known start (#12335).</param>
     public (RdsCsvlogCarry.CsvCarry Carry, string? CarryKey, CsvDiscardCounts DroppedByRotation, string? CurrentFileName) CarryFor(
         string? resumeKey, bool startsAtFileStart)
@@ -290,7 +290,7 @@ internal sealed class RdsCsvlogCarryBook
         return droppedByRotation;
     }
 
-    /// <summary>The instance half of a <c>ResumeMarker.Key</c> ("instance|file"), or null when the key itself
+    /// <summary>The instance half of a <c>ResumeMarker.Key</c> (server id and instance, before the bar), or null when the key itself
     /// is null/empty — #4053 review round 1's carry key.</summary>
     internal static string? InstanceKey(string? resumeKey)
     {

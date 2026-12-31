@@ -34,6 +34,93 @@ public sealed partial class ViewerDataService
             cancellationToken: ViewerReadScope.Effective(default));
     }
 
+    /// <summary>Over the rows of a cloud events grid: what a read that left a part of the events unread says, or null (#13386).</summary>
+    internal Task<string?> GetEventsPartReadNoteAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime) =>
+        CollectorWatchReader.PartReadNoteAsync(
+            _dataSource, serverId, collectorName, startUtc, endUtc, formatTime,
+            onFailure: ex => ViewerLogger.Warn("ViewerDataService", $"The {collectorName} partly read runs could not be read | {ex.GetType().Name}: {ex.Message}"),
+            cancellationToken: ViewerReadScope.Effective(default));
+
+    /// <summary>The newest failed run in the range that no later read made up for, or null (#13452). A failed look is logged and gives null.</summary>
+    internal async Task<CollectorWatchReader.FailedRun?> GetEventsFailedRunAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc)
+    {
+        try
+        {
+            return await CollectorWatchReader.NewestFailedRunAsync(_dataSource, serverId, collectorName, startUtc, endUtc, ViewerReadScope.Effective(default)) is { } run
+                && !run.MadeUpFor(await JudgeWatchedRangeAsync(serverId, collectorName, null, startUtc, endUtc, WatchedRange.DefaultTime))
+                ? run : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("ViewerDataService", $"The {collectorName} failed runs could not be read | {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// What an empty surface of a capture-session collector says in place of <paramref name="ownText"/>, or null to keep it (#13066): the
+    /// watched-range sentence alone, else <see cref="LossSentenceAsync"/>.
+    /// </summary>
+    internal async Task<string?> UnwatchedOrLossAsync(
+        int serverId, string collectorName, string? orCollectorName, string ownText, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime) =>
+        (await JudgeWatchedRangeAsync(serverId, collectorName, orCollectorName, startUtc, endUtc, formatTime)).Sentence
+            ?? await LossSentenceAsync(serverId, collectorName, ownText, startUtc, endUtc, formatTime);
+
+    /// <summary>
+    /// <paramref name="text"/> with the sentence that blocked process reports are off, or null when they are not known to be off over the
+    /// range (<see cref="BlockedProcessReportsOffReader"/>). A failed read is logged and gives null.
+    /// </summary>
+    internal async Task<string?> ReportsOffTextAsync(int serverId, string text, DateTime startUtc, DateTime endUtc, bool isCloudSql)
+    {
+        var cancel = ViewerReadScope.Effective(default);
+        try
+        {
+            return await BlockedProcessReportsOffReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancel)
+                ? BlockedProcessThresholdOffNote.EmptyText(text, endUtc, isCloudSql)
+                : null;
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancel.IsCancellationRequested))
+        {
+            ViewerLogger.Warn("ViewerDataService", $"The blocked process threshold read failed | {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="ownText"/> with the loss clause when the collector's runs over the range logged lost events, else null (#13066).
+    /// A failed read is logged and gives null.
+    /// </summary>
+    internal async Task<string?> LossSentenceAsync(
+        int serverId, string collectorName, string ownText, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime) =>
+        await LossAsync(serverId, collectorName, startUtc, endUtc) is { } window ? RingBufferLossAnswer.EmptyText(ownText, window, formatTime) : null;
+
+    /// <summary>
+    /// <see cref="LossSentenceAsync"/> for the empty Overview Blocking lane, which draws both capture sessions: one sentence for the losses
+    /// of the two (#14176).
+    /// </summary>
+    internal async Task<string?> BlockingLaneLossSentenceAsync(
+        int serverId, string ownText, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime) =>
+        RingBufferLossAnswer.Combine(
+            await LossAsync(serverId, "blocked_process_report", startUtc, endUtc),
+            await LossAsync(serverId, "deadlocks", startUtc, endUtc)) is { } window
+            ? RingBufferLossAnswer.EmptyText(ownText, window, formatTime)
+            : null;
+
+    private async Task<RingBufferLossNote.LossWindow?> LossAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc)
+    {
+        var cancel = ViewerReadScope.Effective(default);
+        try
+        {
+            return await CollectorLossReader.ReadAsync(
+                _dataSource, serverId, collectorName, startUtc, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancel);
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancel.IsCancellationRequested))
+        {
+            ViewerLogger.Warn("ViewerDataService", $"The {collectorName} lost-events read failed | {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
     /// <summary>
     /// The "No Block Chain" message. A range with no blocking rows that neither blocking collector watched says so (#13021). A range with
     /// rows keeps the plain text, because the sentence says nothing was found.
@@ -43,7 +130,7 @@ public sealed partial class ViewerDataService
         var unwatched = pairRows > 0
             ? null
             : (await JudgeWatchedRangeAsync(serverId, "blocked_process_report", "dmv_blocking_snapshot", startUtc, endUtc, formatTime)).Sentence;
-        return $"No reconstructable blocking chain for SPID {spid} in the selected range.\n\n" +
+        return $"No reconstructable blocking chain for SPID {spid} in this window.\n\n" +
             (unwatched ?? "The session may not have been blocked (or blocking) in any captured blocked-process " +
                 "report or DMV blocking snapshot in this window.");
     }
@@ -82,9 +169,10 @@ public sealed partial class ViewerDataService
         (hasBlocking ? null : (await JudgeWatchedRangeAsync(serverId, "blocked_process_report", "dmv_blocking_snapshot", startUtc, endUtc, formatTime)).Sentence,
          hasDeadlocks ? null : (await JudgeWatchedRangeAsync(serverId, "deadlocks", null, startUtc, endUtc, formatTime)).Sentence);
 
-    /// <summary><see cref="BlockingStatsUnwatchedAsync"/> for the two Current Waits charts, which both read <c>waiting_tasks</c>.</summary>
+    /// <summary><see cref="BlockingStatsUnwatchedAsync"/> for the two Current Waits charts, which both read <c>waiting_tasks</c>. An empty
+    /// Blocked Sessions chart of a watched range says that nothing was blocked (#13802).</summary>
     internal async Task<(string? Duration, string? Blocked)> CurrentWaitsUnwatchedAsync(
-        int serverId, bool hasDuration, bool hasBlocked, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime)
+        int serverId, bool hasDuration, bool hasBlocked, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime, bool databasesPicked = false)
     {
         if (hasDuration && hasBlocked)
         {
@@ -92,6 +180,6 @@ public sealed partial class ViewerDataService
         }
 
         var sentence = (await JudgeWatchedRangeAsync(serverId, "waiting_tasks", null, startUtc, endUtc, formatTime)).Sentence;
-        return (hasDuration ? null : sentence, hasBlocked ? null : sentence);
+        return (hasDuration ? null : sentence, hasBlocked ? null : sentence ?? PerformanceMonitor.Ui.BlockedSessionsEmptyText.For(databasesPicked));
     }
 }

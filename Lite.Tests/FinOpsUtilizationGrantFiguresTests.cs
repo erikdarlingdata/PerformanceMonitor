@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
@@ -108,6 +109,61 @@ VALUES ($1, $2, $3, $4, $2, 5, 1)";
 
         Assert.Equal(ProvisioningVerdict.UnderProvisioned, (await service.GetUtilizationEfficiencyAsync(ServerId))!.ProvisioningStatus);
         Assert.Equal(ProvisioningVerdict.UnderProvisioned, (await service.GetServerMetricsAsync())[ServerId].ProvisioningStatus);
+    }
+
+    /// <summary>#13260: the stored target reaches the verdict in the 24-hour read, the trend and the inventory read. 80% of the memory held is
+    /// outside the buffer pool: pressure near the target or with none stored, and not far below it.</summary>
+    [Theory]
+    [InlineData(4_000L, ProvisioningVerdict.OverProvisioned)]
+    [InlineData(500L, ProvisioningVerdict.UnderProvisioned)]
+    [InlineData(null, ProvisioningVerdict.UnderProvisioned)]
+    public async Task TheStoredTargetMemory_DecidesWhetherStolenMemoryIsPressure(long? targetMb, string expected)
+    {
+        var nowUtc = DateTime.UtcNow;
+        var yesterday = nowUtc.Date.AddDays(-1);
+
+        using (var readLock = _fixture.DuckDb.AcquireReadLock())
+        {
+            _seedConn = _fixture.DuckDb.CreateConnection();
+            await _seedConn.OpenAsync();
+
+            async Task Exec(string sql, params object?[] values)
+            {
+                using var cmd = _seedConn!.CreateCommand();
+                cmd.CommandText = sql;
+                foreach (var v in values) cmd.Parameters.Add(new DuckDBParameter { Value = v ?? DBNull.Value });
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            await Exec(@"
+INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level,
+                               engine_edition, cpu_count, hyperthread_ratio, physical_memory_mb)
+VALUES (-1326001, $1, $2, $3, 'Test Edition', '16.0.4150.1', 'RTM', 3, 8, 1, 16384)", nowUtc.AddHours(-1), ServerId, ServerName);
+
+            var id = -1_326_100L;
+            foreach (var start in new[] { nowUtc.AddMinutes(-13), yesterday })
+            {
+                for (var i = 1; i <= 12; i++)
+                {
+                    await Exec(@"
+INSERT INTO cpu_utilization_stats
+    (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+VALUES ($1, $2, $3, $4, $2, 5, 1)", id--, start.AddMinutes(i), ServerId, ServerName);
+                }
+
+                await Exec(@"
+INSERT INTO memory_stats
+    (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, available_physical_memory_mb,
+     target_server_memory_mb, total_server_memory_mb, buffer_pool_mb, max_workers_count, current_workers_count)
+VALUES ($1, $2, $3, $4, 8192, 4000, $5, 500, 100, 512, 50)", id--, start.AddMinutes(12), ServerId, ServerName, targetMb);
+            }
+        }
+
+        var service = new LocalDataService(_fixture.DuckDb);
+
+        Assert.Equal(expected, (await service.GetUtilizationEfficiencyAsync(ServerId))!.ProvisioningStatus);
+        Assert.Equal(expected, (await service.GetServerMetricsAsync())[ServerId].ProvisioningStatus);
+        Assert.Equal(expected, (await service.GetProvisioningTrendAsync(ServerId)).Single(r => r.Day.Date == yesterday).Status);
     }
 
     // ── seeding ──

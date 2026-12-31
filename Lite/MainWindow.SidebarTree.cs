@@ -93,12 +93,20 @@ public partial class MainWindow
         var previousServerId = (ServerListView.SelectedItem as FleetServerRow)?.Server.ServerId;
         await LoadServerTagsAsync();
         ApplyFleetTagsAndRebind(previousServerId);
+        RestampOverviewTagPills();
+    }
 
-        if (_overviewSummaries.Count > 0)
+    /// <summary>Puts the loaded tags on the Overview's cards, the hidden ones too, and applies the search again: a tag's name is one of its fields.</summary>
+    private void RestampOverviewTagPills()
+    {
+        if (_overviewSummaries.Count == 0)
         {
-            StampTagPills(_overviewSummaries);
-            ApplyOverviewView();
+            return;
         }
+
+        StampTagPills(_overviewSummaries);
+        _overviewSummaries.ForEach(card => card.NotifyStamped());
+        ApplyOverviewView();
     }
 
     /// <summary>The sidebar search (#8169): filters the list by server or tag name as the user types. Replacing the

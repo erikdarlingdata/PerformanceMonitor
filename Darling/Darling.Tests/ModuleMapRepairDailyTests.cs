@@ -49,9 +49,9 @@ public sealed class ModuleMapRepairDailyTests
     {
         var worker = MakeWorker();
         var c = new Counter();
-        Assert.True(await worker.RunModuleMapRepairIfDueAsync(T0, c.RunAsync, CancellationToken.None));
-        Assert.False(await worker.RunModuleMapRepairIfDueAsync(T0.AddHours(1), c.RunAsync, CancellationToken.None));
-        Assert.False(await worker.RunModuleMapRepairIfDueAsync(T0.AddHours(23.9), c.RunAsync, CancellationToken.None));
+        Assert.True(await worker.RunModuleMapRepairIfDueAsync(T0, T0, c.RunAsync, CancellationToken.None));
+        Assert.False(await worker.RunModuleMapRepairIfDueAsync(T0.AddHours(1), T0.AddHours(1), c.RunAsync, CancellationToken.None));
+        Assert.False(await worker.RunModuleMapRepairIfDueAsync(T0.AddHours(23.9), T0.AddHours(23.9), c.RunAsync, CancellationToken.None));
         Assert.Equal(1, c.Runs);
     }
 
@@ -60,8 +60,8 @@ public sealed class ModuleMapRepairDailyTests
     {
         var worker = MakeWorker();
         var c = new Counter();
-        await worker.RunModuleMapRepairIfDueAsync(T0, c.RunAsync, CancellationToken.None);
-        Assert.True(await worker.RunModuleMapRepairIfDueAsync(T0.AddHours(24), c.RunAsync, CancellationToken.None));
+        await worker.RunModuleMapRepairIfDueAsync(T0, T0, c.RunAsync, CancellationToken.None);
+        Assert.True(await worker.RunModuleMapRepairIfDueAsync(T0.AddHours(24), T0.AddHours(24), c.RunAsync, CancellationToken.None));
         Assert.Equal(2, c.Runs);
     }
 
@@ -70,10 +70,10 @@ public sealed class ModuleMapRepairDailyTests
     {
         var worker = MakeWorker();
         var c = new Counter { Succeeds = false };
-        await worker.RunModuleMapRepairIfDueAsync(T0, c.RunAsync, CancellationToken.None);
+        await worker.RunModuleMapRepairIfDueAsync(T0, T0, c.RunAsync, CancellationToken.None);
         c.Succeeds = true;
-        Assert.True(await worker.RunModuleMapRepairIfDueAsync(T0.AddMinutes(50), c.RunAsync, CancellationToken.None));
-        Assert.False(await worker.RunModuleMapRepairIfDueAsync(T0.AddMinutes(110), c.RunAsync, CancellationToken.None));
+        Assert.True(await worker.RunModuleMapRepairIfDueAsync(T0.AddMinutes(50), T0.AddMinutes(50), c.RunAsync, CancellationToken.None));
+        Assert.False(await worker.RunModuleMapRepairIfDueAsync(T0.AddMinutes(110), T0.AddMinutes(110), c.RunAsync, CancellationToken.None));
         Assert.Equal(2, c.Runs);
     }
 
@@ -82,8 +82,8 @@ public sealed class ModuleMapRepairDailyTests
     {
         var worker = MakeWorker();
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            worker.RunModuleMapRepairIfDueAsync(T0, _ => throw new OperationCanceledException(), CancellationToken.None));
+            worker.RunModuleMapRepairIfDueAsync(T0, T0, _ => throw new OperationCanceledException(), CancellationToken.None));
         var c = new Counter();
-        Assert.True(await worker.RunModuleMapRepairIfDueAsync(T0.AddMinutes(50), c.RunAsync, CancellationToken.None));
+        Assert.True(await worker.RunModuleMapRepairIfDueAsync(T0.AddMinutes(50), T0.AddMinutes(50), c.RunAsync, CancellationToken.None));
     }
 }

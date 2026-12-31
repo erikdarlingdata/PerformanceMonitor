@@ -1617,7 +1617,7 @@ public sealed class StoreToastAndCheckpointerTests
 
     /* ---- the evaluator harness (the DarlingSelfAlertTests fakes, narrowed to what these two conditions read) ---- */
 
-    private sealed class Harness
+    internal sealed class Harness
     {
         public FakeSettings Settings { get; } = new();
         public RecordingDeliverer Deliverer { get; } = new();
@@ -1639,7 +1639,7 @@ public sealed class StoreToastAndCheckpointerTests
             new(Settings, Deliverer, History, _ => false, logger: null, utcNow: () => Clock);
     }
 
-    private sealed class FakeSettings : IAlertEngineSettings
+    internal sealed class FakeSettings : IAlertEngineSettings
     {
         public bool AlertsEnabled { get; set; } = true;
         public bool CpuEnabled { get; set; }
@@ -1708,7 +1708,7 @@ public sealed class StoreToastAndCheckpointerTests
         public CpuAlertMode CpuAlertMode { get; set; } = CpuAlertMode.TotalServer;
     }
 
-    private sealed class RecordingDeliverer : IAlertDeliverer
+    internal sealed class RecordingDeliverer : IAlertDeliverer
     {
         public List<AlertOutcome> Outcomes { get; } = new();
 
@@ -1725,7 +1725,7 @@ public sealed class StoreToastAndCheckpointerTests
         }
     }
 
-    private sealed class FakeHistoryStore : IAlertHistoryStore
+    internal sealed class FakeHistoryStore : IAlertHistoryStore
     {
         public List<AlertHistoryRecord> Records { get; } = new();
 
@@ -1765,6 +1765,52 @@ public sealed class StoreToastAndCheckpointerTests
 /// </summary>
 public sealed class StoreToastAndCheckpointerLivePostgresTests
 {
+    /// <summary>#13741: the plan dimension's TOAST file is mostly free and <c>plan_content</c>'s is large and full. The alert judges
+    /// the dimension, so it fires. The sweep's two sizes are scaled up alike to pass the 10 GiB floor, which keeps the share.</summary>
+    [Fact]
+    public async Task ASlackPlanDimensionBesideALargePlanContent_StillFiresTheToastSlackAlert_AgainstDevPostgres()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #13741 live test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await Exec(connection, $"CREATE EXTENSION IF NOT EXISTS {StoreSelfMetrics.FreespacemapExtensionName}", ct);
+
+        var dim = $"collect.{PayloadDimensions.QueryPlanDimTable}";
+        var day = DateOnly.FromDateTime(DateTime.UtcNow);
+        await Exec(connection, $"ALTER TABLE {dim} ALTER COLUMN {PayloadDimensions.CompressedContentColumn} SET STORAGE EXTERNAL", ct);
+        await Exec(connection, $"ALTER TABLE {PlanContentPartitions.ParentTable} ALTER COLUMN query_plan_gz SET STORAGE EXTERNAL", ct);
+        await Exec(connection, PlanContentPartitions.CreateDaySql(day), ct);
+        await Exec(connection,
+            $"INSERT INTO {dim} ({PayloadDimensions.DigestColumn}, {PayloadDimensions.CompressedContentColumn}, {PayloadDimensions.LastSeenColumn}) " +
+            "SELECT sha256(g::text::bytea), repeat(md5(g::text), 300)::bytea, '2026-01-01' FROM generate_series(1, 1000) AS g", ct);
+        await Exec(connection,
+            $"INSERT INTO {PlanContentPartitions.ParentTable} (digest, query_plan_gz, day) " +
+            $"SELECT sha256(g::text::bytea), repeat(md5(g::text), 300)::bytea, DATE '{day:yyyy-MM-dd}' FROM generate_series(1, 3000) AS g", ct);
+        await Exec(
+            connection,
+            $"WITH stamps AS (DELETE FROM {PayloadDimensionSeen.TableName(PayloadDimensions.QueryPlanDimTable)} WHERE get_byte({PayloadDimensions.DigestColumn}, 0) % 10 <> 0) " +
+            $"DELETE FROM {dim} WHERE get_byte({PayloadDimensions.DigestColumn}, 0) % 10 <> 0",
+            ct);
+        await Exec(connection, $"VACUUM {dim}", ct);
+
+        var swept = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        await StoreSelfMetrics.SweepAsync(connection, timescaleAvailable: false, swept, null, null, null, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var latest = await DarlingStoreMetricsReader.GetLatestAsync(dataSource, ct);
+        var h = new StoreToastAndCheckpointerTests.Harness();
+        await h.Build().ApplyToastSlackAsync(
+            latest.Select(r => r with { ToastBytes = r.ToastBytes * 4096, ToastLiveBytes = r.ToastLiveBytes * 4096 }).ToList(), ct);
+
+        var fired = Assert.Single(h.Deliverer.Outcomes, o => o.ServerKey == "toastslack:" + PayloadDimensions.QueryPlanDimTable);
+        Assert.Equal(DarlingSelfAlertEvaluator.ToastSlackMetric, fired.MetricName);
+    }
+
     [Fact]
     public async Task WithTheExtensionInstalled_TheSweepFillsLiveBytesFromTheFreeSpaceMap_AndTheTupleShareProxyReadsTheLie_AgainstDevPostgres()
     {

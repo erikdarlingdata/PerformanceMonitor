@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Collectors;
@@ -77,4 +78,21 @@ public sealed class PassBudget
         string.Create(
             CultureInfo.InvariantCulture,
             $"pass budget ({budgetSeconds} s) spent after {reached} of {CountText.Plural(total, "database")}; the rest were not read and have no marker, the next pass resumes after the last one read");
+
+    private static readonly Regex StopNoteCounts = new(
+        @"pass budget \([0-9]+ s\) spent after ([0-9]+) of ([0-9,]+) databases?;", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The counts of a <see cref="StopNote"/> inside a run's collection_log note, which can hold other notes too (#13682). Null when
+    /// the note has none.
+    /// </summary>
+    public static (int Reached, int Total)? ReadStopNote(string? note)
+    {
+        var match = StopNoteCounts.Match(note ?? "");
+        return match.Success
+            && int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var reached)
+            && int.TryParse(match.Groups[2].Value, NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var total)
+            ? (reached, total)
+            : null;
+    }
 }

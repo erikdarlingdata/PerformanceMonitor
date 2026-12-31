@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -122,6 +123,37 @@ public readonly record struct DatabaseFilter
     /// </summary>
     public static string ExcludeClause(string column, string parameter) =>
         $" AND ({parameter}::text[] IS NULL OR {column} IS NULL OR {column} <> ALL({parameter}))";
+
+    /// <summary>#13437: this filter without <paramref name="excluded"/>, or null when it names only databases of that list. No excluded name leaves it as it is.</summary>
+    public DatabaseFilter? Without(IReadOnlyCollection<string> excluded)
+    {
+        if (excluded.Count == 0)
+        {
+            return this;
+        }
+
+        if (_names is null)
+        {
+            return Excluding(excluded.Concat(ExcludedNames));
+        }
+
+        var kept = _names.Where(name => !excluded.Contains(name)).ToArray();
+        return kept.Length == 0 ? null : new DatabaseFilter(kept);
+    }
+
+    /// <summary>#13437: a composed statement with its <see cref="Clause"/> predicates at <paramref name="index"/> turned into the exclusion, for a filter
+    /// that has one. <see cref="ExcludeParameter"/> then takes the place of <see cref="Parameter"/>. Any other filter leaves the text as it is.</summary>
+    public string Apply(string sql, int index)
+    {
+        if (_excluded is null)
+        {
+            return sql;
+        }
+
+        var parameter = "\\$" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var applied = Regex.Replace(sql, $@"\({parameter}::text\[\] IS NULL OR ([\w.]+) = ANY\({parameter}\)\)", $"($1 IS NULL OR $1 <> ALL($${index}))");
+        return applied != sql ? applied : throw new InvalidOperationException("The statement has no database predicate to turn into an exclusion.");
+    }
 
     /// <summary>True when no database is named, so the read covers every database.</summary>
     public bool IsAll => _names is null;

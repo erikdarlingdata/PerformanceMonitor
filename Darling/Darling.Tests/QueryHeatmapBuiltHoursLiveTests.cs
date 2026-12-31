@@ -69,7 +69,7 @@ public sealed class QueryHeatmapBuiltHoursLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET is_enabled = TRUE WHERE server_id = $1", ServerId);
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
@@ -92,7 +92,7 @@ public sealed class QueryHeatmapBuiltHoursLiveTests
         var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
         Assert.SkipWhen(!timescaleEnabled, "The hypertable test of the live #10243 heat map tests needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT set_chunk_time_interval('collect.query_stats', INTERVAL '1 hour')");
         await DarlingMcpTestData.ExecAsync(connection, ct, "SET lock_timeout = '10s'");
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);

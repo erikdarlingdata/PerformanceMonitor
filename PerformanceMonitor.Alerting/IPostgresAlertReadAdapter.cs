@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -90,9 +91,22 @@ public interface IPostgresAlertReadAdapter
         int serverId, int collectorMinutes, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// #12875: the newest <c>pg_patroni_cluster</c> snapshot and the members gone from it within 24 hours. <paramref name="collectorMinutesOf"/>
+    /// gives that collector's effective cadence on a server id, which the staleness rules measure against. Of the servers watching one cluster, only the
+    /// lowest enabled server id with a fresh snapshot gets <see cref="PostgresReadStatus.Ok"/>.
+    /// </summary>
+    Task<PostgresPatroniRead> GetPatroniAsync(int serverId, Func<int, int> collectorMinutesOf, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// #12844: the pools with clients waiting, per address from its newest <c>pg_pgbouncer_pools</c> run that answered inside the freshness
+    /// floor. <paramref name="manyAddresses"/> says the server has more than one address set.
+    /// </summary>
+    Task<PostgresPgBouncerRead> GetPgBouncerPoolsAsync(int serverId, int collectorMinutes, bool manyAddresses, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// #12274: free space of each volume the server has a source for. Self-hosted: the data directory's volume and other real mounts from
     /// the newest <c>pg_host_stats</c> row (<c>system_stats</c>). RDS: <c>FreeStorageSpace</c> and stored allocated
-    /// size. Aurora: <c>FreeLocalStorage</c>.
+    /// size. Aurora: <c>FreeLocalStorage</c>. Azure and Cloud SQL: <c>storage_free</c> and <c>storage_used</c>.
     /// <see cref="PostgresReadStatus.Precondition"/> when a self-hosted server lacks <c>system_stats</c> (or its grant),
     /// <see cref="PostgresReadStatus.NoSample"/> when the source is set up and stored nothing fresh.
     /// </summary>

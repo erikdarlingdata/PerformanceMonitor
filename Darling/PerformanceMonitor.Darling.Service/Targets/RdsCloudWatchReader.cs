@@ -41,8 +41,18 @@ public static class RdsCloudWatchReader
     /// </summary>
     public static readonly TimeSpan Window = TimeSpan.FromMinutes(30);
 
+    /// <summary>The billed volume I/O, one value per 5 minutes (never scaled). Every point is kept, so a gap fills.</summary>
+    public static readonly IReadOnlyList<string> BackfilledMetrics = new[] { "VolumeReadIOPs", "VolumeWriteIOPs" };
+
+    /// <summary>How far back a gap in <see cref="BackfilledMetrics"/> is filled.</summary>
+    public static readonly TimeSpan BackfillLimit = TimeSpan.FromHours(24);
+
     /// <summary>The period a datapoint covers, in seconds. Five minutes is the coarsest period any signal here is published at.</summary>
     internal const int PeriodSeconds = 300;
+
+    /// <summary>How long after its start a <see cref="SignalScope.Reader"/> period is complete: its length, plus the couple of minutes
+    /// CloudWatch can publish late. A stored period is never read again, so an incomplete one is left for the next cycle.</summary>
+    internal static readonly TimeSpan CompleteAfter = TimeSpan.FromSeconds(PeriodSeconds + 120);
 
     /// <summary>Whether a signal is asked of an instance or of the cluster that owns it.</summary>
     public enum SignalScope
@@ -58,11 +68,15 @@ public static class RdsCloudWatchReader
         /// is asked of an instance identifier only and a cluster is asked <c>AuroraReplicaLagMaximum</c> by its cluster dimension instead.
         /// </summary>
         InstanceOnly,
+
+        /// <summary>Published per instance and asked only of a cluster's reader members.</summary>
+        Reader,
     }
 
     /// <param name="Name">The CloudWatch metric name, also what is stored.</param>
     /// <param name="Unit">The unit the stored value is read in. CloudWatch's data response carries no unit, so this is the metric's documented one.</param>
-    public sealed record Signal(string Name, string Unit, SignalScope Scope);
+    /// <param name="Stat">The CloudWatch statistic of each period.</param>
+    public sealed record Signal(string Name, string Unit, SignalScope Scope, string Stat = "Average");
 
     /// <summary>The fixed signal list, in the order they are asked.</summary>
     public static readonly IReadOnlyList<Signal> Signals = new[]
@@ -75,7 +89,35 @@ public static class RdsCloudWatchReader
         new Signal("ReplicaLag", "seconds", SignalScope.Instance),
         new Signal("VolumeReadIOPs", "count", SignalScope.Cluster),
         new Signal("VolumeWriteIOPs", "count", SignalScope.Cluster),
+        new Signal("DatabaseConnections", "count", SignalScope.Reader, "Maximum"),
+        new Signal("CPUUtilization", "percent", SignalScope.Reader),
     };
+
+    /// <summary>What a SQL Server on RDS is asked for (#13242): only what SQL does not already collect. The four checks are 1 when a limit was
+    /// passed within a minute, so a period keeps its maximum.</summary>
+    public static readonly IReadOnlyList<Signal> SqlServerSignals = new[]
+    {
+        new Signal("FreeStorageSpace", "bytes", SignalScope.Instance),
+        new Signal("ReadIOPS", "count", SignalScope.Instance),
+        new Signal("WriteIOPS", "count", SignalScope.Instance),
+        new Signal("ReadThroughput", "bytes_per_second", SignalScope.Instance),
+        new Signal("WriteThroughput", "bytes_per_second", SignalScope.Instance),
+        new Signal("ReadLatency", "milliseconds", SignalScope.Instance),
+        new Signal("WriteLatency", "milliseconds", SignalScope.Instance),
+        new Signal("DiskQueueDepth", "count", SignalScope.Instance),
+        new Signal("FreeableMemory", "bytes", SignalScope.Instance),
+        new Signal("BurstBalance", "percent", SignalScope.Instance),
+        new Signal("CPUCreditBalance", "count", SignalScope.Instance),
+        new Signal("EBSByteBalance%", "percent", SignalScope.Instance),
+        new Signal("EBSIOBalance%", "percent", SignalScope.Instance),
+        new Signal("DataVolumeIOPSExceededCheck", "count", SignalScope.Instance, "Maximum"),
+        new Signal("DataVolumeThroughputExceededCheck", "count", SignalScope.Instance, "Maximum"),
+        new Signal("InstanceEBSIOPSExceededCheck", "count", SignalScope.Instance, "Maximum"),
+        new Signal("InstanceEBSThroughputExceededCheck", "count", SignalScope.Instance, "Maximum"),
+    };
+
+    /// <summary>How long after its start a SQL Server period is complete: its last minute starts at 240 s and was seen up to 200 s late.</summary>
+    internal static readonly TimeSpan SqlServerCompleteAfter = TimeSpan.FromSeconds(240 + 200);
 
     private static readonly IReadOnlyList<string> s_requiredActions = RdsControlPlaneUnavailableException.Actions(GetMetricDataAction);
 
@@ -91,10 +133,15 @@ public static class RdsCloudWatchReader
     /// also asked in the same call, and its points carry <see cref="RdsMetricPoint.MemberId"/>. A member named like the
     /// cluster is skipped: its points would share the writer-role series' source id.
     /// </param>
-    /// <returns>Each signal's newest datapoint in the window, in <see cref="Signals"/> order, then each member's.</returns>
+    /// <param name="readerInstanceIds">The members that are readers. Only they are asked for the <see cref="SignalScope.Reader"/> signals.</param>
+    /// <param name="volumeStoredUntilUtc">A cluster: the older of the newest stored times of <see cref="BackfilledMetrics"/>. Null, or older
+    /// than <see cref="BackfillLimit"/>, reads that far back.</param>
+    /// <returns>Each signal's newest datapoint in the window (a reader signal's newest complete period), in <see cref="Signals"/> order, then each member's. A
+    /// <see cref="BackfilledMetrics"/> signal returns every datapoint read, oldest first.</returns>
     public static async Task<IReadOnlyList<RdsMetricPoint>> ReadNewestAsync(
         IAmazonCloudWatch cloudWatch, bool isCluster, string identifier, DateTime nowUtc, CancellationToken cancellationToken,
-        IReadOnlyList<string>? memberInstanceIds = null)
+        IReadOnlyList<string>? memberInstanceIds = null, IReadOnlyList<string>? readerInstanceIds = null,
+        DateTime? volumeStoredUntilUtc = null)
     {
         ArgumentNullException.ThrowIfNull(cloudWatch);
         ArgumentException.ThrowIfNullOrEmpty(identifier);
@@ -103,6 +150,7 @@ public static class RdsCloudWatchReader
         {
             SignalScope.Cluster => isCluster,
             SignalScope.InstanceOnly => !isCluster,
+            SignalScope.Reader => false,
             _ => true,
         }).Select(s => (Signal: s, Member: (string?)null)).ToList();
 
@@ -116,7 +164,9 @@ public static class RdsCloudWatchReader
                 .Where(id => !string.IsNullOrEmpty(id) && !string.Equals(id, identifier, StringComparison.OrdinalIgnoreCase))
                 .Distinct(StringComparer.Ordinal))
             {
-                asked.AddRange(Signals.Where(s => s.Scope != SignalScope.Cluster).Select(s => (Signal: s, Member: (string?)member)));
+                var isReader = readerInstanceIds?.Contains(member, StringComparer.Ordinal) == true;
+                asked.AddRange(Signals.Where(s => s.Scope != SignalScope.Cluster && (s.Scope != SignalScope.Reader || isReader))
+                    .Select(s => (Signal: s, Member: (string?)member)));
             }
         }
 
@@ -140,12 +190,25 @@ public static class RdsCloudWatchReader
                             : DimensionsFor(asked[i].Signal, isCluster, identifier),
                     },
                     Period = PeriodSeconds,
-                    Stat = "Average",
+                    Stat = asked[i].Signal.Stat,
                 },
             });
         }
 
         var newest = new Dictionary<int, (DateTime At, double Value)>();
+        var backfill = new Dictionary<int, SortedDictionary<DateTime, double>>();
+        var recent = nowUtc - Window;
+        var start = recent;
+
+        if (isCluster)
+        {
+            var limit = nowUtc - BackfillLimit;
+            var from = volumeStoredUntilUtc is { } until && until > limit ? until : limit;
+            start = from < recent ? from : recent;
+            /* CloudWatch counts periods from the start asked for. On a period boundary, two reads get the same periods, so a late
+               volume point meets its place in the store (#13409). */
+            start = OnPeriodBoundary(start);
+        }
 
         try
         {
@@ -158,7 +221,7 @@ public static class RdsCloudWatchReader
                 var response = await cloudWatch.GetMetricDataAsync(
                     new GetMetricDataRequest
                     {
-                        StartTime = nowUtc - Window,
+                        StartTime = start,
                         EndTime = nowUtc,
                         MetricDataQueries = queries,
                         ScanBy = ScanBy.TimestampDescending,
@@ -183,6 +246,28 @@ public static class RdsCloudWatchReader
                         var at = timestamps[p];
                         var value = values[p];
 
+                        if (BackfilledMetrics.Contains(asked[index].Signal.Name))
+                        {
+                            if (!backfill.TryGetValue(index, out var series))
+                            {
+                                backfill[index] = series = [];
+                            }
+
+                            series[at] = value;
+                            continue;
+                        }
+
+                        /* A widened window is for the backfilled metrics only: an older point of another signal is not its newest news. */
+                        if (start < recent && at < recent)
+                        {
+                            continue;
+                        }
+
+                        if (asked[index].Signal.Scope == SignalScope.Reader && at + CompleteAfter > nowUtc)
+                        {
+                            continue;
+                        }
+
                         /* The order a page comes in is not relied on, and a series split over pages keeps its newest point. */
                         if (!newest.TryGetValue(index, out var held) || at > held.At)
                         {
@@ -204,11 +289,118 @@ public static class RdsCloudWatchReader
         }
 
         return Enumerable.Range(0, asked.Count)
-            .Where(newest.ContainsKey)
-            .Select(i => new RdsMetricPoint(
-                asked[i].Signal.Name, asked[i].Signal.Unit, DateTime.SpecifyKind(newest[i].At, DateTimeKind.Utc), newest[i].Value, asked[i].Member))
+            .SelectMany(i => backfill.TryGetValue(i, out var series)
+                ? series.Select(p => Point(i, p.Key, p.Value))
+                : newest.TryGetValue(i, out var held) ? [Point(i, held.At, held.Value)] : [])
             .ToList();
+
+        RdsMetricPoint Point(int i, DateTime at, double value) => new(
+            asked[i].Signal.Name, asked[i].Signal.Unit, DateTime.SpecifyKind(at, DateTimeKind.Utc), value, asked[i].Member);
     }
+
+    /// <summary>
+    /// Where a SQL Server's read starts (#13242): one window before the newest stored point, because some metrics arrive later than others and
+    /// the last read was 15 minutes ago or more (#13302). Never more than <see cref="BackfillLimit"/> back, which is also the first read's start.
+    /// </summary>
+    internal static DateTime SqlServerStart(IReadOnlyDictionary<(string SourceId, string MetricName), DateTime> stored, DateTime nowUtc)
+    {
+        var limit = nowUtc - BackfillLimit;
+        var newest = stored.Where(s => SqlServerSignals.Any(signal => signal.Name == s.Key.MetricName)).Select(s => s.Value).DefaultIfEmpty(limit).Max();
+        /* A clock that was set back leaves stored points after now, and CloudWatch takes no start after the end. */
+        var start = (newest < nowUtc ? newest : nowUtc) - Window;
+
+        return start > limit ? start : limit;
+    }
+
+    /// <summary>
+    /// Every complete period of each <see cref="SqlServerSignals"/> metric in the window, oldest first (#13242). The caller skips what it
+    /// stored, so a passed limit between two runs is not lost, nor one from a stop of up to <see cref="BackfillLimit"/> (<see cref="SqlServerStart"/>). The start is on a period boundary, which keeps
+    /// the periods of two runs the same. A metric that the instance does not send returns nothing.
+    /// </summary>
+    public static async Task<IReadOnlyList<RdsMetricPoint>> ReadSqlServerAsync(
+        IAmazonCloudWatch cloudWatch, string identifier, DateTime nowUtc, CancellationToken cancellationToken, DateTime? fromUtc = null)
+    {
+        ArgumentNullException.ThrowIfNull(cloudWatch);
+        ArgumentException.ThrowIfNullOrEmpty(identifier);
+
+        var queries = SqlServerSignals.Select((signal, i) => new MetricDataQuery
+        {
+            Id = "m" + i,
+            Label = signal.Name,
+            ReturnData = true,
+            MetricStat = new MetricStat
+            {
+                Metric = new Metric
+                {
+                    Namespace = RdsNamespace,
+                    MetricName = signal.Name,
+                    Dimensions = [new Dimension { Name = "DBInstanceIdentifier", Value = identifier }],
+                },
+                Period = PeriodSeconds,
+                Stat = signal.Stat,
+            },
+        }).ToList();
+
+        var start = fromUtc ?? nowUtc - Window;
+        start = OnPeriodBoundary(start);
+        var points = new List<RdsMetricPoint>();
+
+        try
+        {
+            string? token = null;
+
+            do
+            {
+                var response = await cloudWatch.GetMetricDataAsync(
+                    new GetMetricDataRequest
+                    {
+                        StartTime = start,
+                        EndTime = nowUtc,
+                        MetricDataQueries = queries,
+                        ScanBy = ScanBy.TimestampAscending,
+                        NextToken = token,
+                    },
+                    cancellationToken);
+
+                foreach (var result in response.MetricDataResults ?? [])
+                {
+                    var index = queries.FindIndex(q => string.Equals(q.Id, result.Id, StringComparison.Ordinal));
+
+                    if (index < 0)
+                    {
+                        continue;
+                    }
+
+                    var signal = SqlServerSignals[index];
+
+                    foreach (var (at, value) in (result.Timestamps ?? []).Zip(result.Values ?? []))
+                    {
+                        var time = at.Kind == DateTimeKind.Local ? at.ToUniversalTime() : DateTime.SpecifyKind(at, DateTimeKind.Utc);
+
+                        if (time + SqlServerCompleteAfter <= nowUtc)
+                        {
+                            /* CloudWatch gives a latency in seconds, and SSD latencies are fractions of a millisecond. */
+                            points.Add(new RdsMetricPoint(signal.Name, signal.Unit, time, signal.Unit == "milliseconds" ? value * 1000 : value));
+                        }
+                    }
+                }
+
+                token = response.NextToken;
+            }
+            while (!string.IsNullOrEmpty(token));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            var refused = RdsControlPlaneUnavailableException.IsRefusal(ex);
+
+            throw new RdsControlPlaneUnavailableException(
+                refused ? ex.Message : RdsControlPlaneUnavailableException.FailureMessage("CloudWatch GetMetricData", ex), refused, s_requiredActions, ex);
+        }
+
+        return points.OrderBy(p => p.TimestampUtc).ToList();
+    }
+
+    private static DateTime OnPeriodBoundary(DateTime at) => at.AddTicks(-(at.Ticks % TimeSpan.FromSeconds(PeriodSeconds).Ticks));
 
     /// <summary>
     /// An instance is asked by its identifier. A cluster writer endpoint names the cluster, so an instance-scoped signal is asked of the

@@ -35,7 +35,7 @@ internal static class DarlingSystemHealthReader
         WHERE server_id = $1
         AND   event_time > $2
         AND   event_time <= $3
-        AND   event_type = $4
+        AND   event_type = ANY($4)
         AND   event_xml IS NOT NULL
         AND   collection_time >= $5
         ORDER BY event_time DESC
@@ -51,7 +51,7 @@ internal static class DarlingSystemHealthReader
         DarlingMcpReadParameters.AddInt(command, serverId);
         DarlingMcpReadParameters.AddTimestamp(command, startUtc);
         DarlingMcpReadParameters.AddTimestamp(command, endUtc);
-        DarlingMcpReadParameters.AddText(command, eventType);
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = SystemHealthParser.StoredTypes(eventType) });
         DarlingMcpReadParameters.AddTimestamp(command, EventWindowFloor.For(startUtc));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -174,7 +174,7 @@ internal static class DarlingSystemHealthReader
         SELECT MAX(collection_time)
         FROM v_system_health_events
         WHERE server_id = $1
-        AND   event_type = $2
+        AND   event_type = ANY($2)
         AND   event_xml IS NOT NULL
         """;
 
@@ -237,50 +237,11 @@ internal static class DarlingSystemHealthReader
         return RingBufferTruncationNote.TruncatedStretch.FromRuns(runs);
     }
 
-    /// <summary>
-    /// #8146: the candidate ring-buffer-loss runs of the collector that read a window [$3, $4], oldest first, by the window rule of
-    /// <see cref="TruncatedRunsInWindowSql"/> (the loss a run measures is the span BEFORE it ran). The regex is only a pre-filter on the
-    /// <see cref="RingBufferLossNote"/> labels, so <see cref="RingBufferLossNote.LossWindow.FromRuns"/> decides every returned row.
-    /// <para>$1 server_id, $2 collector_name, $3 window start, $4 window end.</para>
-    /// </summary>
-    public const string LossRunsInWindowSql = $$"""
-        SELECT collection_time,
-               error_message
-        FROM v_collection_log
-        WHERE server_id = $1
-        AND   collector_name = $2
-        AND   collection_time >= $3
-        AND   collection_time <= COALESCE(
-              (
-                  SELECT MIN(a.collection_time)
-                  FROM v_collection_log AS a
-                  WHERE a.server_id = $1
-                  AND   a.collector_name = $2
-                  AND   a.collection_time > $4
-                  AND   a.status = 'SUCCESS'
-              ), $4)
-        AND   status = 'SUCCESS'
-        AND   error_message ~ '({{RingBufferLossNote.EvictedLabel}}|{{RingBufferLossNote.DroppedLabel}}|{{RingBufferLossNote.UnknownLabel}})=0*[1-9]'
-        ORDER BY collection_time
-        """;
-
-    /// <summary>Runs <see cref="LossRunsInWindowSql"/>: null when no run that read the window logged lost events.</summary>
-    public static async Task<RingBufferLossNote.LossWindow?> GetLossRunsInWindowAsync(
+    /// <summary><see cref="CollectorLossReader.ReadAsync"/> with the MCP read deadline: null when no run that read the window logged lost events.</summary>
+    public static Task<RingBufferLossNote.LossWindow?> GetLossRunsInWindowAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc,
-        CancellationToken cancellationToken = default)
-    {
-        await using var command = postgres.CreateCommand(LossRunsInWindowSql);
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-        DarlingMcpReadParameters.AddInt(command, serverId);
-        DarlingMcpReadParameters.AddText(command, collectorName);
-        DarlingMcpReadParameters.AddTimestamp(command, startUtc);
-        DarlingMcpReadParameters.AddTimestamp(command, endUtc);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        var runs = new List<(DateTime CollectionTime, string? Note)>();
-        while (await reader.ReadAsync(cancellationToken))
-            runs.Add((reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
-        return RingBufferLossNote.LossWindow.FromRuns(runs);
-    }
+        CancellationToken cancellationToken = default) =>
+        CollectorLossReader.ReadAsync(postgres, serverId, collectorName, startUtc, endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
     /// <summary>Runs <see cref="LatestRunNoteSql"/>: null when the collector never ran or its newest run left no note.</summary>
     public static async Task<string?> GetLatestRunNoteAsync(
@@ -297,7 +258,7 @@ internal static class DarlingSystemHealthReader
     /// been stored for the server.</summary>
     public static Task<DateTime?> GetLastCaptureAsync(
         NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default)
-        => ReadNullableTimestampAsync(postgres, LastCaptureSql, serverId, eventType: null, cancellationToken);
+        => ReadNullableTimestampAsync(postgres, LastCaptureSql, serverId, eventTypes: null, cancellationToken);
 
     /// <summary>
     /// The host platform of the newest <c>server_properties</c> row that carries one (#7416): the stored fact that says whether this is SQL
@@ -326,16 +287,16 @@ internal static class DarlingSystemHealthReader
     /// has ever been stored for the server.</summary>
     public static Task<DateTime?> GetLastCaptureOfTypeAsync(
         NpgsqlDataSource postgres, int serverId, string eventType, CancellationToken cancellationToken = default)
-        => ReadNullableTimestampAsync(postgres, LastCaptureOfTypeSql, serverId, eventType, cancellationToken);
+        => ReadNullableTimestampAsync(postgres, LastCaptureOfTypeSql, serverId, SystemHealthParser.StoredTypes(eventType), cancellationToken);
 
     private static async Task<DateTime?> ReadNullableTimestampAsync(
-        NpgsqlDataSource postgres, string sql, int serverId, string? eventType, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string sql, int serverId, string[]? eventTypes, CancellationToken cancellationToken)
     {
         await using var command = postgres.CreateCommand(sql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddInt(command, serverId);
-        if (eventType is not null)
-            DarlingMcpReadParameters.AddText(command, eventType);
+        if (eventTypes is not null)
+            command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = eventTypes });
         /* MAX over zero rows is one row holding SQL NULL, which Npgsql surfaces as DBNull — the aggregate
            never returns no rows, so the null check is on the value rather than on the row. */
         var value = await command.ExecuteScalarAsync(cancellationToken);

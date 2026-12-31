@@ -16,9 +16,10 @@
  * Every label is drawn as text (el's text path). The picker is a native select, so it is as usable at 375 px as the other pickers.
  */
 
-import { el, mount, readToolWithinKeptHistory, loadingStrip, localTime, parseUtc } from "../util.js";
-import { getPanelSignal, setPanelSignal } from "../panels.js";
-import { SNAPSHOT_LATEST, SNAPSHOT_ALL, snapshotPick, setSnapshotPick } from "../snapshot-pick.js";
+import { el, readToolWithinKeptHistory, loadingStrip, localTime, parseUtc } from "../util.js";
+import { getPanelSignal, setPanelSignal, drawController } from "../panels.js";
+import { panelSlot } from "../refresh-in-place.js";
+import { SNAPSHOT_LATEST, SNAPSHOT_ALL, snapshotPick, setSnapshotPick, hasSnapshotPick } from "../snapshot-pick.js";
 import { windowParams } from "../time-slicer.js";
 
 export { SNAPSHOT_LATEST, SNAPSHOT_ALL, snapshotPick, setSnapshotPick, focusSnapshotAt } from "../snapshot-pick.js";
@@ -78,7 +79,7 @@ export function snapshotOptions(snapshots) {
   ];
 }
 
-function snapshotPicker(options, selected, truncatedNote, onPick) {
+function snapshotPicker(options, selected, notes, onPick) {
   const sel = el(
     "select",
     { class: "range-select-inline", "aria-label": "Snapshot" },
@@ -87,7 +88,7 @@ function snapshotPicker(options, selected, truncatedNote, onPick) {
   sel.value = options.some((o) => o.value === selected) ? selected : SNAPSHOT_LATEST;
   sel.addEventListener("change", () => onPick(sel.value));
   const kids = [el("label", { class: "range-control" }, [el("span", { text: "Snapshot" }), sel])];
-  if (truncatedNote) kids.push(el("span", { class: "range-control", text: truncatedNote }));
+  for (const note of notes) if (note) kids.push(el("span", { class: "range-control", text: note }));
   return el("div", { class: "picker-row" }, kids);
 }
 
@@ -96,22 +97,24 @@ function snapshotPicker(options, selected, truncatedNote, onPick) {
  * `snapshotTime` is null, otherwise that one snapshot, with `control` (the picker) placed under its title. The list is read once
  * per slot (the tab rebuilds every 60 s, so "Latest" follows the newest capture); a pick draws the grid again over the same list.
  * A list read that does not answer with data (empty, refused, failed) draws the whole-window grid with no picker, and that grid
- * says its own empty or error state. `placeholder` (optional) builds the node shown while the list is read, in place of a loading strip.
+ * says its own empty or error state, with what its runs did not read. `placeholder` (optional) builds the node shown while the list is read, in place of a loading strip.
  */
 export function activeQueriesSnapshotSlot(server, ctx, wait, extraParams, drawTable, placeholder = null) {
-  const slot = el("div", {}, []);
-  slot.style.display = "contents";
+  const slot = panelSlot();
   let drawing = null;
   let list = null;
 
-  const build = (snapshots, truncatedNote, signal) => {
-    const pick = snapshotPick(server);
+  const build = (snapshots, notes, signal) => {
+    /* #12805: a wait drill-down opens on the whole window, as the apps' does. A pick in the wait's own list, or a jump to a moment, still wins. */
+    const held = snapshotPick(server);
+    const unlisted = typeof held === "string" && held !== SNAPSHOT_LATEST && !snapshots.some((s) => s.collection_time === held);
+    const pick = wait && (unlisted || !hasSnapshotPick(server)) ? SNAPSHOT_ALL : held;
     const chosen = resolveSnapshotPick(pick, snapshots);
     /* A jump-to-moment pick is kept as the snapshot it resolved to, so a redraw does not drift to a newer nearest one. */
     if (pick && typeof pick === "object" && chosen.time) setSnapshotPick(server, chosen.time);
     const now = snapshotPick(server);
     const selected = chosen.all ? SNAPSHOT_ALL : typeof now === "string" && now === chosen.time ? chosen.time : SNAPSHOT_LATEST;
-    const picker = snapshotPicker(snapshotOptions(snapshots), selected, truncatedNote, (value) => {
+    const picker = snapshotPicker(snapshotOptions(snapshots), selected, notes, (value) => {
       setSnapshotPick(server, value);
       draw();
     });
@@ -130,13 +133,12 @@ export function activeQueriesSnapshotSlot(server, ctx, wait, extraParams, drawTa
 
   const draw = async () => {
     if (drawing) drawing.abort();
-    const mine = new AbortController();
-    drawing = mine;
     const outer = getPanelSignal();
-    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
+    const mine = drawController(outer);
+    drawing = mine;
     if (list === null) {
       /* #11930: while the snapshot list is read the slot holds a panel of the grid's reserved size (`placeholder`, from the caller), not a one-line strip, so the grid that replaces it does not push the page down. */
-      mount(slot, [placeholder ? placeholder() : loadingStrip("Loading active-query snapshots…")]);
+      slot.show([placeholder ? placeholder() : loadingStrip("Loading active-query snapshots…")]);
       let res;
       try {
         /* #6301: a narrowed window (ctx.narrowed) is read with its own end (as_of) as well as its hours. */
@@ -150,16 +152,18 @@ export function activeQueriesSnapshotSlot(server, ctx, wait, extraParams, drawTa
       }
       if (mine.signal.aborted || drawing !== mine) return;
       const data = res && res.kind === "data" && res.data && Array.isArray(res.data.snapshots) ? res.data : null;
-      list = data ? { snapshots: data.snapshots, truncated: data.truncated === true, total: data.total_snapshot_times } : { snapshots: [] };
+      list = data ? { snapshots: data.snapshots, truncated: data.truncated === true, total: data.total_snapshot_times, incomplete: data.snapshot_incomplete }
+        : { snapshots: [] };
     }
     if (list.snapshots.length === 0) {
-      mount(slot, [drawWith(mine.signal, null, null)]);
+      slot.show([drawWith(mine.signal, null, null)]);
       return;
     }
-    const note = snapshotTruncatedNote(list.truncated, list.snapshots.length, list.total);
-    mount(slot, [build(list.snapshots, note, mine.signal)]);
+    /* #13703: the newest snapshot can miss a picked database, and the list then opens on an older one. */
+    const notes = [snapshotTruncatedNote(list.truncated, list.snapshots.length, list.total), list.incomplete];
+    slot.show([build(list.snapshots, notes, mine.signal)]);
   };
 
   draw();
-  return slot;
+  return slot.outer;
 }

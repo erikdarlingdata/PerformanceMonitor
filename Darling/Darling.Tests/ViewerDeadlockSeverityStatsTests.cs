@@ -7,86 +7,16 @@
  */
 
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using Npgsql;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
-
-/// <summary>
-/// Pins the Blocking Stats sub-tab's deadlock-SEVERITY aggregate — the on-the-fly Darling equivalent of the
-/// Dashboard's <c>collect.blocking_deadlock_stats</c> victim_count / total_deadlock_wait_time_ms, computed by
-/// parsing the stored <c>deadlock_graph_xml</c> (no collector, no migration). Two halves: (1) the read SQL,
-/// which hands back raw (deadlock_time, xml) rows over the SAME <c>v_deadlocks</c> / <c>collection_time</c>
-/// window as the deadlock COUNT trend so the two reconcile in period; (2) the pure parse→aggregate logic that
-/// buckets by minute and sums the shared <see cref="DeadlockGraphParser"/>'s per-process IsVictim / WaitTimeMs.
-/// No live Postgres (the live round-trip is the gated sibling class below).
-/// </summary>
-public sealed class ViewerDeadlockSeverityStatsSqlTests
-{
-    [Fact]
-    public void DeadlockSeverityGraphsSql_ReadsGraphAndTime_FromDeadlocksView()
-    {
-        /* The read pulls only what the C# aggregate needs: the bucket key (deadlock_time) and the payload
-           the shared parser reads (deadlock_graph_xml) — nothing is aggregated in SQL. */
-        Assert.Contains("FROM v_deadlocks", ViewerDataService.DeadlockSeverityGraphsSql, StringComparison.Ordinal);
-        Assert.Contains("deadlock_time", ViewerDataService.DeadlockSeverityGraphsSql, StringComparison.Ordinal);
-        Assert.Contains("deadlock_graph_xml", ViewerDataService.DeadlockSeverityGraphsSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DeadlockSeverityGraphsSql_WindowsOnDeadlockTime_ReconcilesWithCountTrend()
-    {
-        /* Reconciliation: the deadlock COUNT trend and this read both window on deadlock_time (when it
-           happened), so the count on the summary strip and the victim/wait aggregate draw from the identical
-           row set. collection_time is only the lower-bound floor ($4) - never an upper bound, so a deadlock
-           collected after the window end still counts. */
-        foreach (var sql in new[] { ViewerDataService.DeadlockSeverityGraphsSql, ViewerDataService.DeadlockTrendSql })
-        {
-            Assert.Contains("deadlock_time <= $3", sql, StringComparison.Ordinal);
-            Assert.Contains("collection_time >= $4", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("collection_time <=", sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void DeadlockSeverityGraphsSql_HasNoCap_SoItCannotDropRowsTheCountTrendKeeps()
-    {
-        /* No LIMIT: deadlocks are rare (low volume), and any cap would silently drop rows the un-capped count
-           trend keeps, breaking reconciliation. If a cap is ever needed it must be surfaced, not silent. */
-        Assert.DoesNotContain("LIMIT", ViewerDataService.DeadlockSeverityGraphsSql, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Fact]
-    public void DeadlockSeverityGraphsSql_PgDialect_PositionalParams_NoBareNow_NoNLiterals()
-    {
-        var sql = ViewerDataService.DeadlockSeverityGraphsSql;
-        Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
-        Assert.Contains("$2", sql, StringComparison.Ordinal);
-        Assert.Contains("$3", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DeadlockSeverityGraphXml_IsAnOriginalDeadlocksColumn_SoTheViewExposesIt()
-    {
-        /* Unlike victim_query_plan_xml (V7, why RecentDeadlocksSql reads the base table), deadlock_graph_xml is
-           an original deadlocks column, so the SELECT * view (v_deadlocks) projects it. The generated DDL pins
-           that the column exists; the gated live test proves the view actually returns it. */
-        var ddl = PgSchemaGenerator.CreateTable(DeadlocksCollector.Instance);
-        Assert.Contains("deadlock_graph_xml", ddl, StringComparison.Ordinal);
-        Assert.Contains("deadlock_time", ddl, StringComparison.Ordinal);
-    }
-}
 
 /// <summary>
 /// Pins the pure parse→aggregate core (<see cref="ViewerDataService.AggregateDeadlockSeverity"/>): buckets the

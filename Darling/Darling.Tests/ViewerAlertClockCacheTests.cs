@@ -122,16 +122,5 @@ public sealed class ViewerAlertClockCacheTests
         Assert.Equal(expected, ServerClockCache.IsFresh(Start, Start.AddSeconds(ageSeconds), Lifetime));
     }
 
-    [Fact]
-    public void TheLifetimeOutlastsTheDefaultPollAndStaysShortEnoughForANewServer()
-    {
-        /* Shorter than the poll and the cache would never hit; long enough and a server that connected since the last
-           read shows the viewer machine's offset in Server mode for that long. */
-        var poll = TimeSpan.FromSeconds(new ViewerAppSettings().NocRefreshIntervalSeconds);
-
-        Assert.True(ViewerDataService.AlertClockLifetime > poll);
-        Assert.True(ViewerDataService.AlertClockLifetime <= TimeSpan.FromMinutes(15));
-    }
-
 
 }

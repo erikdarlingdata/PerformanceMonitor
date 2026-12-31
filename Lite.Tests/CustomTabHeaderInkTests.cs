@@ -44,6 +44,9 @@ public sealed class CustomTabHeaderInkTests
     private static Color HeaderInk(TabItem tab) =>
         ((SolidColorBrush)((TextBlock)((StackPanel)tab.Header).Children[0]).Foreground).Color;
 
+    private static Color CloseMarkInk(TabItem tab) =>
+        ((SolidColorBrush)((StackPanel)tab.Header).Children.OfType<Button>().Single().Foreground).Color;
+
     /* #10145: these hosts are laid out and never shown, so nothing in them unloads. Each test unloads its host after its checks (StaTestThread.UnloadTree). */
     private static void Layout(FrameworkElement e)
     {
@@ -77,6 +80,8 @@ public sealed class CustomTabHeaderInkTests
                only reaches a custom header through the shadow style, so the unselected header proves the shadow works. */
             Assert.Equal(Ink(dict, "ForegroundBrush"), HeaderInk(second));
             Assert.Equal(Ink(dict, "ForegroundDimBrush"), HeaderInk(first));
+            Assert.Equal(HeaderInk(second), CloseMarkInk(second));
+            Assert.Equal(HeaderInk(first), CloseMarkInk(first));
             StaTestThread.UnloadTree(host);
         });
     }

@@ -8,8 +8,8 @@
 
 namespace PerformanceMonitor.Darling.Viewer;
 
-/// <summary>The plain-text notice a history window shows when the plan a row names was not stored (#7175).</summary>
+/// <summary>The plain-text notice a history window shows when the plan a row names is not stored (#7175).</summary>
 internal static class StoredPlanNotice
 {
-    internal const string Text = "the plan for this row was not stored, showing the newest plan";
+    internal const string Text = "the plan for this row is not stored, showing another stored plan instead";
 }

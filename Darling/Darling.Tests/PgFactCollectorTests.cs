@@ -209,6 +209,8 @@ public sealed class PgFactCollectorTests
                 Assert.True(
                     views.Contains(target) || tables.Contains(target) || ctes.Contains(target)
                         || target == QueryStoreIntervalLatest.TableName
+                        /* #13667: SnapshotSessionScope reads the server list for the engine edition. */
+                        || target == "servers"
                         /* #8570: the plan advisory reads plan content for its ten winners by digest, and tests the
                            dimension row for presence, rather than reading v_query_stats, whose join carried every
                            row's plan into the rank's sort. */
@@ -223,7 +225,9 @@ public sealed class PgFactCollectorTests
                         || target == "plan_regression_daily_built"
                         /* #5630: the PLAN_REGRESSION read joins the statement text dimension for the recompile hint, as
                            the drill-down does (#2150). */
-                        || target == "query_store_text",
+                        || target == "query_store_text"
+                        /* #13667: the pair-row reads take a session id's scope by the server's engine edition. */
+                        || target == "servers",
                     $"FROM/JOIN target '{target}' resolves to no V4 view, collector table, or CTE in:\n{sql}");
             }
         }

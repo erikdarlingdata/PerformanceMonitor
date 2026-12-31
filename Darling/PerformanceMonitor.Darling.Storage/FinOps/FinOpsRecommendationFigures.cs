@@ -11,6 +11,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
@@ -74,6 +75,24 @@ public static class FinOpsRecommendationFigures
             .Select(r => r.DatabaseName)
             .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+    /// <summary>
+    /// The databases the server has now that <paramref name="configRows"/> does not list (#13588), ordered by name. The caller leaves out the rows of a
+    /// database created again since that capture (#13610). The names that
+    /// collector never lists are left out: the system databases, the <c>PerformanceMonitor</c> database and <paramref name="excluded"/>.
+    /// </summary>
+    public static List<string> DatabasesNotCaptured(
+        IEnumerable<string> currentDatabases, IEnumerable<DatabaseEncryptionFact> configRows, IReadOnlyList<string> excluded)
+    {
+        var captured = configRows.Select(r => r.DatabaseName).ToHashSet(StringComparer.Ordinal);
+        return currentDatabases
+            .Where(n => !captured.Contains(n)
+                && !SystemDatabases.Contains(n)
+                && !string.Equals(n, "PerformanceMonitor", StringComparison.OrdinalIgnoreCase)
+                && !DatabaseNamePattern.MatchesAny(excluded, n))
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
 
     /// <summary>
     /// Matches database names against Lite's dev/test name patterns (<c>%dev% / %test% / %staging% / %qa%</c>, case-insensitive), excluding the system databases (<c>database_id &gt; 4</c>).
@@ -147,19 +166,43 @@ public static class FinOpsRecommendationFigures
     }
 
     /// <summary>
+    /// #13662: adds the capture's time to the edition advice that rests on TDE (the "TDE" findings of <see cref="EditionAudit"/>). A database can
+    /// be created again since then with another TDE state. Null adds nothing.
+    /// </summary>
+    public static void NameTdeReadTime(List<FinOpsRecommendation> editionAdvice, DateTime? readAtUtc)
+    {
+        var index = editionAdvice.FindIndex(r => r.Detail.Contains("Transparent Data Encryption", StringComparison.Ordinal));
+        if (readAtUtc is { } at && index >= 0)
+        {
+            editionAdvice[index] = editionAdvice[index] with
+            {
+                Detail = editionAdvice[index].Detail + string.Create(CultureInfo.InvariantCulture, $" TDE was read at {at:yyyy-MM-dd HH:mm} UTC."),
+            };
+        }
+    }
+
+    /// <summary>
     /// Edition / license audit recommendations (check 1 plus Lite's check 10 cost math), empty for non-Enterprise editions.
     /// A secondary replica gets no savings estimate (the downgrade is decided on the primary). Lite gates the advanced-AG caveats on
     /// non-basic <c>sys.availability_groups</c>, which Darling does not collect. A hosted Enterprise AG (role <c>Primary</c>) is
     /// effectively advanced, since Basic AGs are Standard-only, so primary role plus HADR stands in.
     /// </summary>
+    /// <param name="tdeDbNames">The databases that use TDE. Empty when none does, null when TDE was not read (#13429).</param>
+    /// <param name="standardFit">The server against the limits of Standard Edition (#13736). Null: no figure was read, and the advice says so.</param>
+    /// <param name="isDistributedAgForwarder">One local primary group is a secondary in a distributed Availability Group, so a server that is also the primary of another group is not called the primary replica.</param>
+    /// <param name="notCaptured">With null <paramref name="tdeDbNames"/>: the databases the newest capture does not cover (<see cref="DatabasesNotCaptured"/>).</param>
     public static List<FinOpsRecommendation> EditionAudit(
         string edition,
         int majorVersion,
         int cpuCount,
-        IReadOnlyList<string> tdeDbNames,
+        IReadOnlyList<string>? tdeDbNames,
         decimal monthlyCost,
         string agReplicaRole,
-        bool isHadrEnabled)
+        bool isHadrEnabled,
+        LicensedCores? licensedCores = null,
+        IReadOnlyList<string>? notCaptured = null,
+        StandardEditionFit? standardFit = null,
+        bool isDistributedAgForwarder = false)
     {
         var recommendations = new List<FinOpsRecommendation>();
 
@@ -168,8 +211,9 @@ public static class FinOpsRecommendationFigures
             return recommendations;
         }
 
+        var fit = standardFit ?? StandardEditionFit.For(majorVersion, 0, null, null, null, null, null);
         var agRole = string.IsNullOrWhiteSpace(agReplicaRole) ? "Standalone" : agReplicaRole.Trim();
-        var isSecondary = string.Equals(agRole, "Secondary", StringComparison.OrdinalIgnoreCase);
+        var isSecondary = ProvisioningVerdict.IsSecondaryReplicaRole(agRole);
 
         /* Lite computes advancedAgCount = GetAdvancedAgCountAsync() (COUNT of sys.availability_groups WHERE
            basic_features = 0) and skips the probe on a secondary. Darling's collected stand-in: an Enterprise
@@ -184,11 +228,10 @@ public static class FinOpsRecommendationFigures
            instance hosts an (advanced) AG: a downgrade would force the workload onto Basic AG limitations (#1085).
            Lite names the advanced-AG count; Darling has only the collected role, so it names the primary replica. */
         var agDowngradeCaveat = hasAdvancedAg
-            ? " Note: this instance is the primary replica of an Always On Availability Group. Standard Edition " +
-              "supports only Basic Availability Groups, which are limited to two replicas, a single database per " +
-              "group, and provide no readable secondary or backups on the secondary " +
-              "(see https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/basic-availability-groups-always-on-availability-groups#limitations). " +
-              "Factor this into any downgrade decision."
+            ? (isDistributedAgForwarder
+                ? " This server gets data through a distributed Availability Group, and the primary of that group is another server."
+                : " This is the primary replica of an Always On Availability Group.") +
+              " Standard Edition allows only Basic Availability Groups: two replicas, one database per group, and no readable secondary or backups on the secondary (see https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/basic-availability-groups-always-on-availability-groups#limitations)."
             : "";
 
         if (isSecondary)
@@ -203,12 +246,16 @@ public static class FinOpsRecommendationFigures
                 Severity = "Low",
                 Confidence = "High",
                 Finding = "Enterprise Edition: Availability Group secondary replica",
-                Detail = "This instance is currently a secondary replica in an Availability Group. " +
-                         "Every replica in an AG must run the same SQL Server edition, so edition and " +
-                         "licensing decisions apply to the whole group and should be evaluated on the " +
-                         "primary replica. A secondary used only for failover may also be covered by " +
-                         "Software Assurance rather than separately licensed."
+                Detail = agRole == DistributedGroupRole.SecondaryRole
+                    ? DistributedGroupRole.EditionDetail
+                    : "This is an Availability Group secondary replica, and every replica must run the same SQL Server edition, so decide edition and licensing on the primary. " +
+                      "A failover-only secondary may be covered by Software Assurance rather than separately licensed."
             });
+        }
+        /* #13736: a server over a limit gets that finding in every version. TDE that blocks a downgrade is still named below, without its saving. */
+        else if (fit.OverLimit is not null && (majorVersion >= 15 || tdeDbNames is not { Count: > 0 }))
+        {
+            recommendations.Add(OverStandardLimit(fit, agDowngradeCaveat));
         }
         // SQL Server 2019 (major version 15) moved TDE to Standard Edition, so on 2019+ we give
         // version-appropriate guidance rather than a TDE-specific check.
@@ -220,12 +267,26 @@ public static class FinOpsRecommendationFigures
                 Severity = "High",
                 Confidence = hasAdvancedAg ? "Low" : "Medium",
                 Finding = "Enterprise Edition may not be required",
-                Detail = "Starting with SQL Server 2019, most previously Enterprise-only features " +
-                         "(including TDE, compression, partitioning, and columnstore) are available " +
-                         "in Standard Edition. Review whether remaining Enterprise-only features " +
-                         "(such as Always On availability groups with multiple secondaries) are in use " +
-                         "before considering a downgrade to Standard Edition." + agDowngradeCaveat,
+                Detail = "Since SQL Server 2019, TDE, compression, partitioning, columnstore and most other former Enterprise-only features are in Standard Edition. " +
+                         "Before downgrading, check whether any other Enterprise-only feature is in use, such as Always On availability groups with multiple secondaries." + fit.Note + agDowngradeCaveat,
                 EstMonthlySavings = monthlyCost > 0 ? monthlyCost * 0.40m : null
+            });
+        }
+        else if (tdeDbNames is null)
+        {
+            recommendations.Add(new FinOpsRecommendation
+            {
+                Category = "Licensing",
+                Severity = "Low",
+                Confidence = "Low",
+                Finding = "Enterprise Edition: TDE use could not be checked",
+                Detail = notCaptured is { Count: > 0 }
+                    ? $"Whether every database uses Transparent Data Encryption (TDE) could not be checked, because the newest database configuration does not cover: {string.Join(", ", notCaptured.Take(20))}" +
+                      (notCaptured.Count > 20 ? $" and {notCaptured.Count - 20} more" : "") +
+                      ". On this version TDE needs Enterprise Edition, so check it before considering a downgrade." + agDowngradeCaveat
+                    : "Whether a database uses Transparent Data Encryption (TDE) could not be checked, because no database configuration has been collected for this server. " +
+                      "On this version TDE needs Enterprise Edition, so check it before considering a downgrade. Enable the database_config collector to have it checked here." +
+                      agDowngradeCaveat
             });
         }
         else if (tdeDbNames.Count == 0)
@@ -238,12 +299,10 @@ public static class FinOpsRecommendationFigures
                 Confidence = hasAdvancedAg ? "Low" : "Medium",
                 Finding = hasAdvancedAg
                     ? "Enterprise Edition: review Availability Group requirements before downgrading"
-                    : "Enterprise Edition: no database uses TDE (only TDE was checked)",
-                Detail = "No databases use Transparent Data Encryption (TDE). Only TDE was checked: other features, " +
-                         "such as Resource Governor, online index operations, or more cores or memory than Standard Edition can use, " +
-                         "can also need Enterprise Edition on this version. " +
-                         "Review whether Standard Edition would meet workload requirements for potential license savings." +
-                         agDowngradeCaveat,
+                    : "Enterprise Edition: no database uses TDE (no other feature was checked)",
+                Detail = "No database uses Transparent Data Encryption (TDE), and no other feature was checked. Resource Governor or online index operations " +
+                         "can also need Enterprise on this version, so check your workload against Standard Edition before downgrading to save on licensing." +
+                         fit.Note + agDowngradeCaveat,
                 EstMonthlySavings = monthlyCost > 0 ? monthlyCost * 0.40m : null
             });
         }
@@ -261,17 +320,22 @@ public static class FinOpsRecommendationFigures
             });
 
             // Check 10: license cost impact estimate (only when features ARE in use).
-            if (cpuCount > 0)
+            var cores = licensedCores ?? LicensedCores.For(cpuCount, null, null, null);
+            if (fit.OverLimit is not null)
             {
-                var monthlySavings = cpuCount * 5000m / 12m;
+                recommendations.Add(OverStandardLimit(fit, agDowngradeCaveat));
+            }
+            else if (cores.Count > 0)
+            {
+                var monthlySavings = cores.Count * 5000m / 12m;
                 recommendations.Add(new FinOpsRecommendation
                 {
                     Category = "Licensing",
                     Severity = "Low",
                     Confidence = "Low",
-                    Finding = $"Enterprise to Standard would save ~${monthlySavings:N0}/mo at list pricing ({cpuCount} cores)",
-                    Detail = "Based on list pricing differential of ~$5,000/core/year between Enterprise and Standard. " +
-                             "Actual savings depend on your licensing agreement. See Enterprise feature audit for downgrade blockers.",
+                    Finding = $"Enterprise to Standard would save ~${monthlySavings:N0}/mo at list pricing ({cores.Count} {cores.Noun})",
+                    Detail = "Based on about $5,000 per core per year between Enterprise and Standard list prices, and your licensing agreement changes the real figure. " +
+                         "Check the Enterprise feature audit for downgrade blockers first." + cores.Note,
                     EstMonthlySavings = monthlySavings
                 });
             }
@@ -279,6 +343,15 @@ public static class FinOpsRecommendationFigures
 
         return recommendations;
     }
+
+    private static FinOpsRecommendation OverStandardLimit(StandardEditionFit fit, string agDowngradeCaveat) => new()
+    {
+        Category = "Licensing",
+        Severity = "Low",
+        Confidence = "High",
+        Finding = StandardEditionFit.OverLimitFinding,
+        Detail = fit.OverLimitDetail + agDowngradeCaveat
+    };
 
     /// <summary>
     /// Builds the Compression-candidate recommendation (check 5) from the collected per-index snapshot, the stand-in for Lite's live <c>sys.partitions</c> scan:
@@ -395,6 +468,16 @@ public static class FinOpsRecommendationFigures
         Detail = ProvisioningVerdict.NotJudgedSecondaryExplanation
     };
 
+    /// <summary>#13432: the same one row for a server that was a secondary for only a part of the last 24 hours.</summary>
+    public static FinOpsRecommendation RoleChangedSizing() => new()
+    {
+        Category = "Hardware",
+        Severity = "Low",
+        Confidence = "High",
+        Finding = ProvisioningVerdict.NotJudgedRoleChangedFinding,
+        Detail = ProvisioningVerdict.NotJudgedRoleChanged24HoursExplanation
+    };
+
     /// <summary>The VM right-sizing advice: up to two rows, one for the cores and one for the memory, each only when its own prescription qualifies.
     /// On an Availability Group secondary (<paramref name="isAgSecondary"/>, #7705) neither row is given and one informational row stands in: the
     /// replica's load is only its work as a secondary, not the load it must carry after a failover.</summary>
@@ -496,20 +579,19 @@ public static class FinOpsRecommendationFigures
         return null;
     }
 
-    /// <summary>The dev/test advice for the database names that match a dev or test pattern, or null when none do.</summary>
-    public static FinOpsRecommendation? DevTest(IReadOnlyList<string> devDbs)
+    /// <summary>The dev/test advice for the database names that match a dev or test pattern, or null when none do
+    /// or the edition has nothing to save (#13799).</summary>
+    public static FinOpsRecommendation? DevTest(IReadOnlyList<string> devDbs, string? edition = null)
     {
-        if (devDbs.Count > 0)
+        if (devDbs.Count > 0 && DevTestDatabaseAdvice.Applies(edition))
         {
             return new FinOpsRecommendation
             {
                 Category = "Environment",
                 Severity = "Medium",
                 Confidence = "Low",
-                Finding = $"{CountText.Plural(devDbs.Count, "possible dev/test database")} on production server",
-                Detail = $"Databases matching dev/test patterns: {string.Join(", ", devDbs.Take(10))}" +
-                         (devDbs.Count > 10 ? $" and {devDbs.Count - 10} more" : "") +
-                         ". If these are non-production workloads, consider moving to a lower-cost tier or separate server."
+                Finding = DevTestDatabaseAdvice.Finding(devDbs.Count),
+                Detail = DevTestDatabaseAdvice.Detail(devDbs)
             };
         }
         return null;

@@ -79,7 +79,7 @@ internal static class DarlingMcpAgentActions
     internal const string SelfMonitorMetric = "self_monitor_metric";
     internal const string RuleScope = "rule_scope";
 
-    /// <summary>The self alerts an agent may still mute: the five availability group metrics, the three distributed availability group link metrics (#12342), Agent Not Running, Agent Alert Gaps, the three database-protection overdue alerts (#6873), Identity Capacity (#6875), Report Failure (#1119) and the four scheduled report documents (the collector cost digest, the fleet sweep rollup, the analysis singles digest and the Daily Health Report).</summary>
+    /// <summary>The self alerts an agent may still mute: the five availability group metrics, the three distributed availability group link metrics (#12342), Agent Not Running, Agent Alert Gaps, Agent Alert Fired (#14043), the three database-protection overdue alerts (#6873), Identity Capacity (#6875), Report Failure (#1119) and the four scheduled report documents (the collector cost digest, the fleet sweep rollup, the analysis singles digest and the Daily Health Report).</summary>
     private static readonly HashSet<string> UnprotectedConstantNames = new(StringComparer.Ordinal)
     {
         nameof(DarlingSelfAlertEvaluator.AgFailoverMetric),
@@ -95,6 +95,7 @@ internal static class DarlingMcpAgentActions
         nameof(DarlingSelfAlertEvaluator.LogBackupOverdueMetric),
         nameof(DarlingSelfAlertEvaluator.CheckDbOverdueMetric),
         nameof(DarlingSelfAlertEvaluator.AgentAlertSetupMetric),
+        nameof(DarlingSelfAlertEvaluator.AgentAlertFiredMetric),
         nameof(DarlingSelfAlertEvaluator.IdentityCapacityMetric),
         nameof(DarlingSelfAlertEvaluator.ReportFailureMetric),
         nameof(DarlingSelfAlertEvaluator.CollectorCostDigestMetric),
@@ -350,6 +351,7 @@ internal static class DarlingMcpAgentActions
             if (body.TryGetPropertyValue("reason", out var sent) && sent is JsonValue v && v.TryGetValue(out string? text))
                 current = text;
             body["reason"] = WithSuffix(current, action!);
+            await DarlingMcpAlertTools.AddServerIdForNewNameAsync(before, body, name => DarlingMcpAlertTools.MonitoredServerIdByNameAsync(postgres, name));
             after = DarlingMcpAlertTools.MuteRuleAfterUpdate(before, body, out var error);
             if (after is null)
                 return DarlingMcpAlertTools.Outcome("invalid", error ?? "changes_json is invalid.");

@@ -117,7 +117,7 @@ public sealed class WhoDroveItLiveTests
             CollectionIdGenerator.Next(), ServerId, ServerName, at);
     }
 
-    private static async Task BlockingAsync(NpgsqlDataSource postgres, CancellationToken ct, DateTime at, int blocked, int blocking, long waitMs, string blockerLogin)
+    private static async Task BlockingAsync(NpgsqlDataSource postgres, CancellationToken ct, DateTime at, int blocked, int blocking, long waitMs, string blockerLogin, string database = DbA)
     {
         await using var seed = await postgres.OpenConnectionAsync(ct);
         await DarlingMcpTestData.ExecAsync(seed, ct,
@@ -127,7 +127,7 @@ public sealed class WhoDroveItLiveTests
                                                   blocking_login_name, blocking_host_name, blocking_client_app)
               VALUES ($1,$2,$3,$4,1,$2,$5,$6,0,$2,$7,0,$2,$8,'KEY','sleeping','dbo.Orders','SELECT blocked','UPDATE dbo.Orders SET x = 1',
                       'victim','victimhost','victimapp',$9,'blockerhost','blockerapp')",
-            CollectionIdGenerator.Next(), at, ServerId, ServerName, DbA, blocked, blocking, waitMs, blockerLogin);
+            CollectionIdGenerator.Next(), at, ServerId, ServerName, database, blocked, blocking, waitMs, blockerLogin);
     }
 
     /* ───────────────────────── get_cpu_by_database ───────────────────────── */
@@ -168,6 +168,63 @@ public sealed class WhoDroveItLiveTests
         Assert.Equal(2, dbs[0].GetProperty("statements").GetInt64());
         Assert.StartsWith("SELECT * FROM dbo.Orders", top.GetProperty("query_text").GetString(), StringComparison.Ordinal);
         Assert.False(root.GetProperty("truncated").GetBoolean());
+    });
+
+    /// <summary>#13660: the procedures, the texts and the server's CPU only explain the rows, so their failure leaves the rows.</summary>
+    [Fact]
+    public Task AFailedSideRead_KeepsTheDatabases_AndSaysWhatIsNotKnown() => RunAsync(async (postgres, ct) =>
+    {
+        await SeedCpuAsync(postgres, ct);
+        await using (var c = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE collect.procedure_stats RENAME COLUMN object_name TO object_name_gone");
+        }
+
+        using (var doc = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetCpuByDatabaseCore(postgres, ServerName, 4, 20, AsOf, ct)))
+        {
+            var first = doc.RootElement.GetProperty("databases")[0];
+            Assert.True(doc.RootElement.GetProperty("procedures_read_failed").GetBoolean());
+            Assert.False(doc.RootElement.GetProperty("query_text_read_failed").GetBoolean());
+            Assert.Equal(700.0, first.GetProperty("cpu_ms").GetDouble(), 3);
+            Assert.Equal(JsonValueKind.Null, first.GetProperty("procedure_cpu_ms").ValueKind);
+            Assert.NotEqual(JsonValueKind.Null, first.GetProperty("top_statement").GetProperty("query_text").ValueKind);
+        }
+
+        await using (var c = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE collect.query_stats RENAME COLUMN query_text TO query_text_gone");
+        }
+
+        using (var doc = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetCpuByDatabaseCore(postgres, ServerName, 4, 20, AsOf, ct)))
+        {
+            var top = doc.RootElement.GetProperty("databases")[0].GetProperty("top_statement");
+            Assert.True(doc.RootElement.GetProperty("query_text_read_failed").GetBoolean());
+            Assert.Equal(600.0, top.GetProperty("cpu_ms").GetDouble(), 3);
+            Assert.Equal(JsonValueKind.Null, top.GetProperty("query_text_truncated").ValueKind);
+        }
+    });
+
+    [Fact]
+    public Task TopQueriesAndProcedures_KeepTheirRows_WhenTheServerCpuCannotBeRead() => RunAsync(async (postgres, ct) =>
+    {
+        await SeedCpuAsync(postgres, ct);
+        await using (var c = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE cpu_utilization_stats RENAME COLUMN sqlserver_cpu_utilization TO cpu_gone");
+        }
+
+        using var queries = JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(postgres, ServerName, hours_back: 4, as_of: AsOf, cancellationToken: ct));
+        using var procedures = JsonDocument.Parse(await DarlingMcpDataTools.GetTopProceduresByCpu(postgres, ServerName, hours_back: 4, as_of: AsOf, cancellationToken: ct));
+        Assert.NotEqual(0, queries.RootElement.GetProperty("queries").GetArrayLength());
+        Assert.NotEqual(0, procedures.RootElement.GetProperty("procedures").GetArrayLength());
+        foreach (var (answer, ranked) in new[] { (queries, 1.0), (procedures, 1.6) })
+        {
+            var share = answer.RootElement.GetProperty("cpu_attribution");
+            Assert.Equal(ranked, share.GetProperty("ranked_cpu_seconds").GetDouble(), 1);
+            Assert.Equal(JsonValueKind.Null, share.GetProperty("sql_cpu_seconds_in_window").ValueKind);
+            Assert.Equal(JsonValueKind.Null, share.GetProperty("attributed_cpu_ratio").ValueKind);
+            Assert.StartsWith(CpuAttribution.NotReadNote, share.GetProperty("note").GetString());
+        }
     });
 
     [Fact]
@@ -272,6 +329,21 @@ public sealed class WhoDroveItLiveTests
         /* Two statements asked, most CPU first: HB has two samples, HC one. The WAITFOR shell is in neither the samples nor the totals. */
         Assert.Equal(new[] { "0xHB", "0xHC" }, web.GetProperty("top_statements").EnumerateArray().Select(s => s.GetProperty("query_hash").GetString()));
         Assert.Equal(Math.Round(1000 / 6000.0, 4), callers[2].GetProperty("cpu_share").GetDouble(), 4);
+    });
+
+    /// <summary>#13797: a WAITFOR shell written in lower or mixed case is not load either.</summary>
+    [Fact]
+    public Task LoadByCaller_LeavesOutWaitforInAnyCase() => RunAsync(async (postgres, ct) =>
+    {
+        await SeedCallersAsync(postgres, ct);
+        var t = End.AddMinutes(-30);
+        await SnapshotAsync(postgres, ct, t, 100, "0xHX", "svc", "WEB01", "api", 5000, 5000, text: "waitfor delay '00:10:00'");
+        await SnapshotAsync(postgres, ct, t, 101, "0xHY", "svc", "WEB01", "api", 5000, 5000, text: "WaitFor Delay '00:10:00'");
+
+        using var doc = await LoadByCallerAsync(postgres, ct);
+
+        Assert.Equal(6, doc.RootElement.GetProperty("total_samples").GetInt64());
+        Assert.Equal(6000.0, doc.RootElement.GetProperty("total_cpu_ms").GetDouble(), 3);
     });
 
     [Fact]
@@ -520,6 +592,84 @@ public sealed class WhoDroveItLiveTests
         Assert.Equal(3, four.RootElement.GetProperty("pileups").GetArrayLength());
         using var six = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetQueryPileupsCore(postgres, ServerName, 4, 6, 10, AsOf, ct));
         Assert.Equal(new[] { "0xHR" }, six.RootElement.GetProperty("pileups").EnumerateArray().Select(p => p.GetProperty("query_hash").GetString()));
+    });
+
+    /// <summary>
+    /// #13661: each database of an Azure SQL Database server numbers its own sessions. The same id in five databases is five sessions, and
+    /// a victim's blocker is the session of its own database. On every other engine a blocker can be in another database.
+    /// </summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3)]
+    public Task ASessionId_IsOneSessionPerDatabase_OnlyOnAzureSqlDatabase(int edition) => RunAsync(async (postgres, ct) =>
+    {
+        var azure = edition == 5;
+        await using (var seed = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(seed, ct, "UPDATE servers SET sql_engine_edition = $2 WHERE server_id = $1", ServerId, edition);
+        }
+
+        var at = End.AddMinutes(-10);
+        foreach (var database in new[] { "d1", "d2", "d3", "d4", "d5" })
+        {
+            await SnapshotAsync(postgres, ct, at, 51, "0xAZ", "l", "h", "p", 10, 10, database: database);
+        }
+
+        /* Session 60 of d2 is the one session 61 of d2 waits for. Session 60 of d1 is an idle WAITFOR that only shares the number. */
+        await SnapshotAsync(postgres, ct, at, 60, "0xW", "l", "h", "p", 10, 10, text: "WAITFOR DELAY '00:10:00'", database: "d1");
+        await SnapshotAsync(postgres, ct, at, 60, "0xW", "l", "h", "p", 10, 10, text: "WAITFOR DELAY '00:10:00'", database: "d2");
+        await SnapshotAsync(postgres, ct, at, 61, "0xV", "l", "h", "p", 10, 10, "LCK_M_X", blockedBy: 60, database: "d2");
+        /* Its blocker is in no row of its own database. */
+        await SnapshotAsync(postgres, ct, at, 62, "0xV", "l", "h", "p", 10, 10, "LCK_M_X", blockedBy: 60, database: "d3");
+
+        using var piles = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetQueryPileupsCore(postgres, ServerName, 4, 5, 10, AsOf, ct));
+        var found = piles.RootElement.TryGetProperty("pileups", out var list) ? list.EnumerateArray().Select(p => p.GetProperty("sessions").GetInt64()).ToArray() : [];
+        Assert.Equal(azure ? new long[] { 5 } : [], found);
+
+        var heads = azure ? new[] { "d2|60" } : new[] { "d1|60", "d2|60" };
+        var page = await DarlingSessionReader.GetActiveQueriesAsync(postgres, ServerId, End.AddHours(-1), End, 100, cancellationToken: ct);
+        Assert.Equal(heads, page.Rows.Where(r => r.SessionId == 60).Select(r => r.DatabaseName + "|" + r.SessionId).Order(StringComparer.Ordinal));
+        Assert.Equal(!azure, Assert.Single(page.Rows, r => r.SessionId == 62).BlockerInCapture);
+        Assert.True(Assert.Single(page.Rows, r => r.SessionId == 61).BlockerInCapture);
+
+        using var callers = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetLoadByCallerCore(postgres, ServerName, 4, 10, 2, AsOf, ct));
+        Assert.Equal(azure ? 7 : 3, Assert.Single(callers.RootElement.GetProperty("callers").EnumerateArray()).GetProperty("requests").GetInt64());
+
+        using var locks = JsonDocument.Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, 4, wait_type: "LCK_M_X", related: true, as_of: AsOf, cancellationToken: ct));
+        var blockers = locks.RootElement.GetProperty("queries").EnumerateArray()
+            .Select(q => (q.GetProperty("session_id").GetInt32(), q.GetProperty("blocked_session_count").GetInt32(), q.GetProperty("status").GetString() == "no running request")).Order();
+        Assert.Equal(azure ? new[] { (60, 1, false), (60, 1, true) } : new[] { (60, 2, false) }, blockers);
+
+        await using var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(postgres.ConnectionString);
+        var (_, grid) = await viewer.GetLatestQuerySnapshotsAsync(ServerId, End.AddHours(-1), End, cancellationToken: ct);
+        Assert.Equal(heads, grid.Where(r => r.SessionId == 60).Select(r => r.DatabaseName + "|" + r.SessionId).Order(StringComparer.Ordinal));
+    });
+
+    /// <summary>#13667: session 60 waits for 50 in d1, session 50 waits for 70 in d2. On Azure SQL Database those are two chains, and the
+    /// longest wait names the head. On every other engine they are one chain under 70.</summary>
+    [Theory]
+    [InlineData(5, 50, 1, "d1")]
+    [InlineData(3, 70, 2, "d2")]
+    public Task Pileups_TheHeadBlocker_IsOfItsOwnDatabase_OnlyOnAzureSqlDatabase(int edition, int spid, int behind, string database) => RunAsync(async (postgres, ct) =>
+    {
+        await using (var seed = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(seed, ct, "UPDATE servers SET sql_engine_edition = $2 WHERE server_id = $1", ServerId, edition);
+        }
+
+        var at = End.AddMinutes(-10);
+        for (var session = 101; session <= 105; session++)
+        {
+            await SnapshotAsync(postgres, ct, at, session, "0xAZ", "l", "h", "p", 10, 10, database: "d1");
+        }
+
+        await BlockingAsync(postgres, ct, at, 60, 50, 9_000, "l", "d1");
+        await BlockingAsync(postgres, ct, at, 50, 70, 5_000, "l", "d2");
+
+        using var doc = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetQueryPileupsCore(postgres, ServerName, 4, 5, 10, AsOf, ct));
+        var head = Assert.Single(doc.RootElement.GetProperty("pileups").EnumerateArray()).GetProperty("head_blocker");
+        Assert.Equal((spid, behind, database),
+            (head.GetProperty("spid").GetInt32(), head.GetProperty("blocked_sessions").GetInt32(), head.GetProperty("database_name").GetString()));
     });
 
     [Fact]

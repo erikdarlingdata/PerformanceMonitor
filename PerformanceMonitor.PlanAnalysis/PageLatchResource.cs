@@ -199,10 +199,14 @@ public static class PageLatchResource
         CancellationToken cancellationToken = default) =>
         Describe(waitType, waitResource, stats, indexSnapshotTime, () => IndexesInPlan(planXml, cancellationToken));
 
-    /// <summary>The same answer with the plan's references already read, so a caller that shares one plan across rows parses it once.</summary>
+    /// <summary>
+    /// The same answer with the plan's references already read, so a caller that shares one plan across rows parses it once.
+    /// <paramref name="ownDatabase"/> is the request's database on Azure SQL Database, where two databases of one server can have one id and
+    /// a page is always the request's own (#13661). Null elsewhere: the id names the database, which can be another one than the request's.
+    /// </summary>
     public static PageLatchAnswer? Describe(
         string? waitType, string? waitResource, IReadOnlyList<PageLatchIndexStat>? stats, DateTime? indexSnapshotTime,
-        Func<IReadOnlyList<PlanIndexReference>> planReferences)
+        Func<IReadOnlyList<PlanIndexReference>> planReferences, string? ownDatabase = null)
     {
         if (!IsPageLatchWait(waitType) || !TryParse(waitResource, out var databaseId, out var fileId, out var pageId)) return null;
         var io = IsIoLatchWait(waitType);
@@ -213,8 +217,10 @@ public static class PageLatchResource
         if (kind != DataOrIndexPage) return Answer(null, null, null);
         if (databaseId == 2) return Answer(null, null, TempdbNote);
 
-        var rows = stats ?? [];
-        var databaseName = rows.FirstOrDefault(s => s.DatabaseId == databaseId)?.DatabaseName;
+        var rows = (stats ?? [])
+            .Where(s => s.DatabaseId == databaseId && (ownDatabase == null || string.Equals(s.DatabaseName, ownDatabase, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+        var databaseName = rows.FirstOrDefault()?.DatabaseName;
         if (databaseName == null)
             return Answer(null, null, "No index snapshot rows for this database, so no indexes are listed.");
 
@@ -229,8 +235,7 @@ public static class PageLatchResource
             var listed = named.Select(r =>
             {
                 var stat = rows.FirstOrDefault(s =>
-                    s.DatabaseId == databaseId
-                    && string.Equals(s.SchemaName ?? "", r.SchemaName ?? "", StringComparison.OrdinalIgnoreCase)
+                    string.Equals(s.SchemaName ?? "", r.SchemaName ?? "", StringComparison.OrdinalIgnoreCase)
                     && string.Equals(s.TableName ?? "", r.TableName, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(s.IndexName ?? "", r.IndexName ?? "", StringComparison.OrdinalIgnoreCase));
                 return new PageLatchIndex(r.SchemaName, r.TableName, r.IndexName, stat == null ? null : Ms(stat), stat == null ? null : Count(stat));
@@ -240,7 +245,7 @@ public static class PageLatchResource
         }
 
         var inferred = rows
-            .Where(s => s.DatabaseId == databaseId && Ms(s) > 0)
+            .Where(s => Ms(s) > 0)
             .OrderByDescending(Ms)
             .ThenBy(s => s.SchemaName, StringComparer.OrdinalIgnoreCase).ThenBy(s => s.TableName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(s => s.IndexName, StringComparer.OrdinalIgnoreCase)

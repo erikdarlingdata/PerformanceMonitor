@@ -43,7 +43,8 @@ public sealed record PlanCacheSnapshotRow(
 /// them. <see cref="SingleUsePlans"/> feeds the bloat-level badge (<see cref="ViewerDataService.ClassifyPlanCacheBloat"/>).</summary>
 public sealed record PlanCacheSummary(
     long TotalPlans, long SingleUsePlans, DateTime? OldestPlanCreateTime, DateTime? CollectionTime = null,
-    long TotalSizeMb = 0, long CompiledPlans = 0, long CompiledSingleUsePlans = 0, long CompiledSingleUseSizeMb = 0);
+    long TotalSizeMb = 0, long CompiledPlans = 0, long CompiledSingleUsePlans = 0, long CompiledSingleUseSizeMb = 0,
+    long AdHocSingleUseSizeMb = 0, long PreparedSingleUseSizeMb = 0, bool? OptimizeForAdHocOn = null);
 
 /// <summary>The plan-cache bloat classification for the summary badge: the banded severity level plus the
 /// paired recommendation, mirroring install/47's report.plan_cache_bloat.</summary>
@@ -114,7 +115,10 @@ public sealed partial class ViewerDataService
             COALESCE(SUM(total_size_mb), 0) AS total_size_mb,
             COALESCE(SUM(total_plans) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql}), 0) AS compiled_plans,
             COALESCE(SUM(single_use_plans) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql}), 0) AS compiled_single_use_plans,
-            COALESCE(SUM(single_use_size_mb) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql}), 0) AS compiled_single_use_size_mb
+            COALESCE(SUM(single_use_size_mb) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql}), 0) AS compiled_single_use_size_mb,
+            COALESCE(SUM(single_use_size_mb) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql} AND objtype = 'Adhoc'), 0) AS ad_hoc_single_use_size_mb,
+            COALESCE(SUM(single_use_size_mb) FILTER (WHERE {PlanCacheBloatRule.CompiledPredicateSql} AND objtype = 'Prepared'), 0) AS prepared_single_use_size_mb,
+            (SELECT c.value_in_use FROM server_config AS c WHERE c.server_id = $1 AND c.capture_time <= $3 AND c.configuration_name = 'optimize for ad hoc workloads' ORDER BY c.capture_time DESC LIMIT 1) AS optimize_for_ad_hoc
         FROM v_plan_cache_stats
         WHERE server_id = $1
         AND   collection_time = (SELECT mx FROM latest)
@@ -127,7 +131,9 @@ public sealed partial class ViewerDataService
     public static PlanCacheBloat ClassifyPlanCacheBloat(PlanCacheSummary summary)
     {
         var (level, recommendation) = PlanCacheBloatRule.Classify(
-            summary.TotalPlans, summary.TotalSizeMb, summary.CompiledPlans, summary.CompiledSingleUsePlans, summary.CompiledSingleUseSizeMb);
+            summary.TotalPlans, summary.TotalSizeMb, summary.CompiledPlans, summary.CompiledSingleUsePlans, summary.CompiledSingleUseSizeMb,
+            new PlanCacheSingleUseSplit(summary.AdHocSingleUseSizeMb, summary.PreparedSingleUseSizeMb,
+                summary.CompiledSingleUseSizeMb - summary.AdHocSingleUseSizeMb - summary.PreparedSingleUseSizeMb, summary.OptimizeForAdHocOn));
         return new PlanCacheBloat(level, recommendation);
     }
 
@@ -228,6 +234,9 @@ public sealed partial class ViewerDataService
             reader.IsDBNull(4) ? 0 : reader.GetInt64(4),
             reader.IsDBNull(5) ? 0 : reader.GetInt64(5),
             reader.IsDBNull(6) ? 0 : reader.GetInt64(6),
-            reader.IsDBNull(7) ? 0 : reader.GetInt64(7));
+            reader.IsDBNull(7) ? 0 : reader.GetInt64(7),
+            reader.GetInt64(8),
+            reader.GetInt64(9),
+            reader.IsDBNull(10) ? null : Convert.ToInt64(reader.GetValue(10), System.Globalization.CultureInfo.InvariantCulture) != 0);
     }
 }

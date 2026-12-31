@@ -73,6 +73,9 @@ public partial class NotificationRouteEditDialog : Window
     /// <summary>The route's signing key columns as last read (#5998). Null for a new route, a read-only seat or a failed read.</summary>
     private ViewerSigningKeyState? _signingState;
 
+    /// <summary>A key change begins here too, so a read that started before it draws nothing (#13634).</summary>
+    private readonly ReloadOrder _signingOrder = new();
+
     /// <param name="scopeInputs">The servers and tags to offer; null when they could not be read (the picker then offers All servers
     /// and the route's own scope).</param>
     /// <param name="existing">The route to edit, or null for a new one.</param>
@@ -112,6 +115,9 @@ public partial class NotificationRouteEditDialog : Window
     {
         InitializeComponent();
         _saver = new DialogSave(this, SaveButton, ValidationText);
+        MakeSigningKey = MakeSigningKeyAsync;
+        ReadSigningState = routeId => _dataService!.GetRouteSigningKeyStateAsync(routeId);
+        Closing += (_, e) => e.Cancel |= _makingKey;
         /* The form scrolls above its pinned buttons when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
@@ -237,10 +243,10 @@ public partial class NotificationRouteEditDialog : Window
             NotificationRoute.WildcardMatch => "Every alert for this scope that no more specific route of the same scope matches. Offered only with a server or a tag.",
             NotificationRoute.AnalysisAllMatch => NotificationRouteKinds.AnalysisAllChoiceDescription,
             AlertFamily.SelfMonitor => "Alerts about the monitoring tool itself: its store, collectors, jobs and certificates (Compression Job Stuck, Collection Stopped, Store Disk Pressure, Retention Held, …).",
-            AlertFamily.Reports => "Scheduled prose: the Collector Cost Digest, the Fleet Sweep Rollup, the Daily Digest (metric Analysis Singles Digest) and the Daily Health Report. Reports to read, not pages.",
-            AlertFamily.AgentJobs => "SQL Server Agent: Failed Agent Job, Long-Running Job, Agent Not Running, Agent Alert Gaps.",
-            AlertFamily.Performance => "A monitored server's health: blocking, deadlocks, CPU, long-running queries, space, availability groups, connection loss, custom rules and analysis findings, and any alert the taxonomy does not name.",
-            _ => "One alert by its exact metric_name (as shown in Alert History). Wins over the family route; a recovery (Server Restored, AG Replica Reconnected) routes as the alert it clears.",
+            AlertFamily.Reports => "Scheduled reports: the Collector Cost Digest, the Fleet Sweep Rollup, the Daily Digest (metric Analysis Singles Digest) and the Daily Health Report.",
+            AlertFamily.AgentJobs => "SQL Server Agent: Failed Agent Job, Long-Running Job, Agent Not Running, Agent Alert Gaps, Agent Alert Fired.",
+            AlertFamily.Performance => "A monitored server's health: blocking, deadlocks, CPU, long-running queries, space, availability groups, connection loss, custom rules and analysis findings, and any other alert.",
+            _ => "One alert by its exact metric name (as shown in Alert History). Wins over the family route; a recovery (Server Restored, AG Replica Reconnected) routes as the alert it clears.",
         };
     }
 
@@ -333,7 +339,8 @@ public partial class NotificationRouteEditDialog : Window
     /// previous key stops being sent: the key is never read in the clear.</summary>
     private async Task RefreshSigningKeyAsync()
     {
-        _signingState = null;
+        var load = _signingOrder.Begin();
+        ViewerSigningKeyState? state = null;
         if (_stored is null || _stored.RouteId == 0)
         {
             return;
@@ -344,7 +351,7 @@ public partial class NotificationRouteEditDialog : Window
         {
             try
             {
-                _signingState = await _dataService!.GetRouteSigningKeyStateAsync(_stored.RouteId);
+                state = await ReadSigningState(_stored.RouteId);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -352,6 +359,12 @@ public partial class NotificationRouteEditDialog : Window
             }
         }
 
+        if (!_signingOrder.IsNewest(load))
+        {
+            return;
+        }
+
+        _signingState = state;
         SigningKeyButton.Content = ViewerWebhookSigningKeys.ActionText(_signingState);
         SigningKeyButton.IsEnabled = !readOnly;
         SigningKeyRemoveButton.IsEnabled = !readOnly && _signingState is { HasKey: true };
@@ -361,9 +374,41 @@ public partial class NotificationRouteEditDialog : Window
         SigningKeyTestNoteText.Text = _signingState is { HasKey: true } ? ViewerWebhookSigningKeys.UnsignedTestText : "";
     }
 
+    /* A key is shown once, so the window stays open from the click until it is on the screen (#13503). */
+    private bool _makingKey;
+
+    /// <summary>Makes and stores the route's key, and answers it, or null when the person was told why not. Settable for tests.</summary>
+    internal Func<int, Task<string?>> MakeSigningKey { get; set; }
+
+    /// <summary>Asks before a second key is made. Settable for tests.</summary>
+    internal Func<bool> ConfirmRotation { get; set; } = () => MessageBox.Show(
+        $"Make a new key? The current key keeps signing alongside it for {WebhookSigning.RotationOverlapDays} days, so the receiver has time to switch.",
+        "Rotate signing key", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+
+    /// <summary>Reads the route's key columns. Settable for tests.</summary>
+    internal Func<int, Task<ViewerSigningKeyState?>> ReadSigningState { get; set; }
+
+    private async Task<string?> MakeSigningKeyAsync(int routeId)
+    {
+        var key = await ViewerPasswordKey.GetSealKeyAsync(_dataService!, this);
+        if (key.Notice is { } notice)
+        {
+            MessageBox.Show(notice, "Signing key", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+
+        if (key.Sealer is null)
+        {
+            MessageBox.Show(key.Refusal ?? ViewerPasswordKey.NoKeyText, "Signing key", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return null;
+        }
+
+        return await _dataService!.GenerateRouteSigningKeyAsync(routeId, key.Sealer);
+    }
+
     private async void SigningKeyButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_dataService is null || _stored is null)
+        /* Save closes the window, so a key is not made while one runs, and Save is off while the key is made. */
+        if (_dataService is null || _stored is null || !SaveButton.IsEnabled)
         {
             return;
         }
@@ -375,31 +420,27 @@ public partial class NotificationRouteEditDialog : Window
             return;
         }
 
-        if (_signingState is { HasKey: true }
-            && MessageBox.Show(
-                $"Make a new key? The current key keeps signing alongside it for {WebhookSigning.RotationOverlapDays} days, so the receiver has time to switch.",
-                "Rotate signing key", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+        if (_signingState is { HasKey: true } && !ConfirmRotation())
         {
             return;
         }
 
+        _signingOrder.Begin();
         SigningKeyButton.IsEnabled = false;
+        SigningKeyRemoveButton.IsEnabled = false;
+        SaveButton.IsEnabled = false;
+        SigningKeyStatusText.Text = "Making the key…";
+        _makingKey = true;
         try
         {
-            var key = await ViewerPasswordKey.GetSealKeyAsync(_dataService, this);
-            if (key.Notice is { } notice)
+            var made = await MakeSigningKey(_stored.RouteId);
+            if (made is null)
             {
-                MessageBox.Show(notice, "Signing key", MessageBoxButton.OK, MessageBoxImage.Information);
-            }
-
-            if (key.Sealer is null)
-            {
-                MessageBox.Show(key.Refusal ?? ViewerPasswordKey.NoKeyText, "Signing key", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
             /* Shown once, in a box to copy from. Not logged, not copied for the person, gone when the dialog closes. */
-            SigningKeyShownBox.Text = await _dataService.GenerateRouteSigningKeyAsync(_stored.RouteId, key.Sealer);
+            SigningKeyShownBox.Text = made;
             SigningKeyShownText.Text = ViewerWebhookSigningKeys.ShownOnceText;
             SigningKeyShownPanel.Visibility = Visibility.Visible;
             SigningKeyShownBox.SelectAll();
@@ -422,13 +463,16 @@ public partial class NotificationRouteEditDialog : Window
         }
         finally
         {
+            _makingKey = false;
+            SaveButton.IsEnabled = true;
             await RefreshSigningKeyAsync();
         }
     }
 
     private async void SigningKeyRemoveButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_dataService is null || _stored is null
+        /* One change of the key at a time: a removal and a new key can finish in either order. */
+        if (_dataService is null || _stored is null || !SaveButton.IsEnabled
             || MessageBox.Show(
                 "Remove the signing key and the previous key? Posts to this URL go out unsigned from the next alert, and a receiver that checks signatures will refuse them.",
                 "Remove signing key", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
@@ -436,6 +480,10 @@ public partial class NotificationRouteEditDialog : Window
             return;
         }
 
+        _signingOrder.Begin();
+        SigningKeyButton.IsEnabled = false;
+        SigningKeyRemoveButton.IsEnabled = false;
+        SaveButton.IsEnabled = false;
         try
         {
             await _dataService.RemoveRouteSigningKeyAsync(_stored.RouteId);
@@ -453,6 +501,7 @@ public partial class NotificationRouteEditDialog : Window
         }
         finally
         {
+            SaveButton.IsEnabled = true;
             await RefreshSigningKeyAsync();
         }
     }

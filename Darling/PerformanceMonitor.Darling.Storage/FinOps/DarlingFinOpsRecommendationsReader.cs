@@ -17,6 +17,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
@@ -26,7 +27,9 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// Availability Group replica role and the Always On master switch.
 /// </summary>
 public readonly record struct FinOpsEditionFacts(
-    string Edition, int MajorVersion, int CpuCount, string AgReplicaRole, bool IsHadrEnabled);
+    string Edition, int MajorVersion, int CpuCount, string AgReplicaRole, bool IsHadrEnabled,
+    int? SocketCount = null, int? CoresPerSocket = null, string? VirtualMachineType = null,
+    double? BufferPoolMb = null, double? MaxServerMemoryMb = null, bool IsDistributedAgForwarder = false);
 
 /// <summary>
 /// The SQL behind the FinOps recommendation checks. Each statement reads already-collected Postgres data; the
@@ -38,17 +41,64 @@ public static class DarlingFinOpsRecommendationsReader
     /// The server's latest collected edition / product version / logical CPU count for the license audit, plus the
     /// collected AG replica role + Always On master switch that drive the AG-aware branches. $1 server_id.
     /// </summary>
+    /// <remarks>#13736: the largest buffer pool since 7 days before the properties row (it is small after a restart), max server memory, and whether the newest distributed AG
+    /// snapshot (no more than an hour older than the newest group snapshot, or than the properties row without one) has this server as a secondary, which makes it a forwarder.</remarks>
     public const string EditionFactsSql = @"
 SELECT
-    edition,
-    product_version,
-    cpu_count,
-    ag_replica_role,
-    is_hadr_enabled
-FROM server_properties
-WHERE server_id = $1
-ORDER BY collection_time DESC
-LIMIT 1";
+    props.edition,
+    props.product_version,
+    props.cpu_count,
+    COALESCE(dag_role.ag_replica_role, ag_role.ag_replica_role, props.ag_replica_role) AS ag_replica_role,
+    props.is_hadr_enabled,
+    props.socket_count,
+    props.cores_per_socket,
+    props.virtual_machine_type,
+    mem.buffer_pool_mb,
+    max_memory.value_in_use AS max_server_memory_mb,
+    COALESCE(dag.is_forwarder, false) AS is_dag_forwarder
+FROM (
+    SELECT server_id, collection_time, edition, product_version, cpu_count, ag_replica_role, is_hadr_enabled, socket_count, cores_per_socket, virtual_machine_type
+    FROM server_properties
+    WHERE server_id = $1
+    ORDER BY collection_time DESC
+    LIMIT 1
+) AS props
+" + DarlingFinOpsInventoryReader.NewestAgRoleJoin + "\n" + DarlingFinOpsInventoryReader.DagForwarderJoin + @"
+LEFT JOIN LATERAL (
+    SELECT MAX(m.buffer_pool_mb) AS buffer_pool_mb
+    FROM v_memory_stats AS m
+    WHERE m.server_id = props.server_id
+    AND   m.collection_time >= props.collection_time - INTERVAL '7 days'
+) AS mem ON true
+LEFT JOIN LATERAL (
+    SELECT c.value_in_use
+    FROM server_config AS c
+    WHERE c.server_id = props.server_id
+    AND   c.configuration_name = 'max server memory (MB)'
+    ORDER BY c.capture_time DESC
+    LIMIT 1
+) AS max_memory ON true
+LEFT JOIN LATERAL (
+    SELECT bool_or(d.is_local AND d.role_desc = 'SECONDARY') AS is_forwarder
+    FROM dag_link_states AS d
+    WHERE d.server_id = props.server_id
+    AND   d.collection_time =
+    (
+        SELECT MAX(n.collection_time)
+        FROM dag_link_states AS n
+        WHERE n.server_id = props.server_id
+        AND   n.collection_time >= COALESCE(ag_role.taken, props.collection_time) - INTERVAL '1 hour'
+    )
+    AND   NOT EXISTS
+    (
+        SELECT 1
+        FROM collection_log AS g
+        WHERE g.server_id = props.server_id
+        AND   g.collection_time > d.collection_time
+        AND   g.collector_name = 'dag_link_states'
+        AND   " + DistributedGroupRole.EmptyRunSql + @"
+    )
+) AS dag ON true";
 
     /// <summary>7-day P95 of Total Server Memory (MB) + sample count, for the memory right-sizing checks. $1 server_id, $2 cutoff (naive UTC).</summary>
     public const string MemoryP95Sql = @"
@@ -88,13 +138,13 @@ SELECT
     SUM(delta_stall_read_ms) AS total_stall_read_ms,
     SUM(delta_writes) AS total_writes,
     SUM(delta_stall_write_ms) AS total_stall_write_ms,
-    MIN(collection_time) AS first_sample,
-    MAX(collection_time) AS last_sample,
-    COUNT(*) AS window_samples
+    MIN(collection_time) FILTER (WHERE delta_reads > 0) AS first_sample,
+    MAX(collection_time) FILTER (WHERE delta_reads > 0) AS last_sample,
+    COUNT(*) FILTER (WHERE delta_reads > 0) AS window_samples
 FROM v_file_io_stats
 WHERE server_id = $1
 AND   collection_time >= $2
-AND   delta_reads > 0
+AND   (delta_reads > 0 OR delta_writes > 0)
 GROUP BY database_name
 HAVING SUM(delta_reads) > 1000";
 
@@ -139,6 +189,22 @@ WHERE server_id = $1
 AND   capture_time = (SELECT MAX(capture_time) FROM v_database_config WHERE server_id = $1)
 ORDER BY lower(database_name), database_name";
 
+    /// <summary>
+    /// #13610: the databases created after the server's latest <c>database_config</c> capture, from the newest <c>database_protection</c> capture
+    /// after it. Both times are UTC. A row of that name in the configuration describes an earlier database. $1 server_id.
+    /// </summary>
+    public const string DatabasesCreatedSinceConfigSql = @"
+WITH config AS (
+    SELECT MAX(capture_time) AS capture_time FROM v_database_config WHERE server_id = $1
+)
+SELECT p.database_name
+FROM collect.database_protection AS p
+WHERE p.server_id = $1
+AND   p.collection_time = (
+        SELECT MAX(x.collection_time) FROM collect.database_protection AS x
+        WHERE x.server_id = $1 AND x.collection_time > (SELECT capture_time FROM config))
+AND   p.create_date > (SELECT capture_time FROM config)";
+
     /// <summary>Reads the server's latest collected edition / product-version-major / CPU count + AG role / HADR flag, or null when no server_properties row exists yet.</summary>
     public static async Task<FinOpsEditionFacts?> GetEditionFactsAsync(NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
@@ -155,13 +221,18 @@ ORDER BY lower(database_name), database_name";
         var edition = reader.IsDBNull(0) ? "" : reader.GetString(0);
         var productVersion = reader.IsDBNull(1) ? null : reader.GetString(1);
         var cpuCount = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture);
-        /* The collected AG state: ServerPropertiesCollector resolves ag_replica_role live from
-           sys.dm_hadr_availability_replica_states, and is_hadr_enabled is SERVERPROPERTY('IsHadrEnabled').
+        /* The collected AG state: the role is the newest Availability Group snapshot's, else the properties row's (#13616), and is_hadr_enabled is SERVERPROPERTY('IsHadrEnabled').
            Absent/NULL (non-AG platforms, Azure SQL DB, nothing collected yet) => the Standalone / feature-off
            fallback — exactly Lite's own behaviour where the AG DMVs are unavailable. */
         var agReplicaRole = reader.IsDBNull(3) ? "Standalone" : reader.GetString(3);
         var isHadrEnabled = !reader.IsDBNull(4) && reader.GetBoolean(4);
-        return new FinOpsEditionFacts(edition, DarlingFinOpsIndexAnalysisReader.ParseMajorVersion(productVersion), cpuCount, agReplicaRole, isHadrEnabled);
+        return new FinOpsEditionFacts(edition, DarlingFinOpsIndexAnalysisReader.ParseMajorVersion(productVersion), cpuCount, agReplicaRole, isHadrEnabled,
+            reader.IsDBNull(5) ? null : Convert.ToInt32(reader.GetValue(5), CultureInfo.InvariantCulture),
+            reader.IsDBNull(6) ? null : Convert.ToInt32(reader.GetValue(6), CultureInfo.InvariantCulture),
+            reader.IsDBNull(7) ? null : reader.GetString(7),
+            reader.IsDBNull(8) ? null : Convert.ToDouble(reader.GetValue(8), CultureInfo.InvariantCulture),
+            reader.IsDBNull(9) ? null : Convert.ToDouble(reader.GetValue(9), CultureInfo.InvariantCulture),
+            reader.GetBoolean(10));
     }
 
     /// <summary>
@@ -289,9 +360,15 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>Reads each database's state and encryption flag at the server's latest configuration capture, ordered by name; empty when nothing was captured. A NULL state reads as empty and a NULL flag as not encrypted.</summary>
-    public static async Task<List<DatabaseEncryptionFact>> GetDatabaseEncryptionFactsAsync(NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    public static async Task<List<DatabaseEncryptionFact>> GetDatabaseEncryptionFactsAsync(NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken = default) =>
+        (await ReadDatabaseEncryptionAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken)).Facts;
+
+    /// <summary>The same facts with the capture's time (UTC), which is null when there is no capture.</summary>
+    private static async Task<(List<DatabaseEncryptionFact> Facts, DateTime? CapturedAtUtc)> ReadDatabaseEncryptionAsync(
+        NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         var facts = new List<DatabaseEncryptionFact>();
+        DateTime? capturedAtUtc = null;
         await using var command = dataSource.CreateCommand(DatabaseEncryptionFactsSql);
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
@@ -303,9 +380,42 @@ ORDER BY lower(database_name), database_name";
                 reader.GetString(0),
                 reader.IsDBNull(1) ? "" : reader.GetString(1),
                 !reader.IsDBNull(2) && reader.GetBoolean(2)));
+            capturedAtUtc = reader.GetDateTime(3);
         }
 
-        return facts;
+        return (facts, capturedAtUtc);
+    }
+
+    /// <summary>The label of every check, as the failure callback names it.</summary>
+    public static readonly IReadOnlyList<string> CheckLabels =
+    [
+        "Enterprise features",
+        "CPU right-sizing",
+        "Memory right-sizing",
+        "Compression",
+        "Dormant databases",
+        "Dev/test detection",
+        "Maintenance window",
+        "VM right-sizing",
+        "Storage tier",
+        "Reserved capacity",
+    ];
+
+    /// <summary>Reads <see cref="DatabasesCreatedSinceConfigSql"/>. A database with no stored create time is not in the set.</summary>
+    public static async Task<HashSet<string>> GetDatabasesCreatedSinceConfigAsync(NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        await using var command = dataSource.CreateCommand(DatabasesCreatedSinceConfigSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            names.Add(reader.GetString(0));
+        }
+
+        return names;
     }
 
     /// <summary>
@@ -329,40 +439,63 @@ ORDER BY lower(database_name), database_name";
            read (compression) applies the same set at its own read. */
         var currentDatabases = await CurrentDatabaseScope.ReadAsync(dataSource, serverId, logger: logger, cancellationToken: cancellationToken);
 
-        /* #7705: set by rule 1 from the collected role (the edition advice's own read, #980). A secondary's load is only its work as a
-           secondary, so rules 2, 3 and 12 give it one informational row in place of the CPU and memory right-sizing rows. */
+        /* #7705: a secondary's load is only its work as a secondary, so rules 2, 3 and 12 give it one informational row in place of the CPU and
+           memory right-sizing rows. They take the roles of the utilization read, as the Utilization verdict does (#13432), and this newest
+           collected role, set by rule 1, only when that read has no row. */
         var isAgSecondary = false;
+        /* #13799: rule 7 gives no row on an edition with nothing to save. Null while unread. */
+        string? serverEdition = null;
 
         // 1. Enterprise feature / license audit (collected server_properties + database_config.is_encrypted).
         try
         {
+            DateTime? tdeReadAtUtc = null;
             var facts = await GetEditionFactsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
             if (facts is { } f)
             {
                 isAgSecondary = ProvisioningVerdict.IsSecondaryReplicaRole(f.AgReplicaRole);
+                serverEdition = f.Edition;
                 var isEnterprise = FinOpsRecommendationFigures.EditionNeedsLicensingAdvice(f.Edition);
 
                 // TDE is only the deciding factor on pre-2019 Enterprise — read the config snapshot just then.
-                var tdeDbNames = new List<string>();
+                List<string>? tdeDbNames = null;
+                List<string> notCaptured = [];
                 var tdeSecondaryOnly = false;
                 if (isEnterprise && f.MajorVersion < 15)
                 {
-                    var tdeAllNames = FinOpsRecommendationFigures.SelectTdeDatabaseNames(
-                        await GetDatabaseEncryptionFactsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken));
+                    (var encryption, tdeReadAtUtc) = await ReadDatabaseEncryptionAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+                    var hasCapture = encryption.Count > 0;
+                    /* #13610: the captured row of a database created again since is about the dropped one, encrypted or not. */
+                    var createdSince = await GetDatabasesCreatedSinceConfigAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+                    encryption.RemoveAll(row => createdSince.Contains(row.DatabaseName));
+                    var tdeAllNames = FinOpsRecommendationFigures.SelectTdeDatabaseNames(encryption);
                     /* #5558: a secondary copy's TDE is the primary's to report. When every TDE database here is a secondary copy,
                        "no Enterprise-only features" would be false and the blocker is the primary's, so the audit says nothing
                        (a secondary-role instance keeps its own edition note, which never reads this list). */
-                    tdeDbNames = AgReplicaScope.WithoutSecondaries(tdeAllNames, secondaryDatabases)
+                    var tdeHere = AgReplicaScope.WithoutSecondaries(tdeAllNames, secondaryDatabases)
                         .Where(name => !CurrentDatabaseScope.IsDropped(currentDatabases, name)).ToList();
-                    tdeSecondaryOnly = tdeAllNames.Count > 0 && tdeDbNames.Count == 0
-                        && !string.Equals(f.AgReplicaRole.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase);
+                    if (hasCapture && tdeHere.Count == 0)
+                    {
+                        notCaptured = FinOpsRecommendationFigures.DatabasesNotCaptured(currentDatabases ?? (IEnumerable<string>)createdSince, encryption,
+                            await DarlingDatabaseProtectionReader.ReadExcludedAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken));
+                    }
+
+                    tdeDbNames = hasCapture && notCaptured.Count == 0 ? tdeHere : null;
+                    tdeSecondaryOnly = tdeAllNames.Count > 0 && tdeHere.Count == 0
+                        && !isAgSecondary
+                        && tdeAllNames.Exists(name => !CurrentDatabaseScope.IsDropped(currentDatabases, name));
                 }
 
                 if (!tdeSecondaryOnly)
                     recommendations.AddRange(
                         FinOpsRecommendationFigures.EditionAudit(
-                            f.Edition, f.MajorVersion, f.CpuCount, tdeDbNames, monthlyCost, f.AgReplicaRole, f.IsHadrEnabled));
+                            f.Edition, f.MajorVersion, f.CpuCount, tdeDbNames, monthlyCost, f.AgReplicaRole, f.IsHadrEnabled,
+                            LicensedCores.For(f.CpuCount, f.SocketCount, f.CoresPerSocket, f.VirtualMachineType), notCaptured,
+                            StandardEditionFit.For(f.MajorVersion, f.CpuCount, f.SocketCount, f.CoresPerSocket, f.VirtualMachineType, f.BufferPoolMb, f.MaxServerMemoryMb),
+                            f.IsDistributedAgForwarder));
             }
+
+            FinOpsRecommendationFigures.NameTdeReadTime(recommendations, tdeReadAtUtc);
         }
         catch (Exception ex)
         {
@@ -385,6 +518,7 @@ ORDER BY lower(database_name), database_name";
         catch (Exception ex)
         {
             Debug.WriteLine($"Recommendation check failed (CPU sample span): {ex.Message}");
+            onCheckFailed?.Invoke("CPU right-sizing", ex); // with no span that check gives no advice
         }
 
         FinOpsRecommendation? computeCpuRow = null;
@@ -397,12 +531,13 @@ ORDER BY lower(database_name), database_name";
         Task<UtilizationEfficiencyDto?>? utilizationRead = null;
         Task<UtilizationEfficiencyDto?> ReadUtilizationAsync() => utilizationRead ??=
             DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+        bool SizedByItsLoad(UtilizationEfficiencyDto? util) => util is null ? !isAgSecondary : !util.IsAgSecondary && !util.ReplicaRoleChanged;
 
         // 2. CPU right-sizing (collected utilization efficiency).
         try
         {
             var util = await ReadUtilizationAsync();
-            computeCpuRow = cpu24HourWatched && !isAgSecondary ? FinOpsRecommendationFigures.CpuRightSizing(util, monthlyCost) : null;
+            computeCpuRow = cpu24HourWatched && SizedByItsLoad(util) ? FinOpsRecommendationFigures.CpuRightSizing(util, monthlyCost) : null;
             if (computeCpuRow != null)
             {
                 computeCpuTarget = FinOpsRecommendationFigures.CpuRightSizingTargetCores(util);
@@ -423,7 +558,7 @@ ORDER BY lower(database_name), database_name";
                and cannot be resized on its own. util.PhysicalMemoryMb is the database's own memory limit there
                (memory_stats, filled from committed_target_kb), not the host's, so the skip is not about a wrong
                denominator: there is nothing to resize. Managed Instance (8) and SQL Server are unchanged. */
-            if (!isAgSecondary && util != null && util.PhysicalMemoryMb > 8192
+            if (SizedByItsLoad(util) && util != null && util.PhysicalMemoryMb > 8192
                 && await GetEngineEditionAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken) != CollectorEngineCapability.AzureSqlDatabaseEngineEdition)
             {
                 var (p95Mb, sampleCount, window) = await GetMemoryP95Async(dataSource, serverId, memoryCutoff, commandTimeoutSeconds, cancellationToken);
@@ -500,7 +635,7 @@ ORDER BY lower(database_name), database_name";
                 (await GetDatabaseEncryptionFactsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken))
                     .Select(r => r.DatabaseName).Where(name => !AgReplicaScope.IsSkipped(secondaryDatabases, name)
                         && !CurrentDatabaseScope.IsDropped(currentDatabases, name)));
-            var devTestRecommendation = FinOpsRecommendationFigures.DevTest(devDbs);
+            var devTestRecommendation = FinOpsRecommendationFigures.DevTest(devDbs, serverEdition);
             if (devTestRecommendation != null)
                 recommendations.Add(devTestRecommendation);
         }
@@ -526,7 +661,11 @@ ORDER BY lower(database_name), database_name";
         try
         {
             var vmUtil = await ReadUtilizationAsync();
-            if (isAgSecondary)
+            if (vmUtil is { ReplicaRoleChanged: true })
+            {
+                recommendations.Add(FinOpsRecommendationFigures.RoleChangedSizing());
+            }
+            else if (!SizedByItsLoad(vmUtil))
             {
                 recommendations.AddRange(FinOpsRecommendationFigures.VmRightSizing(0m, "", 0, 0, 0, 0, "", monthlyCost, includeCpuRow: false, isAgSecondary: true));
             }

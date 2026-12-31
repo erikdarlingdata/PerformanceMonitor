@@ -256,7 +256,7 @@ internal static class StoreLockHolders
 /// </summary>
 public sealed class StoreLockTimeoutException : TimeoutException
 {
-    /// <summary>How many holders the text names before summarizing the rest.</summary>
+    /// <summary>How many holders the text names before summarizing the rest, unless the caller asks for more.</summary>
     private const int MaxNamedHolders = 3;
 
     public StoreLockTimeoutException(TimeSpan waited, IReadOnlyList<StoreLockHolder> holders, string requester)
@@ -277,13 +277,13 @@ public sealed class StoreLockTimeoutException : TimeoutException
     public string Requester { get; }
 
     /// <summary>"Held by A (read lock, held 41 s), B (read lock, held 3 s, then released)", or an empty string when nothing was registered.</summary>
-    public static string FormatHolders(IReadOnlyList<StoreLockHolder> holders)
+    public static string FormatHolders(IReadOnlyList<StoreLockHolder> holders, int maxNamed = MaxNamedHolders)
     {
         if (holders.Count == 0) return string.Empty;
-        var named = holders.Take(MaxNamedHolders)
+        var named = holders.Take(maxNamed)
             .Select(h => string.Create(CultureInfo.InvariantCulture,
                 $"{h.Name} ({(h.Write ? "write" : "read")} lock, held {h.Held.TotalSeconds:0.#} s{(h.StillHolds ? string.Empty : ", then released")})"));
-        var more = holders.Count > MaxNamedHolders ? $" and {holders.Count - MaxNamedHolders} more" : string.Empty;
+        var more = holders.Count > maxNamed ? $" and {holders.Count - maxNamed} more" : string.Empty;
         return "Held by " + string.Join(", ", named) + more + ".";
     }
 

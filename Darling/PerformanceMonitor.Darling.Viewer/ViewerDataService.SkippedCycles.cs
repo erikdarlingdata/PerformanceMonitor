@@ -39,7 +39,7 @@ internal static class SkippedCycleLine
         ArgumentNullException.ThrowIfNull(summary);
         if (summary.Count == 0 || summary.LastAtUtc is not { } lastAtUtc)
         {
-            return "No skipped collection slots in 24 h";
+            return "No skipped cycles in 24 h";
         }
 
         var step = summary.LastSlowestStep is null

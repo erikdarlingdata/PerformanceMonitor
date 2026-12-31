@@ -3,9 +3,14 @@
                     xmlns:ui="clr-namespace:PerformanceMonitor.Ui">
     <!--
         #8144: the text styles both apps share, so a title is the same size in Lite and in the Viewer. ThemeManager.Apply merges
-        this dictionary after the color theme, so a theme switch keeps it. It holds no colors of its own: every brush is looked up
-        by key at run time and so follows the active theme. Body text stays at 12. Spacing is 4, 8, 12 and 16.
+        this dictionary after the color theme, so a theme switch keeps it. Every brush is looked up by key at run time
+        and so follows the active theme. Body text stays at 12. Spacing is 4, 8, 12 and 16.
     -->
+
+    <!-- Every link in both apps. AccentBrush is a button fill: as text it is too pale on the light themes. -->
+    <Style TargetType="Hyperlink">
+        <Setter Property="Foreground" Value="{DynamicResource InfoTextBrush}"/>
+    </Style>
 
     <!-- The title of a page or a tab. -->
     <Style x:Key="PageTitleText" TargetType="TextBlock">
@@ -34,17 +39,71 @@
         <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
     </Style>
 
+    <!-- #13319: a text in a grid's template column. It sets no color, so it takes the cell's own, which each app's cell style keeps
+         readable on a selected row. Without a style it takes the color of the themes' TextBlock style, which cannot be read there. -->
+    <Style x:Key="CellTemplateText" TargetType="TextBlock"/>
+
+    <!-- A muted note in a cell template. A selected row shows it in the cell's own color, because muted text cannot be read on the selection. -->
+    <Style x:Key="MutedCellTemplateText" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource ForegroundMutedBrush}"/>
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridCell}, FallbackValue=False}" Value="True">
+                <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=DataGridCell}}"/>
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
+    <!-- A grid cell colored by its heat. Tag holds the heat's brush. A selected row shows the plain selection, on which the number can be read. -->
+    <Style x:Key="HeatCell" TargetType="Border">
+        <Setter Property="Background" Value="{Binding Tag, RelativeSource={RelativeSource Self}}"/>
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridCell}, FallbackValue=False}" Value="True">
+                <Setter Property="Background" Value="Transparent"/>
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
     <!-- #10512: a wrapped grid cell that holds SQL text, a script or a message. It shows at most five whole lines and ends the text
          with an ellipsis where it is cut. A fixed line height (BlockLineHeight) at a fixed font size makes MaxHeight exactly five
          lines, so no sixth line is ever half drawn. The font size has no setting, so 16 px stays one line of 12 px text. -->
     <Style x:Key="WrappedCellText" TargetType="TextBlock">
-        <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
         <Setter Property="FontSize" Value="12"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
         <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
         <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
         <Setter Property="LineHeight" Value="16"/>
         <Setter Property="MaxHeight" Value="80"/>
+    </Style>
+
+    <!-- #13312: a change in a comparison grid. Tag holds its ComparisonDeltaState. A change inside the thresholds sets no color, so it
+         takes the cell's own. DataGridCellTrimming gives every change of a selected row the cell's own color. -->
+    <Style x:Key="ComparisonDeltaCell" TargetType="TextBlock">
+        <Setter Property="HorizontalAlignment" Value="Right"/>
+        <Setter Property="Padding" Value="0,0,5,0"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Style.Triggers>
+            <Trigger Property="Tag" Value="{x:Static ui:ComparisonDeltaState.Worse}">
+                <Setter Property="Foreground" Value="{DynamicResource ComparisonWorseBrush}"/>
+            </Trigger>
+            <Trigger Property="Tag" Value="{x:Static ui:ComparisonDeltaState.Better}">
+                <Setter Property="Foreground" Value="{DynamicResource ComparisonBetterBrush}"/>
+            </Trigger>
+            <Trigger Property="Tag" Value="{x:Static ui:ComparisonDeltaState.None}">
+                <Setter Property="Foreground" Value="{DynamicResource ForegroundMutedBrush}"/>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+    <Style x:Key="ExecutionDeltaCell" TargetType="TextBlock" BasedOn="{StaticResource ComparisonDeltaCell}">
+        <Setter Property="Tag" Value="{Binding ExecutionDeltaState}"/>
+    </Style>
+    <Style x:Key="DurationDeltaCell" TargetType="TextBlock" BasedOn="{StaticResource ComparisonDeltaCell}">
+        <Setter Property="Tag" Value="{Binding DurationDeltaState}"/>
+    </Style>
+    <Style x:Key="CpuDeltaCell" TargetType="TextBlock" BasedOn="{StaticResource ComparisonDeltaCell}">
+        <Setter Property="Tag" Value="{Binding CpuDeltaState}"/>
+    </Style>
+    <Style x:Key="ReadsDeltaCell" TargetType="TextBlock" BasedOn="{StaticResource ComparisonDeltaCell}">
+        <Setter Property="Tag" Value="{Binding ReadsDeltaState}"/>
     </Style>
 
     <!-- The one centered sentence a surface shows when it has nothing to draw. Collapsed until the host turns it on. -->

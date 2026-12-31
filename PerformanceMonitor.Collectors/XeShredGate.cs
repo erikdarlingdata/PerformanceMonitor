@@ -102,12 +102,16 @@ AND ABS(DATEDIFF_BIG(MILLISECOND, @last_created, @ring_created)) <= 1000";
     /// stores a ring position says so with <see cref="RingBufferLossAccounting.UnknownMeasurement"/> instead.</summary>
     public const string SessionRestartedMeasurement = "xe_session_restarted";
 
-    /// <summary>Stages <see cref="SessionRestartedMeasurement"/> when the stored create time and <paramref name="created"/> are both known and differ.</summary>
+    /// <summary>True when the stored create time and <paramref name="created"/> are both known and differ by more than the tolerance.</summary>
+    public static bool Restarted(CollectorContext context, DateTime? created) =>
+        created is { } current
+        && ReadOwnCreated(context.State, context.CurrentDatabaseName) is { } prior
+        && (current - prior).Duration() > RingBufferLoss.RestartTolerance;
+
+    /// <summary>Stages <see cref="SessionRestartedMeasurement"/> when the session <see cref="Restarted"/>.</summary>
     public static void StageRestart(CollectorContext context, DateTime? created)
     {
-        if (created is { } current
-            && ReadOwnCreated(context.State, context.CurrentDatabaseName) is { } prior
-            && (current - prior).Duration() > RingBufferLoss.RestartTolerance)
+        if (Restarted(context, created))
         {
             context.StagedItemMeasurements.Measure(SessionRestartedMeasurement, 1);
         }

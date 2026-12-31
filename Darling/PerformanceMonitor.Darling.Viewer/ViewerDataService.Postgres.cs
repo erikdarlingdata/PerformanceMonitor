@@ -121,8 +121,8 @@ public sealed partial class ViewerDataService
         public long RowsCollected { get; init; }
         public string Explanation { get; init; } = "";
 
-        /// <summary>Drives the grid's row highlight: true for a collector this engine can never run, which
-        /// is a fact to read rather than a fault to chase.</summary>
+        /// <summary>Drives the grid's row highlight: true for a collector this server does not run (its engine,
+        /// its version or a missing address), which is a fact to read rather than a fault to chase.</summary>
         public bool IsPermanentGap { get; init; }
 
         /// <summary>Drives the grid's row highlight for a collector that IS supposed to run and is not.</summary>
@@ -144,7 +144,7 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// #12296: the sentence for a collector that runs only on an Aurora or RDS endpoint, on a stock-kind server with no run of it on record.
     /// The engine gate cannot tell self-hosted from RDS, so the collector's own run record decides, as for the MCP reads.
-    /// <paramref name="rdsEndpointRan"/> is the collectors with a run in the two days before the window end
+    /// <paramref name="rdsEndpointRan"/> is the collectors with a run on record
     /// (<see cref="GetPostgresRdsEndpointRunsAsync"/>), and null when not read, which makes no claim.
     /// </summary>
     internal static string? RdsEndpointGap(DarlingServer server, string collectorName, IReadOnlyCollection<string>? rdsEndpointRan) =>
@@ -152,11 +152,11 @@ public sealed partial class ViewerDataService
             ? null
             : CollectorEngineCapability.RdsEndpointGapMessage(server.DisplayName, server.EngineKind, collectorName, rdsEndpointRan.Contains(collectorName));
 
-    /// <summary>The collectors that run only on an Aurora or RDS endpoint and have a run for this server in the two days before <paramref name="endUtc"/> (#12296).</summary>
-    public async Task<HashSet<string>> GetPostgresRdsEndpointRunsAsync(
-        int serverId, string? engineKind, DateTime endUtc, CancellationToken cancellationToken = default)
+    /// <summary>The collectors that run only on an Aurora or RDS endpoint and have a run on record for this server, each with its newest run (#12296, #13526).</summary>
+    public async Task<Dictionary<string, DateTime>> GetPostgresRdsEndpointRunsAsync(
+        int serverId, string? engineKind, CancellationToken cancellationToken = default)
     {
-        var ran = new HashSet<string>(StringComparer.Ordinal);
+        var ran = new Dictionary<string, DateTime>(StringComparer.Ordinal);
         if (!MonitoredEngineKind.IsPostgres(engineKind))
         {
             return ran;
@@ -165,13 +165,25 @@ public sealed partial class ViewerDataService
         var names = CollectorCatalog.All
             .Where(d => CollectorEngineCapability.NeedsAwsRdsEndpoint(d, engineKind))
             .Select(d => d.Name)
-            .ToList();
-        foreach (var fact in await GetPostgresCollectorLogFactsAsync(serverId, endUtc - CollectorEngineCapability.RdsEndpointRunLookback, endUtc, names, cancellationToken))
+            .ToArray();
+        await using var command = _dataSource.CreateCommand("""
+            SELECT c.name, newest.collection_time
+            FROM unnest($2::text[]) AS c(name)
+            CROSS JOIN LATERAL (
+                SELECT l.collection_time
+                FROM collect.collection_log AS l
+                WHERE l.server_id = $1 AND l.collector_name = c.name
+                ORDER BY l.collection_time DESC
+                LIMIT 1
+            ) AS newest
+            """);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = names });
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        while (await reader.ReadAsync(cancellationToken))
         {
-            if (fact.Runs > 0)
-            {
-                ran.Add(fact.CollectorName);
-            }
+            ran[reader.GetString(0)] = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
         }
 
         return ran;
@@ -183,7 +195,9 @@ public sealed partial class ViewerDataService
         IReadOnlyList<PostgresCollectorLogFacts> logFacts,
         IReadOnlyCollection<string>? extensionsNotOffered = null,
         bool? postgresIsInRecovery = null,
-        IReadOnlyCollection<string>? rdsEndpointRan = null)
+        IReadOnlyCollection<string>? rdsEndpointRan = null,
+        CollectorAddresses? addresses = null,
+        IReadOnlyDictionary<string, DateTime>? stoppedAt = null)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(postgresCollectors);
@@ -196,12 +210,15 @@ public sealed partial class ViewerDataService
         {
             /* #12033: the stored role gates a read replica's writer-only collectors, which run on no replica and so write no log row. The
                PostgreSQL major is judged by PostgresVersionGap below, so a version gap keeps its own status. */
-            var engineGap = CollectorEngineCapability.NotCollectedMessage(
+            var engineGap = GooglePostgresCloudGap.Message(server.DisplayName, server.EngineKind, definition.Name)
+                ?? (server.IsHorizonDb ? CollectorEngineCapability.HorizonDbServerLogGapMessage(server.DisplayName, definition.Name) : null)
+                ?? CollectorEngineCapability.NotCollectedMessage(
                 server.DisplayName, server.EngineEdition, server.EngineKind, definition.Name, server.AwsRdsKind, extensionsNotOffered,
                 postgresIsInRecovery: postgresIsInRecovery)
                 ?? RdsEndpointGap(server, definition.Name, rdsEndpointRan);
             /* #8918: a PostgreSQL 15 target has no pg_stat_io, so pg_io_stats never runs there. That is a gap, not a collector that should have run. */
-            var gap = engineGap ?? PostgresVersionGap(server, definition.Name);
+            var versionGap = engineGap is null ? PostgresVersionGap(server, definition.Name) : null;
+            var gap = engineGap ?? versionGap ?? CollectorAddresses.MissingMessage(server.DisplayName, server.EngineKind, definition.Name, addresses);
 
             byName.TryGetValue(definition.Name, out var facts);
 
@@ -209,7 +226,12 @@ public sealed partial class ViewerDataService
             var isFault = false;
             if (gap is not null)
             {
-                status = engineGap is not null ? "Not collected on this engine" : "Not collected on this version";
+                status = engineGap is not null ? "Not collected on this engine" : versionGap is not null ? "Not collected on this version" : "No address set";
+            }
+            else if (stoppedAt?.ContainsKey(definition.Name) == true)
+            {
+                status = "Stopped";
+                isFault = true;
             }
             else if (facts is null)
             {
@@ -228,15 +250,16 @@ public sealed partial class ViewerDataService
                 status = "Collecting";
             }
 
+            var lastRunAt = facts?.LastRunAt ?? (gap is null && stoppedAt is not null && stoppedAt.TryGetValue(definition.Name, out var stopped) ? stopped : null);
             rows.Add(new PostgresCollectorHealthRow
             {
                 Collector = definition.Name,
                 StoreTable = definition.TargetTable,
                 Status = status,
-                LastRun = facts?.LastRunAt is { } at
+                LastRun = lastRunAt is { } at
                     ? ViewerTimeHelper.FormatForDisplay(at, "yyyy-MM-dd HH:mm")
                     : "",
-                LastRunUtc = facts?.LastRunAt,
+                LastRunUtc = lastRunAt,
                 Runs = facts?.Runs ?? 0,
                 FailedRuns = facts?.FailedRuns ?? 0,
                 RowsCollected = facts?.RowsCollected ?? 0,
@@ -319,6 +342,17 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 50, CancellationToken cancellationToken = default) =>
         DarlingPgWaitReader.GetPgWaitStatsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
+    /// <summary>What the settings history says of <c>track_io_timing</c> over the I/O grid's window (#13527).</summary>
+    public async Task<DarlingPgIoTiming.Summary> GetPgIoTimingAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        (await ReadPgIoTimingAsync(serverId, startUtc, endUtc, cancellationToken)).Over(startUtc, endUtc);
+
+    /// <summary>The settings history of the I/O grid and of its trend. A failed read shows as not known and never costs the rows (#13660).</summary>
+    private Task<DarlingPgIoTiming> ReadPgIoTimingAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken) =>
+        DarlingPgIoTiming.ReadOrUnreadAsync(_dataSource, serverId, startUtc, endUtc,
+            e => ViewerLogger.Warn("ViewerDataService", $"PostgreSQL I/O: the track_io_timing history could not be read in full, so the missing part is shown as not known | {e.GetType().Name}: {e.Message}"),
+            cancellationToken.CanBeCanceled ? cancellationToken : ViewerReadScope.Current);
+
     /// <summary>I/O tab — <c>pg_stat_io</c> per backend type / object / context, differenced over the window.</summary>
     public Task<List<DarlingPgIoReader.PgIoRow>> GetPgIoAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 100, CancellationToken cancellationToken = default) =>
@@ -339,6 +373,11 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 50, CancellationToken cancellationToken = default) =>
         DarlingPgBlockingReader.GetPgBlockingChainsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
+    /// <summary>Timeline tab: each blocking root once, at its worst sample, so a long chain takes one place of the limit (#13528).</summary>
+    public Task<List<DarlingPgBlockingReader.PgBlockingChainRow>> GetPgTimelineBlockingRootsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
+        DarlingPgBlockingReader.GetPgBlockingChainsDedupedByRootAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+
     /// <summary>Activity tab, panel 3 — lock cycles, which have no root and so appear on no chain.</summary>
     public Task<List<DarlingPgBlockingReader.PgBlockingCycleRow>> GetPgBlockingCyclesAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 50, CancellationToken cancellationToken = default) =>
@@ -352,11 +391,16 @@ public sealed partial class ViewerDataService
     /// <summary>#12055: the top-queries rows, and the sampler read behind their Top Waits (null when it was not made), which also says whether Performance Insights holds the window's waits.</summary>
     public sealed record PgTopQueriesRead(List<DarlingPgStatementReader.PgStatementRow> Rows, DarlingPgWaitSamplingReader.StatementWaitsRead? Waits);
 
-    /// <summary>Activity tab, panel 4 — top statement shapes by total execution time.</summary>
+    /// <summary>The two reads of <see cref="GetPgTopQueriesAsync"/> as the slow-load line names them (#13854).</summary>
+    internal const string PgTopQueriesPhase = "PostgreSQL top queries read";
+    internal const string PgTopQueriesWaitsPhase = "PostgreSQL top queries waits read";
+
+    /// <summary>Activity tab, panel 4 — top statement shapes by total execution time. <paramref name="timer"/> times the statements and their waits apart.</summary>
     public async Task<PgTopQueriesRead> GetPgTopQueriesAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, bool withWaits = true, CancellationToken cancellationToken = default)
+        int serverId, DateTime startUtc, DateTime endUtc, bool withWaits = true, ViewerLoadTimer? timer = null, CancellationToken cancellationToken = default)
     {
-        var rows = await DarlingPgStatementReader.GetPgTopQueriesAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var statementsTask = DarlingPgStatementReader.GetPgTopQueriesAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var rows = await (timer?.Track(PgTopQueriesPhase, statementsTask) ?? statementsTask);
         /* A caller whose grid is hidden (the "By statement" view shows the grouped grid instead) skips the waits read: its rows keep no waits, which the cell words as the dash. */
         if (rows.Count == 0 || !withWaits)
         {
@@ -365,8 +409,9 @@ public sealed partial class ViewerDataService
 
         /* #12201: the grid's Top Waits column reads the statements' sampled waits through the read the get_pg_top_queries tool uses (#12055), so the two cannot disagree.
            A failed read marks every row unreadable and the statements still return. */
-        var waits = await DarlingPgWaitSamplingReader.ReadStatementWaitsAsync(
+        var waitsTask = DarlingPgWaitSamplingReader.ReadStatementWaitsAsync(
             _dataSource, serverId, startUtc, endUtc, rows.Select(r => r.QueryId).Distinct().ToList(), logger: null, cancellationToken);
+        var waits = await (timer?.Track(PgTopQueriesWaitsPhase, waitsTask) ?? waitsTask);
         return new PgTopQueriesRead(rows.Select(r => r with { TopWaits = waits.For(r.QueryId) }).ToList(), waits);
     }
 
@@ -480,6 +525,20 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgWriteStatsReader.GetPgWriteStatsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
 
+    /// <summary>I/O tab, the SLRU caches (#13379): the rows and the status word get_pg_write_stats gives them. A major with no pg_stat_slru is not read.</summary>
+    public async Task<(string Status, List<DarlingPgWriteStatsReader.PgSlruRow> Rows)> GetPgSlruAsync(
+        int serverId, int? postgresMajor, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        if (PgSlruText.NotCollected(postgresMajor))
+        {
+            return (PgSlruText.NotCollectedStatus, []);
+        }
+
+        var rows = await DarlingPgWriteStatsReader.GetPgSlruAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var ran = await DarlingPgWriteStatsReader.GetPgSlruCollectorRanAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        return (DarlingPgWriteStatsReader.SlruStatus(rows, ran), rows);
+    }
+
     /// <summary>Overview tab - the server's own configuration from pg_settings (#2658), non-default first.
     /// Anchored on the newest snapshot rather than the toolbar window, deliberately: a configuration is the
     /// state NOW, and an hours filter would return nothing for a server whose hourly collector last ran just
@@ -500,6 +559,28 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, int limit = PgConfigChangesRowCap,
         CancellationToken cancellationToken = default) =>
         DarlingPgServerConfigReader.GetConfigChangesAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+
+    /// <summary>The newest-first row cap of the Overview tab's Schema Changes grid (#12809).</summary>
+    public const int PgSchemaChangesRowCap = 100;
+
+    /// <summary>Overview tab: the schema changes seen in the window (#12809), newest first, from the same read as
+    /// <c>get_schema_changes</c> on a PostgreSQL target.</summary>
+    public Task<List<DarlingPgSchemaChangesReader.PgSchemaChangeRow>> GetPgSchemaChangesAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, int limit = PgSchemaChangesRowCap, CancellationToken cancellationToken = default) =>
+        DarlingPgSchemaChangesReader.GetChangesAsync(_dataSource, serverId, startUtc, endUtc, null, null, null, limit, 0, cancellationToken);
+
+    /// <summary>Whether a schema pass has read this server, and since when (#12809).</summary>
+    public Task<DarlingPgSchemaChangesReader.PgSchemaCoverage> GetPgSchemaChangesCoverageAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgSchemaChangesReader.GetCoverageAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
+
+    /// <summary>Overview tab: the current security checks (#12816), the same read as <c>get_pg_security_checks</c>.</summary>
+    public Task<IReadOnlyList<DarlingPgSecurityChecksReader.PgSecurityCheckRow>> GetPgSecurityChecksAsync(int serverId, CancellationToken cancellationToken = default) =>
+        DarlingPgSecurityChecksReader.GetLatestAsync(_dataSource, serverId, cancellationToken);
+
+    /// <summary>The databases the newest security check run did not read (#12816).</summary>
+    public Task<IReadOnlyList<string>> GetPgSecurityNotReadAsync(int serverId, CancellationToken cancellationToken = default) =>
+        DarlingPgSecurityChecksReader.GetNotReadDatabasesAsync(_dataSource, serverId, cancellationToken);
 
     /// <summary>Overview tab: the logging-settings audit (#6387), the newest <c>pg_server_config</c> snapshot judged through the SAME read and judgment
     /// <c>get_pg_logging_audit</c> uses (<see cref="DarlingPgLoggingAuditReader.GetNewestSnapshotAsync"/>, <see cref="DarlingPgLoggingAudit.Audit"/>).
@@ -527,6 +608,8 @@ LIMIT 1";
         /// <summary>The UTC instant <see cref="Time"/> is formatted from. The column sorts by it, not by that text.</summary>
         public DateTime SampleTimeUtc { get; init; }
         public required double CpuPercent { get; init; }
+        /// <summary>Percent of memory in use, from Azure Monitor. Null on Aurora and RDS.</summary>
+        public double? MemoryPercent { get; init; }
     }
 
     public async Task<List<PgCpuUtilizationRow>> GetPgCpuUtilizationHistoryAsync(
@@ -542,6 +625,7 @@ LIMIT 1";
                 Time = ViewerTimeHelper.FormatForDisplay(s.SampleTimeUtc, "yyyy-MM-dd HH:mm"),
                 SampleTimeUtc = s.SampleTimeUtc,
                 CpuPercent = s.CpuPercent,
+                MemoryPercent = s.MemoryPercent,
             })
             .ToList();
     }
@@ -557,12 +641,15 @@ LIMIT 1";
         public double? CpuBusyPercent { get; init; }
         public double? MemoryUsedPercent { get; init; }
         public long? MemoryUsedBytes { get; init; }
+        public string MemoryUsed => MemoryUsedBytes is { } bytes ? PgDisplay.Bytes(bytes) : "";
         public long? MemoryTotalBytes { get; init; }
+        public string MemoryTotal => MemoryTotalBytes is { } bytes ? PgDisplay.Bytes(bytes) : "";
         public double? Load1M { get; init; }
         public double? Load5M { get; init; }
         public double? Load15M { get; init; }
         public string? DataDirMount { get; init; }
         public long? DataDirFreeBytes { get; init; }
+        public string DataDirFree => DataDirFreeBytes is { } bytes ? PgDisplay.Bytes(bytes) : "";
         public double? DataDirFreePercent { get; init; }
     }
 
@@ -606,6 +693,12 @@ LIMIT 1";
                 ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken)
             : Task.FromResult<DateTime?>(null);
 
+    /// <summary>#13345: where the cloud events of a window start (<see cref="CloudEventsFirstLook.DataStartAsync"/>).</summary>
+    public Task<DateTime?> GetCloudEventsDataStartAsync(
+        int serverId, bool isSqlServer, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        CloudEventsFirstLook.DataStartAsync(_dataSource, serverId, isSqlServer, startUtc, endUtc,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+
     /// <summary>#12948: whether <paramref name="collectorName"/> watched the range, so an empty panel can say what was watched.</summary>
     internal Task<WatchVerdict> JudgePgWatchedAsync(string collectorName, int serverId, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime) =>
         CollectorWatchReader.JudgeAsync(_dataSource, serverId, null, collectorName, startUtc, endUtc, formatTime,
@@ -625,9 +718,17 @@ LIMIT 1";
     /// stated on the note beside the window's distinct count so a full grid is not read as the window.</summary>
     public Task<DarlingPgLogEventReader.PgLogEventsPage> GetPgLogEventsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit = PgLogEventsRowCap,
+        string? family = null, PgLogFilters filters = default,
         CancellationToken cancellationToken = default) =>
         DarlingPgLogEventReader.GetEventsAsync(
-            _dataSource, serverId, startUtc, endUtc, family: null, minSeverityRank: 0, limit, cancellationToken);
+            _dataSource, serverId, startUtc, endUtc, family, minSeverityRank: 0, limit, filters, cancellationToken);
+
+    /// <summary>Activity tab: the Log Summary grid above the log events (#12817), the same top lists <c>get_pg_log_summary</c>
+    /// reads, unfiltered.</summary>
+    public Task<DarlingPgLogSummaryReader.Summary> GetPgLogSummaryAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgLogSummaryReader.GetSummaryAsync(
+            _dataSource, serverId, startUtc, endUtc, family: null, default, PgLogSummaryRows.GroupRows, cancellationToken);
 
     /// <summary>Overview tab - which extensions this target has, could have, or cannot have (#2545). Latest
     /// state per extension rather than the history: installing one is a rare deliberate act, so the window
@@ -714,38 +815,56 @@ LIMIT 1";
             CreatePgQueryDetailGate(server, startUtc, endUtc), null, cancellationToken);
     }
 
-    /// <summary>Which instrument is feeding this server's sampled waits (#3604) — the collector's own recorded
-    /// arm, so the panel note can say whether the grid is the extension's 10 ms profile or the service's
-    /// one-second floor. Null when no cycle has recorded one.</summary>
-    public Task<DarlingPgWaitSamplingReader.WaitInstrumentState?> GetPgWaitInstrumentAsync(
-        int serverId, CancellationToken cancellationToken = default) =>
-        DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(_dataSource, serverId, cancellationToken);
-
-    /// <summary>
-    /// #8913: the optional extensions this server's newest census shows as absent, the fact that turns an Aurora server's kernel and
-    /// predicate collectors into an engine limit. Null when the census says none, and when the read fails (no claim).
-    /// </summary>
-    public async Task<IReadOnlyCollection<string>?> GetExtensionsNotOfferedAsync(int serverId, CancellationToken cancellationToken = default)
-    {
-        var byServer = await ExtensionsNotOffered.ReadAsync(_dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
-        return byServer.TryGetValue(serverId, out var names) ? names : null;
-    }
-
-    /// <summary>The stored PostgreSQL role (<c>servers.is_in_recovery</c>, V366, #12027) of one server: true on a read replica. Null for a server no connect has reported a role for, a missing row, and a failed read, none of which makes a claim.</summary>
-    public async Task<bool?> GetPostgresIsInRecoveryAsync(int serverId, CancellationToken cancellationToken = default)
+    /// <summary>Which instrument wrote the range's sampled waits (#3604, #13454), or the collector's own recorded
+    /// arm when the range holds none, so the panel note can say whether the grid is the extension's 10 ms profile or the service's
+    /// one-second floor. Null when no cycle has recorded one, and when the read fails: the note goes without it, the waits still draw.</summary>
+    public async Task<DarlingPgWaitSamplingReader.WaitInstrumentState?> GetPgWaitInstrumentAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
         try
         {
-            await using var command = _dataSource.CreateCommand("SELECT is_in_recovery FROM servers WHERE server_id = $1");
+            return await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("PostgreSQL waits", $"Wait instrument read failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// #8913: the optional extensions this server's newest census shows as absent, the fact that turns an Aurora server's kernel and
+    /// predicate collectors into an engine limit. Null when the census says none. A failed read throws, so the caller keeps what it knew (#13660).
+    /// </summary>
+    public async Task<IReadOnlyCollection<string>?> GetExtensionsNotOfferedAsync(int serverId, CancellationToken cancellationToken = default)
+    {
+        var byServer = await ExtensionsNotOffered.ReadAsync(
+            _dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken, throwOnFailure: true);
+        return byServer.TryGetValue(serverId, out var names) ? names : null;
+    }
+
+    /// <summary>The stored PostgreSQL role (<c>servers.is_in_recovery</c>, V366, #12027) and addresses (#12875) of one server. The role is true on a read replica, and null for a server no connect has reported a role for. A missing row and a failed read answer null for both, which makes no claim.</summary>
+    public async Task<(bool? IsInRecovery, CollectorAddresses? Addresses)> GetPostgresGateFactsAsync(int serverId, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await using var command = _dataSource.CreateCommand(
+                $"SELECT s.is_in_recovery, {CollectorAddresses.Columns} FROM servers AS s LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id WHERE s.server_id = $1");
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-            return await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0) ? reader.GetBoolean(0) : null;
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return (null, null);
+            }
+
+            bool? inRecovery = reader.IsDBNull(0) ? null : reader.GetBoolean(0);
+            return (inRecovery, CollectorAddresses.Read(reader, 1));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ViewerLogger.Warn("Collection Health", $"PostgreSQL role read failed: {ex.Message}");
-            return null;
+            return (null, null);
         }
     }
 
@@ -769,18 +888,23 @@ LIMIT 1";
     /// serves. The page carries the window's count under the same limit so the note can say how many were left out.
     /// </summary>
     public Task<DarlingPgInstanceEventsReader.PgInstanceEventsPage> GetPgInstanceEventsAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
-        DarlingPgInstanceEventsReader.GetEventsAsync(_dataSource, serverId, startUtc, endUtc, null, limit, cancellationToken: cancellationToken);
+        int serverId, DateTime startUtc, DateTime endUtc, int limit, bool isSqlServer = false, CancellationToken cancellationToken = default) =>
+        DarlingPgInstanceEventsReader.GetEventsAsync(_dataSource, serverId, startUtc, endUtc, null, limit, isSqlServer: isSqlServer, cancellationToken: cancellationToken);
 
     /// <summary>The newest CloudWatch datapoint of each instance signal in the window (#12056), the <c>instance_signals</c> of <c>get_pg_instance_events</c>.</summary>
     public Task<IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceSignalRow>> GetPgInstanceSignalsAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
-        DarlingPgInstanceEventsReader.GetSignalsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        int serverId, DateTime startUtc, DateTime endUtc, bool isSqlServer = false, CancellationToken cancellationToken = default) =>
+        DarlingPgInstanceEventsReader.GetSignalsAsync(_dataSource, serverId, startUtc, endUtc, isSqlServer: isSqlServer, cancellationToken: cancellationToken);
 
     /// <summary>The newest cluster snapshot in the window (#12056), its members and queued maintenance, or null when none was stored in it.</summary>
     public Task<DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot?> GetPgInstanceClusterAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
-        DarlingPgInstanceEventsReader.GetClusterAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        int serverId, DateTime startUtc, DateTime endUtc, bool isSqlServer = false, CancellationToken cancellationToken = default) =>
+        DarlingPgInstanceEventsReader.GetClusterAsync(_dataSource, serverId, startUtc, endUtc, isSqlServer: isSqlServer, cancellationToken: cancellationToken);
+
+    /// <summary>How the run that stored a cluster snapshot ended (#13143), or null when no run is logged for it.</summary>
+    public Task<DarlingPgInstanceEventsReader.PgInstanceClusterRun?> GetPgInstanceClusterRunAsync(
+        int serverId, DateTime snapshotUtc, bool isSqlServer = false, CancellationToken cancellationToken = default) =>
+        DarlingPgInstanceEventsReader.GetClusterRunAsync(_dataSource, serverId, snapshotUtc, isSqlServer: isSqlServer, cancellationToken: cancellationToken);
 
     /// <summary>
     /// Which columns are filtered on and how badly the planner estimated them (#2603). Newest per
@@ -808,15 +932,86 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgCronJobReader.ReadJobsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
 
+    /// <summary>#13217: whether the newest pg_cron run in the window recorded that jobs of other logins may be hidden.</summary>
+    public Task<bool> GetPgCronJobsHiddenAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgCronJobReader.ReadJobsHiddenAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+
     /// <summary>The findings of the newest stored <c>pg_index_gaps</c> capture in the window (#12137): duplicate and overlapping indexes with their scan counts, and foreign keys with no supporting index. The same read <c>get_pg_index_gaps</c> serves.</summary>
     public Task<List<DarlingPgIndexGapsReader.PgIndexGapRow>> GetPgIndexGapsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgIndexGapsReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, null, cancellationToken);
 
+    /// <summary>The sentence that says where to run an index statement when the server is a read replica, else null.</summary>
+    public Task<string?> GetPgIndexReplicaNoteAsync(int serverId, CancellationToken cancellationToken = default) =>
+        DarlingPgIndexGapsReader.ReadReplicaNoteAsync(_dataSource, serverId, cancellationToken);
+
     /// <summary>The newest stored state of each logical replication subscription in the window, with its apply and sync errors across it (#12101), the same read <c>get_pg_subscriptions</c> serves.</summary>
     public Task<List<DarlingPgSubscriptionReader.PgSubscriptionRow>> GetPgSubscriptionsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgSubscriptionReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
+
+    /// <summary>What the Patroni panel shows (#12875).</summary>
+    public sealed record PgPatroniPanelRead(
+        DarlingPgPatroniReader.PgPatroniSnapshot? Snapshot, DarlingPgPatroniReader.PgPatroniRun? Run,
+        IReadOnlyList<DarlingPgPatroniReader.PgPatroniHistoryRow> History, DarlingPgPatroniReader.PgPatroniRun? HistoryRun,
+        bool HistoryTruncated, bool RunRead = true, bool HistoryRunRead = true, bool HistoryRead = true);
+
+    private const int PatroniPromotionsShown = 20;
+
+    /// <summary>The newest Patroni snapshot at or before <paramref name="endUtc"/>, the timeline history and the newest run of each collector (#12875), or null for a server with no Patroni address.</summary>
+    public async Task<PgPatroniPanelRead?> GetPgPatroniAsync(
+        int serverId, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        if (!await DarlingPgPatroniReader.HasAddressAsync(_dataSource, serverId, cancellationToken))
+        {
+            return null;
+        }
+
+        var snapshot = DarlingPgPatroniReader.GetSnapshotAsync(_dataSource, serverId, endUtc, cancellationToken);
+        var token = ViewerReadScope.Effective(cancellationToken);
+        var run = DarlingPgPatroniReader.NewestRunOrUnreadAsync(
+            _dataSource, serverId, DarlingPgPatroniReader.ClusterCollector, endUtc, e => LogUnreadRun("Patroni", e), token);
+        var historyRun = DarlingPgPatroniReader.NewestRunOrUnreadAsync(
+            _dataSource, serverId, DarlingPgPatroniReader.HistoryCollector, endUtc, e => LogUnreadRun("Patroni history", e), token);
+        var history = DarlingPgPatroniReader.HistoryOrUnreadAsync(_dataSource, serverId, PatroniPromotionsShown + 1, endUtc,
+            e => ViewerLogger.Warn("ViewerDataService", $"Patroni: the promotion history could not be read | {e.GetType().Name}: {e.Message}"), token);
+        await Task.WhenAll(snapshot, run, history, historyRun);
+        var (historyRead, rows) = await history;
+        var (promotions, truncated) = McpHelpers.BoundPage(rows, PatroniPromotionsShown);
+        var (runRead, newestRun) = await run;
+        var (historyRunRead, newestHistoryRun) = await historyRun;
+        return new PgPatroniPanelRead(await snapshot, newestRun, promotions, newestHistoryRun, truncated, runRead, historyRunRead, historyRead);
+    }
+
+    private static void LogUnreadRun(string collector, Exception e) =>
+        ViewerLogger.Warn("ViewerDataService", $"{collector}: the newest run could not be read, so its error is shown as not known | {e.GetType().Name}: {e.Message}");
+
+    /// <summary>Whether a PgBouncer address is stored for the server, and the pools to show for the window (#12844).</summary>
+    public async Task<(bool HasAddress, DarlingPgBouncerReader.PoolsView Pools)> GetPgBouncerPresenceAsync(
+        int serverId, string server, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var address = DarlingPgBouncerReader.HasAddressAsync(_dataSource, serverId, cancellationToken);
+        var newest = DarlingPgBouncerReader.GetPoolsViewAsync(_dataSource, serverId, server, startUtc, endUtc, cancellationToken);
+        await Task.WhenAll(address, newest);
+        return (await address, await newest);
+    }
+
+    /// <summary>The other PgBouncer reads of the window (#12844), the same reads <c>get_pg_bouncer</c> serves.</summary>
+    public async Task<(List<DarlingPgBouncerReader.ConsoleRow> Consoles, List<DarlingPgBouncerReader.WaitingPoint> Waiting, DarlingPgBouncerReader.TrafficPage Traffic, DarlingPgBouncerReader.ClientPage Clients, (string Status, string? Error)? Run, bool RunRead)> GetPgBouncerAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default)
+    {
+        var consoles = DarlingPgBouncerReader.GetConsolesAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var waiting = DarlingPgBouncerReader.GetWaitingAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var traffic = DarlingPgBouncerReader.GetTrafficAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+        var clients = DarlingPgBouncerReader.GetClientsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+        var run = ExplainingRead.OrElseAsync(
+            async ct => (Read: true, Run: await DarlingPgBouncerReader.GetNewestRunAsync(_dataSource, serverId, endUtc, ct)),
+            (Read: false, Run: null), e => LogUnreadRun("PgBouncer", e), ViewerReadScope.Effective(cancellationToken));
+        await Task.WhenAll(consoles, waiting, traffic, clients, run);
+        var (runRead, newestRun) = await run;
+        return (await consoles, await waiting, await traffic, await clients, newestRun, runRead);
+    }
+
     /// <summary>The workers of the newest autovacuum sample in the window and the window's saturation counts (#12132), the same reads <c>get_pg_autovacuum_workers</c> serves.</summary>
     public async Task<(List<DarlingPgAutovacuumWorkersReader.PgAutovacuumWorkerRow> Newest, DarlingPgAutovacuumWorkersReader.PgAutovacuumWindow Window)> GetPgAutovacuumWorkersAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
@@ -847,6 +1042,11 @@ LIMIT 1";
     public Task<List<DarlingPgPlanCaptureReader.PgPlanCaptureRow>> GetPgPlanCaptureAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
         DarlingPgPlanCaptureReader.GetPgPlanCaptureAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+
+    /// <summary>One statement's captured plans with their JSON (#12805), for the query detail window's Open plan and Compare plans.</summary>
+    public Task<List<DarlingPgPlanCaptureReader.PgPlanCaptureRow>> GetPgQueryPlanCapturesAsync(
+        int serverId, long queryId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
+        DarlingPgPlanCaptureReader.GetPgPlanCaptureAsync(_dataSource, serverId, startUtc, endUtc, limit, queryId, cancellationToken);
 
     /// <summary>Storage tab: per-column planner statistics (#2543), latest per column, ranked by suspicion: heavy skew first,
     /// then low correlation. Returns the ROWS only. Print the row count with <see cref="GetPgColumnStatsCoverageAsync"/>,

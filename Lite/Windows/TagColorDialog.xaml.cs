@@ -16,7 +16,7 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Windows;
 
 /// <summary>
-/// The tag colour picker (#2020 stage 2b-i): a grid of the fixed <see cref="TagColorPalette"/> swatches plus "No colour".
+/// The tag colour picker (#2020 stage 2b-i): a grid of the fixed <see cref="TagColorPalette"/> swatches plus "No color".
 /// On OK, <see cref="SelectedColour"/> is the chosen <c>#RRGGBB</c> or null. A cancel leaves
 /// <see cref="Window.DialogResult"/> unset so the caller writes nothing.
 /// </summary>

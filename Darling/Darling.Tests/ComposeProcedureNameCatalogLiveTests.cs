@@ -97,7 +97,7 @@ ANALYZE collect.procedure_name_catalog;";
             Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The compressed-chunk test needs TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             await ExecAsync(connection, TimescaleSupport.EnableCompressionSql("collect.procedure_stats"), ct);
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
 
         await ExecAsync(connection, ProcedureStatsNameIndex.CreateSql, ct);

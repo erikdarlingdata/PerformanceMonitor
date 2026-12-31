@@ -110,6 +110,9 @@ try {
   out.costLines = [undefined, null, "monthly cost not set", "no monthly cost is set for this server"].map((reason) =>
     optimization.costLine(reason === undefined ? { monthly_cost_usd: null } : { monthly_cost_usd: null, cost_reason: reason })
   );
+  out.costLinesWithACost = [{ cost_start: "2026-12-20T06:00:00.0000000Z" }, { cost_start: null }].map((queries) =>
+    optimization.costLine({ monthly_cost_usd: 1000, hours_back: 168, expensive_queries: queries })
+  );
 
   /* A plain count is a quiet caption, a caveat stays yellow. */
   const recommendations = await load("pages", "finops", "recommendations.js");

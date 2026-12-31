@@ -32,6 +32,8 @@ If the viewer will not connect, the failure window shows a **Configuration this 
 
 The window has a **Copy details** button. Read the block before you change anything. It shows whether the viewer read a different file than the one you edited, or read your file and found a wrong value. The block never contains a password. The same lines are in `%APPDATA%\PerformanceMonitorDarling\logs\darling-viewer_yyyyMMdd.log`.
 
+When the viewer cannot reach the store, the window says that the viewer keeps trying. It tries again 5 seconds after each failed attempt and loads as soon as the store answers. It does not try again after a wrong password, a missing database or a store with an older schema.
+
 Two failures have a known cause:
 
 - `The Darling store is at schema v<store version>, but this viewer needs v<viewer version>. Update or restart the Darling service so it migrates the store, then reopen the viewer.` The viewer is newer than the service. Upgrade or restart the service, because it migrates the store on start. The gate is `<`, not `≠`, so a store that is newer than the viewer is not blocked.
@@ -187,7 +189,7 @@ A read-only seat sees the fields for reference and cannot save them. The Viewer 
 
 Settings, Muting and triage, Manage People ([#7107](https://github.com/erikdarlingdata/PerformanceMonitor/issues/7107), store schema V237) lists the people who work with the agents. Add, rename, disable or enable a person, then map identities and give grants to the selected one. A `web` identity is the 43-character sign-in key the person copies from the web page after they sign in. A `slack` identity is a Slack team id and user id. A grant is a capability plus a scope picked as a notification route picks one: the whole fleet, a tag or one server. The Level 3 request and approve capabilities also list the server actions they cover.
 
-Every change goes through the service, which writes it and journals it. A refusal shows the service's own sentence. A read-only seat sees the lists and no buttons. Only the `approve` grant is read today, when a person approves a server action that an agent proposed (see [Proposals](#proposals)). This screen changes no other power.
+Every change goes through the service, which writes it and journals it. A refusal shows the service's own sentence. A read-only seat sees the lists and no buttons. The `approve` grant is read on the web page and in Slack, when a person approves a server action that an agent proposed (see [Proposals](#proposals)). The other grants are read in Slack only (see [Slack bot](slack-bot.md)).
 
 ## Proposals
 

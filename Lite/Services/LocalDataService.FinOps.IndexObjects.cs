@@ -8,10 +8,10 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
+using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -19,12 +19,12 @@ public partial class LocalDataService
 {
     // ============================================
     // FinOps — Object/Index stats (sizes+growth, usage, locking).
-    // Reads v_index_object_stats (hot DuckDB UNION archived parquet).
+    // Reads index_object_stats (hot DuckDB), or v_index_object_stats (hot UNION archived parquet).
     // ============================================
 
     /// <summary>
-    /// Per-table size and growth: the latest snapshot beside those nearest 7 and 30 days ago
-    /// (<see cref="GrowthBaselineReach.Tolerance"/>) and the earliest, projected RAW (#3541). Growth is derived on
+    /// Per-table size and growth: the latest snapshot beside those nearest 7 and 30 days before it
+    /// (<see cref="GrowthBaselineCtes"/>) and the earliest, projected RAW (#3541). Growth is derived on
     /// <see cref="ObjectSizeGrowthBaselineRow"/>, which can refuse: a <c>COALESCE</c> fallback would label nearer growth as
     /// 30-day growth and report 0 for a new table. Twin: Darling's <c>DarlingObjectStatsReader.ObjectSizeGrowthSql</c>.
     /// <para>#5244: <paramref name="databaseNames"/> (null or empty = all) filters the snapshot CTEs, NOT <c>boundaries</c>,
@@ -35,41 +35,18 @@ public partial class LocalDataService
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        var dbClause = BuildDbInClause(databaseNames, "database_name", 4, out var dbValues);
-
-        var now = DateTime.UtcNow;
-        var cutoff7d = now.AddDays(-7);
-        var cutoff30d = now.AddDays(-30);
-        /* Each baseline is the snapshot nearest its cutoff within this many seconds either side (GrowthBaselineReach.Tolerance, the
-           storage-growth read's rule); the later one on a tie, NULL when none lies within it. Darling's twin binds it as $6. */
-        var toleranceSeconds = GrowthBaselineReach.Tolerance.TotalSeconds.ToString("0", CultureInfo.InvariantCulture);
+        var dbClause = BuildDbInClause(databaseNames, "database_name", 2, out var dbValues);
 
         command.CommandText = $@"
-WITH span AS (
-    SELECT
-        MAX(collection_time) AS latest_time,
-        MIN(collection_time) AS earliest_time,
-        MAX(collection_time) FILTER (WHERE collection_time <= CAST($2 AS TIMESTAMP) AND epoch(CAST($2 AS TIMESTAMP)) - epoch(collection_time) <= {toleranceSeconds}) AS before_7d,
-        MIN(collection_time) FILTER (WHERE collection_time > CAST($2 AS TIMESTAMP) AND epoch(collection_time) - epoch(CAST($2 AS TIMESTAMP)) <= {toleranceSeconds}) AS after_7d,
-        MAX(collection_time) FILTER (WHERE collection_time <= CAST($3 AS TIMESTAMP) AND epoch(CAST($3 AS TIMESTAMP)) - epoch(collection_time) <= {toleranceSeconds}) AS before_30d,
-        MIN(collection_time) FILTER (WHERE collection_time > CAST($3 AS TIMESTAMP) AND epoch(collection_time) - epoch(CAST($3 AS TIMESTAMP)) <= {toleranceSeconds}) AS after_30d
-    FROM v_index_object_stats
-    WHERE server_id = $1
-),
+WITH {GrowthBaselineCtes("v_index_object_stats")},
 boundaries AS (
     SELECT
-        latest_time,
-        earliest_time,
-        CAST(latest_time AS DATE) - CAST(earliest_time AS DATE) AS days_of_data,
-        CASE WHEN before_7d IS NULL THEN after_7d
-             WHEN after_7d IS NULL THEN before_7d
-             WHEN epoch(after_7d) - epoch(CAST($2 AS TIMESTAMP)) <= epoch(CAST($2 AS TIMESTAMP)) - epoch(before_7d) THEN after_7d
-             ELSE before_7d END AS snapshot_7d_time,
-        CASE WHEN before_30d IS NULL THEN after_30d
-             WHEN after_30d IS NULL THEN before_30d
-             WHEN epoch(after_30d) - epoch(CAST($3 AS TIMESTAMP)) <= epoch(CAST($3 AS TIMESTAMP)) - epoch(before_30d) THEN after_30d
-             ELSE before_30d END AS snapshot_30d_time
-    FROM span
+        MAX(t) AS latest_time,
+        MIN(t) AS earliest_time,
+        CAST(MAX(t) AS DATE) - CAST(MIN(t) AS DATE) AS days_of_data,
+        (SELECT t FROM base_7d) AS snapshot_7d_time,
+        (SELECT t FROM base_30d) AS snapshot_30d_time
+    FROM snaps
 ),
 latest AS (
     SELECT database_name, schema_name, table_name,
@@ -125,8 +102,6 @@ ORDER BY l.current_reserved_mb DESC NULLS LAST, l.database_name, l.schema_name, 
 LIMIT {topN}";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = cutoff7d });
-        command.Parameters.Add(new DuckDBParameter { Value = cutoff30d });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
 
@@ -198,7 +173,8 @@ SELECT
         WHEN COALESCE(user_seeks, 0) + COALESCE(user_scans, 0) + COALESCE(user_lookups, 0) = 0
              AND COALESCE(user_updates, 0) > 0 THEN 'Write-only'
         ELSE 'Active'
-    END AS classification
+    END AS classification,
+    collection_time
 FROM {indexRelation}
 WHERE server_id = $1
 AND   collection_time = (SELECT MAX(collection_time) FROM {indexRelation} WHERE server_id = $1){dbFilter}
@@ -236,7 +212,8 @@ LIMIT {topN}";
                 TotalReads = reader.IsDBNull(11) ? 0L : Convert.ToInt64(reader.GetValue(11)),
                 UserUpdates = reader.IsDBNull(12) ? 0L : Convert.ToInt64(reader.GetValue(12)),
                 LastUserAccess = reader.IsDBNull(13) ? null : reader.GetDateTime(13),
-                Classification = reader.IsDBNull(14) ? "" : reader.GetString(14)
+                Classification = reader.IsDBNull(14) ? "" : reader.GetString(14),
+                CollectionTime = reader.GetDateTime(15)
             });
         }
         return items;
@@ -269,6 +246,28 @@ AND   collection_time = (SELECT MAX(collection_time) FROM {indexRelation} WHERE 
         return Convert.ToInt64(await command.ExecuteScalarAsync());
     }
 
+    /// <summary>The server's newest capture in <paramref name="table"/> (one database's with <paramref name="databaseName"/>) and the
+    /// relation to read it from: the live table when it has one, else the archive view (#13973). Null when neither has one. Archival moves
+    /// only older rows out. The caller gives the time to its statement as a value, so DuckDB skips the row data of archive files outside it.</summary>
+    private static async Task<(string Relation, DateTime? Newest)> NewestCaptureAsync(
+        LockedConnection connection, string table, string timeColumn, int serverId, string? databaseName = null)
+    {
+        async Task<DateTime?> MaxAsync(string relation)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = $"SELECT MAX({timeColumn}) FROM {relation} WHERE server_id = $1"
+                + (databaseName == null ? "" : " AND database_name = $2");
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            if (databaseName != null)
+                command.Parameters.Add(new DuckDBParameter { Value = databaseName });
+            return await command.ExecuteScalarAsync() is DateTime newest ? newest : null;
+        }
+
+        if (await MaxAsync(table) is DateTime live) return (table, live);
+        var view = "v_" + table;
+        return (view, await MaxAsync(view));
+    }
+
     /// <summary>
     /// Per-index lock and latch contention at the server's latest snapshot, top objects by wait. Cumulative, no delta (#1138).
     /// <para>#3876: "latest" is the server's, never per <c>database_name</c>, or a renamed database's old name lives on.
@@ -286,6 +285,10 @@ AND   collection_time = (SELECT MAX(collection_time) FROM {indexRelation} WHERE 
         var dbFilter = databaseName == null ? "" : " AND ios.database_name = $2";
         /* #5312: the saved filter's list follows the box's parameter, so it starts at $3 when the box is set, else $2. */
         dbFilter += BuildDbInClause(databaseNames, "ios.database_name", databaseName == null ? 2 : 3, out var filterValues);
+
+        var (relation, newest) = await NewestCaptureAsync(connection, "index_object_stats", "collection_time", serverId);
+        if (newest is not DateTime capture) return new List<IndexLockingRow>();
+        var captureParameter = 2 + (databaseName == null ? 0 : 1) + filterValues.Count;
 
         /* #5372 L1: the ORDER BY ends in a total order (promotions, then the four-part name, as get_index_usage does), so
            two runs over a set that ties at the cap return the same rows; the rows listed only for a lock promotion all
@@ -312,9 +315,9 @@ SELECT
     COALESCE(ios.page_io_latch_wait_in_ms, 0) AS page_io_latch_wait_in_ms,
     COALESCE(ios.page_latch_wait_count, 0) AS page_latch_wait_count,
     COALESCE(ios.page_io_latch_wait_count, 0) AS page_io_latch_wait_count
-FROM v_index_object_stats ios
+FROM {relation} ios
 WHERE ios.server_id = $1
-AND   ios.collection_time = (SELECT MAX(collection_time) FROM v_index_object_stats WHERE server_id = $1){dbFilter}
+AND   ios.collection_time = ${captureParameter}{dbFilter}
 AND (
     COALESCE(ios.row_lock_wait_in_ms, 0) > 0
     OR COALESCE(ios.page_lock_wait_in_ms, 0) > 0
@@ -334,6 +337,7 @@ LIMIT {topN}";
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
         foreach (var db in filterValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        command.Parameters.Add(new DuckDBParameter { Value = capture });
 
         var items = new List<IndexLockingRow>();
         using var reader = await command.ExecuteReaderAsync();
@@ -382,16 +386,21 @@ LIMIT {topN}";
         /* #5312: the saved database filter narrows the flags too, so the note never warns about a database the grid hides. */
         dbFilter += BuildDbInClause(databaseNames, "database_name", databaseName == null ? 2 : 3, out var filterValues);
 
+        var (relation, newest) = await NewestCaptureAsync(connection, "database_config", "capture_time", serverId);
+        if (newest is not DateTime capture) return null;
+        var captureParameter = 2 + (databaseName == null ? 0 : 1) + filterValues.Count;
+
         command.CommandText = $@"
 SELECT is_optimized_locking_on
-FROM v_database_config
+FROM {relation}
 WHERE server_id = $1
-AND   capture_time = (SELECT MAX(capture_time) FROM v_database_config WHERE server_id = $1){dbFilter}";
+AND   capture_time = ${captureParameter}{dbFilter}";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         if (databaseName != null)
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
         foreach (var db in filterValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        command.Parameters.Add(new DuckDBParameter { Value = capture });
 
         var flags = new List<bool?>();
         using var reader = await command.ExecuteReaderAsync();
@@ -410,12 +419,14 @@ AND   capture_time = (SELECT MAX(capture_time) FROM v_database_config WHERE serv
 
         /* #5312: only databases inside the saved filter are offered, so the box cannot pick a database the filter hides. */
         var dbClause = BuildDbInClause(databaseNames, "ios.database_name", 2, out var dbValues);
+        var (relation, newest) = await NewestCaptureAsync(connection, "index_object_stats", "collection_time", serverId);
+        if (newest is not DateTime capture) return new List<string>();
         command.CommandText = $@"
 SELECT * FROM (
 SELECT DISTINCT ios.database_name
-FROM v_index_object_stats ios
+FROM {relation} ios
 WHERE ios.server_id = $1
-AND   ios.collection_time = (SELECT MAX(collection_time) FROM v_index_object_stats WHERE server_id = $1){dbClause}
+AND   ios.collection_time = ${2 + dbValues.Count}{dbClause}
 AND (
     COALESCE(ios.row_lock_wait_in_ms, 0) > 0
     OR COALESCE(ios.page_lock_wait_in_ms, 0) > 0
@@ -429,6 +440,7 @@ ORDER BY lower(database_name), database_name";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        command.Parameters.Add(new DuckDBParameter { Value = capture });
 
         var items = new List<string>();
         using var reader = await command.ExecuteReaderAsync();
@@ -444,12 +456,13 @@ ORDER BY lower(database_name), database_name";
     // ============================================
 
     /// <summary>
-    /// The object-growth heatmap drill (#1138): top-N objects in one database by reserved-MB growth, then their daily series
-    /// for those only. Days are counted in <paramref name="dayZone"/> (<see cref="DisplayDays"/>, UTC when null) so the
-    /// columns match the page's clock.
+    /// The object-growth heatmap drill (#1138): top-N objects in one database by reserved-MB growth, then size, and the daily series
+    /// for those only. A day shows its last snapshot, so a table missing from that one has no value that day (#13332). Days are counted in <paramref name="dayZone"/> (<see cref="DisplayDays"/>, UTC when null) so the
+    /// columns match the page's clock. The growth runs from the snapshot nearest <paramref name="daysBack"/> days before the database's newest
+    /// one, which can lie before the first day, or from the earliest inside the window when none is within reach.
     /// </summary>
-    public async Task<(List<ObjectSizeGrowthRow> Objects, List<FinOpsObjectDaySample> Samples)> GetObjectGrowthHeatmapDataAsync(
-        int serverId, string databaseName, int daysBack = 30, int topN = 20, TimeZoneInfo? dayZone = null)
+    public async Task<ObjectGrowthHeatmap<ObjectSizeGrowthRow>> GetObjectGrowthHeatmapDataAsync(
+        int serverId, string databaseName, int daysBack = 30, int topN = ObjectGrowthText.TopObjects, TimeZoneInfo? dayZone = null)
     {
         using var connection = await OpenConnectionAsync();
 
@@ -458,55 +471,90 @@ ORDER BY lower(database_name), database_name";
 
         var objects = new List<ObjectSizeGrowthRow>();
         var samples = new List<FinOpsObjectDaySample>();
+        var objectCount = 0;
 
-        /* The window's newest sample, read first so the days table runs through it: the collector can stamp a sample after this
-           read took its clock, and a sample at or after the last day's end would otherwise match no day and leave the heatmap while
-           the summary's bounds already count it. A trailing day with no sample adds no column. */
-        DateTime? latestTime;
+        /* One row per snapshot and table. Each use of the view opens every archive file again (#13831), so one read covers the window and
+           the baseline of a database collected in the last day. Only a database whose newest snapshot is older needs a second one. */
+        async Task LoadSnapshotsAsync(string into, DateTime from, DateTime? before)
+        {
+            using var snapshotsCommand = connection.CreateCommand();
+            snapshotsCommand.CommandText = into + @"
+SELECT collection_time, schema_name, table_name,
+    SUM(reserved_mb) AS reserved_mb,
+    SUM(used_mb) AS used_mb,
+    MAX(total_rows) AS total_rows,
+    COUNT(*) AS index_count
+FROM v_index_object_stats
+WHERE server_id = $1 AND database_name = $2 AND collection_time >= $3" + (before is null ? "" : " AND collection_time < $4") + @"
+GROUP BY collection_time, schema_name, table_name";
+            snapshotsCommand.Parameters.Add(new DuckDBParameter { Value = serverId });
+            snapshotsCommand.Parameters.Add(new DuckDBParameter { Value = databaseName });
+            snapshotsCommand.Parameters.Add(new DuckDBParameter { Value = from });
+            if (before is DateTime end) snapshotsCommand.Parameters.Add(new DuckDBParameter { Value = end });
+            await snapshotsCommand.ExecuteNonQueryAsync();
+        }
+
+        var loadedFrom = windowStart - GrowthBaselineReach.SearchTolerance - GrowthBaselineReach.SearchTolerance;
+        await LoadSnapshotsAsync("CREATE OR REPLACE TEMP TABLE object_growth_snapshots AS", loadedFrom, null);
+
+        /* The days table runs through the newest snapshot, because the collector can stamp one after this read took its clock.
+           A trailing day with no sample adds no column. */
+        DateTime? latestTime = null;
+        DateTime? earliestTime = null;
         using (var boundsCommand = connection.CreateCommand())
         {
-            boundsCommand.CommandText = @"
-SELECT MAX(collection_time)
-FROM v_index_object_stats
-WHERE server_id = $1 AND database_name = $2 AND collection_time >= $3";
-            boundsCommand.Parameters.Add(new DuckDBParameter { Value = serverId });
-            boundsCommand.Parameters.Add(new DuckDBParameter { Value = databaseName });
+            boundsCommand.CommandText = "SELECT MAX(collection_time), MIN(collection_time) FROM object_growth_snapshots WHERE collection_time >= $1";
             boundsCommand.Parameters.Add(new DuckDBParameter { Value = windowStart });
-            latestTime = await boundsCommand.ExecuteScalarAsync() is DateTime latest ? latest : null;
+            using var reader = await boundsCommand.ExecuteReaderAsync();
+            if (await reader.ReadAsync() && !reader.IsDBNull(0))
+            {
+                latestTime = reader.GetDateTime(0);
+                earliestTime = reader.GetDateTime(1);
+            }
         }
 
         /* No row in the window: both reads below would match nothing. */
-        if (latestTime is not DateTime newest)
+        if (latestTime is not DateTime newest || earliestTime is not DateTime baseline)
         {
-            return (objects, samples);
+            return new(objects, samples, null, null, objectCount);
         }
 
+        /* The rule of the table sizes read: the snapshot nearest the mark, the later one on a tie. */
+        var mark = newest.AddDays(-daysBack);
+        var oldestBaseline = mark - GrowthBaselineReach.SearchTolerance;
+        if (oldestBaseline < loadedFrom) await LoadSnapshotsAsync("INSERT INTO object_growth_snapshots", oldestBaseline, loadedFrom);
+
+        using (var baselineCommand = connection.CreateCommand())
+        {
+            baselineCommand.CommandText = @"
+SELECT collection_time
+FROM object_growth_snapshots
+WHERE collection_time >= $2 AND collection_time <= $3 AND collection_time < $4
+ORDER BY abs(epoch_us(collection_time) - epoch_us($1::TIMESTAMP)), collection_time DESC
+LIMIT 1";
+            baselineCommand.Parameters.Add(new DuckDBParameter { Value = mark });
+            baselineCommand.Parameters.Add(new DuckDBParameter { Value = oldestBaseline });
+            baselineCommand.Parameters.Add(new DuckDBParameter { Value = mark + GrowthBaselineReach.SearchTolerance });
+            baselineCommand.Parameters.Add(new DuckDBParameter { Value = newest });
+            if (await baselineCommand.ExecuteScalarAsync() is DateTime nearest) baseline = nearest;
+        }
+
+        DateTime? growthFrom = baseline == newest ? null : baseline;
         var daysEnd = newest > nowUtc ? newest : nowUtc;
 
         // Query 1 — ranked top-N summary (drives the companion grid).
         using (var command = connection.CreateCommand())
         {
             command.CommandText = $@"
-WITH bounds AS (
-    SELECT MAX(collection_time) AS latest_time, MIN(collection_time) AS earliest_time
-    FROM v_index_object_stats
-    WHERE server_id = $1 AND database_name = $2 AND collection_time >= $3
-),
-latest AS (
-    SELECT schema_name, table_name,
-        SUM(reserved_mb) AS cur_reserved_mb,
-        SUM(used_mb) AS cur_used_mb,
-        MAX(total_rows) AS cur_rows,
-        COUNT(*) AS index_count
-    FROM v_index_object_stats
-    WHERE server_id = $1 AND database_name = $2 AND collection_time = (SELECT latest_time FROM bounds)
-    GROUP BY schema_name, table_name
+WITH latest AS (
+    SELECT schema_name, table_name, reserved_mb AS cur_reserved_mb, used_mb AS cur_used_mb, total_rows AS cur_rows, index_count
+    FROM object_growth_snapshots
+    WHERE collection_time = $1
 ),
 earliest AS (
-    SELECT schema_name, table_name, SUM(reserved_mb) AS e_reserved_mb
-    FROM v_index_object_stats
-    WHERE server_id = $1 AND database_name = $2 AND collection_time = (SELECT earliest_time FROM bounds)
-    GROUP BY schema_name, table_name
+    SELECT schema_name, table_name, reserved_mb AS e_reserved_mb
+    FROM object_growth_snapshots
+    WHERE collection_time = $2
 )
 SELECT
     l.schema_name,
@@ -516,22 +564,23 @@ SELECT
     l.cur_rows,
     l.index_count,
     CASE
-        WHEN (SELECT latest_time FROM bounds) = (SELECT earliest_time FROM bounds) THEN NULL
+        WHEN $1 = $2 THEN NULL
         ELSE l.cur_reserved_mb - COALESCE(e.e_reserved_mb, 0)
-    END AS growth_mb
+    END AS growth_mb,
+    COUNT(*) OVER () AS object_count
 FROM latest l
 LEFT JOIN earliest e ON e.schema_name = l.schema_name AND e.table_name = l.table_name
-ORDER BY growth_mb DESC NULLS LAST, l.schema_name, l.table_name
+ORDER BY growth_mb DESC NULLS LAST, l.cur_reserved_mb DESC NULLS LAST, l.schema_name, l.table_name
 LIMIT {topN}";
-            command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = databaseName });
-            command.Parameters.Add(new DuckDBParameter { Value = windowStart });
+            command.Parameters.Add(new DuckDBParameter { Value = newest });
+            command.Parameters.Add(new DuckDBParameter { Value = baseline });
 
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
+                objectCount = Convert.ToInt32(reader.GetValue(7));
                 var current = reader.IsDBNull(2) ? 0m : Convert.ToDecimal(reader.GetValue(2));
-                /* One snapshot only: null, not 0. A table missing from the earliest snapshot was created since and counts its whole size (its percent stays null: it grew from nothing); an existing table whose earliest size is NULL also counts its whole current size, because COALESCE treats it like a new table, and that is rare. */
+                /* One snapshot only: null, not 0. A table missing from the baseline snapshot was created since and counts its whole size (its percent stays null: it grew from nothing); an existing table whose baseline size is NULL also counts its whole current size, because COALESCE treats it like a new table, and that is rare. */
                 decimal? growth = reader.IsDBNull(6) ? null : Convert.ToDecimal(reader.GetValue(6));
                 objects.Add(new ObjectSizeGrowthRow
                 {
@@ -543,60 +592,58 @@ LIMIT {topN}";
                     TotalRows = reader.IsDBNull(4) ? 0L : Convert.ToInt64(reader.GetValue(4)),
                     IndexCount = reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5)),
                     Growth30dMb = growth,
-                    DailyGrowthRateMb = growth is decimal g && daysBack > 0 ? g / daysBack : null,
+                    DailyGrowthRateMb = SnapshotGrowthRate.PerDay(growth, baseline, newest),
                     GrowthPct30d = growth is decimal g2 && current - g2 > 0 ? g2 * 100m / (current - g2) : null
                 });
             }
         }
 
-        // Query 2 — daily reserved-MB series for the same ranked top-N (ranking recomputed as a CTE; DuckDB
-        // .NET returns one result set per command, so this is a second command rather than NextResult()).
+        if (objects.Count == 0)
+        {
+            return new(objects, samples, growthFrom, newest, objectCount);
+        }
+
+        // Query 2: the daily reserved-MB series of the tables Query 1 found.
         using (var command = connection.CreateCommand())
         {
+            var ranked = string.Join(", ", objects.Select((_, i) => $"(${1 + i * 2}, ${2 + i * 2})"));
             command.CommandText = $@"
-WITH bounds AS (
-    SELECT MAX(collection_time) AS latest_time, MIN(collection_time) AS earliest_time
-    FROM v_index_object_stats
-    WHERE server_id = $1 AND database_name = $2 AND collection_time >= $3
-),
-latest AS (
-    SELECT schema_name, table_name, SUM(reserved_mb) AS cur_reserved_mb
-    FROM v_index_object_stats
-    WHERE server_id = $1 AND database_name = $2 AND collection_time = (SELECT latest_time FROM bounds)
-    GROUP BY schema_name, table_name
-),
-earliest AS (
-    SELECT schema_name, table_name, SUM(reserved_mb) AS e_reserved_mb
-    FROM v_index_object_stats
-    WHERE server_id = $1 AND database_name = $2 AND collection_time = (SELECT earliest_time FROM bounds)
-    GROUP BY schema_name, table_name
-),
-ranked AS (
-    SELECT l.schema_name, l.table_name,
-        l.cur_reserved_mb - COALESCE(e.e_reserved_mb, 0) AS growth_mb
-    FROM latest l
-    LEFT JOIN earliest e ON e.schema_name = l.schema_name AND e.table_name = l.table_name
-    ORDER BY growth_mb DESC NULLS LAST, l.schema_name, l.table_name
-    LIMIT {topN}
+WITH ranked(schema_name, table_name) AS (
+    VALUES {ranked}
 ),
 days(day, start_utc, end_utc) AS (
     VALUES {DayBucketValues(DisplayDays(windowStart, daysEnd, dayZone))}
+),
+/* One row per snapshot and ranked table, and one row (NULL names) for all other tables, which keeps every snapshot of the database visible in one pass (#13332). */
+per_snapshot AS (
+    SELECT s.collection_time, r.schema_name, r.table_name, SUM(s.reserved_mb) AS reserved_mb
+    FROM object_growth_snapshots s
+    LEFT JOIN ranked r ON r.schema_name = s.schema_name AND r.table_name = s.table_name
+    WHERE s.collection_time >= ${1 + objects.Count * 2}
+    GROUP BY s.collection_time, r.schema_name, r.table_name
+),
+/* A size is a stock, so a day shows its last snapshot and never a sum over snapshots. */
+per_day AS (
+    SELECT d.day, p.collection_time, p.schema_name, p.table_name, p.reserved_mb,
+        MAX(p.collection_time) OVER (PARTITION BY d.day) AS last_time
+    FROM per_snapshot p
+    JOIN days d
+      ON p.collection_time >= d.start_utc
+     AND p.collection_time < d.end_utc
 )
 SELECT
-    ios.schema_name,
-    ios.table_name,
-    d.day AS the_day,
-    SUM(ios.reserved_mb) AS reserved_mb
-FROM v_index_object_stats ios
-JOIN ranked r ON r.schema_name = ios.schema_name AND r.table_name = ios.table_name
-JOIN days d
-  ON ios.collection_time >= d.start_utc
- AND ios.collection_time < d.end_utc
-WHERE ios.server_id = $1 AND ios.database_name = $2 AND ios.collection_time >= $3
-GROUP BY ios.schema_name, ios.table_name, d.day
-ORDER BY ios.schema_name, ios.table_name, the_day";
-            command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = databaseName });
+    schema_name,
+    table_name,
+    day AS the_day,
+    reserved_mb
+FROM per_day
+WHERE collection_time = last_time AND table_name IS NOT NULL
+ORDER BY schema_name, table_name, the_day";
+            foreach (var o in objects)
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = o.SchemaName });
+                command.Parameters.Add(new DuckDBParameter { Value = o.TableName });
+            }
             command.Parameters.Add(new DuckDBParameter { Value = windowStart });
 
             using var reader = await command.ExecuteReaderAsync();
@@ -606,11 +653,24 @@ ORDER BY ios.schema_name, ios.table_name, the_day";
                 var table = reader.IsDBNull(1) ? "" : reader.GetString(1);
                 var day = reader.IsDBNull(2) ? DateTime.MinValue : reader.GetDateTime(2);
                 var reservedMb = reader.IsDBNull(3) ? 0d : Convert.ToDouble(reader.GetValue(3));
-                samples.Add(new FinOpsObjectDaySample($"{schema}.{table}", day, reservedMb));
+                samples.Add(new FinOpsObjectDaySample(FinOpsHeatmapBuilder.ObjectKey(schema, table), day, reservedMb));
             }
         }
 
-        return (objects, samples);
+        return new(objects, samples, growthFrom, newest, objectCount);
+    }
+
+    /// <summary>The index drill's rows and the readable-secondary sentence for their database, null when it is not one here and was not recently (#13735, #13760).
+    /// A role that cannot be read keeps the rows and has its own sentence (#13879).</summary>
+    public async Task<(List<IndexUsageRow> Rows, string? SecondaryNote)> GetObjectIndexDetailWithNoteAsync(int serverId, string databaseName, string schemaName, string tableName)
+    {
+        var rows = await GetObjectIndexDetailAsync(serverId, databaseName, schemaName, tableName);
+        var secondary = await ExplainingRead.OrElseAsync(
+            _ => GetReadableSecondaryDatabasesAsync(serverId, rows.Select(r => ((string?)r.DatabaseName, (DateTime?)r.CollectionTime))),
+            SecondaryCopies.NotKnown,
+            ex => AppLogger.Warn("FinOps", $"The readable-secondary role could not be read, so the index detail says that it is not known: {ex.Message}"),
+            ReadScope.Current);
+        return (rows, secondary.NoteFor(rows.Select(r => r.DatabaseName)));
     }
 
     /// <summary>Per-index detail for a single object at its database's latest snapshot (#1138 §3C): the leaf of the Storage Growth,
@@ -620,7 +680,11 @@ ORDER BY ios.schema_name, ios.table_name, the_day";
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
-        command.CommandText = @"
+        /* The database's own newest capture: the live table can hold the server and not a renamed or dropped database. */
+        var (relation, newest) = await NewestCaptureAsync(connection, "index_object_stats", "collection_time", serverId, databaseName);
+        if (newest is not DateTime capture) return new List<IndexUsageRow>();
+
+        command.CommandText = $@"
 SELECT
     database_name,
     schema_name,
@@ -648,19 +712,19 @@ SELECT
         ELSE 'Active'
     END AS classification,
     collection_time
-FROM v_index_object_stats
+FROM {relation}
 WHERE server_id = $1
 AND   database_name = $2
 AND   schema_name = $3
 AND   table_name = $4
-AND   collection_time = (
-    SELECT MAX(collection_time) FROM v_index_object_stats WHERE server_id = $1 AND database_name = $2)
+AND   collection_time = $5
 ORDER BY index_id";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = databaseName });
         command.Parameters.Add(new DuckDBParameter { Value = schemaName });
         command.Parameters.Add(new DuckDBParameter { Value = tableName });
+        command.Parameters.Add(new DuckDBParameter { Value = capture });
 
         var items = new List<IndexUsageRow>();
         using var reader = await command.ExecuteReaderAsync();
@@ -723,9 +787,9 @@ public class ObjectSizeGrowthBaselineRow
     public long TotalRows { get; set; }
     public int IndexCount { get; set; }
 
-    /// <summary>Reserved MB at the newest snapshot at/before the 7-day cutoff; null when no such snapshot exists or the table was not in it.</summary>
+    /// <summary>Reserved MB at the 7-day baseline snapshot; null when no such snapshot exists or the table was not in it.</summary>
     public decimal? ReservedMb7dAgo { get; set; }
-    /// <summary>Same for the 30-day cutoff.</summary>
+    /// <summary>Same for the 30-day baseline.</summary>
     public decimal? ReservedMb30dAgo { get; set; }
     /// <summary>Reserved MB at the store's EARLIEST snapshot; null when the table was not in it (created since).</summary>
     public decimal? ReservedMbOldest { get; set; }
@@ -739,8 +803,7 @@ public class ObjectSizeGrowthBaselineRow
     public int DaysOfData { get; set; }
 
     /// <summary>Whether the 7-day baseline snapshot exists and sits within reach of its window (<see cref="GrowthBaselineReach"/>):
-    /// the span from it to the latest snapshot is 6 to 8 days to the nearest day. A collector whose latest snapshot is itself
-    /// days old finds its baseline only a day or two before it, and a figure measured over that is not a 7-day figure.</summary>
+    /// the span from it to the latest snapshot is 6 to 8 days to the nearest day. The read only returns such a baseline, or none.</summary>
     public bool Covers7d => GrowthBaselineReach.Covers(Snapshot7dTime, LatestSnapshotTime, GrowthBaselineReach.ShortWindowDays);
 
     /// <summary>Same for the 30-day baseline: the span is 29 to 31 days.</summary>
@@ -755,7 +818,7 @@ public class ObjectSizeGrowthBaselineRow
     public decimal? Growth30dMb => Covers30d && ReservedMb30dAgo is { } b ? CurrentReservedMb - b : null;
 
     /// <summary>Percent growth over the 30-day baseline; null without a baseline, and null on a 0 baseline
-    /// (no denominator — a table that was empty 30 days ago has no ratio, not an infinite one).</summary>
+    /// (no denominator — a table that was empty then has no ratio, not an infinite one).</summary>
     public decimal? GrowthPct30d => Covers30d && ReservedMb30dAgo is > 0 ? (CurrentReservedMb - ReservedMb30dAgo.Value) * 100m / ReservedMb30dAgo.Value : null;
 
     /// <summary>Growth since the store's earliest snapshot — the honest figure when the nominal windows are out
@@ -766,8 +829,8 @@ public class ObjectSizeGrowthBaselineRow
     public decimal? GrowthOverAvailableHistoryPct =>
         DaysOfData >= 1 && ReservedMbOldest is > 0 ? (CurrentReservedMb - ReservedMbOldest.Value) * 100m / ReservedMbOldest.Value : null;
 
-    /// <summary>MB per day over the available span; null when there is no span to divide by.</summary>
-    public decimal? DailyGrowthRateMb => GrowthOverAvailableHistoryMb is { } g ? g / DaysOfData : null;
+    /// <summary>MB per day of the time between the earliest and latest snapshots (<see cref="SnapshotGrowthRate"/>); null when they are under half a day apart.</summary>
+    public decimal? DailyGrowthRateMb => SnapshotGrowthRate.PerDay(GrowthOverAvailableHistoryMb, EarliestSnapshotTime, LatestSnapshotTime);
 }
 
 /// <summary>Per-index usage with unused/write-only classification.</summary>
@@ -789,14 +852,13 @@ public class IndexUsageRow
     public DateTime? LastUserAccess { get; set; }
     public string Classification { get; set; } = "";
 
-    /// <summary>The snapshot an index-drill row came from (<see cref="LocalDataService.GetObjectIndexDetailAsync"/>'s anchor,
-    /// projected on the row statement). Not set by the index-usage read, which does not project it.</summary>
+    /// <summary>The snapshot the row came from, UTC.</summary>
     public DateTime CollectionTime { get; set; }
 
     /// <summary>When that snapshot was collected, to the second, in the display zone: the index drill's Collected column,
     /// which sorts by <see cref="CollectionTime"/>. The drill reads the database's latest snapshot with no time bound,
     /// so this is how old the figures can be. <c>collection_time</c> is the collector's own UTC stamp, so it is worded
-    /// from the instant like the other Collected columns. Empty when the row did not come from the index drill.</summary>
+    /// from the instant like the other Collected columns.</summary>
     public string CollectionTimeLocal => CollectionTime == DateTime.MinValue ? "" : ServerTimeHelper.FormatServerTime(CollectionTime);
 }
 

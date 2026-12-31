@@ -11,8 +11,10 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 using Darling.Tests;
@@ -94,7 +96,7 @@ public sealed class RecommendationsGenerateNowForcePlanStateTests : IClassFixtur
         {
             var found = new List<string>();
             var state = string.Empty;
-            var tab = new RecommendationsTab();
+            var tab = new RecommendationsTab { IsShown = () => true };
             var window = new Window { Content = tab, Width = 1000, Height = 700, Left = 0, Top = 0, WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize };
             StaTestThread.ShowOffScreen(window);
             try
@@ -156,7 +158,7 @@ public sealed class RecommendationsGenerateNowForcePlanStateTests : IClassFixtur
 
         var (failed, allClear) = StaTestThread.Run(() => WithTheme(() =>
         {
-            var tab = new RecommendationsTab();
+            var tab = new RecommendationsTab { IsShown = () => true };
             StaTestThread.WithDispatcherContext(() =>
             {
                 tab.Initialize(emptyStore, _serverManager, scheduleManager: null, openTabClock: _ => null);
@@ -167,6 +169,199 @@ public sealed class RecommendationsGenerateNowForcePlanStateTests : IClassFixtur
 
         Assert.Equal(Visibility.Collapsed, allClear);
         Assert.Equal(Visibility.Visible, failed);
+    }
+
+    /// <summary>#13606: another server is picked while the first one's read runs, and that read fails. The picked server is still read.</summary>
+    [Fact]
+    public void AServerPickedDuringAReadThatFails_IsStillRead()
+    {
+        _serverManager.AddServer(new ServerConnection { ServerName = "SecondServer", DisplayName = "SecondServer" });
+        var read = new List<int>();
+        var failed = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var tab = new RecommendationsTab { IsShown = () => true };
+            var first = new TaskCompletionSource<List<LiteRecommendationItem>>();
+            tab.ReadOverride = id =>
+            {
+                read.Add(id);
+                return read.Count == 1 ? first.Task : Task.FromResult(new List<LiteRecommendationItem>());
+            };
+            StaTestThread.WithDispatcherContext(() =>
+            {
+                tab.Initialize(_duckDb, _serverManager, scheduleManager: null, openTabClock: _ => null);
+                tab.ServerSelector.SelectedIndex = 1;
+                _ = tab.RefreshDataAsync();
+                first.SetException(new InvalidOperationException("the first server's read"));
+                PumpUntilLoaded(tab, "the picked server's load");
+            });
+            return ((UIElement)tab.FindName("FailedMessage")).Visibility;
+        }));
+
+        Assert.Equal(2, read.Distinct().Count());
+        Assert.Equal(Visibility.Collapsed, failed);
+    }
+
+    /// <summary>#13879: a pass that could not read most facts leaves the stored cards. The tab says so above them, until a later pass stores its findings.</summary>
+    [Fact]
+    public void StoredCards_CarryTheNoteOfAPassThatCouldNotReadMostFacts_UntilALaterPass()
+    {
+        const string Note = "most facts could not be read";
+        var passes = PerformanceMonitorLite.Analysis.QuietPasses.For(_duckDb);
+        var shown = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var tab = new RecommendationsTab
+            {
+                IsShown = () => true,
+                ReadOverride = _ => Task.FromResult(new List<LiteRecommendationItem>
+                {
+                    new() { IncidentId = "i1", Severity = LiteRecommendationSeverity.Warning, RawSeverity = 2, Title = "Plan cache bloat", AdviceText = "Advice.", ServerName = "TestServer" },
+                }),
+            };
+            var texts = new List<(Visibility, string)>();
+            StaTestThread.WithDispatcherContext(() =>
+            {
+                passes.RecordUnread(_serverId, Note);
+                tab.Initialize(_duckDb, _serverManager, scheduleManager: null, openTabClock: _ => null);
+                PumpUntilLoaded(tab, "the load after the pass that could not read");
+                texts.Add((tab.ReplicaNoteText.Visibility, tab.ReplicaNoteText.Text));
+                passes.ReadAgain(_serverId);
+                _ = tab.RefreshDataAsync();
+                PumpUntilLoaded(tab, "the load after a full pass");
+                texts.Add((tab.ReplicaNoteText.Visibility, tab.ReplicaNoteText.Text));
+            });
+            return texts;
+        }));
+
+        Assert.Equal((Visibility.Visible, Note), shown[0]);
+        Assert.Equal(Visibility.Collapsed, shown[1].Item1);
+    }
+
+    /// <summary>#13998: a fault while the answer is drawn ends the spinner on the failed notice. The seam throws when the note is written.</summary>
+    [Fact]
+    public void AFaultWhileDrawing_ShowsTheFailedNotice()
+    {
+        var passes = PerformanceMonitorLite.Analysis.QuietPasses.For(_duckDb);
+        var (ended, loading, failed) = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var tab = new RecommendationsTab
+            {
+                IsShown = () => true,
+                ReadOverride = _ => Task.FromResult(new List<LiteRecommendationItem>
+                {
+                    new() { IncidentId = "i1", Severity = LiteRecommendationSeverity.Warning, RawSeverity = 2, Title = "Plan cache bloat", AdviceText = "Advice.", ServerName = "TestServer" },
+                }),
+            };
+            Task load = Task.CompletedTask;
+            StaTestThread.WithDispatcherContext(() =>
+            {
+                tab.Initialize(_duckDb, _serverManager, scheduleManager: null, openTabClock: _ => null);
+                PumpUntilLoaded(tab, "the first load");
+                passes.RecordUnread(_serverId, "most facts could not be read");
+                var text = DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
+                EventHandler fault = (_, _) =>
+                {
+                    if (tab.ReplicaNoteText.Text.Length > 0) throw new InvalidOperationException("the note could not be drawn");
+                };
+                text.AddValueChanged(tab.ReplicaNoteText, fault);
+                try
+                {
+                    load = tab.RefreshDataAsync();
+                    TestWait.WaitUntil(
+                        () =>
+                        {
+                            StaTestThread.WaitForIdle(tab.Dispatcher, StaTestThread.IdleLimit);
+                            return load.IsCompleted;
+                        },
+                        TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(5), "the load did not end");
+                }
+                finally
+                {
+                    text.RemoveValueChanged(tab.ReplicaNoteText, fault);
+                }
+            });
+            return (load.IsCompletedSuccessfully, tab.LoadingOverlay.IsLoading, ((UIElement)tab.FindName("FailedMessage")).Visibility);
+        }));
+
+        Assert.Equal((true, false, Visibility.Visible), (ended, loading, failed));
+    }
+
+    /// <summary>#13891: leaving the page drops the answer that arrives afterwards and ends the spinner. The next show reads once, and a show
+    /// after a finished read reads nothing.</summary>
+    [Fact]
+    public void LeavingThePage_DropsTheReadThatRuns_AndTheNextShowReadsOnce()
+    {
+        var found = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var reads = new List<TaskCompletionSource<List<LiteRecommendationItem>>>();
+            var tab = new RecommendationsTab
+            {
+                ReadOverride = _ =>
+                {
+                    var read = new TaskCompletionSource<List<LiteRecommendationItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    lock (reads) reads.Add(read);
+                    return read.Task;
+                },
+            };
+            var window = new Window { Content = tab, Width = 1000, Height = 700, WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize };
+            StaTestThread.ShowOffScreen(window);
+            var steps = new List<string>();
+            try
+            {
+                StaTestThread.WithDispatcherContext(() =>
+                {
+                    void Settle() => StaTestThread.WaitForIdle(tab.Dispatcher, StaTestThread.IdleLimit);
+                    void Note(string step) => steps.Add($"{step}: {reads.Count} reads, loading {tab.LoadingOverlay.IsLoading}, cards {tab.SectionsList.ItemsSource is not null}");
+                    void WaitFor(Func<bool> done, string what) => TestWait.WaitUntil(
+                        () =>
+                        {
+                            Settle();
+                            return done();
+                        },
+                        TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(5), what);
+
+                    void WaitForRead(int count) => WaitFor(() => { lock (reads) return reads.Count == count; }, $"read {count} did not start");
+                    var busy = typeof(RecommendationsTab).GetField("_isBusy", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+                    tab.Initialize(_duckDb, _serverManager, scheduleManager: null, openTabClock: _ => null);
+                    WaitForRead(1);
+                    tab.Visibility = Visibility.Collapsed;
+                    Settle();
+                    Note("left");
+                    _ = tab.RefreshDataAsync();
+                    reads[0].SetResult([Card("stopped")]);
+                    WaitFor(() => !(bool)busy.GetValue(tab)!, "the stopped load did not end");
+                    Note("answered while away");
+
+                    tab.Visibility = Visibility.Visible;
+                    WaitForRead(2);
+                    reads[1].SetResult([Card("shown")]);
+                    PumpUntilLoaded(tab, "the load after the return");
+                    Note("back");
+
+                    tab.Visibility = Visibility.Collapsed;
+                    Settle();
+                    tab.Visibility = Visibility.Visible;
+                    Settle();
+                    Note("back again");
+                });
+                return steps;
+            }
+            finally
+            {
+                window.Close();
+            }
+        }));
+
+        Assert.Equal(
+        [
+            "left: 1 reads, loading False, cards False",
+            "answered while away: 1 reads, loading False, cards False",
+            "back: 2 reads, loading False, cards True",
+            "back again: 2 reads, loading False, cards True",
+        ], found);
+
+        static LiteRecommendationItem Card(string title) =>
+            new() { IncidentId = title, Severity = LiteRecommendationSeverity.Warning, RawSeverity = 2, Title = title, AdviceText = "Advice.", ServerName = "TestServer" };
     }
 
     private static bool Forces(IEnumerable<string> runnableLines, long queryId, long planId) =>

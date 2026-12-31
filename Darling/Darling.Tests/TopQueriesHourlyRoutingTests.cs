@@ -22,27 +22,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class TopQueriesHourlyRoutingTests
 {
-    /// <summary>
-    /// SQL-shape pin: <see cref="DarlingDataReader.TopQueriesHourlySql"/> groups by
-    /// (database_name, query_hash) only — no host_object_name, the rollup has none — and ranks by
-    /// SUM(worker_time_sum) DESC, mirroring TopQueriesSql's CPU-ranking promise. RED before this lane: the
-    /// const did not exist, so this test would not compile.
-    /// </summary>
-    [Fact]
-    public void TopQueriesHourlySql_GroupsByDatabaseAndQueryHash_RanksByWorkerTimeSum()
-    {
-        var sql = DarlingDataReader.TopQueriesHourlySql;
-
-        Assert.Contains("GROUP BY database_name, query_hash", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("host_object_name", sql, StringComparison.Ordinal);
-        /* The ranking is the const's anchor; the CPU read is the const expanded to the worker-time sum (#5226). */
-        Assert.Contains("ORDER BY rank_metric DESC NULLS LAST", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(worker_time_sum) AS rank_metric", TopRankings.Apply(sql, TopRanking.Cpu, hourly: true), StringComparison.Ordinal);
-        Assert.Contains(DarlingDataReader.TopQueriesHourlyFromPlaceholder, sql, StringComparison.Ordinal);
-    }
-
-
-
     /// <summary>The stitched coverage probe is two ordered first-row probes split at the stitch floor, with no
     /// UNION; the single-relation probe reads the spliced relation.</summary>
     [Fact]

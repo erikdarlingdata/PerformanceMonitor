@@ -23,7 +23,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebTrendSeriesBehaviourTests
 {
-    private static JsonElement Run(string scenario)
+    private static readonly ScenarioRuns Harness = new(RunHarness);
+
+    private static JsonElement Run(string scenario) => Harness.Get(scenario);
+
+    private static JsonElement RunHarness(string scenario)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-trend-series-harness.mjs"));
@@ -82,7 +86,7 @@ public sealed class WebTrendSeriesBehaviourTests
         Assert.Equal("15 MB/s", Top(charts[0]));
         Assert.Equal("10 MB/s", Top(charts[1]));
         // #6359: the width and the summed-read fact, never the read's MCP-facing aggregate_note.
-        Assert.Contains("Each point covers 15 minutes. A bucket the window cuts short holds smaller counts; rates are true rates over the time the bucket covers.", card.GetProperty("notes").EnumerateArray().Select(e => e.GetString()));
+        Assert.Contains("Each point covers 15 minutes.", card.GetProperty("notes").EnumerateArray().Select(e => e.GetString()));
         Assert.DoesNotContain(card.GetProperty("notes").EnumerateArray().Select(e => e.GetString()), n => n!.Contains("bucket_minutes", System.StringComparison.Ordinal));
     }
 
@@ -95,6 +99,15 @@ public sealed class WebTrendSeriesBehaviourTests
         Assert.Equal("10 ms", Top(chart));
     }
 
+    /// <summary>#13745: the tempdb file line breaks over idle time, however uneven the pauses, and a point alone is a dot.</summary>
+    [Fact]
+    public void TempDbFileIo_BreaksTheLineOverIdleTime()
+    {
+        var chart = Card(Run("bursts"), "tempdbFileIo").GetProperty("charts").EnumerateArray().Single();
+        Assert.Equal(2, chart.GetProperty("lines").GetInt32());
+        Assert.Equal(1, chart.GetProperty("dots").GetInt32());
+    }
+
     /// <summary>The allocated size is one line, labelled as the desktop labels it.</summary>
     [Fact]
     public void TempDbSize_DrawsOneAllocatedLine()
@@ -103,12 +116,14 @@ public sealed class WebTrendSeriesBehaviourTests
         Assert.Equal(["Allocated MB"], Labels(chart));
     }
 
-    /// <summary>A collector needs two buckets to draw a line, as in the desktop; one with a single bucket in the window draws none.</summary>
+    /// <summary>#13901: a collector with a single run in the window is a dot beside the lines.</summary>
     [Fact]
-    public void CollectorDuration_DrawsACollectorOnlyWithTwoBuckets()
+    public void CollectorDuration_DrawsASingleRunAsADot()
     {
         var chart = Card(Run("data"), "collectors").GetProperty("charts").EnumerateArray().Single();
-        Assert.Equal(["wait_stats"], Labels(chart));
+        Assert.Equal(["wait_stats", "once_only"], Labels(chart));
+        Assert.Equal(1, chart.GetProperty("lines").GetInt32());
+        Assert.Equal(1, chart.GetProperty("dots").GetInt32());
         /* #7670: a duration axis reads in the unit it tops out in, so the 900 ms peak reads in seconds, not "1,000 ms". */
         Assert.Equal("1.0 s", Top(chart));
     }

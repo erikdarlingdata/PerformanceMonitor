@@ -24,6 +24,9 @@ import { focusSnapshotAt } from "./snapshot-pick.js";
 
 /* Re-exported so every existing import of the gap rule from charts.js keeps working (it moved to chart-gaps.js, #6291). */
 export { gapThresholdMs, splitAtGaps, bucketMsOf };
+
+/* How far beside an event its line is back at 0. The events are one per minute at most. */
+const EVENT_SPIKE_MS = 8640;
 /* One dash plus one gap of the overlay line's pattern (`.series-line-overlay` in app.css, 6 3), in viewBox units (#7668). */
 const OVERLAY_DASH_PERIOD = 9;
 
@@ -210,7 +213,7 @@ function watchPlotWidth(host, draw, key, drawnW) {
  * spec: { points, xKey, series:[{key,label,color}], formatValue?, clampMax?, unit?, mode?, thresholds? }
  *   points     — array of row objects; each row[xKey] is a naive-UTC ISO string, each row[series.key] a number.
  *   clampMax   — cap the y-axis top at this value (percentage charts pass 100 so the domain never exceeds 100).
- *   unit       — a short y-axis unit caption ("%", "ms", "ms/s", ...).
+ *   unit       — a short y-axis unit caption ("%", "ms", "ms/sec", ...).
  *   mode       — "line" (default; plain polylines), "area" (each series filled to the baseline), "stacked"
  *                (series stacked on one another — the "parts of a whole over time" view; the y-domain is the
  *                per-bucket stack SUM), or "stacked-bar" (the same stack, drawn as a vertical bar per bucket
@@ -255,15 +258,19 @@ function watchPlotWidth(host, draw, key, drawnW) {
  *                The collection-gap rule judges each side against its own spacing. Absent => one rule for the series, as before.
  *   bucketMs   — optional ms (#7572): the width of one bucket of a trend whose reply states it (`bucket_minutes`). A step longer than
  *                one bucket breaks the line, so a quiet series thinned to its buckets with readings still shows its silences, and a
- *                lone reading is a dot. Absent => the cadence the series shows for itself, as before.
+ *                lone reading is a dot. Absent => the cadence the series shows for itself, as before. A stacked bar is at most this wide on the axis,
+ *                or STACKED_BAR_MIN_PX where that is wider. Many bars close together can be thinner.
+ *   watched    — optional [[fromMs, toMs], ...], ascending (#13805): the points are single events and these are the stretches somebody looked.
+ *                Each event is a dot at its value. A line runs at 0 through each stretch with a spike at every event in it, and nothing is
+ *                drawn between stretches. An empty list draws the dots alone. The hover, the menu and the CSV know only the events.
  *   tooltipOffsetMs — optional ms (#7679): how far after its bucket's start each bar is stamped. A stacked bar is centred on its stamp, so an hourly
- *                count is stamped at the middle of the hour, and the hover tooltip subtracts this to name the hour's start. Absent => the stamp, as before.
+ *                count is stamped at the middle of the hour, and the hover tooltip and the CSV subtract this to name the hour's start. Absent => the stamp, as before.
  *   windowExact— optional true (#7386): the window is exact and is never trimmed to the server's data start. A zoomed
  *                chart sets it. Without it, the axis starts at the later of windowStart and the server's data start
  *                (see xStartMs), moved back to the earliest plotted row when that is older.
  */
 export function renderLineChart(spec) {
-  const { points, xKey, series: allSeries, formatValue = (v) => String(v), clampMax = null, unit = null, mode = "line", thresholds = null, annotations = null, onSelect = null, series2: series2Spec = null, onZoom = null, integerTicks = false, sizeUnit = null, windowStart = null, windowEnd = null, gapSeamMs = null, bucketMs = null, tooltipOffsetMs = 0 } = spec;
+  const { points, xKey, series: allSeries, formatValue = (v) => String(v), clampMax = null, unit = null, mode = "line", thresholds = null, annotations = null, onSelect = null, series2: series2Spec = null, onZoom = null, integerTicks = false, sizeUnit = null, windowStart = null, windowEnd = null, gapSeamMs = null, bucketMs = null, watched = null, tooltipOffsetMs = 0, marks = null } = spec;
   const { title = null, source = null, zoomed = false, onResetZoom = null, menuKey = null, exportPoints = null } = spec;
   const widthKey = menuKey || spec.widthKey || null;
   const { hiddenKeys = null, onLegend = null, atTime = null } = spec;
@@ -330,6 +337,9 @@ export function renderLineChart(spec) {
   const spanMs = tMax - tMin;
   const rowTimes = rows.map((p) => p.t.getTime());
   const gapMs = gapThresholdMs(rowTimes, gapSeamMs, bucketMs);
+  /* #13897: a zoom keeps a row on each side for the lines. A bar is drawn for a stamp in the range, or a bucket that reaches into it. */
+  const barShown = (t) => !stackedBar || spec.windowExact !== true || (t >= tMin && t <= tMax)
+    || (bucketMs > 0 && t - tooltipOffsetMs < tMax && t - tooltipOffsetMs + bucketMs > tMin);
 
   /* A numeric reader: null/NaN reads as null for line/area (a gap), or 0 for a stacked mode (a continuous baseline). */
   const readVal = (r, key) => {
@@ -350,7 +360,7 @@ export function renderLineChart(spec) {
         running += readVal(rows[i].r, series[k].key);
         stackTops[i][k] = running;
       }
-      if (running > dataMax) dataMax = running;
+      if (running > dataMax && barShown(rowTimes[i])) dataMax = running;
     }
     dataMin = 0;
     if (dataMax === -Infinity) dataMax = 1;
@@ -422,6 +432,8 @@ export function renderLineChart(spec) {
     /* A dual-axis overlay reserves a right gutter for its own tick labels + unit caption (#1606); without
        one the geometry is byte-for-byte the original. All right-edge math below uses these, never M.r. */
     const plotRight = series2 ? W - rightGutter : W - M.r;
+    /* A zoom's off-plot neighbour points exist only to carry the line to the edge; they get no hover and no ring. */
+    const onPlot = (x) => x >= M.l - 0.5 && x <= plotRight + 0.5;
     const plotW = plotRight - M.l;
     /* A single bucket spans no time (spanMs === 0), so every point shares tMin; center it rather than pinning
        it to the left axis, where a lone dot reads as a glitch. */
@@ -431,7 +443,8 @@ export function renderLineChart(spec) {
        (applyChartZoom) so the line reaches the axis edge; this clip cuts that segment off at the edge. */
     const clipId = "plot-clip-" + (++clipSeq);
     const clipDef = svg("clipPath", { id: clipId });
-    clipDef.appendChild(svg("rect", { x: M.l, y: M.t, width: plotW, height: PLOT_H }));
+    /* 2 px more above and below, so a line at the axis edge keeps its full width. */
+    clipDef.appendChild(svg("rect", { x: M.l, y: M.t - 2, width: plotW, height: PLOT_H + 4 }));
     root.appendChild(clipDef);
     const clipAttr = `url(#${clipId})`;
 
@@ -489,22 +502,24 @@ export function renderLineChart(spec) {
       scaleY2 = (v) => M.t + (1 - (v - s2.min) / (s2.max - s2.min)) * PLOT_H;
       for (let ti = 0; ti < s2.ticks.length; ti++) {
         const y = scaleY2(s2.ticks[ti]);
-        const label = svg("text", { x: plotRight + 8, y: y + 4, "text-anchor": "start", fill: normalizeColor(series2.color) });
+        const label = svg("text", { x: plotRight + 8, y: y + 4, "text-anchor": "start", style: "fill:" + normalizeColor(series2.color) });
         label.textContent = yLabels2[ti];
         axis.appendChild(label);
       }
       if (series2.unit && series2.unit !== "%" && !ticksCarryUnit(yLabels2)) {
-        axis.appendChild(unitCaption(series2.unit, plotRight + 8, "start", W, { fill: normalizeColor(series2.color) }, MENU_BTN_CLEAR_PX));
+        axis.appendChild(unitCaption(series2.unit, plotRight + 8, "start", W, { style: "fill:" + normalizeColor(series2.color) }, MENU_BTN_CLEAR_PX));
       }
     }
 
     root.appendChild(axis);
 
     /* #13035: the newest row before the axis is a bucket that reaches into the window, so it is drawn at the axis start; its tooltip keeps its own
-       time. A zoomed chart (windowExact) leaves its neighbour point outside the plot. */
+       time. A zoomed chart (windowExact) leaves its neighbour point outside the plot, unless it is a bar whose bucket reaches in. */
     const firstInside = rowTimes.findIndex((t) => t >= tMin);
-    const reachesIn = spec.windowExact === true ? -1 : (firstInside < 0 ? rows.length : firstInside) - 1;
-    const xs = rowTimes.map((t) => scaleX(reachesIn >= 0 && t === rowTimes[reachesIn] ? tMin : t));
+    const before = (firstInside < 0 ? rows.length : firstInside) - 1;
+    const reachesIn = spec.windowExact === true && !(stackedBar && before >= 0 && barShown(rowTimes[before])) ? -1 : before;
+    const xs = rowTimes.map((t) => scaleX(reachesIn >= 0 && t === rowTimes[reachesIn] ? tMin
+      : stackedBar && t > tMax && barShown(t) ? tMax : t));
 
     if (stackedBar) {
       /* Time-series stacked BAR: one vertical bar per bucket, segmented bottom-up by series using the same cumulative
@@ -534,17 +549,31 @@ export function renderLineChart(spec) {
       /* #7684 item 10: a lone bar has no neighbour to measure, so it took the tiling width and drew at the maximum (64 px, about an
          hour and a half on a 24-hour axis) for one 2 ms wait. It is one sample wide: a bucket when the reply states one (bucketMs), else the
          floor, which is what a collector interval of a minute or two is on a day axis. The floor keeps it findable. */
-      if (hasWindow && xs.length === 1) {
-        const bucketPx = typeof bucketMs === "number" && Number.isFinite(bucketMs) && bucketMs > 0 && spanMs > 0 ? (bucketMs / spanMs) * plotW : 0;
-        barW = Math.min(STACKED_BAR_MAX_PX, Math.max(STACKED_BAR_MIN_PX, bucketPx));
-      }
+      const bucketPx = typeof bucketMs === "number" && Number.isFinite(bucketMs) && bucketMs > 0 && spanMs > 0 ? (bucketMs / spanMs) * plotW : 0;
+      const bucketBarW = Math.min(STACKED_BAR_MAX_PX, Math.max(STACKED_BAR_MIN_PX, bucketPx));
+      if (hasWindow && xs.length === 1) barW = bucketBarW;
+      /* #13897: a few far-apart buckets must not draw bars wider than the bucket they stand for. */
+      else if (bucketPx > 0) barW = Math.min(barW, bucketBarW);
       const barX = (i) => Math.max(M.l, Math.min(M.l + plotW - barW, xs[i] - barW / 2));
+      /* #13998: a row of zero draws nothing, so it takes no room from the bars beside it. */
+      const hasBar = (i) => barShown(rowTimes[i]) && stackTops[i][series.length - 1] > 0;
       /* #13035: the bucket drawn at the axis start takes the room before the next bar, and at least half a bar of the next one's place, so
          neither covers the other. */
-      const edgeW = reachesIn >= 0 && reachesIn + 1 < rows.length ? Math.min(barW, Math.max(xs[reachesIn + 1] - barW / 2 - M.l, barW / 2)) : barW;
-      for (let i = 0; i < rows.length; i++) {
-        const bx = reachesIn >= 0 && i === reachesIn + 1 ? Math.max(barX(i), M.l + edgeW) : barX(i);
-        const width = i === reachesIn ? edgeW : barX(i) + barW - bx;
+      const next = reachesIn >= 0 && hasBar(reachesIn) ? rows.findIndex((_, i) => i > reachesIn && hasBar(i)) : -1;
+      const edgeW = next >= 0 ? Math.min(barW, Math.max(xs[next] - barW / 2 - M.l, barW / 2)) : barW;
+      const left = (i) => (i === next ? Math.max(barX(i), M.l + edgeW) : barX(i));
+      const right = (i) => (i === reachesIn ? M.l + edgeW : barX(i) + barW);
+      /* #13897: the same at the axis end: a last bar moved back into the plot starts after the bar before it and keeps at least half a bar. */
+      let last = rows.length - 1;
+      while (last > 0 && !hasBar(last)) last--;
+      let prev = last - 1;
+      while (prev >= 0 && !hasBar(prev)) prev--;
+      const apart = prev >= 0 && ((rowTimes[last] - rowTimes[prev]) / spanMs) * plotW >= barW;
+      const lastX = apart ? Math.max(left(last), Math.min(right(prev), right(last) - barW / 2)) : left(last);
+      for (let i = 0; i <= last; i++) {
+        if (!barShown(rowTimes[i])) continue;
+        const bx = i === last ? lastX : left(i);
+        const width = (apart && i === prev ? Math.min(right(i), lastX) : right(i)) - bx;
         for (let k = 0; k < series.length; k++) {
           const yTop = plotY(stackTops[i][k]);
           const yBot = plotY(k === 0 ? 0 : stackTops[i][k - 1]);
@@ -595,6 +624,34 @@ export function renderLineChart(spec) {
           }
         }
       }
+    } else if (Array.isArray(watched)) {
+      const at = rowTimes.map((t) => (reachesIn >= 0 && t === rowTimes[reachesIn] ? tMin : t));
+      for (const s of series) {
+        const events = [];
+        for (let i = 0; i < rows.length; i++) {
+          const v = readVal(rows[i].r, s.key);
+          if (v != null && at[i] >= tMin && at[i] <= tMax) events.push([at[i], plotY(v)]);
+        }
+        let next = 0;
+        for (const [start, end] of watched) {
+          const from = Math.max(start, tMin);
+          const to = Math.min(end, tMax);
+          if (!(to > from)) continue;
+          const pts = [scaleX(from) + "," + baseY];
+          while (next < events.length && events[next][0] < from) next++;
+          for (let prev = from; next < events.length && events[next][0] <= to; next++) {
+            const [t, y] = events[next];
+            pts.push(scaleX(Math.max(prev, t - EVENT_SPIKE_MS)) + "," + baseY, scaleX(t) + "," + y);
+            prev = Math.min(to, t + EVENT_SPIKE_MS);
+            pts.push(scaleX(prev) + "," + baseY);
+          }
+          pts.push(scaleX(to) + "," + baseY);
+          if (dashes.has(s.key)) dashDrawn.add(s.key);
+          root.appendChild(svg("polyline", { class: "series-line", "clip-path": clipAttr, points: pts.join(" "), stroke: normalizeColor(s.color), ...(dashes.has(s.key) ? { "stroke-dasharray": dashes.get(s.key).svg } : {}) }));
+        }
+        /* One path for all dots: a busy month has tens of thousands of events. */
+        if (events.length) root.appendChild(svg("path", { class: "event-dots", d: events.map(([t, y]) => `M${scaleX(t)},${y}h.01`).join(""), stroke: normalizeColor(s.color), "stroke-width": 6, "stroke-linecap": "round", fill: "none" }));
+      }
     } else {
       /* Area fill (each series to the baseline) then the line on top; or just the line. Nulls drop the gap. */
       for (const s of series) {
@@ -631,6 +688,13 @@ export function renderLineChart(spec) {
           }
           if (dashes.has(s.key)) dashDrawn.add(s.key);
           root.appendChild(svg("polyline", { class: "series-line", "clip-path": clipAttr, points: linePts.join(" "), stroke: normalizeColor(s.color), ...(dashes.has(s.key) ? { "stroke-dasharray": dashes.get(s.key).svg } : {}) }));
+        }
+        /* #13975: a ring around each drawn point that `marks` picks. */
+        if (marks) {
+          for (const i of plottable) {
+            if (!onPlot(xs[i]) || !marks.test(rows[i].r)) continue;
+            root.appendChild(svg("circle", { class: "partial-dot", "clip-path": clipAttr, cx: xs[i], cy: plotY(readVal(rows[i].r, s.key)), r: 5, stroke: normalizeColor(s.color), fill: "none" }));
+          }
         }
       }
     }
@@ -703,7 +767,7 @@ export function renderLineChart(spec) {
           const hit = svg("line", { class: "annotation-hit", x1: mx, y1: M.t, x2: mx, y2: M.t + PLOT_H });
           const title = svg("title");
           const lbl = ev.label == null || ev.label === "" ? "" : String(ev.label);
-          title.textContent = layer.displayName + (lbl ? " · " + lbl : "") + " · " + t.toLocaleString();
+          title.textContent = layer.displayName + (lbl ? ", " + lbl : "") + ", " + t.toLocaleString();
           hit.appendChild(title);
           g.appendChild(hit);
           drawn++;
@@ -764,8 +828,7 @@ export function renderLineChart(spec) {
       let idx = -1;
       let best = Infinity;
       for (let i = 0; i < xs.length; i++) {
-        /* A zoom's off-plot neighbour points exist only to carry the line to the edge; they are not hoverable. */
-        if (xs[i] < M.l - 0.5 || xs[i] > plotRight + 0.5) continue;
+        if (!onPlot(xs[i])) continue;
         const d = Math.abs(xs[i] - vbX);
         if (d < best) {
           best = d;
@@ -829,6 +892,7 @@ export function renderLineChart(spec) {
           ])
         );
       }
+      if (marks && marks.test(r)) tooltip.appendChild(el("div", { class: "t-row", text: marks.text }));
       const renderedX = (px / W) * rect.width;
       tooltip.style.display = "block";
       /* Clamp to the box the reader can see: below CHART_MIN_W (200 px) the SVG is wider than its clipped host (#5586). */
@@ -893,7 +957,7 @@ export function renderLineChart(spec) {
         return picked;
       }
     : null;
-  attachChartMenu(chart, () => cur.root, { title, source, zoomed, onResetZoom, xKey, series, series2, menuKey, atTime, pickAt }, exportRows);
+  attachChartMenu(chart, () => cur.root, { title, source, zoomed, onResetZoom, xKey, series, series2, menuKey, atTime, pickAt, tooltipOffsetMs }, exportRows);
   return chart;
 }
 
@@ -954,7 +1018,7 @@ export function renderBarChart(spec) {
       const track = svg("rect", { class: drillable ? "bar-track drillable" : "bar-track", x: barLeft, y, width: barW, height: rowH, rx: 3 });
       const bar = svg("rect", { class: drillable ? "bar drillable" : "bar", x: barLeft, y, width: w, height: rowH, rx: 3, fill: color });
       const title = svg("title");
-      title.textContent = (d.label == null || d.label === "" ? "—" : String(d.label)) + " · " + valueTexts[i] + (drillable ? " · click to filter" : "");
+      title.textContent = (d.label == null || d.label === "" ? "—" : String(d.label)) + ", " + valueTexts[i] + (drillable ? ", click to filter" : "");
       bar.appendChild(title);
       if (drillable) {
         const fire = () => onSelect(d.drill);
@@ -998,11 +1062,15 @@ export function renderBarChart(spec) {
 
 /**
  * Render a RANKED donut chart into a returned `.chart` node (the compose "pie" viz). Slices beyond MAX_SLICES are
- * pooled into an "Other" wedge so a long tail stays legible; the center carries the grand total. A legend with
- * per-slice values sits below. Slice/legend text is textContent-only (labels may be untrusted).
+ * pooled into an "Other" wedge so a long tail stays legible; the center carries the sum of the listed rows, named by
+ * what it covers (#13995: `topN` cuts the list). `additive` false (averages, extremes) draws no sum, percent or "Other", and a
+ * note counts the rows left out. A legend with per-slice values sits below. Slice/legend text is textContent-only (labels may be untrusted).
  */
 export function renderPieChart(spec) {
-  const { items, formatValue = (v) => String(v), onSelect = null } = spec;
+  const { items, formatValue = (v) => String(v), onSelect = null, topN = null, additive = true } = spec;
+  /* As many rows as the limit: more may exist, or the list may be exactly that long, and "top N" is true of both. */
+  const cut = topN != null && (items || []).length >= topN;
+  const share = cut ? ` of the top ${topN}` : "";
   const rows = (items || [])
     .filter((d) => d && d.value != null && !isNaN(d.value) && Number(d.value) > 0)
     .map((d) => ({ label: d.label == null || d.label === "" ? "—" : String(d.label), value: Number(d.value), color: d.color, drill: d.drill || null }));
@@ -1010,12 +1078,12 @@ export function renderPieChart(spec) {
 
   /* Pool the long tail into "Other" so the donut never fans into unreadable slivers (the pooled wedge is a mix of
      categories, so it carries no drill — D6). */
-  let slices = rows;
-  if (rows.length > MAX_SLICES) {
+  let slices = additive ? rows : rows.slice(0, MAX_SLICES);
+  if (slices.length > MAX_SLICES) {
     const head = rows.slice(0, MAX_SLICES - 1);
     const tail = rows.slice(MAX_SLICES - 1);
     const otherValue = tail.reduce((sum, d) => sum + d.value, 0);
-    slices = head.concat([{ label: `Other (${tail.length})`, value: otherValue, color: NEUTRAL_SLICE, drill: null }]);
+    slices = head.concat([{ label: `Other (${tail.length})`, value: otherValue, color: NEUTRAL_SLICE, drill: null, pooled: tail.length }]);
   }
   slices.forEach((d, i) => {
     if (!d.color) d.color = CATEGORICAL_COLORS[i % CATEGORICAL_COLORS.length];
@@ -1036,18 +1104,22 @@ export function renderPieChart(spec) {
     const drillable = !!(onSelect && d.drill);
     const path = svg("path", { class: drillable ? "pie-slice drillable" : "pie-slice", d: donutArc(cx, cy, rOuter, rInner, angle, angle + sweep), fill: normalizeColor(d.color) });
     const title = svg("title");
-    title.textContent = `${d.label} · ${formatValue(d.value)} (${Math.round((d.value / total) * 100)}%)` + (drillable ? " · click to filter" : "");
+    const figure = `, ${formatValue(d.value)}` + (additive ? ` (${Math.round((d.value / total) * 100)}%${share})` : "");
+    title.textContent = d.label + figure + (d.pooled ? `, pools ${d.pooled} listed rows` : "") + (drillable ? ", click to filter" : "");
     path.appendChild(title);
     if (drillable) path.addEventListener("click", () => onSelect(d.drill));
     root.appendChild(path);
     angle += sweep;
   }
 
-  const centerTotal = svg("text", { class: "pie-center", x: cx, y: cy - 2, "text-anchor": "middle" });
-  centerTotal.textContent = formatValue(total);
+  if (additive) {
+    const centerTotal = svg("text", { class: "pie-center", x: cx, y: cy - 2, "text-anchor": "middle" });
+    centerTotal.textContent = formatValue(total);
+    root.appendChild(centerTotal);
+  }
   const centerLabel = svg("text", { class: "pie-center-label", x: cx, y: cy + 14, "text-anchor": "middle" });
-  centerLabel.textContent = "total";
-  root.appendChild(centerTotal);
+  const leftOut = !additive && rows.length > slices.length;
+  centerLabel.textContent = leftOut ? `top ${slices.length}` : cut ? `top ${topN}` : additive ? "total" : "no total";
   root.appendChild(centerLabel);
 
   const legend = el(
@@ -1068,7 +1140,8 @@ export function renderPieChart(spec) {
     })
   );
 
-  return el("div", { class: "chart chart-pie" }, [el("div", { class: "pie-wrap" }, [root]), legend]);
+  const note = leftOut ? [el("div", { class: "chart-note", text: `Showing the top ${slices.length} of ${rows.length}.` })] : [];
+  return el("div", { class: "chart chart-pie" }, [el("div", { class: "pie-wrap" }, [root]), legend, ...note]);
 }
 
 /**
@@ -1145,8 +1218,8 @@ export function renderScatterChart(spec) {
       const title = svg("title");
       title.textContent =
         (d.label == null || d.label === "" ? "—" : String(d.label)) +
-        " · " + formatX(Number(d.x)) + " · " + formatY(Number(d.y)) +
-        (drillable ? " · click to filter" : "");
+        ", " + formatX(Number(d.x)) + ", " + formatY(Number(d.y)) +
+        (drillable ? ", click to filter" : "");
       dot.appendChild(title);
       if (drillable) dot.addEventListener("click", () => onSelect(d.drill));
       root.appendChild(dot);
@@ -1538,12 +1611,12 @@ export async function openServerTabAt(server, tMs, item, { beforeRoute = null, s
 const SVG_STYLE_PROPS = ["fill", "stroke", "stroke-width", "stroke-dasharray", "stroke-linecap", "stroke-linejoin", "opacity", "fill-opacity", "stroke-opacity", "font-family", "font-size", "font-weight", "font-variant-numeric", "text-anchor", "display"];
 const IMAGE_SCALE = 2;
 
-/** The chart's series as CSV rows: a header, then one row per (time, series) with a value. Times are UTC. */
-export function chartCsvRows(rows, xKey, series, series2) {
+/** The chart's series as CSV rows: a header, then one row per (time, series) with a value. Times are UTC, less offsetMs, as in the tooltip. */
+export function chartCsvRows(rows, xKey, series, series2, offsetMs = 0) {
   const all = series2 ? series.concat([series2]) : series;
   const out = [["DateTime (UTC)", "Series", "Value"]];
   for (const { t, r } of rows) {
-    const stamp = t.toISOString().slice(0, 19).replace("T", " ");
+    const stamp = new Date(t.getTime() - offsetMs).toISOString().slice(0, 19).replace("T", " ");
     for (const s of all) {
       const v = r[s.key];
       if (v == null || v === "" || isNaN(v)) continue;
@@ -1613,7 +1686,7 @@ const chartMenuStates = new Map();
 const MENU_STATE_TTL_MS = 90000;
 
 function attachChartMenu(chart, rootOf, opts, rows) {
-  const { title, source, zoomed, onResetZoom, xKey, series, series2, menuKey, atTime, pickAt } = opts;
+  const { title, source, zoomed, onResetZoom, xKey, series, series2, menuKey, atTime, pickAt, tooltipOffsetMs } = opts;
   const owner = {};
   const held = menuKey ? chartMenuStates.get(menuKey) : null;
   const restore = held && Date.now() - held.at < MENU_STATE_TTL_MS ? held : null;
@@ -1696,7 +1769,7 @@ function attachChartMenu(chart, rootOf, opts, rows) {
     run: async () => {
       try {
         const tools = await import("./grid-tools.js");
-        tools.downloadCsv(tools.csvFileName(menuFileStem(title)), tools.toCsv(chartCsvRows(rows, xKey, series, series2)));
+        tools.downloadCsv(tools.csvFileName(menuFileStem(title)), tools.toCsv(chartCsvRows(rows, xKey, series, series2, tooltipOffsetMs)));
         say("CSV exported.");
       } catch (e) {
         say("Export failed: " + (e && e.message ? e.message : "the browser refused."));
@@ -1894,9 +1967,11 @@ export function applyChartZoom(spec, zoom) {
   if (first < 0) return { spec, zoomed: false };
   let last = first;
   while (last + 1 < timed.length && timed[last + 1].ms <= zoom.to) last++;
-  /* One neighbour on each side of the span, so the line runs to both axis edges (the plot clips it there). */
-  const lo = first > 0 ? first - 1 : first;
-  const hi = last + 1 < timed.length ? last + 1 : last;
+  /* One neighbour on each side of the span, so the line runs to both axis edges (the plot clips it there). Bars draw no row outside the span (#13897). Events have no line between them, and
+     one outside the span would set the y axis (#13805). */
+  const events = Array.isArray(spec.watched);
+  const lo = first > 0 && !events ? first - 1 : first;
+  const hi = last + 1 < timed.length && !events ? last + 1 : last;
   const inside = timed.slice(lo, hi + 1).map((p) => p.r);
   return { spec: { ...spec, points: inside, windowStart: zoom.from, windowEnd: zoom.to, windowExact: true }, zoomed: true };
 }

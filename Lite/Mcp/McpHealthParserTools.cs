@@ -234,7 +234,7 @@ public sealed class McpHealthParserTools
         catch (Exception ex) { return McpHelpers.FormatError("get_health_parser_io_issues", ex); }
     }
 
-    [McpServerTool(Name = "get_health_parser_scheduler_issues"), Description("Gets scheduler-monitor utilization samples from system_health over an event_time window ending at as_of, newest first. Gated: only samples where SQL Server's own CPU is pinned, other processes are using half the box or more, or memory utilization has dropped to half or below. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets scheduler-monitor utilization samples from system_health: SQL Server CPU percent, other-process CPU percent, idle CPU percent, memory utilization percent, page faults, and working-set change in MB. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
+    [McpServerTool(Name = "get_health_parser_scheduler_issues"), Description("Gets scheduler problems (deadlocked, non-yielding, stalled) and utilization samples from system_health over an event_time window ending at as_of, newest first. Problems always show. Gated: only samples where SQL Server's own CPU is pinned, other processes are using half the box or more, or memory utilization has dropped to half or below. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> A problem row carries problem, opcode (Begin or End), node_id, scheduler, worker_utilization, user_mode_time_ms and kernel_mode_time_ms, all null on a sample. A utilization sample gives: SQL Server CPU percent, other-process CPU percent, idle CPU percent, memory utilization percent, page faults, and working-set change in MB. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static async Task<string> GetSchedulerIssues(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -257,7 +257,7 @@ public sealed class McpHealthParserTools
             var hostOs = await dataService.GetHostOsVersionAsync(resolved.ServerId);
             if (rows.Count == 0)
                 return SystemHealthHostCpu.WithNote(await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, await EmptyAsync(dataService, resolved.ServerId, resolved.DisplayName, hours_back, windowEnd, SystemHealthParser.SchedulerMonitorEvent,
-                    "none was a significant scheduler-monitor sample (SQL CPU, other-process CPU, or memory utilization outside the warning thresholds)", capturedInWindow: null, lastCapturedAt), windowEnd.AddHours(-hours_back)), hostOs)!;
+                    "none was a scheduler problem or a significant scheduler-monitor sample (SQL CPU, other-process CPU, or memory utilization outside the warning thresholds)", capturedInWindow: null, lastCapturedAt), windowEnd.AddHours(-hours_back)), hostOs)!;
 
             var notice = await WindowNoticeAsync(dataService, resolved.ServerId, hours_back, windowEnd);
 
@@ -283,7 +283,14 @@ public sealed class McpHealthParserTools
                     system_idle = r.SystemIdle,
                     memory_utilization = r.MemoryUtilization,
                     page_faults = r.PageFaults,
-                    working_set_delta_mb = r.WorkingSetDeltaMb
+                    working_set_delta_mb = r.WorkingSetDeltaMb,
+                    problem = r.ProblemKind,
+                    opcode = r.Opcode,
+                    node_id = r.NodeId,
+                    scheduler = r.Scheduler,
+                    worker_utilization = r.WorkerUtilization,
+                    user_mode_time_ms = r.UserModeTimeMs,
+                    kernel_mode_time_ms = r.KernelModeTimeMs
                 })
             }, McpHelpers.JsonOptions);
         }
@@ -372,7 +379,7 @@ public sealed class McpHealthParserTools
                is the oldest event kept, since the events are newest first. Darling's twin does the same. */
             return McpResponseBudget.CapArrayInReply(
                 reply, "events", "newest first", "events",
-                kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[kept - 1].EventTime),
+                kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[kept - 1].EventTime, rows[0].EventTime),
                 "budget_truncated", "budget_note", McpResponseBudget.DefaultBytes,
                 onKept: (payload, kept) => payload["shown"] = kept);
         }
@@ -731,7 +738,7 @@ public sealed class McpHealthParserTools
 
         /* #10212: the precondition answers only where the window holds no measured answer, so it comes after rung 1 and the truncation rung above
            (events of this type captured, or a truncated run in the window, are measured) and before the rungs that say nothing was measured. */
-        if (await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, SystemHealthCollectorName) is { } precondition)
+        if (await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, SystemHealthCollectorName, range: (windowEnd.AddHours(-hoursBack), windowEnd)) is { } precondition)
         {
             return precondition;
         }

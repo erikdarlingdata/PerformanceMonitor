@@ -76,6 +76,9 @@ public static class CollectorCatalog
         ColumnStatsCollector.Instance,
         PvsStatsCollector.Instance,
         ResourceGovernorStatsCollector.Instance,
+        FixedDriveStatsCollector.Instance,
+        AgentPermissionSnapshotsCollector.Instance,
+        AgentActivityCollector.Instance,
         SsrsExecutionLogCollector.Instance,
         /* PostgreSQL definitions. They live in the same catalog as the T-SQL ones on purpose: the
            schema generator walks this list to create tables, and one store can hold data from both
@@ -117,6 +120,8 @@ public static class CollectorCatalog
         PgSequenceCapacityCollector.Instance,
         PgIndexGapsCollector.Instance,
         PgFunctionStatsCollector.Instance,
+        PgSchemaChangesCollector.Instance,
+        PgSecurityChecksCollector.Instance,
         PgSubscriptionStatsCollector.Instance,
         /* #12133: the relations that hold each database's wraparound floor, a plain hourly per-database read of pg_class. */
         PgWraparoundTablesCollector.Instance,
@@ -134,6 +139,15 @@ public static class CollectorCatalog
         PgInstanceMetricsCollector.Instance,
         /* #12056: the cluster shape (members, roles, parameter group status) and the pending maintenance actions of the same targets. A plain table with no SQL route. */
         PgInstanceClusterCollector.Instance,
+        /* #13241: the same three sources for a SQL Server on Google Cloud SQL. Plain tables with no SQL route. */
+        InstanceCloudMetricsCollector.Instance,
+        InstanceCloudEventsCollector.Instance,
+        InstanceCloudStateCollector.Instance,
+        PgPatroniClusterCollector.Instance,
+        PgPatroniHistoryCollector.Instance,
+        PgBouncerPoolsCollector.Instance,
+        PgBouncerStatsCollector.Instance,
+        PgBouncerClientsCollector.Instance,
         /* #12096, #12097: the WAL archiver and the disk PostgreSQL itself uses (pg_wal, temp files, the log directory, tablespaces) of every PostgreSQL target but Aurora. A plain table. */
         PgDiskUsageCollector.Instance,
         /* #12103: the pg_cron jobs and the outcome of their finished runs, read from the cron schema of the cron database. A plain table. */
@@ -171,7 +185,7 @@ public static class CollectorCatalog
     public static bool AppliesTo(ICollectorSchemaInfo definition, CollectorTargetInfo target) =>
         EngineMatches(definition, target) && definition.AppliesTo(target)
         /* #12551: a managed service that does not offer the extension a collector reads has nothing to send it. */
-        && !(ManagedPostgresExtensions.IsManaged(target) && ManagedPostgresExtensions.HasNoSourceOnManaged(definition));
+        && !ManagedPostgresExtensions.HasNoSourceOn(definition, MonitoredEngineKind.For(target), target.IsAwsRds);
 
     /// <summary>
     /// The engine half of the gate by name, used before dispatch so a wrong-engine collector writes no fake SUCCESS

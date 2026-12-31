@@ -364,7 +364,7 @@ VALUES ($1, $2, $3, $4, $5, 'Regular', $6, $6, 1, $7, $8)",
             };
 
             /* The pass starts the seed, which holds at the hook. The pass must finish without it: the timeout only turns a pass that waits on the seed into a failure. */
-            var pass = runner.SelectQueryStoreFetchAsync(connection, server, Database, context, batch, ct);
+            var pass = runner.SelectQueryStoreFetchAsync(connection, server, Database, context, batch, ct, ct);
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
             Assert.NotNull(await pass.WaitAsync(TimeSpan.FromSeconds(30), ct));
 

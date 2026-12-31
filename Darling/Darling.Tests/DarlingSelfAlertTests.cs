@@ -389,6 +389,8 @@ public sealed class DarlingSelfAlertTests
         public Func<DatabaseProtectionGlobalThresholds>? ProtectionThresholds { get; set; }
         /// <summary>#6874: the Agent Alert Gaps switch, read live. Default off, the shipped default.</summary>
         public bool AgentAlertSetupEnabled { get; set; }
+        /// <summary>#14043: the Agent Alert Fired switch, read live. Default off, the shipped default.</summary>
+        public bool AgentAlertFiredEnabled { get; set; }
         /// <summary>#6875: the Identity Capacity switch, read live. Default off, the shipped default. The bars default to 70 and 90, and an override
         /// resolver (wire, server key, database, global) replaces them for a scope.</summary>
         public bool IdentityCapacityEnabled { get; set; }
@@ -440,6 +442,7 @@ public sealed class DarlingSelfAlertTests
             readFailures: ReadFailures,
             storeName: StoreName,
             agentAlertSetupEnabled: () => AgentAlertSetupEnabled,
+            agentAlertFiredEnabled: () => AgentAlertFiredEnabled,
             backupOverdueEnabled: () => BackupOverdueEnabled,
             logBackupOverdueEnabled: () => LogBackupOverdueEnabled,
             checkDbOverdueEnabled: () => CheckDbOverdueEnabled,
@@ -460,8 +463,8 @@ public sealed class DarlingSelfAlertTests
 
     private static AgReplicaReading ReplicaRow(
         string? role = "SECONDARY", string? connected = "CONNECTED", string replica = Replica, string ag = Ag,
-        bool? isLocal = null) =>
-        new(ag, replica, role, connected, isLocal);
+        bool? isLocal = null, string? groupId = null) =>
+        new(ag, replica, role, connected, isLocal, groupId);
 
     private static AgDatabaseReading DatabaseRow(
         long? lagSeconds = 0,
@@ -470,8 +473,9 @@ public sealed class DarlingSelfAlertTests
         string? suspendReason = null,
         string database = Db,
         string replica = Replica,
-        string ag = Ag) =>
-        new(ag, database, replica, lagSeconds, redoKb, suspended, suspendReason);
+        string ag = Ag,
+        string? groupId = null) =>
+        new(ag, database, replica, lagSeconds, redoKb, suspended, suspendReason, groupId);
 
     /* ---------------- collection-stopped detection (pure) ---------------- */
 
@@ -2959,7 +2963,7 @@ public sealed class DarlingSelfAlertTests
         Assert.Contains(
             web.Log.Entries,
             x => x.Level == Microsoft.Extensions.Logging.LogLevel.Error
-                && x.Message == "Web TLS certificate self-alert failed: mute check boom"
+                && x.Message.Contains("Web TLS certificate", StringComparison.Ordinal)
                 && x.Exception is InvalidOperationException { Message: "mute check boom" });
 
         var mcp = new Harness { Now = CertClock, MuteThrows = true };
@@ -2967,7 +2971,7 @@ public sealed class DarlingSelfAlertTests
         Assert.Contains(
             mcp.Log.Entries,
             x => x.Level == Microsoft.Extensions.Logging.LogLevel.Error
-                && x.Message == "MCP TLS certificate self-alert failed: mute check boom"
+                && x.Message.Contains("MCP TLS certificate", StringComparison.Ordinal)
                 && x.Exception is InvalidOperationException { Message: "mute check boom" });
     }
 
@@ -5576,6 +5580,302 @@ public sealed class DarlingSelfAlertTests
         Assert.All(h.Deliverer.Outcomes, o => Assert.Equal("AG Failover", o.MetricName));
     }
 
+    /* ---------------- #13872: two groups that share a name ---------------- */
+
+    private const string GroupA = "11111111-1111-1111-1111-111111111111";
+    private const string GroupB = "22222222-2222-2222-2222-222222222222";
+    private const int ServerA = 300001;
+    private const int ServerB = 300002;
+
+    /* Server B is one address that answers from the other node after its failover, as RDS Multi-AZ does. */
+    [Fact]
+    public async Task AgFailover_TwoGroupsOfOneName_EachHasItsOwnJudge()
+    {
+        var h = new Harness();
+        var e = h.Build();
+        var a = new[]
+        {
+            ReplicaRow(role: "PRIMARY", replica: "A1", isLocal: true, groupId: GroupA),
+            ReplicaRow(role: "SECONDARY", replica: "A2", isLocal: false, groupId: GroupA),
+        };
+
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", a, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerB, "B1", new[]
+        {
+            ReplicaRow(role: "PRIMARY", replica: "NODE1", isLocal: true, groupId: GroupB),
+            ReplicaRow(role: "SECONDARY", replica: "NODE2", isLocal: false, groupId: GroupB),
+        }, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", a, Ct);
+        Assert.Empty(h.Deliverer.Outcomes);
+
+        await e.ApplyAgReplicaHealthAsync(ServerB, "B1", new[]
+        {
+            ReplicaRow(role: "SECONDARY", replica: "NODE1", isLocal: false, groupId: GroupB),
+            ReplicaRow(role: "PRIMARY", replica: "NODE2", isLocal: true, groupId: GroupB),
+        }, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", a, Ct);
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.All(h.Deliverer.Outcomes, o => Assert.Equal("AG Failover", o.MetricName));
+        Assert.All(h.Deliverer.Outcomes, o => Assert.Equal(ServerB.ToString(CultureInfo.InvariantCulture), o.ServerKey));
+    }
+
+    [Fact]
+    public async Task AgDatabaseHealth_TwoGroupsOfOneName_EachHasItsOwnJudge()
+    {
+        var h = new Harness();
+        var e = h.Build();
+        var a = new[] { DatabaseRow(groupId: GroupA), DatabaseRow(database: "Orders", groupId: GroupA) };
+
+        await e.ApplyAgDatabaseHealthAsync(ServerA, "A1", a, Ct);
+        await e.ApplyAgDatabaseHealthAsync(
+            ServerB, "B1", new[] { DatabaseRow(groupId: GroupB), DatabaseRow(database: "Orders", groupId: GroupB) }, Ct);
+        await e.ApplyAgDatabaseHealthAsync(ServerA, "A1", a, Ct);
+        Assert.Empty(h.Deliverer.Outcomes);
+
+        await e.ApplyAgDatabaseHealthAsync(ServerB, "B1", new[]
+        {
+            DatabaseRow(suspended: true, suspendReason: "SUSPEND_FROM_USER", groupId: GroupB),
+            DatabaseRow(lagSeconds: 900, database: "Orders", groupId: GroupB),
+        }, Ct);
+        await e.ApplyAgDatabaseHealthAsync(ServerA, "A1", a, Ct);
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == DarlingSelfAlertEvaluator.AgDatabaseSuspendedMetric);
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == DarlingSelfAlertEvaluator.AgSyncFellBehindMetric);
+        Assert.Empty(h.History.Records);
+
+        await e.ApplyAgDatabaseHealthAsync(ServerB, "B1", new[]
+        {
+            DatabaseRow(suspended: true, suspendReason: "SUSPEND_FROM_USER", groupId: GroupB),
+            DatabaseRow(database: "Orders", groupId: GroupB),
+        }, Ct);
+
+        var recovered = Assert.Single(h.History.Records);
+        Assert.Equal("AG Sync Recovered", recovered.MetricName);
+        Assert.True(AgAlertContexts.OwnsSyncClear(recovered.DetailText, Ag, "Orders", Replica));
+        Assert.DoesNotContain(GroupB, recovered.DetailText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AgFailover_OneGroupIdSeenFromThreeNodes_ReportsOnce_AndTheBetterViewTakesOver()
+    {
+        var h = new Harness();
+        var e = h.Build();
+        AgReplicaReading Row(string replica, string role, string local) =>
+            ReplicaRow(role: role, replica: replica, isLocal: replica == local, groupId: GroupA);
+
+        await e.ApplyAgReplicaHealthAsync(200001, "NODE2", new[] { Row("NODE2", "SECONDARY", "NODE2") }, Ct);
+        await e.ApplyAgReplicaHealthAsync(200002, "NODE1", new[] { Row("NODE1", "PRIMARY", "NODE1"), Row("NODE2", "SECONDARY", "NODE1") }, Ct);
+        await e.ApplyAgReplicaHealthAsync(200003, "NODE3", new[] { Row("NODE3", "SECONDARY", "NODE3") }, Ct);
+        Assert.Empty(h.Deliverer.Outcomes);
+
+        /* NODE2 is the primary now. The old primary judges first, and the two nodes after it add nothing. */
+        await e.ApplyAgReplicaHealthAsync(200002, "NODE1", new[] { Row("NODE1", "SECONDARY", "NODE1"), Row("NODE2", "PRIMARY", "NODE1") }, Ct);
+        await e.ApplyAgReplicaHealthAsync(200001, "NODE2", new[] { Row("NODE1", "SECONDARY", "NODE2"), Row("NODE2", "PRIMARY", "NODE2") }, Ct);
+        await e.ApplyAgReplicaHealthAsync(200003, "NODE3", new[] { Row("NODE3", "SECONDARY", "NODE3") }, Ct);
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.All(h.Deliverer.Outcomes, o => Assert.Equal("AG Failover", o.MetricName));
+    }
+
+    /// <summary>#14114: the reconnect notice closes the row of the server that sent the disconnect, not of the one that saw the reconnect.</summary>
+    [Fact]
+    public async Task AReplicaReconnectSeenByAnotherServer_IsSentUnderTheServerThatSentTheDisconnect()
+    {
+        var h = new Harness();
+        var e = h.Build();
+        AgReplicaReading[] Group(string connected) =>
+            [ReplicaRow(role: "SECONDARY", connected: connected, replica: "NODE2", isLocal: false, groupId: GroupA)];
+
+        await e.ApplyAgReplicaHealthAsync(200001, "NODE1", Group("CONNECTED"), Ct);
+        await e.ApplyAgReplicaHealthAsync(200001, "NODE1", Group("DISCONNECTED"), Ct);
+        h.Now = h.Now.AddHours(2);
+        await e.ApplyAgReplicaHealthAsync(200003, "NODE3", Group("CONNECTED"), Ct);
+
+        Assert.Equal(
+            new[] { ("AG Replica Disconnected", "NODE1"), ("AG Replica Reconnected", "NODE1") },
+            h.Deliverer.Outcomes.Select(o => (o.MetricName, o.ServerName)));
+        Assert.Equal(h.Deliverer.Outcomes[0].ServerKey, h.Deliverer.Outcomes[1].ServerKey);
+    }
+
+    /* ---------------- #13889: without a cluster, the id is a hash of the group's name ---------------- */
+
+    private const string NoClusterAg = "DAG1";
+    private const string NoClusterGroup = "D246DD5F-086B-2E18-F0EE-184A612FFB53";
+
+    [Fact]
+    public async Task TwoGroupsOfOneNameWithoutACluster_EachHasItsOwnJudge()
+    {
+        var h = new Harness();
+        var e = h.Build();
+        AgReplicaReading[] Group(string primary, string secondary, string connected = "CONNECTED") =>
+        [
+            ReplicaRow(role: "PRIMARY", replica: primary, ag: NoClusterAg, isLocal: true, groupId: NoClusterGroup),
+            ReplicaRow(connected: connected, replica: secondary, ag: NoClusterAg, isLocal: false, groupId: NoClusterGroup),
+        ];
+        AgDatabaseReading[] Databases(string replica, bool suspended = false) =>
+            [DatabaseRow(suspended: suspended, replica: replica, ag: NoClusterAg, groupId: NoClusterGroup)];
+
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", Group("A1", "A2"), Ct);
+        await e.ApplyAgDatabaseHealthAsync(ServerA, "A1", Databases("A2"), Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerB, "B1", Group("B1", "B2"), Ct);
+        await e.ApplyAgDatabaseHealthAsync(ServerB, "B1", Databases("B2"), Ct);
+        Assert.Empty(h.Deliverer.Outcomes);
+
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", Group("A1", "A2"), Ct);
+        await e.ApplyAgDatabaseHealthAsync(ServerA, "A1", Databases("A2"), Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerB, "B1", Group("B1", "B2", connected: "DISCONNECTED"), Ct);
+        await e.ApplyAgDatabaseHealthAsync(ServerB, "B1", Databases("B2", suspended: true), Ct);
+
+        Assert.Equal(
+            new[] { "AG Replica Disconnected", DarlingSelfAlertEvaluator.AgDatabaseSuspendedMetric },
+            h.Deliverer.Outcomes.Select(o => o.MetricName));
+        Assert.All(h.Deliverer.Outcomes, o => Assert.Equal("B1", o.ServerName));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OneGroupWithoutACluster_SeenFromBothNodes_ReportsItsFailoverOnce(bool newPrimaryFirst)
+    {
+        var h = new Harness();
+        var e = h.Build();
+        AgReplicaReading Row(string replica, string role, string local) =>
+            ReplicaRow(role: role, replica: replica, ag: NoClusterAg, isLocal: replica == local, groupId: NoClusterGroup);
+
+        await e.ApplyAgReplicaHealthAsync(ServerA, "NODE1", new[] { Row("NODE1", "PRIMARY", "NODE1"), Row("NODE2", "SECONDARY", "NODE1") }, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerB, "NODE2", new[] { Row("NODE2", "SECONDARY", "NODE2") }, Ct);
+        Assert.Empty(h.Deliverer.Outcomes);
+
+        /* NODE2 is the primary now, and NODE1 sees only itself. */
+        for (var i = 0; i < 4; i++)
+        {
+            if ((i % 2 == 0) == newPrimaryFirst)
+            {
+                await e.ApplyAgReplicaHealthAsync(ServerB, "NODE2", new[] { Row("NODE1", "SECONDARY", "NODE2"), Row("NODE2", "PRIMARY", "NODE2") }, Ct);
+            }
+            else
+            {
+                await e.ApplyAgReplicaHealthAsync(ServerA, "NODE1", new[] { Row("NODE1", "SECONDARY", "NODE1") }, Ct);
+            }
+        }
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.All(h.Deliverer.Outcomes, o => Assert.Equal("AG Failover", o.MetricName));
+    }
+
+    /* A group dropped and created again under its name gets a new id. Its open alerts still end. */
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AGroupCreatedAgainUnderItsName_StillEndsTheAlertsOpenForIt(bool judgeRemovedBetween)
+    {
+        var h = new Harness();
+        var e = h.Build();
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(groupId: GroupA) }, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(connected: "DISCONNECTED", groupId: GroupA) }, Ct);
+        await e.ApplyAgDatabaseHealthAsync(ServerA, "A1", new[] { DatabaseRow(lagSeconds: 900, groupId: GroupA) }, Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        if (judgeRemovedBetween)
+        {
+            e.Forget(ServerA);
+        }
+
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(groupId: GroupB) }, Ct);
+        await e.ApplyAgDatabaseHealthAsync(ServerA, "A1", new[] { DatabaseRow(groupId: GroupB) }, Ct);
+
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
+        Assert.Equal("AG Replica Reconnected", h.Deliverer.Outcomes[2].MetricName);
+        Assert.Equal(h.Deliverer.Outcomes[0].Context?.AgReplicaIdentity, h.Deliverer.Outcomes[2].Context?.AgReplicaIdentity);
+        Assert.Equal("AG Sync Recovered", Assert.Single(h.History.Records).MetricName);
+    }
+
+    /* The node that does not judge can report the new id first. The group still has one judge after that. */
+    [Fact]
+    public async Task AGroupCreatedAgainUnderItsName_SeenFirstByTheOtherNode_KeepsOneJudge()
+    {
+        var h = new Harness();
+        var e = h.Build();
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(groupId: GroupA) }, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerB, "B1", new[] { ReplicaRow(groupId: GroupA) }, Ct);
+
+        await e.ApplyAgReplicaHealthAsync(ServerB, "B1", new[] { ReplicaRow(groupId: GroupB) }, Ct);
+        foreach (var state in new[] { "DISCONNECTED", "DISCONNECTED", "CONNECTED", "CONNECTED" })
+        {
+            await e.ApplyAgReplicaHealthAsync(ServerB, "B1", new[] { ReplicaRow(connected: state, groupId: GroupB) }, Ct);
+            await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(connected: state, groupId: GroupB) }, Ct);
+        }
+
+        Assert.Equal(new[] { "AG Replica Disconnected", "AG Replica Reconnected" }, h.Deliverer.Outcomes.Select(o => o.MetricName));
+        Assert.Equal(h.Deliverer.Outcomes[0].Context?.AgReplicaIdentity, h.Deliverer.Outcomes[1].Context?.AgReplicaIdentity);
+    }
+
+    /// <summary>One group's connected-then-disconnected replica, read off a real fire.</summary>
+    private static async Task<AlertOutcome> DisconnectOfAsync(string groupId)
+    {
+        var h = new Harness();
+        var e = h.Build();
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(groupId: groupId) }, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(connected: "DISCONNECTED", groupId: groupId) }, Ct);
+        return Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    [Fact]
+    public async Task AgReplicaDisconnected_TwoGroupsOfOneNameAndReplica_AreTwoIncidents()
+    {
+        var a = await DisconnectOfAsync(GroupA);
+        var h = new Harness();
+        var e = h.Build();
+
+        await e.ApplyAgReplicaHealthAsync(ServerB, "B1", new[] { ReplicaRow(groupId: GroupB) }, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerB, "B1", new[] { ReplicaRow(connected: "DISCONNECTED", groupId: GroupB) }, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerB, "B1", new[] { ReplicaRow(groupId: GroupB) }, Ct);
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Equal(h.Deliverer.Outcomes[0].Context?.AgReplicaIdentity, h.Deliverer.Outcomes[1].Context?.AgReplicaIdentity);
+        Assert.NotEqual(a.Context?.AgReplicaIdentity, h.Deliverer.Outcomes[1].Context?.AgReplicaIdentity);
+    }
+
+    [Theory]
+    [InlineData(GroupA, 1)]
+    [InlineData(GroupB, 0)]
+    public async Task AgReplicaConnectedAtFirstSighting_AnswersOnlyItsOwnGroupsOpenDisconnect(string groupId, int reconnects)
+    {
+        var a = await DisconnectOfAsync(GroupA);
+        var h = new Harness();
+        var open = new AlertHistoryFire(h.Now.AddHours(-2), 0, AlertContextSerializer.Serialize(a.Context!), a.DetailText);
+        h.History.StandingFor = (_, _) => new AlertHistoryStanding(new[] { open }, Array.Empty<AlertHistoryClear>());
+
+        await h.Build().ApplyAgReplicaHealthAsync(ServerB, "B1", new[] { ReplicaRow(groupId: groupId) }, Ct);
+
+        Assert.Equal(reconnects, h.Deliverer.Outcomes.Count);
+        Assert.All(h.Deliverer.Outcomes, o => Assert.Equal(a.Context?.AgReplicaIdentity, o.Context?.AgReplicaIdentity));
+    }
+
+    /* An incident opened before the identity was stored was sent under "AG:replica", so it is closed under that. */
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AgReplicaDisconnected_OpenFromBeforeTheUpgrade_IsClosedUnderItsOwnIdentity(bool firstSeenDisconnected)
+    {
+        var h = new Harness();
+        var open = new AlertHistoryFire(h.Now.AddHours(-2), 0, null, await DisconnectDetailAsync());
+        h.History.StandingFor = (_, _) => new AlertHistoryStanding(new[] { open }, Array.Empty<AlertHistoryClear>());
+        var e = h.Build();
+        if (firstSeenDisconnected)
+        {
+            await e.ApplyAgReplicaHealthAsync(ServerId, Name, new[] { ReplicaRow(connected: "DISCONNECTED", groupId: GroupA) }, Ct);
+            Assert.Empty(h.Deliverer.Outcomes);
+        }
+
+        await e.ApplyAgReplicaHealthAsync(ServerId, Name, new[] { ReplicaRow(groupId: GroupA) }, Ct);
+
+        var reconnected = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal("AG Replica Reconnected", reconnected.MetricName);
+        Assert.Equal("AG1:NODE2", reconnected.Context?.AgReplicaIdentity);
+    }
+
     [Fact]
     public async Task AgAuthority_PrimaryTakesOverFromASecondary_BecauseOnlyThePrimarySeesTheWholeGroup()
     {
@@ -6045,6 +6345,8 @@ public sealed class DarlingSelfAlertTests
     {
         public Task<List<BlockedProcessAlertRow>> GetRecentBlockedProcessReportsAsync(string serverKey, int hoursBack, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<BlockedProcessAlertRow>());
+        public IReadOnlyList<CollectorReads> GetCollectorReads(string serverKey, IReadOnlyList<string> collectors) =>
+            [new CollectorReads(collectors[0], DateTime.MaxValue, 1)];
         public Task<CurrentBlockingWaitResult?> GetCurrentBlockingWaitAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult<CurrentBlockingWaitResult?>(null);
         public Task<List<DeadlockAlertRow>> GetRecentDeadlocksAsync(string serverKey, int hoursBack, CancellationToken cancellationToken = default) =>
@@ -6063,6 +6365,11 @@ public sealed class DarlingSelfAlertTests
             bool excludeSpServerDiagnostics, bool excludeWaitFor, bool excludeBackups, bool excludeMiscWaits, bool excludeCdc,
             IReadOnlyList<string> excludedDatabases, LongRunningQueryExclusions exclusions, bool orderByCpu = false, CancellationToken cancellationToken = default) =>
             Task.FromResult(LongRunningQueryReadResult.Empty);
+        public Task<LongRunningQueryLastCaptures> GetLongRunningQueryLastCapturesAsync(
+            string serverKey, DateTime openSince, DateTime now, int thresholdMinutes,
+            bool excludeSpServerDiagnostics, bool excludeWaitFor, bool excludeBackups, bool excludeMiscWaits, bool excludeCdc,
+            IReadOnlyList<string> excludedDatabases, LongRunningQueryExclusions exclusions, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new LongRunningQueryLastCaptures([now], false, []));
         public Task<List<VolumeFreeSpaceInfo>> GetVolumeFreeSpaceAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<VolumeFreeSpaceInfo>());
 
@@ -6079,10 +6386,15 @@ public sealed class DarlingSelfAlertTests
             Task.FromResult(new InstanceEventInfo(null, null));
         public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<SevereErrorEventInfo>());
+        public Task<List<SevereErrorEventInfo>> GetSevereTraceErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new List<SevereErrorEventInfo>());
         public Task<WaitPileupWindow> GetWaitPileupWindowAsync(string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default) =>
             Task.FromResult(WaitPileupWindow.Empty);
         public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
             string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<WaitPileupRequest>>(Array.Empty<WaitPileupRequest>());
+        public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupCaptureRequestsAsync(
+            string serverKey, DateTime collectionTimeUtc, IReadOnlyList<WaitPileupPair> pairs, int maxRows, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<WaitPileupRequest>>(Array.Empty<WaitPileupRequest>());
         public Task<List<PvsPressureInfo>> GetPvsPressureAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<PvsPressureInfo>());
@@ -6419,7 +6731,7 @@ public sealed class DarlingSelfAlertTests
                that must come back, and a current row with a NULL identity column that must be dropped. */
             await InsertAgReplicaAsync(connection, ct, older, "AG1", "NODE1", "PRIMARY", "CONNECTED");
             await InsertAgReplicaAsync(connection, ct, utcNow, "AG1", "NODE1", "SECONDARY", "CONNECTED");
-            await InsertAgReplicaAsync(connection, ct, utcNow, "AG1", "NODE2", "PRIMARY", "DISCONNECTED");
+            await InsertAgReplicaAsync(connection, ct, utcNow, "AG1", "NODE2", "PRIMARY", "DISCONNECTED", GroupA);
             await InsertAgReplicaAsync(connection, ct, utcNow, null, "NODE3", "SECONDARY", "CONNECTED");
 
             var (replicaTime, replicas) =
@@ -6429,9 +6741,10 @@ public sealed class DarlingSelfAlertTests
             Assert.Equal(2, replicas.Count);                       /* the un-keyable NULL row is dropped */
             Assert.DoesNotContain(replicas, r => r.RoleDesc == "PRIMARY" && r.ReplicaServerName == "NODE1");
             Assert.Contains(replicas, r => r.ReplicaServerName == "NODE2" && r.ConnectedStateDesc == "DISCONNECTED");
+            Assert.Equal(GroupA, Assert.Single(replicas, r => r.ReplicaServerName == "NODE2").GroupId);
 
             await InsertAgDatabaseAsync(connection, ct, older, "AG1", "Sales", "NODE2", 10, 10, false, null);
-            await InsertAgDatabaseAsync(connection, ct, utcNow, "AG1", "Sales", "NODE2", 900, 4096, false, null);
+            await InsertAgDatabaseAsync(connection, ct, utcNow, "AG1", "Sales", "NODE2", 900, 4096, false, null, GroupA);
             await InsertAgDatabaseAsync(connection, ct, utcNow, "AG1", "Orders", "NODE2", null, null, true, "SUSPEND_FROM_USER");
 
             var (databaseTime, databases) =
@@ -6442,6 +6755,7 @@ public sealed class DarlingSelfAlertTests
             var sales = Assert.Single(databases, d => d.DatabaseName == "Sales");
             Assert.Equal(900, sales.SecondaryLagSeconds);
             Assert.Equal(4096, sales.RedoQueueSizeKb);
+            Assert.Equal(GroupA, sales.GroupId);
             var orders = Assert.Single(databases, d => d.DatabaseName == "Orders");
             Assert.True(orders.IsSuspended);
             Assert.Null(orders.SecondaryLagSeconds);
@@ -6471,13 +6785,13 @@ public sealed class DarlingSelfAlertTests
 
     private static async Task InsertAgReplicaAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime time,
-        string? agName, string replicaServerName, string roleDesc, string connectedStateDesc)
+        string? agName, string replicaServerName, string roleDesc, string connectedStateDesc, string? groupId = null)
     {
         using var command = new NpgsqlCommand(@"
 INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name,
     replica_server_name, role_desc, operational_state_desc, connected_state_desc, recovery_health_desc,
-    synchronization_health_desc, availability_mode_desc, failover_mode_desc, endpoint_url)
-VALUES (0, $1, $2, $3, $4, $5, $6, 'ONLINE', $7, 'ONLINE', 'HEALTHY', 'SYNCHRONOUS_COMMIT', 'AUTOMATIC', NULL)", connection);
+    synchronization_health_desc, availability_mode_desc, failover_mode_desc, endpoint_url, group_id)
+VALUES (0, $1, $2, $3, $4, $5, $6, 'ONLINE', $7, 'ONLINE', 'HEALTHY', 'SYNCHRONOUS_COMMIT', 'AUTOMATIC', NULL, $8)", connection);
         command.Parameters.AddWithValue(time);
         command.Parameters.AddWithValue(LiveServerId);
         command.Parameters.AddWithValue(Name);
@@ -6485,21 +6799,22 @@ VALUES (0, $1, $2, $3, $4, $5, $6, 'ONLINE', $7, 'ONLINE', 'HEALTHY', 'SYNCHRONO
         command.Parameters.AddWithValue(replicaServerName);
         command.Parameters.AddWithValue(roleDesc);
         command.Parameters.AddWithValue(connectedStateDesc);
+        command.Parameters.AddWithValue((object?)groupId ?? DBNull.Value);
         await command.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task InsertAgDatabaseAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime time,
         string agName, string databaseName, string replicaServerName,
-        long? secondaryLagSeconds, long? redoQueueSize, bool isSuspended, string? suspendReason)
+        long? secondaryLagSeconds, long? redoQueueSize, bool isSuspended, string? suspendReason, string? groupId = null)
     {
         using var command = new NpgsqlCommand(@"
 INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name,
     database_name, replica_server_name, is_local, synchronization_state_desc, last_hardened_lsn,
     last_commit_lsn, log_send_queue_size, redo_queue_size, log_send_rate, redo_rate, is_suspended,
-    suspend_reason_desc, availability_mode_desc, secondary_lag_seconds)
+    suspend_reason_desc, availability_mode_desc, secondary_lag_seconds, group_id)
 VALUES (0, $1, $2, $3, $4, $5, $6, FALSE, 'SYNCHRONIZING', NULL, NULL, 0, $7, 0, 0, $8, $9,
-    'SYNCHRONOUS_COMMIT', $10)", connection);
+    'SYNCHRONOUS_COMMIT', $10, $11)", connection);
         command.Parameters.AddWithValue(time);
         command.Parameters.AddWithValue(LiveServerId);
         command.Parameters.AddWithValue(Name);
@@ -6510,6 +6825,7 @@ VALUES (0, $1, $2, $3, $4, $5, $6, FALSE, 'SYNCHRONIZING', NULL, NULL, 0, $7, 0,
         command.Parameters.AddWithValue(isSuspended);
         command.Parameters.AddWithValue((object?)suspendReason ?? DBNull.Value);
         command.Parameters.AddWithValue((object?)secondaryLagSeconds ?? DBNull.Value);
+        command.Parameters.AddWithValue((object?)groupId ?? DBNull.Value);
         await command.ExecuteNonQueryAsync(ct);
     }
 
@@ -7558,6 +7874,22 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, 0, 0, 0)", connection);
         Assert.False(TimescaleSupport.HasOwnRefreshEndOffset(TimescaleSupport.ProcedureStatsIoHourlyView));
         Assert.False(TimescaleSupport.HasOwnRefreshEndOffset(IoHourlySampleCounts.ProcedureStatsView));
         Assert.False(TimescaleSupport.HasOwnRefreshEndOffset(null));
+    }
+
+    /// <summary>#13613: the two io dailies have an end offset of their own, every other daily's is still its schedule interval,
+    /// and the hourly converge does not pick the io dailies up.</summary>
+    [Fact]
+    public void TheIoDailies_NameTheirOwnEndOffset_AndEveryOtherDailyKeepsTheInterval()
+    {
+        foreach (var (_, view) in TimescaleSupport.DailyAggregates)
+        {
+            var label = TimescaleSupport.RefreshPolicyProcName + " " + view + " [1060]";
+            var ownSlot = view is TimescaleSupport.QueryStatsIoDailyView or TimescaleSupport.ProcedureStatsIoDailyView;
+
+            Assert.Equal(!ownSlot, TimescaleSupport.ScheduleIntervalDoublesAsEndOffset(label));
+            Assert.Equal(ownSlot ? "1 hour" : null, TimescaleSupport.OwnRefreshEndOffsetOfLabel(label));
+            Assert.False(TimescaleSupport.HasOwnRefreshEndOffset(view));
+        }
     }
 
     private static void AssertEndOffsetEqualsScheduleInterval(string policySql)

@@ -66,6 +66,11 @@ public partial class PlanViewerWindow : Window
         Window owner, string planXml, string label, string? queryText,
         PerformanceMonitor.PlanAnalysis.ServerMetadata? serverMetadata = null)
     {
+        if (owner.IsGone())
+        {
+            return;
+        }
+
         var window = new PlanViewerWindow { Owner = owner };
         window.Show();
         try

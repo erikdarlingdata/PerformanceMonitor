@@ -8,6 +8,7 @@
 
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
 using Xunit;
 
@@ -112,6 +113,21 @@ public sealed class LongRunningQueryExclusionsTests
         Assert.Equal(new[] { "HammerDB", "*", "svc_" }, normalised);
         Assert.Empty(LongRunningQueryExclusions.Normalize(null));
         Assert.Empty(LongRunningQueryExclusions.Normalize(new[] { "", " " }));
+    }
+
+    [Fact]
+    public async Task AListPast256Entries_IsRefusedByTheWrite_BeforeTheStoreIsTouched()
+    {
+        /* Nothing listens here: a list that got past the check would answer an error, not a refusal. */
+        await using var nowhere = Npgsql.NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Timeout=2");
+        foreach (var field in new[] { "excluded_logins", "excluded_program_name_prefixes" })
+        {
+            var names = string.Join(",", Enumerable.Range(0, 257).Select(i => $"\"n{i}\""));
+            var answer = await PerformanceMonitor.Darling.Service.Mcp.DarlingMcpAlertTools.UpdateAlertSettings(nowhere, $"{{\"long_running_query\":{{\"{field}\":[{names}]}}}}");
+            Assert.Contains($"'long_running_query.{field}' holds more than 256 entries.", System.Text.Json.Nodes.JsonNode.Parse(answer)!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        }
+
+        Assert.Null(LongRunningQueryExclusions.Refusal(Enumerable.Repeat("a", 256), "x"));
     }
 
     [Theory]

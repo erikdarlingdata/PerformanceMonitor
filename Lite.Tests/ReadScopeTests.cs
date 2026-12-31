@@ -12,6 +12,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using DuckDB.NET.Data;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
@@ -93,6 +94,18 @@ FROM range(1000000) a, range(1000000) b";
         Assert.True(sw.Elapsed < Bound, $"the replay finished {sw.ElapsedMilliseconds} ms after the request");
         Assert.Empty(faults);
         AssertLockIsFree();
+    }
+
+    /// <summary>#13834: a tab the user left has its watched-range read cancelled. The cancel reaches the caller, and is no failed read with a verdict and a warning.</summary>
+    [Fact]
+    public async Task ACancelledWatchedRangeRead_IsPassedOn()
+    {
+        using var left = new CancellationTokenSource();
+        left.Cancel();
+        ReadScope.Enter(left.Token);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            new LocalDataService(_duckDb).JudgeWatchedRangeAsync(ServerId, "wait_stats", DateTime.UtcNow.AddHours(-1), DateTime.UtcNow));
     }
 
     /// <summary>A lock wait the scope cancels leaves the lock as it was: no waiting reader is left counted and a writer is granted.</summary>
@@ -253,7 +266,7 @@ FROM range(1000000) a, range(1000000) b";
 
         var empty = await Task.Run(() => PerformanceMonitorLite.Controls.ServerTab.SafeQueryAsync<int>(
             () => throw new InvalidOperationException("a real failure")));
-        Assert.Empty(empty);
+        Assert.Null(empty);
         Assert.Contains(AppLogger.DrainBufferedLines(), l => l.Contains("Trend query failed", StringComparison.Ordinal));
     }
 
@@ -407,6 +420,108 @@ FROM range(1000000) a, range(1000000) b";
             {
                 lock (_gate) { _posted.Add(ex); }
             }
+        }
+    }
+
+    /// <summary>#13933: a scope stopped between two statements of a read creates no second command, so the second statement never runs.</summary>
+    [Fact]
+    public async Task AStopBetweenTwoStatements_CreatesNoSecondCommand()
+    {
+        using var scope = new CancellationTokenSource();
+        using (var connection = await OpenOwnAsync(scope.Token))
+        {
+            using (var first = connection.CreateCommand())
+            {
+                first.CommandText = "SELECT 1";
+                Assert.Equal(1, Convert.ToInt32(first.ExecuteScalar()));
+            }
+
+            await scope.CancelAsync();
+            Assert.ThrowsAny<OperationCanceledException>(() => { using var second = connection.CreateCommand(); });
+        }
+    }
+
+    /// <summary>
+    /// #13933: a stop that arrives before the command's statement starts still ends the statement, and nothing on the connection is
+    /// interrupted once the command is disposed. The stop comes well before the start, as when the statement waits for something first.
+    /// </summary>
+    [Fact]
+    public async Task AStopBeforeTheStatementStarts_EndsIt_AndTheDisposedCommandInterruptsNothingLater()
+    {
+        using var scope = new CancellationTokenSource();
+        using (var connection = await OpenOwnAsync(scope.Token))
+        {
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT sum(a.range * b.range) FROM range(1000000) a, range(1000000) b";
+                await scope.CancelAsync();
+                await Task.Delay(300);
+
+                var statement = Task.Run(() => command.ExecuteScalar());
+                var ended = await Task.WhenAny(statement, Task.Delay(Bound)) == statement;
+                if (!ended)
+                {
+                    command.Cancel();
+                }
+
+                Assert.NotNull(await Record.ExceptionAsync(() => statement.WaitAsync(Bound)));
+                Assert.True(ended, "the statement ran on after the stop");
+            }
+
+            using var later = connection.Connection.CreateCommand();
+            later.CommandText = "SELECT count(*) FROM range(15000) a, range(15000) b WHERE a.range <> b.range";
+            Assert.Equal(15000L * 14999L, Convert.ToInt64(await Task.Run(() => later.ExecuteScalar())));
+        }
+    }
+
+    /// <summary>#13933: the Query Store trend read creates its large command first and runs small statements before it. A stop at the last of
+    /// them reaches the caller, not an answer.</summary>
+    [Fact]
+    public async Task AStopAtTheQueryStoreTrendsLastSmallStatement_ReachesTheCaller()
+    {
+        var service = new LocalDataService(_duckDb);
+        Task<List<QueryTrendPoint>> ReadAsync() => service.GetQueryStoreDurationTrendAsync(ServerId, hoursBack: 24);
+
+        /* The first read fills the caches, so the second one counts the commands the third will create. */
+        await ReadAsync();
+        var commands = 0;
+        service.CommandCreated = () => commands++;
+        await ReadAsync();
+        var last = commands;
+        Assert.True(last > 1, $"the read creates {last} commands");
+
+        using var scope = new CancellationTokenSource();
+        commands = 0;
+        service.CommandCreated = () =>
+        {
+            if (++commands == last)
+            {
+                scope.Cancel();
+            }
+        };
+        var failure = await Record.ExceptionAsync(() => Task.Run(async () =>
+        {
+            ReadScope.Enter(scope.Token);
+            await ReadAsync();
+        }));
+
+        Assert.True(scope.IsCancellationRequested, "the read reached its last command");
+        Assert.IsAssignableFrom<OperationCanceledException>(failure);
+        AssertLockIsFree();
+    }
+
+    /// <summary>A connection with no store lock: the lock belongs to the thread that took it, and these tests await while the connection is open.</summary>
+    private static async Task<LockedConnection> OpenOwnAsync(CancellationToken scope)
+    {
+        var connection = new DuckDBConnection("Data Source=:memory:");
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        return new LockedConnection(connection, new NoLock(), scope: scope);
+    }
+
+    private sealed class NoLock : IDisposable
+    {
+        public void Dispose()
+        {
         }
     }
 

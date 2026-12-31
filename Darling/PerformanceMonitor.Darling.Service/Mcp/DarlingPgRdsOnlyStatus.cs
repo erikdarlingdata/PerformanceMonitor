@@ -64,11 +64,12 @@ internal static class DarlingPgRdsOnlyStatus
     }
 
     /// <summary>
-    /// #12299: the words of the <c>precondition</c> answer for an Azure flexible server that has no Azure resource id stored, so the CPU collector never runs for it, or
+    /// #12299: the words of the <c>precondition</c> answer for an Azure flexible server or HorizonDB cluster that has no Azure resource id stored, so the Azure Monitor collectors never run for it, or
     /// null for every other target (a stored id makes the read an ordinary empty or unavailable one). A failed read makes no claim.
     /// </summary>
     internal static async Task<string?> AzureResourceIdMissingAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken,
+        string lacking = "CPU, memory, storage, I/O and connection figures are not read from Azure Monitor", string? alsoNeeds = null)
     {
         try
         {
@@ -79,16 +80,61 @@ internal static class DarlingPgRdsOnlyStatus
             }
 
             await using var command = postgres.CreateCommand(
-                "SELECT EXISTS (SELECT 1 FROM config_monitored_servers WHERE server_id = $1 AND azure_resource_id IS NOT NULL)");
+                "SELECT azure_resource_id IS NOT NULL, host FROM config_monitored_servers WHERE server_id = $1");
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
-            if ((bool)(await command.ExecuteScalarAsync(cancellationToken))!)
+            string? host = null;
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+            {
+                if (await reader.ReadAsync(cancellationToken))
+                {
+                    if (reader.GetBoolean(0))
+                    {
+                        return null;
+                    }
+
+                    host = reader.IsDBNull(1) ? null : reader.GetString(1);
+                }
+            }
+
+            var service = AzureResourceSettings.IsHorizonDbHost(host) ? "Azure HorizonDB cluster" : "Azure Database for PostgreSQL flexible server";
+            return $"{serverName} is an {service} with no Azure resource id stored, so its {lacking}. "
+                + "Set the server's azure_resource_id (edit_server, or the Azure resource id field in the add-server dialog) and the collectors read them from the next run. "
+                + (alsoNeeds ?? "Nothing else is missing: the engine does support this read.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// #13213: the twin of <see cref="AzureResourceIdMissingAsync"/> for a Cloud SQL or AlloyDB server with no Google resource name stored. Null for
+    /// every other target and with a stored name. A failed read makes no claim.
+    /// </summary>
+    internal static async Task<string?> GoogleResourceNameMissingAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken,
+        string lacking = "CPU, memory, storage, I/O and connection figures are not read from Google Cloud Monitoring")
+    {
+        try
+        {
+            var (_, engineKind, _, _) = await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, cancellationToken);
+            if (!MonitoredEngineKind.IsGooglePostgres(engineKind))
             {
                 return null;
             }
 
-            return $"{serverName} is an Azure Database for PostgreSQL flexible server with no Azure resource id stored, so its CPU and memory are not read from Azure Monitor. "
-                + "Set the server's azure_resource_id (edit_server, or the Azure resource id field in the add-server dialog) and the collector reads them from the next run. "
+            await using var command = postgres.CreateCommand(
+                "SELECT google_resource_name IS NOT NULL FROM config_monitored_servers WHERE server_id = $1");
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddInt(command, serverId);
+            if (await command.ExecuteScalarAsync(cancellationToken) is true)
+            {
+                return null;
+            }
+
+            return $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)} with no Google resource name stored, so its {lacking}. "
+                + "Set the server's google_resource_name (edit_server, or the Google resource name field in the add-server dialog) and the collectors read them from the next run. "
                 + "Nothing else is missing: the engine does support this read.";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -96,6 +142,59 @@ internal static class DarlingPgRdsOnlyStatus
             return null;
         }
     }
+
+    /// <summary>#13228: the <c>precondition</c> answer of a server-log read for a Google server with no resource name stored, else null.</summary>
+    internal static async Task<string?> GoogleLogStatusAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
+        => await GoogleResourceNameMissingAsync(postgres, serverId, serverName, cancellationToken, "server log is not read from Google Cloud Logging") is { } missing
+            ? McpHelpers.Status("precondition", missing)
+            : null;
+
+    /// <summary>
+    /// #13238: the answer of a server-log read for an Azure server: <c>not_collected</c> for a HorizonDB cluster, <c>precondition</c> for a flexible
+    /// server with no resource id stored, else null. A failed read makes no claim.
+    /// </summary>
+    internal static async Task<string?> AzureLogStatusAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (_, engineKind, _, _) = await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, cancellationToken);
+            if (!MonitoredEngineKind.IsAzurePostgres(engineKind))
+            {
+                return null;
+            }
+
+            await using var command = postgres.CreateCommand("SELECT azure_resource_id, host FROM config_monitored_servers WHERE server_id = $1");
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddInt(command, serverId);
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+            {
+                if (await reader.ReadAsync(cancellationToken)
+                    && (AzureResourceSettings.IsHorizonDbId(reader.IsDBNull(0) ? null : reader.GetString(0))
+                        || AzureResourceSettings.IsHorizonDbHost(reader.IsDBNull(1) ? null : reader.GetString(1)))
+                    && CollectorEngineCapability.HorizonDbServerLogGapMessage(serverName, collectorName) is { } gap)
+                {
+                    return McpHelpers.Status("not_collected", gap);
+                }
+            }
+
+            return await AzureResourceIdMissingAsync(postgres, serverId, serverName, cancellationToken, "server log is not read through Azure",
+                "The server parameter logfiles.download_enable must be on too.") is { } missing
+                ? McpHelpers.Status("precondition", missing)
+                : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The answer of a server-log read for a Google or Azure server whose log cannot be read as it is set up, else null.</summary>
+    internal static async Task<string?> CloudLogStatusAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, CancellationToken cancellationToken)
+        => await GoogleLogStatusAsync(postgres, serverId, serverName, cancellationToken)
+            ?? await AzureLogStatusAsync(postgres, serverId, serverName, collectorName, cancellationToken);
 
     /// <param name="collectorName">The collector whose last run decides.</param>
     /// <param name="sourceClause">What the collector reads and why a stock server lacks it, ending before the sentence that says the service's routing.</param>
@@ -117,15 +216,16 @@ internal static class DarlingPgRdsOnlyStatus
                 return null;
             }
 
+            var hosts = CollectorCatalog.Find(collectorName) is { } definition ? CollectorEngineCapability.CloudHostsOf(definition) : "an Aurora or Amazon RDS server";
             return McpHelpers.Status(
                 "not_collected",
-                $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, and the {collectorName} collector has not run for it in the last two days. "
-                + sourceClause + ", and the service sends it only to a "
-                + "target whose connection host is an Aurora or RDS endpoint. So this server does not collect "
+                $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, where the {collectorName} collector runs only on {hosts}. This data has not been collected for it in the last two days. "
+                + sourceClause + ", and the service sends it only to a server of those services. So this server does not collect "
                 + lacking + ". "
                 + "That is an engine capability gap, not a collection outage: checking collection health or enabling a collector cannot change it, with two exceptions."
                 + " One is an RDS instance reached through a custom DNS name or a proxy: monitor it by its own RDS endpoint."
-                + " The other is an RDS endpoint whose collector stopped more than two days ago: get_collector_schedules and get_collection_log show why.");
+                + " The other is an RDS endpoint whose collector stopped more than two days ago: get_collector_schedules and get_collection_log show why."
+                + $" The collector is {collectorName}.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

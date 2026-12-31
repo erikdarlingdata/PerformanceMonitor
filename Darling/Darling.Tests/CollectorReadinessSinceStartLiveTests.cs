@@ -125,7 +125,7 @@ public sealed class CollectorReadinessSinceStartLiveTests
     }
 
     [Fact]
-    public async Task LastRunOlderThanTheWorkersTwoDayFloor_ReadsAsNeverRun_ForAnIntervalOverTwoDays()
+    public async Task LastRunInsideALongInterval_WaitsItOut_AndOneOlderThanTheIntervalPlusADay_ReadsAsNeverRun()
     {
         var baseConnectionString = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live get_collector_readiness test.");
@@ -143,18 +143,21 @@ public sealed class CollectorReadinessSinceStartLiveTests
             var start = now.AddMinutes(-10);
             await RegisterServerAsync(connection, 9417011, "readiness-floor", ct);
 
-            /* Both collectors run every five days. One last ran three days before the start, past the worker's two-day floor, so the worker
-               seeds it as never run and it is due from the start. The other ran one day before, inside the floor, so it waits out its interval. */
-            await SetIntervalAsync(connection, 9417011, "wait_stats", 7200, ct);
+            /* Each collector runs every five days, as the worker seeds them: a last run one or three days before the start waits out its
+               interval (#13428), and one seven days before, older than the interval plus a day, is due from the start. A counter
+               collector would not do: its interval has a low cap. */
+            await SetIntervalAsync(connection, 9417011, "memory_clerks", 7200, ct);
             await SetIntervalAsync(connection, 9417011, "memory_stats", 7200, ct);
-            await InsertAsync(connection, 9417011, "readiness-floor", "wait_stats", start.AddDays(-3), "SUCCESS", null, ct);
+            await SetIntervalAsync(connection, 9417011, "session_stats", 7200, ct);
+            await InsertAsync(connection, 9417011, "readiness-floor", "memory_clerks", start.AddDays(-7), "SUCCESS", null, ct);
+            await InsertAsync(connection, 9417011, "readiness-floor", "session_stats", start.AddDays(-3), "SUCCESS", null, ct);
             await InsertAsync(connection, 9417011, "readiness-floor", "memory_stats", start.AddDays(-1), "SUCCESS", null, ct);
 
             using var doc = JsonDocument.Parse(await DarlingMcpCollectorReadinessTools.GetCollectorReadiness(postgres, "readiness-floor", start, now, ct));
             var waiting = doc.RootElement.GetProperty("waiting").EnumerateArray().ToList();
-            var old = waiting.Single(w => w.GetProperty("collector").GetString() == "wait_stats");
+            var old = waiting.Single(w => w.GetProperty("collector").GetString() == "memory_clerks");
             Assert.Equal(DateTime.SpecifyKind(start, DateTimeKind.Utc).ToString("o"), old.GetProperty("waiting_since").GetString());
-            Assert.DoesNotContain(waiting, w => w.GetProperty("collector").GetString() == "memory_stats");
+            Assert.DoesNotContain(waiting, w => w.GetProperty("collector").GetString() is "memory_stats" or "session_stats");
 
             bodySucceeded = true;
         }

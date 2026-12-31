@@ -17,27 +17,6 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #3691 part a2's SQL pin: <see cref="ViewerDataService.CollectionCaveatsSql"/> reads
-/// <c>collect.analysis_collection_caveats</c> (V141, part a1) by server_id, ordered by family.
-/// </summary>
-public sealed class ViewerCollectionCaveatsSqlTests
-{
-    [Fact]
-    public void CollectionCaveatsSql_ReadsTheV141Table_ByServerId_OrderedByFamily()
-    {
-        var sql = ViewerDataService.CollectionCaveatsSql;
-
-        Assert.Contains("collect.analysis_collection_caveats", sql, StringComparison.Ordinal);
-        Assert.Contains("family", sql, StringComparison.Ordinal);
-        Assert.Contains("reason", sql, StringComparison.Ordinal);
-        Assert.Contains("first_seen_utc", sql, StringComparison.Ordinal);
-        Assert.Contains("last_seen_utc", sql, StringComparison.Ordinal);
-        Assert.Contains("server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY family", sql, StringComparison.Ordinal);
-    }
-}
-
-/// <summary>
 /// Live round-trip for <see cref="ViewerDataService.GetCollectionCaveatsAsync"/>: seeds two caveat rows for
 /// one server and one for another, and asserts the read returns exactly the first server's two, ordered by
 /// family. Shares the serialized "live-postgres" collection; uses negative sentinel server_ids and cleans

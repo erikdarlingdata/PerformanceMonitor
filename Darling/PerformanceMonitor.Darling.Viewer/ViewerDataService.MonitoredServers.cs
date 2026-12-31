@@ -41,7 +41,7 @@ public sealed partial class ViewerDataService
         "server_id, name, host, database, auth, username, encrypted_password, encrypt_mode, " +
         "trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases, " +
         "monthly_cost_usd, capture_plans, is_enabled, alert_delivery_mode_override, engine, port, " +
-        "aws_role_arn, aws_external_id, query_store_replica, azure_resource_id";
+        "aws_role_arn, aws_external_id, query_store_replica, azure_resource_id, patroni_urls, google_resource_name";
 
     /* #6254: query_store_replica ($21) is the host (or listener) a Query Store read may use instead of the primary. The viewer
        reads it into every row and writes it back normalized (QueryStoreReplicaSetting), because the password it seals is bound
@@ -52,7 +52,7 @@ public sealed partial class ViewerDataService
        the stored one, so a blank box clears it. The role this seat writes with holds INSERT and UPDATE on the table, so the write needs no
        function (the web and MCP roles hold no UPDATE and go through config.set_monitored_server_azure_resource_id). */
     private const string MonitoredServerValues =
-        "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, " +
+        "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, " +
         "(now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC')";
 
     /// <summary>Upsert by <c>server_id</c> — the Edit save. ON CONFLICT rewrites every field but
@@ -83,12 +83,14 @@ ON CONFLICT (server_id) DO UPDATE SET
     aws_role_arn = EXCLUDED.aws_role_arn,
     query_store_replica = EXCLUDED.query_store_replica,
     azure_resource_id = EXCLUDED.azure_resource_id,
-    /* The stored external ID is never read back to this seat: it is replaced only when $23 says one was typed or the
+    patroni_urls = EXCLUDED.patroni_urls,
+    google_resource_name = EXCLUDED.google_resource_name,
+    /* The stored external ID is never read back to this seat: it is replaced only when $25 says one was typed or the
        box was cleared, and a cleared role takes it along (the table's check needs a role for an ID). A role that
        changes with nothing typed clears it too, because an external ID belongs to the role it was set for. */
     aws_external_id = CASE
         WHEN EXCLUDED.aws_role_arn IS NULL THEN NULL
-        WHEN $23 THEN EXCLUDED.aws_external_id
+        WHEN $25 THEN EXCLUDED.aws_external_id
         WHEN EXCLUDED.aws_role_arn IS DISTINCT FROM config_monitored_servers.aws_role_arn THEN NULL
         ELSE config_monitored_servers.aws_external_id END,
     modified_at = (now() AT TIME ZONE 'UTC')";
@@ -125,7 +127,7 @@ ON CONFLICT (server_id) DO NOTHING";
 SELECT server_id, name, host, database, auth, username, encrypt_mode,
        trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
        monthly_cost_usd, capture_plans, is_enabled, created_at, alert_delivery_mode_override, engine, port,
-       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id
+       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id, patroni_urls, google_resource_name
 FROM config_monitored_servers
 ORDER BY name";
 
@@ -137,7 +139,8 @@ ORDER BY name";
 SELECT server_id, name, host, database, auth, username, encrypted_password, encrypt_mode,
        trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
        monthly_cost_usd, capture_plans, is_enabled, created_at, alert_delivery_mode_override, engine, port,
-       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id, modified_at
+       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id, patroni_urls, google_resource_name,
+       (SELECT s.is_aws_rds FROM servers AS s WHERE s.server_id = config_monitored_servers.server_id), modified_at
 FROM config_monitored_servers
 WHERE server_id = $1";
 
@@ -148,7 +151,8 @@ WHERE server_id = $1";
 SELECT server_id, name, host, database, auth, username, encrypt_mode,
        trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
        monthly_cost_usd, capture_plans, is_enabled, created_at, alert_delivery_mode_override, engine, port,
-       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id, modified_at
+       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id, patroni_urls, google_resource_name,
+       (SELECT s.is_aws_rds FROM servers AS s WHERE s.server_id = config_monitored_servers.server_id), modified_at
 FROM config_monitored_servers
 WHERE server_id = $1";
 
@@ -163,7 +167,7 @@ WHERE server_id = $1";
 SELECT server_id, name, host, database, auth, username, encrypt_mode,
        trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
        monthly_cost_usd, capture_plans, is_enabled, created_at, alert_delivery_mode_override, engine, port,
-       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id
+       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id, patroni_urls, google_resource_name
 FROM config_monitored_servers
 WHERE host = $1
 AND   database IS NOT DISTINCT FROM $2
@@ -267,7 +271,7 @@ GROUP BY s.server_id";
     /// </summary>
     private async Task AttachAzureResourceIdAsync(List<DarlingServer> servers, CancellationToken cancellationToken)
     {
-        if (!servers.Any(x => x.IsAzurePostgres))
+        if (!servers.Any(x => x.IsAzurePostgres || x.IsAzureSql))
         {
             return;
         }
@@ -297,6 +301,78 @@ GROUP BY s.server_id";
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ViewerLogger.Warn("App", $"Azure resource id flag read failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Each target's registered database name, or NULL for one added without a name (#13667).</summary>
+    internal const string RegisteredDatabasesSql =
+        "SELECT server_id, database FROM config_monitored_servers";
+
+    /// <summary>Fills <see cref="DarlingServer.ShowsMasterFigures"/> (#13667). Nothing is read when no server is an Azure SQL Database.</summary>
+    private async Task AttachMasterFiguresAsync(List<DarlingServer> servers, CancellationToken cancellationToken)
+    {
+        if (!servers.Any(x => AzureMasterFigures.AppliesTo(x.EngineEdition, databaseName: null)))
+        {
+            return;
+        }
+
+        try
+        {
+            var byId = servers.ToDictionary(x => x.ServerId);
+            await using var command = _dataSource.CreateCommand(RegisteredDatabasesSql);
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (byId.TryGetValue(reader.GetInt32(0), out var server))
+                {
+                    server.ShowsMasterFigures = AzureMasterFigures.AppliesTo(server.EngineEdition, reader.IsDBNull(1) ? null : reader.GetString(1));
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("App", $"Registered database read failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>The servers that have a Google resource name stored (#13213). The name itself is never read here.</summary>
+    internal const string GoogleResourceNameServersSql =
+        "SELECT server_id FROM config_monitored_servers WHERE google_resource_name IS NOT NULL";
+
+    /// <summary>Fills <see cref="DarlingServer.HasGoogleResourceName"/> (#13213). A store older than the column and a failed read leave it false.</summary>
+    private async Task AttachGoogleResourceNameAsync(List<DarlingServer> servers, CancellationToken cancellationToken)
+    {
+        if (!servers.Any(x => x.IsGooglePostgres || x.IsCloudSql))
+        {
+            return;
+        }
+
+        try
+        {
+            var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
+            if (version is not int known || known < PgGoogleResourceName.Version)
+            {
+                return;
+            }
+
+            var withName = new HashSet<int>();
+            await using var command = _dataSource.CreateCommand(GoogleResourceNameServersSql);
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                withName.Add(reader.GetInt32(0));
+            }
+
+            foreach (var server in servers)
+            {
+                server.HasGoogleResourceName = withName.Contains(server.ServerId);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("App", $"Google resource name flag read failed: {ex.Message}");
         }
     }
 
@@ -357,14 +433,56 @@ GROUP BY s.server_id";
         }
     }
 
+    /// <summary>Fills <see cref="DarlingServer.IsCloudSql"/> on the listed servers (#13192). A store without the column and a failed read leave it false.</summary>
+    private async Task AttachCloudSqlAsync(List<DarlingServer> servers, CancellationToken cancellationToken)
+    {
+        if (servers.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
+            if (version is not int known || known < CloudSqlServerColumn.Version)
+            {
+                return;
+            }
+
+            var cloudSql = new HashSet<int>();
+            await using var command = _dataSource.CreateCommand("SELECT server_id FROM servers WHERE is_cloud_sql");
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                cloudSql.Add(reader.GetInt32(0));
+            }
+
+            foreach (var server in servers)
+            {
+                server.IsCloudSql = cloudSql.Contains(server.ServerId);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("App", $"Cloud SQL flag read failed: {ex.Message}");
+        }
+    }
+
     /// <summary>
     /// The managed server set for the sidebar. Config-authoritative once the service has seeded the store, and the observed
     /// <see cref="GetServersAsync"/> read before that.
     /// </summary>
     public async Task<List<DarlingServer>> GetManagedServersAsync(CancellationToken cancellationToken = default)
     {
-        return await GetConfigManagedServersAsync(cancellationToken) ?? await GetServersAsync(cancellationToken);
+        var servers = await GetConfigManagedServersAsync(cancellationToken) ?? await GetServersAsync(cancellationToken);
+        SharedNames = SharedServerNames.Of(servers.Select(s => (s.ServerId, s.DisplayName, s.ServerName)));
+        return servers;
     }
+
+    /// <summary>The names two servers share, from the newest <see cref="GetManagedServersAsync"/> read (the sidebar's), for lists that name
+    /// a server per row (#14157). Before that read every row keeps its name.</summary>
+    internal SharedServerNames SharedNames { get; set; } = SharedServerNames.None;
 
     /// <summary>
     /// The servers a tab's server picker offers (#6906): the managed set, not the observed registry.
@@ -411,9 +529,13 @@ GROUP BY s.server_id";
             });
         }
 
+        DarlingServer.NameApart(servers);
         await AttachSameMachineAsync(servers, cancellationToken);
         await AttachAwsRdsAsync(servers, cancellationToken);
+        await AttachCloudSqlAsync(servers, cancellationToken);
         await AttachAzureResourceIdAsync(servers, cancellationToken);
+        await AttachMasterFiguresAsync(servers, cancellationToken);
+        await AttachGoogleResourceNameAsync(servers, cancellationToken);
         return servers;
     }
 
@@ -488,10 +610,11 @@ GROUP BY s.server_id";
         return await reader.ReadAsync(cancellationToken) ? WithModifiedAt(ReadMonitoredServerRow(reader), reader) : null;
     }
 
-    /// <summary>The by-id reads end in <c>modified_at</c>, which an edit's save compares (#12951).</summary>
+    /// <summary>The by-id reads end in what the last connect found about Amazon RDS (#13242) and in <c>modified_at</c>, which an edit's save compares (#12951).</summary>
     private static MonitoredServerRow WithModifiedAt(MonitoredServerRow row, NpgsqlDataReader reader)
     {
         var last = reader.FieldCount - 1;
+        row.IsAwsRds = reader.IsDBNull(last - 1) ? null : reader.GetBoolean(last - 1);
         row.ModifiedAt = reader.IsDBNull(last) ? null : reader.GetDateTime(last);
         return row;
     }
@@ -560,7 +683,7 @@ GROUP BY s.server_id";
         await using var command = new NpgsqlCommand(MonitoredServerUpsertSql, connection, transaction);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         BindMonitoredServer(command, row);
-        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = row.AwsExternalIdSent });       // $23
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = row.AwsExternalIdSent });       // $25
         try
         {
             await ExecuteWriteAsync(command, cancellationToken);
@@ -638,13 +761,15 @@ GROUP BY s.server_id";
 
     /// <summary>The stored connection settings (host, port, engine, database, read-only intent, auth, username, encrypt mode,
     /// trust certificate, multi-subnet failover), whether the stored blob is the one a row carries, and whether the row holds a
-    /// remediation or hypothetical-index login secret (#6170), for one server id ($1 id, $2 the row's blob). Reads the two secret columns only to compare them
+    /// remediation or hypothetical-index login secret (#6170) or a PgBouncer password (#12844), for one server id ($1 id, $2 the row's blob). Reads the two secret columns only to compare them
     /// and test for a value, in the write's own transaction: an <c>admin</c>-role write, like the upsert it guards.</summary>
     public const string MonitoredServerStoredReachSql = @"
 SELECT host, COALESCE(port, 0), engine, database, read_only_intent, auth, username, encrypt_mode, trust_server_certificate,
        multi_subnet_failover, COALESCE(encrypted_password = $2, false),
        (COALESCE(remediation_encrypted_password, '') <> '' OR COALESCE(hypothetical_index_encrypted_password, '') <> ''),
-       query_store_replica
+       query_store_replica,
+       COALESCE(to_jsonb(config_monitored_servers) ->> 'pgbouncer_encrypted_password', '') <> '',
+       COALESCE(btrim(to_jsonb(config_monitored_servers) ->> 'pgbouncer_encrypt_mode'), '') = ''
 FROM config_monitored_servers
 WHERE server_id = $1";
 
@@ -659,7 +784,7 @@ WHERE server_id = $1";
 
     /// <summary>
     /// Refuses, before any write, a change to how a stored server is reached (<see cref="ServerConnectionIdentity.Differ"/>)
-    /// that would reuse secrets: any row holding a remediation secret (<see cref="RemediationKeptText"/>), and a SQL or
+    /// that would reuse secrets: any row holding a remediation secret, or a PgBouncer password whose TLS would change (<see cref="RemediationKeptText"/>), and a SQL or
     /// service-principal row without a newly entered password. Windows, managed-identity and new rows pass.
     /// Runs inside the caller's transaction, after the identity lock.
     /// </summary>
@@ -669,6 +794,7 @@ WHERE server_id = $1";
         ServerConnectionIdentity stored;
         bool carriesStoredBlob;
         bool holdsRemediationSecret;
+        bool pgBouncerTlsChanged;
         try
         {
             await using var command = new NpgsqlCommand(MonitoredServerStoredReachSql, connection, transaction);
@@ -691,6 +817,10 @@ WHERE server_id = $1";
                 !reader.IsDBNull(9) && reader.GetBoolean(9), reader.IsDBNull(12) ? null : reader.GetString(12));
             carriesStoredBlob = reader.GetBoolean(10);
             holdsRemediationSecret = reader.GetBoolean(11);
+            /* #12844: certificate trust, and the entry's TLS mode when PgBouncer's own is blank. */
+            pgBouncerTlsChanged = reader.GetBoolean(13)
+                && (row.TrustServerCertificate != (!reader.IsDBNull(8) && reader.GetBoolean(8))
+                    || (reader.GetBoolean(14) && !string.Equals(row.EncryptMode, reader.IsDBNull(7) ? null : reader.GetString(7), StringComparison.OrdinalIgnoreCase)));
         }
         catch (PostgresException ex) when (ex.SqlState == InsufficientPrivilegeSqlState)
         {
@@ -707,7 +837,7 @@ WHERE server_id = $1";
         var incoming = ViewerPasswordSealer.IdentityOf(row);
         var connectionChanged = ServerConnectionIdentity.Differ(incoming, stored);
 
-        if (holdsRemediationSecret && connectionChanged)
+        if ((holdsRemediationSecret && connectionChanged) || pgBouncerTlsChanged)
         {
             throw new MonitoredServerPasswordNeededException(RemediationKeptText);
         }
@@ -783,6 +913,16 @@ WHERE server_id = $1";
     /// (<see cref="ComputeServerId"/> hashes it).</summary>
     private static string StorageKeyOf(MonitoredServerRow row) =>
         ServerIdHelper.BuildStorageName(row.Host, row.Database, row.ReadOnlyIntent, row.Engine, row.Port);
+
+    /// <summary>The registered servers as a server picker names them (#14110), in the order given.</summary>
+    internal static List<(int ServerId, string Name)> PickerServers(IReadOnlyList<MonitoredServerRow> rows)
+    {
+        var labels = ServerPickerLabels.Of(rows.Select(r => (r.Name, StorageKeyOf(r))).ToList());
+        return rows.Select((r, i) => (r.ServerId, labels[i])).ToList();
+    }
+
+    /// <summary>The row as the name matcher reads it: the stored name an alert rule's scope is compared with, and the display name.</summary>
+    internal static RegisteredServer RegisteredServerOf(MonitoredServerRow row) => new(row.ServerId, StorageKeyOf(row), row.Name);
 
     /// <summary>
     /// First steps of every identity write (#5240), in the caller's transaction: take the identity lock, then return the
@@ -1011,7 +1151,7 @@ WHERE server_id = $1";
         }
     }
 
-    /// <summary>Binds the 22 upsert/insert parameters ($1..$22) from a row (created_at/modified_at are server-side).</summary>
+    /// <summary>Binds the 23 upsert/insert parameters ($1..$23) from a row (created_at/modified_at are server-side).</summary>
     private static void BindMonitoredServer(NpgsqlCommand command, MonitoredServerRow row)
     {
         /* #6254: every write of a row binds here. A replica with a protocol prefix or a path is a connection the service would open with
@@ -1025,6 +1165,18 @@ WHERE server_id = $1";
         if (AzureResourceSettings.ValidateResourceId(AzureResourceSettings.Normalize(row.AzureResourceId)) is { } azureRefusal)
         {
             throw new ArgumentException(azureRefusal, nameof(row));
+        }
+
+        /* #13213: the store's check is coarser than the shared rules, so a malformed name is refused here. */
+        if (GoogleResourceSettings.Validate(GoogleResourceSettings.Normalize(row.GoogleResourceName), row.IsPostgres) is { } googleRefusal)
+        {
+            throw new ArgumentException(googleRefusal, nameof(row));
+        }
+
+        /* #12875: the store bounds the length only, so the address rules are checked here. */
+        if (PatroniUrlsSetting.Validate(row.PatroniUrls, isPostgres: true) is { } patroniRefusal)
+        {
+            throw new ArgumentException(patroniRefusal, nameof(row));
         }
 
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = row.ServerId });                 // $1
@@ -1055,6 +1207,8 @@ WHERE server_id = $1";
         AddNullableText(command, QueryStoreReplicaSetting.Normalize(row.QueryStoreReplica));            // $21
         /* #12299: written normalized (trimmed, blank = NULL), the form the store's own check and the service read. */
         AddNullableText(command, AzureResourceSettings.Normalize(row.AzureResourceId));                  // $22
+        AddNullableText(command, PatroniUrlsSetting.Normalize(row.PatroniUrls));                         // $23 (#12875)
+        AddNullableText(command, GoogleResourceSettings.Normalize(row.GoogleResourceName));              // $24 (#13213)
     }
 
     private static MonitoredServerRow ReadMonitoredServerRow(NpgsqlDataReader reader) => new()
@@ -1082,6 +1236,8 @@ WHERE server_id = $1";
         AwsExternalIdSet = reader.GetBoolean(20),
         QueryStoreReplica = reader.IsDBNull(21) ? null : reader.GetString(21),
         AzureResourceId = reader.IsDBNull(22) ? null : reader.GetString(22),
+        PatroniUrls = reader.IsDBNull(23) ? null : reader.GetString(23),
+        GoogleResourceName = reader.IsDBNull(24) ? null : reader.GetString(24),
     };
 
     /// <summary>
@@ -1115,6 +1271,8 @@ WHERE server_id = $1";
         AwsExternalIdSet = reader.GetBoolean(19),
         QueryStoreReplica = reader.IsDBNull(20) ? null : reader.GetString(20),
         AzureResourceId = reader.IsDBNull(21) ? null : reader.GetString(21),
+        PatroniUrls = reader.IsDBNull(22) ? null : reader.GetString(22),
+        GoogleResourceName = reader.IsDBNull(23) ? null : reader.GetString(23),
     };
 
     private static void AddTextArray(NpgsqlCommand command, IEnumerable<string>? values) =>
@@ -1157,6 +1315,9 @@ public sealed class MonitoredServerRow
     /// <summary>The row's <c>modified_at</c> as a by-id read returned it. An upsert that carries it is refused when the stored
     /// row has another value or is gone (#12951); null is not checked.</summary>
     public DateTime? ModifiedAt { get; set; }
+
+    /// <summary>Whether the last connect found the server on Amazon RDS (#13242). Null when no connect has, or when the read does not carry it.</summary>
+    public bool? IsAwsRds { get; set; }
 
     public string Name { get; set; } = "";
     public string Host { get; set; } = "";
@@ -1208,7 +1369,7 @@ public sealed class MonitoredServerRow
 
     public bool IsEnabled { get; set; } = true;
 
-    /// <summary>The IAM role the service assumes to reach an Amazon RDS or Aurora PostgreSQL target (#5452), or null
+    /// <summary>The IAM role the service assumes to reach an Amazon RDS or Aurora target (#5452), or null
     /// to use the service's own credentials. Stored in <c>aws_role_arn</c>; the service uses it only if it is
     /// allowed (<c>allowedAwsRoles</c> or a darling.json server).</summary>
     public string? AwsRoleArn { get; set; }
@@ -1234,6 +1395,13 @@ public sealed class MonitoredServerRow
     /// <c>azure_resource_id</c>. The service reads Azure metrics with it only when its subscription is listed in
     /// <c>azureMonitor.allowedAzureSubscriptions</c> or a darling.json server names it.</summary>
     public string? AzureResourceId { get; set; }
+
+    /// <summary>The Google resource name of a Cloud SQL or AlloyDB target (#13213), <c>google_resource_name</c>, or null. The service reads
+    /// Google Cloud with it only when <c>googleCloud.allowedProjects</c> lists its project or a darling.json server names it.</summary>
+    public string? GoogleResourceName { get; set; }
+
+    /// <summary>The Patroni REST addresses of a PostgreSQL target (#12875), <c>patroni_urls</c>. Null means no Patroni read.</summary>
+    public string? PatroniUrls { get; set; }
 
     /// <summary>Server-set creation time (read-only, from the store's <c>created_at</c>); null when not read.</summary>
     public DateTime? CreatedAt { get; set; }

@@ -43,4 +43,20 @@ public sealed class AddServerDialogEncryptModeTests
 
         Assert.Equal(ServerEntryRules.EncryptOptionFor(stored), ServerEntryRules.EncryptOptionFor(mode));
     }
+
+    /// <summary>#13516: an edit that does not touch the box saves the stored word, a known one in another case or an unknown one too.</summary>
+    [Theory]
+    [InlineData("mandatory")]
+    [InlineData("optional")]
+    [InlineData("Optional")]
+    [InlineData("SomethingElse")]
+    [InlineData("")]
+    public void AnEditThatLeavesTheBox_SavesTheStoredWord(string stored)
+    {
+        var shown = ServerEntryRules.EncryptBoxIndexFor(stored);
+
+        Assert.Equal(stored, ServerEntryRules.EncryptModeToSave(shown, editing: true, stored));
+        Assert.Equal("Strict", ServerEntryRules.EncryptModeToSave(2, editing: true, stored));
+        Assert.Equal("Mandatory", ServerEntryRules.EncryptModeToSave(1, editing: false, null));
+    }
 }

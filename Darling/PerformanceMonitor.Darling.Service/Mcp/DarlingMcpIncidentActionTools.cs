@@ -297,7 +297,7 @@ public sealed class DarlingMcpIncidentActionTools
                 ["agent_changes_enabled"] = read.Enabled,
                 ["count"] = shown.Count,
                 ["changes"] = new JsonArray(shown.Select(c => (JsonNode?)c.DeepClone()).ToArray()),
-                ["note"] = "A plan force, unforce, plan guide create or plan guide drop with can_undo true is undone with undo_plan_change(called_id), which shows the statement first and writes only after a confirm. Any other change with can_undo true (a mute, custom rule, threshold override or signature merge) is undone with undo_agent_change(called_id) when mcp.allowWrites is on or the token is a named operator.",
+                ["note"] = "A plan force, unforce, plan guide create or plan guide drop with can_undo true is undone with undo_plan_change(called_id), which shows the statement first and writes only after a confirm. Any other change with can_undo true (a mute, custom rule, threshold override or signature merge) is undone with undo_agent_change(called_id) when mcp.allowWrites is on or the token is a named operator. can_undo true means an undo can be tried: it is false once a later agent change deleted the object, but a delete by a person is not recorded here, so the undo still checks and can refuse.",
             };
             if (shown.Count == 0)
             {

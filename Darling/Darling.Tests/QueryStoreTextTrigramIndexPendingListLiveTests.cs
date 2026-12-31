@@ -134,7 +134,7 @@ public sealed class QueryStoreTextTrigramIndexPendingListLiveTests
         await ExecAsync(reader, "SET LOCAL enable_seqscan = off", ct);
         await ExecAsync(reader, $"SELECT count(*) FROM {Table} WHERE server_id = 1 AND query_sql_text LIKE '%Orders_5%'", ct);
         Assert.True((bool)(await ScalarAsync(admin,
-            $"SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = '{index}'::regclass AND mode = 'AccessShareLock' AND granted)", ct))!,
+            $"SELECT EXISTS (SELECT 1 FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND relation = '{index}'::regclass AND mode = 'AccessShareLock' AND granted)", ct))!,
             "the search should hold the index");
         return reader;
     }
@@ -145,7 +145,7 @@ public sealed class QueryStoreTextTrigramIndexPendingListLiveTests
         for (var i = 0; i < 80; i++)
         {
             if ((bool)(await ScalarAsync(admin,
-                $"SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = '{index}'::regclass AND mode = 'AccessExclusiveLock' AND NOT granted)", ct))!)
+                $"SELECT EXISTS (SELECT 1 FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND relation = '{index}'::regclass AND mode = 'AccessExclusiveLock' AND NOT granted)", ct))!)
             {
                 return true;
             }
@@ -416,7 +416,7 @@ public sealed class QueryStoreTextTrigramIndexPendingListLiveTests
         await CreateWithoutTheLimitAsync(admin, held, ct);
         await using var reader = await OpenSearchHoldingAsync(scratch, admin, held, ct);
         await CreateWithoutTheLimitAsync(admin, free, ct);
-        Assert.Equal(0L, await ScalarAsync(admin, $"SELECT count(*) FROM pg_locks WHERE relation = '{free}'::regclass", ct));
+        Assert.Equal(0L, await ScalarAsync(admin, $"SELECT count(*) FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND relation = '{free}'::regclass", ct));
         await AddRowsAsync(admin, 100000, ct);
         Assert.True(await PendingAsync(admin, held, ct) > 0);
         Assert.True(await PendingAsync(admin, free, ct) > 0);

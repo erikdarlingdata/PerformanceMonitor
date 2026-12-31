@@ -33,7 +33,11 @@ public partial class ServerTab : UserControl
     private async void DownloadQueryStatsPlan_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button btn || btn.DataContext is not QueryStatsRow row) return;
-        if (string.IsNullOrEmpty(row.QueryHash)) return;
+        if (PerformanceMonitor.Common.QueryHashIdentity.IsUnknown(row.QueryHash))
+        {
+            MessageBox.Show(PerformanceMonitor.Common.QueryHashIdentity.SharedNoPlanText, "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
 
         btn.IsEnabled = false;
         btn.Content = "...";
@@ -55,7 +59,7 @@ public partial class ServerTab : UserControl
             // Fall back to live server
             if (string.IsNullOrEmpty(plan))
             {
-                var connStr = _credentialResolver.GetConnectionString(_server);
+                var connStr = LivePlanConnectionString(row.DatabaseName);
                 plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(connStr, row.QueryHash));
                 source = "live server";
             }
@@ -109,7 +113,7 @@ public partial class ServerTab : UserControl
             // Fall back to live server
             if (string.IsNullOrEmpty(plan))
             {
-                var connStr = _credentialResolver.GetConnectionString(_server);
+                var connStr = LivePlanConnectionString(row.DatabaseName);
                 plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchProcedurePlanOnDemandAsync(connStr, row.DatabaseName, row.SchemaName, row.ObjectName));
                 source = "live server";
             }
@@ -135,6 +139,15 @@ public partial class ServerTab : UserControl
         }
     }
 
+    /// <summary>#13796: a stored plan whose read failed, which is not "no plan".</summary>
+    private void ShowStoredPlanNotRead(Exception ex) => ShowPlanNotRead(ex, "The stored plan could not be read");
+
+    private void ShowPlanNotRead(Exception ex, string what)
+    {
+        AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] {what}: {ex.Message}");
+        InAppMessage.Show(Window.GetWindow(this), "Plan Not Read", $"{what}: {DuckDbMemoryLimitSetting.Describe(ex)}");
+    }
+
     private async void DownloadSnapshotPlan_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button btn || btn.DataContext is not QuerySnapshotRow row) return;
@@ -142,7 +155,7 @@ public partial class ServerTab : UserControl
         if (!row.HasQueryPlan)
         {
             InAppMessage.Show(Window.GetWindow(this), "No Plan Available",
-                "No estimated plan is available for this snapshot. The plan may have been evicted from the plan cache.");
+                "No estimated plan is stored for this row. The plan may have left the plan cache before it could be captured.");
             return;
         }
 
@@ -156,11 +169,15 @@ public partial class ServerTab : UserControl
             if (plan == null)
             {
                 InAppMessage.Show(Window.GetWindow(this), "No Plan Available",
-                "No estimated plan is available for this snapshot. The plan may have been evicted from the plan cache.");
+                "No estimated plan is stored for this row. The plan may have left the plan cache before it could be captured.");
                 return;
             }
 
             SavePlanFile(plan, $"EstimatedPlan_Session{row.SessionId}");
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            ShowStoredPlanNotRead(ex);
         }
         finally
         {
@@ -176,7 +193,7 @@ public partial class ServerTab : UserControl
         if (!row.HasLiveQueryPlan)
         {
             InAppMessage.Show(Window.GetWindow(this), "No Plan Available",
-                "No live query plan is available for this snapshot. The query may have completed before the plan could be captured.");
+                "No live query plan is stored for this row. The query may have completed before the plan could be captured.");
             return;
         }
 
@@ -189,11 +206,15 @@ public partial class ServerTab : UserControl
             if (plan == null)
             {
                 InAppMessage.Show(Window.GetWindow(this), "No Plan Available",
-                "No live query plan is available for this snapshot. The query may have completed before the plan could be captured.");
+                "No live query plan is stored for this row. The query may have completed before the plan could be captured.");
                 return;
             }
 
             SavePlanFile(plan, $"ActualPlan_Session{row.SessionId}");
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            ShowStoredPlanNotRead(ex);
         }
         finally
         {
@@ -235,7 +256,7 @@ public partial class ServerTab : UserControl
 
     private async Task<string?> FetchQueryStorePlanFromServerAsync(QueryStoreRow row)
     {
-        var connStr = _credentialResolver.GetConnectionString(_server);
+        var connStr = LivePlanConnectionString(row.DatabaseName);
         return await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryStorePlanAsync(connStr, row.DatabaseName, row.PlanId));
     }
 
@@ -391,12 +412,20 @@ public partial class ServerTab : UserControl
                 /* #4239: fetch by capture key (or read the in-row XML a Live Snapshot row already has —
                    ResolveSnapshot*PlanAsync tries that first). Live preferred over estimated, same as the
                    old in-row `LiveQueryPlan ?? QueryPlan`. */
-                planXml = await Task.Run(() => _dataService.ResolveSnapshotLivePlanAsync(_serverId, snap));
-                label = planXml != null
-                    ? $"Plan - SPID {snap.SessionId}"
-                    : $"Est Plan - SPID {snap.SessionId}";
-                if (planXml == null)
-                    planXml = await Task.Run(() => _dataService.ResolveSnapshotEstimatedPlanAsync(_serverId, snap));
+                try
+                {
+                    planXml = await Task.Run(() => _dataService.ResolveSnapshotLivePlanAsync(_serverId, snap));
+                    label = planXml != null
+                        ? $"Plan - SPID {snap.SessionId}"
+                        : $"Est Plan - SPID {snap.SessionId}";
+                    if (planXml == null)
+                        planXml = await Task.Run(() => _dataService.ResolveSnapshotEstimatedPlanAsync(_serverId, snap));
+                }
+                catch (Exception ex) when (!ReadScope.IsCancelled)
+                {
+                    ShowStoredPlanNotRead(ex);
+                    return;
+                }
                 break;
             case QueryStatsRow stats:
                 planXml = stats.QueryPlan;
@@ -404,20 +433,14 @@ public partial class ServerTab : UserControl
                 label = $"Est Plan - {stats.QueryHash}";
                 // Fetch on demand if not already loaded
                 if (string.IsNullOrEmpty(planXml))
-                    planXml = await FetchPlanByHash(stats.QueryHash);
-                break;
-            case QueryStatsHistoryRow hist:
-                label = "Est Plan - History";
-                // History rows no longer carry per-row plan XML — fetch on demand by hash
-                if (!string.IsNullOrEmpty(hist.QueryHash))
-                    planXml = await FetchPlanByHash(hist.QueryHash);
+                    planXml = await FetchPlanByHash(stats.QueryHash, stats.DatabaseName);
                 break;
             case ProcedureStatsRow proc:
                 label = $"Est Plan - {proc.FullName}";
                 queryText = proc.FullName;
                 try
                 {
-                    var connStr = _credentialResolver.GetConnectionString(_server);
+                    var connStr = LivePlanConnectionString(proc.DatabaseName);
                     planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchProcedurePlanOnDemandAsync(
                         connStr, proc.DatabaseName, proc.SchemaName, proc.ObjectName));
                 }
@@ -430,7 +453,7 @@ public partial class ServerTab : UserControl
                 {
                     try
                     {
-                        var connStr = _credentialResolver.GetConnectionString(_server);
+                        var connStr = LivePlanConnectionString(qs.DatabaseName);
                         planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryStorePlanAsync(connStr, qs.DatabaseName, qs.PlanId));
                     }
                     catch { }
@@ -440,14 +463,14 @@ public partial class ServerTab : UserControl
                 queryText = comp.QueryText;
                 label = $"Est Plan - {comp.QueryHash}";
                 if (!string.IsNullOrEmpty(comp.QueryHash))
-                    planXml = await FetchPlanByHash(comp.QueryHash);
+                    planXml = await FetchPlanByHash(comp.QueryHash, comp.DatabaseName);
                 break;
             case ProcedureStatsComparisonItem procComp:
                 label = $"Est Plan - {procComp.FullName}";
                 queryText = procComp.FullName;
                 try
                 {
-                    var procConnStr = _credentialResolver.GetConnectionString(_server);
+                    var procConnStr = LivePlanConnectionString(procComp.DatabaseName);
                     planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchProcedurePlanOnDemandAsync(procConnStr, procComp.DatabaseName, procComp.SchemaName, procComp.ObjectName));
                 }
                 catch { }
@@ -462,7 +485,9 @@ public partial class ServerTab : UserControl
         else
         {
             InAppMessage.Show(Window.GetWindow(this), "No Plan Available",
-                "No query plan is available for this row. The plan may have been evicted from the plan cache since it was last collected.");
+                grid.CurrentItem is QuerySnapshotRow
+                    ? "No plan is stored for this row. The plan may have left the plan cache before it could be captured."
+                    : "No query plan is available for this row. The plan may have been evicted from the plan cache since it was last collected.");
         }
     }
 
@@ -482,6 +507,7 @@ public partial class ServerTab : UserControl
             string? planXml = null;
             string? isolationLevel = null;
             string label = "Actual Plan";
+            Exception? planNotRead = null;
 
             Mouse.OverrideCursor = Cursors.Wait;
             try
@@ -495,9 +521,15 @@ public partial class ServerTab : UserControl
                         label = $"Actual Plan - SPID {snapshot.SessionId}";
                         /* #4239: fetch BEFORE QueryModificationDetector.Detect below judges planXml — a null plan
                            fails safe to "this may modify data" for every click, not just the genuinely plan-less ones. */
-                        planXml = await Task.Run(() => _dataService.ResolveSnapshotLivePlanAsync(_serverId, snapshot));
-                        if (planXml == null)
-                            planXml = await Task.Run(() => _dataService.ResolveSnapshotEstimatedPlanAsync(_serverId, snapshot));
+                        try
+                        {
+                            planXml = await Task.Run(() => _dataService.ResolveSnapshotLivePlanAsync(_serverId, snapshot))
+                                ?? await Task.Run(() => _dataService.ResolveSnapshotEstimatedPlanAsync(_serverId, snapshot));
+                        }
+                        catch (Exception ex) when (!ReadScope.IsCancelled)
+                        {
+                            planNotRead = ex;
+                        }
                         break;
                     case QueryStatsRow stats:
                         queryText = stats.QueryText;
@@ -505,8 +537,8 @@ public partial class ServerTab : UserControl
                         label = $"Actual Plan - {stats.QueryHash}";
                         if (QueryModificationDetector.IsUsableQueryHash(stats.QueryHash))
                         {
-                            try { planXml = await FetchPlanByHash(stats.QueryHash); }
-                            catch { }
+                            try { planXml = await FetchPlanByHash(stats.QueryHash, stats.DatabaseName); }
+                            catch (Exception ex) when (!ReadScope.IsCancelled) { planNotRead = ex; }
                         }
                         break;
                     case QueryStoreRow qs:
@@ -517,10 +549,10 @@ public partial class ServerTab : UserControl
                         {
                             try
                             {
-                                var connStr = _credentialResolver.GetConnectionString(_server);
+                                var connStr = LivePlanConnectionString(qs.DatabaseName);
                                 planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryStorePlanAsync(connStr, qs.DatabaseName, qs.PlanId));
                             }
-                            catch { }
+                            catch (Exception ex) when (!ReadScope.IsCancelled) { planNotRead = ex; }
                         }
                         break;
                     case QueryStatsComparisonItem comp:
@@ -529,8 +561,8 @@ public partial class ServerTab : UserControl
                         label = $"Actual Plan - {comp.QueryHash}";
                         if (QueryModificationDetector.IsUsableQueryHash(comp.QueryHash))
                         {
-                            try { planXml = await FetchPlanByHash(comp.QueryHash); }
-                            catch { }
+                            try { planXml = await FetchPlanByHash(comp.QueryHash, comp.DatabaseName); }
+                            catch (Exception ex) when (!ReadScope.IsCancelled) { planNotRead = ex; }
                         }
                         break;
                 }
@@ -546,6 +578,9 @@ public partial class ServerTab : UserControl
                     MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
+
+            if (planNotRead is not null)
+                ShowPlanNotRead(planNotRead, "The plan of this row could not be read, so whether the query changes data is judged without it");
 
             /* Data-modification gate: detect from the estimated plan XML (fail-safe to "modifying" when the plan
                can't be analyzed) and flag it PROMINENTLY — distinct from the normal warning — since re-executing an
@@ -601,6 +636,7 @@ public partial class ServerTab : UserControl
 
                 /* #7181: the tab closed while the query ran; there is no tab left to show a result or a message. */
                 if (_actualPlanRun.IsClosed) return;
+                actualPlanToken.ThrowIfCancellationRequested(); /* a plan that comes after the cancel is not opened */
 
                 if (!string.IsNullOrEmpty(actualPlanXml))
                 {
@@ -636,9 +672,14 @@ public partial class ServerTab : UserControl
         }
     }
 
-    private async Task<string?> FetchPlanByHash(string queryHash)
+    /// <summary>The connection string this tab reads a live plan of a row of <paramref name="databaseName"/> on (#13640).</summary>
+    internal string LivePlanConnectionString(string? databaseName)
+        => _credentialResolver.GetLivePlanConnectionString(_server, _engineEdition, databaseName);
+
+    private async Task<string?> FetchPlanByHash(string queryHash, string? databaseName)
     {
-        if (string.IsNullOrEmpty(queryHash)) return null;
+        /* #13865: a zero hash is several statements, so there is no one plan to fetch. */
+        if (PerformanceMonitor.Common.QueryHashIdentity.IsUnknown(queryHash)) return null;
 
         // Try DuckDB cache first
         try
@@ -651,7 +692,7 @@ public partial class ServerTab : UserControl
         // Fall back to live server
         try
         {
-            var connStr = _credentialResolver.GetConnectionString(_server);
+            var connStr = LivePlanConnectionString(databaseName);
             return await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(connStr, queryHash));
         }
         catch { return null; }
@@ -693,7 +734,7 @@ public partial class ServerTab : UserControl
         string? planXml = null;
         try
         {
-            var connStr = _credentialResolver.GetConnectionString(_server);
+            var connStr = LivePlanConnectionString(row.DatabaseName);
             foreach (var f in frames)
             {
                 planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchPlanBySqlHandleAsync(
@@ -768,7 +809,8 @@ public partial class ServerTab : UserControl
         if (grid?.CurrentItem is not DeadlockProcessDetail row) return;
 
         await ViewDeadlockProcessPlanAsync(
-            row.DeadlockGraphXml, row.ProcessId, row.IsVictim, row.Spid, row.DatabaseName, row.SqlText);
+            row.DeadlockGraphXml, row.ProcessId, row.IsVictim, row.Spid,
+            row.PlanDatabaseName(row.DatabaseName, _engineEdition), row.SqlText);
     }
 
     /* The deadlock-process plan lookup behind both the grid's context item and the graph viewer's Properties
@@ -792,7 +834,7 @@ public partial class ServerTab : UserControl
         string? planXml = null;
         try
         {
-            var connStr = _credentialResolver.GetConnectionString(_server);
+            var connStr = LivePlanConnectionString(databaseName);
             foreach (var f in frames)
             {
                 planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchPlanBySqlHandleAsync(

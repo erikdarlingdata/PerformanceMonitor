@@ -1324,6 +1324,33 @@ public class AnalysisNotificationTests : IClassFixture<SharedDuckDbFixture>, IDi
         Assert.Single(sender.Sent);
     }
 
+    [Theory]
+    [InlineData(1.5)]
+    [InlineData(1.2)]
+    public async Task NotifyAsync_PileupOfOneStatementInTwoDatabases_PagesEachOnce(double severity)
+    {
+        App.AnalysisNotifySeverity = 1.0;
+        App.AnalysisNotifyCooldownMinutes = 360;
+        const string root = "SAME_STATEMENT_PILEUP";
+        var (notifier, sender) = MakeCapturingNotifier();
+        sender.Delivery = AlertDelivery.FromFanout(
+            new EmailFanoutResult(
+                EmailOutcome: AlertChannelOutcome.NotAttempted, SendError: null,
+                WebhookOutcome: AlertChannelOutcome.Delivered, WebhookSendError: null, AnyChannelConfigured: true),
+            muted: false, trayChannelPresent: false);
+        AnalysisFinding Pileup(string incidentId) =>
+            MakeFinding("pileupaa11111111", severity: severity, rootFactKey: root, incidentId: incidentId,
+                storyPath: root + " → aaaaaaaaaaaaaaaa", pathKeys: new List<string> { root });
+
+        await notifier.NotifyAsync(new[] { Pileup("inc-first-db"), Pileup("inc-second-db") });
+        await notifier.FlushPendingAsync();
+        Assert.Equal(2, sender.Sent.Count);
+
+        await notifier.NotifyAsync(new[] { Pileup("inc-first-db"), Pileup("inc-second-db") });
+        await notifier.FlushPendingAsync();
+        Assert.Equal(2, sender.Sent.Count);
+    }
+
     [Fact]
     public async Task NotifyAsync_DistinctCriticalIncidents_EachSend()
     {

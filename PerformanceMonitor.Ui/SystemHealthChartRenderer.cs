@@ -42,9 +42,16 @@ internal sealed class SystemHealthChartRenderer
     /// <summary>The X a sample at <paramref name="sampleUtc"/> plots at: its UTC time when a display zone was passed, else the app's projection of it.</summary>
     private double PlotX(DateTime sampleUtc) => _displayZone is null ? _project(sampleUtc).ToOADate() : sampleUtc.ToOADate();
 
+    /// <summary>The empty look with the chart's name in words, broken before the tail when it is too long for a narrow chart.</summary>
+    private void EmptyCounterChart(ScottPlot.WPF.WpfPlot chart, string what, string yAxisLabel, string tail = "in this window.")
+    {
+        var sentence = $"No {what} {tail}";
+        _chartHelper.RefreshSentenceChart(chart, sentence.Length > 36 ? $"No {what}\n{tail}" : sentence, yAxisLabel);
+    }
+
     /// <summary>
     /// One single-series counter chart: a scatter of the selected counter over event time, Y floored at 0, no legend.
-    /// An empty window shows "No data". A null <paramref name="selector"/> result plots 0, never a gap.
+    /// An empty window, or one whose counter is never above 0, shows a sentence (#13855). A null <paramref name="selector"/> result plots 0, never a gap.
     /// </summary>
     internal void RenderCounterChart(
         ScottPlot.WPF.WpfPlot chart, ChartHoverHelper? hover, List<SystemHealthRecord> data,
@@ -57,7 +64,17 @@ internal sealed class SystemHealthChartRenderer
         double max = 0;
         if (data.Count == 0)
         {
-            _chartHelper.RefreshEmptyChart(chart, label, label); // #8644: the one empty look, not a sentence over default axes
+            EmptyCounterChart(chart, label.ToLowerInvariant(), label); // #8644: the one empty look, not a sentence over default axes
+            return;
+        }
+        else if (!data.Any(d => selector(d) > 0))
+        {
+            /* #13855: a line at 0 lies on the axis and reads as an empty chart, so it is a sentence, as on the web (#7549). */
+            var what = label.ToLowerInvariant();
+            if (data.Any(d => selector(d).HasValue))
+                EmptyCounterChart(chart, what, label);
+            else
+                EmptyCounterChart(chart, what.TrimEnd('s') + " count", label, "was reported in this window.");
             return;
         }
         else
@@ -108,7 +125,7 @@ internal sealed class SystemHealthChartRenderer
             .ToList();
         if (sick.Count == 0)
         {
-            _chartHelper.RefreshEmptyChart(chart, "Sick Spinlocks", "Spinlock Backoffs"); // #8644: the one empty look, not a sentence over default axes
+            EmptyCounterChart(chart, "sick spinlocks", "Spinlock Backoffs"); // #8644: the one empty look, not a sentence over default axes
             return;
         }
         else
@@ -190,7 +207,7 @@ internal sealed class SystemHealthChartRenderer
 
         if (data.Count == 0)
         {
-            _chartHelper.RefreshEmptyChart(chart, "CPU Comparison", "CPU %"); // #8644: the one empty look, not a sentence over default axes
+            EmptyCounterChart(chart, "CPU comparison data", "CPU %"); // #8644: the one empty look, not a sentence over default axes
             return;
         }
         else

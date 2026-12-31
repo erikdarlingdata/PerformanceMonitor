@@ -55,6 +55,9 @@ public class DeadlockAlertRow
         ? _droppedMonitorVictim
         : MonitorApplicationNames.VictimIsMonitorSession(DeadlockGraphXml, VictimProcessId);
 
+    /// <summary>The database of every process in the graph that names one.</summary>
+    public IReadOnlyList<string> Databases => _droppedDatabases ?? DeadlockGraphDatabases.Names(DeadlockGraphXml);
+
     /// <summary>Every process in the graph ran in an excluded database. A graph that names none is never excluded.</summary>
     public bool IsInExcluded(IReadOnlyList<string> excludedDatabases) => _droppedDatabases is { } names
         ? names.Count > 0 && names.All(n => DatabaseNamePattern.MatchesAny(excludedDatabases, n))

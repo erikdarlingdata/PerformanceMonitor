@@ -24,13 +24,14 @@
  */
 
 import { countWord } from "../plain-text.js";
-import { el, mount, apiGet, readTool, loadingStrip, errorStrip, emptyStrip, localTime, relTime, parseUtc, rollupTextId,
+import { el, mount, apiGet, readTool, loadingStrip, errorStrip, emptyStrip, replyStrip, localTime, relTime, parseUtc, rollupTextId,
          fmtInt, fmtMb, fmtMs, fmtPct, fmtBool, fmtText, bandClass, disclosure, localizeIsoText } from "../util.js";
 import { gridTable } from "../panels.js";
 import { pageRangePicker, windowOfSpec } from "../page-range.js";
 import { relativeSpec } from "../time-range.js";
 import { showPageWhenSettled } from "../refresh-in-place.js";
 import { getSession, peekSession } from "../views-api.js";
+import { serverNamesForRows } from "../server-names.js";
 
 /* The watch-item state vocabulary — the label each FleetSweepWatchStateMachine state owes an operator. The
    KEYS are the machine's own constants; Darling.Tests.FleetSweepWebFeedTests parses THIS OBJECT and compares
@@ -105,7 +106,7 @@ async function renderCadence(meta) {
   if (!fs) return;
   meta.textContent = fs.enabled
     ? "sweeps every " + fmtInt(fs.interval_minutes) + " min"
-    : "sweeps disabled (fleet_sweep.enabled: false)";
+    : "sweeps off, fleet_sweep.enabled is false";
 }
 
 function spanControl() {
@@ -135,7 +136,12 @@ export function timelineSweeps(sweeps, w) {
 
 /* ─────────────────────────── the sweep document ─────────────────────────── */
 
+/* The newest read of each detail box: an answer for an earlier pick is dropped. */
+const detailReads = new WeakMap();
+
 async function renderDetail(box) {
+  const read = {};
+  detailReads.set(box, read);
   mount(box, loadingStrip("Loading sweep…"));
   /* sweep_id arrives as a JSON STRING (#3487): the ids are tick-scale, ~70x past
      Number.MAX_SAFE_INTEGER, so a JSON number here had already been rounded by JSON.parse and this
@@ -145,19 +151,23 @@ async function renderDetail(box) {
      no-previous-sweep test is previous_sweep_id == null, which a non-empty string never satisfies.
      Nothing on this page does arithmetic on an id, and the timeline's order is the API's own
      (by swept_at) — keep it that way: an id is a name here, not a number. */
-  const res = await apiGet(selectedSweepId != null ? "/api/sweeps/" + selectedSweepId : "/api/sweeps/latest");
+  const [res, nameOf] = await Promise.all([
+    apiGet(selectedSweepId != null ? "/api/sweeps/" + selectedSweepId : "/api/sweeps/latest"),
+    serverNamesForRows(),
+  ]);
+  if (detailReads.get(box) !== read) return;
   if (res.kind === "error") {
     if (res.status === 404) {
       /* Absence is not a fault: no sweep yet (fresh install / engine off), or a selected sweep that
          retention has pruned. The API's own sentence says which. */
-      mount(box, emptyStrip(res.message + " Sweeps appear here once fleet_sweep.enabled is on and the cadence elapses."));
+      mount(box, emptyStrip(res.message + " Sweeps appear once fleet_sweep.enabled is on and the next one runs."));
       return;
     }
     mount(box, errorStrip(res.message));
     return;
   }
 
-  mount(box, sweepDocument(res.data));
+  mount(box, sweepDocument(res.data, nameOf));
 }
 
 /** Bands come out of the daily-summary calculator ("Healthy"/"Warning"/"Critical"/"No Data"); "No Data" is
@@ -166,7 +176,7 @@ function sweepBandClass(band) {
   return bandClass(band === "No Data" ? "Unknown" : band);
 }
 
-function sweepDocument(d) {
+function sweepDocument(d, nameOf) {
   const report = d.report && typeof d.report === "object" ? d.report : {};
   const nodes = [];
 
@@ -183,7 +193,7 @@ function sweepDocument(d) {
   if (!d.alerts_enabled) {
     nodes.push(el("div", { class: "sweep-banner muted-sweep", role: "status" }, [
       el("span", { class: "glyph", text: "⊘" }),
-      el("span", { text: "Alert delivery was OFF for this sweep (master switch). The would-have-paged ledger below records what would have reached the channel." }),
+      el("span", { text: "Alert delivery was off for this sweep. Would have paged, below, lists what would have been sent." }),
     ]));
   }
 
@@ -192,13 +202,13 @@ function sweepDocument(d) {
   if (!d.instruments_alive) {
     nodes.push(el("div", { class: "sweep-banner instruments-dead", role: "alert" }, [
       el("span", { class: "glyph", text: "✕" }),
-      el("span", { text: "Instruments dead: this sweep could not prove its data sources were alive, so its quiet is unproven — not clean. The liveness block below names the dead instrument." }),
+      el("span", { text: "This sweep could not confirm its data sources were working, so a quiet result proves nothing. See the details below." }),
     ]));
   }
 
   if (report.post_restart_window) {
     nodes.push(el("div", { class: "strip notice", role: "status" },
-      ["This sweep ran inside the post-restart settle window. Fleet staleness here is classified startup-transient, not an outage, except for a server that was already offline before the restart, which stays offline."]));
+      ["This sweep ran just after a service restart. Stale servers are not counted as outages unless they were already offline before it."]));
   }
 
   /* The header tiles: counts the document already carries. Built through ONE closure with the number
@@ -229,16 +239,17 @@ function sweepDocument(d) {
 
   /* Changes since the previous sweep — the diff is the feature's acceptance test, so it leads. */
   const changes = report.changes || {};
-  const transitions = asArray(changes.band_transitions);
+  const verdicts = Array.isArray(d.verdicts) ? d.verdicts : [];
+  const transitions = asArray(changes.band_transitions).map((t) => ({ ...t, server_id: transitionServerId(t, verdicts) }));
   nodes.push(el("h4", { class: "sweep-section", text: "Changes since previous sweep" }));
   if (report.no_previous_sweep) {
-    nodes.push(emptyStrip("First sweep — there is no previous sweep to diff against, so this document states absolutes."));
+    nodes.push(emptyStrip("First sweep, so there is nothing to compare."));
   } else if (!transitions.length && !count(changes.new_servers) && !count(changes.departed_servers)) {
     nodes.push(emptyStrip("No band changes, arrivals or departures since the previous sweep."));
   } else {
     if (transitions.length) {
       nodes.push(sweepGrid("transitions", [
-        { key: "server", label: "Server" },
+        serverColumn(nameOf),
         bandColumn("from", "From"),
         bandColumn("to", "To"),
         { key: "reason", label: "Reason", wrap: true, localizeText: true, display: (t) => t.reason || "—" },
@@ -255,22 +266,21 @@ function sweepDocument(d) {
   /* The would-have-paged ledger — rendered whenever the document carries one (every master-off sweep),
      empty included: the operator sees what silence cost, or that it cost nothing. */
   if (whp) {
-    nodes.push(el("h4", { class: "sweep-section", text: "Would have paged (master switch off)" }));
+    nodes.push(el("h4", { class: "sweep-section", text: "Would have paged" }));
     nodes.push(whp.length
       ? sweepGrid("would-have-paged", [
-          { key: "server", label: "Server", display: serverText, sortValue: serverText, copyValue: serverText },
+          serverColumn(nameOf),
           { key: "family", label: "Family" },
           evidenceColumn(),
         ], whp)
-      : emptyStrip("Muted, and nothing crossed a critical trigger in this span — the mute cost nothing this sweep."));
+      : emptyStrip("Nothing would have paged."));
   }
 
   /* Per-server verdicts: previous band beside band, reason for every non-Healthy card. */
-  const verdicts = Array.isArray(d.verdicts) ? d.verdicts : [];
   nodes.push(el("h4", { class: "sweep-section", text: "Per-server verdicts" }));
   nodes.push(verdicts.length
     ? sweepGrid("verdicts", [
-        { key: "server", label: "Server" },
+        serverColumn(nameOf),
         bandColumn("previous_band", "Previous", (v) => v.previous_band || "—"),
         bandColumn("band", "Band", (v) => v.band, (v) => v.band_changed),
         { key: "reason", label: "Reason", wrap: true, localizeText: true, display: (v) => v.reason || "—" },
@@ -335,7 +345,7 @@ async function renderTimeline(box, detailBox) {
 
   const sweeps = timelineSweeps((res.data && res.data.sweeps) || [], w);
   if (!sweeps.length) {
-    mount(box, emptyStrip("No sweeps in this span. Widen the span, or check that fleet_sweep.enabled is on — a gap in this timeline is a missed sweep, with its cause on the service log."));
+    mount(box, emptyStrip("No sweeps in this span. Widen it, or check that fleet_sweep.enabled is on. A gap here is a missed sweep, see the service log."));
     return;
   }
 
@@ -383,12 +393,12 @@ function timelineRow(s, box, detailBox) {
 async function renderWatchItems(box) {
   mount(box, loadingStrip("Loading watch items…"));
   const query = watchStateShown ? "?state=" + encodeURIComponent(watchStateShown) : "";
-  const res = await apiGet("/api/sweeps/watch-items" + query);
+  const [res, nameOf] = await Promise.all([apiGet("/api/sweeps/watch-items" + query), serverNamesForRows()]);
   if (res.kind === "error") return mount(box, errorStrip(res.message));
 
   const d = res.data || {};
   const items = d.items || [];
-  const toggle = el("label", { class: "attention-control", title: "Show closed watch items (the episode history) instead of the open + carried worklist." }, [
+  const toggle = el("label", { class: "attention-control", title: "Show closed watch items instead of open and carried ones." }, [
     (() => {
       const cb = el("input", { type: "checkbox", "aria-label": "Show closed watch items" });
       cb.checked = watchStateShown === "closed";
@@ -403,14 +413,14 @@ async function renderWatchItems(box) {
 
   const label = watchStateShown
     ? (SWEEP_WATCH_STATE_LABELS[watchStateShown] || watchStateShown) + " watch items"
-    : "Open right now (open + carried)";
+    : "Open and carried";
 
   const body = items.length
     ? sweepGrid("watch-items|" + (watchStateShown || "open"), [
         /* The display name the feed joins from the retained verdict history (#3482); the bare id is
            the degrade for a name the store no longer holds, and the fleet-scope sentinel renders as
            the fleet — it has no server name, and "server 0" would be a fabrication. */
-        { key: "server", label: "Server", display: watchServerText, sortValue: watchServerText, copyValue: watchServerText },
+        serverColumn(nameOf),
         { key: "item", label: "Item", mono: true },
         { key: "state", label: "State", display: (w) => SWEEP_WATCH_STATE_LABELS[w.state] || w.state, cellClass: (w) => watchStateSev(w.state) },
         { key: "position", label: "Position", display: (w) => watchPosition(w, d), copyValue: (w) => watchPosition(w, d), sortValue: (w) => watchPositionRank(w) },
@@ -445,14 +455,21 @@ function watchPosition(w, d) {
   return w.consecutive_hits + " consecutive hit" + (w.consecutive_hits === 1 ? "" : "s") + " in the current run";
 }
 
-/* The server cell's text, also what the column sorts, filters and exports: the fallback label is not in the raw
-   `server` field, so the raw value would sort as null and export blank. */
-function serverText(w) {
-  return w.server || "server " + w.server_id;
+/* The Server column of every table here. The cell's text is also what the column sorts, filters and exports: the address of a
+   shared name (#14157) and the fallback label are not in the raw `server` field. */
+function serverColumn(nameOf) {
+  const text = (row) => {
+    if (row.fleet_scope) return "Fleet";
+    return row.server ? nameOf(row.server_id, row.server) : "server " + row.server_id;
+  };
+  return { key: "server", label: "Server", display: text, sortValue: text, copyValue: text };
 }
 
-function watchServerText(w) {
-  return w.fleet_scope ? "Fleet" : serverText(w);
+/* A stored sweep can hold band changes without a server_id (#14157). The sweep's verdicts give it when exactly one has that name. */
+function transitionServerId(t, verdicts) {
+  if (t.server_id != null) return t.server_id;
+  const named = verdicts.filter((v) => v.server === t.server);
+  return named.length === 1 ? named[0].server_id : null;
 }
 
 /* A number to order the Position column by: the count the sentence is built on (hits, quiet sweeps) after the
@@ -494,7 +511,7 @@ async function renderStoreHost(box, opts) {
   mount(box, loadingStrip("Loading store host…"));
   const res = await readTool("get_store_host", {});
   if (res.kind === "error") return mount(box, errorStrip(res.message));
-  if (res.kind !== "data") return mount(box, emptyStrip(res.message || "Store host profile not available."));
+  if (res.kind !== "data") return mount(box, replyStrip(res, "Store host profile not available."));
 
   lastStoreHostPayload = res.data || {};
   renderStoreHostPayload(box, lastStoreHostPayload);
@@ -548,7 +565,7 @@ function renderStoreHostPayload(box, p) {
     [cellText("CPUs"), cellText(fmtInt(p.processor_count))],
     [cellText("Cloud"), cellText(p.cloud && p.cloud.provider ? p.cloud.provider + " (" + fmtText(p.cloud.instance_type) + ")" : "not detected")],
     [cellText("RAM"), cellText(ramText(ram))],
-    [cellText("Data volume"), cellText(fmtMb(bytesToMb(vol.free_bytes)) + " free of " + fmtMb(bytesToMb(vol.total_bytes)) + " (" + fmtText(vol.filesystem) + ")" + (vol.note ? " — " + vol.note : ""))],
+    [cellText("Data volume"), cellText(fmtMb(bytesToMb(vol.free_bytes)) + " free of " + fmtMb(bytesToMb(vol.total_bytes)) + " (" + fmtText(vol.filesystem) + ")" + (vol.note ? " — " + vol.note : ""), "wrap")],
     [cellText("Managed store"), cellText(fmtBool(p.managed))],
     [cellText("PostgreSQL / TimescaleDB"), cellText(fmtText(store.postgres_version) + " / " + fmtText(store.timescale_version))],
     /* #5718: the size is the hourly sweep's stored figure, so it says how old it is; a slow or refused read says
@@ -654,7 +671,7 @@ function evidenceColumn() {
     label: "Evidence",
     wrap: true,
     copyValue: (w) => pretty(w.evidence),
-    render: (w) => disclosure(pretty(w.evidence), el("pre", { class: "sweep-evidence", text: pretty(w.evidence) })),
+    render: (w) => disclosure(pretty(w.evidence), el("pre", { class: "sweep-evidence", text: pretty(w.evidence) }), { whole: pretty(w.evidence) }),
   };
 }
 

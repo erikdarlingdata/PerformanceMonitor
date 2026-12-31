@@ -140,4 +140,25 @@ VALUES ($1, $2, 912112, 'hostpanel-row', 35, 4, 1000, 600, 2, 1.5, 1, '/data', 1
         Assert.Equal(10, rows[1].DataDirFreePercent);
         Assert.Equal("/data", rows[1].DataDirMount);
     }
+
+    [Fact]
+    public void TheViewerRows_ShowBytesWithAUnit_AndKeepTheNumberToSortBy()
+    {
+        var at = new DateTime(2026, 12, 1, 8, 0, 0, DateTimeKind.Utc);
+        DarlingPgHostStatsReader.PgHostStatsRow Row(long used, long? free) => new(
+            at, 1, null, null, null, 4, null,
+            32L << 30, used, null, null, null, null,
+            2, 1.5, 1,
+            "/data", 64L << 30, null, free, null);
+
+        var rows = ViewerDataService.MapPgHostStats([Row(9L << 20, null), Row(20L << 30, 3L << 30)]);
+
+        Assert.EndsWith(" MB", rows[0].MemoryUsed, StringComparison.Ordinal);
+        Assert.EndsWith(" GB", rows[1].MemoryUsed, StringComparison.Ordinal);
+        Assert.EndsWith(" GB", rows[1].MemoryTotal, StringComparison.Ordinal);
+        Assert.EndsWith(" GB", rows[1].DataDirFree, StringComparison.Ordinal);
+        Assert.Equal("", rows[0].DataDirFree);
+        /* As text "9..." sorts after "20...", so the column sorts by the raw figure. */
+        Assert.True(rows[0].MemoryUsedBytes < rows[1].MemoryUsedBytes);
+    }
 }

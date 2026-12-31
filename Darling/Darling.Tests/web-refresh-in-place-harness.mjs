@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { workerData } from "node:worker_threads";
 
 /* As in a browser, an observer is told only about the kinds of change it asked for: a child added or removed reaches one that asked for
    `childList`, and `hidden` or `style` set on a node reaches one that asked for `attributes` (with that name in its `attributeFilter`, when
@@ -110,11 +111,15 @@ globalThis.fetch = async (url) => {
 const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 3)); };
 const gate = () => { let release; const p = new Promise((r) => { release = r; }); return { p, release }; };
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "refresh-in-place-"));
+/* run-scenarios.mjs --serve hands every scenario of this harness one shared copy of the js folder. Run alone, the harness makes its own. */
+const shared = workerData?.jsCopy;
+const scratch = shared ?? fs.mkdtempSync(path.join(os.tmpdir(), "refresh-in-place-"));
 const out = {};
 try {
-  fs.cpSync(jsDir, scratch, { recursive: true });
-  fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  if (!shared) {
+    fs.cpSync(jsDir, scratch, { recursive: true });
+    fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  }
   /* #11930: the real tab registry, kept beside the stub the scenarios below swap in for it, for the one scenario that asks it which tabs carry a note. */
   fs.copyFileSync(path.join(jsDir, "pages", "server-tabs.js"), path.join(scratch, "pages", "server-tabs-real.js"));
   fs.writeFileSync(
@@ -542,12 +547,12 @@ try {
       const grid = util.el("div", { class: "panel card", text: "grid" });
       const slot = snapshots.activeQueriesSnapshotSlot("SRV1", { hours: 1 }, "", {}, () => grid, () => placeholder);
       /* a second slot with its own grid node, since a node can sit under one parent only */
-      out.firstChildIsPlaceholder = slot.children[0] === placeholder;
+      out.firstChildIsPlaceholder = slot.children[0].children[0] === placeholder;
       out.loadingLinesBefore = loadingStrips(slot);
       const plain = snapshots.activeQueriesSnapshotSlot("SRV1", { hours: 1 }, "", {}, () => util.el("div", { class: "panel card", text: "grid" }));
       out.plainHasLoadingLine = loadingStrips(plain);
       await settle();
-      out.replacedByGrid = slot.children.length === 1 && slot.children[0] === grid;
+      out.replacedByGrid = slot.children[0].children.length === 1 && slot.children[0].children[0] === grid;
     },
     /* #11930: the Queries tab wraps its panels in lazyPanels, so the box a reader sees first is the placeholder (lazy-panels.js), not the shell
        the panel draws once it comes near. The real tab is built, its placeholders put on a grid that sits in view, and each is swapped for its
@@ -793,7 +798,7 @@ try {
   if (!scenarios[scenario]) throw new Error("unknown scenario " + scenario);
   await scenarios[scenario]();
 } finally {
-  fs.rmSync(scratch, { recursive: true, force: true });
+  if (!shared) fs.rmSync(scratch, { recursive: true, force: true });
 }
 console.log(JSON.stringify(out));
 process.exit(0);

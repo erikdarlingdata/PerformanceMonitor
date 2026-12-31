@@ -173,6 +173,12 @@ internal static class McpEngineCapability
         return AwsRdsKind.None;
     }
 
+    /// <summary>#13192: whether the connection check found this server to be Google Cloud SQL, found as <see cref="AwsRdsKindOf"/> does.</summary>
+    public static bool IsCloudSqlOf(ServerManager serverManager, int storageServerId) =>
+        serverManager.GetEnabledServers().Any(server =>
+            RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server)) == storageServerId
+            && serverManager.GetConnectionStatus(server.Id).IsCloudSql);
+
     /// <summary>
     /// #9099: the SQL Server major version the connection check read for this server, found as <see cref="AwsRdsKindOf"/> does.
     /// It is not from a stored <c>server_properties</c> row, because that collector is gated off below SQL Server 2016.
@@ -195,6 +201,21 @@ internal static class McpEngineCapability
         }
 
         return 0;
+    }
+
+    /// <summary>The engine edition this server's connection check read, or <see cref="CollectorEngineCapability.UnknownEngineEdition"/>
+    /// for a server not registered, never checked, or whose check failed.</summary>
+    public static int LiveEngineEditionOf(ServerManager serverManager, int storageServerId)
+    {
+        foreach (var server in serverManager.GetEnabledServers())
+        {
+            if (RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server)) == storageServerId)
+            {
+                return serverManager.GetConnectionStatus(server.Id).SqlEngineEdition;
+            }
+        }
+
+        return CollectorEngineCapability.UnknownEngineEdition;
     }
 
     /// <summary>

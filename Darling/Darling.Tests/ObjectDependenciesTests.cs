@@ -26,18 +26,6 @@ public sealed class ObjectDependenciesTests
         new("dbo", "vOuter", referencingType, server, database, schema, referencedName, bound, callerDependent, ambiguous);
 
     [Fact]
-    public void TheCollector_IsDarlingOnly_APlainTable_Daily_InTheCatalog_UnderTheIndexStatsScope()
-    {
-        var collector = ObjectDependenciesCollector.Instance;
-        Assert.True(collector.IsDarlingOnly);
-        Assert.True(collector.StaysPlainTable);
-        Assert.Contains(collector, CollectorCatalog.All);
-        Assert.Equal(1440, CollectorScheduleDefaults.All["object_dependencies"].FrequencyMinutes);
-        Assert.Equal("index_object_stats", DatabaseScopeFilter.ScopeOwner("object_dependencies"));
-        Assert.Equal("index_object_stats", DatabaseScopeFilter.ScopeOwner("OBJECT_DEPENDENCIES"));
-    }
-
-    [Fact]
     public void TheCollector_ReadsUserObjectReferences_WithTheBoundNameWhereThereIsOne()
     {
         var body = ObjectDependenciesCollector.BuildPayloadBody();

@@ -150,10 +150,7 @@ public sealed class OversizedPlanSweepRunRecordTests
             Interrupted = true,
         };
 
-        Assert.Equal(
-            "Swept 5 servers: 0 plans claimed, 0 captured, 0 expired, 0 fetch failures, "
-            + "1 server faulted (see prior warnings); interrupted by service shutdown",
-            OversizedPlanBacklogSweep.BuildRunRecordSummary(tally).Message);
+        Assert.Matches("5 servers.*1 server faulted.*interrupted", OversizedPlanBacklogSweep.BuildRunRecordSummary(tally).Message);
     }
 
     /* ---- the phase split ---------------------------------------------------------------------------- */

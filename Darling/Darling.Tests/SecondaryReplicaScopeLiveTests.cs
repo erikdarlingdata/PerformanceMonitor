@@ -227,16 +227,16 @@ VALUES ($1, $2, $3, $4, $5, 7, 1, 'ROWS', $6, 'D:\data.mdf', 20480, 10000, TRUE,
             await SeedAgAsync(c, ct, now.AddHours(-3).AddMinutes(-1), localRole: "PRIMARY");
             await SeedAgAsync(c, ct, now.AddMinutes(-1));
 
-            var current = await PgSecondaryReplicaScope.ReadAsync(postgres, ServerId, now, logger: null, ct);
+            var current = await PgSecondaryReplicaScope.ReadAsync(postgres, ServerId, now, withForwarders: false, logger: null, ct);
             Assert.Equal(["SecDb"], current.ToArray());
             Assert.Equal(AgReplicaScope.SkippedNote(1), await PgSecondaryReplicaScope.NoteAsync(postgres, ServerId, logger: null, ct));
 
-            var earlier = await PgSecondaryReplicaScope.ReadAsync(postgres, ServerId, now.AddHours(-3), logger: null, ct);
+            var earlier = await PgSecondaryReplicaScope.ReadAsync(postgres, ServerId, now.AddHours(-3), withForwarders: false, logger: null, ct);
             Assert.Empty(earlier);
             Assert.Null(await PgSecondaryReplicaScope.NoteAsync(postgres, ServerId, logger: null, ct, asOfUtc: now.AddHours(-3)));
 
             /* An anchor before any snapshot knows nothing, so it skips nothing. */
-            Assert.Empty(await PgSecondaryReplicaScope.ReadAsync(postgres, ServerId, now.AddDays(-30), logger: null, ct));
+            Assert.Empty(await PgSecondaryReplicaScope.ReadAsync(postgres, ServerId, now.AddDays(-30), withForwarders: false, logger: null, ct));
         });
     }
 
@@ -334,6 +334,97 @@ VALUES ($1,$2,$3,$4,$5,$11,$6,'Regular',$7,$8,'SELECT 1','0xQH',100,$9,$9,$10,FA
             var rows = doc.RootElement.GetProperty("regressed_queries").EnumerateArray().ToList();
             Assert.Equal(2, rows.Count);
             Assert.All(rows, r => Assert.Equal("StandDb", r.GetProperty("database").GetString()));
+        });
+    }
+
+    private const string ForwarderNote = "1 database skipped: this server holds a secondary copy of it in a distributed availability group. Check the global primary for its findings.";
+
+    /// <summary>One link snapshot: AG1 is this node's group and has <paramref name="role"/> in the distributed group DAG1.</summary>
+    private static Task SeedLinkAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string role) =>
+        ExecAsync(c, ct, "INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local) VALUES ($1,$2,$3,$4,'DAG1','AG1',$5,TRUE)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, role);
+
+    /// <summary>#13766: a forwarder's own group reads PRIMARY, and its databases are read-only copies of the global primary's. The global
+    /// primary, whose group reads PRIMARY on the link too, keeps everything.</summary>
+    [Fact]
+    public async Task OnAForwarder_TheReplicatedFactsDropItsDatabase_TheNoteNamesTheGlobalPrimary_AndAWaitStays()
+    {
+        await WithStoreAsync(async (c, postgres, ct) =>
+        {
+            var end = Now();
+            await SeedDatabasesAsync(c, ct, end);
+            await SeedAgAsync(c, ct, end.AddMinutes(-2), localRole: "PRIMARY");
+            foreach (var db in new[] { "SecDb", "StandDb" })
+            {
+                await SeedRegressionAsync(c, ct, end, db, planId: 1, hash: "0xGOOD", avgCpu: 100_000, firstExec: end.AddDays(-6), lastExec: end.AddDays(-5));
+                await SeedRegressionAsync(c, ct, end, db, planId: 2, hash: "0xBAD", avgCpu: 1_200_000, firstExec: end.AddDays(-1), lastExec: end);
+            }
+            for (var m = 5; m <= 55; m += 10) await PlantWaitAsync(c, ct, end.AddMinutes(-m), 150_000L);
+            var service = new DarlingAnalysisService(postgres) { MinimumDataHours = 0 };
+
+            async Task AssertFactsAsync(double databases, double offenders, string? note)
+            {
+                var (facts, _, caveats) = await service.CollectAndScoreFactsAsync(ServerId, ServerName, 4, DarlingMcpTestData.Naive(end), ct);
+                Assert.Equal(databases, One(facts, "DB_CONFIG").Metadata["database_count"]);
+                Assert.Equal(databases, One(facts, "FILE_AUTOGROWTH_PERCENT").Metadata["database_count"]);
+                Assert.Equal(offenders, One(facts, "PLAN_REGRESSION").Metadata["offender_count"]);
+                Assert.Contains(facts, f => f.Key == "AN5558_WAIT");
+                Assert.Equal(note, AgReplicaScope.SkippedNote(caveats.SecondaryReplicaDatabases));
+                Assert.Equal(note, await PgSecondaryReplicaScope.NoteAsync(postgres, ServerId, logger: null, ct));
+            }
+
+            await SeedLinkAsync(c, ct, end.AddMinutes(-2), "PRIMARY");
+            await AssertFactsAsync(3, 2, null);
+
+            await SeedLinkAsync(c, ct, end.AddMinutes(-1), "SECONDARY");
+            await AssertFactsAsync(2, 1, ForwarderNote);
+        });
+    }
+
+    private static Task LogLinkRunAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string status, int rows) =>
+        ExecAsync(c, ct, "INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected) VALUES ($1,$2,$3,$4,'dag_link_states',$5,900,$6)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, status, rows);
+
+    /// <summary>#13879: a link run without a distributed group stores no row, so its log row ends the role. A failed run, the run that wrote
+    /// the rows (logged at its end) and an earlier empty run do not.</summary>
+    [Fact]
+    public async Task ARemovedDistributedGroup_EndsWithTheNextEmptyLinkRun()
+    {
+        await WithStoreAsync(async (c, postgres, ct) =>
+        {
+            var end = Now();
+            await SeedAgAsync(c, ct, end.AddMinutes(-10), localRole: "PRIMARY");
+            await LogLinkRunAsync(c, ct, end.AddMinutes(-11), "SUCCESS", 0);
+            await SeedLinkAsync(c, ct, end.AddMinutes(-10), "SECONDARY");
+            await LogLinkRunAsync(c, ct, end.AddMinutes(-10).AddSeconds(1), "SUCCESS", 2);
+            await LogLinkRunAsync(c, ct, end.AddMinutes(-9), "ERROR", 0);
+            Assert.Equal(ForwarderNote, await PgSecondaryReplicaScope.NoteAsync(postgres, ServerId, logger: null, ct));
+
+            await LogLinkRunAsync(c, ct, end.AddMinutes(-5), "SUCCESS", 0);
+            Assert.Null(await PgSecondaryReplicaScope.NoteAsync(postgres, ServerId, logger: null, ct));
+            Assert.Equal(ForwarderNote, await PgSecondaryReplicaScope.NoteAsync(postgres, ServerId, logger: null, ct, asOfUtc: end.AddMinutes(-7)));
+        });
+    }
+
+    /// <summary>#13766: each window of a comparison uses the link snapshot of its own end, not the newest one.</summary>
+    [Fact]
+    public async Task AForwarderThatBecameTheGlobalPrimary_IsJudgedPerWindow()
+    {
+        await WithStoreAsync(async (c, postgres, ct) =>
+        {
+            var end = Now();
+            await SeedAgAsync(c, ct, end.AddHours(-26).AddMinutes(-1), localRole: "PRIMARY");
+            await SeedLinkAsync(c, ct, end.AddHours(-26).AddMinutes(-1), "SECONDARY");
+            await SeedAgAsync(c, ct, end.AddMinutes(-1), localRole: "PRIMARY");
+            await SeedLinkAsync(c, ct, end.AddMinutes(-1), "PRIMARY");
+
+            var (_, _, _, _, _, baseline, comparison) = await new DarlingAnalysisService(postgres).ComparePeriodsAsync(
+                ServerId, ServerName, DarlingMcpTestData.Naive(end.AddHours(-30)), DarlingMcpTestData.Naive(end.AddHours(-26)),
+                DarlingMcpTestData.Naive(end.AddHours(-4)), DarlingMcpTestData.Naive(end), ct);
+
+            Assert.Equal(ForwarderNote, AgReplicaScope.SkippedNote(baseline));
+            Assert.Empty(comparison!);
+            Assert.Equal(ForwarderNote, await PgSecondaryReplicaScope.NoteAsync(postgres, ServerId, logger: null, ct, asOfUtc: end.AddHours(-26)));
         });
     }
 

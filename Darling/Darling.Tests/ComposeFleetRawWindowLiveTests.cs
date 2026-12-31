@@ -129,7 +129,7 @@ VALUES (-1, $2::timestamp, 13, 'srv13', 'DbOrderEdge', '0xE', '0xE', '0xE', '0xE
     /// every chunk that ends before the window compressed. Returns the window's end.</summary>
     private static async Task<DateTime> SeedMultiChunkStoreAsync(NpgsqlConnection connection, string table, string seed, CancellationToken ct)
     {
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await ExecAsync(connection, $"SELECT set_chunk_time_interval('collect.{table}', interval '6 hours')", ct);
         await ExecAsync(connection, TimescaleSupport.EnableCompressionSql("collect." + table), ct);

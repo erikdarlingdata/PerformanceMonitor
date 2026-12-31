@@ -369,6 +369,9 @@ public sealed class LitePanelCardsTests
     /// <summary>Eight rows in each Utilization and Optimization grid: fewer than the shared cap (<see cref="PageScroll.GridMaxHeight"/>) holds, so a grid that sizes to its rows shows no scroll bar of its own, and a grid still capped at a fixed small height does.</summary>
     private static void FillGrids(FinOpsTab tab)
     {
+        /* The page keeps these collapsed until a read answers. */
+        Find<FrameworkElement>(tab, "SummaryContent").Visibility = Visibility.Visible;
+        Find<FrameworkElement>(tab, "ProvisioningTrendCard").Visibility = Visibility.Visible;
         Find<DataGrid>(tab, "TopTotalGrid").ItemsSource = Enumerable.Range(1, 8).Select(i => new { DatabaseDisplay = $"db{i}", DatabaseName = $"db{i}", PctCpu = 1.0 * i, PctIo = 1.0, CpuTimeMs = 100L * i, ExecutionCount = 10L * i }).ToList();
         Find<DataGrid>(tab, "TopAvgGrid").ItemsSource = Enumerable.Range(1, 8).Select(i => new { DatabaseDisplay = $"db{i}", DatabaseName = $"db{i}", AvgCpuMs = 1.0 * i, AvgIoMb = 1.0, ExecutionCount = 10L * i }).ToList();
         Find<DataGrid>(tab, "ProvisioningTrendGrid").ItemsSource = Enumerable.Range(1, 8).Select(i => new { DayDisplay = $"day {i}", Status = "RIGHT_SIZED", StatusDisplay = "Right sized", AvgCpuPct = 1.0, P95CpuPct = 2.0, MaxCpuPct = 3.0, MemoryRatio = 1.0 }).ToList();

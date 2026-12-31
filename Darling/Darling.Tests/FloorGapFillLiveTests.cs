@@ -40,35 +40,21 @@ public sealed class FloorGapFillLiveTests
     private static readonly string Hourly = TimescaleSupport.QueryStoreStatsHourlyView;
     private static readonly string IntervalHourly = TimescaleSupport.QueryStoreStatsIntervalHourlyView;
 
-    /// <summary>The scratch store: migrated, TimescaleDB on, hypertables and aggregates in place, refresh policies and
-    /// background workers off so only the test refreshes anything.</summary>
+    /// <summary>The scratch store: hypertables and aggregates in place, refresh policies and background workers off so only the test refreshes anything.</summary>
     private static async Task<(NpgsqlConnection Connection, ScratchPostgres Scratch)> OpenAsync(CancellationToken ct)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
             "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #6081 floor-gap pins.");
 
-        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var scratch = await PreparedStore.AggregatesWithoutRefreshPolicies.CloneAsync(baseConnectionString!, ct);
         NpgsqlConnection? connection = null;
         try
         {
             var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { MaxAutoPrepare = 0 }.ConnectionString;
             connection = new NpgsqlConnection(connectionString);
             await connection.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(connection, ct);
 
-            /* #1922: the extension is created on the probe's own connection, never the one this method hands back. */
-            var enabled = await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct);
-            Assert.SkipWhen(!enabled, "The live #6081 floor-gap pins need TimescaleDB.");
-
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-            foreach (var (view, _, _, _, _) in TimescaleSupport.RollupViews)
-            {
-                await ExecAsync(connection, $"SELECT remove_continuous_aggregate_policy('collect.{view}', if_exists => true)", ct);
-            }
-
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
             return (connection, scratch);
         }
         catch
@@ -81,12 +67,6 @@ public sealed class FloorGapFillLiveTests
             await scratch.DisposeAsync();
             throw;
         }
-    }
-
-    private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = SetupTimeoutSeconds };
-        await command.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct)

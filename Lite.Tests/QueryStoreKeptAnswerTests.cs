@@ -119,11 +119,12 @@ public sealed class QueryStoreKeptAnswerTests : IDisposable
     private async Task<List<QueryStoreRow>> RefreshAsync(QueryStoreKeptAnswer keeper, QueryStoreGridKey key, IReadOnlyList<string>? databases = null)
     {
         var data = new LocalDataService(_duckDb!);
-        return await keeper.ReadAsync(data, key, async asOf =>
+        var answer = await keeper.ReadAsync(data, key, async asOf =>
         {
             _reads++;
             return await data.GetQueryStoreTopQueriesAsync(ServerId, key.HoursBack, key.Top, key.From, key.To, databases, asOfUtc: asOf, ct: TestContext.Current.CancellationToken);
         }, TestContext.Current.CancellationToken);
+        return answer.Rows;
     }
 
     private static List<string> Shape(List<QueryStoreRow> rows) => rows

@@ -13,6 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const [jsDir, scenario] = process.argv.slice(-2);
 
@@ -116,7 +117,7 @@ try {
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
 const hasClass = (n, c) => new RegExp("\\b" + c + "\\b").test(n.className || n.attrs.class || "");
-const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0)); };
+const flush = async () => { await turns(25); };
 const draw = async (registry, tabId) => {
   const tab = registry.find((t) => t.id === tabId);
   const root = new FakeNode("main");
@@ -153,6 +154,39 @@ if (scenario === "blocking" || scenario === "blockingNarrow") {
   const root = await draw(modules.tabs.SERVER_TABS, "blocking");
   out.waitingTasks = axisOf(panelOf(root, "Waiting Tasks"));
   out.lockWaits = axisOf(panelOf(root, "Lock Waits"));
+} else if (scenario === "patroni") {
+  const { panels, replication } = modules;
+  const [cluster, promotions] = replication.PG_PATRONI_PANELS;
+  const cells = (desc, data) => all(panels.VIZ.table(data, { ...desc, tools: false }))
+    .filter((n) => n.tag === "tr" && n.parent && n.parent.tag === "tbody")
+    .map((tr) => tr.children.map((td) => td.textContent));
+  out.members = cells(cluster, { members: [
+    { name: "a", role: "replica", state: "start failed", lag_bytes: null, timeline: null },
+    { name: "b", role: "replica", state: "streaming", lag_bytes: 12582912, timeline: 4 },
+    { name: "c", role: "leader", state: "running", lag_bytes: null, timeline: 4 },
+  ] });
+  out.promotions = cells(promotions, { promotions: [{ timeline: 2, new_leader: "", event_time: null }] });
+  const emptyWith = (history_error) => panels.VIZ.table({ promotions: [], history_error }, { ...promotions, tools: false }).textContent;
+  out.noPromotion = emptyWith(null);
+  out.failedPromotion = emptyWith("address 1: HTTP 500.");
+  /* Drawn as the tab's fanout draws a panel's note. */
+  const strip = (data) => {
+    const note = promotions.noteFrom(data);
+    return note === null ? null : modules.util.noteStrip(promotions, note, data).textContent;
+  };
+  const failed = { history_error: "address 1: HTTP 500." };
+  out.historyNote = strip(failed);
+  out.cutNote = strip({ history_error: null, promotions_truncated: true });
+  out.bothNote = strip({ ...failed, promotions_truncated: true });
+  out.unreadNote = strip({ history_error: null, history_error_read_failed: true });
+  out.unreadPromotion = panels.VIZ.table({ promotions: [], history_error: null, history_error_read_failed: true }, { ...promotions, tools: false }).textContent;
+  out.noHistoryNote = strip({ history_error: null, promotions_read_failed: true });
+  out.noHistoryPromotion = panels.VIZ.table({ promotions: [], history_error: null, promotions_read_failed: true }, { ...promotions, tools: false }).textContent;
+  out.unreadError = replication.pgPatroniNote({ stale: false, last_error: null, last_error_read_failed: true });
+  out.wholeNote = strip({ history_error: null, promotions_truncated: false });
+  out.note = replication.pgPatroniNote({ paused: true, stale: false, last_error: "address 1: HTTP 503." });
+  out.quiet = replication.pgPatroniNote({ paused: false, stale: false, last_error: null });
+  out.timed = replication.pgPatroniNote({ stale: false, collected_at: "2026-01-02T03:04:05Z" }).includes(modules.util.localTime("2026-01-02T03:04:05Z"));
 } else if (scenario === "tiles") {
   const { panels, shared, vacuum, replication } = modules;
   const severity = (stats, data) => tiles(panels.VIZ.stat(data, { stats }))["Severity"];
@@ -170,10 +204,13 @@ if (scenario === "blocking" || scenario === "blockingNarrow") {
     { slot_name: "sub_b", severity: "warning", slot_type: "logical", is_active: true, retained_wal_gb: 0.1 },
     { slot_name: "sub_c", severity: null, slot_type: "physical", is_active: true, retained_wal_gb: 0 },
   ]);
+  out.runTimesUnread = shared.collectorsUnreadNote({ never_ran_read_failed: true, run_times_read_failed: true });
+  out.runTimesRead = shared.collectorsUnreadNote({ collectors: [] });
   out.wraparoundOk = severity(shared.PG_WRAPAROUND_STATS, { worst_database: "sales", worst_severity: "ok", worst_pct_toward_wraparound: 12.5 });
   out.wraparoundCritical = severity(shared.PG_WRAPAROUND_STATS, { worst_database: "sales", worst_severity: "critical_failsafe_range", worst_pct_toward_wraparound: 97.2 });
   out.autovacuumWarning = severity(shared.PG_AUTOVACUUM_STATS, { past_threshold_count: 2, growing_count: 1, autovacuum_disabled_count: 0, worst_table: "public.orders", worst_severity: "warning_past_threshold_and_growing" });
   out.autovacuumCritical = severity(shared.PG_AUTOVACUUM_STATS, { past_threshold_count: 2, growing_count: 1, autovacuum_disabled_count: 0, worst_table: "public.orders", worst_severity: "critical_far_past_threshold" });
+  out.slotsWal = severity(shared.PG_SLOT_STATS, { slot_count: 1, inactive_count: 1, total_retained_wal_gb: 1.2, worst_slot: "sub_a", worst_severity: "warning_retaining_wal" });
   out.slotsWarning = severity(shared.PG_SLOT_STATS, { slot_count: 2, inactive_count: 1, total_retained_wal_gb: 1.2, worst_slot: "sub_a", worst_severity: "warning_inactive_and_growing" });
   out.slotsPlainWarning = severity(shared.PG_SLOT_STATS, { slot_count: 2, inactive_count: 1, total_retained_wal_gb: 1.2, worst_slot: "sub_a", worst_severity: "warning" });
   out.slotsMissing = severity(shared.PG_SLOT_STATS, { slot_count: 0, inactive_count: 0, total_retained_wal_gb: 0, worst_slot: null, worst_severity: null });

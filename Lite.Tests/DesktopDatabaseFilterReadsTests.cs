@@ -226,13 +226,13 @@ WITH file_totals AS (
 
         var picked = await _service.GetDatabaseSizeLatestWithCostShareAsync(ServerId, OnlyA, 300m);
         var a = Assert.Single(picked);
-        Assert.Equal(100m, Math.Round(a.MonthlyCostShare, 6));
+        Assert.Equal(100m, Math.Round((decimal)a.MonthlyCostShare!, 6));
 
         var all = await _service.GetDatabaseSizeLatestWithCostShareAsync(ServerId, null, 300m);
-        Assert.Equal(new[] { 100m, 200m }, all.Select(r => Math.Round(r.MonthlyCostShare, 6)).ToArray());
+        Assert.Equal(new[] { 100m, 200m }, all.Select(r => Math.Round((decimal)r.MonthlyCostShare!, 6)).ToArray());
 
         var noCost = await _service.GetDatabaseSizeLatestWithCostShareAsync(ServerId, OnlyA, 0m);
-        Assert.Equal(0m, Assert.Single(noCost).MonthlyCostShare);
+        Assert.Equal((decimal?)null, Assert.Single(noCost).MonthlyCostShare);
     }
 
     [Fact]
@@ -248,7 +248,7 @@ WITH file_totals AS (
 
         var a = Assert.Single(picked);
         Assert.Equal(100m, a.TotalSizeMb);
-        Assert.Equal(100m, Math.Round(a.MonthlyCostShare, 6));
+        Assert.Equal(100m, Math.Round((decimal)a.MonthlyCostShare!, 6));
     }
 
     [Fact]
@@ -528,6 +528,7 @@ WITH file_totals AS (
         OnTheUiThread(async () =>
         {
             var tab = new ServerTab(TabServer("DbA"), _duckDb, new CredentialResolver(new CredentialService(), null));
+            tab.IsShown = () => true; // the tab is in no window
             try
             {
                 await Call(tab, "RefreshFileIoAsync", 24, null, null);
@@ -537,6 +538,52 @@ WITH file_totals AS (
                     Assert.NotEmpty(drawn);
                     Assert.All(drawn, legend => Assert.StartsWith("DbA", legend, StringComparison.Ordinal));
                 }
+            }
+            finally
+            {
+                tab.StopRefresh();
+            }
+        });
+    }
+
+    /// <summary>
+    /// #13967: with a filter saved, the Blocking sub-tabs that chart deadlocks say that it does not limit them. The Blocked Process
+    /// Reports and Deadlocks lists, which it does limit, say nothing, and neither does any sub-tab without a filter.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheBlockingSubTabsThatChartDeadlocks_SayThatTheSavedFilterDoesNotLimitThem(bool filtered)
+    {
+        var serverId = await SeedForTheTabsAsync();
+        await ExecAsync(@"INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, deadlock_graph_xml)
+            VALUES ($1, $2, $3, 'Srv', $2, '<deadlock/>')", _nextId++, Minute(5), serverId);
+
+        OnTheUiThread(async () =>
+        {
+            var tab = new ServerTab(filtered ? TabServer("DbA") : TabServer(), _duckDb, new CredentialResolver(new CredentialService(), null));
+            tab.IsShown = () => true; // the tab is in no window
+            try
+            {
+                var line = filtered ? PerformanceMonitor.Common.DeadlockScopeNote.Screen : "";
+                foreach (var (index, note, expected) in new[]
+                {
+                    (0, "BlockingTrendsNoteText", line),
+                    (2, "BlockedProcessReportNoteText", ""),
+                    (3, "DeadlockNoteText", ""),
+                    (4, "BlockingStatsNoteText", line),
+                })
+                {
+                    Named<TabControl>(tab, "BlockingSubTabControl").SelectedIndex = index;
+                    await Call(tab, "RefreshBlockingAsync", 24, null, null);
+                    var shown = Named<TextBlock>(tab, note);
+                    Assert.Equal(expected, shown.Text);
+                    Assert.Equal(expected.Length == 0 ? Visibility.Collapsed : Visibility.Visible, shown.Visibility);
+                }
+
+                /* The strip above the Deadlocks list counts every database, so its own label says so. */
+                Assert.Equal(PerformanceMonitor.Common.DeadlockScopeNote.StripLabel(filtered),
+                    ((TextBlock)Named<FrameworkElement>(tab, "DeadlockSlicer").FindName("MetricLabel")).Text);
             }
             finally
             {

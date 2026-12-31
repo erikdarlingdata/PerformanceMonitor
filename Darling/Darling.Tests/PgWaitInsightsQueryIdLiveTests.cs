@@ -287,7 +287,7 @@ public sealed class PgWaitInsightsQueryIdLiveTests
 
             var self = await Gate("pg_wait_insights", ct);
             Assert.Equal(PgQueryDetailStatus.NotCollected, self!.Value.Status);
-            Assert.Contains("Aurora or RDS endpoint", self.Value.Message);
+            Assert.Contains("Amazon RDS", self.Value.Message);
 
             var detail = await PgQueryDetailRead.ReadAsync(postgres, ServerId, 123456, null, start, now, 5, (c, t) => Gate(c, t), null, ct);
             Assert.Equal(PgQueryDetailStatus.NotCollected, detail.InsightsWaits!.Status);

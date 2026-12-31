@@ -94,7 +94,7 @@ public interface IAlertEngineSettings
     /// <summary>
     /// The Severe Error alert (#8890), off by default like the other alerts that can fire on upgrade. It pages on each
     /// new <c>error_reported</c> event of severity 20 or higher, or error 823 / 824, that the system_health collector
-    /// stored. A default interface member, so a host without it keeps compiling.
+    /// stored, and on each new severity 19 error the default trace collector stored (#14009). A default interface member.
     /// </summary>
     bool SevereErrorEnabled => false;
 
@@ -305,8 +305,8 @@ public interface IAlertEngineSettings
     int FileGrowthVolumePercent { get; }
 
     /// <summary>The window the rise rate is averaged over (#2349, #3539 A8c). It does not rescale the per-hour threshold.
-    /// The span the samples cover inside it is measured, so a gap in collection cannot make a slow rise look fast.
-    /// Growth observed over less than the window is held to the whole window's bar.</summary>
+    /// The growth is between a file's newest size and the earlier size nearest to this long before it (#13788). Two sizes
+    /// further apart are held to a bar over the measured time, two that are closer to the whole window's bar.</summary>
     int FileGrowthLookbackMinutes { get; }
 
     /// <summary>Fire when a running job exceeds this multiple of its historical average duration.</summary>

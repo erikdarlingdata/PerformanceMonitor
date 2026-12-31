@@ -38,37 +38,37 @@ public sealed partial class PgDrillDownCollector
     internal static string StatementPreview(string? raw) =>
         AnalysisStatementText.Preview(raw, StatementPreviewLength) ?? "";
 
-    public const string SpikePeakSql = @"
-SELECT collection_time, sqlserver_cpu_utilization
-FROM v_cpu_utilization_stats
-WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
-ORDER BY sqlserver_cpu_utilization DESC
+    /// <summary>The busiest sample measured in [$2, $3] and when it was measured (#13645). <see cref="CpuSampleTimeSql.Samples"/> leaves its start out.</summary>
+    public static string SpikePeakSql => $@"
+SELECT measured.sample_time, measured.sqlserver_cpu_utilization
+FROM ({CpuSampleTimeSql.Samples("($2::timestamp - INTERVAL '1 microsecond')", "$3")}) AS measured
+ORDER BY measured.sqlserver_cpu_utilization DESC
 LIMIT 1";
 
     /// <summary>#7896: each request once, at its longest sample, before ranking and cutting to five, since snapshots
-    /// repeat a live request. A request is (session_id, request_id, request_no), request_no counting gaps over
+    /// repeat a live request. A request is (session_id, session_scope, request_id, request_no), request_no counting gaps over
     /// <see cref="PerformanceMonitor.Analysis.QueriesAtSpikeRequestKey.StartGapSeconds"/> between computed starts.
     /// NULLs group as one key. Lite's twin is DrillDownCollector.CollectQueriesAtSpike.</summary>
-    public const string QueriesAtSpikeSql = $@"
+    public static string QueriesAtSpikeSql => $@"
 SELECT collection_time, session_id, database_name, status,
        cpu_time_ms, total_elapsed_time_ms, logical_reads,
        wait_type, dop, parallel_worker_count,
        query_text
 FROM (
-    SELECT DISTINCT ON (session_id, request_id, request_no)
+    SELECT DISTINCT ON (session_id, session_scope, request_id, request_no)
            collection_time, session_id, database_name, status,
            cpu_time_ms, total_elapsed_time_ms, logical_reads,
            wait_type, dop, parallel_worker_count,
            query_text
     FROM (
         SELECT *,
-               SUM(new_request) OVER (PARTITION BY session_id, request_id, (request_start IS NULL)
+               SUM(new_request) OVER (PARTITION BY session_id, session_scope, request_id, (request_start IS NULL)
                                       ORDER BY request_start, collection_time
                                       ROWS UNBOUNDED PRECEDING) AS request_no
         FROM (
             SELECT *,
                    CASE WHEN request_start IS NULL THEN 0
-                        WHEN request_start - LAG(request_start) OVER (PARTITION BY session_id, request_id, (request_start IS NULL)
+                        WHEN request_start - LAG(request_start) OVER (PARTITION BY session_id, session_scope, request_id, (request_start IS NULL)
                                                                       ORDER BY request_start, collection_time)
                              <= INTERVAL '{PerformanceMonitor.Analysis.QueriesAtSpikeRequestKey.StartGapSeconds} seconds' THEN 0
                         ELSE 1
@@ -77,18 +77,18 @@ FROM (
                 SELECT collection_time, session_id, database_name, status,
                        cpu_time_ms, total_elapsed_time_ms, logical_reads,
                        wait_type, dop, parallel_worker_count,
-                       query_text, request_id,
+                       query_text, request_id, {SnapshotSessionScope.Of("")} AS session_scope,
                        collection_time - total_elapsed_time_ms * INTERVAL '1 millisecond' AS request_start
                 FROM v_query_snapshots
                 WHERE server_id = $1
                 AND   collection_time >= $2
                 AND   collection_time <= $3
-                AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%')
+                AND   (query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After})
                 AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
             ) AS spanned
         ) AS marked
     ) AS keyed
-    ORDER BY session_id, request_id, request_no, cpu_time_ms DESC, collection_time DESC
+    ORDER BY session_id, session_scope, request_id, request_no, cpu_time_ms DESC, collection_time DESC
 ) AS per_request
 ORDER BY cpu_time_ms DESC
 LIMIT 5";
@@ -325,7 +325,7 @@ ORDER BY t.total_cpu_us DESC";
                 /* #3648: newest plan's reading, null when unknown — never 0. History fields follow. */
                 max_dop = maxDop,
                 spills = reader.IsDBNull(5) ? 0L : Convert.ToInt64(reader.GetValue(5)),
-                query_text = reader.IsDBNull(6) ? "" : StatementPreview(reader.GetString(6)),
+                query_text = QueryHashIdentity.TextFor(reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(6) ? "" : StatementPreview(reader.GetString(6))),
                 plan_count = planCount,
                 max_dop_any_plan = maxDopAnyPlan,
                 max_dop_any_plan_last_seen = McpHelpers.FormatUtcInstant(maxDopAnyPlanLastSeen),
@@ -369,7 +369,7 @@ LIMIT 5";
                 query_hash = reader.IsDBNull(1) ? "" : reader.GetString(1),
                 total_spills = reader.IsDBNull(2) ? 0L : Convert.ToInt64(reader.GetValue(2)),
                 execution_count = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3)),
-                query_text = reader.IsDBNull(4) ? "" : StatementPreview(reader.GetString(4))
+                query_text = QueryHashIdentity.TextFor(reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(4) ? "" : StatementPreview(reader.GetString(4)))
             });
         }
 
@@ -446,6 +446,7 @@ latest AS
     AND   collection_time >= $2
     AND   collection_time <= $3
     AND   delta_execution_count > 0
+    AND   " + QueryHashIdentity.KnownSql("query_hash") + @"
     GROUP BY database_name, query_hash, query_plan_hash
 ),
 newest_rows AS
@@ -847,7 +848,7 @@ WHERE digest = ANY($1)";
             var late = QueryStoreAsOfSplit.LateCte(
                 "v_query_store_stats", "query_store_interval_latest", cols, false, "$1", "$4",
                 "last_execution_time >= $2 AND first_execution_time >= $7 AND ($5::text[] IS NULL OR (database_name = ANY($5::text[]) AND query_id = ANY($6::bigint[])))",
-                "s.execution_type_desc = 'Regular' AND s.last_execution_time >= $2 AND s.collection_time >= $7");
+                "s.execution_type_desc = 'Regular' AND s.last_execution_time >= $2 AND s.collection_time >= $7 AND ($5::text[] IS NULL OR (s.database_name = ANY($5::text[]) AND s.query_id = ANY($6::bigint[])))");
             var withLate = Required(text, "plan_pairs AS\n(\n    -- #3953: the table twin.", late + ",\nplan_pairs AS\n(\n    -- #3953: the table twin.");
             return Required(withLate,
                 "    FROM query_store_interval_latest\n    WHERE server_id = $1\n    AND   last_execution_time >= $2\n    AND   collection_time >= $7\n    AND   first_execution_time >= $7\n",
@@ -859,7 +860,7 @@ WHERE digest = ANY($1)";
         var lateDays = QueryStoreAsOfSplit.LateCte(
             "v_query_store_stats", "query_store_interval_latest", cols, false, "$1", "$4",
             "last_execution_time >= $2::timestamp AND first_execution_time >= $9::timestamp AND (database_name, query_id) IN (SELECT database_name, query_id FROM offender)",
-            "s.execution_type_desc = 'Regular' AND s.last_execution_time >= $2::timestamp AND s.collection_time >= $7::timestamp");
+            "s.execution_type_desc = 'Regular' AND s.last_execution_time >= $2::timestamp AND s.collection_time >= $7::timestamp AND (s.database_name, s.query_id) IN (SELECT database_name, query_id FROM offender)");
         var daysWithLate = Required(text, "plan_pairs AS\n(\n    -- #5794: built days", lateDays + ",\nplan_pairs AS\n(\n    -- #5794: built days");
         return Required(daysWithLate,
             "            SELECT q.*\n            FROM query_store_interval_latest AS q\n            WHERE q.server_id = $1::integer\n            AND   q.database_name = o.database_name\n            AND   q.query_id = o.query_id\n            AND   q.last_execution_time >= $2::timestamp\n            AND   q.collection_time >= $7::timestamp\n            AND   q.first_execution_time >= $9::timestamp\n",
@@ -934,6 +935,7 @@ psp_signature AS
         AND   collection_time >= $3
         AND   collection_time <= $4
         AND   delta_execution_count > 0
+        AND   " + QueryHashIdentity.KnownSql("query_hash") + @"
     ) AS latest_cache, svr
     WHERE rn = 1
 " + ParameterSensitivitySignature.PredicateSql("creation_time - make_interval(mins => svr.offset_minutes) <= $3 + interval '1 hour'", "    ") + @"
@@ -1909,7 +1911,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 execution_count = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3)),
                 avg_cpu_ms = reader.IsDBNull(4) ? 0.0 : Math.Round(Convert.ToDouble(reader.GetValue(4)), 2),
                 avg_elapsed_ms = reader.IsDBNull(5) ? 0.0 : Math.Round(Convert.ToDouble(reader.GetValue(5)), 2),
-                avg_reads = reader.IsDBNull(6) ? 0.0 : Math.Round(Convert.ToDouble(reader.GetValue(6)), 0),
+                avg_reads = reader.IsDBNull(6) ? 0.0 : TrendPayloads.RoundRate(Convert.ToDouble(reader.GetValue(6)), 2),
                 total_cpu_ms = reader.IsDBNull(7) ? 0.0 : Convert.ToDouble(reader.GetValue(7)) / 1000.0,
                 total_reads = reader.IsDBNull(8) ? 0L : Convert.ToInt64(reader.GetValue(8)),
                 total_spills = reader.IsDBNull(9) ? 0L : Convert.ToInt64(reader.GetValue(9)),

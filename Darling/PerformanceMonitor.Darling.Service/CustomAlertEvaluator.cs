@@ -557,7 +557,7 @@ public sealed class CustomAlertEvaluator
         /* #5525: the compiler scopes by server_id; a storage name with no registry row keeps matching on the row's stored name.
            #10279: the compiler scopes by the storage name's registry ids, so the planner knows them when it plans the fact scan. */
         var context = new ComposeRunContext(
-            new[] { storageName }, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered, ScopeByResolvedIds: true);
+            new[] { storageName }, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered, ScopeByResolvedIds: true) { ByStoredTime = true };
 
         /* #12845: a saved rule with a groupBy has one row per group. It compiles as a ranked panel that keeps every group, and the
            outer select returns the value of the one group the rule's operator puts first. */
@@ -722,7 +722,7 @@ public sealed class CustomAlertEvaluator
         var servers = new[] { storageName };
         var unregistered = resolvedUnregistered ?? await ComposeServerScope.FindUnregisteredAsync(pool, servers, cancellationToken, logger);
         var context = new ComposeRunContext(
-            servers, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered, ScopeByResolvedIds: true);
+            servers, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered, ScopeByResolvedIds: true) { ByStoredTime = true };
 
         /* Every group is kept (TopN is the int ceiling): a min reads the smallest group, which the compiler's own largest-first ranking
            would cut off under a small limit. */
@@ -771,7 +771,7 @@ public sealed class CustomAlertEvaluator
     /// <summary>
     /// Runs the compiled statement in a read-only transaction that always rolls back. Unresolved storage names resolve
     /// here so the planner knows the server ids (#10279). A statement folding ad hoc handles gets a raised
-    /// <c>hash_mem_multiplier</c> (#9960), or it times out at a small <c>work_mem</c>. The rollback drops it.
+    /// <c>hash_mem_multiplier</c> (#9960), or its fact rows spill at a small <c>work_mem</c>. The rollback drops it.
     /// </summary>
     private static async Task<object?> ReadScalarInTransactionAsync(
         NpgsqlDataSource pool, ComposeCompiled compiled, int composedQuerySeconds, CancellationToken cancellationToken)
@@ -1016,8 +1016,13 @@ public sealed class CustomAlertEvaluator
             ? await _ruleStore.ListTagMembersAsync(tagIds, cancellationToken)
             : EmptyTagMembers;
 
+        /* #13492: a rule can hold a server's display name, so its scope is resolved to stored names once per refresh. */
+        var registry = parsedPairs.Any(p => p.Definition.ScopeMode == CustomAlertScopeMode.Servers)
+            ? await _ruleStore.ListRegisteredServersAsync(cancellationToken)
+            : Array.Empty<RegisteredServer>();
+
         var parsed = parsedPairs
-            .Select(p => new ParsedRule(p.Row, p.Definition, ResolveTagServers(p.Definition, tagMembers)))
+            .Select(p => new ParsedRule(p.Row, p.Definition.WithStoredServerNames(registry), ResolveTagServers(p.Definition, tagMembers)))
             .ToList();
 
         // Drop no-data bookkeeping for rules that are gone (disabled/deleted) or now broken, so the in-memory

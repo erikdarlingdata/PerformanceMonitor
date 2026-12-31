@@ -56,6 +56,7 @@ internal static class DarlingAgReader
     /// Reads the whole fleet's AG topology (or one server's, when <paramref name="serverIdFilter"/> is set):
     /// every (reporting server, AG) group with its replicas and its per-database secondary state, each pre-banded.
     /// An empty store yields an empty result — never an error.
+    /// <para><paramref name="asOfUtc"/> (#13582) reads each server's newest snapshot at or before that time, and judges staleness from it.</para>
     /// </summary>
     public static async Task<AgHealthResult> GetAgHealthAsync(
         NpgsqlDataSource postgres,
@@ -63,17 +64,18 @@ internal static class DarlingAgReader
         DateTime? nowUtc = null,
         int? limit = null,
         int? responseByteBudget = McpResponseBudget.DefaultBytes,
+        DateTime? asOfUtc = null,
         CancellationToken cancellationToken = default)
     {
-        var effectiveNow = nowUtc ?? DateTime.UtcNow;
-        var replicas = await ReadReplicasAsync(postgres, serverIdFilter, effectiveNow, cancellationToken);
+        var effectiveNow = asOfUtc ?? nowUtc ?? DateTime.UtcNow;
+        var replicas = await ReadReplicasAsync(postgres, serverIdFilter, effectiveNow, asOfUtc, cancellationToken);
 
         /* Short-circuit: no replica rows means no AGs anywhere in scope, and the database-grain table cannot
            hold rows for an AG that has no replicas. The common case (a fleet with no Always On at all) therefore
            costs exactly one indexed read that returns nothing — this read runs on every dashboard poll. */
         var databases = replicas.Count == 0
             ? new List<DatabaseRow>()
-            : await ReadDatabasesAsync(postgres, serverIdFilter, effectiveNow, cancellationToken);
+            : await ReadDatabasesAsync(postgres, serverIdFilter, effectiveNow, asOfUtc, cancellationToken);
 
         /* #6159: a primary learned from the stored column is shown by its display name when it is a monitored server. The names are read only
            when some row carries a stored primary. */
@@ -86,7 +88,7 @@ internal static class DarlingAgReader
 
         /* #12342: the distributed AG links, additive. The ordinary reads above never see these rows, and a store with no DAG answers an empty section. */
         var dags = await DarlingDagReader.ReadAsync(
-            postgres, serverIdFilter, effectiveNow, responseByteBudget is null ? null : DarlingDagReader.SectionByteBudget, cancellationToken);
+            postgres, serverIdFilter, effectiveNow, responseByteBudget is null ? null : DarlingDagReader.SectionByteBudget, cancellationToken, asOfUtc);
 
         return Build(replicas, databases, effectiveNow, limit, responseByteBudget, displayNameOf, dags);
     }
@@ -246,14 +248,15 @@ internal static class DarlingAgReader
         var effectiveLimit = limit is int callerLimit ? Math.Max(0, Math.Min(callerLimit, totalGroupCount)) : totalGroupCount;
 
         /* #5042: when a limit or the byte budget has to cut, the cut must not hide a whole availability group.
-           The selection order is therefore ONE view per group_id first (the view where the primary is visible if
+           The selection order is therefore ONE view per group first (the view where the primary is visible if
            there is one, else the best-ranked view), then every other view in the usual most-severe-first order.
            The page that comes back is re-sorted into the usual order, so only WHICH views survive changes. */
         var seedIndexes = new List<int>();
-        var seedByKey = new Dictionary<string, int>(StringComparer.Ordinal);
+        var groupOf = AgTopology.GroupOfEach(Members(groups));
+        var seedByKey = new Dictionary<int, int>();
         for (var i = 0; i < groups.Count; i++)
         {
-            var key = GroupKey(groups[i]);
+            var key = groupOf[i];
             if (!seedByKey.TryGetValue(key, out var current))
             {
                 seedByKey[key] = i;
@@ -324,7 +327,7 @@ internal static class DarlingAgReader
             }
 
             /* The AGs (seed keys) with no chosen view at all: the note must not claim a coverage it lacks. */
-            var chosenKeys = new HashSet<string>(chosen.Select(i => GroupKey(groups[i])), StringComparer.Ordinal);
+            var chosenKeys = chosen.Select(i => groupOf[i]).ToHashSet();
             var missing = seedByKey.Where(kv => !chosenKeys.Contains(kv.Key)).Select(kv => MissingViewLabel(groups[kv.Value])).OrderBy(n => n, StringComparer.Ordinal).ToList();
             var order = missing.Count == 0
                 ? "at least one view of each availability group is kept first, then most severe first, then by the largest lag/queue depth"
@@ -373,10 +376,9 @@ internal static class DarlingAgReader
             : $"{server} ({group})";
     }
 
-    /// <summary>The identity of the availability group a view belongs to: its group_id (V151) when known, else
-    /// its AG name, so the keep-one-view-per-AG rule has something to key on before the column is populated.</summary>
-    private static string GroupKey(AvailabilityGroupView group) =>
-        !string.IsNullOrWhiteSpace(group.GroupId) ? "id:" + group.GroupId : "name:" + Key(group.AgName);
+    /// <summary>What says which availability group each view belongs to, for the count and for the page's one view per group.</summary>
+    private static IEnumerable<(string? AgName, IEnumerable<string?> ReplicaServerNames, string? GroupId)> Members(IEnumerable<AvailabilityGroupView> groups) =>
+        groups.Select(g => (g.AgName, g.Replicas.Select(r => (string?)r.ReplicaServerName).Append(g.PrimaryReplica), g.GroupId));
 
     /// <summary>Assembles the <see cref="AgHealthResult"/> envelope around a (possibly paged) group list —
     /// factored out of <see cref="Build"/> so the byte-budget walk above can call it with an EMPTY page to
@@ -405,8 +407,7 @@ internal static class DarlingAgReader
                set — a real AG monitored from its secondary reports only that secondary's own name (the DMV
                returns local information only off the primary), so exact-set identity would double-count it.
                Shares AgTopology's counting helper so the viewer and this read cannot drift back apart. */
-            DistinctAgCount = AgTopology.CountDistinctGroups(
-                allGroups.Select(g => (g.AgName, (IEnumerable<string?>)g.Replicas.Select(r => r.ReplicaServerName), g.GroupId))),
+            DistinctAgCount = AgTopology.CountDistinctGroups(Members(allGroups)),
             WorstSeverity = allGroups.Count == 0 ? HealthSeverity.Unknown : allGroups.Max(g => g.Severity),
             AvailabilityGroups = pagedGroups,
             GroupsReturned = pagedGroups.Count,
@@ -577,9 +578,9 @@ internal static class DarlingAgReader
     /// <see cref="ReplicaRow"/>, field for field, so <see cref="Build"/> and every banding rule below it needed
     /// no change when the read moved.</summary>
     private static async Task<List<ReplicaRow>> ReadReplicasAsync(
-        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, DateTime? asOfUtc, CancellationToken cancellationToken)
     {
-        var raw = await DarlingAgStatesReader.GetReplicaStatesAsync(postgres, serverIdFilter, nowUtc, cancellationToken);
+        var raw = await DarlingAgStatesReader.GetReplicaStatesAsync(postgres, serverIdFilter, nowUtc, asOfUtc, cancellationToken);
         var rows = new List<ReplicaRow>(raw.Count);
         foreach (var row in raw)
         {
@@ -595,9 +596,9 @@ internal static class DarlingAgReader
 
     /// <summary>Same mapping as <see cref="ReadReplicasAsync"/>, for the database grain.</summary>
     private static async Task<List<DatabaseRow>> ReadDatabasesAsync(
-        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, DateTime? asOfUtc, CancellationToken cancellationToken)
     {
-        var raw = await DarlingAgStatesReader.GetDatabaseReplicaStatesAsync(postgres, serverIdFilter, nowUtc, cancellationToken);
+        var raw = await DarlingAgStatesReader.GetDatabaseReplicaStatesAsync(postgres, serverIdFilter, nowUtc, asOfUtc, cancellationToken);
         var rows = new List<DatabaseRow>(raw.Count);
         foreach (var row in raw)
         {

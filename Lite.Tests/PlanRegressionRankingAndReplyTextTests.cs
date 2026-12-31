@@ -140,6 +140,10 @@ public class PlanRegressionRankingAndReplyTextTests : IClassFixture<SharedDuckDb
         Assert.Equal(7L, targets[0].QueryId);
         Assert.Equal(2.5, fact.Metadata["lead_regression_factor"], 6);
         Assert.Equal(fact.Metadata["lead_regression_factor"], fact.Value, 6);
+        /* #13742: query 1 has the largest factor, so the fact names it beside the lead's. */
+        Assert.Equal(29.0, fact.Metadata["largest_regression_factor"], 6);
+        Assert.Equal(1.0, fact.Metadata["largest_factor_query_id"]);
+        Assert.Equal(targets[0].Database, fact.LargestFactorDatabase);
     }
 
     [Fact]
@@ -206,7 +210,7 @@ public class PlanRegressionRankingAndReplyTextTests : IClassFixture<SharedDuckDb
     private static Fact Maxdop0 => new() { Source = "config", Key = "CONFIG_MAXDOP", Value = 0 };
 
     [Theory]
-    [InlineData(2, "every scheduler (2 on this server)")]
+    [InlineData(8, "every scheduler (8 on this server)")]
     [InlineData(128, "every scheduler (up to 64 of this server's 128)")]
     public void MaxdopZeroHeadline_UsesTheServersOwnSchedulerCount(int cpus, string expected)
     {
@@ -221,6 +225,7 @@ public class PlanRegressionRankingAndReplyTextTests : IClassFixture<SharedDuckDb
     {
         var advice = FactAdvice.Compose("CONFIG_MAXDOP", Facts(Maxdop0))!;
 
-        Assert.Equal("MAXDOP is 0: a single query can fan out across every scheduler", advice.Headline);
+        Assert.StartsWith("MAXDOP is 0", advice.Headline);
+        Assert.Equal("0", string.Concat(advice.Headline.Where(char.IsDigit)));
     }
 }

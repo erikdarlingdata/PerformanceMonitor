@@ -10,6 +10,7 @@ using System;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
@@ -51,6 +52,34 @@ public sealed class StoreQueryHistoryToolTests
 
         Assert.Contains("\"parameter\":\"role\"", result, StringComparison.Ordinal);
         Assert.Contains("viewer", result, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13741: the product's <c>web</c> login is one of the roles. The store is unreachable, so an accepted role
+    /// fails at the read and never as a refused <c>role</c>.</summary>
+    [Fact]
+    public async Task TheWebRole_IsAccepted_ByBothStatementTools()
+    {
+        await using var unreachable = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=nobody;Password=nothing;Timeout=1");
+        var ct = TestContext.Current.CancellationToken;
+
+        var history = await DarlingMcpStoreQueryHistoryTools.GetStoreQueryHistory(unreachable, role: "web", cancellationToken: ct);
+        var stats = await DarlingMcpStoreQueryStatsTools.GetStoreQueryStats(unreachable, role: "web", cancellationToken: ct);
+
+        Assert.DoesNotContain("\"parameter\":\"role\"", history, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"parameter\":\"role\"", stats, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EveryManagedRole_HasAnIdentity()
+    {
+        foreach (var role in new[]
+        {
+            DarlingManagedPostgres.AdminRoleName, DarlingManagedPostgres.ViewerRoleName,
+            DarlingManagedPostgres.WebRoleName, DarlingManagedPostgres.McpRoleName,
+        })
+        {
+            Assert.True(DarlingMcpStoreQueryStatsTools.RoleIdentities.ContainsKey(role), role);
+        }
     }
 
     [Theory]

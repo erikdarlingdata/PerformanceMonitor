@@ -252,6 +252,11 @@ public sealed class PgTargetReplicationTests
         var unreserved = Slot(200_000_000, "unreserved", active: true, growth: 0);
         new FactScorer().ScoreAll([unreserved]);
         Assert.Equal(1.0, unreserved.BaseSeverity);
+
+        /* #13477: unreserved WAL goes at the next checkpoint, so the slot is kept and its limit can still be raised. */
+        var due = PgTargetAdvice.Compose(PgTargetFactKeys.SlotRetention, Lookup(unreserved))!;
+        Assert.Contains("max_slot_wal_keep_size", due.Remediation.Split("Set max_slot_wal_keep_size")[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("already", due.Remediation, StringComparison.Ordinal);
     }
 
     [Fact]

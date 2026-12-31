@@ -222,7 +222,7 @@ public sealed class AwsExternalIdNeverPrintedTests
             roles: cache);
 
         var thrown = await Record.ExceptionAsync(
-            () => ingestor.IngestAsync(1, "s", InstanceHost, "Host=" + InstanceHost, new AwsRoleKey(Role, Sentinel), System.Threading.CancellationToken.None));
+            () => ingestor.IngestAsync(1, "s", InstanceHost, "Host=" + InstanceHost, new AwsRoleKey(Role, Sentinel), cancellationToken: System.Threading.CancellationToken.None));
 
         var fault = Assert.IsType<AwsRoleAssumeException>(thrown);
         AssertClean(fault);

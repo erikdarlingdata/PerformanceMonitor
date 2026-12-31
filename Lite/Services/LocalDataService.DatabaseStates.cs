@@ -8,8 +8,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Alerting;
@@ -44,6 +46,35 @@ public partial class LocalDataService
 
     private TimeSpan MaintenanceSkipLogQuietPeriod =>
         MaintenanceSkipLogQuietPeriodOverride ?? _backgroundWriteLockBudget + TimeSpan.FromSeconds(5);
+
+    /// <summary>One alert round's wait for the write lock (#14023). The round's servers take turns and share one budget. Once it ran out,
+    /// <see cref="SkipHolder"/> is set and the servers after it skip their maintenance without asking.</summary>
+    private sealed class MaintenanceRound(TimeSpan budget)
+    {
+        internal SemaphoreSlim Turn { get; } = new(1, 1);
+        internal TimeSpan Left { get; set; } = budget;
+        internal string? SkipHolder { get; set; }
+    }
+
+    /* Null on an instance that runs no alert rounds, such as the override editor's: its read waits for itself. */
+    private MaintenanceRound? _maintenanceRound;
+
+    /// <summary>Starts the next round: its database-state maintenance waits for the write lock once in all, not once per server (#14023).</summary>
+    internal void BeginDatabaseStateRound() => Volatile.Write(ref _maintenanceRound, new MaintenanceRound(_backgroundWriteLockBudget));
+
+    private async Task<LockedConnection> OpenMaintenanceConnectionAsync(MaintenanceRound? round)
+    {
+        if (round is null)
+        {
+            return await OpenWriteConnectionAsync();
+        }
+
+        var asked = Stopwatch.GetTimestamp();
+        var writeLock = _duckDb.AcquireWriteLock(timeout: round.Left);
+        var left = round.Left - Stopwatch.GetElapsedTime(asked);
+        round.Left = left > TimeSpan.Zero ? left : TimeSpan.Zero;
+        return await OpenLockedAsync(writeLock);
+    }
 
     private void NoteMaintenanceSkipped(string server, string holder)
     {
@@ -89,9 +120,11 @@ public partial class LocalDataService
     /// <summary>The table or view ONE database-state read takes its snapshots from, and what that source can support.</summary>
     /// <param name="Table">Named by every statement of the read: <see cref="HotDatabaseStates"/> or <see cref="ArchivedDatabaseStates"/>.</param>
     /// <param name="Newest">The newest collection time the source holds for the server, or null when it holds none.</param>
-    /// <param name="HasTwoSnapshots">Whether the source holds at least two distinct collection times for the server, the least the deviation rule compares.</param>
-    private sealed record DatabaseStatesSource(string Table, DateTime? Newest, bool HasTwoSnapshots)
+    /// <param name="Previous">The collection time before <paramref name="Newest"/>, or null when the source holds fewer than two, the least the deviation rule compares.</param>
+    private sealed record DatabaseStatesSource(string Table, DateTime? Newest, DateTime? Previous)
     {
+        public bool HasTwoSnapshots => Previous.HasValue;
+
         /// <summary>The newest snapshot is older than the age at which archival moves rows out of the hot tables
         /// (<see cref="ArchiveService.HotDataDays"/> days), so the archive's last rows are not the server's state now.</summary>
         public bool IsStale => Newest is { } newest && DateTime.UtcNow - newest > TimeSpan.FromDays(ArchiveService.HotDataDays);
@@ -109,35 +142,41 @@ public partial class LocalDataService
     /// <para>The caller holds a lock until its reads finish, so archive-and-reset cannot empty the source. A failed read
     /// throws and the check is skipped, never resolving an alert.</para>
     /// </summary>
-    private static async Task<DatabaseStatesSource> ChooseDatabaseStatesSourceAsync(LockedConnection connection, int serverId)
+    private static async Task<DatabaseStatesSource> ChooseDatabaseStatesSourceAsync(LockedConnection connection, int serverId, DateTime? since = null)
     {
-        var hot = await ProbeDatabaseStatesAsync(connection, HotDatabaseStates, serverId);
+        var hot = await ProbeDatabaseStatesAsync(connection, HotDatabaseStates, serverId, since);
         if (hot.HasTwoSnapshots)
         {
             return hot;
         }
 
-        var archived = await ProbeDatabaseStatesAsync(connection, ArchivedDatabaseStates, serverId);
+        var archived = await ProbeDatabaseStatesAsync(connection, ArchivedDatabaseStates, serverId, since);
         return archived.HasTwoSnapshots ? archived : hot;
     }
 
     /// <summary>The newest collection time in <paramref name="table"/> for the server, and whether an older one exists, the pair the deviation
     /// read compares. Finding a second time does not need a count of every distinct time.</summary>
-    private static async Task<DatabaseStatesSource> ProbeDatabaseStatesAsync(LockedConnection connection, string table, int serverId)
+    private static async Task<DatabaseStatesSource> ProbeDatabaseStatesAsync(LockedConnection connection, string table, int serverId, DateTime? since)
     {
         using var probe = connection.CreateCommand();
+        var floor = since is null ? "" : " AND collection_time >= $2";
         probe.CommandText = $@"
 WITH newest AS (
-    SELECT MAX(collection_time) AS t FROM {table} WHERE server_id = $1
+    SELECT MAX(collection_time) AS t FROM {table} WHERE server_id = $1{floor}
 )
 SELECT
     (SELECT t FROM newest),
-    (SELECT MAX(collection_time) FROM {table} WHERE server_id = $1 AND collection_time < (SELECT t FROM newest))";
+    (SELECT MAX(collection_time) FROM {table} WHERE server_id = $1 AND collection_time < (SELECT t FROM newest){floor})";
         probe.Parameters.Add(new DuckDBParameter { Value = serverId });
+        if (since is { } floorTime)
+        {
+            probe.Parameters.Add(new DuckDBParameter { Value = floorTime });
+        }
+
         using var reader = await probe.ExecuteReaderAsync();
         await reader.ReadAsync();
         DateTime? newest = reader.IsDBNull(0) ? null : reader.GetDateTime(0);
-        return new DatabaseStatesSource(table, newest, HasTwoSnapshots: !reader.IsDBNull(1));
+        return new DatabaseStatesSource(table, newest, reader.IsDBNull(1) ? null : reader.GetDateTime(1));
     }
 
     /// <summary>#9196: how this service's lines name a server: its quoted display name from the main window's map, else the MCP host's lookup.
@@ -210,11 +249,25 @@ SELECT
         var skipHolder = "holder unknown";
         var judged = false;
         List<DatabaseStateInfo>? deviations = null;
+        var round = Volatile.Read(ref _maintenanceRound);
+        if (round is not null)
+        {
+            await round.Turn.WaitAsync();
+        }
+
         try
         {
-            using var maintenance = await OpenWriteConnectionAsync();
-            deviations = await SweepDatabaseStatesAsync(maintenance, serverId);
-            judged = true;
+            if (round?.SkipHolder is { } roundHolder)
+            {
+                maintenanceSkipped = true;
+                skipHolder = roundHolder;
+            }
+            else
+            {
+                using var maintenance = await OpenMaintenanceConnectionAsync(round);
+                deviations = await SweepDatabaseStatesAsync(maintenance, serverId);
+                judged = true;
+            }
         }
         catch (TimeoutException ex)
         {
@@ -225,6 +278,15 @@ SELECT
             {
                 skipHolder = StoreLockTimeoutException.FormatHolders(typed.Holders);
             }
+
+            if (round is not null)
+            {
+                round.SkipHolder = skipHolder;
+            }
+        }
+        finally
+        {
+            round?.Turn.Release();
         }
 
         /* #2266: report the skip, on the TRANSITION. Warn rather than Error, because a single skipped cycle is
@@ -407,6 +469,20 @@ AND   database_name NOT IN (
     }
 
     /// <summary>
+    /// The Overview card's read (#12805): the alert's deviation select with none of its baseline maintenance, so it writes nothing and runs under
+    /// the caller's read lock. Not collected unless two snapshots lie within <see cref="DatabaseStateCardRules.Freshness"/>
+    /// of <paramref name="intervalMinutes"/>, the interval the server's collector is set to.
+    /// </summary>
+    internal static async Task<DatabaseStateCardRead> ReadCardDatabaseStatesAsync(LockedConnection connection, int serverId, DateTime nowUtc, int? intervalMinutes)
+    {
+        var since = DateTime.SpecifyKind(nowUtc - DatabaseStateCardRules.Freshness(intervalMinutes), DateTimeKind.Unspecified);
+        var source = await ChooseDatabaseStatesSourceAsync(connection, serverId, since);
+        return source.HasTwoSnapshots
+            ? new DatabaseStateCardRead(true, await ReadDatabaseStateDeviationsAsync(connection, serverId, source.Table))
+            : new DatabaseStateCardRead(false, []);
+    }
+
+    /// <summary>
     /// The two-snapshot deviation read, against the source the caller chose, on a connection whose lock the
     /// caller still holds.
     /// </summary>
@@ -585,7 +661,4 @@ public sealed class DatabaseStateExpectedRow
     public string? LogReuseWaitDesc { get; set; }
 
     public bool IsIgnored => ExpectedState == PerformanceMonitor.Alerting.DatabaseStateTokens.Ignore;
-
-    /// <summary>True when the current state differs from the expected state and the DB isn't ignored.</summary>
-    public bool IsDeviating => !IsIgnored && !string.Equals(CurrentState, ExpectedState, System.StringComparison.Ordinal);
 }

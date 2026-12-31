@@ -25,6 +25,16 @@ public sealed class WebNoticesAndRangeStripBehaviourTests
 {
     private static readonly Lazy<JsonElement> Result = new(Run);
 
+    [Fact]
+    public void ALongWindowOrRestartNote_ShowsOneShortSentence_AndKeepsTheWholeNote()
+    {
+        var notes = Result.Value.GetProperty("shortNotes").EnumerateArray().ToArray();
+        Assert.Equal("Older data in this range was not read.", notes[0].GetProperty("shown").GetString());
+        Assert.Contains("raw query statistics retains", notes[0].GetProperty("all").GetString());
+        Assert.Equal("PostgreSQL restarted in this window, so checkpoint details are blank. The WAL tiles are blank.", notes[1].GetProperty("shown").GetString());
+        Assert.Contains("a checkpoint figure is not stated across a restart.", notes[1].GetProperty("all").GetString());
+    }
+
     private static JsonElement Run()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
@@ -62,12 +72,12 @@ public sealed class WebNoticesAndRangeStripBehaviourTests
     public void ThePartialWindowNotice_StartsACapitalSentence_AndSaysEachDateOnce()
     {
         var capped = Result.Value.GetProperty("capped");
-        Assert.StartsWith("Partial window: this grid shows only the newest rows", capped.GetProperty("text").GetString());
+        Assert.StartsWith("Newest rows only, back to ", capped.GetProperty("text").GetString());
         Assert.Equal(1, capped.GetProperty("oldestCount").GetInt32());
-        Assert.Equal(1, capped.GetProperty("startCount").GetInt32());
+        Assert.Equal(0, capped.GetProperty("startCount").GetInt32());
 
         var dataStart = Result.Value.GetProperty("dataStart");
-        Assert.StartsWith("Partial window: this panel's data starts at", dataStart.GetProperty("text").GetString());
+        Assert.StartsWith("Data starts ", dataStart.GetProperty("text").GetString());
         Assert.Equal(1, dataStart.GetProperty("firstCount").GetInt32());
 
         // A sentence the service wrote for a tool, drawn as it was sent, still opens with a capital.
@@ -158,7 +168,7 @@ public sealed class WebNoticesAndRangeStripBehaviourTests
         Assert.Equal(new[] { "button", "p" }, live.GetProperty("kids").EnumerateArray().Select(k => k.GetString()).ToArray());
         Assert.Contains("muted", live.GetProperty("noteClass").GetString());
         var text = live.GetProperty("noteText").GetString();
-        Assert.StartsWith("Reads the running requests from the monitored server once, now.", text);
+        Assert.StartsWith("Queries the monitored server once.", text);
         Assert.DoesNotContain("a newer request more than an hour later removes it", text);
     }
 
@@ -189,12 +199,14 @@ public sealed class WebNoticesAndRangeStripBehaviourTests
     {
         var notes = Result.Value.GetProperty("queryTrendNotes");
         var late = Assert.Single(notes.GetProperty("late").EnumerateArray()).GetString()!;
-        Assert.Contains("History for this query starts 4.9 hours back, not the 24 the window asked for.", late);
+        Assert.Contains("History for this query starts 4.9 hours back.", late);
+        Assert.Contains("Short of the 24 hours asked for.", late);
         Assert.Contains("The store holds nothing earlier in this window at this tier.", late);
         Assert.DoesNotContain("aged out", late);
 
         var old = Assert.Single(notes.GetProperty("old").EnumerateArray()).GetString()!;
-        Assert.Contains("History for this query starts 90 hours back, not the 168 the window asked for.", old);
+        Assert.Contains("History for this query starts 90 hours back.", old);
+        Assert.Contains("Short of the 168 hours asked for.", old);
         Assert.Contains("The earlier part has aged out of this tier, which keeps 4 days of data.", old);
         Assert.DoesNotContain("holds nothing earlier", old);
 

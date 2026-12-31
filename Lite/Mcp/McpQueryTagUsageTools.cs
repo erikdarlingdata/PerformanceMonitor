@@ -68,7 +68,8 @@ public sealed class McpQueryTagUsageTools
                 /* An answer with no sections (no tag is defined, or nothing could be read) says nothing about the window. */
                 System.Text.Json.Nodes.JsonNode.Parse(answer) is System.Text.Json.Nodes.JsonObject node && node.ContainsKey("sections")
                     ? () => SectionsWatchedAsync(dataService, serverManager, ids, windowStart, windowEnd)
-                    : null);
+                    : null,
+                fleet: string.IsNullOrWhiteSpace(server_name));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

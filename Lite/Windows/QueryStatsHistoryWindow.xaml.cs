@@ -29,6 +29,9 @@ public partial class QueryStatsHistoryWindow : Window
     private readonly string _databaseName;
     private readonly string _queryHash;
     private readonly int _hoursBack;
+    /// <summary>The range the grid was read over when it is not hours back from now (naive UTC), else null.</summary>
+    private readonly DateTime? _fromUtc;
+    private readonly DateTime? _toUtc;
     private readonly string? _connectionString;
     private readonly string? _queryText;
     /// <summary>The zone the tab shows times in: the tick labels and the hover read it each time they draw, and the summary reads it when the history loads.</summary>
@@ -42,7 +45,7 @@ public partial class QueryStatsHistoryWindow : Window
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
 
-    public QueryStatsHistoryWindow(LocalDataService dataService, int serverId, string serverName, string databaseName, string queryHash, int hoursBack, string? queryText, string? connectionString, Func<TimeZoneInfo> displayZone, Func<ServerClock> serverClock)
+    public QueryStatsHistoryWindow(LocalDataService dataService, int serverId, string serverName, string databaseName, string queryHash, int hoursBack, string? queryText, string? connectionString, Func<TimeZoneInfo> displayZone, Func<ServerClock> serverClock, DateTime? fromUtc = null, DateTime? toUtc = null)
     {
         InitializeComponent();
         /* Opens taller than a 768 screen's work area, so cap it to the work area of the monitor it is on the way the Add Server
@@ -54,6 +57,8 @@ public partial class QueryStatsHistoryWindow : Window
         _databaseName = databaseName;
         _queryHash = queryHash;
         _hoursBack = hoursBack;
+        _fromUtc = fromUtc;
+        _toUtc = toUtc;
         _queryText = queryText;
         _connectionString = connectionString;
         _displayZone = displayZone;
@@ -67,7 +72,8 @@ public partial class QueryStatsHistoryWindow : Window
             async (db, qt, est, iso, ct) => await LivePlanDisplay.FilterAsync(await ActualPlanExecutor.ExecuteForActualPlanAsync(
                 _connectionString ?? "", db, qt, est, iso, isAzureSqlDb: false, timeoutSeconds: 0, ct,
                 productName: "SQL Server Performance Monitor Lite")),
-            serverName);
+            serverName,
+            describeError: ex => DuckDbMemoryLimitSetting.Describe(ex));
 
         _filterManager = new DataGridFilterManager<QueryStatsHistoryRow>(HistoryDataGrid);
         DataGridFilterColumns.AddFilterButtons(HistoryDataGrid, Filter_Click);
@@ -84,7 +90,7 @@ public partial class QueryStatsHistoryWindow : Window
         try
         {
             /* #5457: off the UI thread: the read takes the store read lock, which an archive or compaction pass can hold. */
-            _historyData = await System.Threading.Tasks.Task.Run(() => _dataService.GetQueryStatsHistoryAsync(_serverId, _databaseName, _queryHash, _hoursBack));
+            _historyData = await System.Threading.Tasks.Task.Run(() => _dataService.GetQueryStatsHistoryAsync(_serverId, _databaseName, _queryHash, _hoursBack, _fromUtc, _toUtc));
             /* #4766: the grid words each row's times in this window's own zone, as the chart and the summary below do,
                not in whichever server's tab is selected when the row is drawn (this window stays open after another
                tab is selected). The columns that hold the server's own wall clock are converted on the opening tab's
@@ -96,6 +102,7 @@ public partial class QueryStatsHistoryWindow : Window
             }
 
             _filterManager!.UpdateData(_historyData);
+            ApplyDefaultDescendingByCollectionTime();
 
             if (_historyData.Count > 0)
             {
@@ -104,15 +111,15 @@ public partial class QueryStatsHistoryWindow : Window
                 var zone = _displayZone();
                 var first = ServerTimeHelper.FormatInstant(_historyData.First().CollectionTime, zone, "MM/dd HH:mm");
                 var last = ServerTimeHelper.FormatInstant(_historyData.Last().CollectionTime, zone, "MM/dd HH:mm");
-                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)} | " +
-                                   $"Total Executions: {totalExec:N0} | Total CPU: {totalCpu:N1} ms";
+                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)}, " +
+                                   $"Total Executions: {totalExec:N0}, Total CPU: {totalCpu:N1} ms";
             }
             else
             {
                 /* #13021: a range the collector did not watch says so. */
                 var emptyZone = _displayZone();
-                SummaryText.Text = await System.Threading.Tasks.Task.Run(() => _dataService.EmptyRangeClaimAsync(_serverId, "query_stats", _hoursBack, null, null, emptyZone))
-                    ?? "No history data found for this query in the selected time range.";
+                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await System.Threading.Tasks.Task.Run(() => _dataService.EmptyRangeClaimAsync(_serverId, "query_stats", _hoursBack, _fromUtc, _toUtc, emptyZone))
+                    ?? "No history data found for this query in this window.");
             }
 
             UpdateChart();
@@ -121,6 +128,19 @@ public partial class QueryStatsHistoryWindow : Window
         {
             SummaryText.Text = $"Error loading history: {DuckDbMemoryLimitSetting.Describe(ex)}";
         }
+    }
+
+    /// <summary>
+    /// #12805: the grid opens newest first, as the Viewer's does. Only the grid's view is reordered: the read stays ascending for
+    /// the chart and the summary. Skipped when a sort exists.
+    /// </summary>
+    private void ApplyDefaultDescendingByCollectionTime()
+    {
+        if (HistoryDataGrid.Items.SortDescriptions.Count != 0)
+            return;
+
+        HistoryDataGrid.Items.SortDescriptions.Add(new System.ComponentModel.SortDescription(
+            nameof(QueryStatsHistoryRow.CollectionTime), System.ComponentModel.ListSortDirection.Descending));
     }
 
     private void UpdateChart()
@@ -185,30 +205,27 @@ public partial class QueryStatsHistoryWindow : Window
         btn.Content = "...";
         try
         {
-            string? plan = null;
             var source = "collected data";
+            var read = await FetchRowPlanAsync(RowOf(sender), () => source = "live server");
+            /* A closed window shows no dialog (#13503, #13834). */
+            if (this.IsGone()) return;
 
-            // Try DuckDB first — plan may already be cached from collection
-            try
-            {
-                plan = await System.Threading.Tasks.Task.Run(() => _dataService.GetCachedQueryPlanAsync(_serverId, _queryHash));
-            }
-            catch
-            {
-                // DuckDB lookup failed, fall through to live server
-            }
-
-            // Fall back to live server if DuckDB didn't have it
-            if (string.IsNullOrEmpty(plan) && !string.IsNullOrEmpty(_connectionString))
-            {
-                plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(_connectionString, _queryHash));
-                source = "live server";
-            }
+            var plan = read.PlanXml;
 
             if (string.IsNullOrEmpty(plan))
             {
-                MessageBox.Show("No query plan found in collected data or the live plan cache for this query hash.", "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(QueryHashIdentity.IsUnknown(_queryHash)
+                    ? QueryHashIdentity.SharedNoPlanText
+                    : "No plan stored for this query, and none in the live plan cache.", "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
+            }
+
+            /* A plan the statement filter withheld whole is the marker, not a plan: say so before any note, save nothing. */
+            if (WithheldPlanGuard.RefuseSave(plan)) return;
+
+            if (read.IsOther)
+            {
+                MessageBox.Show(HistoryRowPlan.OtherPlanText, "Showing Another Plan", MessageBoxButton.OK, MessageBoxImage.Information);
             }
 
             if (FileSaveHelper.SavePlanFile(plan, $"query_plan_{_queryHash}")) btn.Content = $"Saved ({source})";
@@ -216,6 +233,8 @@ public partial class QueryStatsHistoryWindow : Window
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show($"Could not download the plan: {DuckDbMemoryLimitSetting.Describe(ex)}. If this repeats, check the Lite log.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -291,19 +310,64 @@ public partial class QueryStatsHistoryWindow : Window
     private void CopyAllRows_Click(object sender, RoutedEventArgs e) => DataGridExport.CopyAllRows(sender);
     private void ExportToCsv_Click(object sender, RoutedEventArgs e) => DataGridExport.ExportToCsv(sender, "query_stats_history", App.CsvSeparator);
 
-    private async System.Threading.Tasks.Task<string?> FetchPlanAsync()
+    /// <summary>The row a plan action was raised for: the Download button's own row, else the grid's current one.</summary>
+    private QueryStatsHistoryRow? RowOf(object sender) =>
+        (sender as Button)?.DataContext as QueryStatsHistoryRow
+        ?? (HistoryDataGrid.CurrentItem ?? HistoryDataGrid.SelectedItem) as QueryStatsHistoryRow;
+
+    /// <summary>The row's plan from the collected data, then the live server, before any other plan of the query (#13520).</summary>
+    private async System.Threading.Tasks.Task<HistoryRowPlan> FetchRowPlanAsync(QueryStatsHistoryRow? row, Action? onLive = null)
     {
-        if (string.IsNullOrEmpty(_queryHash)) return null;
-        string? plan = null;
-        try { plan = await System.Threading.Tasks.Task.Run(() => _dataService.GetCachedQueryPlanAsync(_serverId, _queryHash)); }
-        catch { /* DuckDB lookup failed — fall through to the live server */ }
-        if (string.IsNullOrEmpty(plan) && !string.IsNullOrEmpty(_connectionString))
-            plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(_connectionString, _queryHash));
-        return plan;
+        if (QueryHashIdentity.IsUnknown(_queryHash)) return new HistoryRowPlan(null, IsOther: false);
+        return await HistoryRowPlan.FetchAsync(row?.QueryPlanHash, async planHash =>
+        {
+            return await HistoryRowPlan.StoredThenLiveAsync(
+                () => System.Threading.Tasks.Task.Run(() => _dataService.GetCachedQueryPlanAsync(_serverId, _queryHash, planHash, DatabaseOf(planHash))),
+                async () =>
+                {
+                    if (string.IsNullOrEmpty(_connectionString)) return null;
+                    var plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(_connectionString, _queryHash, planHash, DatabaseOf(planHash)));
+                    if (!string.IsNullOrEmpty(plan)) onLive?.Invoke();
+                    return plan;
+                });
+        });
     }
 
+    /// <summary>The row's own plan is one of the window's database. Another plan, shown as such, can be of any.</summary>
+    private string? DatabaseOf(string? planHash) => planHash is null ? null : _databaseName;
+
+    private async System.Threading.Tasks.Task<string?> FetchPlanAsync() => (await FetchRowPlanAsync(row: null)).PlanXml;
+
     private async void ViewPlan_Click(object sender, RoutedEventArgs e)
-        => await _planActions.ViewPlanAsync(FetchPlanAsync, $"Est Plan - {_queryHash}", _queryText);
+    {
+        var row = RowOf(sender);
+        await ViewRowPlanAsync(() => FetchRowPlanAsync(row), $"Est Plan - {_queryHash}");
+    }
+
+    /* #12805: the plan the server's cache holds now, not the stored one. */
+    private async System.Threading.Tasks.Task<HistoryRowPlan> FetchCachedPlanAsync(QueryStatsHistoryRow? row)
+    {
+        if (QueryHashIdentity.IsUnknown(_queryHash) || string.IsNullOrEmpty(_connectionString)) return new HistoryRowPlan(null, IsOther: false);
+        return await HistoryRowPlan.FetchAsync(row?.QueryPlanHash, async planHash =>
+            await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(_connectionString, _queryHash, planHash, DatabaseOf(planHash))));
+    }
+
+    private async void ViewCachedPlan_Click(object sender, RoutedEventArgs e)
+    {
+        var row = RowOf(sender);
+        await ViewRowPlanAsync(() => FetchCachedPlanAsync(row), $"Cached Plan - {_queryHash}");
+    }
+
+    private async System.Threading.Tasks.Task ViewRowPlanAsync(Func<System.Threading.Tasks.Task<HistoryRowPlan>> fetch, string label)
+    {
+        var isOther = false;
+        await _planActions.ViewPlanAsync(async () =>
+        {
+            var read = await fetch();
+            isOther = read.IsOther;
+            return read.PlanXml;
+        }, label, _queryText, () => isOther ? HistoryRowPlan.OtherPlanText : null);
+    }
 
     private async void GetActualPlan_Click(object sender, RoutedEventArgs e)
         /* #5639: the stored plan feeds the data-modification check, read before the prompt (read-only). An empty or

@@ -130,7 +130,12 @@ public sealed class DarlingMcpKnownPatternTools
             entries_returned = n,
             entries_in_scope = rows.Count,
             truncated = n < rows.Count,
-            budget_note = n < rows.Count ? McpResponseBudget.PageCutNote(rows.Count, n, "oldest id first", "entries") : null,
+            budget_note = n < rows.Count ? McpResponseBudget.PageCutNote(rows.Count, n, "oldest id first", "entries",
+                McpResponseBudget.RestRemedy(n, rows.Count, null,
+                    /* An entry for every server, or every metric, stays under either filter. */
+                    new("server_name", _ => null, (left, shown) => rows[left].server_id is { } id && rows[shown].server_id is { } other && other != id),
+                    new("metric_name", _ => null, (left, shown) => !string.IsNullOrEmpty(rows[left].metric_name) && !string.IsNullOrEmpty(rows[shown].metric_name)
+                        && !string.Equals(rows[left].metric_name, rows[shown].metric_name, StringComparison.OrdinalIgnoreCase)))) : null,
             note_is = NoteFraming,
             known_patterns = rows.Take(n),
         }, McpHelpers.JsonOptions);

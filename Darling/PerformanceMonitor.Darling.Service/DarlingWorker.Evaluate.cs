@@ -78,7 +78,8 @@ public sealed partial class DarlingWorker
                 /* #4606: the database-state maintenance sequence's own deadlock-retry log. */
                 logger: _logger,
                 /* #4659: the same fence the collector runner brackets every Query Store write with. */
-                queryStoreWriteFence: _queryStoreWriteFence);
+                queryStoreWriteFence: _queryStoreWriteFence,
+                collectorCadenceMinutes: (serverId, collector) => StoreConfigProvider.ResolveSchedule(collector, serverId, _scheduleOverrides).FrequencyMinutes);
 
         return new AlertEngine(
             alertSettings,
@@ -222,7 +223,8 @@ public sealed partial class DarlingWorker
                 /* F14: the display name is not unique (a blank name falls back to the host, and two registrations
                    can be typed alike), so the dedup keys collided; the fingerprint adds the store id for
                    exactly the names another registration also carries. */
-                ServerNameIsShared = ServerNameIsShared(_registryState.Read(), runtime.Config)
+                ServerNameIsShared = ServerNameIsShared(_registryState.Read(), runtime.Config),
+                IsPostgreSql = runtime.Target.Engine == CollectorTargetEngine.PostgreSql
             };
 
             await engine.EvaluateServerAsync(snapshot, cancellationToken);
@@ -233,7 +235,7 @@ public sealed partial class DarlingWorker
                so a SQL Server target does not pay for a read it can never satisfy, and Lite never sees any
                of it. Awaited AFTER the shared sweep so an existing SQL Server alert is never delayed by a
                PostgreSQL read. */
-            if (runtime.Target.Engine == CollectorTargetEngine.PostgreSql)
+            if (snapshot.IsPostgreSql)
             {
                 await EvaluatePostgresAlertsAsync(runtime, snapshot, config, cancellationToken);
             }
@@ -687,18 +689,21 @@ public sealed partial class DarlingWorker
         RdsEndpoint.TryParse(new NpgsqlConnectionStringBuilder(connectionString).Host) is { Kind: not RdsEndpointKind.Instance };
 
     /// <summary>
-    /// True when High CPU reads <c>pg_host_stats</c>: a target that is not Aurora, RDS or Azure (#12100, #12274).
+    /// True when High CPU reads <c>pg_host_stats</c>: a target whose CPU no cloud API gives (#12100, #12274).
     /// </summary>
     internal static bool PgCpuUsesHostStats(CollectorTargetInfo target) =>
-        !target.IsAurora && !target.IsAwsRds && PgCpuSource(target) != FleetCpuSource.AzureMonitor;
+        !target.IsAurora && !target.IsAwsRds && PgCpuSource(target) is not (FleetCpuSource.AzureMonitor or FleetCpuSource.GoogleMonitoring);
 
     /// <summary>
     /// Which source a PostgreSQL target's <c>pg_cpu_utilization</c> rows come from (#12299): Azure Monitor for an Azure
-    /// flexible server with a stored resource id, Performance Insights otherwise.
+    /// flexible server with a stored resource id, Google Cloud Monitoring for a Google one with a stored resource name (#13213),
+    /// Performance Insights otherwise.
     /// </summary>
     internal static FleetCpuSource PgCpuSource(CollectorTargetInfo target) =>
         target.IsAzurePostgres && !string.IsNullOrWhiteSpace(target.AzureResourceId)
             ? FleetCpuSource.AzureMonitor
+            : target.IsGooglePostgres && !string.IsNullOrWhiteSpace(target.GoogleResourceName)
+            ? FleetCpuSource.GoogleMonitoring
             : FleetCpuSource.PerformanceInsights;
 
     /// <summary>
@@ -1029,13 +1034,13 @@ public sealed partial class DarlingWorker
                    outcome's tier into the persisted context (#2090, DarlingAlertDeliverer.SendAndRecordAsync)
                    before the row is written — the path every Tier-0 and Poison Wait fire in this file already
                    rides — so the history grids and get_alert_history read the tier this fire wore. */
-                /* #12274: a plain RDS fire is graded on its own reading, the figure the card bands it on. "Plain" here is the same
-                   decision the gate made: not Aurora by probe or endpoint, and the stored samples show no ACU figure. */
+                /* #12274, #13481: a fire of a target known to be provisioned is graded on its own reading, the figure the card bands it on,
+                   by the decision the gate made. */
                 var grade = GradePgCpuFire(
                     reading.CpuPercent,
                     FleetCpuProvenance.CapacityInputPercent(
                         reading.AcuUtilizationPercent, reading.CpuPercent, cpuSource,
-                        isAurora: !plainRds || knownProvisionedMemo != true),
+                        knownProvisioned: knownProvisionedMemo == true),
                     cpuSource);
 
                 var delivery = await _alertDeliverer.DeliverAndReportAsync(
@@ -1057,6 +1062,8 @@ public sealed partial class DarlingWorker
                                 + $"  Sustained: {AlertEngine.CpuBreachSamples} consecutive samples"
                             : cpuSource == FleetCpuSource.AzureMonitor
                             ? AzureMonitorCpuAlertText.Detail(reading.CpuPercent, cpuBar, AlertEngine.CpuBreachSamples)
+                            : cpuSource == FleetCpuSource.GoogleMonitoring
+                            ? GoogleMonitorCpuAlertText.Detail(reading.CpuPercent, cpuBar, AlertEngine.CpuBreachSamples)
                             : lastCapacityPercent.HasValue
                             ? $"  Capacity: {lastCapacityPercent.Value:F0}% {FleetCpuProvenance.CapacityDenominator}\n"
                                 + allocation
@@ -1075,6 +1082,8 @@ public sealed partial class DarlingWorker
                             ? $"Host CPU at {reading.CpuPercent:F0}% (threshold: {cpuBar}%)"
                             : cpuSource == FleetCpuSource.AzureMonitor
                             ? AzureMonitorCpuAlertText.Short(reading.CpuPercent, cpuBar)
+                            : cpuSource == FleetCpuSource.GoogleMonitoring
+                            ? GoogleMonitorCpuAlertText.Short(reading.CpuPercent, cpuBar)
                             : lastCapacityPercent.HasValue
                             ? $"Capacity at {lastCapacityPercent.Value:F0}% {FleetCpuProvenance.CapacityDenominator} "
                                 + $"(threshold: {cpuBar}%)"
@@ -1098,6 +1107,8 @@ public sealed partial class DarlingWorker
                 await NotifyPgResolutionAsync(key, snapshot.ServerName, metricName, OpenEngineAlerts.CpuResolvedTitle,
                     cpuSource == FleetCpuSource.AzureMonitor && lastCounted is not null
                         ? AzureMonitorCpuAlertText.Resolved(snapshot.ServerName, lastCounted.CpuPercent)
+                        : cpuSource == FleetCpuSource.GoogleMonitoring && lastCounted is not null
+                        ? GoogleMonitorCpuAlertText.Resolved(snapshot.ServerName, lastCounted.CpuPercent)
                         : lastCapacityPercent.HasValue
                         ? $"{snapshot.ServerName}: capacity back to {lastCapacityPercent.Value:F0}% "
                             + FleetCpuProvenance.CapacityDenominator
@@ -1244,7 +1255,11 @@ public sealed partial class DarlingWorker
             }
 
             var wasActive = _activePgDeadlockAlert.TryGetValue(key, out var activeBefore) && activeBefore;
-            _activePgDeadlockAlert[key] = decision.Active;
+            _activePgDeadlockAlert[key] = decision.Active || wasActive;
+            if (decision.Active)
+            {
+                RememberPgReading(_newestPgDeadlockReading, key, rows.Max(r => (DateTime?)r.OccurredAtUtc));
+            }
 
             if (decision.Fire)
             {
@@ -1365,8 +1380,10 @@ public sealed partial class DarlingWorker
             }
             else if (!decision.Active && wasActive)
             {
-                await NotifyPgResolutionAsync(key, snapshot.ServerName, metricName, OpenEngineAlerts.DeadlocksClearedTitle,
-                    $"{snapshot.ServerName}: No deadlocks in the last hour");
+                await ResolvePgWhenRecheckedAsync(
+                    _activePgDeadlockAlert, _newestPgDeadlockReading, snapshot, runtime.ServerId, metricName,
+                    OpenEngineAlerts.DeadlocksClearedTitle, $"{snapshot.ServerName}: No deadlocks in the last hour",
+                    PgDeadlocksCollector.Instance.Name, AlertEngine.RollingCountWindowHours * 60, now, cancellationToken);
             }
         }
         catch (OperationCanceledException)
@@ -1859,7 +1876,11 @@ public sealed partial class DarlingWorker
             }
 
             var wasActive = wasActiveBefore;
-            _activePgBlockingAlert[key] = decision.Active;
+            _activePgBlockingAlert[key] = decision.Active || wasActive;
+            if (decision.Active)
+            {
+                RememberPgReading(_newestPgBlockingReading, key, worstPerRoot.Max(r => (DateTime?)r.CapturedAt));
+            }
 
             if (decision.Fire)
             {
@@ -1930,8 +1951,10 @@ public sealed partial class DarlingWorker
             }
             else if (!decision.Active && wasActive)
             {
-                await NotifyPgResolutionAsync(key, snapshot.ServerName, metricName, OpenEngineAlerts.BlockingClearedTitle,
-                    BlockingPageRule.ClearedMessage(snapshot.ServerName, threshold, waitBarSeconds));
+                await ResolvePgWhenRecheckedAsync(
+                    _activePgBlockingAlert, _newestPgBlockingReading, snapshot, runtime.ServerId, metricName,
+                    OpenEngineAlerts.BlockingClearedTitle, BlockingPageRule.ClearedMessage(snapshot.ServerName, threshold, waitBarSeconds),
+                    PgBlockingCollector.Instance.Name, AlertEngine.RollingCountWindowHours * 60, now, cancellationToken);
                 readClock.Restart();
             }
             else if (BlockingPageRule.IsHeldBack(count, threshold, worstWaitMs, waitBarSeconds, wasActive, suppressed: false))
@@ -2003,6 +2026,46 @@ public sealed partial class DarlingWorker
     /// servers whose sweeps stretch.
     /// </summary>
     private const int PgLongRunningQueryRecencyMinutes = ServerHealthThresholds.CollectionStoppedMinutesDefault;
+
+    /// <summary>Keeps the time of the newest reading an open PostgreSQL alert counted. It never moves back (#13785).</summary>
+    private static void RememberPgReading(ConcurrentDictionary<string, DateTime> newestReading, string key, DateTime? readingUtc)
+    {
+        if (readingUtc is { } reading)
+        {
+            newestReading.AddOrUpdate(key, reading, (_, known) => reading > known ? reading : known);
+        }
+    }
+
+    /// <summary>
+    /// Ends an open PostgreSQL alert whose read came back clean once <paramref name="collectorName"/> looked again (#13785), or with a reason
+    /// <see cref="RunnableQueueEvaluator.StaleIncidentMinutes"/> past <paramref name="reachMinutes"/>, the reach of the alert's read.
+    /// The caller leaves the active flag set, so a failed run log read keeps the alert open.
+    /// </summary>
+    private async Task ResolvePgWhenRecheckedAsync(
+        ConcurrentDictionary<string, bool> active, ConcurrentDictionary<string, DateTime> newestReading,
+        AlertServerSnapshot snapshot, int serverId, string metricName, string title, string message,
+        string collectorName, int reachMinutes, DateTime now, CancellationToken cancellationToken)
+    {
+        var key = snapshot.ServerKey;
+        var notRechecked = false;
+        if (newestReading.TryGetValue(key, out var readingUtc)
+            && !await CollectorWatchReader.LookedAgainAsync(_postgres!, serverId, collectorName, readingUtc, now, cancellationToken))
+        {
+            var limitMinutes = reachMinutes + RunnableQueueEvaluator.StaleIncidentMinutes;
+            if (now - readingUtc < TimeSpan.FromMinutes(limitMinutes))
+            {
+                return;
+            }
+
+            message = string.Create(CultureInfo.InvariantCulture,
+                $"{snapshot.ServerName}: {metricName} alert resolved - no later run of the {collectorName} collector succeeded in {limitMinutes} minutes, so it could not be re-checked");
+            notRechecked = true;
+        }
+
+        active[key] = false;
+        newestReading.TryRemove(key, out _);
+        await NotifyPgResolutionAsync(key, snapshot.ServerName, metricName, title, message, notRechecked: notRechecked);
+    }
 
     /// <summary>
     /// The tier a PostgreSQL "Long-Running Query" fire wears (#3653): Warning only, for the reason
@@ -2076,10 +2139,12 @@ public sealed partial class DarlingWorker
 
             var cooldown = TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes));
             var wasActive = _activePgLongRunningQueryAlert.TryGetValue(key, out var activeBefore) && activeBefore;
-            _activePgLongRunningQueryAlert[key] = rows.Count > 0;
+            _activePgLongRunningQueryAlert[key] = rows.Count > 0 || wasActive;
 
             if (rows.Count > 0)
             {
+                RememberPgReading(_newestPgLongRunningQueryReading, key, rows[0].NewestSampleUtc);
+
                 /* #7086: the page must come from a capture the collector took within the larger of its last two cycles and 10 minutes. The table
                    is an exception table and the read's recency bound is the fleet's staleness bound (30 minutes), so a
                    16-minute-old capture used to page again for a query that had long since ended. The cadence is the
@@ -2203,8 +2268,10 @@ public sealed partial class DarlingWorker
             }
             else if (wasActive)
             {
-                await NotifyPgResolutionAsync(key, snapshot.ServerName, metricName, "Long-Running Queries Cleared",
-                    $"{snapshot.ServerName}: No queries over threshold");
+                await ResolvePgWhenRecheckedAsync(
+                    _activePgLongRunningQueryAlert, _newestPgLongRunningQueryReading, snapshot, runtime.ServerId, metricName,
+                    "Long-Running Queries Cleared", $"{snapshot.ServerName}: No queries over threshold",
+                    PgSessionStatesCollector.Instance.Name, PgLongRunningQueryRecencyMinutes, now, cancellationToken);
             }
         }
         catch (OperationCanceledException)
@@ -2574,7 +2641,10 @@ public sealed partial class DarlingWorker
                         Muted: mute.Muted,
                         Severity: finding.Severity,
                         ShortMessage: finding.ShortMessage,
-                        Hold: mute.Hold),
+                        Hold: mute.Hold)
+                    {
+                        Subject = finding.Subject,
+                    },
                     cancellationToken);
                 readClock.Restart();
 
@@ -2681,7 +2751,8 @@ public sealed partial class DarlingWorker
 
                 _activePgPoisonWaitAlert[entry.Key] = false;
                 await NotifyPgResolutionAsync(serverKey, snapshot.ServerName, metricName, "Poison Waits Cleared",
-                    $"{snapshot.ServerName}: {subject} accumulated wait back below threshold");
+                    $"{snapshot.ServerName}: {subject} accumulated wait back below threshold",
+                    subject);
                 readClock.Restart();
             }
         }
@@ -2704,7 +2775,8 @@ public sealed partial class DarlingWorker
     /// look like the alert itself failed.
     /// </summary>
     private async Task NotifyPgResolutionAsync(
-        string serverKey, string serverName, string metricName, string title, string message)
+        string serverKey, string serverName, string metricName, string title, string message, string? subject = null,
+        bool notRechecked = false)
     {
         /* title, not metricName: AlertFiringLog deliberately uses different strings for Fired ("Deadlocks
            Detected") vs Resolved ("Deadlocks Cleared") so the pair is distinguishable without reading the
@@ -2719,7 +2791,7 @@ public sealed partial class DarlingWorker
 
         try
         {
-            var resolution = new AlertResolution(serverKey, serverName, metricName, title, message);
+            var resolution = new AlertResolution(serverKey, serverName, metricName, title, message, subject, notRechecked);
             /* #5825: through the deliverer, so a delivered fire's clear goes where the fire went. */
             if (_alertDeliverer is not null)
             {
@@ -2739,7 +2811,11 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>#12274: what one standing-alert family's read came back with: whether it answered, the capture time it was judged on, and the findings it produced.</summary>
-    internal sealed record PgStandingRead(PostgresReadStatus Status, DateTime? NewestSampleUtc, IReadOnlyList<PostgresAlertEvaluator.Finding> Findings);
+    internal sealed record PgStandingRead(PostgresReadStatus Status, DateTime? NewestSampleUtc, IReadOnlyList<PostgresAlertEvaluator.Finding> Findings)
+    {
+        /// <summary>#12875: why this server no longer raises the family's alerts. Set, it closes every standing subject and resets the gate.</summary>
+        public string? ReleasedBecause { get; init; }
+    }
 
     /// <summary>
     /// #12274: the subjects whose standing alert a read clears. Only an answered read clears: a read with no sample (the collector stored nothing inside the freshness window)
@@ -2759,7 +2835,7 @@ public sealed partial class DarlingWorker
     /// </summary>
     internal static HashSet<string> PgGateObserve(
         ConcurrentDictionary<string, (PersistenceState State, DateTime? LastSampleUtc)> gateState, string prefix, DateTime? sampleUtc,
-        IReadOnlySet<string> breachingSubjects, int breachSamples, int clearSamples)
+        IReadOnlySet<string> breachingSubjects, int breachSamples, int clearSamples, Func<string, DateTime?>? sampleOf = null)
     {
         var subjects = new HashSet<string>(breachingSubjects, StringComparer.Ordinal);
         foreach (var key in gateState.Keys)
@@ -2775,10 +2851,12 @@ public sealed partial class DarlingWorker
         {
             var key = prefix + subject;
             var (state, last) = gateState.TryGetValue(key, out var prior) ? prior : (PersistenceState.Initial, (DateTime?)null);
-            if (sampleUtc is null || last != sampleUtc)
+            /* #12844: a subject read from an older run than the family's newest advances on its own run's time. */
+            var at = sampleOf?.Invoke(subject) ?? sampleUtc;
+            if (at is null || last != at)
             {
                 state = AlertPersistenceGate.Evaluate(state, breachingSubjects.Contains(subject), breachSamples, clearSamples).State;
-                last = sampleUtc ?? last;
+                last = at ?? last;
             }
 
             if (state.Firing)
@@ -2855,10 +2933,11 @@ public sealed partial class DarlingWorker
             },
             cancellationToken);
 
+        PostgresReplicationLagRead? lag = null;
         await EvaluatePgStandingFamilyAsync(
             runtime, snapshot, PostgresAlertEvaluator.ReplicationLagMetric, PostgresAlertEvaluator.ReplicationLagClearedTitle,
             "PostgreSQL replication lag alert read",
-            standby => $"{snapshot.ServerName}: {standby} is no longer behind on both WAL bytes and replay age, and is in the newest samples again",
+            standby => $"{snapshot.ServerName}: {standby} is no longer behind on both WAL bytes and replay age, or is no longer connected",
             async () =>
             {
                 var collectorMinutes = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
@@ -2871,10 +2950,78 @@ public sealed partial class DarlingWorker
                     read = read with { Status = PostgresReadStatus.NoSample };
                 }
 
+                lag = read;
                 return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluateReplicationLag(read));
             },
             cancellationToken,
-            (PostgresAlertEvaluator.ReplicationLagBreachSamples, PostgresAlertEvaluator.ReplicationLagClearSamples));
+            (PostgresAlertEvaluator.ReplicationLagBreachSamples, PostgresAlertEvaluator.ReplicationLagClearSamples),
+            standby => lag?.SampleOf(standby));
+
+        /* #12875: only a server with Patroni addresses is read, once per sweep, and both families judge that one answer. */
+        if (!string.IsNullOrWhiteSpace(runtime.Target.PatroniUrls))
+        {
+            Task<PostgresPatroniRead>? patroni = null;
+            Task<PostgresPatroniRead> ReadPatroniAsync() => patroni ??= adapter.GetPatroniAsync(
+                runtime.ServerId,
+                id => CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+                    StoreConfigProvider.ResolveSchedule("pg_patroni_cluster", id, _scheduleOverrides).FrequencyMinutes),
+                cancellationToken);
+            static string? Released(PostgresPatroniRead read) =>
+                read.RaisedElsewhere ? "another registered server raises this cluster's alerts now" : null;
+
+            await EvaluatePgStandingFamilyAsync(
+                runtime, snapshot, PostgresAlertEvaluator.PatroniNoLeaderMetric, PostgresAlertEvaluator.PatroniNoLeaderClearedTitle,
+                "PostgreSQL cluster no leader alert read",
+                scope => $"{snapshot.ServerName}: cluster {scope} has a leader again",
+                async () =>
+                {
+                    var read = await ReadPatroniAsync();
+                    return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluatePatroniNoLeader(read)) { ReleasedBecause = Released(read) };
+                },
+                cancellationToken,
+                (PostgresAlertEvaluator.PatroniNoLeaderBreachSamples, PostgresAlertEvaluator.PatroniClearSamples));
+
+            await EvaluatePgStandingFamilyAsync(
+                runtime, snapshot, PostgresAlertEvaluator.PatroniMemberDownMetric, PostgresAlertEvaluator.PatroniMemberDownClearedTitle,
+                "PostgreSQL cluster member down alert read",
+                member => $"{snapshot.ServerName}: {member} is running again or is no longer listed",
+                async () =>
+                {
+                    var read = await ReadPatroniAsync();
+                    return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluatePatroniMemberDown(read)) { ReleasedBecause = Released(read) };
+                },
+                cancellationToken,
+                (PostgresAlertEvaluator.PatroniMemberDownBreachSamples, PostgresAlertEvaluator.PatroniClearSamples));
+        }
+        else
+        {
+            const string removed = "this server has no Patroni address now";
+            await ReleasePgStandingFamilyAsync(snapshot, PostgresAlertEvaluator.PatroniNoLeaderMetric, PostgresAlertEvaluator.PatroniNoLeaderClearedTitle, removed);
+            await ReleasePgStandingFamilyAsync(snapshot, PostgresAlertEvaluator.PatroniMemberDownMetric, PostgresAlertEvaluator.PatroniMemberDownClearedTitle, removed);
+        }
+
+        /* #12844: only a server with PgBouncer addresses is read. */
+        if (!string.IsNullOrWhiteSpace(runtime.Target.PgBouncerAddresses))
+        {
+            PostgresPgBouncerRead? pools = null;
+            await EvaluatePgStandingFamilyAsync(
+                runtime, snapshot, PostgresAlertEvaluator.PgBouncerWaitingMetric, PostgresAlertEvaluator.PgBouncerWaitingClearedTitle,
+                "PgBouncer clients waiting alert read",
+                pool => $"{snapshot.ServerName}: {pool}: no client is waiting, or the pool is no longer read",
+                async () =>
+                {
+                    pools = await adapter.GetPgBouncerPoolsAsync(
+                        runtime.ServerId,
+                        CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+                            StoreConfigProvider.ResolveSchedule("pg_pgbouncer_pools", runtime.ServerId, _scheduleOverrides).FrequencyMinutes),
+                        runtime.Target.PgBouncerAddresses.Contains(','),
+                        cancellationToken);
+                    return new PgStandingRead(pools.Status, pools.NewestSampleUtc, PostgresAlertEvaluator.EvaluatePgBouncerWaiting(pools));
+                },
+                cancellationToken,
+                (PostgresAlertEvaluator.PgBouncerBreachSamples, PostgresAlertEvaluator.PgBouncerClearSamples),
+                subject => pools?.SampleOf(subject));
+        }
 
         /* #12274: the Low Disk switch turns the PostgreSQL storage alert off with the SQL Server one, and a standing alert stays where it stands, as High CPU does. The bars are the shared
            Low Disk knobs as resolved for this server, so a per-server override of the SQL Server alert holds here too. */
@@ -2888,17 +3035,37 @@ public sealed partial class DarlingWorker
                 _thresholdOverrides.Resolve(AlertThresholdKey.DiskCriticalFreeGb, snapshot.ServerKey, null, alertSettings.DiskCriticalFreeGb),
                 alertSettings.ExcludedVolumes);
 
+            PostgresStorageRead? storage = null;
             await EvaluatePgStandingFamilyAsync(
                 runtime, snapshot, PostgresAlertEvaluator.StorageLowMetric, PostgresAlertEvaluator.StorageLowClearedTitle,
                 "PostgreSQL low storage alert read",
                 volume => $"{snapshot.ServerName}: {volume} is back above the Low Disk bars",
                 async () =>
                 {
-                    var read = await adapter.GetStorageAsync(runtime.ServerId, cancellationToken);
+                    var read = storage = await adapter.GetStorageAsync(runtime.ServerId, cancellationToken);
                     return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluateStorage(read, bars));
                 },
                 cancellationToken,
-                (PostgresAlertEvaluator.StorageBreachSamples, PostgresAlertEvaluator.StorageClearSamples));
+                (PostgresAlertEvaluator.StorageBreachSamples, PostgresAlertEvaluator.StorageClearSamples),
+                volume => storage?.SampleOf(volume));
+        }
+    }
+
+    /// <summary>#12875: closes a family this server no longer raises: its gate is reset and each standing subject gets its cleared notice.</summary>
+    private async Task ReleasePgStandingFamilyAsync(AlertServerSnapshot snapshot, string metricName, string clearedTitle, string because)
+    {
+        var prefix = string.Create(CultureInfo.InvariantCulture, $"{snapshot.ServerKey}|{metricName}|");
+        foreach (var key in _pgStandingGate.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)))
+        {
+            _pgStandingGate.TryRemove(key, out _);
+        }
+
+        foreach (var key in _pgStandingSubjects.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)))
+        {
+            _pgStandingSubjects.TryRemove(key, out _);
+            await NotifyPgResolutionAsync(
+                snapshot.ServerKey, snapshot.ServerName, metricName, clearedTitle, $"{snapshot.ServerName}: {key[prefix.Length..]} is closed here, {because}",
+                key[prefix.Length..]);
         }
     }
 
@@ -2911,13 +3078,20 @@ public sealed partial class DarlingWorker
     private async Task EvaluatePgStandingFamilyAsync(
         ServerRuntime runtime, AlertServerSnapshot snapshot, string metricName, string clearedTitle, string alertReadName,
         Func<string, string> clearedMessage, Func<Task<PgStandingRead>> read, CancellationToken cancellationToken,
-        (int BreachSamples, int ClearSamples)? gate = null)
+        (int BreachSamples, int ClearSamples)? gate = null, Func<string, DateTime?>? sampleOf = null)
     {
         var readClock = Stopwatch.StartNew();
         try
         {
             var result = await read();
             readClock.Restart();
+            if (result.ReleasedBecause is { } because)
+            {
+                await ReleasePgStandingFamilyAsync(snapshot, metricName, clearedTitle, because);
+                readClock.Restart();
+                return;
+            }
+
             if (result.Status != PostgresReadStatus.Ok)
             {
                 return;
@@ -2934,7 +3108,7 @@ public sealed partial class DarlingWorker
                 /* #12287: a presence-shaped condition pages at K consecutive collections and closes after the clear count, so one breaching sample pages nothing and one dip clears nothing. */
                 var gateOpen = PgGateObserve(
                     _pgStandingGate, string.Create(CultureInfo.InvariantCulture, $"{snapshot.ServerKey}|{metricName}|"), result.NewestSampleUtc,
-                    firing, persistence.BreachSamples, persistence.ClearSamples);
+                    firing, persistence.BreachSamples, persistence.ClearSamples, sampleOf);
                 findings = result.Findings.Where(f => gateOpen.Contains(f.Subject)).ToList();
                 firing = gateOpen;
             }
@@ -2946,7 +3120,8 @@ public sealed partial class DarlingWorker
             foreach (var subject in PgStandingToClear(standing, result.Status, firing))
             {
                 _pgStandingSubjects.TryRemove(prefix + subject, out _);
-                await NotifyPgResolutionAsync(snapshot.ServerKey, snapshot.ServerName, metricName, clearedTitle, clearedMessage(subject));
+                await NotifyPgResolutionAsync(snapshot.ServerKey, snapshot.ServerName, metricName, clearedTitle, clearedMessage(subject),
+                    subject);
                 readClock.Restart();
             }
 
@@ -2985,14 +3160,17 @@ public sealed partial class DarlingWorker
                                     BuildPgSubjectIncident(snapshot.FingerprintServerName, finding.MetricName, finding.Subject, finding.Subject),
                                 },
                             },
-                            "collection", result.NewestSampleUtc, now),
+                            "collection", sampleOf?.Invoke(finding.Subject) ?? result.NewestSampleUtc, now),
                         DetailText: null,
                         finding.NumericCurrentValue,
                         finding.NumericThresholdValue,
                         Muted: mute.Muted,
                         Severity: finding.Severity,
                         ShortMessage: finding.ShortMessage,
-                        Hold: mute.Hold),
+                        Hold: mute.Hold)
+                    {
+                        Subject = finding.Subject,
+                    },
                     cancellationToken);
                 readClock.Restart();
 
@@ -3371,7 +3549,8 @@ public sealed partial class DarlingWorker
                 : row.RootBackendId.ToString(CultureInfo.InvariantCulture),
             new[]
             {
-                $"root pid {row.RootPid} blocking {row.TotalVictims} {(row.TotalVictims == 1 ? "session" : "sessions")}"
+                (row.RootPid == 0 ? "prepared transaction (see pg_prepared_xacts)" : $"root pid {row.RootPid}")
+                    + $" blocking {row.TotalVictims} {(row.TotalVictims == 1 ? "session" : "sessions")}"
                     + (row.Databases.Length > 0 ? $" in [{string.Join(", ", row.Databases)}]" : string.Empty)
                     /* AlertContextBuilders.TruncateText — same reasoning as BuildPgDeadlockIncident's
                        VictimStatement: root queries are commonly multi-line and otherwise unbounded. */

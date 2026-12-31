@@ -964,9 +964,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// The Critical tier is FIXED at 100: a job outrunning its own cadence compounds refresh lag.</summary>
     private readonly Func<int> _storeJobCadenceWarnPercent;
 
-    /* Availability Group edge state (#991), keyed by a COMPOSITE of serverId + the AG grain — an AG condition
-       is per replica (ag + replica) or per database (ag + database + replica), not per server, so one server's
-       two lagging databases must track (and recover) independently. Only the alert HISTORY is per server: every
+    /* Availability Group edge state (#991), keyed by the AG grain with no serverId (#1696) — an AG condition
+       is per replica (group id + replica) or per database (group id + database + replica), not per server, so one
+       server's two lagging databases must track (and recover) independently. Only the alert HISTORY is per server: every
        AG alert fires under the real server_id as its serverKey, so per-server delivery overrides (#1236), mute
        rules and history correlation keep working; the AG grain lives in the alert text. In-memory like every
        sibling condition — the restart replay protection is the deliverer's history-seeded cooldown. */
@@ -977,12 +977,23 @@ internal sealed partial class DarlingSelfAlertEvaluator
        the open-disconnect history of every server, read once. */
     private readonly ConcurrentDictionary<string, bool> _agReplicaBaselined = new(StringComparer.Ordinal);
     private Lazy<Task<AlertHistoryStanding>>? _agDisconnectStanding;
+
+    /* #13872: per replica, the incident identity its open disconnect was sent under. An incident opened before the identity held
+       the group id is repeated and closed under the one it has. */
+    private readonly ConcurrentDictionary<string, string> _agOpenDisconnectIdentity = new(StringComparer.Ordinal);
+
+    /* #13872: the alert key of each group id, and the one each server last used for a group name (AgGroupKey). */
+    private readonly ConcurrentDictionary<string, string> _agKeyOfGroupId = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(int ServerId, string AgName), string> _agLastKeySeen = new();
     private readonly ConcurrentDictionary<string, bool> _activeAgSyncBehind = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _lastAgSyncBehindAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _agDatabaseSuspended = new(StringComparer.Ordinal);
 
-    /* #12342: distributed AG link alert state. Keyed by the LINK (DAG + member AG), no serverId, like the AG state above, so
+    private readonly OpenAlertServers _openAlertServers = new();
+
+    /* #12342: distributed AG link alert state, keyed by the LINK (_dagLinkKeys), with no serverId, like the AG state above, so
        the authority can move between the global primary and the forwarder without re-baselining. */
+    private readonly DagLinkKeys _dagLinkKeys = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastDagDisconnectAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _lastDagNotHealthyAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _lastDagLagAlert = new(StringComparer.Ordinal);
@@ -990,7 +1001,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, bool> _activeDagNotHealthy = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _activeDagLag = new(StringComparer.Ordinal);
 
-    /// <summary>Which monitored server judges each distributed availability group (#12342), as <c>_agAuthority</c> does for an AG.</summary>
+    /// <summary>Which monitored server judges each distributed availability group link (#12342), by link key, as <c>_agAuthority</c> does for an AG.</summary>
     private readonly ConcurrentDictionary<string, (int ServerId, AgVantage Vantage, DateTime SeenUtc)> _dagAuthority =
         new(StringComparer.Ordinal);
 
@@ -998,7 +1009,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     internal const string DagLinkNotHealthyMetric = DagAlertPolicy.LinkNotHealthyMetric;
     internal const string DagLagMetric = DagAlertPolicy.LagMetric;
 
-    /// <summary>Which monitored server judges each Availability Group, and how good its view is (#1696). One owner per AG
+    /// <summary>Which monitored server judges each Availability Group, by the group's id (<c>AgGroupKey</c>), and how good its
+    /// view is (#1696). One owner per AG
     /// stops a fully-monitored 3-node AG reporting one failover three times, and a strictly better vantage (a secondary
     /// yielding to the primary) takes over. Fleet-level, so <see cref="Forget"/> deliberately does not drop it.</summary>
     private readonly ConcurrentDictionary<string, (int ServerId, AgVantage Vantage, DateTime SeenUtc)> _agAuthority =
@@ -1097,8 +1109,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
         Func<AlertMuteContext, string?>? digestWindowReason = null,
         Func<StoreGrowthSettings>? storeGrowthSettings = null,
         Func<bool>? reportFailureEnabled = null,
-        Func<int>? reportFailureLookbackMinutes = null)
+        Func<int>? reportFailureLookbackMinutes = null,
+        Func<bool>? agentAlertFiredEnabled = null)
     {
+        /* #14043: unsupplied behaves like a store at its shipped default: Agent Alert Fired is off. */
+        _agentAlertFiredEnabled = agentAlertFiredEnabled ?? (() => false);
         _digestWindowReason = digestWindowReason;
         /* #1119: unsupplied behaves like a store at its shipped defaults: Report Failure off, a 60-minute lookback. */
         _reportFailureEnabled = reportFailureEnabled ?? (() => false);
@@ -1221,12 +1236,19 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// store's newest rows by <see cref="ApplyCaptureDownAsync"/>. Null is an empty report.</param>
     /// <param name="captureSessionsAfterRead">#8528: the report taken again after the capture read, since a run can set a
     /// hold and write its row meanwhile. Either report holding a capture holds it (<see cref="HeldByEither"/>).</param>
+    /// <param name="agentActivityEnabled">#14086: whether <c>agent_activity</c> is on for the server. Its stored finding is not judged when it is off.</param>
     public async Task EvaluateStoreAlertsAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, bool connected, CancellationToken cancellationToken,
         CollectorTargetEngine engine = CollectorTargetEngine.SqlServer,
         CaptureSessionEnsureReport? captureSessions = null,
-        Func<CaptureSessionEnsureReport>? captureSessionsAfterRead = null)
+        Func<CaptureSessionEnsureReport>? captureSessionsAfterRead = null,
+        bool agentActivityEnabled = true)
     {
+        if (engine != CollectorTargetEngine.PostgreSql)
+        {
+            await ForgetAgentAlertFiredWhileOffAsync(postgres, serverId, serverName, cancellationToken);
+        }
+
         if (!_settings.AlertsEnabled)
         {
             return;
@@ -1268,6 +1290,25 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             _logger?.LogError(ex, "[{Server}] Collection-health self-alert failed after {ElapsedMs} ms: {Message}", serverName, collectionReadClock.ElapsedMilliseconds, ex.Message);
             _readFailures?.RecordReadFailure(Key(serverId), CollectionSignalsReadName, collectionReadClock.ElapsedMilliseconds);
+        }
+
+        /* Agent Alert Fired (#14043): off by default. It judges captures already stored, so a server that has gone down since still reports them. */
+        if (_agentAlertFiredEnabled() && engine != CollectorTargetEngine.PostgreSql)
+        {
+            var firedReadClock = Stopwatch.StartNew();
+            try
+            {
+                await CheckAgentAlertsFiredAsync(postgres, serverId, serverName, cancellationToken, sweepGeneration: generation);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "[{Server}] Agent-alert-fired self-alert failed after {ElapsedMs} ms: {Message}", serverName, firedReadClock.ElapsedMilliseconds, ex.Message);
+                _readFailures?.RecordReadFailure(Key(serverId), AgentAlertFiredReadName, firedReadClock.ElapsedMilliseconds);
+            }
         }
 
         if (!connected)
@@ -1382,12 +1423,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
             {
                 var read = await ReadAgentAlertSetupAsync(postgres, serverId, cancellationToken);
                 agentAlertReadClock.Restart();
-                /* #11361: the Severe Error alert covers severities 20 and up and errors 823 and 824 while it would page for this server. The
+                /* #11361: the Severe Error alert covers what its collected sources let it page on for this server (severity 19 from the default trace, #14009), and Agent Alert Fired covers alerts without an operator (#14043). The
                    one resolver the other surfaces use, so the alert and the card agree. A capture-less pass judges nothing, so it asks nothing. */
-                var severeCoverage = read is not null
-                    && await SevereErrorCoverage.IsCoveredAsync(postgres, serverId, _utcNow(), DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, cancellationToken);
+                var coverage = read is null
+                    ? default
+                    : await SevereErrorCoverage.ReadAgentAlertCoverageForServerAsync(postgres, serverId, _utcNow(), DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, cancellationToken);
                 agentAlertReadClock.Restart();
-                await ApplyAgentAlertSetupAsync(serverId, serverName, read, cancellationToken, sweepGeneration: generation, severeErrorCoverage: severeCoverage);
+                await ApplyAgentAlertSetupAsync(serverId, serverName, read, cancellationToken, sweepGeneration: generation, coverage: coverage);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -1442,6 +1484,42 @@ internal sealed partial class DarlingSelfAlertEvaluator
             {
                 _logger?.LogError(ex, "[{Server}] Identity-capacity self-alert failed after {ElapsedMs} ms: {Message}", serverName, identityReadClock.ElapsedMilliseconds, ex.Message);
                 _readFailures?.RecordReadFailure(Key(serverId), IdentityCapacityReadName, identityReadClock.ElapsedMilliseconds);
+            }
+        }
+
+        if (engine != CollectorTargetEngine.PostgreSql)
+        {
+            var agentIdentityClock = Stopwatch.StartNew();
+            try
+            {
+                await CheckAgentIdentitiesAsync(postgres, serverId, serverName, cancellationToken, sweepGeneration: generation);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "[{Server}] Agent-identity self-alert failed after {ElapsedMs} ms: {Message}", serverName, agentIdentityClock.ElapsedMilliseconds, ex.Message);
+                _readFailures?.RecordReadFailure(Key(serverId), AgentIdentityReadName, agentIdentityClock.ElapsedMilliseconds);
+            }
+
+            var agentActivityClock = Stopwatch.StartNew();
+            try
+            {
+                if (agentActivityEnabled)
+                {
+                    await CheckAgentActivityAsync(postgres, serverId, serverName, cancellationToken, sweepGeneration: generation);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "[{Server}] Agent-activity self-alert failed after {ElapsedMs} ms: {Message}", serverName, agentActivityClock.ElapsedMilliseconds, ex.Message);
+                _readFailures?.RecordReadFailure(Key(serverId), AgentActivityReadName, agentActivityClock.ElapsedMilliseconds);
             }
         }
 

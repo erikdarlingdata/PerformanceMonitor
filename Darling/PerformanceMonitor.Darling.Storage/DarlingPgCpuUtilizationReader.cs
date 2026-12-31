@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -51,20 +52,15 @@ public static class DarlingPgCpuUtilizationReader
     /// </summary>
     public static readonly TimeSpan MinimumHistoryForProvisioned = TimeSpan.FromMinutes(60);
 
-    /// <summary>The target's oldest stored row in the lookback, and whether any row in it carries a capacity figure.</summary>
-    internal const string CapacityHistorySql = """
-        SELECT (SELECT MIN(collection_time)
-                FROM pg_cpu_utilization
-                WHERE server_id = $1
-                AND   collection_time >= $2),
-               EXISTS (
-                SELECT 1
-                FROM pg_cpu_utilization
-                WHERE server_id = $1
-                AND   collection_time >= $2
-                AND   (acu_utilization_percent IS NOT NULL
-                       OR serverless_capacity_acu IS NOT NULL
-                       OR max_configured_acu IS NOT NULL))
+    /// <summary>The fleet card's own columns at the target's newest reading, so the alert and the card judge the hour at the same instant (#13481).</summary>
+    internal const string CapacityHistorySql = "SELECT " + CapacityHistoryColumns + """
+
+        FROM pg_cpu_utilization c
+        WHERE c.server_id = $1
+        AND   c.collection_time >= $2
+        AND   c.cpu_percent IS NOT NULL
+        ORDER BY c.collection_time DESC, c.sample_time DESC
+        LIMIT 1
         """;
 
     /// <summary>
@@ -86,30 +82,34 @@ public static class DarlingPgCpuUtilizationReader
         command.Parameters.AddWithValue(DateTime.SpecifyKind(nowUtc - CapacityHistoryLookback, DateTimeKind.Unspecified));
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0))
+        if (!await reader.ReadAsync(cancellationToken))
         {
             return false;
         }
 
-        /* The column is the naive-UTC `timestamp` the writers stamp, so the comparison is in the same clock as nowUtc. */
-        var oldest = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
-        return (waiveHistoryFloor || nowUtc - oldest >= MinimumHistoryForProvisioned) && !reader.GetBoolean(1);
+        return FleetCpuProvenance.IsKnownProvisioned(
+            isAurora: !waiveHistoryFloor, hasCapacityHistory: reader.GetBoolean(0), hasHourOfHistory: reader.GetBoolean(1));
     }
 
     /// <summary>
-    /// A SELECT-list column for a card read over <c>pg_cpu_utilization c</c> (#12274): whether any row of this server in the
-    /// <see cref="CapacityHistoryLookback"/> before the card's own row carries a capacity figure, the test
-    /// <see cref="CapacityHistorySql"/> makes for the High CPU alert. A card with no ACU figure bands on instance CPU only when this
-    /// is false, so a Serverless v2 target the Aurora probe missed is not banded as plain RDS. The outer table must be aliased <c>c</c>.
+    /// The two SELECT-list columns for a card read over <c>pg_cpu_utilization c</c> (#12274, #13481), the inputs of
+    /// <see cref="FleetCpuProvenance.IsKnownProvisioned"/> before the card's own row: whether a row of this server in the
+    /// <see cref="CapacityHistoryLookback"/> carries a capacity figure, and whether one is at least
+    /// <see cref="MinimumHistoryForProvisioned"/> old. The outer table must be aliased <c>c</c>.
     /// </summary>
-    public const string HasCapacityHistoryColumn = """
+    public const string CapacityHistoryColumns = """
         EXISTS (SELECT 1
                 FROM pg_cpu_utilization h
                 WHERE h.server_id = c.server_id
                 AND   h.collection_time >= c.collection_time - interval '7 days'
                 AND   (h.acu_utilization_percent IS NOT NULL
                        OR h.serverless_capacity_acu IS NOT NULL
-                       OR h.max_configured_acu IS NOT NULL)) AS has_capacity_history
+                       OR h.max_configured_acu IS NOT NULL)) AS has_capacity_history,
+        EXISTS (SELECT 1
+                FROM pg_cpu_utilization o
+                WHERE o.server_id = c.server_id
+                AND   o.collection_time >= c.collection_time - interval '7 days'
+                AND   o.collection_time <= c.collection_time - interval '60 minutes') AS has_hour_of_history
         """;
 
     /// <param name="CpuPercent">Percent of the currently allocated capacity, not saturation on serverless (#3281).</param>
@@ -214,20 +214,47 @@ public static class DarlingPgCpuUtilizationReader
         return samples;
     }
 
+    /// <summary>The oldest sample a late ingestor run stores, so a sample's <c>collection_time</c> is at most this far after its
+    /// <c>sample_time</c>. The windowed reads bound <c>collection_time</c> by it to skip chunks (#13389).</summary>
+    public static readonly TimeSpan LongestCatchup = TimeSpan.FromHours(24);
+
+    /// <summary>The rows of a composed panel (#13879): every server's samples in <c>[start, end]</c>, a sample stored twice read once, with
+    /// the time each was measured at as <c>collection_time</c>. <c>sample_time</c> is the platform's own UTC, so it needs no correction.</summary>
+    /// <param name="start">The window start's placeholder.</param>
+    /// <param name="end">The window end's placeholder.</param>
+    /// <param name="serverScope">A predicate on the stored row under the alias <c>f</c>, or null for every server.</param>
+    public static string PanelRows(string start, string end, string? serverScope) => $"""
+        (
+            SELECT DISTINCT ON (f.server_id, f.sample_time) f.server_id, f.server_name, f.sample_time AS collection_time,
+                f.cpu_percent, f.acu_utilization_percent, f.serverless_capacity_acu, f.max_configured_acu
+            FROM collect.pg_cpu_utilization AS f
+            WHERE f.sample_time >= {start}
+            AND   f.sample_time <= {end}
+            AND   f.collection_time >= {start}
+            AND   f.collection_time <= {end}::timestamp + {LongestCatchupSql}{(serverScope is null ? "" : $"\n            AND   {serverScope}")}
+            ORDER BY f.server_id, f.sample_time, f.collection_time
+        )
+        """;
+
+    private static readonly string LongestCatchupSql =
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"INTERVAL '{LongestCatchup.TotalHours} hours'");
+
     /// <summary>
     /// The served read carries the V136 host-memory columns beside the CPU row (#3809), so an operator sent to
     /// <c>get_pg_cpu_utilization</c> by the memory facts finds memory on it. The gate batch read (<see cref="SamplesSinceSql"/>)
     /// carries them too (#9501), for the "Capacity at ceiling" alert's detail. The single-latest read (<see cref="LatestCpuSql"/>)
     /// leaves them out: it only answers "is the condition still standing".
     /// </summary>
-    internal const string HistorySql = """
+    internal static readonly string HistorySql = $"""
         SELECT sample_time, cpu_percent, acu_utilization_percent, serverless_capacity_acu, max_configured_acu,
                memory_total_bytes, memory_free_bytes, memory_cached_bytes, memory_buffers_bytes, memory_active_bytes,
-               configured_memory_bytes
+               configured_memory_bytes, memory_percent
         FROM pg_cpu_utilization
         WHERE server_id = $1
+        AND   sample_time > $2
+        AND   sample_time <= $3
         AND   collection_time > $2
-        AND   collection_time <= $3
+        AND   collection_time <= $3 + {LongestCatchupSql}
         AND   cpu_percent IS NOT NULL
         ORDER BY sample_time
         """;
@@ -251,13 +278,15 @@ public static class DarlingPgCpuUtilizationReader
     /// <param name="MaxConfiguredAcu">The configured ACU ceiling at this minute, or null.</param>
     /// <param name="Memory">V136 host memory on <see cref="GetHistoryAsync"/> and <see cref="GetSamplesSinceAsync"/> (#9501).
     /// Null means the read does not carry memory, unlike a record with null members. Not defaulted.</param>
+    /// <param name="MemoryPercent">Percent of memory in use, which Azure Monitor reports in place of bytes (#12299). Only <see cref="GetHistoryAsync"/> reads it.</param>
     public sealed record CpuSample(
         DateTime SampleTimeUtc,
         double CpuPercent,
         double? AcuUtilizationPercent,
         double? ServerlessCapacityAcu,
         double? MaxConfiguredAcu,
-        HostMemory? Memory);
+        HostMemory? Memory,
+        double? MemoryPercent = null);
 
     private static HostMemory ReadHostMemory(NpgsqlDataReader reader) => new(
         TotalBytes: reader.IsDBNull(5) ? null : reader.GetInt64(5),
@@ -267,9 +296,8 @@ public static class DarlingPgCpuUtilizationReader
         ActiveBytes: reader.IsDBNull(9) ? null : reader.GetInt64(9),
         ConfiguredBytes: reader.IsDBNull(10) ? null : reader.GetInt64(10));
 
-    /// <summary>The served read (#2629, #2719): every reading in a window, for <c>get_pg_cpu_utilization</c>. Windowed on
-    /// <c>collection_time</c> (the ingestor's cycle time) rather than <c>sample_time</c> (PI's data-point time), matching
-    /// <see cref="DarlingDataReader.GetCpuUtilizationAsync"/>, because PI's points arrive time-ordered with no ring-buffer clock skew.</summary>
+    /// <summary>The served read (#2629, #2719): every reading taken in a window, by <c>sample_time</c>, for
+    /// <c>get_pg_cpu_utilization</c>. A run after an outage stores hours of samples under one <c>collection_time</c> (#13389).</summary>
     public static async Task<System.Collections.Generic.List<CpuSample>> GetHistoryAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
@@ -291,7 +319,8 @@ public static class DarlingPgCpuUtilizationReader
                 reader.IsDBNull(2) ? null : reader.GetDouble(2),
                 reader.IsDBNull(3) ? null : reader.GetDouble(3),
                 reader.IsDBNull(4) ? null : reader.GetDouble(4),
-                ReadHostMemory(reader)));
+                ReadHostMemory(reader),
+                reader.IsDBNull(11) ? null : reader.GetDouble(11)));
         }
 
         return samples;
@@ -300,7 +329,8 @@ public static class DarlingPgCpuUtilizationReader
     /// <summary>One bucketed point (#4193, the TrendBuckets contract #3897). CPU and ACU are averaged with each bucket's peak kept
     /// beside it so a saturation minute survives a wide bucket, and the capacity trio stays averaged. The memory pressure pair
     /// (<see cref="Memory"/>'s <c>FreeBytes</c>/<c>ActiveBytes</c>) takes the bucket's worst sample (minimum free, maximum active) so
-    /// a brief spike is not smoothed away. The other four memory columns stay averaged.</summary>
+    /// a brief spike is not smoothed away. The other four memory columns stay averaged. <see cref="MemoryPercent"/>, Azure's figure, is the
+    /// bucket's highest sample.</summary>
     public sealed record CpuBucketPoint(
         DateTime BucketStartUtc,
         double CpuPercent,
@@ -312,9 +342,10 @@ public static class DarlingPgCpuUtilizationReader
         long Samples,
         long CapacitySamples,
         HostMemory? Memory,
-        long MemorySamples);
+        long MemorySamples,
+        double? MemoryPercent);
 
-    /// <summary>date_bin buckets on <c>sample_time</c>, windowed on <c>collection_time</c> like <see cref="HistorySql"/>. The first
+    /// <summary>date_bin buckets on <c>sample_time</c>, windowed on it like <see cref="HistorySql"/>. The first
     /// bucket is clamped to the window's start (#11218), as in every bucketed trend read including
     /// <c>DarlingDataReader.CpuUtilizationBucketedSql</c>. $1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes.</summary>
     internal static readonly string HistoryBucketedSql = $"""
@@ -334,11 +365,14 @@ public static class DarlingPgCpuUtilizationReader
             AVG(memory_buffers_bytes)::double precision AS memory_buffers_bytes,
             MAX(memory_active_bytes) AS memory_active_bytes,
             AVG(configured_memory_bytes)::double precision AS configured_memory_bytes,
-            COUNT(memory_total_bytes) AS memory_samples
+            COUNT(*) FILTER (WHERE memory_total_bytes IS NOT NULL OR memory_percent IS NOT NULL) AS memory_samples,
+            MAX(memory_percent) AS memory_percent
         FROM pg_cpu_utilization
         WHERE server_id = $1
+        AND   sample_time > $2
+        AND   sample_time <= $3
         AND   collection_time > $2
-        AND   collection_time <= $3
+        AND   collection_time <= $3 + {LongestCatchupSql}
         AND   cpu_percent IS NOT NULL
         GROUP BY 1
         ORDER BY 1
@@ -378,7 +412,8 @@ public static class DarlingPgCpuUtilizationReader
                     BuffersBytes: reader.IsDBNull(12) ? null : (long)Math.Round(reader.GetDouble(12)),
                     ActiveBytes: reader.IsDBNull(13) ? null : reader.GetInt64(13),
                     ConfiguredBytes: reader.IsDBNull(14) ? null : (long)Math.Round(reader.GetDouble(14))),
-                reader.GetInt64(15)));
+                reader.GetInt64(15),
+                reader.IsDBNull(16) ? null : reader.GetDouble(16)));
         }
 
         return points;

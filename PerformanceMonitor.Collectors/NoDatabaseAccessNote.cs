@@ -163,11 +163,11 @@ ORDER BY
 
     /// <summary>
     /// The single sentence for the online user databases the login cannot enter (the rule <see cref="UserDatabaseIds"/> and
-    /// <see cref="NotVendorControlled"/> state), or null when none did. On Amazon RDS it adds the fix, because RDS refuses
-    /// <c>CONNECT ANY DATABASE</c> and a user in each database is the only way in. The step is named, not spelled as a
+    /// <see cref="NotVendorControlled"/> state), or null when none did. On <paramref name="refusingService"/>
+    /// (<see cref="CollectorTargetInfo.ServiceWithoutConnectAnyDatabase"/>) it adds the fix, because it refuses <c>CONNECT ANY DATABASE</c> and a user in each database is the only way in. The step is named, not spelled as a
     /// statement: the note is served through the statement filter (#4348), which withholds any CREATE USER it sees.
     /// </summary>
-    public static string? Sentence(IReadOnlyList<string> databases, bool awsRds)
+    public static string? Sentence(IReadOnlyList<string> databases, string? refusingService)
     {
         ArgumentNullException.ThrowIfNull(databases);
         if (databases.Count == 0)
@@ -181,8 +181,8 @@ ORDER BY
             CultureInfo.InvariantCulture,
             $"{CountText.Plural(databases.Count, "online user database")} not collected: the monitoring login has no user in {named}, so nothing was collected from {(databases.Count == 1 ? "it" : "them")}");
 
-        return awsRds
-            ? text + $". Amazon RDS has no CONNECT ANY DATABASE, so give the monitoring login a user in {(databases.Count == 1 ? "it" : "each of them")}"
+        return refusingService is not null
+            ? text + $". {refusingService} has no CONNECT ANY DATABASE, so give the monitoring login a user in {(databases.Count == 1 ? "it" : "each of them")}"
             : text;
     }
 }

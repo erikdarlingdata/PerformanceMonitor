@@ -30,13 +30,23 @@ namespace PerformanceMonitorLite.Tests;
 /// </summary>
 internal static class PreinitializedDuckDb
 {
-    private static readonly Lazy<string> s_templatePath = new(Build, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<string> s_templatePath = new(() => Build(blockSize: null), LazyThreadSafetyMode.ExecutionAndPublication);
 
-    private static string Build()
+    /// <summary>The same template with 16 KB blocks, for a test that measures a store in whole blocks (#12815).</summary>
+    private static readonly Lazy<string> s_smallBlockTemplatePath = new(() => Build(blockSize: 16384), LazyThreadSafetyMode.ExecutionAndPublication);
+
+    private static string Build(int? blockSize)
     {
         var dir = Path.Combine(Path.GetTempPath(), "LiteTests_template_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(dir);
         var path = Path.Combine(dir, "test.duckdb");
+
+        /* A DuckDB file keeps the block size it was created with. */
+        if (blockSize is { } size)
+        {
+            using var create = new DuckDBConnection($"Data Source={path};default_block_size={size}");
+            create.Open();
+        }
 
         /* Closing the initializer checkpoints the file, so the copy below needs no WAL. */
         var initializer = new DuckDbInitializer(path);
@@ -65,9 +75,10 @@ internal static class PreinitializedDuckDb
     /// Puts a copy of the initialized file at <paramref name="databasePath"/>, with its archive folder. The
     /// path must not hold a database yet. Takes no database lock.
     /// </summary>
-    public static void CopyTo(string databasePath)
+    public static void CopyTo(string databasePath) => CopyTo(databasePath, s_templatePath.Value);
+
+    private static void CopyTo(string databasePath, string template)
     {
-        var template = s_templatePath.Value;
         var directory = Path.GetDirectoryName(databasePath);
         if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
         File.Copy(template, databasePath, overwrite: false);
@@ -115,6 +126,14 @@ internal static class PreinitializedDuckDb
 
         CopyTo(duckDb.DatabasePath);
         Adopt(duckDb);
+    }
+
+    /// <summary>A new store with the current schema and 16 KB blocks. The initializer's path must not hold a file yet.</summary>
+    public static Task InitializeFromSmallBlockTemplateAsync(this DuckDbInitializer duckDb)
+    {
+        CopyTo(duckDb.DatabasePath, s_smallBlockTemplatePath.Value);
+        Adopt(duckDb);
+        return Task.CompletedTask;
     }
 
     /// <summary>Opens <paramref name="duckDb"/>'s sentinel on a file <see cref="CopyTo"/> put at its path.</summary>

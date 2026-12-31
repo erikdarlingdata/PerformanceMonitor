@@ -104,6 +104,26 @@ const bodiesFor = (source) => ({
 const BODIES = {
   xe: bodiesFor("blocked-process-report"),
   dmv: bodiesFor("DMV snapshot"),
+  both: bodiesFor("blocked-process-report and DMV snapshot"),
+  /* #13839: the lists are narrowed to a time without events, and the trends still count a separately monitored database. */
+  separate: {
+    trend: { source: "blocked-process-report", separately_monitored_note: "Separate databases are included here.", trend: ROWS },
+    stats: {
+      source: "blocked-process-report", separately_monitored_note: "Separate databases are included here.", blocking_duration: STAT_ROWS,
+      deadlock_severity: [{ time: "2026-01-01T00:00:00.0000000Z", total_wait_ms: 500, max_wait_ms: 300 }],
+    },
+    deadlockTrend: { separately_monitored_note: "Separate databases are included here.", trend: ROWS },
+    blocking: { status: "empty", message: "No blocking." },
+    deadlocks: { status: "empty", message: "No deadlocks." },
+  },
+  /* The tab is filtered to one database: its blocking counts hold no other database, and its deadlocks are the server's. */
+  separateFiltered: {
+    trend: { source: "blocked-process-report", separately_monitored_note: null, trend: ROWS },
+    stats: {
+      source: "blocked-process-report", database_name: "Sales", separately_monitored_note: "Separate databases are included here.", blocking_duration: STAT_ROWS,
+      deadlock_severity: [{ time: "2026-01-01T00:00:00.0000000Z", total_wait_ms: 500, max_wait_ms: 300 }],
+    },
+  },
   /* Rows, but no source on the answer: nothing to name. */
   noSource: bodiesFor(null),
   /* A value that is neither tag is not drawn, and is never read as markup. */
@@ -149,6 +169,31 @@ BODIES.deadlockLossCut = {
     hints: { ...LOSS_HINTS, window_truncated: true, window_state: "partly_watched", effective_start: "2026-01-01T00:00:00Z", truncation_note: CUT_NOTE },
   },
 };
+
+/* #13750: a server with the blocked process threshold at 0, where the snapshots saw nothing, and one with it on that was quiet. */
+{
+  const quiet = "No blocking was recorded for SRV1 in the last 24 hours. 2880 collector runs did execute over this window, so this is a genuine all-clear rather than missing data: see hints.captures for which collectors ran and when.";
+  const off = "Blocked process reports are off on this server because 'blocked process threshold (s)' is 0. Blocking is still answered from DMV snapshots. To turn reports on, set the threshold with sp_configure.";
+  const why = "The blocked process threshold is 0 on this server, so no blocked process report was raised and nothing was watched.";
+  const clear = { window_truncated: false, window_state: "all_clear", truncation_note: null };
+  const answers = (note) => ({
+    trend: { status: "empty", message: quiet, hints: { ...clear, ...note }, source: null },
+    stats: { source: null, blocking_duration: [], deadlock_severity: [] },
+    blocking: { status: "empty", message: "No blocking events found in this window.", hints: { ...clear, ...note } },
+  });
+  BODIES.thresholdOn = { ...answers({}), xml: { status: "empty", message: "No blocked process report XML available in this window.", hints: clear } };
+  BODIES.thresholdOff = {
+    ...answers({ blocked_process_threshold_note: off }),
+    xml: { status: "unavailable", message: "No blocked process report XML available in this window. " + why,
+      hints: { effective_start: null, window_truncated: true, window_state: "every_run_failed", truncation_note: why, blocked_process_threshold_note: off } },
+  };
+  const cut = "Only 10:00 to 11:00 was watched, and nothing was found in it.";
+  BODIES.thresholdOffPart = {
+    ...BODIES.thresholdOff,
+    xml: { status: "empty", message: "No blocked process report XML available in this window. " + cut,
+      hints: { effective_start: null, window_truncated: true, window_state: "partly_watched", truncation_note: cut, blocked_process_threshold_note: off } },
+  };
+}
 
 /* #7682: the CPU tab's CPU Utilization chart. A server that cannot report host CPU (SQL Server on Linux before 2025 CU1) answers null Other and Total on
    every sample plus a host_cpu_note; a server that can answers numbers and no note. */
@@ -200,7 +245,11 @@ globalThis.fetch = async (url) => {
         ? body.deadlockTrend || {}
         : u.includes("/get_deadlocks")
           ? body.deadlocks || {}
-          : {};
+          : u.includes("/get_blocked_process_xml")
+            ? body.xml || {}
+            : /\/get_blocking\b(?!_)/.test(u)
+              ? body.blocking || {}
+              : {};
   return { status: 200, ok: true, text: async () => JSON.stringify(answer) };
 };
 

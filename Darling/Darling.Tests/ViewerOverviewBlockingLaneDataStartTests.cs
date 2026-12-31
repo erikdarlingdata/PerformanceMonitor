@@ -52,6 +52,12 @@ public sealed class ViewerOverviewBlockingLaneDataStartTests
         Assert.Equal(Day.AddHours(5), await ViewerBlockingLaneDataStart.ChooseAsync(Answer(null), Answer(null), [Day.AddHours(5), Day.AddHours(9)], NoBars));
     }
 
+    /* #13901: a read stopped because the user left the tab is no failure, so it is not logged as one. */
+    [Fact]
+    public async Task ACancelledProbe_LeavesTheNote() =>
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ViewerBlockingLaneDataStart.ChooseAsync(
+            Answer(Day), Task.FromCanceled<DateTime?>(new System.Threading.CancellationToken(canceled: true)), NoBars, NoBars));
+
     /* A probe that throws costs only its series: the other still answers, and two that throw name nothing, even with bars drawn. */
     [Fact]
     public async Task AProbeThatThrows_DropsItsSeries_AndNeverThrowsOut()

@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -271,8 +272,8 @@ public partial class StoreHealthTab : UserControl
     /// <summary>#10112: the autovacuum settings line, read when no live tables read follows to fill it.</summary>
     private async Task LoadAutovacuumSettingsAsync(ViewerLoadTimer timer)
     {
-        var (settingsText, _) = await AutovacuumSettingsOutcomeAsync(timer, fresh: false);
-        AutovacuumSettingsTextBlock.Text = settingsText;
+        var (settingsText, settingsFull, _) = await AutovacuumSettingsOutcomeAsync(timer, fresh: false);
+        ShowShortLine(AutovacuumSettingsTextBlock, settingsText, settingsFull);
         AutovacuumSettingsTextBlock.Visibility = settingsText.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -524,31 +525,46 @@ public partial class StoreHealthTab : UserControl
         return true;
     }
 
+    /// <summary>A short line with the whole text in its tooltip (#12805). Not <c>EmptyState.SetShortened</c>, which would cut a kept warning.</summary>
+    private static void ShowShortLine(TextBlock block, string text, string? full)
+    {
+        block.Text = text;
+        if (full is null || full == text)
+        {
+            block.ClearValue(FrameworkElement.ToolTipProperty);
+            block.ClearValue(System.Windows.Automation.AutomationProperties.HelpTextProperty);
+            return;
+        }
+
+        block.ToolTip = new TextBlock { Text = full, TextWrapping = TextWrapping.Wrap, MaxWidth = 520 };
+        System.Windows.Automation.AutomationProperties.SetHelpText(block, full);
+    }
+
     /// <summary>The autovacuum settings line, or why it is missing: a read past its limit is left out with the reader's note, and any other
     /// failure says so. Never throws, so the tables read beside it is never cut short by it. Empty text with no read to run.</summary>
-    private async Task<(string Text, DateTime? ReadAtUtc)> AutovacuumSettingsOutcomeAsync(ViewerLoadTimer timer, bool fresh)
+    private async Task<(string Text, string? Full, DateTime? ReadAtUtc)> AutovacuumSettingsOutcomeAsync(ViewerLoadTimer timer, bool fresh)
     {
         var read = AutovacuumSettingsRead?.Invoke(fresh) ?? _dataService?.GetStoreAutovacuumSettingsAsync(fresh);
         if (read is null)
         {
-            return (string.Empty, null);
+            return (string.Empty, null, null);
         }
 
         try
         {
             var settings = await ViewerServerTab.Timed(timer, "store autovacuum settings read", read);
-            return (StoreHealthRows.AutovacuumSettingsText(settings.Rows), settings.ReadAtUtc);
+            return (StoreHealthRows.AutovacuumSettingsShortText(settings.Rows), StoreHealthRows.AutovacuumSettingsText(settings.Rows), settings.ReadAtUtc);
         }
         catch (StoreTableHealthTimeoutException ex)
         {
-            return ("The autovacuum settings were left out. " + ex.Message, null);
+            return ("The autovacuum settings were left out. " + ex.Message, null, null);
         }
         catch (Exception ex)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the tab and the status bar, never the driver's text. */
             var text = ViewerRefreshFailure.Report("Store Health", timer, ex);
             StatusChanged?.Invoke(text);
-            return (text, null);
+            return (text, null, null);
         }
     }
 
@@ -593,8 +609,8 @@ public partial class StoreHealthTab : UserControl
                 /* #9374: rows that are the store's last measured sizes stay when the live read fails, and the strip keeps saying so. */
                 _tablesGoodAtUtc = null;
                 TablesDataGrid.ItemsSource = null;
-                HeaderText.Text = "The store tables failed to load.";
-                TablesMessage.Text = text;
+                ShowShortLine(HeaderText, "The store tables failed to load.", null);
+                PerformanceMonitor.Ui.EmptyState.SetMessage(TablesMessage, text);
                 TablesMessage.Visibility = Visibility.Visible;
             }
 
@@ -602,10 +618,10 @@ public partial class StoreHealthTab : UserControl
         }
 
         /* The settings are held and read beside the tables, so the strip's "tables read" time is the older of the two answers. */
-        var (settingsText, settingsReadAtUtc) = await settingsOutcome;
+        var (settingsText, settingsFull, settingsReadAtUtc) = await settingsOutcome;
         if (_loads.Superseded(nameof(LoadTablesAsync), gen)) return;
 
-        AutovacuumSettingsTextBlock.Text = settingsText;
+        ShowShortLine(AutovacuumSettingsTextBlock, settingsText, settingsFull);
         AutovacuumSettingsTextBlock.Visibility = settingsText.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (_tablesReadAtUtc is { } tablesAt && settingsReadAtUtc is { } settingsAt && settingsAt < tablesAt)
         {
@@ -621,9 +637,9 @@ public partial class StoreHealthTab : UserControl
     {
         if (TablesDataGrid.Items.Count == 0)
         {
-            TablesMessage.Text = "Loading store tables…";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(TablesMessage, "Loading store tables…");
             TablesMessage.Visibility = Visibility.Visible;
-            HeaderText.Text = "Loading store tables…";
+            ShowShortLine(HeaderText, "Loading store tables…", null);
         }
     }
 
@@ -632,14 +648,14 @@ public partial class StoreHealthTab : UserControl
     {
         if (IndexesDataGrid.Items.Count == 0)
         {
-            IndexesMessage.Text = "Loading store indexes…";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(IndexesMessage, "Loading store indexes…");
             IndexesMessage.Visibility = Visibility.Visible;
             IndexHeaderText.Text = "Loading store indexes…";
         }
 
         if (CoverageDataGrid.Items.Count == 0)
         {
-            CoverageMessage.Text = "Loading partition index coverage…";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(CoverageMessage, "Loading partition index coverage…");
             CoverageMessage.Visibility = Visibility.Visible;
         }
     }
@@ -651,8 +667,8 @@ public partial class StoreHealthTab : UserControl
         var rows = StoreHealthRows.Tables(tableRows);
         DataGridSort.ReplaceItems(TablesDataGrid, rows);
         TablesDataGrid.SelectedItem = selected is null ? null : rows.Find(r => r.Table == selected);
-        HeaderText.Text = StoreHealthRows.HeaderText(tableRows);
-        TablesMessage.Text = "The store has no tables to show.";
+        ShowShortLine(HeaderText, StoreHealthRows.HeaderShortText(tableRows), StoreHealthRows.HeaderText(tableRows));
+        PerformanceMonitor.Ui.EmptyState.SetMessage(TablesMessage, "The store has no tables to show.");
         TablesMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -662,16 +678,19 @@ public partial class StoreHealthTab : UserControl
         var indexRows = StoreHealthRows.Indexes(read.Indexes);
         DataGridSort.ReplaceItems(IndexesDataGrid, indexRows);
         IndexHeaderText.Text = StoreHealthRows.IndexHeaderText(read.Indexes);
-        IndexesMessage.Text = "The store has no indexes to show.";
+        PerformanceMonitor.Ui.EmptyState.SetMessage(IndexesMessage, "The store has no indexes to show.");
         IndexesMessage.Visibility = indexRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         var coverageRows = StoreHealthRows.CoverageRows(read.Coverage);
         DataGridSort.ReplaceItems(CoverageDataGrid, coverageRows);
-        CoverageDataGrid.Visibility = coverageRows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        CoverageMessage.Text = read.CoverageLeftOutNote is null
-            ? "No partitioned tables in the store have indexes to check."
-            : "The partition index coverage was left out. " + read.CoverageLeftOutNote;
-        CoverageMessage.Visibility = coverageRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var complete = coverageRows.Count > 0 && read.Coverage.All(r => r.LeavesMissingIndex == 0 && r.LeavesInvalidIndex == 0 && r.ParentIndexValid);
+        var showGrid = coverageRows.Count > 0 && !complete;
+        CoverageDataGrid.Visibility = showGrid ? Visibility.Visible : Visibility.Collapsed;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(CoverageMessage, read.CoverageLeftOutNote is not null
+            ? "The partition index coverage was left out. " + read.CoverageLeftOutNote
+            : complete ? "All partitions have every index of their parent, and none is invalid."
+            : "No partitioned tables in the store have indexes to check.");
+        CoverageMessage.Visibility = showGrid ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private async Task LoadIndexesAsync(ViewerLoadTimer timer, bool fresh)
@@ -721,9 +740,9 @@ public partial class StoreHealthTab : UserControl
                 CoverageDataGrid.ItemsSource = null;
                 CoverageDataGrid.Visibility = Visibility.Collapsed;
                 IndexHeaderText.Text = "The store indexes failed to load.";
-                IndexesMessage.Text = text;
+                PerformanceMonitor.Ui.EmptyState.SetMessage(IndexesMessage, text);
                 IndexesMessage.Visibility = Visibility.Visible;
-                CoverageMessage.Text = "Partition index coverage failed to load.";
+                PerformanceMonitor.Ui.EmptyState.SetMessage(CoverageMessage, "Partition index coverage failed to load.");
                 CoverageMessage.Visibility = Visibility.Visible;
             }
 

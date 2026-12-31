@@ -177,7 +177,7 @@ public sealed class DarlingWebEndpointsTests
     {
         var read = DarlingWebEndpoints.CatalogDescriptors["get_active_queries"];
         Assert.Equal(
-            new[] { "server", "hours", "database_name", "blocking_only", "wait_type", "limit", "as_of", "tag", "collection_time", "snapshots_only", "include_monitor" },
+            new[] { "server", "hours", "database_name", "blocking_only", "wait_type", "limit", "as_of", "tag", "collection_time", "snapshots_only", "include_monitor", "related" },
             read.Params.Select(p => p.Name).ToArray());
         var waitType = Assert.Single(read.Params, p => p.Name == "wait_type");
         Assert.Equal("text", waitType.Type);
@@ -831,6 +831,17 @@ public sealed class DarlingWebEndpointsTests
         Assert.Equal("blocking", (string)only["name"]!);
         Assert.True((bool)only["enabled"]!);
         Assert.False(only.ContainsKey("definition"));  // the list projection never carries the definition body
+    }
+
+    [Fact]
+    public void BuildRuleSummariesNode_CarriesFiringServers_OnlyWhenTheStateWasRead()
+    {
+        var rule = new CustomAlertRuleSummary(7, "r", null, true, 1, DateTime.UtcNow, null, null, null);
+
+        /* #12805: a rule with no firing row is 0 (Quiet); with no state read the key is absent. */
+        Assert.Equal(2, (int)DarlingWebEndpoints.BuildRuleSummariesNode([rule], new Dictionary<long, int> { [7] = 2 })[0]!["firing_servers"]!);
+        Assert.Equal(0, (int)DarlingWebEndpoints.BuildRuleSummariesNode([rule], new Dictionary<long, int>())[0]!["firing_servers"]!);
+        Assert.False(((System.Text.Json.Nodes.JsonObject)DarlingWebEndpoints.BuildRuleSummariesNode([rule])[0]!).ContainsKey("firing_servers"));
     }
 
     [Fact]

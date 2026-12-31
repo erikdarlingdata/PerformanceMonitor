@@ -249,18 +249,19 @@ public sealed partial class StatementCollectionCensusTests
     {
         var context = Context(capture: true);
         using var table = new DataTable();
-        for (var i = 0; i < 27; i++)
+        for (var i = 0; i < 28; i++)
         {
             table.Columns.Add("c" + i.ToString(CultureInfo.InvariantCulture), i switch
             {
                 4 or 5 => typeof(DateTime),
                 0 or 1 or 2 or 3 or 25 or 26 => typeof(string),
+                27 => typeof(int),
                 _ => typeof(long),
             });
         }
 
         var values = new object[table.Columns.Count];
-        for (var i = 0; i < 27; i++)
+        for (var i = 0; i < 28; i++)
         {
             values[i] = table.Columns[i].DataType == typeof(long) && i is 6 or 7 or 8 or 9 or 10 or 11 or 22 or 23 or 24 ? 1L : DBNull.Value;
         }

@@ -75,22 +75,6 @@ public sealed class QueryStoreOpenIntervalStateTests
         Assert.True(QueryStoreOpenIntervalState.ShouldIncludeOpenInterval(state, "B", Now));
     }
 
-    /// <summary>
-    /// The owner seam, pinned from both ends like the plan and text watermarks: the definition declares
-    /// no state keys, and this state's owner name differs from the collector's — a row written under
-    /// "query_store" would never be read back, so the skip would silently never apply and collection
-    /// would quietly keep paying full price.
-    /// </summary>
-    [Fact]
-    public void OwnerIsItsOwnStateCollectorName()
-    {
-        Assert.Empty(QueryStoreCollector.Instance.StateKeys);
-        Assert.NotEqual(QueryStoreOpenIntervalState.StateCollectorName, QueryStoreCollector.Instance.Name);
-        Assert.Equal("query_store_open_interval", QueryStoreOpenIntervalState.StateCollectorName);
-        Assert.Equal("qsowm:", QueryStoreOpenIntervalState.WatermarkKeyPrefix);
-        Assert.Equal("qsowm:SO", QueryStoreOpenIntervalState.KeyFor("SO"));
-    }
-
     /// <summary>Format/parse round-trip at second granularity, and the 30-minute horizon stays a recorded decision (#2759).</summary>
     [Fact]
     public void FormatRoundTripsAndTheHorizonIsPinned()

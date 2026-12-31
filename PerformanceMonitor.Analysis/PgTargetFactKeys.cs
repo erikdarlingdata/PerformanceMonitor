@@ -182,14 +182,25 @@ public static class PgTargetFactKeys
     /// <c>Metadata["bytes"]</c> its exact size, <c>Metadata["huge_pages_needed"]</c> = <c>shared_memory_size_in_huge_pages</c> (PostgreSQL 15 and later).
     /// A convention-style advisory like <see cref="ConfigSharedBuffers"/>, so it is in <see cref="ConfigAdvisoryRoots"/>.</summary>
     public const string ConfigHugePages = "CONFIG_PG_HUGE_PAGES";
+    /// <summary>#13465: a setting whose server value the monitoring login or its database overrides, one fact per setting, named by
+    /// <c>ObjectName</c>. Never graded.</summary>
+    public const string ConfigHiddenByLogin = "CONFIG_PG_HIDDEN_BY_LOGIN";
+    /// <summary>#12816: a <c>pg_security_checks</c> check whose state is <c>warning</c> in the newest stored rows, one fact per check. No CONFIG_PG_ prefix, so
+    /// <c>audit_config</c> lists no setting row. In <see cref="ConfigAdvisoryRoots"/>. Value = rules (hba), databases (the two per-database checks) or 1.
+    /// <c>ObjectName</c> = where: the first rule's line, or the database names.</summary>
+    public const string SecurityHbaNoPassword = "PG_SECURITY_HBA_NO_PASSWORD";
+    public const string SecurityHbaClearPassword = "PG_SECURITY_HBA_CLEAR_PASSWORD";
+    public const string SecurityPasswordEncryption = "PG_SECURITY_PASSWORD_ENCRYPTION";
+    public const string SecurityUnencryptedSessions = "PG_SECURITY_UNENCRYPTED_SESSIONS";
+    public const string SecurityPublicSchemaCreate = "PG_SECURITY_PUBLIC_SCHEMA_CREATE";
     /// <summary>#12054: a statement spent at least <see cref="JitShareFinding.MinShare"/> of its execution plus JIT time, and <see cref="JitShareFinding.MinJitMs"/>, compiling with JIT.
     /// A measured finding with no CONFIG_PG_ prefix (that prefix makes <c>audit_config</c> list a setting row), scoring <see cref="PgTargetScorer.JitShareSeverity"/>, so it roots a card.
     /// Value = the worst statement's JIT share (a fraction), <c>ObjectName</c> = its queryid, <c>Metadata["statements"]</c> = how many met the bars.
     /// Never emitted from a window with no JIT figure.</summary>
     public const string JitShare = "PG_JIT_SHARE";
-    /// <summary>#12101: a logical replication subscription is enabled with no apply worker running, or its apply or table-sync errors rose in the last day.
+    /// <summary>#12101: a logical replication subscription is enabled with no apply worker running, or its apply or table-sync errors rose in the last day and continue.
     /// A measured finding with no CONFIG_PG_ prefix, scoring <see cref="PgTargetScorer.SubscriptionStalledSeverity"/>, so it roots a card.
-    /// Value = subscriptions that met a trigger, <c>ObjectName</c> = the first, <c>DatabaseName</c> its database, <c>Metadata</c> = how many have no worker and the errors that rose.
+    /// Value = subscriptions that met a trigger, <c>ObjectName</c> = the first, <c>DatabaseName</c> its database, <c>Metadata</c> = whether that one has no worker and its own errors.
     /// A disabled subscription with no new errors never fires.</summary>
     public const string SubscriptionStalled = "PG_SUBSCRIPTION_STALLED";
     /// <summary>#12131: an index is invalid (<c>pg_index.indisvalid</c> false), what a failed <c>CREATE INDEX CONCURRENTLY</c> leaves behind.
@@ -307,8 +318,8 @@ public static class PgTargetFactKeys
     public const string HostDiskLow = "PG_HOST_DISK_LOW";
 
     /// <summary>
-    /// <c>PG_DISK_FULL_FORECAST</c>: the days until a volume that is not low yet fills at its current growth (#12770). The value is
-    /// the days left and the object name is the volume. Source <c>pg_kernel</c>.
+    /// <c>PG_DISK_FULL_FORECAST</c>: the days until a volume fills at its current growth (#12770), or an RDS, Azure or Google volume that is low or full.
+    /// The value is the days left (-1 when a low volume has no date) and the object name is the volume. Source <c>pg_kernel</c>.
     /// </summary>
     public const string DiskFullForecast = "PG_DISK_FULL_FORECAST";
 
@@ -630,7 +641,8 @@ public static class PgTargetFactKeys
         ConfigStatStatementsEviction => "pg_stat_statements.max",
         PendingRestart => "settings waiting for a restart (pending_restart)",
         ConfigHugePages => "huge_pages_status",
-        ConfigMemoryOvercommit => "shared_buffers + work_mem × max_connections (composite)",
+        ConfigHiddenByLogin => "setting hidden by the monitoring login",
+        ConfigMemoryOvercommit => "worst-case memory (composite)",
         ConfigAutovacuumDisabled => "autovacuum_enabled (table reloption)",
         _ => null,
     };
@@ -678,6 +690,11 @@ public static class PgTargetFactKeys
         ConfigStatStatementsEviction,
         PendingRestart,
         ConfigHugePages,
+        SecurityHbaNoPassword,
+        SecurityHbaClearPassword,
+        SecurityPasswordEncryption,
+        SecurityUnencryptedSessions,
+        SecurityPublicSchemaCreate,
         ConfigAutovacuumOff,
         PostureFsync,
         PostureFullPageWrites,
@@ -803,6 +820,14 @@ public static class PgTargetConnectionNames
     public const string ApplicationHolderIdle = "holder_app_idle:";
     public const string HoldersTotal = "holders_total";
     public const string HoldersLongIdle = "holders_long_idle";
+    /// <summary>Connections of the capture in groups past the collector's cap, stored without a name (#13474).</summary>
+    public const string HoldersUnnamed = "holders_unnamed";
     public const string NewByApplication = "new_app:";
     public const string NewByClient = "new_client:";
+    /// <summary>New connections of the capture in groups past the collector's cap, stored without a name (#13474).</summary>
+    public const string NewUnnamed = "new_unnamed";
+
+    /// <summary>True when the largest name stays the largest even if every unnamed connection belongs to one other name.</summary>
+    public static bool LargestIsCertain(IReadOnlyList<double> namedDescending, double unnamed) =>
+        namedDescending.Count > 0 && namedDescending[0] - (namedDescending.Count > 1 ? namedDescending[1] : 0) >= unnamed;
 }

@@ -84,8 +84,8 @@ public partial class ServerTab : UserControl
                 /* The note stands in only for the panel's own text. Whatever else the loader wrote there (an engine gap, a skipped
                    run, a failed read) says more, before and after something is collected. */
                 var ownText = block.Tag as string ?? "";
-                if (block.Text == (note is null ? _nothingNoteShown : ownText) || (note is not null && block.Text == _nothingNoteShown))
-                    block.Text = note ?? ownText;
+                if (Says(block, _nothingNoteShown) || (note is not null && Says(block, ownText)))
+                    PerformanceMonitor.Ui.EmptyState.SetMessage(block, note ?? ownText);
             }
             else if (note is not null && block.Text.StartsWith("Showing since", StringComparison.Ordinal))
             {
@@ -95,6 +95,10 @@ public partial class ServerTab : UserControl
 
         _nothingNoteShown = note;
     }
+
+    /* A block holds a text as written (XAML) or as SetMessage shows it: shortened, collector names as words. */
+    private static bool Says(TextBlock block, string? text) =>
+        text is not null && (block.Text == text || block.Text == PerformanceMonitor.Ui.EmptyState.ShownText(text));
 
     /* Runs before the tab's loaders write anything, so the Tag holds the panel's own text and not a note. */
     private void KeepOwnEmptyTexts()
@@ -271,6 +275,68 @@ public partial class ServerTab : UserControl
         return text is not null && rowCount == 0 ? (text, Visibility.Visible) : ("", Visibility.Collapsed);
     }
 
+    /// <summary><see cref="EmptyGridTextAsync"/> for a grid whose own text is an all-clear: a range that was not watched says so in its place (#13447).</summary>
+    private System.Threading.Tasks.Task<string> WatchedGridTextAsync(
+        PerformanceMonitor.Ui.StripGridReads.Ticket mine, string collectorName, int rowCount, string ownText, (DateTime StartUtc, DateTime EndUtc) range) =>
+        !mine.IsNewest ? System.Threading.Tasks.Task.FromResult(ownText) : EmptyGridTextAsync(rowCount, ownText, async () =>
+            await GridNoteAsync(collectorName, range) ?? (await JudgeCollectorAsync(collectorName, range.StartUtc, range.EndUtc))?.Sentence);
+
+    /// <summary>The note of an empty grid, or null. The whole-server note wins over everything but the engine's.</summary>
+    private async System.Threading.Tasks.Task<string?> GridNoteAsync(string collectorName, (DateTime StartUtc, DateTime EndUtc)? range)
+    {
+        var note = await ReadGridNoteAsync(
+            _dataService, _serverId, _server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition, range);
+
+        return EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition) is null
+            ? NothingNote ?? note
+            : note;
+    }
+
+    /// <summary>
+    /// The empty text of a grid whose only message it is (#12805): the note, else <paramref name="ownText"/>. Await it before the rows are bound,
+    /// so the grid never shows an all-clear that a later read takes back (#13934). Rows read nothing. A failed read makes no all-clear.
+    /// </summary>
+    internal static async System.Threading.Tasks.Task<string> EmptyGridTextAsync(
+        int rowCount, string ownText, Func<System.Threading.Tasks.Task<string?>> readNote)
+    {
+        if (rowCount > 0)
+        {
+            return ownText;
+        }
+
+        try
+        {
+            return await readNote() ?? ownText;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"The watched range of an empty grid could not be read: {ex.Message}");
+            return PerformanceMonitor.Common.WatchVerdict.Unknown.Sentence ?? ownText;
+        }
+    }
+
+    /// <summary>The engine gap, skipped-run or never-ran sentence for an empty grid, or null. A failed read makes no claim.</summary>
+    internal static async System.Threading.Tasks.Task<string?> ReadGridNoteAsync(
+        LocalDataService data, int serverId, string serverName, bool isAzureSqlDatabase, string collectorName,
+        AwsRdsKind awsRdsKind, int sqlMajorVersion, int engineEdition, (DateTime StartUtc, DateTime EndUtc)? range = null)
+    {
+        string? skipped = null;
+        var runs = CollectorRunHistory.Empty;
+        try
+        {
+            (skipped, runs) = await System.Threading.Tasks.Task.Run(async () =>
+                (await SkippedRunNoteAsync(data, serverId, serverName, collectorName, range), await data.GetCollectorRunHistoryAsync(serverId)));
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"[{serverName}] {collectorName} run history read failed: {ex.Message}");
+        }
+
+        var gap = EngineGapStateFromRuns(
+            serverName, isAzureSqlDatabase, collectorName, 0, skipped, runs, awsRdsKind, sqlMajorVersion, engineEdition);
+        return gap.Visibility == Visibility.Visible ? gap.Text : null;
+    }
+
     /// <summary>
     /// Fills the empty-state note by <see cref="EngineGapStateFromRuns"/>. With <paramref name="keepsOwnEmptyText"/> (a change grid that
     /// already says "no changes") the gap sentence replaces that text until the gap is gone.
@@ -307,7 +373,7 @@ public partial class ServerTab : UserControl
             gapShows = true;
         }
 
-        message.Text = gapShows ? gap.Text : ownText;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(message, gapShows ? gap.Text : ownText);
         message.Visibility = gapShows || (keepsOwnEmptyText && rowCount == 0) ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -320,13 +386,14 @@ public partial class ServerTab : UserControl
     internal static (string Text, Visibility Visibility) CollectorOutcomeState(
         string serverName, bool isAzureSqlDatabase, string collectorName, int rowCount,
         string? status, string? errorMessage, DateTime? observedUtc,
-        DateTime? collectorLastRunUtc, DateTime? serverLastCollectedUtc, DateTime? serverFirstCollectedUtc)
+        DateTime? collectorLastRunUtc, DateTime? serverLastCollectedUtc, DateTime? serverFirstCollectedUtc, bool pastRange = false)
     {
         string? noRun = null;
 
         if (CollectorRuntimePrecondition.IsNamedSkip(status))
         {
-            noRun = CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(serverName, collectorName, status, errorMessage, observedUtc);
+            noRun = CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(
+                serverName, collectorName, status, errorMessage, observedUtc, pastRange: pastRange);
         }
         else if (collectorLastRunUtc is null && serverLastCollectedUtc is not null)
         {
@@ -355,7 +422,7 @@ public partial class ServerTab : UserControl
     /// Fills the tempdb tab's note (#6861). It reads the collector's last run and its latest tempdb_stats run only when the window
     /// has no tempdb rows and the engine does not rule the collector out. A failed read leaves no note.
     /// </summary>
-    private async System.Threading.Tasks.Task ShowTempDbOutcomeAsync(int rowCount)
+    private async System.Threading.Tasks.Task ShowTempDbOutcomeAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range)
     {
         string? status = null;
         string? errorMessage = null;
@@ -374,7 +441,7 @@ public partial class ServerTab : UserControl
                 if (collectorLastRunUtc is not null)
                 {
                     (status, errorMessage, observedUtc) =
-                        await System.Threading.Tasks.Task.Run(() => _dataService.GetLatestCollectorOutcomeAsync(_serverId, "tempdb_stats"));
+                        await System.Threading.Tasks.Task.Run(() => _dataService.GetLatestCollectorOutcomeAsync(_serverId, "tempdb_stats", range));
                 }
             }
             catch (Exception ex) when (!ReadScope.IsCancelled)
@@ -387,21 +454,14 @@ public partial class ServerTab : UserControl
 
         var (text, visibility) = CollectorOutcomeState(
             _server.DisplayName, _isAzureSqlDatabase, "tempdb_stats", rowCount, status, errorMessage, observedUtc,
-            collectorLastRunUtc, serverLastCollectedUtc, serverFirstCollectedUtc);
+            collectorLastRunUtc, serverLastCollectedUtc, serverFirstCollectedUtc, PerformanceMonitor.Common.WatchedRange.IsPast(range));
 
         if (rowCount == 0 && NothingNote is { } nothing && visibility != Visibility.Visible)
             (text, visibility) = (nothing, Visibility.Visible);
 
-        TempDbNoDataMessage.Text = text;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(TempDbNoDataMessage, text);
         TempDbNoDataMessage.Visibility = visibility;
     }
-
-    /// <summary>
-    /// What the Running Jobs tab says in place of "No SQL Agent jobs are running." when the read itself failed: an empty
-    /// list from a read that never answered would be a claim nobody checked.
-    /// </summary>
-    internal static string RunningJobsReadFailedText(Exception ex) =>
-        $"The running jobs could not be read: {ex.Message}";
 
     /// <summary>
     /// Whether the Running Jobs tab shows its "grant the login access to msdb" warning: when the login lacks msdb access and the

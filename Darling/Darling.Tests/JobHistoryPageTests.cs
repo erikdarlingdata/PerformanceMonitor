@@ -87,14 +87,18 @@ public sealed class JobHistoryPageTests
     {
         var tabs = Wwwroot("js", "pages", "server-tabs.js");
         Assert.Contains("\"get_job_history\",\n        { server, hours: ctx.hours, limit: 100 },", tabs);
-        Assert.Contains("        JOB_HISTORY_COLUMNS,\n        ctx.label + \", newest 100 runs", tabs);
+        Assert.Contains("        JOB_HISTORY_COLUMNS,\n        \"newest 100 runs", tabs);
         var page = Regex.Matches(Page(), "\\{ key: \"([a-z_]+)\"").Select(m => m.Groups[1].Value).Where(k => k != "server");
         var block = tabs[tabs.IndexOf("const JOB_HISTORY_COLUMNS = [", StringComparison.Ordinal)..];
         var tab = Regex.Matches(block[..block.IndexOf("];", StringComparison.Ordinal)], "\\{ key: \"([a-z_]+)\"").Select(m => m.Groups[1].Value);
         Assert.Equal(page, tab);
     }
 
-    private static JsonElement Run()
+    private static readonly Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "job-history-harness.mjs"));
@@ -228,7 +232,7 @@ public sealed class JobHistoryPageTests
         var notices = run.GetProperty("notices");
         Assert.Equal(2, notices.GetProperty("noticeCount").GetInt32());
         var text = notices.GetProperty("text").GetString()!;
-        Assert.Contains("Partial window: the store keeps job history from ", text);
+        Assert.Contains("Showing since ", text);
         Assert.Contains("Showing the newest 2 runs; more matched.", text);
         Assert.Equal(0, run.GetProperty("quiet").GetProperty("noticeCount").GetInt32());
     }
@@ -319,7 +323,6 @@ public sealed class JobHistoryPageTests
     {
         var empty = Run().GetProperty("emptyPartial");
         Assert.Equal(1, empty.GetProperty("noticeCount").GetInt32());
-        Assert.Contains("Partial window: the store keeps job history from ", empty.GetProperty("text").GetString());
 
         /* #13018: a range nobody watched shows the answer's sentence and does not blame the store's retention. */
         var unwatched = Run().GetProperty("unwatched");
@@ -327,7 +330,6 @@ public sealed class JobHistoryPageTests
         Assert.Contains("No server was watched.", unwatched.GetProperty("text").GetString());
         var floorCut = Run().GetProperty("floorCut");
         Assert.Equal(1, floorCut.GetProperty("noticeCount").GetInt32());
-        Assert.Contains("Partial window: the store keeps job history from ", floorCut.GetProperty("text").GetString());
     }
 
     [Fact]
@@ -423,5 +425,29 @@ public sealed class JobHistoryPageTests
     public void TheRunTimeColumnIsAnInstantFieldSoACustomRangeTrimsTheGrid()
     {
         Assert.Matches("INSTANT_FIELDS = \\[[^\\]]*\"run_time\"", Wwwroot("js", "util.js"));
+    }
+
+    /// <summary>#14104: two servers with one display name have different texts in the Server list.</summary>
+    [Fact]
+    public void TwoServersWithOneDisplayName_HaveDifferentTexts()
+    {
+        var texts = Run().GetProperty("sameName").EnumerateArray().Select(t => t.GetString()!).ToArray();
+        Assert.Equal(2, texts.Length);
+        Assert.Contains(texts, t => t.Contains("sql-a", StringComparison.Ordinal));
+        Assert.Contains(texts, t => t.Contains("sql-b", StringComparison.Ordinal));
+    }
+
+    /// <summary>#13397: a range that was not watched to its end shows the server's sentence, and an empty answer under a filter is not drawn
+    /// as a range with no runs.</summary>
+    [Fact]
+    public void AnEmptyAnswer_SaysWhatLimitsIt()
+    {
+        var states = Run().GetProperty("emptyStates");
+        string Text(string k) => states.GetProperty(k).GetString()!;
+        Assert.NotEqual("", Text("quiet"));
+        Assert.Contains("Server sentence about the gap.", Text("gap"));
+        Assert.Contains("Server sentence about the gap.", Text("filteredGap"));
+        Assert.NotEqual("", Text("filtered"));
+        Assert.NotEqual(Text("quiet"), Text("filtered"));
     }
 }

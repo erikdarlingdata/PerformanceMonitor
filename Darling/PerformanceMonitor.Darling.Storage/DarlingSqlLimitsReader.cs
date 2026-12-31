@@ -154,7 +154,7 @@ public static class SqlLimitsJudge
             if (files.Count == 0 && (request.Files.Count > 0 || facts.FilesLeftOutAsDropped))
             {
                 extra.Add(new("database_not_in_files",
-                    string.Create(CultureInfo.InvariantCulture, $"No file size collection of {databaseName} is read: none in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of falls within {StorageHeadroomProjection.RecentSampleDays} days of the newest collection of the databases that remain, or the newest database states snapshot no longer lists it and none is newer than that snapshot, so no file or database size is checked for it.")));
+                    string.Create(CultureInfo.InvariantCulture, $"No file size collection of {databaseName} is read: none in the {SqlLimitsEngine.FileSizeDaysBack} days before the end of the window falls within {StorageHeadroomProjection.RecentSampleDays} days of the newest collection of the databases that remain, or the newest database states snapshot no longer lists it and none is newer than that snapshot, so no file or database size is checked for it.")));
             }
 
             request = request with { Files = files, IdentityColumns = identity, InstanceFiles = request.Files };
@@ -162,7 +162,7 @@ public static class SqlLimitsJudge
         else if (request.Files.Count == 0 && facts.FilesLeftOutAsDropped)
         {
             extra.Add(new("files_only_dropped_databases",
-                string.Create(CultureInfo.InvariantCulture, $"Every database file size collection read in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of is of a database the newest database states snapshot no longer lists, with none newer than that snapshot, so no file or database size is checked.")));
+                string.Create(CultureInfo.InvariantCulture, $"Every database file size collection read in the {SqlLimitsEngine.FileSizeDaysBack} days before the end of the window is of a database the newest database states snapshot no longer lists, with none newer than that snapshot, so no file or database size is checked.")));
         }
 
         var result = SqlLimitsEngine.Evaluate(request);
@@ -449,13 +449,13 @@ LIMIT 1";
     /// read, a permanent engine gap and not a collection outage.
     /// </summary>
     public static string PostgresReason(string serverName, string? engineKind) =>
-        $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}. The SQL Server and edition limits read SQL Server signals " +
+        $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which has no SQL Server or edition limits. Those limits read SQL Server signals " +
         "(server properties, worker threads, database file sizes, identity columns) that this engine does not collect, so PerfCast states " +
         "no SQL Server limit for this server and never will. This is a permanent engine capability gap, not a collection outage.";
 
     /// <summary>The sentence for an engine edition with no platform in the reference.</summary>
     public static string EngineEditionReason(string serverName, int engineEdition) =>
-        $"{serverName} reports EngineEdition {engineEdition.ToString(CultureInfo.InvariantCulture)}, which the PerfCast limits do " +
+        $"{serverName} reports engine edition {engineEdition.ToString(CultureInfo.InvariantCulture)}, which the PerfCast limits do " +
         "not cover (they cover SQL Server, Azure SQL Database and Azure SQL Managed Instance), so no SQL Server limit is stated for it.";
 
     /// <summary>
@@ -562,7 +562,7 @@ LIMIT 1";
         {
             return Empty(StatusUnavailable,
                 $"The store has no server properties row with an engine edition for {serverName} at or before {end.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC, " +
-                "so its edition and platform are not known yet. The server properties collector records them.", engineEdition);
+                "so its edition and platform are not known yet.", engineEdition);
         }
 
         if (PlatformOf(engineEdition.Value) is not { } platform)

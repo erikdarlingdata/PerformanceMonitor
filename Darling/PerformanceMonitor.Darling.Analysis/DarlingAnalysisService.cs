@@ -174,6 +174,13 @@ public sealed class DarlingAnalysisService
     /// Such a pass stored no findings, and the reply says so.</summary>
     public bool LastPassLeftOutForTime { get; private set; }
 
+    /// <summary>#13771: the window's end of the last pass when it completed on a window collected to its end and found nothing, so the findings
+    /// stored up to then are out of date (<see cref="QuietPass"/>). Null for every other pass.</summary>
+    public DateTime? LastQuietPassUtc { get; private set; }
+
+    /// <summary>#13879: the last pass could not read more than half of its fact families, so it stored no finding and ended none.</summary>
+    public bool LastPassMostlyUnread { get; private set; }
+
     /// <summary>
     /// The time an on-demand pass gives its anomaly detectors (#9879), from the start of the pass. Null runs them without
     /// one. The scheduled pass never has one, whatever this holds.
@@ -230,12 +237,12 @@ public sealed class DarlingAnalysisService
         }
     }
 
-    /// <summary>#5558: the databases this node holds only as a secondary AG copy at the pass's window end, so replicated facts skip them. Fails open: any unknown returns an empty set.</summary>
+    /// <summary>#5558: the databases this node holds only as a secondary AG copy (a forwarder's included, #13766) at the pass's window end, so replicated facts skip them. Fails open: any unknown returns an empty set.</summary>
     internal async Task<IReadOnlySet<string>> SecondaryScopeForAsync(int serverId, DateTime windowEndUtc, CancellationToken cancellationToken)
     {
         try
         {
-            return await PgSecondaryReplicaScope.ReadAsync(_postgres, serverId, windowEndUtc, _logger, cancellationToken);
+            return await PgSecondaryReplicaScope.ReadAsync(_postgres, serverId, windowEndUtc, withForwarders: true, _logger, cancellationToken);
         }
         catch (Exception ex) when (AnalysisShutdown.IsExpectedAbandon(ex, cancellationToken))
         {
@@ -510,6 +517,8 @@ public sealed class DarlingAnalysisService
             Timeline = context.ReadTimeline
         };
         LastPassLeftOutForTime = false;
+        LastQuietPassUtc = null;
+        LastPassMostlyUnread = false;
         (Task<Fact?> Work, CancellationTokenSource Cancel, AnalysisContext Own)? attributionBeside = null;
         PassEndReads? passEndReads = null;
 
@@ -660,6 +669,8 @@ public sealed class DarlingAnalysisService
             LastRawDataClips = RawDataClips.For(context); /* #11406 */
             LastCollectionFailures = context.CollectionFailures;
             LastCollectionFamilyCount = context.CollectionFamilyCount;
+            context.MostFamiliesUnread = CollectionCaveats.MostFamiliesUnread(context.CollectionFailures, context.CollectionFamilyCount);
+            LastPassMostlyUnread = context.MostFamiliesUnread;
 
             /* #9879: the collector could not finish its opening reads (the coverage stamp, the latest-value bounds) by the
                pass's last instant, so it read no family. That is not an unobserved window and not a clean pass: the pass
@@ -938,12 +949,18 @@ public sealed class DarlingAnalysisService
             // 7. Insert the survivors in one batch with remediation_action_json, unless the window was anchored at a past instant (#2506): that
             // pass is exploratory and the row would claim a current observation. #5812 (L2): a current on-demand pass persists too, its
             // PLAN_REGRESSION findings possibly from a read up to PlanRegressionCandidateCache.RefreshAfter old. #9879: a pass that left
-            // anything out for time writes nothing, or the newest batch would miss findings. AnalysisContext.StoresFindings holds both rules.
+            // anything out for time writes nothing, or the newest batch would miss findings. #13879: nor does one that could not read most
+            // fact families. AnalysisContext.StoresFindings holds the rules.
             var storesFindings = context.StoresFindings;
             if (storesFindings)
             {
                 await _findingStore.InsertFindingsAsync(findings, context);
             }
+
+            LastQuietPassUtc = storesFindings && findings.Count == 0 && !context.MuteRulesUnread
+                && context.Coverage?.ReachesEnd(context.TimeRangeEnd) == true
+                ? context.TimeRangeEnd
+                : null;
 
             phases.Mark("remediation build and store");
             phases.ReachedFindings = true;
@@ -969,7 +986,9 @@ public sealed class DarlingAnalysisService
                 storesFindings
                     ? string.Empty
                     : context.PersistFindings
-                        ? " (left something out for time, not persisted)"
+                        ? context.MostFamiliesUnread
+                            ? " (most fact families could not be read, not persisted)"
+                            : " (left something out for time, not persisted)"
                         : " (anchored window, exploratory, not persisted)");
 
             return findings;
@@ -1151,9 +1170,9 @@ public sealed class DarlingAnalysisService
     }
 
     /// <summary>
-    /// audit_config's read (#4192): the engine's config family collection only, with no coverage witness or anomaly detector.
-    /// Falls back to <see cref="IFactCollector.CollectFactsAsync"/> for any other collector. The scorer still runs, because
-    /// the PostgreSQL AuditConfig projection maps <see cref="Fact.Severity"/> to ok/review/warning (#4206).
+    /// audit_config's read (#4192): the engine's scored config facts, with no anomaly detector. A PostgreSQL target adds the
+    /// coverage stamp and the workload facts its suggested values are sized from, scored apart so no setting's severity moves.
+    /// Any other collector falls back to <see cref="IFactCollector.CollectFactsAsync"/>.
     /// </summary>
     public async Task<List<Fact>> CollectConfigAuditFactsAsync(
         int serverId, string serverName, DateTime? asOfUtc = null, CancellationToken cancellationToken = default)
@@ -1185,17 +1204,20 @@ public sealed class DarlingAnalysisService
                no amplifiers that need wait-stats or blocking fire, and the config scorer's threshold
                checks (shared_buffers ≤ 128 MB → 0.4, max_wal_size ≤ 1 GB → 0.4) are self-contained. */
             _scorer.ScoreAll(facts);
+            if (engine.Collector is PgTargetFactCollector target)
+            {
+                var sizing = await target.CollectConfigSizingFactsAsync(context, facts);
+                _scorer.ScoreAll(sizing);
+                facts.AddRange(sizing);
+            }
             return facts;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            /* #4203: cancellation (an abandoned web/MCP read) must reach the caller as
-               OperationCanceledException, not be swallowed into an empty result and logged as a fault —
-               this method has no per-pass budget of its own, so the only source of a cancelled
-               context.CancellationToken is the caller's own token. */
+            /* #13508: the caller words the failure. No facts would read as nothing to audit. */
             _logger?.LogError("[DarlingAnalysisService] Config-audit fact collection failed for {Server}: {Message}",
                 serverName, ex.Message);
-            return [];
+            throw;
         }
     }
 

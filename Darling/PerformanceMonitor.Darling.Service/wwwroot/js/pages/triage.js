@@ -20,8 +20,8 @@
  * every cell go through the shared builders; nothing touches innerHTML.
  */
 
-import { el, mount, apiGet, buildQuery, loadingStrip, errorStrip, emptyStrip, noticeStrip, captionStrip, localTime, fmtNum,
-         alertDeliveryState, localizeAlertDetail, isStateZero } from "../util.js";
+import { storeHash, el, mount, apiGet, buildQuery, loadingStrip, errorStrip, emptyStrip, noticeStrip, captionStrip, localTime, fmtNum,
+         alertDeliveryState, localizeAlertDetail, alertValueText } from "../util.js";
 import { VIZ } from "../panels.js";
 import { suggestViz, deriveVizConfig } from "../derive.js";
 import { renderNotebookDoc } from "./views.js";
@@ -44,20 +44,14 @@ function alertStatusText(a) {
   return "Not sent";
 }
 
-/* One side of the alert's value fields: a state-only row's stored 0 (util.js's isStateZero, the rule Alert History applies) is not a
-   reading and shows as the dash Alert History shows; anything else is the number, in this page's format. */
-function stateOrNum(a, key) {
-  return isStateZero(a, key) ? "—" : fmtNum(a[key], 1);
-}
-
 /* One matched alert-history row as a labeled field list (the lead card's body). */
 function alertFields(a) {
   const rows = [
     ["Fired", localTime(a.alert_time)],
     ["Server", a.server_name || "—"],
     ["Metric", a.metric_name || "—"],
-    ["Value", stateOrNum(a, "current_value")],
-    ["Threshold", stateOrNum(a, "threshold_value")],
+    ["Value", alertValueText(a, "current_value")],
+    ["Threshold", alertValueText(a, "threshold_value")],
     ["Status", alertStatusText(a)],
   ];
   const box = el("div", { class: "detail-fields" }, rows.map(([k, v]) =>
@@ -193,11 +187,19 @@ export async function renderTriage(main, queryString) {
   const at = params.get("at") || "";
   const dedup = params.get("dedup") || "";
 
+  if (!server && !metric && !dedup) {
+    mount(main, [
+      el("div", { class: "page-head" }, [el("h2", { text: "Triage" })]),
+      el("div", { class: "strip empty" }, ["Open an alert from ", el("a", { href: storeHash("#/alerts"), text: "Alert History" }), " to see its triage."]),
+    ]);
+    return;
+  }
+
   const box = el("div", {});
   mount(main, [
     el("div", { class: "page-head" }, [
       el("h2", { text: metric ? "Triage — " + metric : "Triage" }),
-      el("div", { class: "meta", text: (server || "unknown server") + (at ? " · " + localTime(at) : "") }),
+      el("div", { class: "meta", text: (server || "unknown server") + (at ? ", " + localTime(at) : "") }),
     ]),
     box,
   ]);

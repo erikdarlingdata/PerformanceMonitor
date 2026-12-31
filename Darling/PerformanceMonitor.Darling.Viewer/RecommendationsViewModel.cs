@@ -12,6 +12,7 @@ using System.Globalization;
 using System.Linq;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -193,8 +194,8 @@ public sealed class RecommendationCardViewModel
     /// <summary>Whether a database line should be shown at all.</summary>
     public bool HasDatabase => Core.HasDatabase;
 
-    /// <summary>The operator-facing advice prose.</summary>
-    public string? AdviceText => Core.AdviceText;
+    /// <summary>The operator-facing advice prose, shown without the markdown backticks that the stored text keeps (#12805).</summary>
+    public string? AdviceText => Core.AdviceText?.Replace("`", "", StringComparison.Ordinal);
 
     /// <summary>Whether there is advice prose to render.</summary>
     public bool HasAdvice => Core.HasAdvice;
@@ -406,6 +407,10 @@ public sealed class RecommendationsViewModel
     public static RecommendationsViewModel Loading() =>
         new(Array.Empty<RecommendationSectionViewModel>(), RecommendationsState.Loading, string.Empty);
 
+    /// <summary>The view-model of a read that failed: a note in the place of the cards, which is no all-clear (#13998).</summary>
+    public static RecommendationsViewModel Failed() =>
+        InsufficientData("The recommendations could not be read, so this is not an all-clear. The application log has the error. Try again.");
+
     /// <summary>
     /// Builds the insufficient-data view-model from the persisted analysis-state marker's message (the default when null or blank),
     /// mirroring Lite's <c>LiteRecommendationsViewModel.InsufficientData</c> with the V19 marker as source.
@@ -435,7 +440,7 @@ public sealed class RecommendationsViewModel
             Array.Empty<RecommendationSectionViewModel>(),
             RecommendationsState.WindowEmpty,
             string.Empty,
-            RecommendationCardCore.WindowEmptyText(message));
+            RecommendationCardCore.WindowEmptyText(message?.TrimEnd()));
 
     /// <summary>
     /// Builds the view-model from the persisted rows and analysis-state markers. Rows arrive pre-sorted and grouping
@@ -692,6 +697,31 @@ public sealed class RecommendationsViewModel
             return status;
         return string.IsNullOrEmpty(status) ? FleetRollup.OfflineNote : status + ". " + FleetRollup.OfflineNote;
     }
+
+    /// <summary>
+    /// #13771: the findings that still describe the server and the time of the analysis the tab shows. A quiet pass newer than the batch ends it, and
+    /// its own time is then the tab's. The time is null when there is neither a finding nor a quiet pass.
+    /// </summary>
+    internal static (List<ViewerFindingRow> Rows, DateTime? AnalyzedUtc) CurrentFindings(
+        IReadOnlyList<ViewerFindingRow> rows, AnalysisStateMarker? state)
+    {
+        var quiet = state?.QuietPassUtc;
+        var current = rows.Where(r => QuietPass.Stands(r.Finding, quiet)).ToList();
+        var batchStands = current.Count > 0
+            && (quiet is null || current.Any(IsOfAPass));
+        return (current, batchStands ? current[0].Finding.AnalysisTime : quiet);
+    }
+
+    /// <summary>Whether a whole analysis pass stored the finding. The detector of repeated statements also stores its own between passes.</summary>
+    private static bool IsOfAPass(ViewerFindingRow row) =>
+        !string.Equals(row.Finding.RootFactKey, SameStatementPileupDetector.RootFactKey, StringComparison.Ordinal);
+
+    /// <summary>The note above the list. Findings that a later pass left standing because it could not judge the server carry that pass's
+    /// message (#13879). With no finding, the list itself shows it. A newer pass on demand stores its findings and leaves the state row.</summary>
+    internal static string? NoteAboveCards(IReadOnlyList<ViewerFindingRow> rows, AnalysisStateMarker? state, string? replicaNote) =>
+        rows.Count > 0 && state is { WindowEmpty: true, Message: { } message } && !rows.Any(r => IsOfAPass(r) && r.Finding.AnalysisTime > state.AnalysisTimeUtc)
+            ? replicaNote is null ? message.TrimEnd() : message.TrimEnd() + " " + replicaNote
+            : replicaNote;
 
     /// <summary>
     /// The tab's status line: when the newest analysis ran, in the display mode with its zone, converted on

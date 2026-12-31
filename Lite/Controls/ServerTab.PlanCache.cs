@@ -40,21 +40,28 @@ public partial class ServerTab : UserControl
     /// Loads the Plan Cache tab over the toolbar's window: the size trend and the uncapped summary totals read concurrently, then
     /// the chart and summary strip render. The uncapped aggregate makes "Total Plans" exact.
     /// </summary>
-    private async System.Threading.Tasks.Task RefreshPlanCacheAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async System.Threading.Tasks.Task<string?> RefreshPlanCacheAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         try
         {
-            var trendTask = Helpers.MethodProfiler.TimeAsync("PlanCache.Trend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetPlanCacheTrendAsync(_serverId, hoursBack, fromDate, toDate))));
-            var summaryTask = Helpers.MethodProfiler.TimeAsync("PlanCache.Summary", () => Task.Run(() => _dataService.GetPlanCacheSummaryAsync(_serverId, hoursBack, fromDate, toDate)));
+            var trendTask = Helpers.MethodProfiler.TimeAsync("PlanCache.Trend", () => ReadOrFailAsync("the plan cache trend", () => Task.Run(() => _dataService.GetPlanCacheTrendAsync(_serverId, hoursBack, fromDate, toDate))));
+            var summaryTask = Helpers.MethodProfiler.TimeAsync("PlanCache.Summary", () => ReadOrFailAsync("the plan cache summary", () => Task.Run(() => _dataService.GetPlanCacheSummaryAsync(_serverId, hoursBack, fromDate, toDate))));
 
             await System.Threading.Tasks.Task.WhenAll(trendTask, summaryTask);
 
-            UpdatePlanCacheChart(trendTask.Result, hoursBack, fromDate, toDate);
-            RenderPlanCacheSummary(summaryTask.Result);
+            if (ReadScope.IsCancelled) return null;
+
+            var (trend, trendFailure) = trendTask.Result;
+            var (summary, summaryFailure) = summaryTask.Result;
+            UpdatePlanCacheChart(trend ?? [], hoursBack, fromDate, toDate);
+            ShowChartsRead(trendFailure, PlanCacheChart);
+            RenderPlanCacheSummary(summary ?? new PlanCacheSummary());
+            if (summaryFailure is not null) PlanCacheRecommendationText.Text = summaryFailure;
+            return JoinFailures(trendFailure, summaryFailure);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshPlanCacheAsync failed: {ex.Message}");
+            return LogReadFailure("the plan cache data", ex);
         }
     }
 
@@ -78,8 +85,13 @@ public partial class ServerTab : UserControl
             (rangeStart, rangeEnd) = GetChartWindow(hoursBack, null, null);
         }
 
+        if (data.Count == 0)
+        {
+            RefreshEmptyChart(PlanCacheChart, "Plan Cache", "");
+            return;
+        }
+
         double globalMax = 0;
-        if (data.Count > 0)
         {
             var ordered = data.OrderBy(d => d.CollectionTime).ToList();
             var times = ordered.Select(d => d.CollectionTime.ToOADate()).ToArray();

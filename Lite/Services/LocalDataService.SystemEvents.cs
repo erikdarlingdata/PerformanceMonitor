@@ -68,7 +68,30 @@ internal static class SystemEventRowFormat
         : "";
 }
 
-/// <summary>One scheduler-monitor utilization sample (Scheduler Issues sub-tab), flagged the way sp_HealthParser flags this section: SQL CPU pinned, other-process CPU high, or memory utilization low.</summary>
+/// <summary>One system_health snapshot row (system_health Entries sub-tab), the web table's columns.</summary>
+public sealed class SystemHealthEntryRow(SystemHealthRecord record)
+{
+    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
+    public DateTime? EventTime => record.EventTime;
+    public long? SqlCpuUtilization => record.SqlCpuUtilization;
+    public long? SystemCpuUtilization => record.SystemCpuUtilization;
+    public long? NonYieldingTasksReported => record.NonYieldingTasksReported;
+    public long? LatchWarnings => record.LatchWarnings;
+    public long? SpinlockBackoffs => record.SpinlockBackoffs;
+    public string? SickSpinlockType => record.SickSpinlockType;
+    public long? BadPagesDetected => record.BadPagesDetected;
+    public long? BadPagesFixed => record.BadPagesFixed;
+    public long? IsAccessViolationOccurred => record.IsAccessViolationOccurred;
+    public long? TotalDumpRequests => record.TotalDumpRequests;
+    public long? PageFaults => record.PageFaults;
+
+    /// <summary>The grid's rows from the charts' oldest-first read, newest first.</summary>
+    public static List<SystemHealthEntryRow> NewestFirst(IEnumerable<SystemHealthRecord> records) =>
+        records.OrderByDescending(r => r.EventTime).Select(r => new SystemHealthEntryRow(r)).ToList();
+}
+
+/// <summary>One row of the Scheduler Issues sub-tab: a scheduler problem event, or a utilization sample with SQL CPU pinned,
+/// other-process CPU high, or memory utilization low.</summary>
 public sealed class SchedulerIssueRow(SchedulerIssueRecord record)
 {
     public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
@@ -80,6 +103,14 @@ public sealed class SchedulerIssueRow(SchedulerIssueRecord record)
     public int? MemoryUtilization => record.MemoryUtilization;
     public long? PageFaults => record.PageFaults;
     public decimal? WorkingSetDeltaMb => record.WorkingSetDeltaMb;
+    public string Problem => record.ProblemLabel;
+    public int? NodeId => record.NodeId;
+    public string? Scheduler => record.Scheduler;
+    public string? ProblemKind => record.Problem;
+    public string? Opcode => record.Opcode;
+    public int? WorkerUtilization => record.WorkerUtilization;
+    public long? UserModeTimeMs => record.UserModeTimeMs;
+    public long? KernelModeTimeMs => record.KernelModeTimeMs;
 }
 
 /// <summary>
@@ -321,16 +352,18 @@ public partial class LocalDataService
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
+        var types = SystemHealthParser.StoredTypes(eventType);
         command.CommandText = @"
 SELECT
     event_xml
-FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL") + @" AS ev
+FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + EventTypeIn(4, types.Length) + " AND event_xml IS NOT NULL") + @" AS ev
 ORDER BY event_time DESC";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startUtc });
         command.Parameters.Add(new DuckDBParameter { Value = endUtc });
-        command.Parameters.Add(new DuckDBParameter { Value = eventType });
+        foreach (var type in types)
+            command.Parameters.Add(new DuckDBParameter { Value = type });
 
         var xmls = new List<string>();
         using var reader = await command.ExecuteReaderAsync();
@@ -340,9 +373,13 @@ ORDER BY event_time DESC";
         return xmls;
     }
 
+    /// <summary>An <c>event_type IN</c> test over <paramref name="count"/> parameters numbered from <paramref name="first"/>.</summary>
+    private static string EventTypeIn(int first, int count) =>
+        "event_type IN (" + string.Join(", ", Enumerable.Range(first, count).Select(i => "$" + i)) + ")";
+
     // ── Scheduler Issues ──
 
-    /// <summary>Significant scheduler-monitor warnings (WARNING status) for the window, newest first.</summary>
+    /// <summary>Scheduler problem events and the utilization samples <see cref="SystemHealthSignificance"/> finds significant, for the window, newest first.</summary>
     public async Task<List<SchedulerIssueRow>> GetSchedulerIssuesAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
     {
         using var _q = TimeQuery("GetSchedulerIssuesAsync", "v_system_health_events scheduler_monitor shred");
@@ -802,15 +839,17 @@ AND   event_xml IS NOT NULL";
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
+        var types = SystemHealthParser.StoredTypes(eventType);
         command.CommandText = @"
 SELECT MAX(collection_time)
 FROM v_system_health_events
 WHERE server_id = $1
-AND   event_type = $2
+AND   " + EventTypeIn(2, types.Length) + @"
 AND   event_xml IS NOT NULL";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = eventType });
+        foreach (var type in types)
+            command.Parameters.Add(new DuckDBParameter { Value = type });
         return await command.ExecuteScalarAsync() is DateTime stamp ? stamp : null;
     }
 
@@ -887,7 +926,7 @@ ORDER BY cl.collection_time";
     /// <summary>
     /// #8146: the ring-buffer-loss runs of the collector that read one read's window (inclusive, naive UTC), summed, with the same window rule as
     /// <see cref="GetTruncatedCollectorRunsInWindowAsync"/> (the loss a run measures is the span BEFORE it ran). The SQL pattern is a pre-filter
-    /// built from the <c>RingBufferLossNote</c> labels, so <c>LossWindow.FromRuns</c> decides every returned row. Null when no run logged lost events.
+    /// built from the note labels, so <c>LossWindow.FromRuns</c> decides every returned row. Null when no run logged lost events or a cut-off ring buffer.
     /// Darling twin: <c>DarlingSystemHealthReader.GetLossRunsInWindowAsync</c>.
     /// </summary>
     public async Task<PerformanceMonitor.Common.RingBufferLossNote.LossWindow?> GetLossRunsInWindowAsync(
@@ -913,7 +952,7 @@ AND   cl.collection_time <= COALESCE(
           AND   a.status = 'SUCCESS'
       ), $4)
 AND   cl.status = 'SUCCESS'
-AND   regexp_matches(cl.error_message, '({PerformanceMonitor.Common.RingBufferLossNote.EvictedLabel}|{PerformanceMonitor.Common.RingBufferLossNote.DroppedLabel}|{PerformanceMonitor.Common.RingBufferLossNote.UnknownLabel})=0*[1-9]')
+AND   regexp_matches(cl.error_message, '({PerformanceMonitor.Common.RingBufferLossNote.EvictedLabel}|{PerformanceMonitor.Common.RingBufferLossNote.DroppedLabel}|{PerformanceMonitor.Common.RingBufferLossNote.UnknownLabel}|{PerformanceMonitor.Common.RingBufferTruncationNote.TruncatedLabel})=0*[1-9]')
 ORDER BY cl.collection_time";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -940,14 +979,16 @@ ORDER BY cl.collection_time";
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
+        var types = SystemHealthParser.StoredTypes(eventType);
         command.CommandText = @"
 SELECT COUNT(*)
-FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL") + @" AS ev";
+FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + EventTypeIn(4, types.Length) + " AND event_xml IS NOT NULL") + @" AS ev";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });
         command.Parameters.Add(new DuckDBParameter { Value = endTime });
-        command.Parameters.Add(new DuckDBParameter { Value = eventType });
+        foreach (var type in types)
+            command.Parameters.Add(new DuckDBParameter { Value = type });
         return Convert.ToInt32(await command.ExecuteScalarAsync());
     }
 
@@ -1153,7 +1194,21 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY database_id ORDER BY collection_time DES
     /// picking its own <paramref name="serverId"/> must not take. A skipped local hour moves forward and a repeated one
     /// reads as its first occurrence (<see cref="ServerClock.ToUtc"/>).
     /// </param>
-    public async Task<List<DefaultTraceEventRow>> GetDefaultTraceEventsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, ServerClock? serverClock = null)
+    public async Task<List<DefaultTraceEventRow>> GetDefaultTraceEventsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, ServerClock? serverClock = null) =>
+        (await ReadDefaultTraceEventsAsync(serverId, hoursBack, fromDate, toDate, databaseNames, asOfUtc, serverClock, newestPerEvent: null)).Rows;
+
+    /// <summary>
+    /// The Default Trace grid's read (#13918): at least the newest <paramref name="newestPerEvent"/> events of every event name,
+    /// and the names whose older events are left out. <see cref="GetDefaultTraceEventsAsync"/> reads the whole range.
+    /// </summary>
+    public Task<DefaultTraceEventPage> GetNewestDefaultTraceEventsAsync(
+        int serverId, int hoursBack, DateTime? fromDate, DateTime? toDate, IReadOnlyList<string>? databaseNames,
+        ServerClock? serverClock = null, int newestPerEvent = DefaultTraceCountText.NewestPerEvent) =>
+        ReadDefaultTraceEventsAsync(serverId, hoursBack, fromDate, toDate, databaseNames, asOfUtc: null, serverClock, newestPerEvent);
+
+    private async Task<DefaultTraceEventPage> ReadDefaultTraceEventsAsync(
+        int serverId, int hoursBack, DateTime? fromDate, DateTime? toDate, IReadOnlyList<string>? databaseNames,
+        DateTime? asOfUtc, ServerClock? serverClock, int? newestPerEvent)
     {
         using var _q = TimeQuery("GetDefaultTraceEventsAsync", "v_default_trace_events significant-set read");
         using var connection = await OpenConnectionAsync();
@@ -1164,7 +1219,7 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY database_id ORDER BY collection_time DES
            pre-filters on the server-local bounds of that window widened by an hour on each side, which is
            enough to cover a daylight-saving change inside the span. Each row is then converted to UTC through
            the same clock and held to the exact window below (#4766). Bind db filter params immediately after
-           the 3 fixed params ($4+). */
+           the 3 fixed params ($4+), then the cut names and times. */
         var clock = serverClock ?? ServerTimeHelper.ActiveServerClock;
         DateTime windowStartUtc;
         DateTime windowEndUtc;
@@ -1182,6 +1237,12 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY database_id ORDER BY collection_time DES
         var startTime = clock.ToServerLocal(windowStartUtc).AddHours(-1);
         var endTime = clock.ToServerLocal(windowEndUtc).AddHours(1);
         var dbClause = BuildDbInClause(databaseNames, "database_name", 4, out var dbValues);
+        var cuts = newestPerEvent is { } newest
+            ? await ReadDefaultTraceCutsAsync(connection, serverId, startTime, clock.ToServerLocal(windowStartUtc), clock.ToServerLocal(windowEndUtc), dbClause, dbValues, newest)
+            : [];
+        var firstCutParameter = 4 + dbValues.Count;
+        var cutClause = string.Concat(cuts.Select((_, i) =>
+            $"\nAND   NOT (event_name IS NOT DISTINCT FROM ${firstCutParameter + (2 * i)} AND event_time < ${firstCutParameter + (2 * i) + 1})"));
 
         /* #5644 W6: DISTINCT drops the stored copies of one event (the Begin and Commit rows of a DDL that an older
            build kept, and an event re-stored by the datetime watermark round trip): a copy repeats every column
@@ -1211,7 +1272,7 @@ SELECT DISTINCT
 FROM v_default_trace_events
 WHERE server_id = $1
 AND   event_time >= $2
-AND   event_time <= $3" + dbClause + @"
+AND   event_time <= $3" + dbClause + cutClause + @"
 ORDER BY event_time DESC";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -1219,6 +1280,11 @@ ORDER BY event_time DESC";
         command.Parameters.Add(new DuckDBParameter { Value = endTime });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        foreach (var cut in cuts)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = cut.EventName });
+            command.Parameters.Add(new DuckDBParameter { Value = cut.CompleteSince });
+        }
 
         var rows = new List<DefaultTraceEventRow>();
         using var reader = await command.ExecuteReaderAsync();
@@ -1254,6 +1320,60 @@ ORDER BY event_time DESC";
                 reader.IsDBNull(13) ? null : reader.GetString(13)));    /* filename */
         }
 
-        return rows;
+        /* A cut at or before the window's start leaves nothing of the window out. */
+        return new DefaultTraceEventPage(rows, cuts
+            .Select(c => new DefaultTraceEventCut(c.EventName, clock.ToUtc(c.CompleteSince), clock.ToUtc(c.First)))
+            .Where(c => c.CompleteSinceUtc > windowStartUtc)
+            .ToList());
+    }
+
+    /// <summary>
+    /// The event names with an older event in the window than their <paramref name="newestPerEvent"/>-th newest one (#13918), with
+    /// both times in server-local time. <paramref name="dbClause"/> numbers its parameters from $4.
+    /// </summary>
+    private static async Task<List<(string EventName, DateTime CompleteSince, DateTime First)>> ReadDefaultTraceCutsAsync(
+        LockedConnection connection, int serverId, DateTime preFilterStart, DateTime windowStart, DateTime windowEnd,
+        string dbClause, List<object> dbValues, int newestPerEvent)
+    {
+        var next = 4 + dbValues.Count;
+        using var command = connection.CreateCommand();
+        command.CommandText = $@"
+SELECT
+    event_name,
+    MIN(event_time) FILTER (WHERE newest_rank = ${next}) AS complete_since,
+    MIN(event_time) FILTER (WHERE event_time > ${next + 1}) AS first_time
+FROM
+(
+    SELECT
+        event_name,
+        event_time,
+        ROW_NUMBER() OVER (PARTITION BY event_name ORDER BY event_time DESC) AS newest_rank
+    FROM v_default_trace_events
+    WHERE server_id = $1
+    AND   event_time >= $2
+    AND   event_time <= $3
+    AND   event_name IS NOT NULL
+    AND   (event_name <> 'ErrorLog' OR severity IS NULL OR severity >= {DefaultTraceEventSignificance.SevereErrorLogMinSeverity}){dbClause}
+) AS ranked
+GROUP BY event_name
+HAVING first_time < complete_since";
+
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = preFilterStart });
+        command.Parameters.Add(new DuckDBParameter { Value = windowEnd });
+        foreach (var db in dbValues)
+            command.Parameters.Add(new DuckDBParameter { Value = db });
+        command.Parameters.Add(new DuckDBParameter { Value = newestPerEvent });
+        command.Parameters.Add(new DuckDBParameter { Value = windowStart });
+
+        var cuts = new List<(string EventName, DateTime CompleteSince, DateTime First)>();
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+            cuts.Add((reader.GetString(0), reader.GetDateTime(1), reader.GetDateTime(2)));
+
+        return cuts;
     }
 }
+
+/// <summary>The Default Trace grid's events, and the kinds of event whose older ones are left out (#13918).</summary>
+public sealed record DefaultTraceEventPage(List<DefaultTraceEventRow> Rows, IReadOnlyList<DefaultTraceEventCut> Cuts);

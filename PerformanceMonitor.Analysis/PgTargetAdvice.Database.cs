@@ -125,26 +125,26 @@ public static partial class PgTargetAdvice
         /* The capacity that would have launched what queries asked for, if the pool was full at its cap: a cap scaled by planned over
            launched. Planned exceeds launched here and launched is above zero, so the scaled figure is always above the cap it scales. */
         long? Scaled(double? cap) => cap is { } c && c > 0 && launched > 0 ? (long)Math.Ceiling(c * planned / launched) : null;
-        var scaleNote = $"The number is the current limit scaled by the {planned.ToString("N0", inv)} workers planned against the {launched.ToString("N0", inv)} launched, and each added worker is another backend that can use work_mem per sort or hash, so check memory first. ";
+        var scaleNote = $"The number for the first command is the current limit scaled by the {planned.ToString("N0", inv)} workers planned against the {launched.ToString("N0", inv)} launched, and each added worker is another backend that can use work_mem per sort or hash, so check memory first. ";
 
         if (mpw is { } parallelCap && mwp is { } processCap && parallelCap >= processCap && Scaled(processCap) is { } wantProcesses)
         {
             remediation.Append($"max_parallel_workers ({parallelCap.ToString("0", inv)}) is not below max_worker_processes ({processCap.ToString("0", inv)}), so the process limit is the one that caps parallelism. ");
+            remediation.Append(scaleNote);
             remediation.Append($"Raise it in step with the demand: ALTER SYSTEM SET max_worker_processes = {wantProcesses.ToString(inv)}; and restart the server (the setting is read at start, so this is an outage), then check it with SHOW max_worker_processes; afterwards. ");
             /* #12134 review: on the defaults both are 8, and max_parallel_workers still caps the pool after a restart that only raised
                max_worker_processes. When the wanted figure is above max_parallel_workers it is raised with it, a reload. */
             if (wantProcesses > (long)parallelCap)
                 remediation.Append($"That alone does not help while max_parallel_workers stays at {parallelCap.ToString("0", inv)}, which still caps the parallel workers, so raise it too: ALTER SYSTEM SET max_parallel_workers = {wantProcesses.ToString(inv)}; SELECT pg_reload_conf(); (a reload, no restart, and it takes effect once the restart has raised max_worker_processes). ");
-            remediation.Append(scaleNote);
         }
         else if (mpw is { } parallelLimit && mwp is { } processLimit && parallelLimit < processLimit && Scaled(parallelLimit) is { } wantParallel)
         {
             var wantProcessesToo = wantParallel + (long)(processLimit - parallelLimit);
             remediation.Append($"max_parallel_workers ({parallelLimit.ToString("0", inv)}) is below max_worker_processes ({processLimit.ToString("0", inv)}), so the parallel limit is the one that caps parallelism. ");
+            remediation.Append(scaleNote);
             remediation.Append($"Raise it in step with the demand: ALTER SYSTEM SET max_parallel_workers = {wantParallel.ToString(inv)}; SELECT pg_reload_conf(); (a reload, no restart). ");
             if (wantProcessesToo > (long)processLimit)
                 remediation.Append($"That passes what max_worker_processes leaves room for once the other background processes keep their slots, so raise it with it: ALTER SYSTEM SET max_worker_processes = {wantProcessesToo.ToString(inv)}; which needs a restart. ");
-            remediation.Append(scaleNote);
         }
         else
         {
@@ -285,22 +285,61 @@ public static partial class PgTargetAdvice
                     ? "temp_file_limit is not in the config snapshot."
                     : limit.Value >= 0
                         ? $"temp_file_limit is already {LogSettingKb(limit.Value)}, but it is a limit per session (each process's temp files, not a total), so one runaway query is stopped at that size and many sessions at the cap can still fill the volume: temp files stay a suspect (temp_bytes in get_pg_database_stats, and log_temp_files shows each one). Also look at WAL (a stuck replication slot or failing archive_command), then table and index growth."
-                        : "temp_file_limit is unlimited (-1), so one runaway query can fill the volume with temp files. ALTER SYSTEM SET temp_file_limit = '50GB'; SELECT pg_reload_conf(); caps each session (size it under the free space; a query over the cap fails with SQLSTATE 53400 instead of filling the disk).";
+                        : "temp_file_limit is unlimited (-1), so one runaway query can fill the volume with temp files. A limit caps each session: size it under the free space first, because a query over the cap fails with SQLSTATE 53400 instead of filling the disk. For example: ALTER SYSTEM SET temp_file_limit = '50GB'; SELECT pg_reload_conf();";
                 return new AdviceBlock(
                     Headline: $"{LogN(events)} disk full error{plural} in the server log over {hours} hours ({seen})",
                     Investigation:
                         $"The server wrote {LogN(events)} error{plural} with {code}: a write failed because the volume had no space left ({seen}). {how} A full volume stops writes, and a full WAL volume stops the server.",
                     Remediation:
-                        "Free space first: find what grew with get_pg_host_stats (the data and WAL volumes' free bytes over time) and get_pg_database_stats, drop or move old WAL, backups and logs, and check for an inactive replication slot holding WAL (get_pg_replication_slots). " + limitLine +
+                        "Free space first: find what grew with get_pg_host_stats (the data and WAL volumes' free bytes over time) and get_pg_database_stats. Safe to delete or move: old server logs, old backups, and archived WAL copies that no backup you keep and no standby still needs. " + PgWalFileText.NeverDelete +
+                        " A checkpoint removes them once nothing keeps them, so remove what does: an unused replication slot (get_pg_replication_slots) or a failing archive_command (get_pg_disk_usage). " + limitLine +
                         " Then watch the volume's free space so the next fill is seen before it is an error.");
             }
             case PgTargetFactKeys.PgLogOutOfMemory:
+            {
+                /* 53200 is a full shared lock table AND a backend that got no memory, and only the message tells them apart (#13464). */
+                var shared = (long)fact.Metadata.GetValueOrDefault(PgTargetScorer.LogSharedMemoryEventsKey);
+                var backend = (long)fact.Metadata.GetValueOrDefault(PgTargetScorer.LogBackendMemoryEventsKey);
+                var untold = Math.Max(0, events - shared - backend);
+                /* The code finds the error in any language, and the split needs the English text. */
+                var matched = untold > 0 && textMatched <= 0 ? $"Matched on the stored {code}." : how;
+                var lockOnly = shared > 0 && shared == events;
+                var memoryOnly = backend > 0 && backend == events;
+                var split = lockOnly
+                    ? "The message is \"out of shared memory\": the shared lock table is full, and no backend was short of memory."
+                    : memoryOnly
+                        ? "The message is \"out of memory\": a backend could not get the memory it asked for."
+                        : (shared == 0 && backend == 0
+                            ? "The stored message is missing or is neither of the two English texts, so it does not show which of two causes it was."
+                            : $"{LogN(shared)} say \"out of shared memory\" (the shared lock table is full) and {LogN(backend)} say \"out of memory\" (a backend could not get the memory it asked for)"
+                                + (untold > 0 ? $", and for {LogN(untold)} the stored message is missing or is neither of the two English texts, so it does not show which." : "."))
+                            + (untold > 0 ? " To tell them apart, read the entry in the server log: a full lock table has a HINT that names max_locks_per_transaction or max_pred_locks_per_transaction, and a lack of memory has a DETAIL about a failed request for a number of bytes." : string.Empty);
+                var locks = Setting(PgTargetScorer.LogSettingMaxLocksPerTransactionKey);
+                var lockSetting = Current("max_locks_per_transaction", PgTargetScorer.LogSettingMaxLocksPerTransactionKey, Plain);
+                var memorySettings = $"Current settings: {Current("work_mem", PgTargetScorer.LogSettingWorkMemKbKey, LogSettingKb)}, {Current("hash_mem_multiplier", PgTargetScorer.LogSettingHashMemMultiplierKey, Plain)}, {Current("maintenance_work_mem", PgTargetScorer.LogSettingMaintenanceWorkMemKbKey, LogSettingKb)}, {Current("max_connections", PgTargetScorer.LogSettingMaxConnectionsKey, Plain)}. Each sort or hash node of each connection can take work_mem (hash nodes work_mem times hash_mem_multiplier), so the worst case is connections times nodes times that.";
+                var settings = lockOnly ? $"Current setting: {lockSetting}." : memoryOnly ? memorySettings : memorySettings + $" For the lock table, {lockSetting}.";
+
+                var lockRemediation =
+                    "Lock fewer objects in one transaction: every table, partition and index it touches takes an entry until it ends, so split a large schema change, dump or restore, and make queries read fewer partitions (get_pg_lock_stats lists the locks). " +
+                    "If the work needs that many, first read the HINT of the error in the server log, because it names the setting to raise. max_locks_per_transaction sizes the shared table for locks on tables, indexes and other objects. " +
+                    "max_pred_locks_per_transaction sizes a separate table for the predicate locks of serializable transactions, so raise that one instead when the HINT names it. " +
+                    "Either is read at start, so restart the server after a change, and on a managed service change it " + ManagedSettings + " instead. For max_locks_per_transaction" +
+                    (locks is > 0 ? $": ALTER SYSTEM SET max_locks_per_transaction = {(locks.Value * 2).ToString("0", CultureInfo.InvariantCulture)};" : ", raise its value.") +
+                    " Raise it on every standby first, then on the primary, because a hot standby with a lower value than the primary stops applying WAL.";
+                const string memoryRemediation =
+                    "Lower work_mem for the sessions that need less (a role-level SET, for example work_mem = '16MB' on that role, which takes effect on the next connection with no restart) and raise it per query only where a spill is measured. Lower hash_mem_multiplier toward 1.0 if hash joins are the users, and keep maintenance_work_mem times autovacuum_max_workers within RAM. Cut the connection count with a pooler, because memory is spent per backend. Then check the OS: with vm.overcommit_memory = 2 the kernel refuses allocations at the commit limit (raise vm.overcommit_ratio or add swap), and with the default 0 or 1 the OOM killer ends a backend instead, which shows as a lifecycle event (get_pg_log_events, family lifecycle).";
                 return new AdviceBlock(
-                    Headline: $"{LogN(events)} out of memory error{plural} in the server log over {hours} hours ({seen})",
+                    Headline: lockOnly
+                        ? $"{LogN(events)} lock table full error{plural} (out of shared memory) in the server log over {hours} hours ({seen})"
+                        : $"{LogN(events)} out of memory error{plural} in the server log over {hours} hours ({seen})",
                     Investigation:
-                        $"The server wrote {LogN(events)} error{plural} with {code}: a backend could not get the memory it asked for ({seen}). {how} Current settings: {Current("work_mem", PgTargetScorer.LogSettingWorkMemKbKey, LogSettingKb)}, {Current("hash_mem_multiplier", PgTargetScorer.LogSettingHashMemMultiplierKey, Plain)}, {Current("maintenance_work_mem", PgTargetScorer.LogSettingMaintenanceWorkMemKbKey, LogSettingKb)}, {Current("max_connections", PgTargetScorer.LogSettingMaxConnectionsKey, Plain)}. Each sort or hash node of each connection can take work_mem (hash nodes work_mem times hash_mem_multiplier), so the worst case is connections times nodes times that.",
-                    Remediation:
-                        "Lower work_mem for the sessions that need less (ALTER ROLE <role> SET work_mem = '16MB'; takes effect on the next connection, no restart) and raise it per query only where a spill is measured. Lower hash_mem_multiplier toward 1.0 if hash joins are the users, and keep maintenance_work_mem times autovacuum_max_workers within RAM. Cut the connection count with a pooler, because memory is spent per backend. Then check the OS: with vm.overcommit_memory = 2 the kernel refuses allocations at the commit limit (raise vm.overcommit_ratio or add swap), and with the default 0 or 1 the OOM killer ends a backend instead, which shows as a lifecycle event (get_pg_log_events, family lifecycle).");
+                        $"The server wrote {LogN(events)} error{plural} with {code} ({seen}). {split} {matched} {settings}",
+                    Remediation: lockOnly
+                        ? lockRemediation + " Less work_mem does not help these."
+                        : memoryOnly
+                            ? memoryRemediation
+                            : "For a full lock table: " + lockRemediation + " For a lack of memory: " + memoryRemediation);
+            }
             case PgTargetFactKeys.PgLogTooManyConnections:
             {
                 var max = Setting(PgTargetScorer.LogSettingMaxConnectionsKey);
@@ -319,7 +358,7 @@ public static partial class PgTargetAdvice
                     ? $"The message text of these {LogN(events)} was not stored or is not English, so whether it is the server-wide slots or a role or database CONNECTION LIMIT cannot be told."
                     : $"{LogN(serverWide)} were the server-wide slots (too many clients, or remaining connection slots reserved), {LogN(scoped)} were a role or database CONNECTION LIMIT (too many connections for role or database)"
                         + (unknown > 0 ? $", and {LogN(unknown)} carry only the SQLSTATE, so which of the two they were cannot be told." : ".");
-                var scopedRemediation = "A role or database limit is not max_connections: read rolconnlimit in pg_roles and datconnlimit in pg_database (-1 is no limit), name the role or database from the log line, and raise that one (ALTER ROLE <role> CONNECTION LIMIT <n>; or ALTER DATABASE <db> CONNECTION LIMIT <n>;, no restart) or find why that role or database holds so many sessions (get_pg_session_states).";
+                var scopedRemediation = "A role or database limit is not max_connections: read rolconnlimit in pg_roles and datconnlimit in pg_database (-1 is no limit), name the role or database from the log line, and raise that one (the CONNECTION LIMIT of the role or of the database, no restart) or find why that role or database holds so many sessions (get_pg_session_states).";
                 var serverWideRemediation =
                     "Put a pooler (PgBouncer in transaction mode, or the driver's pool sized to the database) between the application and the server before raising anything: each backend costs memory and a process, and most applications need far fewer connections than they open. See get_pg_session_states for who holds the slots and whether they are idle or idle in transaction. Raising max_connections is the last lever (ALTER SYSTEM SET max_connections = ...; it needs a restart, and a larger value raises shared memory and lock-table size). Keep superuser_reserved_connections (and reserved_connections on PostgreSQL 16+) so an administrator can still log in during a spike.";
                 var remediation = scoped == events
@@ -343,10 +382,15 @@ public static partial class PgTargetAdvice
             default:
             {
                 var max = fact.Metadata.GetValueOrDefault(PgTargetScorer.LogAuthMaxPerMinuteKey);
+                var withAddress = fact.Metadata.GetValueOrDefault(PgTargetScorer.LogAuthWithAddressKey);
+                var addresses = fact.Metadata.GetValueOrDefault(PgTargetScorer.LogAuthAddressesKey);
+                var sources = withAddress > 0
+                    ? $"{LogN(withAddress)} of these logins carry a client address, from {LogN(addresses)} different address{(addresses == 1 ? "" : "es")}. get_pg_log_summary lists the failed sign-ins by user, database and address."
+                    : "The stored events do not carry the client address, so name the sources from the log itself (add %h to log_line_prefix, or use csvlog or jsonlog, which always hold it) or from the connection family if log_connections is on (get_pg_log_events, family connection).";
                 return new AdviceBlock(
                     Headline: $"{LogN(events)} failed password logins in the server log over {hours} hours, up to {LogN(max)} in one minute ({seen})",
                     Investigation:
-                        $"The server rejected {LogN(events)} login{plural} with {code} ({seen}), and at the worst {LogN(max)} fell inside one minute. The burst bar is {LogN(PgTargetScorer.LogAuthBurstPerMinute)} in any one minute, and it is unmeasured (the issue's number, not read off a fleet). {how} A burst of one user from one place is a misconfigured client (a rotated password, a job with the old one); many users or many sources is a guessing attempt. The stored events do not carry the client address, so name the sources from the log itself (add %h to log_line_prefix, or read the csvlog remote_host column) or from the connection family if log_connections is on (get_pg_log_events, family connection).",
+                        $"The server rejected {LogN(events)} login{plural} with {code} ({seen}), and at the worst {LogN(max)} fell inside one minute. The burst bar is {LogN(PgTargetScorer.LogAuthBurstPerMinute)} in any one minute, and it is unmeasured (the issue's number, not read off a fleet). {how} A burst of one user from one place is a misconfigured client (a rotated password, a job with the old one); many users or many sources is a guessing attempt. {sources}",
                     Remediation:
                         "If one client: fix its credentials, and stop its retry loop (a client that retries a bad password at full speed is also a burst). If it is a guessing attempt: limit the source in pg_hba.conf (a host line per allowed network, with a reject line after it, then SELECT pg_reload_conf();), keep the server off the public internet, and block repeat offenders at the host with a fail2ban-style filter on the 'password authentication failed' line, which bans the address after N failures. Use scram-sha-256, and check that the failing role is not a login that should not exist.");
             }

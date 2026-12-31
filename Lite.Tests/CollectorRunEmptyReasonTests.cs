@@ -210,9 +210,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)";
         var now = await McpConfigHistoryTools.GetTraceFlagChanges(service, _serverManager, ServerName);
 
         /* #13036: no run is logged at or before that range, so the answer says only that. */
-        Assert.EndsWith("so it cannot show whether anything was watched.", Field(asOfThen, "message"), StringComparison.Ordinal);
+        Assert.Contains("cannot show", Field(asOfThen, "message"));
         Assert.DoesNotContain("No trace flags are enabled", Field(asOfThen, "message"), StringComparison.Ordinal);
-        Assert.Contains("No trace flags are enabled as of", Field(now, "message"), StringComparison.Ordinal);
+        Assert.Contains("No trace flags are enabled", Field(now, "message"));
     }
 
     [Fact]

@@ -75,6 +75,9 @@ internal static class DarlingTriageEndpoint
         (PerformanceMonitor.Alerting.PostgresAlertEvaluator.ConnectionSaturationClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.ConnectionSaturationMetric),
         (PerformanceMonitor.Alerting.PostgresAlertEvaluator.IdleInTransactionClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.IdleInTransactionMetric),
         (PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagMetric),
+        (PerformanceMonitor.Alerting.PostgresAlertEvaluator.PatroniNoLeaderClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.PatroniNoLeaderMetric),
+        (PerformanceMonitor.Alerting.PostgresAlertEvaluator.PatroniMemberDownClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.PatroniMemberDownMetric),
+        (PerformanceMonitor.Alerting.PostgresAlertEvaluator.PgBouncerWaitingClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.PgBouncerWaitingMetric),
         (PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowMetric),
         (PerformanceMonitor.Alerting.WaitPileupEvaluator.ClearedTitle, PerformanceMonitor.Alerting.WaitPileupEvaluator.MetricName),
         ("tempdb Space Resolved", "tempdb Space"),
@@ -155,7 +158,7 @@ internal static class DarlingTriageEndpoint
             ["High CPU"] = new[]
             {
                 S("CPU utilization", "get_cpu_utilization", ("hours", "4")),
-                S("Instance CPU (Performance Insights)", "get_pg_cpu_utilization", ("hours", "4")),
+                S("Instance CPU", "get_pg_cpu_utilization", ("hours", "4")),
                 S("Top queries by CPU", "get_top_queries_by_cpu", ("hours", "2"), ("top", "10")),
                 S("Scheduler pressure", "get_cpu_scheduler_pressure"),
             },
@@ -163,7 +166,7 @@ internal static class DarlingTriageEndpoint
                PostgreSQL ones: the Performance Insights samples that hold the ACU, CPU and memory figures, and the query shapes. */
             [AlertFamily.CapacityAtCeilingMetric] = new[]
             {
-                S("Instance CPU, capacity and memory (Performance Insights)", "get_pg_cpu_utilization", ("hours", "4")),
+                S("Instance CPU, capacity and memory", "get_pg_cpu_utilization", ("hours", "4")),
                 S("Top queries", "get_pg_top_queries", ("hours", "2"), ("limit", "10")),
             },
             ["Blocking Detected"] = new[]
@@ -285,12 +288,12 @@ internal static class DarlingTriageEndpoint
             /* The connect edge (V20): collection health tells whether it is one collector or the box. */
             ["Server Unreachable"] = new[]
             {
-                S("Collection health", "get_collection_health"),
+                S("Collection health (now)", "get_collection_health"),
                 S("Server summary", "get_server_summary"),
             },
             ["Server Restored"] = new[]
             {
-                S("Collection health", "get_collection_health"),
+                S("Collection health (now)", "get_collection_health"),
                 S("Server summary", "get_server_summary"),
             },
             /* The store self-alert family (#2768). These fire under the synthetic
@@ -327,7 +330,7 @@ internal static class DarlingTriageEndpoint
                RECORDED, so the history is where the suppressed signal actually is. */
             [DarlingSelfAlertEvaluator.StaleMuteMetric] = new[]
             {
-                F("Mute rules in force", "get_mute_rules", ("enabled_only", "false")),
+                F("Mute rules in force (now)", "get_mute_rules", ("enabled_only", "false")),
                 /* 168 hours because that is StaleMuteAge, and it is also this read's own ceiling. */
                 F("Recent alerts (a muted alert is still recorded here)", "get_alert_history", ("hours", "168"), ("limit", "50")),
             },
@@ -395,12 +398,28 @@ internal static class DarlingTriageEndpoint
                 S("Connections", "get_pg_connections", ("hours", "1"), ("limit", "25")),
                 S("Session states", "get_pg_session_states", ("hours", "1"), ("limit", "25")),
             },
+            ["PgBouncer Clients Waiting"] = new[]
+            {
+                S("PgBouncer", "get_pg_bouncer", ("limit", "20")),
+                S("Connections", "get_pg_connections", ("hours", "1"), ("limit", "25")),
+                S("Session states", "get_pg_session_states", ("hours", "1"), ("limit", "25")),
+            },
             ["PostgreSQL Low Storage"] = new[]
             {
                 S("Database sizes and WAL", "get_pg_disk_usage", ("hours", "24")),
             },
             ["PostgreSQL Replication Lag"] = new[]
             {
+                S("Replication stats", "get_pg_replication_stats", ("hours", "24"), ("limit", "25")),
+            },
+            ["PostgreSQL Cluster No Leader"] = new[]
+            {
+                S("Patroni cluster", "get_pg_patroni", ("limit", "20")),
+                S("Replication stats", "get_pg_replication_stats", ("hours", "24"), ("limit", "25")),
+            },
+            ["PostgreSQL Cluster Member Down"] = new[]
+            {
+                S("Patroni cluster", "get_pg_patroni", ("limit", "20")),
                 S("Replication stats", "get_pg_replication_stats", ("hours", "24"), ("limit", "25")),
             },
             ["PostgreSQL Idle In Transaction"] = new[]
@@ -446,7 +465,7 @@ internal static class DarlingTriageEndpoint
         F("Store size and growth", "get_store_metrics", ("days_back", "30")),
         F("Background jobs (failing first, then closest to their cadence)", "get_store_metrics",
             ("days_back", "30"), ("object_kind", StoreSelfMetrics.BackgroundJobObjectKind), ("limit", "25")),
-        F("Collector cost (what drives store volume)", "get_collector_cost", ("days_back", "7")),
+        F("Collector cost (last 7 days, to now)", "get_collector_cost", ("days_back", "7")),
     };
 
     /// <summary>The fallback for a metric with no mapping — self-alerts, and any metric added after this map.
@@ -455,7 +474,7 @@ internal static class DarlingTriageEndpoint
     internal static readonly IReadOnlyList<TriageSection> DefaultSections = new[]
     {
         S("Server summary", "get_server_summary"),
-        S("Collection health", "get_collection_health"),
+        S("Collection health (now)", "get_collection_health"),
     };
 
     /// <summary>The standing section every triage page ends with, whatever the alert type — what the service
@@ -647,6 +666,25 @@ internal static class DarlingTriageEndpoint
         return (anchor, readEnd.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
     }
 
+    /// <summary>The reads that answer with the ONE newest snapshot at or before <c>as_of</c>. An end past the firing would
+    /// show the state after it, so triage and the notebook send these the firing's own time (<see cref="AlertAsOf"/>).</summary>
+    internal static readonly IReadOnlySet<string> SnapshotReads =
+        new HashSet<string>(StringComparer.Ordinal)
+        {
+            "get_pg_patroni", "get_cpu_scheduler_pressure", "get_database_sizes", "get_file_io_stats", "get_running_jobs", "get_pvs_stats",
+            "get_server_summary", "get_ag_health", "get_pg_deadlock_detail",
+        };
+
+    /// <summary>PURE: the <c>as_of</c> of a <see cref="SnapshotReads"/> read. The link's time is cut to the second, so one
+    /// second more keeps a snapshot stored in that second. Within a minute of now it is omitted, as in <see cref="ResolveAnchor"/>.</summary>
+    internal static string? AlertAsOf(DateTime anchorUtc, DateTime nowUtc)
+    {
+        var end = anchorUtc + TimeSpan.FromSeconds(1);
+        return end >= nowUtc - TimeSpan.FromMinutes(1)
+            ? null
+            : end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+    }
+
     /// <summary>#5506 part 3: the admission route name of <c>/api/triage</c>.</summary>
     internal const string TriageRoute = "triage";
 
@@ -664,6 +702,7 @@ internal static class DarlingTriageEndpoint
             var dedup = Query(context, "dedup");
             var now = DateTime.UtcNow;
             var (anchor, asOf) = ResolveAnchor(Query(context, "at"), now);
+            var alertAsOf = AlertAsOf(anchor, now);
 
             /* #5506 part 3: the page runs several section reads around its anchor; admitted and recorded as one read of its
                own, so the long-read table learns it. */
@@ -842,7 +881,8 @@ internal static class DarlingTriageEndpoint
 
             foreach (var section in SectionsFor(metric, sectionEngine).Where(s => s.FleetLevel || !leaveOutServerSections))
             {
-                sections.Add(await RunSectionAsync(section, dispatch, context, postgres, analysis, sectionServer, asOf, logger));
+                var sectionAsOf = SnapshotReads.Contains(section.Read) ? alertAsOf : asOf;
+                sections.Add(await RunSectionAsync(section, dispatch, context, postgres, analysis, sectionServer, sectionAsOf, logger));
             }
 
             /* The standing per-server collection log rides along on every per-server page. It is SKIPPED for a
@@ -1004,6 +1044,8 @@ internal static class DarlingTriageEndpoint
         ["server_name"] = row.ServerName,
         ["metric_name"] = row.MetricName,
         ["current_value"] = row.CurrentValue,
+        ["current_value_text"] = AlertContextSerializer.FormatHistoryValue(row.MetricName, row.CurrentValue, row.ContextJson),
+        ["threshold_value_text"] = AlertContextSerializer.FormatHistoryValue(row.MetricName, row.ThresholdValue, row.ContextJson),
         ["threshold_value"] = row.ThresholdValue,
         /* The flag get_alert_history carries: a row whose alert reports a state, not a measurement, so its stored 0 is not a reading
            and the alert card shows the dash Alert History shows for it. */

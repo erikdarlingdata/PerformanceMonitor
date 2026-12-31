@@ -29,11 +29,11 @@ public class DatabaseFileGrowthInfo
     /// does not lag autogrowth — which tempdb, the motivating case, is guaranteed to do.</summary>
     public double TotalSizeMb { get; set; }
 
-    /// <summary>Growth over the lookback window: current minus the oldest sample in it. Zero when the window
-    /// holds only one sample, which reads as "no rise observed" rather than as a rise of the whole file.</summary>
+    /// <summary>Growth since the earlier sample nearest to one lookback before the newest. Zero when there is
+    /// no earlier sample, which reads as "no rise observed" rather than as a rise of the whole file.</summary>
     public double GrowthMb { get; set; }
 
-    /// <summary>How wide the window actually was, so a rise can be reported as a rate rather than a bare number
+    /// <summary>The minutes between those two samples, so a rise can be reported as a rate rather than a bare number
     /// and a short window cannot masquerade as a slow one.</summary>
     public double GrowthWindowMinutes { get; set; }
 
@@ -63,7 +63,7 @@ public class DatabaseFileGrowthInfo
 
     /// <summary>Growth per hour over the MEASURED span, for a message that distinguishes "80 GB in an hour" from
     /// "80 GB since Tuesday". Display only: the rise gate holds <see cref="GrowthMb"/> to the threshold scaled
-    /// to the CONFIGURED window (<see cref="AlertContextBuilders.FileGrowthRiseBarMb"/>), because this figure
+    /// to at least the CONFIGURED window (<see cref="FileGrowthWindow.BarMinutes"/>), because this figure
     /// extrapolates — one autogrowth inside a five-minute span reads as twelve an hour (#3539 A8c).</summary>
     public double GrowthMbPerHour =>
         GrowthWindowMinutes > 0 ? GrowthMb / (GrowthWindowMinutes / 60.0) : 0;

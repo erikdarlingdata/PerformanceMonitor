@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -19,7 +20,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>One incident-count-per-minute bucket for the Blocking Trends charts (mirror of Lite's
 /// <c>TrendPoint</c>); shared by the blocking-incident and deadlock trend charts, which spike-plot it.</summary>
-/// <remarks>#5244: <c>Source</c> is the arm that answered, "blocked-process-report" or "DMV snapshot" (the blocking trend only; the deadlock trend leaves it null).</remarks>
+/// <remarks>#5244: <c>Source</c> names what the point counts, a tag of <see cref="BlockingWaits"/> (the blocking trend only; the deadlock trend leaves it null).</remarks>
 public sealed record BlockingTrendPoint(DateTime Time, int Count, string? Source = null);
 
 /// <summary>One LCK% wait's per-second rate at a collection (mirror of Lite's <c>LockWaitTrendPoint</c>).
@@ -28,51 +29,62 @@ public sealed record BlockingTrendPoint(DateTime Time, int Count, string? Source
 /// </summary>
 public sealed record LockWaitTrendPoint(DateTime CollectionTime, string WaitType, double WaitTimeMsPerSecond);
 
-/// <summary>One wait type's total waiting-task duration at a collection (mirror of Lite's <c>WaitingTaskTrendPoint</c>).
+/// <summary>One wait type's waiting-task duration in one collection, averaged over the collections that ran in the bucket
+/// (mirror of Lite's <c>WaitingTaskTrendPoint</c>).
 /// <para>#4349: bucketed like <see cref="LockWaitTrendPoint"/>, see <see cref="ViewerDataService.GetWaitingTaskTrendAsync"/>.</para>
 /// </summary>
 public sealed record WaitingTaskTrendPoint(DateTime CollectionTime, string WaitType, long TotalWaitMs);
 
-/// <summary>One database's blocked-session count at a collection (mirror of Lite's <c>BlockedSessionTrendPoint</c>).
+/// <summary>One database's blocked sessions in one collection, averaged over the collections that ran in the bucket, so it can be a
+/// fraction (mirror of Lite's <c>BlockedSessionTrendPoint</c>).
 /// <para>#4349: bucketed like <see cref="LockWaitTrendPoint"/>, see <see cref="ViewerDataService.GetBlockedSessionTrendAsync"/>.</para>
 /// </summary>
-public sealed record BlockedSessionTrendPoint(DateTime CollectionTime, string DatabaseName, int BlockedCount);
+public sealed record BlockedSessionTrendPoint(DateTime CollectionTime, string DatabaseName, double BlockedCount);
 
 /// <summary>
 /// The Blocking tab's trend reads, ported from Lite's <c>LocalDataService</c> (<c>.Blocking.cs</c>, <c>.WaitingTasks.cs</c>).
-/// COUNT(*) is bigint in Postgres and SUM of a bigint is numeric, so the waiting-task total is CAST back to bigint.
+/// COUNT(*) is bigint in Postgres and SUM of a bigint is numeric, so a sum is CAST back to bigint.
 /// The waiting-task reads hit the base <c>waiting_tasks</c> table because the store has no <c>v_waiting_tasks</c> view.
 /// </summary>
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Blocking incidents per minute. XE blocked-process reports are primary, and the DMV snapshot is appended only when the filtered
-    /// XE arm is empty, so nothing double-counts. Both arms and <see cref="BlockedProcessReportsInWindowSql"/> carry
+    /// Blocking incidents per minute. XE blocked-process reports are primary. DMV snapshot rows count only for a scope
+    /// (<see cref="SnapshotSessionScope"/>) with no row in the filtered XE arm (#13667), so nothing double-counts. Both arms and <see cref="BlockedProcessReportsInWindowSql"/> carry
     /// <see cref="BlockingWaits.NotSelfWaitSql"/> (#6645, #6705, #6690): a parallel query waiting on itself is not blocking.
     /// $1 server_id, $2/$3 window (naive UTC), $4 database filter, $5 <see cref="EventWindowFloor"/> of $2 to skip chunks (#4229).
     /// </summary>
     public const string BlockingTrendSql = $"""
         WITH bpr AS (
-            SELECT DATE_TRUNC('minute', event_time) AS bucket, COUNT(*) AS incident_count, 'blocked-process-report' AS source
+            SELECT DATE_TRUNC('minute', event_time) AS bucket, {SnapshotSessionScope.OfRowUnqualified} AS session_scope, COUNT(*) AS incident_count, '{BlockingWaits.ReportSource}' AS source
             FROM v_blocked_process_reports
             WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
             AND   collection_time >= $5
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
-            GROUP BY DATE_TRUNC('minute', event_time)
+            GROUP BY 1, 2
         ),
         dmv AS (
-            SELECT DATE_TRUNC('minute', event_time) AS bucket, COUNT(*) AS incident_count, 'DMV snapshot' AS source
+            SELECT DATE_TRUNC('minute', event_time) AS bucket, {SnapshotSessionScope.OfRowUnqualified} AS session_scope, COUNT(*) AS incident_count, '{BlockingWaits.SnapshotSource}' AS source
             FROM v_dmv_blocking_snapshots
             WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
             AND   collection_time >= $5
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
-            GROUP BY DATE_TRUNC('minute', event_time)
+            AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {SnapshotSessionScope.IsPerDatabaseServer})
+            GROUP BY 1, 2
         )
-        SELECT bucket, incident_count, source FROM bpr
-        UNION ALL
-        SELECT bucket, incident_count, source FROM dmv WHERE NOT EXISTS (SELECT 1 FROM bpr)
+        SELECT
+            bucket,
+            CAST(SUM(incident_count) AS bigint) AS incident_count,
+            {BlockingWaits.CombinedSourceSql} AS source
+        FROM (
+            SELECT bucket, incident_count, source FROM bpr
+            UNION ALL
+            SELECT bucket, incident_count, source FROM dmv
+            WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
+        ) AS arms
+        GROUP BY bucket
         ORDER BY bucket
         """;
 
@@ -147,66 +159,6 @@ public sealed partial class ViewerDataService
         GROUP BY wait_type, 2
         HAVING COUNT(rated_seconds) > 0
         ORDER BY wait_type, 2
-        """;
-
-    /// <summary>
-    /// Waiting-task total duration per bucket and wait type (#4349). A snapshot has no interval, so every row counts and a bucket is
-    /// the SUM. Grouped on <c>rtrim(wait_type)</c> because rows stored before #4884 keep a trailing space.
-    /// $1 server_id, $2/$3 window (naive UTC), $4 bucket minutes.
-    /// </summary>
-    public const string WaitingTaskTrendSql = $$"""
-        SELECT
-            rtrim(wait_type) AS wait_type,
-            GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
-            CAST(SUM(wait_duration_ms) AS bigint) AS total_wait_ms,
-            MIN(collection_time) AS first_collection_time,
-            COUNT(*) AS collection_count
-        FROM waiting_tasks
-        WHERE server_id = $1
-        AND   collection_time > $2
-        AND   collection_time <= $3
-        AND   wait_type IS NOT NULL
-        GROUP BY
-            rtrim(wait_type), 2
-        ORDER BY
-            rtrim(wait_type), 2
-        """;
-
-    /// <summary>
-    /// Blocked-session count per bucket and database (#4349), counting DISTINCT sessions blocked by ANOTHER session (a parallel
-    /// query's threads wait on their own session, #7577). It is a gauge, so a bucket is the rounded AVERAGE of the per-collection
-    /// counts (#4234), never their SUM. $1 server_id, $2/$3 window (naive UTC), $4 database filter, $5 bucket minutes.
-    /// </summary>
-    public const string BlockedSessionTrendSql = $$"""
-        WITH per_collection AS
-        (
-            SELECT
-                collection_time,
-                database_name,
-                COUNT(DISTINCT session_id) AS blocked_count
-            FROM waiting_tasks
-            WHERE server_id = $1
-            AND   blocking_session_id > 0
-            AND   blocking_session_id <> session_id
-            AND   collection_time > $2
-            AND   collection_time <= $3
-            AND   ($4::text[] IS NULL OR database_name = ANY($4))
-            AND   database_name IS NOT NULL
-            GROUP BY
-                collection_time,
-                database_name
-        )
-        SELECT
-            database_name,
-            GREATEST(date_bin(CAST($5 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
-            CAST(ROUND(AVG(blocked_count)) AS bigint) AS blocked_count,
-            MIN(collection_time) AS first_collection_time,
-            COUNT(*) AS collection_count
-        FROM per_collection
-        GROUP BY
-            database_name, 2
-        ORDER BY
-            database_name, 2
         """;
 
     /// <summary>Blocking-incident-per-minute buckets for one server over the window (Blocking Trends).</summary>
@@ -334,7 +286,8 @@ public sealed partial class ViewerDataService
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
 
     /// <summary>
-    /// Waiting-task total duration by wait type for one server over the window (Current Waits).
+    /// Waiting-task duration by wait type for one server over the window (Current Waits), read with the service's own statement
+    /// (<see cref="WaitingTaskTrendStatements.TrendSql"/>, #13852): the average per collection, idle waits left out.
     /// <para>#4349: bucketed like <see cref="GetLockWaitTrendAsync"/>, see its remarks.</para>
     /// </summary>
     public async Task<List<WaitingTaskTrendPoint>> GetWaitingTaskTrendAsync(
@@ -343,7 +296,7 @@ public sealed partial class ViewerDataService
         var windowMinutes = Math.Max(1, (int)Math.Ceiling((endUtc - startUtc).TotalMinutes));
         var bucketMinutes = TrendBuckets.AutoMinutes(windowMinutes, 1, TrendBudget.Chart.AutoPoints);
 
-        await using var command = _dataSource.CreateCommand(WaitingTaskTrendSql);
+        await using var command = _dataSource.CreateCommand(WaitingTaskTrendStatements.TrendSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime>
@@ -355,27 +308,24 @@ public sealed partial class ViewerDataService
             TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified),
         });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = bucketMinutes });
+        command.Parameters.Add(WaitingTaskTrendStatements.IgnoredWaitTypesParameter());
 
-        var rows = new List<(string WaitType, DateTime BucketStart, DateTime FirstCollectionTime, long TotalWaitMs)>();
-        var everyBucketSingleton = true;
+        var rows = new List<(string WaitType, DateTime BucketStart, DateTime FirstCollectionTime, long CollectionCount, long TotalWaitMs)>();
 
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
-            if (reader.GetInt64(4) != 1)
-            {
-                everyBucketSingleton = false;
-            }
-
             rows.Add((
-                reader.IsDBNull(0) ? "" : reader.GetString(0),
-                reader.GetDateTime(1),
-                reader.GetDateTime(3),
+                reader.GetString(1),
+                reader.GetDateTime(0),
+                reader.GetDateTime(5),
+                reader.GetInt64(4),
                 reader.IsDBNull(2) ? 0 : reader.GetInt64(2)));
         }
 
+        var everyBucketSingleton = TrendBuckets.OneCollectionPerBucket(rows.Select(r => (r.BucketStart, r.FirstCollectionTime, r.CollectionCount)));
         var items = new List<WaitingTaskTrendPoint>();
-        foreach (var row in rows)
+        foreach (var row in rows.OrderBy(r => r.WaitType, StringComparer.Ordinal).ThenBy(r => r.BucketStart))
         {
             items.Add(new WaitingTaskTrendPoint(
                 everyBucketSingleton ? row.FirstCollectionTime : row.BucketStart,
@@ -387,7 +337,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Blocked-session count by database for one server over the window (Current Waits).
+    /// Blocked sessions by database for one server over the window (Current Waits), read with the service's own statement
+    /// (<see cref="BlockedSessionTrendStatements.TrendSql"/>, #13858): the average per collection.
     /// <para>#4349: bucketed like <see cref="GetLockWaitTrendAsync"/> (per database series), see its remarks.</para>
     /// </summary>
     public async Task<List<BlockedSessionTrendPoint>> GetBlockedSessionTrendAsync(
@@ -396,7 +347,7 @@ public sealed partial class ViewerDataService
         var windowMinutes = Math.Max(1, (int)Math.Ceiling((endUtc - startUtc).TotalMinutes));
         var bucketMinutes = TrendBuckets.AutoMinutes(windowMinutes, 1, TrendBudget.Chart.AutoPoints);
 
-        await using var command = _dataSource.CreateCommand(BlockedSessionTrendSql);
+        await using var command = _dataSource.CreateCommand(BlockedSessionTrendStatements.TrendSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime>
@@ -410,30 +361,27 @@ public sealed partial class ViewerDataService
         command.Parameters.Add(DatabaseFilterParameter(databaseNames));
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = bucketMinutes });
 
-        var rows = new List<(string DatabaseName, DateTime BucketStart, DateTime FirstCollectionTime, int BlockedCount)>();
-        var everyBucketSingleton = true;
+        var rows = new List<(string? DatabaseName, DateTime BucketStart, DateTime FirstCollectionTime, long CollectionCount, double BlockedCount)>();
 
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
-            if (reader.GetInt64(4) != 1)
-            {
-                everyBucketSingleton = false;
-            }
-
             rows.Add((
-                reader.IsDBNull(0) ? "" : reader.GetString(0),
-                reader.GetDateTime(1),
-                reader.GetDateTime(3),
-                reader.IsDBNull(2) ? 0 : (int)reader.GetInt64(2)));
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.GetDateTime(0),
+                reader.GetDateTime(5),
+                reader.GetInt64(4),
+                reader.GetDouble(2)));
         }
 
+        var everyBucketSingleton = TrendBuckets.OneCollectionPerBucket(rows.Select(r => (r.BucketStart, r.FirstCollectionTime, r.CollectionCount)));
         var items = new List<BlockedSessionTrendPoint>();
-        foreach (var row in rows)
+        /* By database, the sessions without a name last. */
+        foreach (var row in rows.OrderBy(r => r.DatabaseName is null).ThenBy(r => r.DatabaseName, StringComparer.Ordinal).ThenBy(r => r.BucketStart))
         {
             items.Add(new BlockedSessionTrendPoint(
                 everyBucketSingleton ? row.FirstCollectionTime : row.BucketStart,
-                row.DatabaseName,
+                row.DatabaseName ?? BlockedSessionDatabase.Unknown,
                 row.BlockedCount));
         }
 

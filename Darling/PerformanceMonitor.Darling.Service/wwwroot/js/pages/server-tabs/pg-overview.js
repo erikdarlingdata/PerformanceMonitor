@@ -14,12 +14,13 @@ import { renderPanel } from "../../panels.js";
  * horizon tiles on the PostgreSQL Overview are the cases: the worst database and the winning holder are the latest reading,
  * and the window peaks and win shares sit in the grids beside the same tiles on the Vacuum tab.
  */
-export function momentStat(title, read, params, stats, subtitle, span = 1, emptyText) {
-  return renderPanel({ title, subtitle, read, params, viz: "stat", stats, span, emptyText, windowNote: false });
+export function momentStat(title, read, params, stats, subtitle, span = 1, emptyText, noRowsFrom = null) {
+  return renderPanel({ title, subtitle, read, params, viz: "stat", stats, span, emptyText, noRowsFrom, windowNote: false });
 }
 
 /* Stays local: the PostgreSQL CPU read draws one series, where the catalog entry for the SQL Server read draws three. */
-export const PG_CPU_SERIES = [{ key: "cpu_percent", label: "CPU %" }];
+/* Only an Azure or Cloud SQL server has memory as a percent. The panel leaves the line out where no point has it. */
+export const PG_CPU_SERIES = [{ key: "cpu_percent", label: "CPU %" }, { key: "memory_percent", label: "Memory %" }];
 
 /* #12100: the host of a self-hosted server, read through the optional system_stats extension. The tiles are the newest snapshot (latest.*), the
    chart is the thinned series of the window. A figure the host does not report is null and draws as a dash, never zero: load is null on Windows and
@@ -35,8 +36,6 @@ export const PG_HOST_STATS = [
   { key: "latest.load.load_per_cpu", label: "Load per CPU", format: "num2" },
   { key: "latest.data_dir.free_bytes", label: "Data directory free", format: "bytes", hint: "Free space on the mount that holds data_directory." },
   { key: "latest.data_dir.free_percent", label: "Data directory free %", format: "pct" },
-  { key: "latest.data_dir.mount", label: "Data directory mount", format: "text", small: true, hideWhenEmpty: true },
-  { key: "latest.collected_at", label: "Measured", format: "time", small: true },
 ];
 
 export const PG_HOST_SERIES = [
@@ -65,7 +64,7 @@ export const PG_EXTENSION_CENSUS_COLUMNS = [
 ];
 
 export const PG_EXTENSION_COLUMNS = [
-  { key: "state", label: "State" },
+  { key: "state", label: "State", cellClass: (r) => (r.state === "outdated" ? "sev-Warning" : null) },
   { key: "extension_name", label: "Extension" },
   { key: "database_name", label: "Database" },
   { key: "installed_version", label: "Installed" },

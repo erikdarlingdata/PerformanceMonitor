@@ -42,6 +42,12 @@ public interface IDataGridFilterManager
 
     /// <summary>The grid has at least one active filter.</summary>
     bool AnyFilterActive { get; }
+
+    /// <summary>Every row the grid was last given, before any filter; null before the first load.</summary>
+    System.Collections.ICollection? AllRows { get; }
+
+    /// <summary>#13846: takes every row out of the grid and keeps its filters.</summary>
+    void EmptyRows();
 }
 
 /// <summary>
@@ -66,6 +72,10 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
     /// <summary>Every row the grid was last given through <see cref="UpdateData"/>, before any filter; null before the first load.</summary>
     public IReadOnlyList<T>? UnfilteredRows => _unfilteredData;
 
+    System.Collections.ICollection? IDataGridFilterManager.AllRows => _unfilteredData;
+
+    public void EmptyRows() => UpdateData([]);
+
     /// <summary>Whether an active filter is set on the named column.</summary>
     public bool HasActiveFilterOn(string columnName) => _filters.TryGetValue(columnName, out var filter) && filter.IsActive;
 
@@ -87,11 +97,11 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
         if (!HasActiveFilters())
         {
             ShowFilteredOutState(false);
-            SetItemsSourcePreservingSort(newData);
+            SetItemsSourcePreservingSort(newData, fromRead: true);
             return;
         }
 
-        ApplyFilters();
+        ApplyFilters(fromRead: true);
     }
 
     /// <summary>
@@ -194,6 +204,9 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
         var known = KnownColumns();
         foreach (var filter in stored)
         {
+            /* A Server column can be bound to ServerLabel, and a filter stored by 3.16.0 or earlier names it ServerName. */
+            if (filter.ColumnName == "ServerName" && !known.Contains("ServerName") && known.Contains("ServerLabel"))
+                filter.ColumnName = "ServerLabel";
             if (known.Contains(filter.ColumnName) && !_filters.ContainsKey(filter.ColumnName))
                 _filters[filter.ColumnName] = filter;
         }
@@ -223,7 +236,7 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
         {
             if (column is DataGridBoundColumn { Binding: Binding binding } && !string.IsNullOrEmpty(binding.Path?.Path))
                 known.Add(binding.Path.Path);
-            if (column.Header is StackPanel panel && panel.Children.OfType<Button>().FirstOrDefault()?.Tag is string tag)
+            if (column.Header is Panel panel && panel.Children.OfType<Button>().FirstOrDefault()?.Tag is string tag)
                 known.Add(tag);
         }
         return known;
@@ -259,14 +272,14 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
         return _filters.Count > 0 && _filters.Values.Any(f => f.IsActive);
     }
 
-    private void ApplyFilters()
+    private void ApplyFilters(bool fromRead = false)
     {
         if (_unfilteredData == null) return;
 
         if (!HasActiveFilters())
         {
+            SetItemsSourcePreservingSort(_unfilteredData, fromRead);
             ShowFilteredOutState(false);
-            SetItemsSourcePreservingSort(_unfilteredData);
             return;
         }
 
@@ -280,8 +293,9 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
             return true;
         }).ToList();
 
+        /* After the rows, because a grid that still waits for its read gets no such text. */
+        SetItemsSourcePreservingSort(filteredData, fromRead);
         ShowFilteredOutState(_unfilteredData.Count > 0 && filteredData.Count == 0);
-        SetItemsSourcePreservingSort(filteredData);
     }
 
     /// <summary>The property each bound column shows, by its binding path, read once per path.</summary>
@@ -347,7 +361,7 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
     private static System.Reflection.MethodInfo? MultiSelectorMethod(string name) =>
         typeof(System.Windows.Controls.Primitives.MultiSelector).GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
 
-    private void SetItemsSourcePreservingSort(System.Collections.IEnumerable? newSource)
+    private void SetItemsSourcePreservingSort(System.Collections.IEnumerable? newSource, bool fromRead = false)
     {
         var savedSorts = DataGridSort.Save(_dataGrid);
         var selectedKey = _dataGrid.SelectedItem is T selected ? RowKey(selected) : null;
@@ -366,7 +380,7 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
             }
         }
 
-        _dataGrid.ItemsSource = newSource;
+        EmptyState.SetRows(_dataGrid, newSource, fromRead);
 
         /* Every selected row survives the swap as the new row that shows the same values (#10089), the old current row staying the
            grid's SelectedItem. A single-row selection keeps the first match only. */
@@ -426,7 +440,7 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
     {
         foreach (var column in _dataGrid.Columns)
         {
-            if (column.Header is StackPanel headerPanel)
+            if (column.Header is Panel headerPanel)
             {
                 var filterButton = headerPanel.Children.OfType<Button>().FirstOrDefault();
                 if (filterButton != null && filterButton.Tag is string columnName)

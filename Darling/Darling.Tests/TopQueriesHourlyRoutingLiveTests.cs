@@ -63,10 +63,7 @@ public sealed class TopQueriesHourlyRoutingLiveTests
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
 
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
@@ -202,10 +199,7 @@ public sealed class TopQueriesHourlyRoutingLiveTests
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
 
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
@@ -302,10 +296,7 @@ public sealed class TopQueriesHourlyRoutingLiveTests
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
 
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
@@ -391,10 +382,7 @@ public sealed class TopQueriesHourlyRoutingLiveTests
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
 
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
@@ -465,10 +453,7 @@ public sealed class TopQueriesHourlyRoutingLiveTests
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
 
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
@@ -560,10 +545,7 @@ public sealed class TopQueriesHourlyRoutingLiveTests
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
 
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
@@ -685,10 +667,7 @@ VALUES ($1,$2,$3,$4,'Enterprise Edition (64-bit)','15.0.4322.2','RTM',3,4,16,655
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
 
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
@@ -729,6 +708,163 @@ VALUES ($1,$2,$3,$4,'Enterprise Edition (64-bit)','15.0.4322.2','RTM',3,4,16,655
                 Assert.Equal(0L, schedulers);
             });
         }
+    }
+
+    /// <summary>
+    /// #13308: both top reads over windows the hourly rollup serves, whose raw rows are gone. A window with no bucket is quiet only when the collector's
+    /// runs stored nothing in it. Rows that are not in the rollup, and hours nobody watched, are not an all-clear.
+    /// </summary>
+    [Fact]
+    public async Task AnEmptyWindowOfTheRollup_SaysWhetherItWasQuiet()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live hourly routing test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
+        Assert.SkipWhen(!timescaleEnabled, "The live hourly routing test needs TimescaleDB.");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
+
+        /* Inside the run history the store keeps, so a range without a run is known to have none. */
+        var day = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-20), DateTimeKind.Unspecified);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, day.AddDays(-30));
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+
+        /* The rollups hold 01:00, 05:00 and 10:00 and are built to 11:00. */
+        foreach (var hour in new[] { 1, 5, 10 })
+        {
+            await PlantAsync(connection, ct, day.AddHours(hour), "0xTOPQ1", "usp_HostA", 500_000L, 400_000L, 10L, 3600);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle,
+                      delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+                  VALUES ($1, $2, $3, $4, $5, 'dbo', 'usp_HostA', '0xA', 500000, 400000, 10, 3600)",
+                CollectionIdGenerator.Next(), day.AddHours(hour), ServerId, ServerName, Db);
+        }
+
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, day, day.AddHours(11), ct);
+        await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, day, day.AddHours(11), ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_stats WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.procedure_stats WHERE server_id = $1", ServerId);
+
+        /* cpu_utilization runs all day, so the server is never offline. */
+        await RunsAsync("cpu_utilization", 0, 24, "SUCCESS", 1);
+        foreach (var collector in new[] { "query_stats", "procedure_stats" })
+        {
+            await RunsAsync(collector, 0, 8, "SUCCESS", 0);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"UPDATE collection_log SET rows_collected = 40 WHERE server_id = $1 AND collector_name = $2
+                  AND extract(minute FROM collection_time) > 0 AND extract(hour FROM collection_time) IN (1, 3, 5)", ServerId, collector);
+            await RunsAsync(collector, 12, 13, "SUCCESS", 40);
+            await RunsAsync(collector, 14, 15, "ERROR", 0);
+        }
+
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        foreach (var read in new[] { "queries", "procedures" })
+        {
+            var ranked = await AskAsync(read, 2, 1);
+            Assert.True(ranked.TryGetProperty("tier_used", out var tier) && tier.GetString() == "hourly", ranked.ToString());
+
+            await SaysAsync(read, "quiet", 3, 1, "empty", "all_clear");
+            await SaysAsync(read, "stopped partway", 9, 3, "empty", "partly_watched");
+            await SaysAsync(read, "no run", 10, 1, "unavailable", "not_watched");
+            await SaysAsync(read, "failed runs", 15, 1, "unavailable", "every_run_failed");
+            await SaysAsync(read, "another database", 2, 1, "empty", "all_clear", database: "OtherDb");
+            await SaysAsync(read, "rows the rollup lacks", 4, 1, "unavailable", "not_held");
+            await SaysAsync(read, "rows the rollup lacks, tag", 4, 1, "unavailable", "not_held", tag: "untagged");
+            await SaysAsync(read, "rows the rollup lacks, tag, stopped partway", 16, 4, "unavailable", "not_held", tag: "untagged");
+            await SaysAsync(read, "rows of a partial first hour", 6.5, 1, "unavailable", "not_held", names: day.AddHours(6));
+            await SaysAsync(read, "not rolled up yet", 13, 1, "unavailable", "not_held", names: day.AddHours(11));
+        }
+
+        async Task RunsAsync(string collector, int fromHour, int toHour, string status, int rows) =>
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
+                  SELECT row_number() OVER () + (SELECT COALESCE(MAX(log_id), 0) FROM collection_log), $1, $2, $3, t, 10, $6, NULL, $7
+                  FROM generate_series($4::timestamp, $5::timestamp, interval '5 minutes') AS t",
+                ServerId, ServerName, collector, day.AddHours(fromHour), day.AddHours(toHour), status, rows);
+
+        async Task<System.Text.Json.JsonElement> AskAsync(string read, double endHour, int hours, string? database = null, string? tag = null)
+        {
+            var asOf = DateTime.SpecifyKind(day.AddHours(endHour), DateTimeKind.Utc).ToString("o");
+            return System.Text.Json.JsonDocument.Parse(read == "queries"
+                ? await DarlingMcpDataTools.GetTopQueriesByCpu(source, ServerName, hours, 10, database_name: database, tag: tag, as_of: asOf, cancellationToken: ct)
+                : await DarlingMcpDataTools.GetTopProceduresByCpu(source, ServerName, hours, 10, database_name: database, tag: tag, as_of: asOf, cancellationToken: ct)).RootElement;
+        }
+
+        async Task SaysAsync(string read, string what, double endHour, int hours, string status, string state, string? database = null, string? tag = null, DateTime? names = null)
+        {
+            var reply = await AskAsync(read, endHour, hours, database, tag);
+            var hints = reply.GetProperty("hints");
+            var told = $"{read}, {what}: {reply}";
+            Assert.True(reply.GetProperty("status").GetString() == status, told);
+            Assert.True(hints.TryGetProperty("window_state", out var said) && said.GetString() == state, told);
+            if (names is { } instant)
+            {
+                /* The web page shows the note for such an answer, so the note carries the reason too. */
+                Assert.Contains(instant.ToString("yyyy-MM-dd HH:mm:ss"), hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+                Assert.Contains(instant.ToString("yyyy-MM-dd HH:mm:ss"), reply.GetProperty("message").GetString(), StringComparison.Ordinal);
+            }
+        }
+    }
+
+    /// <summary>
+    /// #13305: a quiet hour the hourly rollup serves has no bucket. The Compare notice then says what an empty panel says and claims no outage: the
+    /// collector ran through that hour.
+    /// </summary>
+    [Fact]
+    public async Task ComparePage_OverAQuietHourOfTheRollup_SaysWhatAnEmptyPanelSays()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live hourly Compare test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
+        Assert.SkipWhen(!timescaleEnabled, "The live hourly Compare test needs TimescaleDB.");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, WindowStart.AddDays(-30));
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+
+        /* Statements ran at 01:00 and 05:00, and the collector ran all day. The rollup holds both hours, and raw is gone. */
+        await PlantAsync(connection, ct, WindowStart.AddHours(1), "0xTOPQ1", "usp_HostA", 500_000L, 400_000L, 10L, 3600);
+        await PlantAsync(connection, ct, WindowStart.AddHours(5), "0xTOPQ1", "usp_HostA", 500_000L, 400_000L, 10L, 3600);
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart, WindowStart.AddDays(1), ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_stats WHERE server_id = $1", ServerId);
+        for (var minutes = 0; minutes <= 360; minutes += 5)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
+                  VALUES ($1, $2, $3, 'query_stats', $4, 120, 'SUCCESS', NULL, 0, 90, 30)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, WindowStart.AddMinutes(minutes));
+        }
+
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var (pages, replies) = await TopReadsCollectorRanEmptyLiveTests.ComparePagesAsync(source, ServerName, [("quiet", "queries", "get_top_queries_by_cpu", WindowStart.AddHours(4))], ct);
+
+        using var reply = System.Text.Json.JsonDocument.Parse(replies["quiet"]);
+        Assert.True(reply.RootElement.GetProperty("status").GetString() == "empty", replies["quiet"]);
+        Assert.Equal("all_clear", reply.RootElement.GetProperty("hints").GetProperty("window_state").GetString());
+
+        var page = pages.GetProperty("quiet");
+        var panel = page.GetProperty("panel").GetString()!;
+        Assert.True(page.GetProperty("notice").GetString()!.Contains(panel.TrimEnd('.'), StringComparison.Ordinal), page.ToString());
+        Assert.Contains(panel, page.GetProperty("more").GetString(), StringComparison.Ordinal);
+        Assert.Empty(page.GetProperty("cells").EnumerateArray());
     }
 
     private static Dictionary<string, (long CpuUs, long Executions)> RollUpByHash(IEnumerable<DarlingDataReader.TopQueryRow> rows)

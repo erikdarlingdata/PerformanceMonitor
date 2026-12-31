@@ -28,41 +28,54 @@ public sealed partial class PgTargetAnomalyDetector
     /// <c>BaselineMath.RestoreThreshold</c>, so anomalies would be judged against the hour-of-day collapse. The floor is
     /// <c>PgTargetScorer.IoBaselineBucketMinimumReads</c>, the literal 250 below, pinned equal by <c>PgTargetIoTests</c>.</para>
     /// <para><c>MAX(counter)</c> per sample is the identity's last value, as a counter is monotone within one
-    /// <c>stats_reset</c> epoch, and a reset makes the next difference negative, which <c>GREATEST(raw, 0)</c> drops. With
-    /// timing off every delta is 0, so the detector is silent where the regular fact says <c>unavailable</c>.</para>
+    /// <c>stats_reset</c> epoch. A step to another epoch (a reset, or another node, #13421) is no difference and drops one sample. Reads
+    /// without a recorded time (<c>track_io_timing</c> off) are in no sample, so they cannot lower one (#13574), and the sample beside one
+    /// is left out, as it can hold the switch (#13662).</para>
     /// </summary>
     public const string IoLatencyWindowSql = @"
 WITH sampled AS (
-    SELECT backend_type, context,
+    SELECT backend_type, context, stats_reset,
            date_bin('15 minutes', collection_time, TIMESTAMP '2000-01-01') AS sample_start,
            MAX(reads)        AS reads,
-           MAX(read_time_ms) AS read_ms
+           MAX(read_time_ms) AS read_ms,
+           MIN(collection_time) AS first_at
     FROM pg_io_stats
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
     AND   object_type = 'relation'
-    GROUP BY backend_type, context, date_bin('15 minutes', collection_time, TIMESTAMP '2000-01-01')
+    GROUP BY backend_type, context, stats_reset, date_bin('15 minutes', collection_time, TIMESTAMP '2000-01-01')
 ),
 deltas AS (
     SELECT sample_start,
-           reads   - LAG(reads)   OVER series AS raw_reads,
-           read_ms - LAG(read_ms) OVER series AS raw_read_ms
+           CASE WHEN stats_reset IS NOT DISTINCT FROM LAG(stats_reset) OVER series
+                THEN reads - LAG(reads) OVER series END AS raw_reads,
+           CASE WHEN stats_reset IS NOT DISTINCT FROM LAG(stats_reset) OVER series
+                THEN read_ms - LAG(read_ms) OVER series END AS raw_read_ms
     FROM sampled
-    WINDOW series AS (PARTITION BY backend_type, context ORDER BY sample_start)
+    WINDOW series AS (PARTITION BY backend_type, context ORDER BY sample_start, first_at)
 ),
 per_sample AS (
     SELECT sample_start,
-           SUM(GREATEST(raw_reads, 0))::DOUBLE PRECISION   AS reads,
-           SUM(GREATEST(raw_read_ms, 0))::DOUBLE PRECISION AS read_ms
+           (SUM(GREATEST(raw_reads, 0)) FILTER (WHERE raw_read_ms > 0))::DOUBLE PRECISION AS reads,
+           (SUM(raw_read_ms) FILTER (WHERE raw_read_ms > 0))::DOUBLE PRECISION            AS read_ms
     FROM deltas
     WHERE raw_reads IS NOT NULL
+    AND   (raw_reads > 0 OR raw_read_ms > 0)
     GROUP BY sample_start
+),
+settled AS (
+    /* #13662: read_ms is NULL where no read has a time. The sample next to one can hold the switch, so it is not rated. */
+    SELECT sample_start, reads, read_ms,
+           LAG(read_ms, 1, 0::DOUBLE PRECISION) OVER steps IS NULL OR LEAD(read_ms, 1, 0::DOUBLE PRECISION) OVER steps IS NULL AS beside_untimed
+    FROM per_sample
+    WINDOW steps AS (ORDER BY sample_start)
 ),
 rated AS (
     /* #3653 A8 option B: sample_start rides as collection_time so the shared per-hour tile key
        (WindowTiles.LocalHourSql / BaselineLocalClock.LocalCollectionTimeSql, binding $4..$6) applies. */
     SELECT sample_start AS collection_time, reads, read_ms / reads AS ms_per_read
-    FROM per_sample
-    WHERE reads >= 250 /* PgTargetScorer.IoBaselineBucketMinimumReads — the per-sample reads floor */
+    FROM settled
+    WHERE NOT beside_untimed
+    AND   reads >= 250 /* PgTargetScorer.IoBaselineBucketMinimumReads — the per-sample reads floor */
 ),
 collected AS (
     /* #8293: every quarter-hour the collector wrote, so the coverage columns count collector instants; a sample

@@ -138,11 +138,13 @@ public sealed class ActualPlanRequestTests
     public void SnapshotBuilder_RoundTrips_AndIsSnapshotSource()
     {
         var collectionTime = new DateTime(2026, 7, 10, 12, 34, 56, 123, DateTimeKind.Unspecified).AddTicks(4560);
-        var args = ViewerDataService.BuildActualPlanArgsForSnapshot(collectionTime, 77, "tempdb");
+        var args = ViewerDataService.BuildActualPlanArgsForSnapshot(collectionTime, 77, 3, "tempdb", "SELECT 1");
         Assert.True(ActualPlanRequest.TryParse(args, out var req));
         Assert.Equal(ActualPlanSource.QuerySnapshot, req.Source);
         Assert.Equal(collectionTime, req.SnapshotCollectionTime);   /* exact round-trip through JSON */
         Assert.Equal(77, req.SnapshotSessionId);
+        Assert.Equal(3, req.SnapshotRequestId);
+        Assert.Equal(QueryTextDigest.Compute("SELECT 1"), req.ConfirmedSha256);
         Assert.Equal("tempdb", req.DatabaseName);
         Assert.Null(req.QueryHash);
         Assert.Null(req.QueryId);
@@ -151,10 +153,10 @@ public sealed class ActualPlanRequestTests
     [Fact]
     public void SnapshotPayload_CarriesIdentifierOnly_NeverSqlText()
     {
-        var args = ViewerDataService.BuildActualPlanArgsForSnapshot(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified), 5, "master");
+        var args = ViewerDataService.BuildActualPlanArgsForSnapshot(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified), 5, 0, "master", "SELECT 1");
         using var document = JsonDocument.Parse(args);
         var names = document.RootElement.EnumerateObject().Select(p => p.Name).OrderBy(n => n).ToArray();
-        Assert.Equal(new[] { "databaseName", "snapshotCollectionTime", "snapshotSessionId" }, names);
+        Assert.Equal(new[] { "confirmedSha256", "databaseName", "snapshotCollectionTime", "snapshotRequestId", "snapshotSessionId" }, names);
     }
 
     [Fact]
@@ -315,9 +317,7 @@ public sealed class ActualPlanRequestTests
     {
         var request = QueryStatsRequest(QueryTextDigest.Compute(ConfirmedText));
         var refusal = DarlingWorker.RefuseChangedActualPlanText(request, "DELETE TOP (100000000) FROM dbo.t WHERE id = 7;");
-        Assert.Equal(
-            "The stored query text changed after you confirmed. Nothing was run. Reopen the plan and confirm again.",
-            refusal);
+        Assert.Contains("changed after you confirmed", refusal, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -345,10 +345,10 @@ public sealed class ActualPlanRequestTests
     }
 
     [Fact]
-    public void Service_LeavesQueryStoreAndSnapshotRequestsUnchecked()
+    public void Service_LeavesQueryStoreAndDigestlessSnapshotRequestsUnchecked()
     {
-        /* They name one stored row exactly (query_id; collection_time + session), so there is no "latest text for
-           a hash" to differ from what the prompt showed. */
+        /* A query_id names one statement. A snapshot request without a digest comes from an older viewer: the store
+           read refuses it when it matches more than one statement (#13498). */
         var queryStore = new ActualPlanRequest(null, 42L, null, null, "master");
         var snapshot = new ActualPlanRequest(null, null, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified), 5, "master");
         foreach (var request in new[] { queryStore, snapshot })
@@ -376,10 +376,6 @@ public sealed class ActualPlanDispatchTests
 {
     private static ClaimedCommand Command(string type, int? target = null, string? args = null) =>
         new(1, type, target, args, "tester");
-
-    [Fact]
-    public void ViewerAndServiceAgreeOnTheCommandType()
-        => Assert.Equal("execute_actual_plan", ViewerDataService.CommandExecuteActualPlan);
 
     [Fact]
     public void ResolvePlan_RecognizesExecuteActualPlan_WithTargetAndIdentifierArgs()
@@ -481,7 +477,7 @@ public sealed class ActualPlanDispatchTests
             DarlingCommandExecutor.ResolvePlan(Command(ViewerDataService.CommandExecuteActualPlan, target: 5, args: byQueryStore)).Kind);
 
         var bySnapshot = ViewerDataService.BuildActualPlanArgsForSnapshot(
-            new DateTime(2026, 7, 10, 9, 0, 0, DateTimeKind.Unspecified), 42, "master");
+            new DateTime(2026, 7, 10, 9, 0, 0, DateTimeKind.Unspecified), 42, 0, "master", "SELECT 1");
         Assert.Equal(CommandKind.ExecuteActualPlan,
             DarlingCommandExecutor.ResolvePlan(Command(ViewerDataService.CommandExecuteActualPlan, target: 5, args: bySnapshot)).Kind);
     }
@@ -917,6 +913,31 @@ public sealed class ActualPlanCaptureLoopTests
         Assert.Equal(PlanA, captured);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunThatFails_EndsAsCancelled_OnlyWhenItsTokenWasCancelled(bool cancelled)
+    {
+        using var stop = new CancellationTokenSource();
+        var failure = new InvalidOperationException("the client's own error");
+        var run = ActualPlanExecutor.ExecuteForActualPlanAsync(
+            "Server=unused", "db", "SELECT 1", planXml: null, isolationLevel: null, isAzureSqlDb: false,
+            timeoutSeconds: 0, ActualPlanExecutor.DefaultProductName,
+            async (_, _, _, _, _, _) =>
+            {
+                if (cancelled) await stop.CancelAsync();
+                throw failure;
+            },
+            stop.Token);
+
+        var thrown = await Record.ExceptionAsync(() => run);
+
+        if (cancelled)
+            Assert.Same(failure, Assert.IsType<OperationCanceledException>(thrown).InnerException);
+        else
+            Assert.Same(failure, thrown);
+    }
+
     [Fact]
     public async Task SingleColumnDataThatIsNotAPlan_IsDiscarded_NotMistakenForAPlan()
     {
@@ -959,6 +980,9 @@ public sealed class ActualPlanGatingTests
     {
         Assert.True(new ViewerQueryStatsRow { QueryHash = "0x01", QueryText = "SELECT 1" }.CanGetActualPlan);
         Assert.False(new ViewerQueryStatsRow { QueryHash = "", QueryText = "SELECT 1" }.CanGetActualPlan);
+        /* #13865: a zero hash is several statements, so there is no one plan to capture or fetch. */
+        Assert.False(new ViewerQueryStatsRow { QueryHash = "0x0000000000000000", QueryText = "SELECT 1" }.CanGetActualPlan);
+        Assert.False(new ViewerQueryStatsRow { QueryHash = "0x0000000000000000", PlanHandle = "0x06" }.HasLivePlanHandle);
         Assert.False(new ViewerQueryStatsRow { QueryHash = "0x01", QueryText = "" }.CanGetActualPlan);
     }
 

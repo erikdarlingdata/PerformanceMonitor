@@ -96,6 +96,30 @@ internal static class LiteSeed
                 upd.CommandText = fix;
                 await upd.ExecuteNonQueryAsync();
             }
+            /* #12805: a server with data and no successful run reads as "Nothing has been collected", so each collector whose
+               table has rows gets one, dated at the seed's newest data time. */
+            var logId = -1L;
+            foreach (var (table, collector) in new[]
+            {
+                ("blocked_process_reports", "blocked_process_report"), ("cpu_utilization_stats", "cpu_utilization"),
+                ("database_config", "database_config"), ("database_size_stats", "database_size_stats"), ("deadlocks", "deadlocks"),
+                ("file_io_stats", "file_io_stats"), ("memory_clerks", "memory_clerks"), ("memory_grant_stats", "memory_grant_stats"),
+                ("memory_pressure_events", "memory_pressure_events"), ("memory_stats", "memory_stats"), ("perfmon_stats", "perfmon_stats"),
+                ("plan_cache_stats", "plan_cache_stats"), ("procedure_stats", "procedure_stats"), ("query_snapshots", "query_snapshots"),
+                ("query_stats", "query_stats"), ("query_store_stats", "query_store"), ("running_jobs", "running_jobs"),
+                ("server_config", "server_config"), ("server_properties", "server_properties"), ("session_stats", "session_stats"),
+                ("tempdb_stats", "tempdb_stats"), ("trace_flags", "trace_flags"), ("wait_stats", "wait_stats"),
+            })
+            {
+                using var log = conn.CreateCommand();
+                log.CommandText = $@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+SELECT {logId--}, {ServerId}, '{ServerName}', '{collector}', $1, 'SUCCESS', COUNT(*)
+FROM {table} WHERE server_id = {ServerId} HAVING COUNT(*) > 0";
+                log.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = TestDataSeeder.TestPeriodEnd });
+                await log.ExecuteNonQueryAsync();
+            }
+
             foreach (var table in new[] { "wait_stats", "query_stats" })
             {
                 using var chk = conn.CreateCommand();

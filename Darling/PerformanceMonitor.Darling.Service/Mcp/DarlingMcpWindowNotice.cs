@@ -46,6 +46,9 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
     /// <summary>The watched-range sentence, or null when the note came from the row floor alone.</summary>
     internal string? WatchSentence { get; init; }
 
+    /// <summary><see cref="WatchVerdict.SentenceOverRows"/> of the same verdict.</summary>
+    internal string? WatchSentenceOverRows { get; init; }
+
     /// <summary><see cref="McpHelpers.QuietUnlessCut"/> over this notice.</summary>
     internal string QuietUnlessCut(string factual, string coveredClaim, string tail = "") =>
         McpHelpers.QuietUnlessCut(WindowTruncated, EffectiveStart, factual, coveredClaim, tail, WatchSentence);
@@ -78,6 +81,15 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
         _ => this,
     };
 
+    /// <summary>
+    /// This notice for an answer that a clean run in the range proves (#13617). A run that finds nothing stores no row, so an empty table leaves
+    /// the row floor without a start, which <see cref="Judged"/> reads as <c>not_held</c>. Rows that were purged since have a <see cref="WatchSentence"/>.
+    /// </summary>
+    internal McpWindowNotice WithCleanRun() =>
+        WindowState == "not_held" && EffectiveStart is null && WatchSentence is null
+            ? new McpWindowNotice(null, false, null) { WindowState = "all_clear" }
+            : this;
+
     /// <summary>Adds the window keys to hints built by hand: none for a failed probe, the watched-range keys only when it was judged (#12948).</summary>
     internal void AddTo(IDictionary<string, object?> hints)
     {
@@ -106,7 +118,38 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
         {
             WindowState = verdict.State,
             WatchSentence = verdict.Sentence,
+            WatchSentenceOverRows = verdict.SentenceOverRows,
             EffectiveEnd = partly && verdict.ToUtc < windowEnd ? McpHelpers.FormatEffectiveStart(verdict.ToUtc!.Value) : null,
+        };
+    }
+
+    /// <summary>
+    /// #13180: this notice for an <c>empty</c> answer that names what was recorded earlier in the window and has cleared since. It does not say
+    /// that nothing was found, and for an offline server it says that nothing after the last collection is known. The answer must not go
+    /// through <see cref="DarlingServerOfflineNote.EmptyAsync"/>, which would drop what it names.
+    /// </summary>
+    internal async Task<McpWindowNotice> OverClearedAsync(
+        NpgsqlDataSource postgres, int serverId, string displayName, DateTime windowStart, DateTime windowEnd, CancellationToken cancellationToken)
+    {
+        var notice = this is { WatchSentence: { } claims, WatchSentenceOverRows: { } plain }
+            ? this with { TruncationNote = TruncationNote?.Replace(claims, plain, StringComparison.Ordinal), WatchSentence = plain }
+            : this;
+        var (sentence, newest) = await DarlingServerOfflineNote.NothingAfterAsync(postgres, serverId, displayName, windowEnd, cancellationToken);
+        if (sentence is null)
+        {
+            return notice;
+        }
+
+        var note = notice.WindowTruncated && notice.TruncationNote is { } cut ? cut + " " + sentence : sentence;
+        return notice with
+        {
+            IsUnavailable = false,
+            EffectiveStart = notice.WindowTruncated ? notice.EffectiveStart : notice.EffectiveStart ?? McpHelpers.FormatEffectiveStart(windowStart),
+            EffectiveEnd = notice.EffectiveEnd ?? (newest is { } at ? McpHelpers.FormatEffectiveStart(at) : null),
+            WindowTruncated = true,
+            WindowState = notice.WindowState is null or "all_clear" ? "partly_watched" : notice.WindowState,
+            TruncationNote = note,
+            WatchSentence = note,
         };
     }
 
@@ -160,25 +203,27 @@ internal static class DarlingMcpWindowNotice
     /// <paramref name="tail"/> is one more sentence for a truncated note. <paramref name="tailFor"/> (#6750) picks it from the
     /// effective start and replaces <paramref name="tail"/>. Neither is read for a store subject.
     /// <paramref name="retentionRemoved"/> (#9104) ends an empty, floorless note with the retention sentence instead of the
-    /// collection health pointer.
+    /// collection health pointer. <paramref name="fleet"/>: the read covers every server, so the note does not speak of one.
     /// </summary>
     internal static McpWindowNotice Build(
         DateTime? floor, DateTime requestedStart, string table, string? tail = null, bool emptyAnswer = false, bool listOnly = false,
-        bool storeSubject = false, Func<DateTime, string?>? tailFor = null, RetentionBoundary? retentionRemoved = null, string tierWord = "raw", TimeSpan? slack = null)
+        bool storeSubject = false, Func<DateTime, string?>? tailFor = null, RetentionBoundary? retentionRemoved = null, string tierWord = "raw", TimeSpan? slack = null,
+        bool fleet = false)
     {
         if (storeSubject)
         {
             return BuildForStore(floor, requestedStart, table, tail, emptyAnswer);
         }
 
+        var servers = fleet ? "these servers" : "this server";
         if (floor is null && listOnly)
         {
             /* The windowed list is empty but the answer carries other data (a latest-snapshot block), so it is not an empty answer. */
             return new McpWindowNotice(
                 null,
                 true,
-                $"The store holds no collection of {table} for this server in this window, so no windowed rows were read, and a list with no rows is not a report that nothing happened. "
-                    + "The window may reach further back than the store retains, this server may have been monitored for less time than that, or collection may have stopped; get_collection_health shows which.");
+                $"The store holds no collection of {table} for {servers} in this window, so no windowed rows were read, and a list with no rows is not a report that nothing happened. "
+                    + $"The window may reach further back than the store retains, {servers} may have been monitored for less time than that, or collection may have stopped; get_collection_health shows which.");
         }
 
         if (floor is null && emptyAnswer)
@@ -186,9 +231,9 @@ internal static class DarlingMcpWindowNotice
             return new McpWindowNotice(
                 null,
                 true,
-                $"The store holds no collection of {table} for this server in this window, so nothing was read, and this empty answer is not a report that nothing happened. "
+                $"The store holds no collection of {table} for {servers} in this window, so nothing was read, and this empty answer is not a report that nothing happened. "
                     + (retentionRemoved is null
-                        ? "The window may reach further back than the store retains, this server may have been monitored for less time than that, or collection may have stopped; get_collection_health shows which."
+                        ? $"The window may reach further back than the store retains, {servers} may have been monitored for less time than that, or collection may have stopped; get_collection_health shows which."
                         : retentionRemoved.Describe()));
         }
 
@@ -199,7 +244,7 @@ internal static class DarlingMcpWindowNotice
             McpHelpers.FormatEffectiveStart(effectiveStart),
             truncated,
             truncated
-                ? $"The window reaches further back than this server's {tierWord} {table} retains (or this server has been monitored for less time than that), so the older part of it was not read."
+                ? $"The window reaches further back than {(fleet ? "these servers'" : "this server's")} {tierWord} {table} {(fleet ? "retain" : "retains")} (or {servers} {(fleet ? "have" : "has")} been monitored for less time than that), so the older part of it was not read."
                     + (tail is null ? "" : " " + tail)
                 : null);
     }
@@ -240,14 +285,14 @@ internal static class DarlingMcpWindowNotice
     internal static async Task<McpWindowNotice> ReadAsync(
         Func<Task<DateTime?>> probe, DateTime requestedStart, DateTime windowEnd, string table, string? tail = null, bool emptyAnswer = false,
         bool listOnly = false, Func<DateTime, string?>? tailFor = null, RetentionBoundary? retentionRemoved = null, string tierWord = "raw", ILogger? logger = null,
-        TimeSpan? slack = null, Func<Task<WatchVerdict>>? watched = null, CancellationToken cancellationToken = default)
+        TimeSpan? slack = null, Func<Task<WatchVerdict>>? watched = null, bool fleet = false, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(probe);
         McpWindowNotice notice;
         try
         {
             var floor = emptyAnswer || listOnly || windowEnd - requestedStart > (slack ?? DurationTrendRouting.TruncationSlack) ? await probe() : null;
-            notice = Build(floor, requestedStart, table, tail, emptyAnswer, listOnly, tailFor: tailFor, retentionRemoved: retentionRemoved, tierWord: tierWord, slack: slack);
+            notice = Build(floor, requestedStart, table, tail, emptyAnswer, listOnly, tailFor: tailFor, retentionRemoved: retentionRemoved, tierWord: tierWord, slack: slack, fleet: fleet);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
@@ -319,12 +364,12 @@ internal static class DarlingMcpWindowNotice
     /// </summary>
     internal static Task<McpWindowNotice> ReadEventAsync(
         Func<Task<DateTime?>> probe, DateTime? oldestEventShown, DateTime requestedStart, DateTime windowEnd, string table,
-        bool emptyAnswer = false, ILogger? logger = null, Func<Task<WatchVerdict>>? watched = null, CancellationToken cancellationToken = default)
+        bool emptyAnswer = false, ILogger? logger = null, Func<Task<WatchVerdict>>? watched = null, bool fleet = false, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(probe);
         return ReadAsync(
             async () => Earlier(await probe(), oldestEventShown),
-            requestedStart, windowEnd, table, emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken, watched: watched);
+            requestedStart, windowEnd, table, emptyAnswer: emptyAnswer, logger: logger, watched: watched, fleet: fleet, cancellationToken: cancellationToken);
     }
 
     /// <summary>
@@ -446,7 +491,7 @@ internal static class DarlingMcpWindowNotice
     /// Keys a payload promises as its LAST (the trend tools' <c>discontinuities</c> #6334, the analysis tools' <c>collection_caveats</c>
     /// #3691). The notice keys are appended after them, so each present one moves back to the end in its original order.
     /// </summary>
-    private static void KeepTrailingKeysLast(JsonObject node)
+    internal static void KeepTrailingKeysLast(JsonObject node)
     {
         var trailing = node.Where(p => Array.IndexOf(TrailingKeys, p.Key) >= 0).Select(p => p.Key).ToList();
         foreach (var key in trailing)

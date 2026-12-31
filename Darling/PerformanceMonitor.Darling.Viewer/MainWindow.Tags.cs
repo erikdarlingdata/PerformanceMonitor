@@ -31,6 +31,9 @@ public partial class MainWindow
     /// <summary>Guards the one-time restore of persisted collapse state on first tag load.</summary>
     private bool _collapseRestored;
 
+    /// <summary>#13634: an answer that comes first is drawn, and an older one never replaces it.</summary>
+    private readonly ReloadOrder _tagsOrder = new();
+
     /// <summary>
     /// Loads the tag forest and assignments, feeds the sidebar projection and rebinds, keeping the server selection. Failures
     /// are logged and non-fatal: the sidebar stays flat (tags are opt-in).
@@ -42,10 +45,15 @@ public partial class MainWindow
             return;
         }
 
+        var load = _tagsOrder.Begin();
         try
         {
             var tags = await _dataService.GetServerTagsAsync();
             var assignments = await _dataService.GetServerTagAssignmentsAsync();
+            if (!_tagsOrder.Show(load))
+            {
+                return;
+            }
 
             _tags = tags;
             _serverTagIds = new Dictionary<int, HashSet<int>>();
@@ -153,11 +161,11 @@ public partial class MainWindow
     /// <summary>Tooltip shown on disabled tag editors, so the read-only seat is TOLD why (#2008's
     /// complaint was the silence, and greying-out without a reason is only half an answer).</summary>
     private const string ReadOnlyTagToolTip =
-        "This seat is connected with the read-only viewer role: tag editing needs the admin connection.";
+        "This is a read-only connection. Tag editing needs the admin connection.";
 
     /// <summary>Tooltip on the server-row menu's write items (Remove, Silence, Unsilence) on a read-only seat (#8547).</summary>
     internal const string ReadOnlyServerWriteToolTip =
-        "This seat is connected with the read-only viewer role, so removing and silencing servers needs the admin connection.";
+        "This is a read-only connection, so removing and silencing servers needs the admin connection.";
 
     /// <summary>
     /// Sets the server-row context menu's write items. Silence and Unsilence are mutually exclusive (#2031): the inapplicable
@@ -323,6 +331,20 @@ public partial class MainWindow
             ViewerLogger.Error("Tags", "Delete impact read failed", ex);
             return string.Empty;
         }
+    }
+
+    /* #12805: a read-only login can open it: the window says so and changes nothing. */
+    private void ManageQueryTags_Click(object sender, RoutedEventArgs e) => OpenQueryTagsWindow();
+
+    internal void OpenQueryTagsWindow()
+    {
+        if (_dataService is null)
+        {
+            return;
+        }
+
+        var servers = _fleet.All.Select(s => (s.ServerId, s.PickerName)).ToList();
+        new ManageQueryTagsWindow(_dataService, servers) { Owner = this }.ShowDialog();
     }
 
     private void ManageTags_Click(object sender, RoutedEventArgs e)

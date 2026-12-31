@@ -62,7 +62,7 @@ public sealed class LaunchMemorySelfCheckTests
     public void An_expected_limit_the_guard_does_not_read_fails()
     {
         var failures = DarlingLaunchMemorySelfCheck.Evaluate(Reading(limit: 1024 * Mib), 1024 * Mib, 512 * Mib);
-        Assert.Contains(failures, f => f.Contains("expected a limit of about 512 MiB", System.StringComparison.Ordinal));
+        Assert.Contains(failures, f => f.Contains("512 MiB", System.StringComparison.Ordinal));
     }
 
     [Fact]

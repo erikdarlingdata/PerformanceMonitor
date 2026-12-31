@@ -147,6 +147,11 @@ public static partial class DarlingWebEndpoints
         "undo_agent_change",
         "get_command_result",
         "get_agent_changes",
+        /* #14040: the web twin of these two is GET /api/agent-identities. */
+        "get_agent_permissions",
+        "get_agent_permission_changes",
+        /* #14086: the web twin is GET /api/agent-activity. */
+        "get_agent_activity",
         "set_notification_route_enabled",
         "set_notification_route_fallback",
         "create_notification_route",
@@ -163,15 +168,13 @@ public static partial class DarlingWebEndpoints
         /* #9485: a change window is declared and cleared over MCP; the web serves the held requests through the investigation reads. */
         "declare_change_window",
         "clear_change_window",
-        /* #6397: the Database State expectations are edited in the Viewer's override editor; the web has no route for them. */
+        /* #6397, #12805: the web's Database States tab uses /api/database-states, which calls these two; no /api/read route mirrors them. */
         "get_database_state_expectations",
         "set_database_state_expected",
         /* #10154: the Identity Capacity exclusions are set and listed over MCP only; the web shows an excluded column through get_identity_capacity. */
         "get_identity_capacity_exclusions",
         "set_identity_capacity_exclusion",
         "remove_identity_capacity_exclusion",
-        /* #10524: the headroom projection is read over MCP only; the web has no page for it. */
-        "get_headroom_projection",
         /* #10527: the PerfCast maintenance job tags are set and listed over MCP only. */
         "get_maintenance_jobs",
         "set_maintenance_job",
@@ -245,14 +248,14 @@ public static partial class DarlingWebEndpoints
         "set_server_excluded_databases",
         "set_server_xe_session_databases",
         "reload_config",
-        /* #6227: the five collector schedule writes are MCP-only (the Viewer's schedule editor is the page for a person), and the
-           get_collector_schedules read is for an agent checking its own change before and after; no page read mirrors it. */
+        /* #6227, #12805: the web's Collector Schedules tab uses /api/collector-schedules, which calls the schedule tools; no /api/read
+           route mirrors them. */
         "disable_collector",
         "enable_collector",
         "set_collector_frequency",
         "set_collector_run_at",
         "set_collector_retention",
-        /* #6396: the database scope and the reset to defaults are MCP-only too, for the same reason. */
+        /* #6396: the database scope and the reset to defaults, the same. */
         "set_collector_databases",
         "reset_collector_schedules",
         "get_collector_schedules",
@@ -266,6 +269,11 @@ public static partial class DarlingWebEndpoints
         "update_service_flags",
         /* #6269: the server action switches have their own web routes (GET /api/server-actions and PUT /api/servers/{id}/actions/{action}, admin role); the MCP write is under mcp.allowServerAdmin. */
         "set_server_action",
+        /* #14039: MCP-only under mcp.allowServerAdmin. */
+        "mark_agent_identity",
+        "unmark_agent_identity",
+        "list_agent_identities",
+        "suggest_agent_identities",
         /* #9644: the password key tools are MCP writes under mcp.allowServerAdmin. The web page has no route for them. */
         "new_password_key",
         "reset_password_key",
@@ -289,7 +297,6 @@ public static partial class DarlingWebEndpoints
         /* #7643: schema history is read by an assistant over MCP; the web page for it is phase 2 of #7643. */
         "find_schema_objects",
         "get_object_definition",
-        "get_schema_changes",
         /* #10531: a PerfCast mark of resolved, its second dismissal and its removal are MCP writes under mcp.allowWrites. The web has no route for them. */
         "mark_perfcast_problem_resolved",
         "dismiss_perfcast_problem",
@@ -324,7 +331,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
     /// <param name="HttpStatus">200 while nothing is known to be wrong with collection, 503 once something is.</param>
     /// <param name="Status">The machine-readable state: <c>ok</c>, <c>starting</c>, <c>degraded</c> or <c>stopped</c>.</param>
     /// <param name="Collecting">The same answer as one bit.</param>
-    /// <param name="Step">Which startup step failed (<c>configuration</c>, <c>managed_store</c>, <c>store</c>), else omitted.</param>
+    /// <param name="Step">Which startup step failed (<c>configuration</c>, <c>managed_store</c>, <c>store</c>, <c>settings</c>), else omitted.</param>
     /// <param name="Attempt">The retry in flight, omitted outside <c>degraded</c>.</param>
     /// <param name="Attempts">The attempt cap, omitted once retries have no cap (#4508).</param>
     /// <param name="Detail">The failure message as the service logs it, else omitted.</param>
@@ -374,7 +381,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
             CollectorRuntimeState.CollectorPhase.Retrying =>
                 new PingReport(
                     StatusCodes.Status503ServiceUnavailable, "degraded", false, DescribeStartupStep(snapshot.Step),
-                    snapshot.Attempt, snapshot.Sustained ? null : snapshot.Attempts, snapshot.Detail, snapshot.AsOfUtc,
+                    snapshot.Attempt, snapshot.Sustained || snapshot.Attempts == 0 ? null : snapshot.Attempts, snapshot.Detail, snapshot.AsOfUtc,
                     snapshot.Sustained ? true : null,
                     snapshot.Sustained ? (int)StartupFailureTriage.SustainedRetryDelay.TotalSeconds : null),
 
@@ -400,6 +407,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
             CollectorRuntimeState.StartupStep.Configuration => "configuration",
             CollectorRuntimeState.StartupStep.ManagedStore => "managed_store",
             CollectorRuntimeState.StartupStep.Store => "store",
+            CollectorRuntimeState.StartupStep.Settings => "settings",
             _ => null,
         };
 
@@ -712,9 +720,9 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
 
                         /* A newest-first capped read is judged against the window it read: with no anchor sent, the end is
                            taken once here and handed to both the read and the note check. A request with its own anchor
-                           is left as sent. */
+                           is left as sent, and so is one without hours: it gets no note, and get_pg_deadlock_detail then has no range. */
                         var askedAsOf = AsOf(context);
-                        if (askedAsOf is null && WebDataStartNote.CappedByRead.ContainsKey(name))
+                        if (askedAsOf is null && WebDataStartNote.CappedByRead.ContainsKey(name) && QueryInt(context, "hours", "hours_back", 0) > 0)
                         {
                             askedAsOf = WebDataStartNote.FormatWindowEnd(DateTime.UtcNow);
                             context.Request.QueryString = context.Request.QueryString.Add("as_of", askedAsOf);
@@ -760,8 +768,11 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
                         if (allowedServerIds is null || scopedServer is not null)
                         {
                             var noted = result;
-                            Func<Task<string>> addNote = async () => await WebDataStartNote.AddAsync(
-                                postgres, name, Server(context), askedHours > 0 ? askedHours : null, askedAsOf, noted, logger, context.RequestAborted);
+                            Func<Task<string>> addNote = async () => askedHours > 0 || !WebDataStartNote.RangeReads.Contains(name)
+                                ? await WebDataStartNote.AddAsync(
+                                    postgres, name, Server(context), askedHours > 0 ? askedHours : null, askedAsOf, noted, logger, context.RequestAborted, readScope.Scope.ServerAddedUtc)
+                                : await WebDataStartNote.AddForRangeAsync(
+                                    postgres, name, Server(context), Str(context, "window_start"), Str(context, "window_end"), noted, logger, context.RequestAborted, readScope.Scope.ServerAddedUtc);
                             result = allowedServerIds is null
                                 ? await addNote()
                                 : await DarlingServerResolver.ReadWebScopeAsync(allowedServerIds, allowedTagIds!,
@@ -837,7 +848,10 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
         MapInvestigationNotes(app, postgres, new InvestigationRequestStore(postgres, McpCommandDeadlines.ReadSeconds), logger, managedStore, adminArm);
         MapThresholdOverrides(app, postgres, logger, managedStore, adminArm);
         MapAgentSetup(app, postgres, logger, passwordKeys, managedStore, adminArm);
+        MapScheduleAndStateEditors(app, postgres, logger, managedStore, adminArm);
         MapAgentChanges(app, postgres, new AgentChangeUndo(postgres, McpCommandDeadlines.ReadSeconds), logger, ownerSource, managedStore, adminArm);
+        MapAgentIdentities(app, postgres, logger);
+        MapAgentActivity(app, postgres, logger);
         MapServerTags(app, postgres, logger);
         MapServerActions(app, postgres, new AgentChangeUndo(postgres, McpCommandDeadlines.ReadSeconds), logger, ownerSource, managedStore, adminArm);
         MapAdminServers(app, postgres);

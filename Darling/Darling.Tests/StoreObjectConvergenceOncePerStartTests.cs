@@ -190,12 +190,12 @@ public sealed class StoreObjectConvergenceOncePerStartTests
     /// <summary>
     /// Two real <c>ConvergeStoreObjectsAsync</c> calls, through the worker's own hooks: the first, with everything completed at start, selects only
     /// the steps whose start pass skips their hourly work, and the second, which finds the set already taken, selects the whole list. The store is a data
-    /// source on a closed port, so each pass fails on its connection after it has chosen its steps, which is all this reads.
+    /// source on a store that closes every connection, so each pass fails on its connection after it has chosen its steps, which is all this reads.
     /// </summary>
     [Fact]
     public async Task TheFirstRealPassSkipsWhatTheStartRan_AndTheSecondRealPassRunsTheWholeList()
     {
-        await using var closedStore = new NpgsqlDataSourceBuilder("Host=127.0.0.1;Port=1;Username=x;Database=x;Timeout=1;Pooling=false").Build();
+        await using var closedStore = new NpgsqlDataSourceBuilder(FastFailingStore.Endpoint + ";Username=x;Database=x;Timeout=1;Pooling=false").Build();
         var worker = new DarlingWorker(
             new WorkerLogger(),
             NullLoggerFactory.Instance,
@@ -226,14 +226,14 @@ public sealed class StoreObjectConvergenceOncePerStartTests
     /// <summary>
     /// On a plain PostgreSQL store the only step whose start pass skips its hourly work, "rollup chunk visibility", is filtered out, so when every
     /// step completed at start the first hourly pass selects none and writes the 0-step Information line (#9858). That line is the proof the hourly
-    /// path is wired on this store (#3812, #3817). The store is a data source on a closed port: a pass that opened a connection would fail on it
+    /// path is wired on this store (#3812, #3817). The store closes every connection: a pass that opened a connection would fail on it
     /// and log the "could not run" warning instead.
     /// </summary>
     [Fact]
     public async Task OnAPlainStore_WhenEveryStepRanAtStartup_TheFirstHourlyPassLogsOneInformationLine_AndOpensNoConnection()
     {
         var logger = new WorkerLogger();
-        await using var closedStore = new NpgsqlDataSourceBuilder("Host=127.0.0.1;Port=1;Username=x;Database=x;Timeout=1;Pooling=false").Build();
+        await using var closedStore = new NpgsqlDataSourceBuilder(FastFailingStore.Endpoint + ";Username=x;Database=x;Timeout=1;Pooling=false").Build();
         var worker = new DarlingWorker(
             logger,
             NullLoggerFactory.Instance,

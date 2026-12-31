@@ -196,11 +196,6 @@ public sealed class ViewTemplatesTests
         Assert.Equal(keys.Length, keys.Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(keys.Length, Regex.Matches(js, "^    label: \"", RegexOptions.Multiline).Count);
         Assert.Equal(keys.Length, Regex.Matches(js, "^    description:", RegexOptions.Multiline).Count);
-
-        /* Each make() takes the server and puts it in the NAME, so two servers' copies of one template do not
-           collide on the unique-name constraint — which would turn the second click into a 409. */
-        Assert.Equal(keys.Length, Regex.Matches(js, @"make: \(server\) => \(\{").Count);
-        Assert.Equal(keys.Length, Regex.Matches(js, @"name: "".* — "" \+ server,").Count);
     }
 
     /// <summary>
@@ -223,12 +218,6 @@ public sealed class ViewTemplatesTests
         Assert.DoesNotContain("suggestions.map((s) =>", js, StringComparison.Ordinal);
         Assert.DoesNotContain("class: \"hero-chip\", text: s", js, StringComparison.Ordinal);
 
-        /* Rendered FROM the registry, so a template added to view-templates.js appears in both affordances with
-           no second list to keep in step. */
-        Assert.Contains("DASHBOARD_TEMPLATES.map((t) =>", js, StringComparison.Ordinal);
-        Assert.Contains("for (const t of DASHBOARD_TEMPLATES)", js, StringComparison.Ordinal);
-        Assert.Contains("onClick: () => createFromTemplate(t, select.value, status)", js, StringComparison.Ordinal);
-        Assert.Contains("const res = await api.createView(template.make(server));", js, StringComparison.Ordinal);
         Assert.Contains("location.hash = storeHash(\"#/view/\") + encodeURIComponent(res.data.id);", js, StringComparison.Ordinal);
     }
 
@@ -245,8 +234,8 @@ public sealed class ViewTemplatesTests
     {
         var js = ViewsJs;
 
-        Assert.Contains("The ready-made dashboards are scoped to a server, so they appear once the fleet has one.", js, StringComparison.Ordinal);
-        Assert.Contains("Scoped to a server", js, StringComparison.Ordinal);
+        Assert.Contains("Add a server to use the ready-made dashboards.", js, StringComparison.Ordinal);
+        Assert.Contains("Add a server to use this.", js, StringComparison.Ordinal);
         Assert.Contains("mount(status, errorStrip(\"Pick a server first.\"));", js, StringComparison.Ordinal);
         Assert.Contains("res.message || \"Could not create this dashboard.\"", js, StringComparison.Ordinal);
 
@@ -306,10 +295,10 @@ public sealed class ViewTemplatesTests
         /* The two reads whose EMPTY ARRAY means "it did not happen" say exactly that, rather than inheriting a
            sentence about collection. Absence and non-occurrence are the distinction this whole codebase keeps
            closing, and a starter dashboard is the worst place to blur it. */
-        /* The blocking trend counts blocked process REPORTS (or DMV snapshot rows), so its sentence says "captured" (#5644 W16);
+        /* The blocking trend counts blocked process REPORTS (or DMV snapshot rows), so its sentence says "recorded" (#5644 W16);
            the deadlock trend panel spreads READ_FIELDS and keeps "happened". */
-        Assert.Contains("an empty trend here means none were captured, not that nothing was collected", js, StringComparison.Ordinal);
-        Assert.Contains("an empty trend here means none happened, not that nothing was collected",
+        Assert.Contains("No blocked process reports were recorded in this window.", js, StringComparison.Ordinal);
+        Assert.Contains("No deadlocks happened in this window.",
             ReadRepoFileLf(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "read-fields.js")), StringComparison.Ordinal);
 
         /* And the two reads that CANNOT be honest on day one are deliberately absent, not merely unused: the

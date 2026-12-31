@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows.Controls;
 using PerformanceMonitorLite.Controls;
@@ -39,6 +40,31 @@ public sealed class AlertHistoryServerFilterTests
             tab.PopulateServerFilter([Row(2, "beta")]);
 
             Assert.Equal(["All Servers", "alpha", "beta"], Names(tab));
+            Assert.Equal(2, tab.GetSelectedServerId());
+        });
+    }
+
+    /// <summary>#14110: the second read has rows of one of the two servers only, and still merges by the plain name.</summary>
+    [Fact]
+    public void TwoServersWithOneName_GetTheirAddresses_AndTheAddressesStay()
+    {
+        StaTestThread.Run(() =>
+        {
+            var registered = new Dictionary<int, (string, string)> { [1] = ("Prod", "host-a") };
+            var tab = new AlertsHistoryTab { RegisteredServers = () => registered };
+            tab.PopulateServerFilter([Row(1, "Prod")]);
+            Assert.Equal(["All Servers", "Prod"], Names(tab));
+
+            /* The second server is registered and has no alert yet. */
+            registered[2] = ("Prod", "host-b");
+            tab.PopulateServerFilter([Row(1, "Prod")]);
+            Assert.Equal(["All Servers", "Prod (host-a)"], Names(tab));
+
+            tab.PopulateServerFilter([Row(1, "Prod"), Row(2, "Prod")]);
+            tab.ServerFilterComboBox.SelectedIndex = 2;
+            tab.PopulateServerFilter([Row(2, "Prod")]);
+
+            Assert.Equal(["All Servers", "Prod (host-a)", "Prod (host-b)"], Names(tab));
             Assert.Equal(2, tab.GetSelectedServerId());
         });
     }

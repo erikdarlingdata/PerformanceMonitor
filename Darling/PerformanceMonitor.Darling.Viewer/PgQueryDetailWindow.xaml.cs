@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -30,6 +31,8 @@ public partial class PgQueryDetailWindow : Window
     private readonly DateTime _endUtc;
     private ChartHoverHelper? _chartHover;
     private PgQueryDetail? _detail;
+    private IReadOnlyList<PgDisplay.CapturedPlanRow> _plans = [];
+    private string? _plansError;
 
     public PgQueryDetailWindow(ViewerDataService dataService, DarlingServer server, string queryId, DateTime startUtc, DateTime endUtc)
     {
@@ -49,6 +52,8 @@ public partial class PgQueryDetailWindow : Window
         Closed += (_, _) => ThemeManager.ThemeChanged -= OnThemeChanged;
     }
 
+    private const int PlanRowCap = 100;
+
     private async Task LoadAsync()
     {
         try
@@ -59,6 +64,22 @@ public partial class PgQueryDetailWindow : Window
         {
             SummaryText.Text = $"Error loading the query: {ex.Message}";
             return;
+        }
+
+        /* #12805: the plan shapes carry no JSON, so the stored plans are read beside the detail. A failure says so under Plans. */
+        _plans = [];
+        _plansError = null;
+        if (_detail.Plans.Status == PgQueryDetailStatus.Ok && PgQueryDetailSections.TryParseQueryId(_queryId, out var id))
+        {
+            try
+            {
+                _plans = (await _dataService.GetPgQueryPlanCapturesAsync(_server.ServerId, id, _startUtc, _endUtc, PlanRowCap))
+                    .Select(PgDisplay.CapturedPlan).ToList();
+            }
+            catch (Exception ex)
+            {
+                _plansError = $"Error loading the stored plans: {ex.Message}";
+            }
         }
 
         var d = _detail;
@@ -115,6 +136,58 @@ public partial class PgQueryDetailWindow : Window
             noteText.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundDimBrush");
             SectionsPanel.Children.Add(noteText);
         }
+
+        if (section.Key == "plans")
+        {
+            AddPlanButtons();
+        }
+        else if (section.Key == "plan_changes" && _detail is { } detail)
+        {
+            AddCompareButtons(detail);
+        }
+    }
+
+    /// <summary>One "Open plan" button for each stored plan of the statement (#12805).</summary>
+    private void AddPlanButtons()
+    {
+        if (_plansError is not null)
+        {
+            SectionsPanel.Children.Add(new TextBlock { Text = _plansError, TextWrapping = TextWrapping.Wrap });
+            return;
+        }
+
+        var panel = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+        foreach (var plan in _plans.Where(p => p.PlanJson.Length > 0))
+        {
+            panel.Children.Add(PlanButton("Open plan " + plan.PlanHash, () => PgPlanTreeWindow.Open(this, plan.PlanJson, plan.IsEstimated)));
+        }
+
+        SectionsPanel.Children.Add(panel);
+    }
+
+    /// <summary>"Compare plans" for each plan change whose two plans are stored (#12805).</summary>
+    private void AddCompareButtons(PgQueryDetail d)
+    {
+        var panel = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+        foreach (var (from, to) in PgQueryDetailSections.ComparablePlans(d.PlanChanges, _plans))
+        {
+            panel.Children.Add(PlanButton($"Compare plans {from.PlanHash} and {to.PlanHash}", () => PgPlanCompareWindow.Open(this, from, to)));
+        }
+
+        SectionsPanel.Children.Add(panel);
+    }
+
+    private static Button PlanButton(string text, Action open)
+    {
+        var button = new Button
+        {
+            /* An access-key marker would eat an underscore in a hash. */
+            Content = text.Replace("_", "__", StringComparison.Ordinal),
+            Padding = new Thickness(10, 3, 10, 3),
+            Margin = new Thickness(0, 0, 8, 4),
+        };
+        button.Click += (_, _) => open();
+        return button;
     }
 
     /// <summary>The mean duration per bucket, drawn only when the series part is ok.</summary>

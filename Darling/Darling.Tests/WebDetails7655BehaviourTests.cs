@@ -24,7 +24,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebDetails7655BehaviourTests
 {
-    private static JsonElement Run(string scenario)
+    private static readonly ScenarioRuns Harness = new(RunHarness);
+
+    private static JsonElement Run(string scenario) => Harness.Get(scenario);
+
+    private static JsonElement RunHarness(string scenario)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-details-7655-harness.mjs"));
@@ -56,6 +60,35 @@ public sealed class WebDetails7655BehaviourTests
             using var doc = JsonDocument.Parse(output);
             return doc.RootElement.Clone();
         }
+    }
+
+    /// <summary>#12875: the Patroni tables list the leader first, show its lag as a dash and a replica's unreported lag as unknown.</summary>
+    [Fact]
+    public void ThePatroniTablesListTheLeaderFirstAndSayUnknownLag()
+    {
+        var r = Run("patroni");
+        var members = r.GetProperty("members").EnumerateArray()
+            .Select(row => row.EnumerateArray().Select(c => c.GetString()!).ToArray()).ToArray();
+
+        Assert.Equal(["c", "a", "b"], members.Select(m => m[0]));
+        Assert.Equal(["\u2014", "unknown", "12.0 MB"], members.Select(m => m[3]));
+        Assert.Equal(["\u2014", "\u2014", "2"], r.GetProperty("promotions")[0].EnumerateArray().Select(c => c.GetString()!));
+        Assert.Equal("Failover is paused. address 1: HTTP 503.", r.GetProperty("note").GetString());
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("quiet").ValueKind);
+        Assert.True(r.GetProperty("timed").GetBoolean());
+        Assert.NotEqual(r.GetProperty("noPromotion").GetString(), r.GetProperty("failedPromotion").GetString());
+        var cut = r.GetProperty("cutNote").GetString()!;
+        Assert.Contains("HTTP 500", r.GetProperty("historyNote").GetString()!, System.StringComparison.Ordinal);
+        Assert.DoesNotContain(cut, r.GetProperty("historyNote").GetString()!, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("failed", cut, System.StringComparison.Ordinal);
+        Assert.Contains(cut, r.GetProperty("bothNote").GetString()!, System.StringComparison.Ordinal);
+        Assert.Contains("HTTP 500", r.GetProperty("bothNote").GetString()!, System.StringComparison.Ordinal);
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("wholeNote").ValueKind);
+        Assert.NotEqual(r.GetProperty("noPromotion").GetString(), r.GetProperty("unreadPromotion").GetString());
+        Assert.False(string.IsNullOrEmpty(r.GetProperty("unreadNote").GetString()));
+        Assert.False(string.IsNullOrEmpty(r.GetProperty("noHistoryNote").GetString()));
+        Assert.NotEqual(r.GetProperty("noPromotion").GetString(), r.GetProperty("noHistoryPromotion").GetString());
+        Assert.False(string.IsNullOrEmpty(r.GetProperty("unreadError").GetString()));
     }
 
     private static string[] Strings(JsonElement e, string name) => e.GetProperty(name).EnumerateArray().Select(x => x.GetString()!).ToArray();
@@ -91,7 +124,7 @@ public sealed class WebDetails7655BehaviourTests
         var labels = Strings(axis, "labels");
         Assert.Contains("3,000", labels);
         Assert.DoesNotContain(labels, l => l.Length > 3 && !l.Contains(','));
-        Assert.Equal(new[] { "ms/s" }, Strings(axis, "caption"));
+        Assert.Equal(new[] { "ms/sec" }, Strings(axis, "caption"));
     }
 
     /// <summary>
@@ -111,7 +144,7 @@ public sealed class WebDetails7655BehaviourTests
         Assert.Equal(labels.Length, labels.Distinct().Count());
         var decimals = labels.Select(l => l.Contains('.') ? l.Length - l.IndexOf('.') - 1 : 0).Distinct().ToArray();
         Assert.True(decimals.Length == 1 && decimals[0] >= 1, "the ticks read " + string.Join(", ", labels) + ": one axis, one precision, taken from its step");
-        Assert.Equal(new[] { "ms/s" }, Strings(axis, "caption"));
+        Assert.Equal(new[] { "ms/sec" }, Strings(axis, "caption"));
     }
 
     /// <summary>
@@ -124,6 +157,7 @@ public sealed class WebDetails7655BehaviourTests
     [InlineData("wraparoundCritical", "Critical: failsafe range")]
     [InlineData("autovacuumWarning", "Warning: past threshold and growing")]
     [InlineData("autovacuumCritical", "Critical: far past threshold")]
+    [InlineData("slotsWal", "Warning: retaining WAL")]
     [InlineData("slotsWarning", "Warning: inactive and growing")]
     [InlineData("slotsPlainWarning", "Warning")]
     public void TheSeverityTile_PrintsAPlainWord_NotTheReadsToken(string tile, string expected)
@@ -138,6 +172,16 @@ public sealed class WebDetails7655BehaviourTests
     public void TheSeverityTile_KeepsItsDash_WhenTheReadHasNoSeverity()
     {
         Assert.Equal("—", Run("tiles").GetProperty("slotsMissing").GetString());
+    }
+
+    /// <summary>#13660: the Collectors table leaves its run-time columns out when no row has one, so a failed read of them needs words.</summary>
+    [Fact]
+    public void TheCollectorsTable_SaysWhenTheRunTimesWereNotRead()
+    {
+        var r = Run("tiles");
+
+        Assert.False(string.IsNullOrEmpty(r.GetProperty("runTimesUnread").GetString()));
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("runTimesRead").ValueKind);
     }
 
     /// <summary>

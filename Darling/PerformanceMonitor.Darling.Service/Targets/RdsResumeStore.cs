@@ -112,7 +112,7 @@ public sealed class RdsResumeStore
             if (state.TryGetValue(RdsResumeState.StateKeyFor(kind), out var value)
                 && RdsResumeState.TryParse(value, out var instance, out var marker, out var file))
             {
-                source.RestorePosition(kind, instance, file, marker);
+                source.RestorePosition(serverId, kind, instance, file, marker);
             }
         }
 

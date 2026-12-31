@@ -29,10 +29,24 @@ public static class DatabaseExclusionFilter
         return (terms.Count == 0 ? string.Empty : "AND " + string.Join(" AND ", terms), parameters);
     }
 
+    /// <summary><see cref="Build"/> for a read of sessions or events: a row with no database name is kept, because a bare
+    /// <c>NOT IN</c> or <c>NOT LIKE</c> drops it (#13825). Empty when nothing is excluded.</summary>
+    public static (string Clause, List<CollectorParameter> Parameters) BuildKeepingUnnamed(
+        IReadOnlyList<string>? excludedDatabaseNames, string columnExpression)
+    {
+        var (terms, parameters) = BuildTerms(excludedDatabaseNames, columnExpression);
+        if (terms.Count == 0)
+        {
+            return (string.Empty, parameters);
+        }
+
+        var kept = terms.Count == 1 ? terms[0] : "(" + string.Join(" AND ", terms) + ")";
+        return ($"AND ({columnExpression} IS NULL OR {kept})", parameters);
+    }
+
     /// <summary>The exclusion as separate boolean terms, each true for a row to keep, with their parameters.
-    /// <see cref="Build"/> joins them with AND; a caller that wraps them (the default-trace read's NULL arm)
-    /// joins them itself.</summary>
-    internal static (List<string> Terms, List<CollectorParameter> Parameters) BuildTerms(
+    /// <see cref="Build"/> and <see cref="BuildKeepingUnnamed"/> join them.</summary>
+    private static (List<string> Terms, List<CollectorParameter> Parameters) BuildTerms(
         IReadOnlyList<string>? excludedDatabaseNames, string columnExpression)
     {
         var terms = new List<string>();

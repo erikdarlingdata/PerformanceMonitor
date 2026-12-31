@@ -84,14 +84,14 @@ public partial class ProcedureHistoryWindow : Window
                 var totalCpu = _historyData.Sum(r => r.DeltaCpuMs);
                 var first = ViewerTimeHelper.FormatForDisplay(_historyData.First().CollectionTime, "MM/dd HH:mm");
                 var last = ViewerTimeHelper.FormatForDisplay(_historyData.Last().CollectionTime, "MM/dd HH:mm");
-                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)} | " +
-                                   $"Total Executions: {totalExec:N0} | Total CPU: {totalCpu:N1} ms";
+                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)}, " +
+                                   $"Total Executions: {totalExec:N0}, Total CPU: {totalCpu:N1} ms";
             }
             else
             {
                 /* #13021: a range the collector did not watch says so. */
-                SummaryText.Text = await _dataService.EmptyRangeClaimAsync(_serverId, "procedure_stats", _startUtc, _endUtc, readRaw: true)
-                    ?? "No history data found for this procedure in the selected time range.";
+                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await _dataService.EmptyRangeClaimAsync(_serverId, "procedure_stats", _startUtc, _endUtc, readRaw: true)
+                    ?? "No history data found for this procedure in this window.");
             }
 
             /* #5449: the chart also plots a 0 for each collector run that stored nothing for this procedure, so a quiet
@@ -196,10 +196,13 @@ public partial class ProcedureHistoryWindow : Window
         try
         {
             var read = await _dataService.GetProcedureStatsPlanAsync(_serverId, _databaseName, _schemaName, _objectName, row?.PlanHandle);
+            /* A closed window shows no dialog (#13503, #13834). */
+            if (this.IsGone()) return;
+
             var plan = read?.PlanXml;
             if (string.IsNullOrEmpty(plan))
             {
-                MessageBox.Show(this, "No plan was captured in the collected data for this procedure.",
+                MessageBox.Show(this, "No plan stored for this procedure.",
                     "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
@@ -209,7 +212,7 @@ public partial class ProcedureHistoryWindow : Window
 
             if (read!.IsFallback)
             {
-                MessageBox.Show(this, StoredPlanNotice.Text, "Showing The Newest Plan", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(this, StoredPlanNotice.Text, "Showing Another Plan", MessageBoxButton.OK, MessageBoxImage.Information);
             }
 
             /* The history window pre-fills the clicked snapshot's own time (UTC), so a plan saved from a fallback or an old row names its source. */
@@ -219,6 +222,8 @@ public partial class ProcedureHistoryWindow : Window
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show(this, $"Could not read the plan for this procedure from the store: {ex.Message}. If this repeats, check the Viewer log (sidebar: View Log).", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -244,18 +249,25 @@ public partial class ProcedureHistoryWindow : Window
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show(this, $"Could not read the plan for this procedure from the store: {ex.Message}. If this repeats, check the Viewer log (sidebar: View Log).", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        if (this.IsGone())
+        {
             return;
         }
 
         if (string.IsNullOrEmpty(planXml))
         {
             InAppMessage.Show(this, "No Plan Available",
-                "No plan was captured in the collected data for this procedure.");
+                "No plan stored for this procedure.");
             return;
         }
 
-        /* #7175: name the plan that was read. On a fallback, say the clicked row's plan was not stored. */
+        /* #7175: name the plan that was read. On a fallback, say the clicked row's plan is not stored. */
         var label = read!.CollectionTime is { } snapshot ? $"Est Plan - {fullName} ({snapshot:yyyy-MM-dd HH:mm}Z)" : $"Est Plan - {fullName}";
         if (read.IsFallback) label += " - " + StoredPlanNotice.Text;
         var viewer = new PlanViewerControl();
@@ -268,12 +280,18 @@ public partial class ProcedureHistoryWindow : Window
         catch (Exception ex)
         {
             viewer.Cleanup();
+            if (this.IsGone()) return;
             MessageBox.Show(this, $"Failed to load the execution plan:\n\n{ex.Message}",
                 "Plan Load Error", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
-        var window = GraphViewerWindow.ShowGraph(this, viewer, label);
+        if (GraphViewerWindow.ShowGraph(this, viewer, label) is not { } window)
+        {
+            viewer.Cleanup();
+            return;
+        }
+
         window.Closed += (_, _) => viewer.Cleanup();
     }
 
@@ -304,6 +322,8 @@ public partial class ProcedureHistoryWindow : Window
         }
         catch (ViewerReadOnlyException)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show(this, "This viewer is connected with a read-only store login, so it cannot ask the service to fetch a live plan. " +
                 ViewerReadOnlyException.HowToConnectAsAdmin,
                 "Read-Only", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -311,8 +331,15 @@ public partial class ProcedureHistoryWindow : Window
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show(this, $"The service could not fetch the live plan: {ex.Message}", "Cached Plan Error",
                 MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        if (this.IsGone())
+        {
             return;
         }
 
@@ -333,12 +360,18 @@ public partial class ProcedureHistoryWindow : Window
         catch (Exception ex)
         {
             viewer.Cleanup();
+            if (this.IsGone()) return;
             MessageBox.Show(this, $"Failed to load the execution plan:\n\n{ex.Message}",
                 "Plan Load Error", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
-        var window = GraphViewerWindow.ShowGraph(this, viewer, label);
+        if (GraphViewerWindow.ShowGraph(this, viewer, label) is not { } window)
+        {
+            viewer.Cleanup();
+            return;
+        }
+
         window.Closed += (_, _) => viewer.Cleanup();
     }
 

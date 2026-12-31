@@ -45,7 +45,8 @@ public sealed class SeverityBrushConverter : IValueConverter
     };
 
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
-        BrushFor(value is HealthSeverity severity ? severity : HealthSeverity.Unknown);
+        BrushFor(value is HealthSeverity severity ? severity
+            : Enum.TryParse<HealthSeverity>(parameter as string, out var named) ? named : HealthSeverity.Unknown);
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
         throw new NotSupportedException("SeverityBrushConverter is one-way: a brush cannot be turned back into a verdict.");

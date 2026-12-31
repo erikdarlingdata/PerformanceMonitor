@@ -88,6 +88,25 @@ public sealed partial class DarlingCollectorRunner
         return WriteBatchAsync(pgConnection, SchemaObjectsCollector.Instance, rows, server, collectionTime, context, cancellationToken);
     }
 
+    /// <summary>
+    /// #12809: the change rows of one database of the PostgreSQL schema pass, inside the caller's transaction. It copies once on that
+    /// connection: a re-attempt on another connection would commit rows without their state.
+    /// </summary>
+    internal Task<int> WritePgSchemaPassRowsAsync(
+        NpgsqlConnection pgConnection, List<PgSchemaChangesCollector.Row> rows, ServerRuntime server, DateTime collectionTime, CancellationToken cancellationToken)
+    {
+        var context = new CollectorContext
+        {
+            ServerId = server.ServerId,
+            ServerName = server.StorageName,
+            CollectionTime = collectionTime,
+            Deltas = _deltas,
+            Target = server.Target,
+        };
+
+        return CopyBatchOnceAsync(pgConnection, PgSchemaChangesCollector.Instance, rows, server, collectionTime, context, cancellationToken);
+    }
+
     /// <summary>Writes the run rows of one <c>column_stats</c> run (#8798) with the same writer every collector's rows go through.</summary>
     internal Task<int> WriteColumnStatsRunRowsAsync(
         NpgsqlConnection pgConnection, List<ColumnStatsCollector.RunRow> rows, ServerRuntime server, DateTime collectionTime, CancellationToken cancellationToken)

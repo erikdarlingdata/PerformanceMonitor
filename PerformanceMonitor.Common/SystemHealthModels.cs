@@ -27,12 +27,8 @@ namespace PerformanceMonitor.Common
      * (severity, duration, wait_type, status, notification, lastNotification) is preserved.
      */
 
-    /// <summary>
-    /// One scheduler-monitor utilization sample, shredded from a
-    /// <c>scheduler_monitor_system_health_ring_buffer_recorded</c> event. Mirrors sp_HealthParser's
-    /// "Parsing scheduler monitor data" section. It is a periodic CPU/memory sample and carries no scheduler_id,
-    /// status, or per-scheduler flags and timers.
-    /// </summary>
+    /// <summary>One scheduler-monitor event: a periodic CPU and memory sample, or a scheduler problem such as a non-yielding scheduler
+    /// (#12885). A problem fills <see cref="Problem"/> and the fields after it, which are null for a sample.</summary>
     public sealed record SchedulerIssueRecord
     {
         /// <summary>Event <c>@timestamp</c>, parsed as UTC (sp_HealthParser converts to server-local at render; kept UTC here).</summary>
@@ -55,6 +51,28 @@ namespace PerformanceMonitor.Common
 
         /// <summary>xpath <c>data[@name="working_set_delta"]/value</c>, bytes converted to MB (÷1,048,576), rounded to 2 decimal places.</summary>
         public decimal? WorkingSetDeltaMb { get; init; }
+
+        /// <summary>The kind of scheduler problem in words (#12885). Null for a utilization sample, as are the fields below.</summary>
+        public string? Problem { get; init; }
+
+        /// <summary>The <c>opcode</c> text, Begin or End.</summary>
+        public string? Opcode { get; init; }
+
+        public int? NodeId { get; init; }
+
+        public string? Scheduler { get; init; }
+
+        public int? WorkerUtilization { get; init; }
+
+        public long? UserModeTimeMs { get; init; }
+
+        public long? KernelModeTimeMs { get; init; }
+
+        /// <summary><see cref="Problem"/> with " (begin)" or " (end)" as the grids show it. Empty for a sample.</summary>
+        public string ProblemLabel => Problem == null ? ""
+            : string.Equals(Opcode, "Begin", StringComparison.OrdinalIgnoreCase) ? Problem + " (begin)"
+            : string.Equals(Opcode, "End", StringComparison.OrdinalIgnoreCase) ? Problem + " (end)"
+            : Problem;
     }
 
     /// <summary>
@@ -417,7 +435,7 @@ namespace PerformanceMonitor.Common
     /// <summary>
     /// One potential-IO-issue row, shredded from the IO_SUBSYSTEM component of an
     /// <c>sp_server_diagnostics_component_result</c> event. Mirrors sp_HealthParser's <c>*_IOIssues</c> table.
-    /// The proc fans an event out per <c>pendingRequest</c> and collapses by file path with durations summed.
+    /// The proc fans an event out per <c>pendingRequest</c> and collapses by file path. The longest duration is kept.
     /// This record is one (event, file) row, so an event with two pending files yields two records.
     /// </summary>
     public sealed record IoIssuesRecord
@@ -438,7 +456,7 @@ namespace PerformanceMonitor.Common
         public long? TotalLongIos { get; init; }
 
         /// <summary>
-        /// SUM of <c>pendingRequest/@duration</c> for this file within the event. Kept long where sp_HealthParser
+        /// Longest <c>pendingRequest/@duration</c> for this file within the event. Kept long where sp_HealthParser
         /// stores nvarchar(30) to strip decimals at render.
         /// </summary>
         public long? LongestPendingRequestsDurationMs { get; init; }

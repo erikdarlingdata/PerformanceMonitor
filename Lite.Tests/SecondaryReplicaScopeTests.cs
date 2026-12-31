@@ -136,32 +136,6 @@ public sealed class AgReplicaScopeTests
 /// <summary>#5558: the table that classifies facts, and the census that keeps it complete.</summary>
 public sealed class FactReplicaScopeCoverageTests
 {
-    [Theory]
-    [InlineData("DB_CONFIG")]
-    [InlineData("DB_CONFIG_RCSI")]
-    [InlineData("FILE_AUTOGROWTH_PERCENT")]
-    [InlineData("PLAN_REGRESSION")]
-    [InlineData("ANOMALY_OBJECT_GROWTH")]
-    public void TheReplicatedFacts_AreFiltered(string key) => Assert.Equal(FactReplicaKind.Replicated, FactReplicaScope.Of(key));
-
-    [Theory]
-    [InlineData("MISSING_INDEX")]
-    [InlineData("PLAN_WARNING")]
-    [InlineData("BAD_ACTOR_0xF00D")]
-    [InlineData("PARAMETER_SENSITIVITY")]
-    [InlineData("QUERY_SPILLS")]
-    [InlineData("QUERY_HIGH_DOP")]
-    [InlineData("PROCEDURE_STATS")]
-    [InlineData("IO_READ_LATENCY_MS")]
-    [InlineData("DATABASE_TOTAL_SIZE_MB")]
-    [InlineData("DISK_SPACE")]
-    [InlineData("TEMPDB_USAGE")]
-    [InlineData("DEADLOCKS")]
-    [InlineData("ANOMALY_OBJECT_CONTENTION")]
-    [InlineData("CONFIG_MAXDOP")]
-    [InlineData("CXPACKET")]
-    public void TheNodeLocalFacts_AreKept(string key) => Assert.Equal(FactReplicaKind.NodeLocal, FactReplicaScope.Of(key));
-
     [Fact]
     public void AReplicatedKey_YieldsNames_OnlyWhenTheContextHasASecondarySet()
     {
@@ -392,7 +366,7 @@ public sealed class SecondaryReplicaFactTests : IClassFixture<SharedDuckDbFixtur
 
             await initializer.CreateArchiveViewsAsync();
 
-            var archived = await SecondaryReplicaScope.ReadAsync(initializer, ServerId, at.AddMinutes(1), CancellationToken.None);
+            var archived = await SecondaryReplicaScope.ReadAsync(initializer, ServerId, at.AddMinutes(1), withForwarders: false, CancellationToken.None);
             Assert.Equal(["SecDb"], archived.ToArray());
 
             /* A bare-table read finds nothing there, which is the bug this pins: it would have skipped nothing. */
@@ -420,10 +394,10 @@ public sealed class SecondaryReplicaFactTests : IClassFixture<SharedDuckDbFixtur
             await SeedAgAsync(c, now.AddMinutes(-1));
         });
 
-        var current = await SecondaryReplicaScope.ReadAsync(_duckDb, ServerId, now, CancellationToken.None);
+        var current = await SecondaryReplicaScope.ReadAsync(_duckDb, ServerId, now, withForwarders: false, CancellationToken.None);
         Assert.Equal(["SecDb"], current.ToArray());
 
-        var earlier = await SecondaryReplicaScope.ReadAsync(_duckDb, ServerId, now.AddHours(-3), CancellationToken.None);
+        var earlier = await SecondaryReplicaScope.ReadAsync(_duckDb, ServerId, now.AddHours(-3), withForwarders: false, CancellationToken.None);
         Assert.Empty(earlier);
     }
 
@@ -488,6 +462,94 @@ INSERT INTO query_store_stats
      avg_duration_us, query_plan_hash, is_forced_plan, force_failure_count)
 VALUES ($1,$2,$3,'n',$4,101,$5,'Regular',$6,$7,'SELECT 1','0xQH',100,$8,$8,$9,false,0)",
             Interlocked.Decrement(ref s_id), end, ServerId, db, planId, firstExec, lastExec, avgCpu, hash);
+
+    private const string ForwarderNote = "1 database skipped: this server holds a secondary copy of it in a distributed availability group. Check the global primary for its findings.";
+
+    /// <summary>One link snapshot: AG1 is this node's group and has <paramref name="role"/> in the distributed group DAG1.</summary>
+    private static Task SeedLinkAsync(DuckDBConnection c, DateTime at, string role) =>
+        ExecAsync(c, "INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local) VALUES ($1,$2,$3,'n','DAG1','AG1',$4,true)",
+            Interlocked.Decrement(ref s_id), at, ServerId, role);
+
+    /// <summary>#13766: a forwarder's own group reads PRIMARY, and its databases are read-only copies of the global primary's. The global
+    /// primary, whose group reads PRIMARY on the link too, keeps everything.</summary>
+    [Fact]
+    public async Task OnAForwarder_TheReplicatedFactsDropItsDatabase_TheNoteNamesTheGlobalPrimary_AndNodeLocalFactsKeepIt()
+    {
+        var end = Now();
+        await SeedAsync(async c =>
+        {
+            await SeedDatabasesAsync(c, end);
+            await SeedAgAsync(c, end.AddMinutes(-2), secondaryRole: "PRIMARY");
+            await SeedLinkAsync(c, end.AddMinutes(-2), "PRIMARY");
+            foreach (var db in new[] { "SecDb", "StandDb" })
+            {
+                await SeedRegressionAsync(c, end, db, planId: 1, hash: "0xGOOD", avgCpu: 100_000, lastExec: end.AddDays(-5), firstExec: end.AddDays(-6));
+                await SeedRegressionAsync(c, end, db, planId: 2, hash: "0xBAD", avgCpu: 1_200_000, lastExec: end, firstExec: end.AddDays(-1));
+            }
+        });
+
+        async Task AssertFactsAsync(double databases, double offenders, string? note)
+        {
+            var (facts, context) = await FactsAsync(end);
+            Assert.Equal(databases, facts["DB_CONFIG"].Metadata["database_count"]);
+            Assert.Equal(databases, facts["FILE_AUTOGROWTH_PERCENT"].Metadata["database_count"]);
+            Assert.Equal(offenders, facts["PLAN_REGRESSION"].Metadata["offender_count"]);
+            Assert.Equal(3000.0, facts["DATABASE_TOTAL_SIZE_MB"].Value, precision: 6);
+            Assert.Equal(note, AgReplicaScope.SkippedNote(context.SecondaryReplicaDatabases));
+            Assert.Equal(note, await SecondaryReplicaScope.NoteAsync(_duckDb, ServerId));
+        }
+
+        await AssertFactsAsync(3, 2, null);
+
+        await SeedAsync(c => SeedLinkAsync(c, end.AddMinutes(-1), "SECONDARY"));
+        await AssertFactsAsync(2, 1, ForwarderNote);
+    }
+
+    private static Task LogLinkRunAsync(DuckDBConnection c, DateTime at, string status, int rows) =>
+        ExecAsync(c, "INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected) VALUES ($1,$2,$3,'n','dag_link_states',$4,900,$5)",
+            Interlocked.Decrement(ref s_id), at, ServerId, status, rows);
+
+    /// <summary>#13879: a link run without a distributed group stores no row, so its log row ends the role. A failed run, a run that wrote
+    /// rows and an earlier empty run do not.</summary>
+    [Fact]
+    public async Task ARemovedDistributedGroup_EndsWithTheNextEmptyLinkRun()
+    {
+        var end = Now();
+        await SeedAsync(async c =>
+        {
+            await SeedAgAsync(c, end.AddMinutes(-10), secondaryRole: "PRIMARY");
+            await LogLinkRunAsync(c, end.AddMinutes(-11), "SUCCESS", 0);
+            await SeedLinkAsync(c, end.AddMinutes(-10), "SECONDARY");
+            await LogLinkRunAsync(c, end.AddMinutes(-10).AddSeconds(1), "SUCCESS", 2);
+            await LogLinkRunAsync(c, end.AddMinutes(-9), "ERROR", 0);
+        });
+        Assert.Equal(ForwarderNote, await SecondaryReplicaScope.NoteAsync(_duckDb, ServerId));
+
+        await SeedAsync(c => LogLinkRunAsync(c, end.AddMinutes(-5), "SUCCESS", 0));
+        Assert.Null(await SecondaryReplicaScope.NoteAsync(_duckDb, ServerId));
+        Assert.Equal(ForwarderNote, await SecondaryReplicaScope.NoteAsync(_duckDb, ServerId, end.AddMinutes(-7)));
+    }
+
+    /// <summary>#13766: each window of a comparison uses the link snapshot of its own end, not the newest one.</summary>
+    [Fact]
+    public async Task AForwarderThatBecameTheGlobalPrimary_IsJudgedPerWindow()
+    {
+        var end = Now();
+        await SeedAsync(async c =>
+        {
+            await SeedAgAsync(c, end.AddHours(-26).AddMinutes(-1), secondaryRole: "PRIMARY");
+            await SeedLinkAsync(c, end.AddHours(-26).AddMinutes(-1), "SECONDARY");
+            await SeedAgAsync(c, end.AddMinutes(-1), secondaryRole: "PRIMARY");
+            await SeedLinkAsync(c, end.AddMinutes(-1), "PRIMARY");
+        });
+
+        var (_, _, _, _, _, baseline, comparison) = await new AnalysisService(_duckDb).ComparePeriodsAsync(
+            ServerId, "ag-scope", end.AddHours(-30), end.AddHours(-26), end.AddHours(-4), end, TestContext.Current.CancellationToken);
+
+        Assert.Equal(ForwarderNote, AgReplicaScope.SkippedNote(baseline));
+        Assert.Empty(comparison!);
+        Assert.Equal(ForwarderNote, await SecondaryReplicaScope.NoteAsync(_duckDb, ServerId, end.AddHours(-26)));
+    }
 
     private static Task SeedObjectAsync(DuckDBConnection c, DateTime at, string db, decimal reservedMb, long lockWaitMs = 0) =>
         ExecAsync(c, @"

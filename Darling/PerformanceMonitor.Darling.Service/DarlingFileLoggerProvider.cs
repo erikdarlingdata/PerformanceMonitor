@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// <para>Buffered writes on a flush timer, one file per day in <c>%ProgramData%\PerformanceMonitorDarling\logs</c>, never throws, and
 /// files older than <see cref="RetentionDays"/> are swept (<see cref="SweepOldFiles(string)"/>, #1652).</para>
 /// <para>Not the level gate: <c>FileLogger.IsEnabled</c> accepts all but <see cref="LogLevel.None"/>, so <c>Debug</c> lands once
-/// configuration lowers the factory's <see cref="LogLevel.Information"/> minimum (<c>PerCycleTimingLogLevelTests</c>, #3102).</para>
+/// configuration lowers the factory's <see cref="LogLevel.Information"/> minimum (#3102).</para>
 /// </summary>
 public sealed class DarlingFileLoggerProvider : ILoggerProvider
 {

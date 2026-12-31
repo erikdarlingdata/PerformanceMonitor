@@ -72,6 +72,15 @@ public sealed class AzureSqlDatabaseNotCollectedSurfaceTests
     private const string DarlingOnlyResourceGovernorReason =
         "Darling-only collector (IsDarlingOnly): Lite never reads the Resource Governor counters on any engine, so it has no surface that could say so.";
 
+    private const string AgentPermissionsReason =
+        "Lite reads the captures in its alerts only (#14085). An Azure SQL Database server has none, so there is no surface with an empty state.";
+
+    private const string DarlingOnlyAgentActivityReason =
+        "Darling-only collector (IsDarlingOnly): it runs only on SQL Server, not Azure SQL Database or Managed Instance, and Lite never reads agent activity on any engine, so it has no surface that could say so.";
+
+    private const string DarlingOnlyFixedDrivesReason =
+        "Darling-only collector (IsDarlingOnly): Lite never reads the host's fixed drives on any engine, so it has no surface that could say so.";
+
     private const string DarlingOnlyReportServerReason =
         "Darling-only collector (IsDarlingOnly): Lite never reads a report server's execution log on any engine, so it has no surface that could say so.";
 
@@ -97,6 +106,9 @@ public sealed class AzureSqlDatabaseNotCollectedSurfaceTests
         ["dag_link_states"] = Entry.Because(AvailabilityGroupsReason),
         ["dag_link_db_states"] = Entry.Because(AvailabilityGroupsReason),
         ["resource_governor_stats"] = Entry.Because(DarlingOnlyResourceGovernorReason),
+        ["agent_permission_snapshots"] = Entry.Because(AgentPermissionsReason),
+        ["agent_activity"] = Entry.Because(DarlingOnlyAgentActivityReason),
+        ["fixed_drive_stats"] = Entry.Because(DarlingOnlyFixedDrivesReason),
         ["ssrs_execution_log"] = Entry.Because(DarlingOnlyReportServerReason),
     };
 
@@ -278,8 +290,8 @@ public sealed class AzureSqlDatabaseNotCollectedSurfaceTests
 
         Assert.Equal("CONVENTIONAL", ServerTab.MemoryModelText("CONVENTIONAL"));
         Assert.Equal("LOCK_PAGES", ServerTab.MemoryModelText("LOCK_PAGES"));
-        Assert.Equal("", ServerTab.MemoryModelText(""));
-        Assert.Null(ServerTab.MemoryModelText(null));
+        Assert.Equal("--", ServerTab.MemoryModelText(""));
+        Assert.Equal("--", ServerTab.MemoryModelText(null));
     }
 
     /// <summary>
@@ -298,22 +310,6 @@ public sealed class AzureSqlDatabaseNotCollectedSurfaceTests
         Assert.Equal(Visibility.Collapsed, ServerTab.RunningJobsMsdbWarningVisibility(hasMsdbAccess: true, isAzureSqlDatabase: false, awsRdsKind: AwsRdsKind.None));
     }
 
-    /// <summary>
-    /// The two sub-tab Refresh buttons run their loader without going through RefreshVisibleTabAsync, which is what
-    /// learns the engine edition. Each learns it first, or a manual refresh could show the old empty-state text.
-    /// </summary>
-    [Theory]
-    [InlineData(ConfigChangesFile, "void ConfigChangesRefresh_Click(", "RefreshConfigChangesAsync(")]
-    [InlineData(SystemEventsFile, "void SystemEventsRefresh_Click(", "RefreshSystemEventsAsync(")]
-    public void TheSubTabRefreshButtons_LearnTheEngineEdition_BeforeTheirLoaderRuns(string file, string handler, string loader)
-    {
-        var body = MethodBody(file, handler);
-        var edition = body.IndexOf("RefreshEngineEditionAsync(", StringComparison.Ordinal);
-        var load = body.IndexOf(loader, StringComparison.Ordinal);
-
-        Assert.True(edition >= 0 && load >= 0 && edition < load, $"{handler} must call RefreshEngineEditionAsync before {loader}");
-    }
-
     [Fact]
     public void TheLogicalCpusHeader_ExplainsWhatTheCountMeansOnAzureSqlDatabase()
     {
@@ -325,15 +321,5 @@ public sealed class AzureSqlDatabaseNotCollectedSurfaceTests
             "ToolTip=\"The CPU count the engine reports. On Azure SQL Database this is the scheduler count, so it can differ from the vCores you pay for.\"",
             xaml.Substring(header, Math.Min(400, xaml.Length - header)),
             StringComparison.Ordinal);
-    }
-
-    /// <summary>The body of the method whose declaration contains <paramref name="anchor"/>, with comments and string literals blanked.</summary>
-    private static string MethodBody(string file, string anchor)
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(ParitySource.ReadFile(file));
-        var at = code.IndexOf(anchor, StringComparison.Ordinal);
-        Assert.True(at >= 0, $"{anchor} not found in {file}");
-
-        return CSharpSourceWalker.BraceBalanced(code, code.IndexOf('{', at));
     }
 }

@@ -26,7 +26,7 @@ on a workflow or script that reads a version from any path but `Directory.Build.
 
 Verify no other files contain hardcoded version strings that need updating.
 
-Make the bump on `release/<version>` (step 10), never on `dev`. Right after the merge-back PR (step 11) has merged, open a PR to `dev` that bumps `<Version>` to the next minor. Nightlies then sort above the release just shipped, and `MigrationUpgradeLadderLiveTests.TheMostRecentRelease_HasALadderFixture` checks for that release's fixture instead of the one before it.
+If `dev` does not carry the release's version yet, make that bump on `release/<version>` (step 10). As soon as the release commit is chosen, open a PR to `dev` that bumps `<Version>` to the next minor, and merge it before the next nightly. A nightly that still carries the release's version sorts below the release, but it can hold a newer store schema, so moving from it to the release is a rollback.
 
 ### 2. CHANGELOG
 
@@ -281,7 +281,7 @@ SignPath blocks on **seven** approval requests, in the order the workflow submit
 
 #### Merge back to `dev`
 
-After the tag and the release, open a PR that merges `release/<version>` into `dev`, and merge it with **Create a merge commit**, never squash. It carries the version bump, the CHANGELOG entry and every fix made on the release branch. Its CI runs, but the `claude-review.yml` pass and the test-count check skip it, because its changes already came in through PRs.
+After the tag and the release, open a PR that merges `release/<version>` into `dev`, and merge it with **Create a merge commit**, never squash. It carries the version bump, the CHANGELOG entry and every fix made on the release branch. Its CI runs, but the `claude-review.yml` pass and the test-count check skip it, because its changes already came in through PRs. Add the fixture `migration-ladder-v<version>.sql` on this PR: `dev` already carries the next version, so `MigrationUpgradeLadderLiveTests.TheMostRecentRelease_HasALadderFixture` fails without it.
 
 A CHANGELOG conflict is expected, because `dev` kept adding entries under `[Unreleased]` during the cut. Resolve it by keeping `dev`'s new entries under `[Unreleased]`, above the released version's entry. Delete `release/<version>` after the merge-back lands.
 
@@ -293,6 +293,7 @@ The site pages describe the latest release, never dev. Run this once the tag exi
 2. Open two of the new pages (the parent `darling-docs` and one child such as `install`). Check that the first line names `v{version}`, that the links go to sibling pages and not to `.md` files, and that a table and a code block look right.
 3. Add the Darling documentation link to the Feature Docs strip on the landing page (page 13037, slug `free-sql-server-performance-monitoring`; never change that slug). Read the page with `context=edit` first and change only the strip.
 4. Submit the new URLs to IndexNow: `POST /wp-json/rankmath/v1/in/submitUrls` with `{"urls": "<the page URLs, one per line>"}`.
+5. Compare the platform table in `README.md` with the repository description, the repository topics and the product pages on erikdarling.com. Update each one that is behind.
 
 ## Notes
 

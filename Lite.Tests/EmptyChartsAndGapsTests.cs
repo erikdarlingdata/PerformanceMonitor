@@ -54,8 +54,22 @@ public sealed class EmptyChartsAndGapsTests
             var chart = new ScottPlot.WPF.WpfPlot();
             new SystemHealthChartRenderer(new ChartRenderHelper(), t => t, displayZone: null)
                 .RenderSickSpinlocksChart(chart, null, new List<SystemHealthRecord>(), Start.ToOADate(), Start.AddHours(1).ToOADate());
-            AssertEmptyLook(chart, "No Sick Spinlocks data in this window");
+            AssertEmptyLook(chart, "No sick spinlocks in this window.");
             Assert.DoesNotContain("No data for selected time range", chart.Plot.GetPlottables<ScottPlot.Plottables.Text>().Select(t => t.LabelText));
+        });
+
+    /// <summary>#13855: a counter that is never above 0 would draw a line on the axis, so the chart says it in words.</summary>
+    [Theory]
+    [InlineData(0L, "No latch warnings in this window.")]
+    [InlineData(null, "No latch warning count was reported in this window.")]
+    public void ACounterChartWithNothingAboveZero_SaysSo_WithNoAxes(long? value, string sentence) =>
+        StaTestThread.Run(() =>
+        {
+            var chart = new ScottPlot.WPF.WpfPlot();
+            var rows = new List<SystemHealthRecord> { new() { EventTime = Start.AddMinutes(10), LatchWarnings = value } };
+            new SystemHealthChartRenderer(new ChartRenderHelper(), t => t, displayZone: null)
+                .RenderCounterChart(chart, null, rows, r => r.LatchWarnings, "Latch Warnings", "#3498DB", Start.ToOADate(), Start.AddHours(1).ToOADate());
+            AssertEmptyLook(chart, sentence);
         });
 
     private static CollectorDurationBucket Bucket(string collector, double hours, double ms) => new()
@@ -169,7 +183,7 @@ public sealed class EmptyChartsAndGapsTests
             var renderer = new SystemHealthChartRenderer(new ChartRenderHelper(), t => t, () => TimeZoneInfo.Utc);
             double x0 = Start.ToOADate(), x1 = Start.AddHours(1).ToOADate();
             renderer.RenderCounterChart(chart, null, new List<SystemHealthRecord>(), r => r.BadPagesDetected, "Bad Pages", "#E57373", x0, x1);
-            AssertEmptyLook(chart, "No Bad Pages data in this window");
+            AssertEmptyLook(chart, "No bad pages in this window.");
 
             var rows = new List<SystemHealthRecord>
             {

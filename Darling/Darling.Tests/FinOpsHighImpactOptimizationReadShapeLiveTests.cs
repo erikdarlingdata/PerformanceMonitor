@@ -85,27 +85,29 @@ GROUP BY query_hash
 HAVING SUM(delta_execution_count) > 0
 ORDER BY SUM(delta_worker_time) DESC, query_hash";
 
-    /* The pre-#6803 Optimization statement, verbatim. */
+    /* The pre-#6803 Optimization statement, with the reads per execution unrounded (#13324), samples with no CPU kept and the window's CPU and first sample beside each row (#13509). */
     private const string OldExpensiveSql = @"
 SELECT
     database_name,
     SUM(delta_worker_time) / 1000.0 AS total_cpu_ms,
     CAST(SUM(delta_worker_time) / 1000.0 / NULLIF(SUM(delta_execution_count), 0) AS DECIMAL(19,2)) AS avg_cpu_ms,
     SUM(delta_logical_reads) AS total_reads,
-    CAST(SUM(delta_logical_reads) * 1.0 / NULLIF(SUM(delta_execution_count), 0) AS DECIMAL(19,0)) AS avg_reads,
+    CAST(SUM(delta_logical_reads) * 1.0 / NULLIF(SUM(delta_execution_count), 0) AS DOUBLE PRECISION) AS avg_reads,
     SUM(delta_execution_count) AS executions,
     LEFT(query_text, 200) AS query_preview,
     query_text AS full_query_text,
     MAX(query_plan_xml) AS query_plan_xml,
     (MAX(ARRAY[query_plan_gz]) FILTER (WHERE query_plan_gz IS NOT NULL))[1] AS query_plan_gz,
-    MAX(query_hash) AS query_hash
+    MAX(query_hash) AS query_hash,
+    SUM(SUM(delta_worker_time)) OVER () / 1000.0 AS window_cpu_ms,
+    MIN(MIN(collection_time)) OVER () AS first_sample
 FROM v_query_stats
 WHERE server_id = $1
 AND   collection_time >= $2
 AND   delta_worker_time IS NOT NULL
-AND   delta_worker_time > 0
 AND   sample_interval_seconds IS DISTINCT FROM 0
 GROUP BY database_name, sql_handle, query_text
+HAVING SUM(delta_worker_time) > 0
 ORDER BY SUM(delta_worker_time) DESC, database_name, sql_handle, query_text
 LIMIT $3";
 

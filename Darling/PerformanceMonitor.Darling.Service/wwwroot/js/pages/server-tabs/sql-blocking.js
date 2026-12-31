@@ -10,14 +10,19 @@ import { routeHash, el, mount, disclosure, noticeStrip, getActiveDatabaseFilter,
 import { VIZ } from "../../panels.js";
 import { windowParams } from "../../time-slicer.js";
 import { downloadText } from "../../grid-tools.js";
+import { isWithheldMarker } from "../../mute-context.js";
 import { deadlockGraphCell, processRowsInDatabases } from "../deadlock-graph.js";
 import { codeDisclosure, slicedSlot, tablePanel } from "./shared.js";
+
+const WITHHELD_XML = "The XML was withheld by the statement filter";
+const WITHHELD_XML_TITLE = WITHHELD_XML + ", so there is nothing to save.";
 
 /** XML cell: the same disclosure over a captured payload (blocked-process report, deadlock graph). The desktop
  *  viewer renders these as a graph; the browser has no graph viewer, so it hands over the payload verbatim
  *  rather than pretending. The tab's note says where the graph lives. */
 function xmlDisclosure(text) {
   if (text == null || text === "") return document.createTextNode("—");
+  if (isWithheldMarker(text)) return document.createTextNode(WITHHELD_XML + ".");
   return disclosure("XML capture (" + String(text).length.toLocaleString() + " chars)", el("pre", { class: "code" }, [text]), {
     max: 60,
   });
@@ -29,20 +34,24 @@ function fileStamp(iso) {
   return m ? m[1] + m[2] + m[3] + "_" + m[4] + m[5] + m[6] : "unknown";
 }
 
+function turnOff(btn, reason) {
+  btn.disabled = true;
+  btn.setAttribute("disabled", "");
+  btn.setAttribute("title", reason);
+  return btn;
+}
+
 /**
  * A Save XML button: downloads `text` as `fileName`. The rows already carry the XML, so there is no fetch and nothing in
- * flight. Disabled, with the reason on hover, when there is no XML or the read cut it short (a saved cut graph would not
- * open as a graph).
+ * flight. Disabled, with the reason on hover, when there is no XML, the statement filter withheld it, or the read cut it
+ * short (a saved cut graph would not open as a graph).
  */
 function saveXmlButton(text, fileName, mime, truncated) {
   const none = text == null || text === "";
   const btn = el("button", { class: "btn small", type: "button", text: "Save XML" });
-  if (none || truncated) {
-    btn.disabled = true;
-    btn.setAttribute("disabled", "");
-    btn.setAttribute("title", none ? "No XML was captured for this row." : "This read sent only a preview of the XML, so it is not saved. Reload with the full graph to save it.");
-    return btn;
-  }
+  if (none) return turnOff(btn, "No XML was captured for this row.");
+  if (isWithheldMarker(text)) return turnOff(btn, WITHHELD_XML_TITLE);
+  if (truncated) return turnOff(btn, "This read sent only a preview of the XML, so it is not saved. Reload with the full graph to save it.");
   btn.addEventListener("click", () => {
     try {
       downloadText(fileName, [text], mime);
@@ -74,8 +83,11 @@ export const COUNT_SERIES = [{ key: "count", label: "Events" }];
 export const BLOCKING_REPORT_SERIES = [{ key: "count", label: "Reports" }];
 /* When get_blocking_trend has no blocked process reports for the window and falls back to the DMV blocking snapshot (AWS RDS and any
    server without the blocked process report event), a point counts snapshot rows, not reports: title, legend and axis follow the
-   answer's `source` (panels.js applies it), so the chart never calls snapshot rows reports. */
-export const BLOCKING_BY_SOURCE = { "DMV snapshot": { title: "Blocking snapshot trend", label: "Snapshot rows", unit: "snapshot rows" } };
+   answer's `source` (panels.js applies it), so the chart never calls snapshot rows reports. An answer with both counts "rows" (#13667). */
+export const BLOCKING_BY_SOURCE = {
+  "DMV snapshot": { title: "Blocking Snapshot Trend", label: "Snapshot rows", unit: "snapshot rows" },
+  "blocked-process-report and DMV snapshot": { title: "Blocking Trend", label: "Blocking rows", unit: "rows" },
+};
 
 /* #2484: the aggregate lock-wait rate. One numeric key, per the same reasoning as the Current Waits series
    below — the LCK wait type is the grouping the read applied, not a second axis. */
@@ -84,8 +96,8 @@ export const LOCK_WAIT_SERIES = [{ key: "wait_time_ms_per_second", label: "Lock 
 
 /* #2484: the two Current Waits series. Each charts ONE numeric key. The read returns one row per (time, wait type) and per
    (time, database), so the panels name the group field (#7571) and the chart stacks one segment per group in a bar per time. */
-export const WAITING_TASK_SERIES = [{ key: "total_wait_ms", label: "Total Wait (ms)" }];
-export const BLOCKED_SESSION_SERIES = [{ key: "blocked_count", label: "Blocked Sessions" }];
+export const WAITING_TASK_SERIES = [{ key: "total_wait_ms", label: "Average Total Wait per Collection (ms)" }];
+export const BLOCKED_SESSION_SERIES = [{ key: "blocked_count", label: "Average Blocked Sessions per Collection" }];
 
 /* #2484 severity series. Total and max share one millisecond axis honestly; the event/victim COUNTS are
    deliberately not charted beside them, because a count and a duration on one y-domain is the two-units
@@ -257,7 +269,7 @@ export function deadlockGraphsPanel(server, ctx) {
     windowParams({ server, hours: ctx.hours, limit: 5 }, ctx, true),
     "deadlocks",
     deadlockXmlColumns(server, scope),
-    ctx.label,
+    "",
     "No deadlock graph XML captured in this window.",
     2,
     null,
@@ -339,8 +351,9 @@ function reportCell(row) {
     btn.disabled = true;
     status.textContent = " Loading...";
     try {
-      await loadReportXml(row);
-      mount(host, xmlDisclosure(row.blocked_process_report_xml));
+      const xml = await loadReportXml(row);
+      mount(host, xmlDisclosure(xml));
+      if (row.onReportXml) row.onReportXml(xml);
     } catch (e) {
       btn.disabled = false;
       status.textContent = " " + (e && e.message ? e.message : String(e));
@@ -355,10 +368,18 @@ function reportCell(row) {
 function loadAndSaveButton(row) {
   const btn = el("button", { class: "btn small", type: "button", text: "Save XML" });
   btn.setAttribute("title", "This report was left out of the read to keep the reply small. Saving reads it first.");
+  /* The Report cell of the same row can load the report first. */
+  row.onReportXml = (xml) => {
+    if (isWithheldMarker(xml)) turnOff(btn, WITHHELD_XML_TITLE);
+  };
   btn.addEventListener("click", async () => {
     btn.disabled = true;
     try {
       const xml = await loadReportXml(row);
+      if (isWithheldMarker(xml)) {
+        turnOff(btn, WITHHELD_XML_TITLE);
+        return;
+      }
       downloadText("blocked_process_" + fileStamp(row.event_time) + ".xml", [xml], "application/xml;charset=utf-8");
       btn.setAttribute("title", "Saved.");
     } catch (e) {
@@ -396,7 +417,7 @@ export const OBJECT_LOCK_COLUMNS = [
   { key: "page_lock_wait_ms", label: "Page lock wait", format: "ms" },
   { key: "lock_escalations", label: "Escalations", format: "int" },
   { key: "page_latch_wait_ms", label: "Page latch", format: "ms" },
-  { key: "page_io_latch_wait_ms", label: "Page IO latch", format: "ms" },
+  { key: "page_io_latch_wait_ms", label: "Page I/O latch", format: "ms" },
   { key: "total_rows", label: "Rows", format: "int" },
 ];
 

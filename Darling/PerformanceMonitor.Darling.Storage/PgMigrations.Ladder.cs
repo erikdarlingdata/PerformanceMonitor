@@ -1424,5 +1424,50 @@ END $$;";
         new Migration(PgConnectionStatsTable.Version, "pg-connection-stats", PgConnectionStatsTable.MigrationSql),
         /* V401 (#12770): collect.capacity_forecast, a plain table the daily capacity pass replaces per server. A new table, so a rollback reads nothing differently. */
         new Migration(PgCapacityForecastStore.Version, "pg-capacity-forecast", PgCapacityForecastStore.MigrationSql),
+        /* V402 (#12809): PostgreSQL schema change tracking, three new tables. Nothing existing is altered, so a rollback reads nothing differently. */
+        new Migration(PgSchemaChangesTable.Version, "pg-schema-changes", PgSchemaChangesTable.MigrationSql),
+        /* V403 (#12816): collect.pg_security_checks, a new table, so a rollback reads nothing differently. */
+        new Migration(PgSecurityChecksTable.Version, "pg-security-checks", PgSecurityChecksTable.MigrationSql),
+        /* V404 (#13117): collect.query_store_trend_hourly, a new empty table with its (hour, server_id) index, and the nullable trend_built_seq on collect.query_store_compose_stamp_built. Catalog-only,
+           and the ledger ALTER runs under V296's lock timeout. NULL on every pair built before the rung, so the ordinary tick fills the retained hours trend-only, newest first. An older build
+           leaves the column behind late_seq on every pair it rewrites: docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
+        new Migration(QueryStoreTrendHourly.Version, "query-store-trend-hourly",
+            "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreTrendHourly.MigrationSql),
+        /* V405: collect.pg_instance_cluster gains four nullable columns with no default and no backfill, a catalog change only. An older build never names them, so a rollback reads nothing differently. */
+        new Migration(PgInstanceClusterCost.Version, "pg-instance-cluster-cost", PgInstanceClusterCost.MigrationSql),
+        /* V406 (#12817): collect.pg_log_events gains one nullable column with no default and no backfill, a catalog change only. */
+        new Migration(PgLogClientAddressColumn.Version, "pg-log-client-address", PgLogClientAddressColumn.MigrationSql),
+        /* V407 (#12844): config.config_monitored_servers gains four nullable PgBouncer columns with no default and no backfill, a catalog change only. */
+        new Migration(PgBouncerSettingColumns.Version, "pgbouncer-settings", PgBouncerSettingColumns.MigrationSql),
+        /* V408 (#12875): collect.pg_patroni_cluster and collect.pg_patroni_history, two new tables, so a rollback reads nothing differently. */
+        new Migration(PgPatroniTables.Version, "pg-patroni", PgPatroniTables.MigrationSql),
+        /* V409 (#12875): config.config_monitored_servers.patroni_urls, one nullable text column with no default and no backfill, a catalog change only, plus a guarded length CHECK. An older build never names the column, so a rollback reads nothing differently. */
+        new Migration(PgPatroniUrlsColumn.Version, "pg-patroni-urls", PgPatroniUrlsColumn.MigrationSql),
+        /* V410 (#12844): the three PgBouncer tables, new tables, so a rollback reads nothing differently. */
+        new Migration(PgBouncerTables.Version, "pg-pgbouncer", PgBouncerTables.MigrationSql),
+        /* V411 (#13192): collect.servers.is_cloud_sql, one nullable column with no default and no backfill, a catalog change only. */
+        new Migration(CloudSqlServerColumn.Version, "servers-is-cloud-sql", CloudSqlServerColumn.MigrationSql),
+        /* V412 (#13196): the azure_resource_id CHECK also accepts an Azure HorizonDB cluster's id. Every id that V390's CHECK accepts still passes. */
+        new Migration(HorizonDbResourceIdCheck.Version, "horizondb-resource-id", HorizonDbResourceIdCheck.MigrationSql),
+        /* V413 (#13213): config.config_monitored_servers.google_resource_name, one nullable text column with no default and no backfill, plus a guarded shape CHECK. An older build never names the column, so a rollback reads nothing differently. */
+        new Migration(PgGoogleResourceName.Version, "pg-google-resource-name", PgGoogleResourceName.MigrationSql),
+        /* V414 (#13239): collect.pg_instance_cluster gains two nullable columns with no default and no backfill, a catalog change only. */
+        new Migration(PgInstanceClusterState.Version, "pg-instance-cluster-state", PgInstanceClusterState.MigrationSql),
+        /* V415 (#13241): the three instance_cloud tables, new tables, so a rollback reads nothing differently. */
+        new Migration(InstanceCloudTables.Version, "instance-cloud", InstanceCloudTables.MigrationSql),
+        /* V416 (#13243): the azure_resource_id CHECK also accepts an Azure SQL logical server's or managed instance's id. Every id that V412's CHECK accepts still passes. */
+        new Migration(AzureSqlResourceIdCheck.Version, "azure-sql-resource-id", AzureSqlResourceIdCheck.MigrationSql),
+        /* V417 (#13309): collect.fixed_drive_stats, a new table, so a rollback reads nothing differently. */
+        new Migration(FixedDriveStatsTable.Version, "fixed-drive-stats", FixedDriveStatsTable.MigrationSql),
+        /* V418 (#13613): collect.query_stats_top_list and query_stats_top_pair, new tables, so a rollback reads nothing differently. */
+        new Migration(QueryStatsTopLists.Version, "query-stats-top-lists", QueryStatsTopLists.MigrationSql),
+        /* V419 (#14039): the agent identity tables, new tables, so a rollback reads nothing differently. */
+        new Migration(AgentIdentityTables.Version, "agent-identities", AgentIdentityTables.MigrationSql),
+        /* V420 (#14048): the investigation family CHECK also accepts security. Every family that V184's CHECK accepts still passes. */
+        new Migration(InvestigationSecurityFamily.Version, "investigation-security-family", InvestigationSecurityFamily.MigrationSql),
+        /* V421 (#14086): collect.agent_activity, a new table, so a rollback reads nothing differently. */
+        new Migration(AgentActivityTable.Version, "agent-activity", AgentActivityTable.MigrationSql),
+        /* V422 (#14043): config.config_alert_settings.agent_alert_fired_enabled, one boolean column that defaults to off, a catalog change only. An older build never names the column, so a rollback reads nothing differently. */
+        new Migration(AgentAlertFiredSwitch.Version, "agent-alert-fired-switch", AgentAlertFiredSwitch.MigrationSql),
     };
 }

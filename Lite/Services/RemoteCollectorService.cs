@@ -11,6 +11,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -660,6 +661,8 @@ public partial class RemoteCollectorService
             var dueCollectors = _scheduleManager.GetDueCollectorsForServer(server.Id, cycleStartUtc, turnStartUtc);
             foreach (var collector in dueCollectors)
             {
+                /* #14064: RunCollectorAsync logs a cancelled run and returns, so the loop itself ends the sweep. */
+                cancellationToken.ThrowIfCancellationRequested();
                 await RunCollectorAsync(server, collector.Name, scheduledAtUtc: cycleStartUtc, cancellationToken);
             }
         }, cancellationToken));
@@ -675,6 +678,9 @@ public partial class RemoteCollectorService
 
         /* #5990: the query-tag map, once per round: rebuilt when the rules moved, otherwise extended for new sightings. */
         await RunQueryTagMapPassAsync(cancellationToken);
+
+        /* #14023: a state write that found the lock busy is tried again before the round ends. */
+        await SaveUnsavedCollectorStateAsync(LocalDataService.WriteLockBudget, cancellationToken);
 
         await RunPostCollectionCheckpointAsync(LocalDataService.WriteLockBudget, cancellationToken);
     }
@@ -762,9 +768,8 @@ public partial class RemoteCollectorService
     /// </summary>
     public async Task RunAllCollectorsForServerAsync(ServerConnection server, CancellationToken cancellationToken = default)
     {
-        /* THE path from #2594. MainWindow.ConnectToServer calls this on a bare Task.Run when a server tab is
-           opened, so unlike the scheduled sweep it was sequenced against nothing at all - and it runs EVERY
-           collector for the server, which is how a 55-second index_object_stats came to straddle a reset. */
+        /* #2594: a run a server tab starts is not in the background service's collect-then-archive order, so only this
+           registration keeps a size-triggered reset away from it. */
         using var collectionScope = await CollectionResetGate.BeginCollectionAsync(cancellationToken);
 
         if (LocalDatabaseIsDown())
@@ -788,17 +793,80 @@ public partial class RemoteCollectorService
            DROP-on-disable path must run even though a disabled collector is absent from enabledSchedules. */
         await ReconcileLongQueryCompletionsXeSessionAsync(server, cancellationToken);
 
-        foreach (var schedule in enabledSchedules)
+        await RunTabCollectorsAsync(server, enabledSchedules, cancellationToken);
+    }
+
+    /// <summary>Runs the on-load collectors again, for the Refresh button of a server tab.</summary>
+    public async Task RunOnLoadCollectorsForServerAsync(ServerConnection server, CancellationToken cancellationToken = default)
+    {
+        /* Registered with the reset gate for the whole run, as the sweep and the tab-open run are, so a size-triggered reset cannot
+           delete the store under these collectors. Not in RunCollectorAsync: it also runs inside those registered runs. */
+        using var collectionScope = await CollectionResetGate.BeginCollectionAsync(cancellationToken);
+
+        /* #7215: this server's turn, so these runs never share its telemetry slot with a sweep or a tab-open run. */
+        using var serverTurn = await AcquireServerRunAsync(server, cancellationToken);
+
+        await RunTabCollectorsAsync(server, _scheduleManager.GetOnLoadCollectorsForServer(server.Id), cancellationToken);
+    }
+
+    /// <summary>
+    /// Runs the collectors one after the other; a failed one does not stop the next. A stop ends the loop and throws, so the caller
+    /// does not go on as if the data were complete (#14064).
+    /// </summary>
+    private async Task RunTabCollectorsAsync(ServerConnection server, IReadOnlyList<CollectorSchedule> schedules, CancellationToken cancellationToken)
+    {
+        foreach (var schedule in schedules)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 await RunCollectorAsync(server, schedule.Name, cancellationToken);
             }
             catch (Exception ex)
             {
-                AppLogger.Error("Collector", $"Initial collector '{schedule.Name}' failed for server '{server.DisplayName}'", ex);
+                AppLogger.Error("Collector", $"Collector '{schedule.Name}' failed for the open tab of server '{server.DisplayName}'", ex);
             }
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    /// <summary>The runs server tabs started that have not ended. The background service does not know them (#14064).</summary>
+    private readonly HashSet<Task> _tabRuns = [];
+
+    /// <summary>Starts <see cref="RunAllCollectorsForServerAsync"/> off the caller's thread, known to <see cref="WaitForTabRunsAsync"/>.</summary>
+    internal Task StartTabOpenRunAsync(ServerConnection server, CancellationToken closing) =>
+        TrackTabRun(Task.Run(() => RunAllCollectorsForServerAsync(server, closing), closing));
+
+    /// <summary>Starts <see cref="RunOnLoadCollectorsForServerAsync"/> off the caller's thread, known to <see cref="WaitForTabRunsAsync"/>.</summary>
+    internal Task StartOnLoadRunAsync(ServerConnection server, CancellationToken closing) =>
+        TrackTabRun(Task.Run(() => RunOnLoadCollectorsForServerAsync(server, closing), closing));
+
+    private Task TrackTabRun(Task run)
+    {
+        lock (_tabRuns)
+        {
+            _tabRuns.RemoveWhere(static ended => ended.IsCompleted);
+            _tabRuns.Add(run);
+        }
+
+        return run;
+    }
+
+    /// <summary>
+    /// Waits until the runs of the server tabs have ended or <paramref name="limit"/> is cancelled. Never throws: false means a run
+    /// is still going. How a run ended is its starter's to read.
+    /// </summary>
+    internal async Task<bool> WaitForTabRunsAsync(CancellationToken limit)
+    {
+        Task[] runs;
+        lock (_tabRuns)
+        {
+            runs = [.. _tabRuns];
+        }
+
+        await Task.WhenAll(runs).WaitAsync(limit).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        return Array.TrueForAll(runs, static run => run.IsCompleted);
     }
 
     /// <summary>
@@ -855,6 +923,7 @@ public partial class RemoteCollectorService
                 IsAzureManagedInstance = engineEdition == 8,
                 IsAwsRds = serverStatus.IsAwsRds,
                 IsAwsRdsWebOrExpress = serverStatus.IsAwsRdsWebOrExpress,
+                IsCloudSql = serverStatus.IsCloudSql,
                 SqlMajorVersion = serverStatus.SqlMajorVersion,
                 HasMsdbAccess = serverStatus.HasMsdbAccess,
             };
@@ -974,6 +1043,7 @@ public partial class RemoteCollectorService
                 "default_trace_events" => await CollectDefaultTraceEventsAsync(server, cancellationToken),
                 "job_history" => await CollectJobHistoryAsync(server, cancellationToken),
                 "agent_status" => await CollectAgentStatusAsync(server, cancellationToken),
+                "agent_permission_snapshots" => await CollectAgentPermissionSnapshotsAsync(server, cancellationToken),
                 "ag_replica_states" => await CollectAgReplicaStatesAsync(server, cancellationToken),
                 "ag_database_replica_states" => await CollectAgDatabaseReplicaStatesAsync(server, cancellationToken),
                 "dag_link_states" => await CollectDagLinkStatesAsync(server, cancellationToken),
@@ -1045,6 +1115,17 @@ public partial class RemoteCollectorService
 
             var elapsed = (int)(DateTime.UtcNow - startTime).TotalMilliseconds;
             AppLogger.Info("Collector", $"  [{server.DisplayName}] {collectorName} => {rowsCollected} rows in {elapsed}ms (sql:{telemetry.SqlMs}ms, duck:{telemetry.StorageMs}ms)");
+        }
+        /* SqlClient can report a cancelled command as a SqlException, so this arm comes before every arm that classifies a fault.
+           Only the app closing cancels this token: a command timeout leaves it uncancelled. */
+        catch (Exception ex) when (ex is not OutOfMemoryException && cancellationToken.IsCancellationRequested)
+        {
+            status = CancelledStatus;
+            errorMessage = "Collection cancelled";
+            AppLogger.Debug("Collector", $"Collector '{collectorName}' cancelled for server '{server.DisplayName}'");
+
+            /* A fatal DuckDB error is not the stop's doing, so it is reported here as in the general arm below. */
+            _duckDb.ReportFailure(ex);
         }
         catch (XeSessionEnsureException ex)
         {
@@ -1167,12 +1248,6 @@ public partial class RemoteCollectorService
             errorMessage = "MFA authentication cancelled by user";
             AppLogger.Info("Collector", $"  [{server.DisplayName}] {collectorName} SKIPPED - {errorMessage}");
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            status = "CANCELLED";
-            errorMessage = "Collection cancelled";
-            AppLogger.Debug("Collector", $"Collector '{collectorName}' cancelled for server '{server.DisplayName}'");
-        }
         catch (Exception ex)
         {
             status = "ERROR";
@@ -1199,11 +1274,11 @@ public partial class RemoteCollectorService
         }
 
         /* #4938: a run that did not succeed still wrote a collection_log row below, and the start-up read counts that
-           row as the last run whatever its status. For a daily-or-longer collector, with or without a run time, the
+           row as the last run unless it is CANCELLED (#14060). For a daily-or-longer collector, with or without a run time, the
            session counts it too, so a failing collector runs once and waits for its next period instead of running on
            every sweep. A collector with a shorter interval keeps trying on the next sweep. A success was recorded
            above, right after its collection. An early return that wrote no row never reaches here, so it stays due. */
-        if (status != "SUCCESS")
+        if (status is not ("SUCCESS" or CancelledStatus))
         {
             _scheduleManager.MarkCollectorAttemptForServer(server.Id, collectorName, scheduledAtUtc ?? startTime);
         }
@@ -1670,14 +1745,20 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Opens a SQL connection to one database on an Azure SQL DB logical server. Deliberately NOT retried: it runs per database per
-    /// collector and the caller skips a database it cannot open, so backoff would stall the cycle behind one auto-paused serverless
-    /// database (40613). The next cycle is the retry.
+    /// Opens a SQL connection to one database on an Azure SQL DB logical server. It runs per database per collector and the
+    /// caller skips a database it cannot open, so there is no retry here, and SqlClient's own retry is off for a database whose last
+    /// open failed (<see cref="FailedDatabaseOpens"/>, #13722). The next cycle is the retry.
     /// </summary>
     protected async Task<SqlConnection> OpenAzureDatabaseConnectionAsync(ServerConnection server, string databaseName, CancellationToken cancellationToken, bool withoutReadOnlyIntent = false)
     {
         var connStr = AzureDatabaseConnectionString(server, databaseName, withoutReadOnlyIntent);
         var builder = new SqlConnectionStringBuilder(connStr);
+        if (FailedDatabaseOpens.Shared.SkipsRetry(
+                server.Id, databaseName, () => new SqlConnectionStringBuilder(RegistrationConnectionString(server)).InitialCatalog))
+        {
+            builder.ConnectRetryCount = 0;
+            connStr = builder.ConnectionString;
+        }
 
         /* A registration that signs in interactively does so over this connection as it does over CreateConnectionAsync's
            (#4961). The long-query trace creates its session's definition over a connection with the read-only intent forced
@@ -1711,12 +1792,14 @@ public partial class RemoteCollectorService
             var conn = new SqlConnection(connStr);
             try
             {
-                await conn.OpenAsync(openCancellation?.Token ?? cancellationToken);
+                await OpenSqlConnectionAsync(conn, openCancellation?.Token ?? cancellationToken);
+                FailedDatabaseOpens.Shared.NoteOpened(server.Id, databaseName);
                 return conn;
             }
             catch (Exception ex)
             {
                 conn.Dispose();
+                FailedDatabaseOpens.Shared.NoteFailed(server.Id, databaseName);
 
                 /* A declined sign-in is flagged so the opens queued behind this one stop instead of each raising a prompt of
                    its own, and it is decided as CreateConnectionAsync decides it, by the same helper, for either interactive
@@ -1738,6 +1821,10 @@ public partial class RemoteCollectorService
             }
         }
     }
+
+    /// <summary>The open itself, a member of its own so a test sees the connection string and decides the outcome.</summary>
+    protected virtual Task OpenSqlConnectionAsync(SqlConnection connection, CancellationToken cancellationToken) =>
+        connection.OpenAsync(cancellationToken);
 
     /// <summary>
     /// The registration's own connection string, resolved beside the opens that handle a device-code sign-in so a partial reads it
@@ -2033,11 +2120,94 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
+    /// The watermark a Query Store read starts from. When the bounded one is NULL and time was skipped (#13932), it is the start of the
+    /// skipped range, so the clamp records the hole.
+    /// </summary>
+    private async Task<DateTime?> GetQueryStoreWatermarkOrSkippedAsync(
+        int serverId, string tableName, string columnName, string databaseColumnName, string databaseName,
+        DateTime readFloor, DateTime collectionTime, NewestQueryStoreRun newestRun, CancellationToken cancellationToken)
+    {
+        var bounded = await GetLastCollectedTimeForDatabaseAsync(
+            serverId, tableName, columnName, databaseColumnName, databaseName, cancellationToken, readFloor);
+        if (bounded is not null)
+        {
+            return bounded;
+        }
+
+        var weekAgo = collectionTime - WatermarkPolicy.WidenedWatermarkWindow;
+        newestRun.Value ??= await ReadNewestQueryStoreRunAsync(serverId, null, weekAgo, cancellationToken);
+        var lastRead = await newestRun.LastReadOfAsync(
+            databaseName, ConsecutiveQueryStoreItemFailures(serverId, databaseName) > 0, _startedUtc,
+            async () => (await ReadNewestQueryStoreRunAsync(serverId, databaseName, weekAgo, cancellationToken)).Start);
+        if (!WatermarkPolicy.MayHaveSkipped(collectionTime, lastRead))
+        {
+            return null;
+        }
+
+        var stored = await GetLastCollectedTimeForDatabaseAsync(
+            serverId, tableName, columnName, databaseColumnName, databaseName, cancellationToken, collectedSince: null);
+        return WatermarkPolicy.SkippedFrom(stored, lastRead);
+    }
+
+    private readonly DateTime _startedUtc = DateTime.UtcNow;
+
+    /// <summary>The newest good Query Store run after <paramref name="floor"/>, of those that surely read <paramref name="databaseName"/> when it is
+    /// given. The log holds a run's start. The archive is asked when the live log has none, because the archive-and-reset empties it.
+    /// A failed read counts as no run.</summary>
+    private async Task<(DateTime? Start, string? Note)> ReadNewestQueryStoreRunAsync(
+        int serverId, string? databaseName, DateTime floor, CancellationToken cancellationToken)
+    {
+        string Sql(string relation) => $@"
+SELECT collection_time, error_message
+FROM {relation}
+WHERE server_id = $1
+AND   collector_name = 'query_store'
+AND   collection_time > $2
+AND   {CollectorWatchRules.GoodRunPredicateSql}
+{(databaseName is null ? "" : "AND   " + PartialDatabaseFailureNote.SurelyReadSql("$3"))}
+ORDER BY collection_time DESC
+LIMIT 1";
+        static (DateTime? Start, string? Note) Run(System.Data.Common.DbDataReader reader) =>
+            (reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetString(1));
+
+        object[] parameters = databaseName is null ? [serverId, floor] : [serverId, floor, databaseName];
+        try
+        {
+            using (_duckDb.AcquireReadLock(cancellationToken))
+            {
+                using var conn = _duckDb.CreateConnection();
+                await conn.OpenAsync(cancellationToken);
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = Sql("collection_log");
+                foreach (var value in parameters)
+                {
+                    cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = value });
+                }
+
+                using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+                if (await reader.ReadAsync(cancellationToken))
+                {
+                    return Run(reader);
+                }
+            }
+
+            var archived = await ReadArchiveViewAsync(
+                "collection_log", $"querystorerun|{serverId}|{databaseName}", Sql("v_collection_log"), parameters, cancellationToken, reader => Run(reader));
+            return archived is ValueTuple<DateTime?, string?> run ? run : (null, null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LogWatermarkReadFailure("Newest Query Store run read", "collection_log", serverId, ex);
+            return (null, null);
+        }
+    }
+
+    /// <summary>
     /// The per-database twin of <see cref="GetLastCollectedTimeAsync"/> for definitions with a
     /// <see cref="PerformanceMonitor.Collectors.ICollectorDefinition{TRow}.PerDatabaseWatermarkColumn"/>. Null on first run
     /// or failure.
     /// <para><paramref name="collectedSince"/> bounds on <c>collection_time</c> (#2344). Pass
-    /// <see cref="WatermarkPolicy.ReadFloor"/> only when the value is clamped. An idle database then reads NULL.</para>
+    /// <see cref="WatermarkPolicy.ReadFloor"/> only when the value is clamped. A database with no newer row then reads NULL.</para>
     /// <para>Archive side (#5377): one grouped read per column set and generation, cached as a map. When the map's max is at
     /// or below the floor, a row collected just after the floor can still carry an older value, so the view is read from
     /// the floor rounded down to the hour, cached, and the exact floor applied in memory.</para>
@@ -2109,7 +2279,7 @@ public partial class RemoteCollectorService
         string tableName, string columnName, string databaseColumnName, CancellationToken cancellationToken)
     {
         var map = await ReadArchiveAsync(
-            $"dbmap|{tableName}|{columnName}|{databaseColumnName}", 0,
+            tableName, $"dbmap|{tableName}|{columnName}|{databaseColumnName}", 0,
             async (conn, token) =>
             {
                 using var cmd = conn.CreateCommand();
@@ -2144,7 +2314,7 @@ public partial class RemoteCollectorService
     {
         var bucket = new DateTime(since.Ticks - since.Ticks % TimeSpan.TicksPerHour, since.Kind);
         var rows = await ReadArchiveAsync(
-            $"dbfloor|{tableName}|{columnName}|{databaseColumnName}|{serverId}|{databaseName}", bucket.Ticks,
+            tableName, $"dbfloor|{tableName}|{columnName}|{databaseColumnName}|{serverId}|{databaseName}", bucket.Ticks,
             async (conn, token) =>
             {
                 using var cmd = conn.CreateCommand();
@@ -2201,7 +2371,7 @@ public partial class RemoteCollectorService
 
             // The archive's newest batch (cached per generation) competes with the live one on batch time.
             var archivedRow = await ReadArchiveViewAsync(
-                $"id|{tableName}|{columnName}|{serverId}",
+                tableName, $"id|{tableName}|{columnName}|{serverId}",
                 $"SELECT collection_time, MAX({columnName}) FROM v_{tableName} WHERE server_id = $1 "
                     + $"AND collection_time = (SELECT MAX(collection_time) FROM v_{tableName} WHERE server_id = $1) GROUP BY collection_time",
                 [serverId], cancellationToken, readRow: ReadBatchRow);
@@ -2248,7 +2418,7 @@ public partial class RemoteCollectorService
 
             // No SUCCESS row in the live log: the reset archives collection_log too, so ask its view.
             var archived = await ReadArchiveViewAsync(
-                $"success|{serverId}|{collectorName}",
+                "collection_log", $"success|{serverId}|{collectorName}",
                 "SELECT COUNT(*) FROM v_collection_log WHERE server_id = $1 AND collector_name = $2 AND status = 'SUCCESS'",
                 [serverId, collectorName], cancellationToken);
             return archived is not null && Convert.ToInt64(archived) > 0;
@@ -2261,7 +2431,7 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Runs a watermark read against the archive view <c>v_{table}</c> and caches the answer per archive generation, so
+    /// Runs a watermark read against the archive view <c>v_{table}</c> and caches the answer per <see cref="DuckDbInitializer.ArchiveRowsGeneration"/>, so
     /// live reads include what the archive-and-reset moved to Parquet and archived events are not stored again.
     /// <para>Lock order (#5377): the caller holds NO lock. A miss takes an <see cref="ArchiveReadLimiter"/> slot FIRST,
     /// then the read lock, so a waiting read never stalls the CHECKPOINT writer. Every caller reads live FIRST: the reset
@@ -2269,9 +2439,9 @@ public partial class RemoteCollectorService
     /// <paramref name="readRow"/> turns the first row into the cached value.</para>
     /// </summary>
     private Task<object?> ReadArchiveViewAsync(
-        string cacheKey, string viewSql, object[] parameters,
+        string tableName, string cacheKey, string viewSql, object[] parameters,
         CancellationToken cancellationToken, Func<System.Data.Common.DbDataReader, object?>? readRow = null) =>
-        ReadArchiveAsync(cacheKey, 0, async (conn, token) =>
+        ReadArchiveAsync(tableName, cacheKey, 0, async (conn, token) =>
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = viewSql;
@@ -2294,10 +2464,11 @@ public partial class RemoteCollectorService
     /// bucket of a slowly moving bound the answer depends on (see <see cref="ArchiveWatermarkCache"/>).
     /// </summary>
     private async Task<object?> ReadArchiveAsync(
-        string cacheKey, long variant,
+        string tableName, string cacheKey, long variant,
         Func<DuckDB.NET.Data.DuckDBConnection, CancellationToken, Task<object?>> read, CancellationToken cancellationToken)
     {
-        var generation = _duckDb.ArchiveViewGeneration;
+        /* The rows' number, not the views' (#13953): a merge of files changes no watermark, and one pass can run dozens. */
+        var generation = _duckDb.ArchiveRowsGeneration(tableName);
         ArchiveGenerationSampledForTests?.Invoke();
         return await _archiveWatermarks.GetOrReadAsync(cacheKey, generation, async () =>
         {
@@ -2323,7 +2494,7 @@ public partial class RemoteCollectorService
         string tableName, string columnName, CancellationToken cancellationToken)
     {
         var map = await ReadArchiveAsync(
-            $"timemap|{tableName}|{columnName}", 0,
+            tableName, $"timemap|{tableName}|{columnName}", 0,
             async (conn, token) =>
             {
                 using var cmd = conn.CreateCommand();
@@ -2347,7 +2518,7 @@ public partial class RemoteCollectorService
         string tableName, string columnName, string utcColumnName, CancellationToken cancellationToken)
     {
         var map = await ReadArchiveAsync(
-            $"framemap|{tableName}|{columnName}|{utcColumnName}", 0,
+            tableName, $"framemap|{tableName}|{columnName}|{utcColumnName}", 0,
             async (conn, token) =>
             {
                 using var cmd = conn.CreateCommand();
@@ -2387,6 +2558,8 @@ public partial class RemoteCollectorService
         int serverId, string collectorName, CancellationToken cancellationToken)
     {
         var state = new Dictionary<string, string>(StringComparer.Ordinal);
+        /* Taken before the store is read: a value written and forgotten in between is then in both, never in neither. */
+        var unsaved = UnsavedStateOf(serverId, collectorName);
         try
         {
             // Read lock (#4343): a plain SELECT, cancelable since this method already carries the token.
@@ -2405,6 +2578,11 @@ public partial class RemoteCollectorService
                     state[reader.GetString(0)] = reader.GetString(1);
                 }
             }
+
+            foreach (var (key, value) in unsaved)
+            {
+                state[key] = value;
+            }
         }
         catch (Exception ex)
         {
@@ -2416,8 +2594,8 @@ public partial class RemoteCollectorService
 
     /// <summary>
     /// Upserts what the definition observed this cycle (<see cref="PerformanceMonitor.Collectors.CollectorContext.PendingState"/>) after
-    /// the cycle completed, so a cycle that collected zero rows still records it. Best-effort: a failed write leaves the older value and
-    /// the next cycle re-derives from it or falls back.
+    /// the cycle completed, so a cycle that collected zero rows still records it. A write that fails or finds the lock busy keeps the
+    /// values in memory (#14023): <see cref="GetCollectorStateAsync"/> returns them and the next save, round or close writes them.
     /// </summary>
     protected async Task SaveCollectorStateAsync(
         int serverId, string collectorName, IReadOnlyDictionary<string, string> state, CancellationToken cancellationToken)
@@ -2427,32 +2605,112 @@ public partial class RemoteCollectorService
             return;
         }
 
-        try
+        var observedUtc = DateTime.UtcNow;
+        lock (_unsavedStateGate)
         {
-            /* Write lock (#4343): INSERT OR REPLACE is an upsert, which can collide with another writer of
-               the same key (DuckDbInitializer's own rule). No cancelable write-lock overload exists, so
-               this blocks like the class's other non-UI, best-effort writers — the whole call is already
-               caught and logged as non-fatal below. */
-            using var writeLock = _duckDb.AcquireWriteLock();
-            using var conn = _duckDb.CreateConnection();
-            await conn.OpenAsync(cancellationToken);
             foreach (var entry in state)
             {
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = @"
-INSERT OR REPLACE INTO collector_state (server_id, collector_name, state_key, state_value, updated_at)
-VALUES ($1, $2, $3, $4, $5)";
-                cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
-                cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = collectorName });
-                cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = entry.Key });
-                cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = entry.Value });
-                cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = DateTime.UtcNow });
-                await cmd.ExecuteNonQueryAsync(cancellationToken);
+                _unsavedState[(serverId, collectorName, entry.Key)] = new UnsavedState(entry.Value, observedUtc);
             }
+        }
+
+        await SaveUnsavedCollectorStateAsync(LocalDataService.WriteLockBudget, cancellationToken);
+    }
+
+    /// <summary>A collector's state value the store does not hold yet, and when the collector observed it.</summary>
+    private sealed record UnsavedState(string Value, DateTime ObservedUtc);
+
+    private readonly object _unsavedStateGate = new();
+
+    /* #14023: the newest value of each state key until its write commits. */
+    private readonly Dictionary<(int ServerId, string Collector, string Key), UnsavedState> _unsavedState = [];
+
+    private List<(string Key, string Value)> UnsavedStateOf(int serverId, string collectorName)
+    {
+        lock (_unsavedStateGate)
+        {
+            return _unsavedState
+                .Where(e => e.Key.ServerId == serverId && string.Equals(e.Key.Collector, collectorName, StringComparison.Ordinal))
+                .Select(e => (e.Key.Key, e.Value.Value))
+                .ToList();
+        }
+    }
+
+    /// <summary>
+    /// Writes every state value the store does not hold yet, whichever collector left it (#14023). A budgeted wait asks first and parks last,
+    /// so page reads get in while it waits.
+    /// Never throws: false means the values are not written and stay for the next call.
+    /// </summary>
+    internal async Task<bool> SaveUnsavedCollectorStateAsync(TimeSpan lockBudget, CancellationToken cancellationToken)
+    {
+        lock (_unsavedStateGate)
+        {
+            if (_unsavedState.Count == 0)
+            {
+                return true;
+            }
+        }
+
+        try
+        {
+            /* Write lock (#4343): INSERT OR REPLACE is an upsert, which can collide with another writer of the same key. */
+            using var writeLock = _duckDb.AcquireWriteLock(lockBudget);
+            using var conn = _duckDb.CreateConnection();
+            await conn.OpenAsync(cancellationToken);
+            using var transaction = conn.BeginTransaction();
+            var written = await WriteUnsavedStateAsync(conn, transaction, cancellationToken);
+            transaction.Commit();
+            ForgetSavedState(written);
+            return true;
         }
         catch (Exception ex)
         {
-            _logger?.LogDebug(ex, "Storing collector state for {Collector} failed; next cycle uses the older value", collectorName);
+            _logger?.LogInformation("Storing collector state failed, the values stay in memory until the next write: {Reason}", ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>Writes the unsaved values in the caller's transaction and returns them for <see cref="ForgetSavedState"/> after its commit.
+    /// The caller holds the write lock.</summary>
+    private async Task<List<KeyValuePair<(int ServerId, string Collector, string Key), UnsavedState>>> WriteUnsavedStateAsync(
+        DuckDBConnection conn, DuckDBTransaction transaction, CancellationToken cancellationToken)
+    {
+        List<KeyValuePair<(int ServerId, string Collector, string Key), UnsavedState>> unsaved;
+        lock (_unsavedStateGate)
+        {
+            unsaved = _unsavedState.ToList();
+        }
+
+        foreach (var (id, entry) in unsaved)
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = transaction;
+            cmd.CommandText = @"
+INSERT OR REPLACE INTO collector_state (server_id, collector_name, state_key, state_value, updated_at)
+VALUES ($1, $2, $3, $4, $5)";
+            cmd.Parameters.Add(new DuckDBParameter { Value = id.ServerId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = id.Collector });
+            cmd.Parameters.Add(new DuckDBParameter { Value = id.Key });
+            cmd.Parameters.Add(new DuckDBParameter { Value = entry.Value });
+            cmd.Parameters.Add(new DuckDBParameter { Value = entry.ObservedUtc });
+            await cmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        return unsaved;
+    }
+
+    /// <summary>Drops the values a committed write stored. A newer value of the same key stays.</summary>
+    private void ForgetSavedState(List<KeyValuePair<(int ServerId, string Collector, string Key), UnsavedState>> written)
+    {
+        lock (_unsavedStateGate)
+        {
+            foreach (var (id, entry) in written)
+            {
+                if (_unsavedState.TryGetValue(id, out var now) && ReferenceEquals(now, entry))
+                {
+                    _unsavedState.Remove(id);
+                }
+            }
         }
     }
 

@@ -311,7 +311,7 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = E
             Assert.NotEmpty(webPoints);
             Assert.Equal(web.GetProperty("backend_type").GetString() + " / " + web.GetProperty("context").GetString(), read.Subject);
             Assert.Equal(web.GetProperty("bucket_minutes").GetInt32(), read.BucketMinutes);
-            Assert.Equal(web.GetProperty("io_timing_tracked").GetBoolean(), read.TimingTracked);
+            Assert.Equal(web.GetProperty("io_timing_tracked").GetBoolean(), read.Timing.EverOn);
             Assert.Equal(webPoints.Length, read.Points.Count);
             for (var i = 0; i < webPoints.Length; i++)
             {
@@ -322,7 +322,7 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = E
                 Near(w.GetProperty("peak_reads_per_second"), v.PeakReadsPerSecond, 3);
                 Near(w.GetProperty("writes_per_second"), v.WritesPerSecond, 3);
                 Near(w.GetProperty("cache_hit_pct"), v.CacheHitPct, 2);
-                Near(w.GetProperty("avg_read_ms"), read.TimingTracked ? v.AvgReadMs : null, 3);
+                Near(w.GetProperty("avg_read_ms"), v.AvgReadMs, 3);
                 Near(w.GetProperty("evictions_per_second"), v.IntervalSeconds > 0 ? v.Evictions / v.IntervalSeconds : null, 3);
             }
         });

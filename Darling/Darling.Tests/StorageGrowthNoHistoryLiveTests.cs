@@ -20,7 +20,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// The Storage Growth grid compares each database's current size with its size 7 and 30 days ago. A database with
+/// The Storage Growth grid compares each database's current size with its size 7 and 30 days before the newest snapshot. A database with
 /// no row in a past snapshot has no growth to report for that window, so the growth, the daily rate and the percent
 /// read as unknown (null, shown as n/a), never as 0. A database with history reads as it always did.
 /// </summary>
@@ -127,7 +127,7 @@ public sealed class StorageGrowthNoHistoryLiveTests
             Assert.Null(grownRow.Size7dAgoNote);
             Assert.Null(grownRow.Size30dAgoMb);
             Assert.Null(grownRow.Growth30dMb);
-            Assert.Equal("No sample from 30 days ago", grownRow.Size30dAgoNote);
+            Assert.Equal("No sample from 30 days before the newest", grownRow.Size30dAgoNote);
 
             var flatRow = Assert.Single(rows, r => r.DatabaseName == "flat");
             Assert.Equal(500m, flatRow.Size7dAgoMb);
@@ -162,7 +162,7 @@ public sealed class StorageGrowthNoHistoryLiveTests
 
             await using var viewer = new ViewerDataService(cs!);
 
-            /* Collection stopped 20 days ago: "at or before 7 days ago" is the latest snapshot itself, which is no comparison. */
+            /* Collection stopped 20 days ago with one snapshot, which is no comparison. */
             await SeedAsync(connection, "stale", now.AddDays(-20), 500m, ct);
             var stale = Assert.Single(await viewer.GetStorageGrowthAsync(ServerId, cancellationToken: ct));
             Assert.Null(stale.Size7dAgoMb);
@@ -190,6 +190,92 @@ public sealed class StorageGrowthNoHistoryLiveTests
             var near = Assert.Single(await viewer.GetStorageGrowthAsync(ServerId, cancellationToken: ct));
             Assert.Equal(120m, near.Growth7dMb!.Value);
             Assert.Equal(120m / 7.5m, near.DailyGrowthRateMb!.Value, 4);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, DeleteRowsAsync);
+        }
+    }
+
+    /// <summary>#13890: the marks count back from the newest snapshot, so a server that stopped 60 hours ago keeps its 7-day and 30-day growth.</summary>
+    [Fact]
+    public async Task AServerThatStopped60HoursAgo_KeepsItsGrowthOverExactly7And30Days()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live storage growth test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DeleteRowsAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var latest = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddHours(-60);
+            for (var age = 0; age <= 40; age++)
+                await SeedAsync(connection, "stopped", latest.AddDays(-age), 220m - 3m * age, ct);
+
+            await using var viewer = new ViewerDataService(cs!);
+            var row = Assert.Single(await viewer.GetStorageGrowthAsync(ServerId, cancellationToken: ct));
+            Assert.Equal((21m, 90m, 3m), (row.Growth7dMb, row.Growth30dMb, row.DailyGrowthRateMb));
+            Assert.Equal((199m, 130m), (row.Size7dAgoMb, row.Size30dAgoMb));
+
+            /* #13906: the hourly collection stopped, so the level dates its newest snapshot, until a current one arrives. */
+            Assert.Equal(latest, row.OldSnapshotUtc);
+            await using var postgres = NpgsqlDataSource.Create(cs!);
+            using (var answer = System.Text.Json.JsonDocument.Parse(await PerformanceMonitor.Darling.Service.Mcp.DarlingMcpFinOpsTools.ReadStorageGrowthAsync(
+                postgres, (ServerId, ServerName, ServerName), 24, 10, null, null, ct)))
+            {
+                var section = answer.RootElement.GetProperty("databases");
+                Assert.True(section.GetProperty("snapshot_is_old").GetBoolean());
+                Assert.StartsWith(latest.ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture), section.GetProperty("captured_at").GetString(), StringComparison.Ordinal);
+            }
+
+            await SeedAsync(connection, "stopped", DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow), 223m, ct);
+            Assert.Null(Assert.Single(await viewer.GetStorageGrowthAsync(ServerId, cancellationToken: ct)).OldSnapshotUtc);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, DeleteRowsAsync);
+        }
+    }
+
+    /// <summary>#13890: collection stopped 7.5 or 30.5 days ago and the store holds one hour. An hour is no 7-day or 30-day growth.</summary>
+    [Fact]
+    public async Task AServerThatStoppedNearAMark_HasNoGrowthOrRate_FromAnHourOfHistory()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live storage growth test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await using var viewer = new ViewerDataService(cs!);
+            foreach (var stoppedDaysAgo in new[] { 7.5, 30.5 })
+            {
+                await DeleteRowsAsync(connection, ct);
+                await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+                await SeedAsync(connection, "stopped", now.AddDays(-stoppedDaysAgo), 1000m, ct);
+                await SeedAsync(connection, "stopped", now.AddDays(-stoppedDaysAgo).AddHours(-1), 500m, ct);
+
+                var row = Assert.Single(await viewer.GetStorageGrowthAsync(ServerId, cancellationToken: ct));
+                Assert.Equal(1000m, row.CurrentSizeMb);
+                Assert.Equal((null, null, null, null), (row.Growth7dMb, row.Growth30dMb, row.DailyGrowthRateMb, row.GrowthPct30d));
+                Assert.Equal((null, null), (row.Size7dAgoMb, row.Size30dAgoMb));
+            }
 
             bodySucceeded = true;
         }
@@ -234,11 +320,11 @@ public sealed class StorageGrowthNoHistoryLiveTests
             var (objects, _) = await viewer.GetObjectGrowthHeatmapDataAsync(ServerId, "drilldb", TimeZoneInfo.Utc, 30, 20, ct);
             var old = Assert.Single(objects, o => o.TableName == "Old");
             Assert.Equal(50m, old.Growth30dMb!.Value);
-            Assert.Equal(50m / 30m, old.DailyGrowthRateMb!.Value, 4);
+            Assert.Equal(50m / 10m, old.DailyGrowthRateMb!.Value, 4);
             Assert.Equal(50m * 100m / 100m, old.GrowthPct30d!.Value, 4);
             var added = Assert.Single(objects, o => o.TableName == "NewTable");
             Assert.Equal(30m, added.Growth30dMb!.Value);
-            Assert.Equal(30m / 30m, added.DailyGrowthRateMb!.Value, 4);
+            Assert.Equal(30m / 10m, added.DailyGrowthRateMb!.Value, 4);
             Assert.Null(added.GrowthPct30d);
             /* OnlyNow (100 MB) is absent from the earlier snapshot too, so it counts its whole size and ranks first. */
             Assert.Equal(new[] { "OnlyNow", "Old", "NewTable" }, objects.Select(x => x.TableName).ToArray());

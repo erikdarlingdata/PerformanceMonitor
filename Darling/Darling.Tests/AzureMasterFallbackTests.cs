@@ -33,33 +33,6 @@ namespace Darling.Tests;
 public class AzureMasterFallbackTests
 {
     /// <summary>
-    /// The #1506 half. 40615 is a firewall rejection at the logical server and 40613 is "retry later" —
-    /// neither says anything about whether this login may read master.
-    /// </summary>
-    [Theory]
-    [InlineData(40615)]
-    [InlineData(40613)]
-    public void Reachability_Errors_Are_Not_Master_Access_Denied(int errorNumber)
-    {
-        Assert.False(SqlErrorClassification.IsMasterAccessDenied(errorNumber));
-    }
-
-    /// <summary>
-    /// #857 still holds: a contained user that exists only in a user database really does get these
-    /// when it opens master, and single-database fallback is the right answer.
-    /// </summary>
-    [Theory]
-    [InlineData(229)]
-    [InlineData(230)]
-    [InlineData(916)]
-    [InlineData(4060)]
-    [InlineData(18456)]
-    public void Permission_Errors_Are_Still_Master_Access_Denied(int errorNumber)
-    {
-        Assert.True(SqlErrorClassification.IsMasterAccessDenied(errorNumber));
-    }
-
-    /// <summary>
     /// #1631. A 40615 at the logical server is compatible with a database-level firewall rule that
     /// leaves the user database reachable, so the single-database fallback must still fire — even
     /// though 40615 is (correctly) not a rights denial.

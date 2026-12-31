@@ -488,6 +488,8 @@ public sealed class NotificationRoutingTests
             PostgresAlertEvaluator.WalArchivingMetric, PostgresAlertEvaluator.CronJobFailedMetric,
             /* #12274: both fire through the evaluator's finding, which the literal scan below cannot see. */
             PostgresAlertEvaluator.ConnectionSaturationMetric, PostgresAlertEvaluator.IdleInTransactionMetric, PostgresAlertEvaluator.ReplicationLagMetric, PostgresAlertEvaluator.StorageLowMetric,
+            PostgresAlertEvaluator.PatroniNoLeaderMetric, PostgresAlertEvaluator.PatroniMemberDownMetric,
+            PostgresAlertEvaluator.PgBouncerWaitingMetric,
             ForcePlanTokens.MetricName, DatabaseStateTokens.MetricName,
             AlertEngine.InstanceRestartedMetric, AlertEngine.MemoryDumpsMetric,
             /* #8890: fired through the constant too. */
@@ -534,6 +536,8 @@ public sealed class NotificationRoutingTests
             DarlingSelfAlertEvaluator.CaptureDownMetric, DarlingSelfAlertEvaluator.AgentDownMetric,
             /* #6874: the Agent Alert Gaps state alert, fired through DecideStateAlert with the constant. */
             DarlingSelfAlertEvaluator.AgentAlertSetupMetric,
+            /* #14043: an Agent alert that fired, fired through the constant. */
+            DarlingSelfAlertEvaluator.AgentAlertFiredMetric,
             /* #1119: the report server's failed executions, fired through the constant. */
             DarlingSelfAlertEvaluator.ReportFailureMetric,
             /* #3816: the policy-job self-heal's two new per-family names and its total_failures arm. Listed
@@ -565,6 +569,8 @@ public sealed class NotificationRoutingTests
             DarlingSelfAlertEvaluator.CheckDbOverdueMetric,
             /* #6875: the Identity Capacity alert fires through DarlingSelfAlertEvaluator.IdentityCapacityMetric, a constant the FireAsync literal scan cannot see. */
             DarlingSelfAlertEvaluator.IdentityCapacityMetric,
+            DarlingSelfAlertEvaluator.AgentEscalationMetric, DarlingSelfAlertEvaluator.AgentAdministrativeGrantMetric,
+            DarlingSelfAlertEvaluator.AgentIdentityChangedMetric, DarlingSelfAlertEvaluator.AgentActivityStoppedMetric,
             /* #7084: the engine's High CPU, Blocking and Deadlocks alerts fire through the OpenEngineAlerts constants,
                which the AlertOutcome literal scan below cannot see. */
             OpenEngineAlerts.HighCpuMetric, OpenEngineAlerts.BlockingDetectedMetric,

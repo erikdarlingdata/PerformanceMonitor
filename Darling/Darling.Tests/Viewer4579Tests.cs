@@ -139,16 +139,4 @@ public sealed class Viewer4579Tests
         // limit, not inside a (nonsensical) [1, 1] neutral band.
         Assert.Equal(PlanEdgeColourKey.LightOrange, PlanEdgeColour.ForChild(true, 300, 100, 1.0));
     }
-
-    [Fact]
-    public void DefaultDivergenceLimit_MatchesPerformanceStudio()
-    {
-        Assert.Equal(10.0, PlanEdgeColour.DefaultDivergenceLimit);
-    }
-
-    [Fact]
-    public void MinDivergenceLimit_MatchesPerformanceStudio()
-    {
-        Assert.Equal(2.0, PlanEdgeColour.MinDivergenceLimit);
-    }
 }

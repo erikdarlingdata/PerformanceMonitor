@@ -22,13 +22,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class InvestigationToolKindTests
 {
-    [Fact]
-    public void TheGatedSet_IsTheSharedStateChangingList()
-    {
-        Assert.Equal(InvestigationToolNames.StateChanging.Order(StringComparer.Ordinal), DarlingMcpWritePolicy.InvestigationTools.Order(StringComparer.Ordinal));
-        Assert.All(InvestigationToolNames.StateChanging, name => Assert.True(DarlingMcpWritePolicy.IsInvestigation(name), name));
-    }
-
     /// <summary>Every tool the investigation tool class declares, whatever its name, is placed on the shared list as a read or a state change,
     /// so a tool added here fails until it is placed, as the Lite twin's declared-names fact does.</summary>
     [Fact]

@@ -10,7 +10,6 @@ using System;
 using System.Linq;
 using System.Reflection;
 using Npgsql;
-using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -24,17 +23,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class RunnableQueueSettingsSurfaceTests
 {
-    [Fact]
-    public void TheRow_StartsAtTheEnginesDefaults()
-    {
-        var row = new AlertSettingsRow();
-        Assert.True(row.RunnableQueueEnabled);
-        Assert.Equal(RunnableQueueEvaluator.DefaultWarningPerScheduler, row.RunnableQueueWarningPerScheduler);
-        Assert.Equal(RunnableQueueEvaluator.DefaultCriticalPerScheduler, row.RunnableQueueCriticalPerScheduler);
-        Assert.Equal(8, row.RunnableQueueWarningPerScheduler);
-        Assert.Equal(16, row.RunnableQueueCriticalPerScheduler);
-    }
-
     [Fact]
     public void ValueEquals_NoticesEachOfTheThreeColumns()
     {

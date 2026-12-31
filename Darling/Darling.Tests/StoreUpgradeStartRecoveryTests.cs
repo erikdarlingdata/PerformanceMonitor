@@ -6,7 +6,6 @@
 
 using System;
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -91,12 +90,8 @@ public sealed class StoreUpgradeStartRecoveryTests : IDisposable
         WritePostmasterPid(status);
     }
 
-    /// <summary>A postmaster.pid in PostgreSQL's layout: PID, data directory, start time, port, socket directory, listen address, shared memory key, status.</summary>
     private void WritePostmasterPid(string status)
-        => File.WriteAllText(
-            Path.Combine(_dataDirectory, "postmaster.pid"),
-            string.Join("\n",
-                _postmaster!.Id.ToString(CultureInfo.InvariantCulture), _dataDirectory, "1758585600", "5997", "", "127.0.0.1", "0", status) + "\n");
+        => ManagedStartRecoveryTests.WritePidFile(_dataDirectory, _postmaster!.Id, port: 5997, status);
 
     private async Task WaitForLogAsync(string fragment)
     {

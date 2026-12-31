@@ -67,7 +67,7 @@ ORDER BY created_at DESC, id DESC";
     /// </summary>
     public const string ReportedSql = @"
 SELECT r.request_id, r.server_name, r.family, r.first_metric, r.opened_at, p.submitted_at, p.agent_id, p.verdict,
-       p.root_cause, p.summary
+       p.root_cause, p.summary, r.server_id
 FROM config.investigation_requests AS r
 JOIN config.investigation_reports AS p ON p.request_id = r.request_id
 WHERE r.opened_at >= $1 AND ($2::integer IS NULL OR r.server_id = $2)
@@ -216,7 +216,7 @@ ORDER BY rep.family";
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
-        var heads = new List<(Guid Id, string Server, string Family, string Metric, DateTime Opened, DateTime Reported, string Agent, string Verdict, string Root, string? Summary)>();
+        var heads = new List<(Guid Id, string Server, string Family, string Metric, DateTime Opened, DateTime Reported, string Agent, string Verdict, string Root, string? Summary, int ServerId)>();
         await using (var command = Command(connection, ReportedSql, Utc(sinceUtc),
             new NpgsqlParameter<int?> { TypedValue = serverId, NpgsqlDbType = NpgsqlDbType.Integer },
             new NpgsqlParameter<int> { TypedValue = limit + 1 }))
@@ -226,7 +226,7 @@ ORDER BY rep.family";
             {
                 heads.Add((reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
                     reader.GetFieldValue<DateTime>(4), reader.GetFieldValue<DateTime>(5), reader.GetString(6), reader.GetString(7),
-                    reader.GetString(8), reader.IsDBNull(9) ? null : reader.GetString(9)));
+                    reader.GetString(8), reader.IsDBNull(9) ? null : reader.GetString(9), reader.GetInt32(10)));
             }
         }
 
@@ -243,7 +243,7 @@ ORDER BY rep.family";
             .ReadCorrectionsOrNoneAsync(connection, heads.Select(h => h.Id).ToArray(), cancellationToken);
         var rows = heads.Select(h => new InvestigationFeedbackListRow(
             h.Id, h.Server, h.Family, h.Metric, h.Opened, h.Reported, h.Agent, h.Verdict, h.Root, h.Summary,
-            feedback[h.Id].ToList(), corrections.GetValueOrDefault(h.Id))).ToList();
+            feedback[h.Id].ToList(), corrections.GetValueOrDefault(h.Id), h.ServerId)).ToList();
         return (rows, truncated);
     }
 

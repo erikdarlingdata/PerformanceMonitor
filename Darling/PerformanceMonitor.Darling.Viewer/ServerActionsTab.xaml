@@ -14,7 +14,7 @@
         <DataGrid Grid.Row="1" x:Name="ServersGrid" Style="{DynamicResource DarkGrid}" IsReadOnly="True" SelectionMode="Single" AutomationProperties.Name="Server action switches">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="Server" Binding="{Binding ServerName}" Width="160"/>
-                <DataGridTextColumn Header="Engine" Binding="{Binding EngineDisplay}" Width="100"/>
+                <DataGridTextColumn Header="Engine" Binding="{Binding EngineDisplay}" Width="Auto" MinWidth="100"/>
                 <DataGridTextColumn Header="Action" Binding="{Binding ActionDisplay}" Width="*"/>
                 <DataGridTextColumn Header="Switch" Binding="{Binding StateDisplay}" Width="70"/>
                 <DataGridTextColumn Header="Changed by" Binding="{Binding ChangedBy}" Width="170"/>

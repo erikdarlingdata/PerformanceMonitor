@@ -120,7 +120,7 @@ public sealed class DarlingMcpStoreTableHealthTools
         + "because statistics survive a restart, so their age is unknown, the rates are null and rates_note says why; the raw counters "
         + "stay. Nothing is recorded. rarely_used is only set when the statistics window is at least 7 days old, never for a "
         + "primary key or unique index. Index bloat is the extension-free estimate the target index bloat collector uses. "
-        + "growth_bytes_7d is null for objects store_metrics does not record. "
+        + "growth_bytes_7d is null for objects store_metrics does not record, and for query_plan_dim on a store with collect.plan_content, whose recorded size is of both (growth_note says so). "
         + "autovacuum_cancels_24h counts the cancelled autovacuums the store log holds for a table's relations in the 24 hours before the read, a TOAST table's counted for "
         + "the table that owns it and a chunk's or leaf's for its parent, with last_autovacuum_cancel the latest; repeatedly_cancelled is 2 or more. "
         + "behind = a relation past its vacuum trigger (or its insert trigger, on a plain table) has had no vacuum, automatic or manual, complete in the 24 hours before the read; "
@@ -375,7 +375,7 @@ public sealed class DarlingMcpStoreTableHealthTools
                 {
                     result["tables_returned"] = tablePage.Count;
                     result["truncated"] = tableRows.Count > offset + tablePage.Count;
-                    result["tables"] = tablePage.Select(Table).ToList();
+                    result["tables"] = tablePage.Select(r => Table(r, forGrid: responseByteBudget is null)).ToList();
                 }
 
                 if (wantIndexes)
@@ -411,7 +411,7 @@ public sealed class DarlingMcpStoreTableHealthTools
         }
     }
 
-    private static object Table(DarlingStoreTableHealthReader.StoreTableHealthRow r) => new
+    private static object Table(DarlingStoreTableHealthReader.StoreTableHealthRow r, bool forGrid) => new
     {
         schema_name = r.SchemaName,
         table_name = r.TableName,
@@ -468,6 +468,8 @@ public sealed class DarlingMcpStoreTableHealthTools
         deletes_per_day = Round(r.DeletesPerDay, 1),
         turnover_per_day = Round(r.TurnoverPerDay, 4),
         growth_bytes_7d = r.GrowthBytes7d,
+        /* #13741: the web route (no byte budget) shows the note to an operator, who has no tool to call. */
+        growth_note = forGrid && r.GrowthNote is not null ? StoreSelfMetrics.PlanDimGrowthGridNote : r.GrowthNote,
         autovacuum_cancels_24h = r.AutovacuumCancels,
         last_autovacuum_cancel = Iso(r.LastAutovacuumCancel),
         repeatedly_cancelled = r.RepeatedlyCancelled,

@@ -287,7 +287,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_plan_content_digest_day ON collect.plan_con
                 new QueryStoreIntervalPartitions.StepResult(QueryStoreIntervalPartitions.StepOutcome.NotReady, $"{ParentTable} does not exist yet"), null);
         }
 
-        var partitions = await QueryStoreIntervalPartitions.ReadPartitionsAsync(connection, Table, cancellationToken).ConfigureAwait(false);
+        var partitions = await QueryStoreIntervalPartitions.ReadPartitionsAsync(connection, Table, cancellationToken, logger).ConfigureAwait(false);
         var hasDefault = partitions.Any(p => p.IsDefault);
         var existing = new HashSet<string>(partitions.Where(p => !p.IsDefault).Select(p => p.Name), StringComparer.Ordinal);
 

@@ -23,11 +23,10 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #11340: get_query_store_query_history with an <c>as_of</c> before the interval table's applied point read raw for the whole window, so a
-/// window deeper than raw's retention answered empty. The read now takes the table for every interval whose stored snapshot was collected at
-/// or before the end and raw (the newest snapshot in the window at or before the end) for an interval collected after it. The window holds
-/// a closed interval (both snapshots before the end), an interval collected twice with the end between the two snapshots (so the table holds
-/// the later one and only raw holds the as-of value), and an interval that began after the end.
+/// An <c>as_of</c> before the interval table's applied point, for the two reads of one query. <c>get_plan_force_precheck</c> answers as of the
+/// end (#11340, #13005): the table for every interval whose stored snapshot was collected at or before the end, and raw's newest snapshot up to the
+/// end for an interval collected after it. <c>get_query_store_query_history</c> takes the grid's whole intervals (#13341). The window holds a
+/// closed interval, an interval collected twice with the end between the two snapshots, and an interval that began after the end.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test here reaches DARLING_TEST_PG only to CREATE and DROP its
    own database through ScratchPostgres and works entirely inside it. It shares the gap-cache collection with the other interval-table
@@ -55,7 +54,7 @@ public sealed class QueryStoreHistoryAsOfSplitLiveTests
     /* #11340: <paramref name="lateFirstSnapshotAfter"/> (negative) collects the hour-10 interval's first snapshot, its as-of value, that long
        BEFORE its first_execution_time (the monitored clock ahead of the service's, or a later database of the cycle read after the stamp), and
        puts the as-of end 5 minutes after that snapshot, so the interval's first execution is after the end. */
-    private static async Task<Store> SeedAsync(string baseCs, CancellationToken ct, TimeSpan? lateFirstSnapshotAfter = null)
+    private static async Task<Store> SeedAsync(string baseCs, CancellationToken ct, TimeSpan? lateFirstSnapshotAfter = null, bool startedBeforeTheWindow = false)
     {
         var scratch = await ScratchPostgres.CreateAsync(baseCs, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -118,6 +117,12 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, [Row(30, 301, start.AddDays(-5), 5)], server, start.AddDays(-5).AddMinutes(20), context, ct);
         await IntervalAsync(start.AddHours(2), 102, 6);
         await IntervalAsync(start.AddHours(10), 102, 6, lateFirstSnapshotAfter);
+        if (startedBeforeTheWindow)
+        {
+            /* The window starts at 13:25 h before the seed's start (24 h before the as-of end). This interval starts before that and is collected in it. */
+            await IntervalAsync(start.AddHours(-13).AddMinutes(-35), 104, 50, TimeSpan.FromMinutes(40));
+        }
+
         /* Began after the end: collected only after it, so a read as of the end has not seen it. */
         await IntervalAsync(start.AddHours(11), 103, 4);
 
@@ -135,23 +140,41 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
 
     private static string AsOfText(DateTime asOf) => DateTime.SpecifyKind(asOf, DateTimeKind.Utc).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
 
-    /// <summary>The raw read of the end: <see cref="DarlingMcpQueryStoreHistoryTools.HistorySql"/> over the same window, the rows an as-of read must give.</summary>
+    /// <summary>The precheck's raw read over the window: the rows an as-of read must give.</summary>
     private static async Task<List<(long PlanId, DateTime CollectionTime, long Executions)>> RawRowsAsync(Store store, CancellationToken ct)
     {
-        await using var command = store.Postgres.CreateCommand(DarlingMcpQueryStoreHistoryTools.HistorySql);
+        await using var command = store.Postgres.CreateCommand(DarlingMcpPlanForcePrecheckTools.RawPlanRowsSql);
         command.Parameters.AddWithValue(ServerId);
         command.Parameters.AddWithValue(Db);
         command.Parameters.AddWithValue(QueryId);
         command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, store.AsOf.AddHours(-24));
         command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, store.AsOf);
         await using var reader = await command.ExecuteReaderAsync(ct);
-        var rows = new List<(long, DateTime, long)>();
+        return (await ReadRowsAsync(reader, ct)).Select(r => (r.PlanId, r.CollectionTime, r.Executions)).ToList();
+    }
+
+    private static async Task<List<(long PlanId, DateTime CollectionTime, long Executions, bool FromAfterEnd)>> ReadRowsAsync(NpgsqlDataReader reader, CancellationToken ct)
+    {
+        var rows = new List<(long, DateTime, long, bool)>();
         while (await reader.ReadAsync(ct))
         {
-            rows.Add((reader.GetInt64(0), reader.GetDateTime(1), reader.GetInt64(2)));
+            rows.Add((reader.GetInt64(0), reader.GetDateTime(1), reader.GetInt64(2), reader.FieldCount > 13 && reader.GetBoolean(13)));
         }
 
         return rows;
+    }
+
+    /// <summary>The precheck's table read with its as-of statement. Null is the gate sending the read to raw.</summary>
+    private static async Task AssertTableGivesTheRawRowsAsync(Store store, List<(long PlanId, DateTime CollectionTime, long Executions)> raw, CancellationToken ct)
+    {
+        var table = await DarlingMcpQueryStoreHistoryTools.TryReadFromTableAsync(
+            store.Postgres, ServerId, Db, QueryId, store.AsOf.AddHours(-24), store.AsOf,
+            DarlingMcpPlanForcePrecheckTools.TablePlanRowsSql, ReadRowsAsync, ct, DarlingMcpPlanForcePrecheckTools.TablePlanRowsAsOfSql);
+        Assert.NotNull(table);
+        Assert.True(table.Value.Plan.SplitAtEnd);
+        Assert.Equal(raw, table.Value.Rows.Select(r => (r.PlanId, r.CollectionTime, r.Executions)).ToList());
+        /* Raw held the as-of snapshot of the one late interval, so no interval stands on a snapshot collected after the end. */
+        Assert.DoesNotContain(table.Value.Rows, r => r.FromAfterEnd);
     }
 
     [Fact]
@@ -169,14 +192,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         /* The leak: the table holds the hour-10 interval's later snapshot (18 runs), the as-of count is its first (6). */
         Assert.Equal(6, raw[1].Executions);
 
-        /* Null is the gate sending the read to raw, which is what a literal end before applied_through did before #11340. */
-        var table = await DarlingMcpQueryStoreHistoryTools.TryReadFromTableAsync(
-            store.Postgres, ServerId, Db, QueryId, store.AsOf.AddHours(-24), store.AsOf, ct);
-        Assert.NotNull(table);
-        Assert.True(table.Value.Plan.SplitAtEnd);
-        Assert.Equal(raw, table.Value.Rows.Select(r => (r.PlanId, r.CollectionTime, r.ExecutionCount)).ToList());
-        /* Raw held the as-of snapshot of the one late interval, so no interval stands on a snapshot collected after the end. */
-        Assert.Equal(0, DarlingMcpQueryStoreHistoryTools.CountAsOfAfterEnd(table.Value.Rows));
+        await AssertTableGivesTheRawRowsAsync(store, raw, ct);
     }
 
     /// <summary>
@@ -200,38 +216,46 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         Assert.Equal(2, raw.Count);
         Assert.Equal(6, raw[1].Executions);
 
-        var table = await DarlingMcpQueryStoreHistoryTools.TryReadFromTableAsync(
-            store.Postgres, ServerId, Db, QueryId, store.AsOf.AddHours(-24), store.AsOf, ct);
-        Assert.NotNull(table);
-        Assert.True(table.Value.Plan.SplitAtEnd);
-        Assert.Equal(raw, table.Value.Rows.Select(r => (r.PlanId, r.CollectionTime, r.ExecutionCount)).ToList());
-        Assert.Equal(0, DarlingMcpQueryStoreHistoryTools.CountAsOfAfterEnd(table.Value.Rows));
+        await AssertTableGivesTheRawRowsAsync(store, raw, ct);
     }
 
-    [Fact]
-    public async Task AnAsOfWindowBelowRawsFloor_AnswersFromTheTable_AndTheNoteCountsTheIntervalOnALaterSnapshot()
+    /// <summary>
+    /// #13341: the history of a past end from the interval table gives its grid's executions and averages, before and after raw drops the window.
+    /// The end is in the middle of the hour-10 interval, or on the border where the hour-11 interval starts.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(25)]
+    public async Task APastEnd_FromTheIntervalTable_CountsTheIntervalsItsGridCounts(int minutesAfterTheMiddle)
     {
         var baseCs = BaseConnectionString;
-        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11340 live tests.");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #13341 live tests.");
         var ct = TestContext.Current.CancellationToken;
-        var store = await SeedAsync(baseCs!, ct);
+        var store = await SeedAsync(baseCs!, ct, startedBeforeTheWindow: true);
         await using var scratchStore = store;
+        var asOf = AsOfText(store.AsOf.AddMinutes(minutesAfterTheMiddle));
 
+        async Task AssertAsTheGridAsync()
+        {
+            using var history = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(
+                store.Postgres, Db, QueryId, "qshistasof", hours_back: 24, as_of: asOf, cancellationToken: ct));
+            using var grid = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(
+                store.Postgres, "qshistasof", hours_back: 24, database_name: Db, as_of: asOf, cancellationToken: ct));
+            Assert.Equal("interval_table", grid.RootElement.GetProperty("history_source").GetString());
+            var gridRow = Assert.Single(grid.RootElement.GetProperty("queries").EnumerateArray(), r => r.GetProperty("query_id").GetInt64() == QueryId);
+            var plan = Assert.Single(history.RootElement.GetProperty("plans").EnumerateArray());
+            Assert.Equal(102, plan.GetProperty("plan_id").GetInt64());
+            /* Hour 2 and hour 10 whole, 18 runs each. The plan 104 interval started before the window, the hour-11 one not before the end. */
+            Assert.Equal(36, plan.GetProperty("execution_count").GetInt64());
+            Assert.Equal(gridRow.GetProperty("execution_count").GetInt64(), plan.GetProperty("execution_count").GetInt64());
+            Assert.Equal(gridRow.GetProperty("avg_duration_ms").GetDouble(), plan.GetProperty("avg_duration_ms").GetDouble(), 2);
+            Assert.Equal(36, history.RootElement.GetProperty("points").EnumerateArray().Sum(p => p.GetProperty("execution_count").GetInt64()));
+        }
+
+        await AssertAsTheGridAsync();
         /* Raw drops whole chunks from the oldest: here every snapshot collected up to the end is gone, and the later ones stay. */
         await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(store.Connection,
             "DELETE FROM collect.query_store_stats WHERE server_id = @server_id AND collection_time <= @cutoff", store.AsOf, ct);
-
-        using var doc = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(
-            store.Postgres, Db, QueryId, "qshistasof", hours_back: 24, as_of: AsOfText(store.AsOf), cancellationToken: ct));
-        var root = doc.RootElement;
-        /* Raw alone answered empty. The table holds hour 2 whole (18 runs) and the hour-10 interval on its later snapshot (18), so the plan
-           totals 36 and the read counts the one interval whose figures can include runs after the end. The hour-11 interval began after it. */
-        Assert.False(root.TryGetProperty("status", out var statusWord), "the read answered empty");
-        var plan = Assert.Single(root.GetProperty("plans").EnumerateArray());
-        Assert.Equal(102, plan.GetProperty("plan_id").GetInt64());
-        Assert.Equal(36, plan.GetProperty("execution_count").GetInt64());
-        Assert.Equal(
-            "1 interval is counted from a snapshot collected after as_of, because the snapshot as of that time is no longer kept, so its figures can include runs after as_of.",
-            root.GetProperty("truncation_note").GetString());
+        await AssertAsTheGridAsync();
     }
 }

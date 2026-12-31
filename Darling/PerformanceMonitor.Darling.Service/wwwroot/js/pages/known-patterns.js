@@ -20,8 +20,10 @@
  * KnownPatternsPageBehaviourTests. All entry text, the note above all, reaches the DOM through el()/textContent.
  */
 
-import { storeHeaders, el, mount, showRefusal, apiGet, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, parseUtc, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
+import { storeHeaders, el, mount, titleFromPick, showRefusal, apiGet, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, parseUtc, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
+import { METRIC_NAMES } from "../metric-names.js";
 import * as api from "../alerts-api.js";
+import { distinctLabels } from "../server-order.js";
 
 /** The most characters a note holds (KnownPatternMatcher.MaxNoteLength). The server refuses more; the counter only warns early. */
 export const MAX_NOTE = 500;
@@ -58,9 +60,9 @@ function expiryToSend(boxText, stored) {
   return parseUtc(stored).toISOString();
 }
 
-/** The write body for a form's raw string values. Blank server, metric, time and expiry are null (any / never); blank zone is the
- *  browser's zone only when a time of day is set. The whole entry is sent every time: PUT replaces. */
-export function formToBody(values, zoneFallback, storedExpiry) {
+/** The write body for a form's raw string values. Blank server, metric, time and expiry are null (any / never). A blank zone
+ *  is null, which the matcher reads as UTC (#12805). The whole entry is sent every time: PUT replaces. */
+export function formToBody(values, storedExpiry) {
   const text = (k) => (values[k] == null ? "" : String(values[k]).trim());
   const time = text("time_of_day");
   const zone = text("time_zone");
@@ -70,7 +72,7 @@ export function formToBody(values, zoneFallback, storedExpiry) {
     server_id: /^-?\d+$/.test(server) ? Number(server) : null,
     metric_name: text("metric_name") || null,
     time_of_day: time || null,
-    time_zone: time ? zone || zoneFallback || null : null,
+    time_zone: time ? zone || null : null,
     window_minutes: time && /^\d+$/.test(windowText) ? Number(windowText) : null,
     note: values.note == null ? "" : String(values.note),
     expires_at_utc: expiryToSend(text("expires_at_utc"), storedExpiry),
@@ -78,12 +80,12 @@ export function formToBody(values, zoneFallback, storedExpiry) {
 }
 
 /** The form values for an entry read from get_known_patterns. */
-export function valuesOf(e, zoneFallback) {
+export function valuesOf(e) {
   return {
     server_id: e.server_id == null ? "" : String(e.server_id),
     metric_name: e.metric_name || "",
     time_of_day: e.time_of_day || "",
-    time_zone: e.time_zone || zoneFallback || "",
+    time_zone: e.time_zone || "",
     window_minutes: e.window_minutes == null ? "" : String(e.window_minutes),
     note: e.note || "",
     expires_at_utc: isoToLocalInput(e.expires_at_utc),
@@ -117,7 +119,7 @@ export function isExpired(e, now) {
 
 /** One line for the Scope column. */
 export function scopeText(e, serverLabel) {
-  const server = e.server_id == null ? "Every server" : serverLabel(e.server_id);
+  const server = e.server_id == null ? "All servers" : serverLabel(e.server_id);
   const metric = e.metric_name ? e.metric_name : "any alert";
   const when = e.time_of_day
     ? "around " + e.time_of_day + " " + (e.time_zone || "UTC") + " (+/- " + (e.window_minutes == null ? DEFAULT_WINDOW : e.window_minutes) + " min)"
@@ -166,7 +168,7 @@ let form = null;
 let busy = false;
 /* The open form's Save button, disabled while a save is out. */
 let saveButton = null;
-/* The registered servers, {id, label}, for the picker and the Scope column. */
+/* The registered servers, {id, label, disabled}, for the picker and the Scope column. */
 let servers = [];
 
 function serverLabel(id) {
@@ -179,9 +181,9 @@ async function loadServers() {
   const res = await apiGet("/api/admin/servers");
   if (res.kind === "error" || res.kind === "auth" || res.kind === "aborted" || res.kind === "empty") return;
   const rows = Array.isArray(res.data) ? res.data : res.data && Array.isArray(res.data.servers) ? res.data.servers : [];
-  servers = rows
+  servers = distinctLabels(rows
     .filter((r) => Number.isInteger(r.server_id))
-    .map((r) => ({ id: r.server_id, label: r.display_name || r.server_name || "server " + r.server_id }));
+    .map((r) => ({ id: r.server_id, address: r.server_name, label: r.display_name || r.server_name || "server " + r.server_id, disabled: r.status === "Disabled" })));
 }
 
 export async function renderKnownPatterns(main) {
@@ -191,10 +193,10 @@ export async function renderKnownPatterns(main) {
   }
   const session = await api.getSession();
   const canEdit = !!session.can_edit;
-  const newBtn = canEdit ? el("button", { class: "btn primary", type: "button", text: "New known pattern" }) : null;
+  const newBtn = canEdit ? el("button", { class: "btn primary", type: "button", text: "New Known Pattern" }) : null;
   const headEl = el("div", { class: "page-head" }, [
     el("h2", { text: "Known Patterns" }),
-    el("div", { class: "meta", text: "what an operator already knows about an alert: shown beside matching alerts, nothing is suppressed" }),
+    el("div", { class: "meta", text: "Notes for expected alerts, such as a nightly job. Matching alerts are not muted." }),
     el("div", { class: "spacer" }),
     newBtn,
   ]);
@@ -217,14 +219,14 @@ async function refreshList(state) {
   if (res.kind === "error") return mount(state.listBox, errorStrip(res.message));
   if (res.kind === "empty") {
     state.entries = [];
-    return mount(state.listBox, res.message ? plainEmptyStrip(res, "No known patterns are recorded.") : emptyStrip("No known patterns are recorded."));
+    return mount(state.listBox, res.message ? plainEmptyStrip(res, "No known patterns yet.") : emptyStrip("No known patterns yet."));
   }
   state.entries = (res.data && res.data.known_patterns) || [];
   drawList(state);
 }
 
 function drawList(state) {
-  if (!state.entries.length) return mount(state.listBox, emptyStrip("No known patterns are recorded."));
+  if (!state.entries.length) return mount(state.listBox, emptyStrip("No known patterns yet."));
   const head = ["Status", "Scope", "Note", "Expires", "Added by", state.canEdit ? "" : null]
     .filter((h) => h !== null)
     .map((h) => el("th", { text: h }));
@@ -251,7 +253,7 @@ function entryRow(e, canEdit) {
   ];
   if (canEdit) {
     cells.push(el("td", { class: "mute-actions" }, [
-      el("button", { class: "btn", type: "button", text: "Edit", onClick: () => openForm({ mode: "edit", id: e.id, storedExpiry: e.expires_at_utc, values: valuesOf(e, browserZoneOrBlank()) }) }),
+      el("button", { class: "btn", type: "button", text: "Edit", onClick: () => openForm({ mode: "edit", id: e.id, storedExpiry: e.expires_at_utc, values: valuesOf(e) }) }),
       el("button", { class: "btn", type: "button", text: "Delete", onClick: () => remove(e) }),
     ]));
   }
@@ -306,15 +308,15 @@ function textInput(key, label, type, attrs) {
 }
 
 function serverSelect() {
-  const options = [el("option", { value: "", text: "Every server" })].concat(
-    servers.map((s) => el("option", { value: String(s.id), text: s.label })));
+  const options = [el("option", { value: "", text: "All servers" })].concat(
+    servers.map((s) => el("option", { value: String(s.id), text: s.disabled ? s.label + " (disabled)" : s.label })));
   const current = form.values.server_id || "";
   /* A server the picker no longer lists stays selectable so an edit does not silently widen the entry to every server. */
   if (current && !servers.some((s) => String(s.id) === current)) options.push(el("option", { value: current, text: "server " + current }));
   const select = el("select", { class: "mute-input", "aria-label": "Server", "data-field": "server_id" }, options);
   select.value = current;
   select.addEventListener("change", () => { form.values.server_id = select.value; });
-  return select;
+  return titleFromPick(select);
 }
 
 function formNode() {
@@ -343,9 +345,10 @@ function formNode() {
     el("div", { class: "meta", text: "An alert that matches ALL filled fields shows this note. Blank fields match anything." }),
     form.bannerNode,
     labelled("Server", serverSelect()),
-    labelled("Metric (blank = any alert)", textInput("metric_name", "Metric", "text")),
+    labelled("Metric (blank = any alert)", textInput("metric_name", "Metric", "text", { list: "known-pattern-metrics" }),
+      el("datalist", { id: "known-pattern-metrics" }, METRIC_NAMES.map((m) => el("option", { value: m })))),
     timeRow,
-    labelled("Time zone (IANA id)", textInput("time_zone", "Time zone", "text", { placeholder: browserZoneOrBlank() })),
+    labelled("Time zone (IANA id, blank = UTC)", textInput("time_zone", "Time zone", "text")),
     labelled("Window, minutes either side (0 to " + MAX_WINDOW + ", blank = " + DEFAULT_WINDOW + ")", textInput("window_minutes", "Window minutes", "text", { inputmode: "numeric" })),
     labelled("Note (required, " + MAX_NOTE + " characters at most)", note, counter),
     expiresRow,
@@ -380,7 +383,7 @@ async function submit() {
   if (saveButton) saveButton.disabled = true;
   let res;
   try {
-    const body = formToBody(f.values, browserZoneOrBlank(), f.storedExpiry);
+    const body = formToBody(f.values, f.storedExpiry);
     res = f.mode === "create" ? await createEntry(body) : await replaceEntry(f.id, body);
   } finally {
     busy = false;

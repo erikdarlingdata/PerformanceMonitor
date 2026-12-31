@@ -19,9 +19,6 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="ViewerDarkTheme.xaml"/>
             </ResourceDictionary.MergedDictionaries>
-            <Style TargetType="Hyperlink">
-                <Setter Property="Foreground" Value="#6CB6FF"/>
-            </Style>
         </ResourceDictionary>
     </Window.Resources>
 

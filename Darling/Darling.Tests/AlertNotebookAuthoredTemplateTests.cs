@@ -376,7 +376,7 @@ public sealed class AlertNotebookAuthoredTemplateTests
                 var parameters = Assert.IsType<JsonObject>(cell["params"]);
                 var read = (string)cell["read"]!;
 
-                /* get_collection_health / get_running_jobs (#4223) declare no as_of param at all (PServer()
+                /* get_collection_health (#4223) declares no as_of param at all (PServer()
                    only) -- ServerOnlyReadCell correctly omits it rather than sending a param the catalog
                    would reject as unknown. Every OTHER authored read does declare as_of and must bind it
                    to window_end. */

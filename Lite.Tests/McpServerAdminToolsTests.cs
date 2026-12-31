@@ -67,6 +67,7 @@ public sealed class McpServerAdminToolsTests : IDisposable
         public string? LastUser;
         public string? LastPassword;
         public string? LastHost;
+        public int EngineEdition;
 
         public Task<string?> RunAsync(ServerConnection server, string? user, string? password, CancellationToken token)
         {
@@ -74,6 +75,7 @@ public sealed class McpServerAdminToolsTests : IDisposable
             LastUser = user;
             LastPassword = password;
             LastHost = server.ServerName;
+            server.TestedEngineEdition = EngineEdition;
             return Task.FromResult(Failure);
         }
     }
@@ -232,6 +234,24 @@ public sealed class McpServerAdminToolsTests : IDisposable
         Assert.Equal("collector", probe.LastUser);
         Assert.Equal(NewSecret, probe.LastPassword);
         Assert.Equal("sql09", Reread("Orders").ServerName);
+    }
+
+    /// <summary>#13667: only an Azure SQL Database entry without a database name says that its CPU, waits and memory are master's.</summary>
+    [Theory]
+    [InlineData(5, null, true)]
+    [InlineData(5, "Sales", false)]
+    [InlineData(3, null, false)]
+    public async Task Edit_SaysWhoseFiguresAnAzureServerWithoutADatabaseShows(int edition, string? database, bool noted)
+    {
+        var manager = Seeded();
+        var azure = new ServerConnection { ServerName = "sql03", DisplayName = "Azure", DatabaseName = database, AuthenticationType = AuthenticationTypes.SqlServer, EncryptMode = "Mandatory" };
+        manager.AddServer(azure, "collector", Secret);
+        manager.ConfirmHost(azure);
+
+        var answer = Parse(await Edit(manager, "Azure", "{\"host\":\"sql09\",\"password\":\"" + NewSecret + "\"}", new Probe { EngineEdition = edition }));
+
+        Assert.Equal("updated", answer["status"]!.GetValue<string>());
+        Assert.Equal(noted, ((string?)answer["note"] ?? string.Empty).Contains(PerformanceMonitor.Common.AzureMasterFigures.Detail, StringComparison.Ordinal));
     }
 
     [Fact]

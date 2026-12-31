@@ -100,7 +100,9 @@ public sealed partial class DarlingWorker
                 return;
             }
 
-            var detections = SameStatementPileupDetector.Evaluate(runtime.StorageName, rows, DateTime.UtcNow);
+            var detections = SameStatementPileupDetector.Evaluate(
+                runtime.StorageName, rows, DateTime.UtcNow,
+                PerformanceMonitor.Collectors.SnapshotPassReach.Shared.WhenNewestIsPartial(runtime.ServerId)?.ByDatabase(), server.LastPileupSnapshotEvaluated);
             if (detections.Count == 0)
             {
                 server.LastPileupSnapshotEvaluated = latest;
@@ -131,14 +133,7 @@ public sealed partial class DarlingWorker
                 return;
             }
 
-            var drillDownByHash = detections.ToDictionary(d => d.Story.StoryPathHash, d => d.DrillDown);
-            foreach (var finding in findings)
-            {
-                if (drillDownByHash.TryGetValue(finding.StoryPathHash, out var drillDown))
-                {
-                    finding.DrillDown = drillDown;
-                }
-            }
+            SameStatementPileupDetector.AttachDrillDowns(findings, detections);
 
             await findingStore.InsertFindingsAsync(findings, context);
             server.LastPileupSnapshotEvaluated = latest;
@@ -461,22 +456,26 @@ public sealed partial class DarlingWorker
             if (analysisService.InsufficientDataMessage is string insufficient)
             {
                 await DarlingObservability.WriteAnalysisStateAsync(
-                    _postgres!, serverId, insufficientData: true, insufficient, _logger, stoppingToken);
+                    _postgres!, serverId, insufficientData: true, insufficient, quiet: null, readUpToUtc: null, _logger, stoppingToken);
                 return new AnalysisPassResult(AnalysisPassStatus.InsufficientData, 0, insufficient);
             }
 
             if (analysisService.WindowEmptyMessage is string windowEmpty)
             {
                 await DarlingObservability.WriteAnalysisStateAsync(
-                    _postgres!, serverId, insufficientData: false, windowEmpty, _logger, stoppingToken);
+                    _postgres!, serverId, insufficientData: false, windowEmpty, quiet: false, readUpToUtc: null, _logger, stoppingToken);
                 return new AnalysisPassResult(AnalysisPassStatus.Ran, 0, CollectionCaveats.Compose(windowEmpty, collectionCaveat));
             }
 
             /* #12948: a pass with no finding that saw only part of its window, or could not read some facts, is not an
-               all-clear either. Its reason goes in the same shape, so the Viewer shows it in the all-clear's place. */
+               all-clear either. Its reason goes in the same shape, so the Viewer shows it in the all-clear's place.
+               #13771: only a pass with no finding says whether it was quiet. NULL after a pass with findings keeps its batch on the tab, although
+               this row is written later than the batch. */
+            /* #13879: a pass that could not read most fact families stored none of its findings, so the row says why, like a pass without any. */
+            var storedFindings = analysisService.LastPassMostlyUnread ? 0 : findings.Count;
             await DarlingObservability.WriteAnalysisStateAsync(
-                _postgres!, serverId, insufficientData: false, ZeroFindingNote(findings.Count, analysisService.LastWindowCoverage, collectionCaveat),
-                _logger, stoppingToken);
+                _postgres!, serverId, insufficientData: false, ZeroFindingNote(storedFindings, analysisService.LastWindowCoverage, collectionCaveat),
+                quiet: storedFindings == 0 ? analysisService.LastQuietPassUtc is not null : null, analysisService.LastQuietPassUtc, _logger, stoppingToken);
             return new AnalysisPassResult(AnalysisPassStatus.Ran, findings.Count, collectionCaveat);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

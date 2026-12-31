@@ -127,7 +127,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ServerId, ServerName);
                landing between the seed and the plan compressed a chunk, and a compressed chunk is read through its
                own "compressed_server_id__ts_meta_v2_first_col_idx" instead of idx_collection_log_watermark (dev run
                40987085936, #6944). The plan is not the thing under test there, so no policy job runs here. */
-            await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
         await DeleteRowsAsync(connection, ct);
 
@@ -164,7 +164,7 @@ FROM generate_series(1, 6) c, generate_series(1, 2000) g", ServerId, ServerName,
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
             var pairs = Enumerable.Range(1, 6).Select(c => (ServerId, "c" + c)).ToList();
-            var streaks = await CollectorTrailingRuns.ReadAsync(postgres, pairs, windowStart, 30, ct);
+            var (streaks, _) = await CollectorNewestRuns.ReadAsync(postgres, pairs, [], windowStart, 30, ct);
             Assert.Equal(6, streaks.Count);
             /* g = 1, 2, ... minutes ago; the newest run is g = 1 and the first error is g = 7. */
             Assert.All(streaks.Values, v => Assert.Equal(3, v));
@@ -223,7 +223,7 @@ FROM generate_series(1, 6) c, generate_series(1, 2000) g", ServerId, ServerName,
             LastSuccessTime = DateTime.UtcNow, LastRunTime = DateTime.UtcNow
         };
         Assert.False(healthy.RecoveryCouldChangeBand);
-        await DarlingFleetReader.ApplyTrailingSuccessRunsAsync(unreachable, [(1, healthy)], DateTime.UtcNow.AddDays(-7), ct);
+        await DarlingFleetReader.ApplyNewestRunsAsync(unreachable, [(1, healthy)], DateTime.UtcNow.AddDays(-7), DateTime.UtcNow, ct);
 
         var viewerHealthy = new CollectorHealthRow
         {
@@ -231,8 +231,9 @@ FROM generate_series(1, 6) c, generate_series(1, 2000) g", ServerId, ServerName,
             LastSuccessTime = DateTime.UtcNow, LastRunTime = DateTime.UtcNow
         };
         Assert.False(viewerHealthy.RecoveryCouldChangeBand);
-        await ViewerDataService.ApplyTrailingSuccessRunsAsync(
-            unreachable, new Dictionary<int, List<CollectorHealthRow>> { [1] = [viewerHealthy] }, DateTime.UtcNow.AddDays(-7), ct);
+        await using var closed = unreachable.CreateConnection();
+        await ViewerDataService.ApplyNewestRunsAsync(
+            closed, new Dictionary<int, List<CollectorHealthRow>> { [1] = [viewerHealthy] }, DateTime.UtcNow.AddDays(-7), DateTime.UtcNow, ct);
 
         /* A row that fails past the line is the one the streak could change. */
         var recovering = new CollectorHealth
@@ -242,7 +243,7 @@ FROM generate_series(1, 6) c, generate_series(1, 2000) g", ServerId, ServerName,
         };
         Assert.True(recovering.RecoveryCouldChangeBand);
         await Assert.ThrowsAnyAsync<Exception>(() =>
-            DarlingFleetReader.ApplyTrailingSuccessRunsAsync(unreachable, [(1, recovering)], DateTime.UtcNow.AddDays(-7), ct));
+            DarlingFleetReader.ApplyNewestRunsAsync(unreachable, [(1, recovering)], DateTime.UtcNow.AddDays(-7), DateTime.UtcNow, ct));
     }
 
     private static Task SeedAsync(NpgsqlConnection c, CancellationToken ct, string collector, long logId, DateTime atUtc, string status) =>

@@ -20,7 +20,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
 /// Stores an Aurora or RDS PostgreSQL target's cluster shape and pending maintenance (#12056). Members come from the
-/// ownership check's describe answer (<see cref="RdsEndpointVerifier.ShapeOf"/>), at no new AWS call.
+/// ownership check's describe answers (<see cref="RdsEndpointVerifier.ShapeOf"/>), so this ingestor adds no AWS call.
 /// <para>A run's rows share one collection time (<see cref="RdsCopyWriter"/>) and the read takes the newest, so departed
 /// members disappear. <c>observed_time</c> shows the cached verdict's age.</para>
 /// <para>A refused <see cref="RdsPendingMaintenanceReader"/> call is raised after the members are stored. A refused
@@ -53,14 +53,19 @@ public sealed class RdsInstanceClusterIngestor
     }
 
     /// <param name="host">The target's connection host. A non-RDS host means AWS was never asked, and the outcome says so.</param>
+    /// <param name="into">The collector whose table takes the rows. A SQL Server one (#13242) also stores the status and the availability, asked anew each run.</param>
     public async Task<RdsIngestOutcome> IngestAsync(
         int serverId,
         string storageName,
         string host,
         string? loginConnectionString = null,
         AwsRoleKey? role = null,
+        CollectorDefinitionBase<PgInstanceClusterCollector.Row>? into = null,
+        RdsStorePhase? store = null,
         CancellationToken cancellationToken = default)
     {
+        into ??= PgInstanceClusterCollector.Instance;
+        var isSqlServer = into.TargetEngine == CollectorTargetEngine.SqlServer;
         var endpoint = RdsEndpoint.TryParse(host);
 
         if (endpoint is null)
@@ -79,7 +84,7 @@ public sealed class RdsInstanceClusterIngestor
                 + "specific instance so the cluster shape belongs to a server that can be named.");
         }
 
-        var store = new RdsStorePhase(StoreClock);
+        store ??= new RdsStorePhase(StoreClock);
         var scope = AwsRoleKey.ScopeOf(role);
         IReadOnlyList<RdsPendingMaintenance> maintenance = [];
         RdsControlPlaneUnavailableException? maintenanceFailure = null;
@@ -91,6 +96,11 @@ public sealed class RdsInstanceClusterIngestor
             try
             {
                 await _verifier.EnsureAsync(rds, parsed, host, serverId, cancellationToken, loginConnectionString, scope);
+
+                if (isSqlServer)
+                {
+                    await _verifier.RefreshShapeAsync(rds, parsed, host, serverId, TimeSpan.FromMinutes(5), cancellationToken, scope);
+                }
             }
             catch (Exception ex) when (ex is not (RdsEndpointMismatchException or RdsControlPlaneUnavailableException or OperationCanceledException)
                 && AwsRoleAssumeException.Find(ex) is null)
@@ -131,7 +141,7 @@ public sealed class RdsInstanceClusterIngestor
             throw;
         }
 
-        var rows = MemberRows(_verifier.ShapeOf(parsed, host, serverId, scope));
+        var rows = MemberRows(_verifier.ShapeOf(parsed, host, serverId, scope), isSqlServer);
         rows.AddRange(MaintenanceRows(maintenance));
 
         var written = 0;
@@ -139,16 +149,21 @@ public sealed class RdsInstanceClusterIngestor
         if (rows.Count > 0)
         {
             written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
-                PgInstanceClusterCollector.Instance, _postgres, _logger, serverId, storageName, rows,
+                into, _postgres, _logger, serverId, storageName, rows,
                 "cluster shape and pending maintenance row(s)", "RDS DescribeDBClusters and DescribePendingMaintenanceActions", cancellationToken));
         }
 
         if (maintenanceFailure is not null)
         {
-            _logger?.LogWarning(
-                "Pending maintenance unavailable for {Server}: {Message} - the cluster shape was stored, the maintenance list was not read this cycle.",
-                storageName, maintenanceFailure.Message);
+            /* A refusal is in the run log on every run, so it is no warning here (#13302). */
+            if (!maintenanceFailure.IsAuthorizationFailure)
+            {
+                _logger?.LogWarning(
+                    "Pending maintenance unavailable for {Server}: {Message} - the cluster shape was stored, the maintenance list was not read this cycle.",
+                    storageName, maintenanceFailure.Message);
+            }
 
+            maintenanceFailure.RowsStored = written;
             throw maintenanceFailure;
         }
 
@@ -164,10 +179,13 @@ public sealed class RdsInstanceClusterIngestor
             .ToList();
 
     /// <summary>One <c>member</c> row per instance the describe call reported. A target with no shape (the check is off) stores none.</summary>
-    internal static List<PgInstanceClusterCollector.Row> MemberRows(RdsEndpointShape? shape)
+    internal static List<PgInstanceClusterCollector.Row> MemberRows(RdsEndpointShape? shape, bool withStatus = false)
         => (shape?.Members ?? [])
             .Select(member => new PgInstanceClusterCollector.Row(
                 PgInstanceClusterCollector.MemberKind, member.MemberId, member.Role, member.ParameterGroupStatus, shape!.ObservedUtc,
-                null, null, null, null, null))
+                null, null, null, null, null,
+                member.InstanceClass, member.StorageType, member.MinAcu, member.MaxAcu,
+                withStatus ? member.Status : null,
+                withStatus && member.MultiAz is { } multiAz ? multiAz ? "Multi-AZ" : "Single-AZ" : null))
             .ToList();
 }

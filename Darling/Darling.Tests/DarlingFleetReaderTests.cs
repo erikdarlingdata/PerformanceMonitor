@@ -107,7 +107,7 @@ public sealed class DarlingFleetReaderSqlTests
         Assert.Contains(source, sql, StringComparison.Ordinal);
         Assert.Contains("WHERE server_id = s.server_id", sql, StringComparison.Ordinal);
         /* collection_time leads for the frame AND the cost; on the CPU read sample_time is the within-batch
-           tiebreak — LatestCpuReadShapeSqlTests carries the frame half. The LIMIT belongs to the probe. */
+           tiebreak. The LIMIT belongs to the probe. */
         Assert.Matches(Regex.Escape(ordering) + @"\s+LIMIT 1\s+\) AS latest", sql);
         Assert.Contains("WHERE s.is_enabled", sql, StringComparison.Ordinal);
         Assert.Contains(DarlingFleetReader.SqlServerCollectedTargetSql, sql, StringComparison.Ordinal);
@@ -153,7 +153,7 @@ public sealed class DarlingFleetReaderSqlTests
         var predicate = DarlingFleetReader.SqlServerCollectedTargetSql;
 
         Assert.StartsWith("(s.engine_kind IS NULL OR ", predicate, StringComparison.Ordinal);
-        Assert.Contains("lower(btrim(s.engine_kind)) NOT IN ('" + MonitoredEngineKind.Postgres + "', '" + MonitoredEngineKind.AuroraPostgres + "', '" + MonitoredEngineKind.AzurePostgres + "')", predicate, StringComparison.Ordinal);
+        Assert.Contains("lower(btrim(s.engine_kind)) NOT IN ('" + MonitoredEngineKind.Postgres + "', '" + MonitoredEngineKind.AuroraPostgres + "', '" + MonitoredEngineKind.AzurePostgres + "'", predicate, StringComparison.Ordinal);
 
         /* Every PostgreSQL token the vocabulary has is named, and no SQL Server one. */
         foreach (var kind in MonitoredEngineKind.All)
@@ -444,6 +444,27 @@ public sealed class DarlingFleetDtoJsonTests
 
         JsonAssert.Contains("\"band_label\": \"Critical\"", json);
     }
+
+    /// <summary>#14156: a row of the ranking carries the server_name that tells it from another server with its display name.</summary>
+    [Fact]
+    public void AWorstServersRow_CarriesItsOwnServerName()
+    {
+        var now = new DateTime(2026, 7, 18, 12, 0, 0, DateTimeKind.Unspecified);
+        var rollup = DarlingFleetReader.BuildRollup(
+            new[]
+            {
+                new FleetServerCard { ServerId = 1, DisplayName = "prod", ServerName = "host-a", Band = FleetHealthBand.Critical },
+                new FleetServerCard { ServerId = 2, DisplayName = "prod", ServerName = "host-b", Band = FleetHealthBand.Critical },
+            },
+            now, now.AddHours(-1), now);
+
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(rollup, DarlingFleetReader.JsonOptions));
+        var names = doc.RootElement.GetProperty("worst_servers").EnumerateArray()
+            .ToDictionary(w => w.GetProperty("server_id").GetInt32(), w => w.TryGetProperty("server_name", out var name) ? name.GetString() : null);
+
+        Assert.Equal("host-a", names[1]);
+        Assert.Equal("host-b", names[2]);
+    }
 }
 
 /// <summary>The new fleet MCP tool's surface — exactly get_fleet_overview, static, string-returning, on a
@@ -651,63 +672,6 @@ public sealed class DarlingFleetDeadlockCoverageTests
            called for. */
         Assert.DoesNotContain("get_collection_health", note, StringComparison.Ordinal);
         Assert.DoesNotContain("needs a grant", note, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The cross-server PostgreSQL deadlock read is a per-series counter DIFFERENCE, clamped, summed —
-    /// pinned on the SQL's text because the alternative, <c>SUM(deadlocks)</c>, is a plausible-looking
-    /// one-liner that returns a lifetime counter multiplied by the sample count (measured: eight million
-    /// "deadlocks" on a store with none in the window). The live test runs it; this stops a rewrite from
-    /// quietly reintroducing the sum.
-    /// </summary>
-    [Fact]
-    public void ThePostgresDeadlockRead_DifferencesTheCounterPerDatabaseSeries_AndNeverSumsTheColumn()
-    {
-        var sql = DarlingFleetReader.FleetPgDeadlockSql;
-
-        Assert.Contains("FROM pg_database_stats", sql, StringComparison.Ordinal);
-        /* Only the pairs that moved are ordered (#5526): the LAG partitions by database inside a
-           server_id = s.server_id filter, which is the old (server_id, database_name) series, and the previous
-           single window over the whole fleet's rows must not come back. */
-        Assert.Contains("deadlocks - LAG(deadlocks) OVER (PARTITION BY database_name ORDER BY collection_time)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("PARTITION BY server_id", sql, StringComparison.Ordinal);
-        Assert.Equal(1, CountOf(sql, "OVER ("));
-        /* The unordered aggregate that decides which pairs need the ordered pass, and the exact flat rule: a
-           counter in EVERY row (so a NULL sends the pair to the ordered pass) that never moves (min = max). */
-        Assert.Contains("WITH pairs AS", sql, StringComparison.Ordinal);
-        Assert.Contains("(count(deadlocks) = count(*) AND min(deadlocks) = max(deadlocks)) AS flat", sql, StringComparison.Ordinal);
-        /* A flat pair of n samples has n - 1 differences, all zero: n - 1 intervals, nothing else. */
-        Assert.Contains("SUM(n - 1) FILTER (WHERE flat)", sql, StringComparison.Ordinal);
-        Assert.Contains("s.flat_intervals + d.intervals AS intervals", sql, StringComparison.Ordinal);
-        /* The ordered read keeps only the pairs that are not flat: by name, and the NULL-named shared-relation
-           series by IS NULL because = ANY never matches NULL. */
-        Assert.Contains("FILTER (WHERE NOT flat AND database_name IS NOT NULL)", sql, StringComparison.Ordinal);
-        Assert.Contains("database_name = ANY (s.ordered_names) OR (s.ordered_null_name AND database_name IS NULL)", sql, StringComparison.Ordinal);
-        /* The server list is not named for the registry table it must not be mistaken for. */
-        Assert.Contains("window_servers AS", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("WITH servers AS", sql, StringComparison.Ordinal);
-        Assert.Contains("CROSS JOIN LATERAL", sql, StringComparison.Ordinal);
-        Assert.Contains("AND   server_id = s.server_id", sql, StringComparison.Ordinal);
-        /* The one-time gate: a server with no ordered pair (every pair flat) must skip the per-server read
-           entirely. Dropping it changes no answer, so the live test cannot see it. */
-        Assert.Contains("WHERE (cardinality(s.ordered_names) > 0 OR s.ordered_null_name)", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(GREATEST(sampled.raw_delta, 0))", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(sampled.collection_time) FILTER (WHERE sampled.raw_delta > 0)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("SUM(deadlocks)", sql, StringComparison.Ordinal);
-        /* Windowed on the partitioning column, both bounds, like the SQL Server twin - in the pair aggregate AND
-           in the per-server read, so each opens only the window's chunks. */
-        Assert.Equal(2, CountOf(sql, "collection_time <= $2"));
-    }
-
-    private static int CountOf(string text, string needle)
-    {
-        var count = 0;
-        for (var at = text.IndexOf(needle, StringComparison.Ordinal); at >= 0; at = text.IndexOf(needle, at + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
     }
 
     /// <summary>

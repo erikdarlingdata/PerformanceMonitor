@@ -79,15 +79,17 @@ public class DailyHealthBandTests
         Assert.Equal(saysSo ? DailySummaryDataState.PartlyWatched : DailySummaryDataState.Collected,
             DailySummaryRetention.WithWatch(DailySummaryDataState.Collected, watch));
 
-        /* The longest gap is no watched time. */
-        DailySummaryWatch WithGap(TimeSpan gap)
+        /* No gap is watched time, and the longest is not the only one (#13645). */
+        DailySummaryWatch WithGap(TimeSpan gap, TimeSpan? others = null)
         {
-            var verdict = new WatchVerdict(WatchKind.PartlyWatched, "Only a part was watched.", start, start.AddDays(1)) { LongestGap = gap };
+            var verdict = new WatchVerdict(WatchKind.PartlyWatched, "Only a part was watched.", start, start.AddDays(1)) { LongestGap = gap, UnwatchedGaps = gap + (others ?? TimeSpan.Zero) };
             return new DailySummaryWatch(verdict, verdict);
         }
 
         Assert.True(WithGap(new TimeSpan(23, 40, 0)).TooShortForVerdict);
         Assert.False(WithGap(TimeSpan.FromHours(20)).TooShortForVerdict);
+        Assert.True(WithGap(TimeSpan.FromHours(12), TimeSpan.FromMinutes(690)).TooShortForVerdict);
+        Assert.Equal(TimeSpan.FromHours(2), WithGap(TimeSpan.FromHours(12), TimeSpan.FromHours(10)).DeadlocksWatched);
 
         /* A count is a rate over the hours that were watched. */
         var twoHours = WithGap(TimeSpan.FromHours(22));
@@ -106,6 +108,22 @@ public class DailyHealthBandTests
             Assert.Equal(expected, DailyHealthBandCalculator.Classify(Signals(deadlocks: count, window: Day) with { DeadlocksWatched = fortyMinutes }));
             Assert.Equal(expected, DailyHealthBandCalculator.Classify(Signals(blocking: count, window: Day) with { BlockingWatched = fortyMinutes }));
         }
+    }
+
+    /// <summary>#12805: a day whose only gap is a collector that the engine does not run blames the engine, not a part of the day.</summary>
+    [Fact]
+    public void ADayWhoseOnlyGapIsTheEngine_NamesTheEngine_NotAPartOfTheDay()
+    {
+        var start = new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc);
+        var whole = new WatchVerdict(WatchKind.AllClear, null, start, start.AddDays(1));
+        var part = new WatchVerdict(WatchKind.PartlyWatched, "Only a part was watched.", start, start.AddHours(8));
+        var gap = WatchVerdict.NotRunByEngine("deadlocks");
+        string Said(WatchVerdict blocking) =>
+            DailySummaryRetention.ShortNote(DailySummaryDataState.PartlyWatched, new DailySummaryWatch(blocking, gap))!;
+
+        Assert.Contains("engine does not run", Said(whole), StringComparison.Ordinal);
+        Assert.DoesNotContain("part of", Said(whole), StringComparison.Ordinal);
+        Assert.Contains("part of", Said(part), StringComparison.Ordinal);
     }
 
     /// <summary>

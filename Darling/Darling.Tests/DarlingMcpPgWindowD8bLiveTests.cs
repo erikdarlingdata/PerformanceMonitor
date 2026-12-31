@@ -287,6 +287,13 @@ VALUES ($1, $2, $3, $4, 5, 500, 'appdb', 'u', 'app', NULL,
                     await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collection_log WHERE server_name = $1 AND collector_name = $2", name, collector);
                 }
 
+                /* #13135: the short answer speaks for the signals and the cluster too, so their collectors watched the day. */
+                for (var minutesAgo = 5; collector == "pg_instance_events" && minutesAgo < 24 * 60; minutesAgo += 15)
+                {
+                    await WindowFloorLiveHarness.SeedRunAsync(c, name, "pg_instance_metrics", "SUCCESS", end.AddMinutes(-minutesAgo), ct);
+                    await WindowFloorLiveHarness.SeedRunAsync(c, name, "pg_instance_cluster", "SUCCESS", end.AddMinutes(-minutesAgo), ct);
+                }
+
                 var root = WindowFloorLiveHarness.Parse(collector switch
                 {
                     "pg_deadlocks" => await DarlingMcpPgDeadlockTools.GetPgDeadlocks(ds, name, 24, as_of: AsOf(end)),

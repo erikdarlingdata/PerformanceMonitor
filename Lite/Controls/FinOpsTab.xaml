@@ -9,6 +9,10 @@
              d:DesignHeight="450" d:DesignWidth="800">
     <UserControl.Resources>
         <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <!-- The shared text styles, resolved here so the tab reads them wherever it is built. -->
+                <ResourceDictionary Source="pack://application:,,,/PerformanceMonitor.Ui;component/Themes/SharedStyles.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
             <ContextMenu x:Key="DataGridContextMenu">
                 <MenuItem Header="Copy _Cell" Click="CopyCell_Click">
                     <MenuItem.Icon><TextBlock Text="&#x1F4CB;"/></MenuItem.Icon>
@@ -113,7 +117,7 @@
             <TextBlock Text="Server:" VerticalAlignment="Center" Margin="0,0,6,0"
                        FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
             <ComboBox x:Name="ServerSelector" Width="260"
-                      ToolTip="{Binding SelectedItem.DisplayNameWithIntent, RelativeSource={RelativeSource Self}}"
+                      ToolTip="{Binding SelectedItem.PickerName, RelativeSource={RelativeSource Self}}"
                       AutomationProperties.Name="Server"
                       ItemContainerStyle="{DynamicResource ServerSelectorItemStyle}"
                       SelectionChanged="ServerSelector_SelectionChanged">
@@ -121,156 +125,16 @@
                 <!-- #8564: a long hostname trims with an ellipsis instead of running under the drop-down arrow, and the whole name is the tooltip. -->
                 <ComboBox.ItemTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding DisplayNameWithIntent}" TextTrimming="CharacterEllipsis" ToolTip="{Binding DisplayNameWithIntent}"/>
+                        <TextBlock Text="{Binding PickerName}" TextTrimming="CharacterEllipsis" ToolTip="{Binding PickerName}"/>
                     </DataTemplate>
                 </ComboBox.ItemTemplate>
             </ComboBox>
         </StackPanel>
 
-        <TabControl Grid.Row="1" Background="Transparent" BorderThickness="0">
+        <TabControl x:Name="FinOpsSubTabControl" Grid.Row="1" Background="Transparent" BorderThickness="0"
+                    SelectionChanged="FinOpsSubTabs_SelectionChanged">
 
         <!-- Recommendations Sub-Tab -->
-        <!-- #8226: named apart from the main window's Recommendations tab. -->
-        <TabItem Header="Cost Savings">
-            <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="*"/>
-                </Grid.RowDefinitions>
-
-                <!-- Header -->
-                <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="10,8" Height="36">
-                    <TextBlock Text="Cost-Saving Recommendations" VerticalAlignment="Center" Margin="0,0,10,0"
-                               FontWeight="Bold" FontSize="14"
-                               Foreground="{DynamicResource ForegroundBrush}"/>
-                    <Button Content="Refresh" Click="RefreshRecommendations_Click"
-                            Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
-                    <TextBlock x:Name="RecommendationsCountIndicator" VerticalAlignment="Center" Margin="12,0,0,0"
-                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                </StackPanel>
-
-                <!-- Skipped-databases note (#5558) and the no-data message share the row -->
-                <StackPanel Grid.Row="1">
-                    <TextBlock x:Name="RecommendationsSecondaryNoteText" Visibility="Collapsed" TextWrapping="Wrap"
-                               Margin="10,0,10,4" FontSize="11"
-                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                    <TextBlock Style="{DynamicResource EmptyHint}" x:Name="RecommendationsNoDataMessage"
-                               Text="No recommendations: all checks passed or insufficient data for analysis."
-                               Margin="10,0" Visibility="Collapsed"/>
-                </StackPanel>
-
-                <!-- Recommendations DataGrid -->
-                <DataGrid x:Name="RecommendationsDataGrid"
-                              LoadingRow="MarkedGrid_LoadingRow" Grid.Row="2" Margin="10,4,10,10"
-                          AutoGenerateColumns="False" IsReadOnly="True"
-                          CanUserSortColumns="True" CanUserResizeColumns="True"
-                          HeadersVisibility="Column" GridLinesVisibility="Horizontal"
-                          RowStyle="{StaticResource DefaultRowStyle}"
-                          Background="Transparent" BorderThickness="0"
-                          RowBackground="Transparent">
-                    <DataGrid.Columns>
-                        <DataGridTextColumn Binding="{Binding Category}" MinWidth="120" Width="Auto">
-                            <DataGridTextColumn.Header>
-                                <StackPanel Orientation="Horizontal">
-                                    <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Category" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                    <TextBlock Text="Category" FontWeight="Bold" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </DataGridTextColumn.Header>
-                        </DataGridTextColumn>
-                        <DataGridTextColumn Binding="{Binding Severity}" MinWidth="80" Width="Auto" SortMemberPath="SeveritySort">
-                            <DataGridTextColumn.Header>
-                                <StackPanel Orientation="Horizontal">
-                                    <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Severity" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                    <TextBlock Text="Severity" FontWeight="Bold" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </DataGridTextColumn.Header>
-                            <DataGridTextColumn.ElementStyle>
-                                <Style TargetType="TextBlock">
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding Severity}" Value="High">
-                                            <Setter Property="Foreground" Value="#E74C3C"/>
-                                            <Setter Property="FontWeight" Value="SemiBold"/>
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding Severity}" Value="Medium">
-                                            <Setter Property="Foreground" Value="#F39C12"/>
-                                            <Setter Property="FontWeight" Value="SemiBold"/>
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding Severity}" Value="Low">
-                                            <Setter Property="Foreground" Value="#27AE60"/>
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridRow, AncestorLevel=1}, FallbackValue=False}" Value="True">
-                                            <Setter Property="Foreground" Value="{DynamicResource GridSelectionForegroundBrush}"/>
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </DataGridTextColumn.ElementStyle>
-                        </DataGridTextColumn>
-                        <DataGridTextColumn Binding="{Binding Confidence}" MinWidth="90" Width="Auto">
-                            <DataGridTextColumn.Header>
-                                <StackPanel Orientation="Horizontal">
-                                    <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Confidence" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                    <TextBlock Text="Confidence" FontWeight="Bold" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </DataGridTextColumn.Header>
-                        </DataGridTextColumn>
-                        <!-- Finding and Detail share the width the fixed columns leave, so a long finding cannot push Est. Savings past the grid's edge. -->
-                        <DataGridTextColumn Binding="{Binding Finding}" MinWidth="200" Width="*" ElementStyle="{StaticResource TrimmedCell}">
-                            <DataGridTextColumn.Header>
-                                <StackPanel Orientation="Horizontal">
-                                    <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Finding" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                    <TextBlock Text="Finding" FontWeight="Bold" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </DataGridTextColumn.Header>
-                        </DataGridTextColumn>
-                        <!-- Detail wraps instead of running off the column edge, with the full text in a tooltip that wraps at a width a 900 px window can show. -->
-                        <DataGridTextColumn Binding="{Binding Detail}" MinWidth="300" Width="2*">
-                            <DataGridTextColumn.Header>
-                                <StackPanel Orientation="Horizontal" Background="Transparent" ToolTip="The full finding text: what was found and why it matters. Hover a row to read it in full.">
-                                    <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Detail" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                    <TextBlock Text="Detail" FontWeight="Bold" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </DataGridTextColumn.Header>
-                            <DataGridTextColumn.ElementStyle>
-                                <Style TargetType="TextBlock">
-                                    <Setter Property="TextWrapping" Value="Wrap"/>
-                                    <Setter Property="ToolTip">
-                                        <Setter.Value>
-                                            <ToolTip MaxWidth="480" Content="{Binding Detail}">
-                                                <ToolTip.ContentTemplate>
-                                                    <DataTemplate>
-                                                        <TextBlock Text="{Binding}" TextWrapping="Wrap"/>
-                                                    </DataTemplate>
-                                                </ToolTip.ContentTemplate>
-                                            </ToolTip>
-                                        </Setter.Value>
-                                    </Setter>
-                                </Style>
-                            </DataGridTextColumn.ElementStyle>
-                        </DataGridTextColumn>
-                        <!-- No savings estimate (no monthly cost set for the server) reads as a dash with a tooltip naming the setting. -->
-                        <DataGridTextColumn Binding="{Binding EstMonthlySavings, StringFormat='${0:N0}', TargetNullValue='-'}" MinWidth="110" Width="Auto" SortMemberPath="EstMonthlySavings">
-                            <DataGridTextColumn.Header>
-                                <StackPanel Orientation="Horizontal" Background="Transparent" ToolTip="Estimated monthly savings in dollars if the finding is acted on, from this server's Monthly Cost. A dash means no estimate: no monthly cost is set.">
-                                    <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="EstMonthlySavings" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                    <TextBlock Text="Est. Savings ($/mo)" FontWeight="Bold" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </DataGridTextColumn.Header>
-                            <DataGridTextColumn.ElementStyle>
-                                <Style TargetType="TextBlock">
-                                    <Setter Property="HorizontalAlignment" Value="Right"/>
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding EstMonthlySavings}" Value="{x:Null}">
-                                            <Setter Property="ToolTip" Value="No estimate: set this server's Monthly Cost ($) in the Edit SQL Server dialog to see estimated savings."/>
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </DataGridTextColumn.ElementStyle>
-                        </DataGridTextColumn>
-                    </DataGrid.Columns>
-                </DataGrid>
-            </Grid>
-        </TabItem>
 
         <!-- Utilization Sub-Tab -->
         <TabItem Header="Utilization">
@@ -288,9 +152,13 @@
                     <Button Content="Refresh" Click="RefreshUtilization_Click"
                             Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
                     <Border x:Name="ProvisioningStatusBorder" CornerRadius="4" Padding="8,2" Margin="12,0,0,0"
-                            VerticalAlignment="Center" Background="Gray">
+                            VerticalAlignment="Center" Background="Gray" Visibility="Collapsed">
                         <TextBlock x:Name="ProvisioningStatusText" Text="No Data"
-                                   FontWeight="Bold" Foreground="White"/>
+                                   FontWeight="Bold" Foreground="Black"/>
+                    </Border>
+                    <Border x:Name="HealthScoreBorder" CornerRadius="4" Padding="6,2" Margin="8,0,0,0"
+                            VerticalAlignment="Center" Background="Gray" Visibility="Collapsed">
+                        <TextBlock x:Name="HealthScoreText" Text="" FontWeight="Bold" Foreground="Black" FontSize="12"/>
                     </Border>
                 </StackPanel>
 
@@ -298,7 +166,7 @@
                 <ScrollViewer Grid.Row="1" x:Name="UtilizationScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PreviewMouseWheel="PageScroll_PreviewMouseWheel">
                 <StackPanel>
                 <!-- Utilization Summary — compact, top-aligned -->
-                <Grid Margin="10,0,10,0" x:Name="UtilizationContent">
+                <Grid Margin="10,0,10,0" x:Name="UtilizationContent" Visibility="Collapsed">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="*"/>
@@ -382,14 +250,13 @@
                             <!-- CPU Details -->
                             <TextBlock Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11.5" Margin="0,2,0,0">
                                 <Run x:Name="CpuCountText" Text="-"/><Run x:Name="CpuCountUnitText" Text=" CPUs,"/>
-                                <Run x:Name="WorkerThreadsText" Text="-"/><Run Text=" workers,"/>
-                                <Run x:Name="CpuSamplesText" Text="-"/><Run Text=" samples (24h)"/>
+                                <Run x:Name="WorkerThreadsText" Text="-"/><Run x:Name="WorkerThreadsUnitText" Text=" workers, "/><Run x:Name="CpuSamplesText" Text="-"/><Run Text=" samples"/>
                             </TextBlock>
                         </StackPanel>
                     </ui:ChartPanel>
 
                     <!-- Memory Metrics -->
-                    <ui:ChartPanel Grid.Column="1" x:Name="UtilizationMemoryCard" Title="Memory" Subtitle="Committed against target, buffer pool and stolen memory" Margin="4,0,0,0" VerticalAlignment="Top">
+                    <ui:ChartPanel Grid.Column="1" x:Name="UtilizationMemoryCard" Title="Memory" Subtitle="Committed against target, stolen % of server memory, buffer pool % of physical memory" Margin="4,0,0,0" VerticalAlignment="Top">
                         <StackPanel>
                             <!-- Committed vs Target -->
                             <Grid Margin="0,0,0,8">
@@ -474,10 +341,6 @@
 
                 <!-- Cost Summary Cards (Increment 4) -->
                 <StackPanel Orientation="Horizontal" Margin="10,8,10,0">
-                    <Border x:Name="HealthScoreBorder" CornerRadius="4" Padding="6,2" Margin="0,0,8,0"
-                            VerticalAlignment="Center" Background="Gray" Visibility="Collapsed">
-                        <TextBlock x:Name="HealthScoreText" Text="" FontWeight="Bold" Foreground="White" FontSize="12"/>
-                    </Border>
                     <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="10,4" Margin="0,0,8,0"
                             x:Name="ComputeCostCard" Visibility="Collapsed">
                         <TextBlock Foreground="{DynamicResource ForegroundBrush}" FontSize="12">
@@ -501,7 +364,8 @@
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
 
                 <!-- Provisioning Trend (7-day) -->
-                <ui:ChartPanel x:Name="ProvisioningTrendCard" Title="7-Day Provisioning Trend" Subtitle="The badge above covers the last 24 hours; each row is one calendar day, judged on its CPU, memory grants and stolen memory: the six whole days before today, then today so far" Margin="10,8,10,0">
+                <ui:ChartPanel x:Name="ProvisioningTrendCard" Visibility="Collapsed" Title="7-Day Provisioning Trend" Subtitle="One row per calendar day, today so far last" SubtitleDetail="The badge above covers the last 24 hours; each row is one calendar day, judged on its CPU, memory grants and stolen memory: the six whole days before today, then today so far" Margin="10,8,10,0">
+                    <Grid>
                     <DataGrid x:Name="ProvisioningTrendGrid" MaxHeight="{x:Static ui:PageScroll.GridMaxHeight}"
                               AutoGenerateColumns="False" IsReadOnly="True"
                               CanUserSortColumns="False" HeadersVisibility="Column"
@@ -531,19 +395,16 @@
                                                 <Setter Property="ToolTip" Value="{x:Null}"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding Status}" Value="RIGHT_SIZED">
-                                                <Setter Property="Foreground" Value="#27AE60"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource ComparisonBetterBrush}"/>
                                                 <Setter Property="FontWeight" Value="SemiBold"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding Status}" Value="OVER_PROVISIONED">
-                                                <Setter Property="Foreground" Value="#F39C12"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource PlanWarningTextBrush}"/>
                                                 <Setter Property="FontWeight" Value="SemiBold"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding Status}" Value="UNDER_PROVISIONED">
-                                                <Setter Property="Foreground" Value="#E74C3C"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource PlanWarningCriticalTextBrush}"/>
                                                 <Setter Property="FontWeight" Value="SemiBold"/>
-                                            </DataTrigger>
-                                            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridRow, AncestorLevel=1}, FallbackValue=False}" Value="True">
-                                                <Setter Property="Foreground" Value="{DynamicResource GridSelectionForegroundBrush}"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -558,10 +419,10 @@
                             <DataGridTextColumn Header="Max SQL Server CPU %" Binding="{Binding MaxCpuPct, StringFormat='{}{0:N1}'}" Width="100">
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <!-- The figure that decides a low-CPU day's verdict: at 60% or more the day reads UNDER PROVISIONED. -->
-                            <DataGridTextColumn Binding="{Binding StolenMemoryPct, StringFormat='{}{0:N1}', TargetNullValue='-'}" Width="Auto" MinWidth="110">
+                            <!-- The figure that decides a low-CPU day's verdict: at 60% or more, with total server memory near its target, the day reads UNDER PROVISIONED. -->
+                            <DataGridTextColumn Binding="{Binding StolenMemoryPct, StringFormat='{}{0:N1}', TargetNullValue='--'}" Width="Auto" MinWidth="110">
                                 <DataGridTextColumn.Header>
-                                    <TextBlock Text="Stolen Mem %" FontWeight="Bold" ToolTip="Stolen memory as a share of total server memory, averaged over the day. At 60% or more the day reads UNDER PROVISIONED even at low CPU."/>
+                                    <TextBlock Text="Stolen Mem %" ToolTip="Stolen memory as a share of total server memory, averaged over the day. At 60% or more, with total server memory at 90% or more of its target, the day reads UNDER PROVISIONED even at low CPU."/>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
@@ -570,10 +431,11 @@
                             </DataGridTextColumn>
                         </DataGrid.Columns>
                     </DataGrid>
+                    </Grid>
                 </ui:ChartPanel>
 
                 <!-- Resource Summaries -->
-                    <Grid x:Name="SummaryContent">
+                    <Grid x:Name="SummaryContent" Visibility="Collapsed">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
@@ -588,6 +450,7 @@
 
                             <!-- Top 5 by Total CPU -->
                             <ui:ChartPanel Grid.Column="0" x:Name="TopTotalCard" Title="Top Databases by Total CPU" Subtitle="The databases that used the most CPU time" Margin="0,0,4,0">
+                                <Grid>
                                 <DataGrid x:Name="TopTotalGrid" MaxHeight="{x:Static ui:PageScroll.GridMaxHeight}"
                                           AutoGenerateColumns="False" IsReadOnly="True"
                                           CanUserSortColumns="True" HeadersVisibility="Column"
@@ -601,7 +464,7 @@
                                                 <Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style>
                                             </DataGridTextColumn.ElementStyle>
                                         </DataGridTextColumn>
-                                        <DataGridTextColumn Header="IO %" Binding="{Binding PctIo, StringFormat='{}{0:N1}'}" Width="60">
+                                        <DataGridTextColumn Header="I/O %" Binding="{Binding PctIo, StringFormat='{}{0:N1}'}" Width="60">
                                             <DataGridTextColumn.ElementStyle>
                                                 <Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style>
                                             </DataGridTextColumn.ElementStyle>
@@ -618,6 +481,7 @@
                                         </DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
+                                </Grid>
                             </ui:ChartPanel>
 
                             <!-- Top 5 by Avg CPU per Execution -->
@@ -636,7 +500,7 @@
                                                 <Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style>
                                             </DataGridTextColumn.ElementStyle>
                                         </DataGridTextColumn>
-                                        <DataGridTextColumn Header="Avg IO (MB)" Binding="{Binding AvgIoMb, StringFormat='{}{0:N2}'}" Width="Auto" MinWidth="105">
+                                        <DataGridTextColumn Header="Avg I/O (MB)" Binding="{Binding AvgIoMb, StringFormat='{}{0:N2}'}" Width="Auto" MinWidth="105">
                                             <DataGridTextColumn.ElementStyle>
                                                 <Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style>
                                             </DataGridTextColumn.ElementStyle>
@@ -652,7 +516,7 @@
                                          when it recorded an execution, so an empty Avg card beside a filled Total card means no database recorded one.
                                          The cell is as tall as the taller card, so the sentence anchors below the grid's column headers (36 px clears
                                          them, as EmptyState's clear-of-baseline offset does) and sizes the cell to hold itself. -->
-                                    <TextBlock x:Name="TopAvgNoDataMessage" Text="{x:Static ui:FinOpsEmptyText.TopAvgCpuPerExecution}" Margin="12,36,12,8">
+                                    <TextBlock x:Name="TopAvgNoDataMessage" Text="{x:Static ui:FinOpsEmptyText.TopAvgCpuPerExecution}" Margin="12,42,12,8">
                                         <TextBlock.Style>
                                             <Style TargetType="TextBlock">
                                                 <Setter Property="FontSize" Value="14"/>
@@ -743,7 +607,7 @@
                 <!-- Empty State -->
                 <TextBlock x:Name="NoUtilizationMessage"
                            Grid.Row="1"
-                           Text="No utilization data collected yet. Select a server above."
+                           Text="No utilization data yet."
                            FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
                            HorizontalAlignment="Center" VerticalAlignment="Top"
                            Margin="0,20,0,0"
@@ -874,7 +738,7 @@
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="IoReadMb" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                        <TextBlock Text="IO Read MB" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <TextBlock Text="I/O Read MB" FontWeight="Bold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
@@ -887,7 +751,7 @@
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="IoWriteMb" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                        <TextBlock Text="IO Write MB" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <TextBlock Text="I/O Write MB" FontWeight="Bold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
@@ -900,7 +764,7 @@
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="PctIoShare" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                        <TextBlock Text="IO %" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <TextBlock Text="I/O %" FontWeight="Bold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
@@ -913,7 +777,7 @@
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="IoStallMs" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                        <TextBlock Text="IO Stall (ms)" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <TextBlock Text="I/O Stall (ms)" FontWeight="Bold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
@@ -927,7 +791,7 @@
 
                     <!-- Empty State -->
                     <TextBlock x:Name="NoDatabaseResourcesMessage"
-                               Text="No database resource data collected yet. Select a server above."
+                               Text="No database resource data yet."
                                FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                Visibility="Collapsed"/>
@@ -951,13 +815,13 @@
                                Foreground="{DynamicResource ForegroundBrush}"/>
                     <Button Content="Refresh" Click="RefreshStorageGrowth_Click"
                             Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
-                    <TextBlock x:Name="StorageGrowthCountIndicator" Text="" Margin="12,0,0,0"
-                               VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
-                    <TextBlock Text="Window:" VerticalAlignment="Center" Margin="16,0,6,0" FontSize="11"
+                    <TextBlock Text="Range:" VerticalAlignment="Center" Margin="16,0,6,0" FontSize="11"
                                x:Name="ObjectHeatmapWindowLabel" Visibility="Collapsed"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <ui:TimeRangePicker x:Name="ObjectHeatmapWindowPicker" Compact="True" Visibility="Collapsed"
                                         RangeChanged="ObjectHeatmapWindow_RangeChanged"/>
+                    <TextBlock x:Name="StorageGrowthCountIndicator" Text="" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="12,0,0,0"
+                               VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                 </StackPanel>
 
                 <Grid Grid.Row="1" Margin="10,0,10,10">
@@ -1001,7 +865,7 @@
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Size7dAgoMb" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                        <TextBlock Text="Size 7d Ago MB" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Size 7d Ago MB" ToolTip="The size in the snapshot nearest 7 days before the newest one" FontWeight="Bold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
@@ -1015,7 +879,7 @@
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Size30dAgoMb" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                        <TextBlock Text="Size 30d Ago MB" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Size 30d Ago MB" ToolTip="The size in the snapshot nearest 30 days before the newest one" FontWeight="Bold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
@@ -1112,9 +976,13 @@
                           <RowDefinition Height="Auto"/>
                           <RowDefinition Height="*"/>
                       </Grid.RowDefinitions>
-                      <TextBlock Grid.Row="0" x:Name="ObjectSubstrateCaveat" TextWrapping="Wrap" Margin="0,0,0,4"
-                                 FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                 Text="Object / reserved footprint (daily). This is per-object reservation, not file allocation, so it may not fully explain a database's file-level growth (log / free space)."/>
+                      <StackPanel Grid.Row="0" Margin="0,0,0,4">
+                          <TextBlock x:Name="ObjectSubstrateCaveat" TextWrapping="Wrap"
+                                     FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"
+                                     Text="Reserved space per object, daily. Log and free space are not included." ToolTip="File growth can be larger than the object growth shown here."/>
+                          <TextBlock x:Name="ObjectGrowthSpan" Visibility="Collapsed" TextWrapping="Wrap"
+                                     FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                      </StackPanel>
                       <ui:ChartPanel Title="Object Growth Heatmap" Grid.Row="1">
                           <ScottPlot:WpfPlot x:Name="ObjectGrowthHeatmapChart"
                                              MouseMove="ObjectHeatmapChart_MouseMove"
@@ -1143,7 +1011,7 @@
                           </DataGrid.Columns>
                       </DataGrid>
                       <TextBlock Grid.Row="1" Grid.RowSpan="2" x:Name="ObjectGrowthNoDataMessage"
-                                 Text="No object size data for this database yet. Index/object stats are collected daily."
+                                 Text="No object size data yet. It is collected daily."
                                  FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
                                  HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
                   </Grid>
@@ -1209,7 +1077,7 @@
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <ComboBox x:Name="LockingDbSelector" Width="200" FontSize="11" Padding="4,2"
                               SelectionChanged="LockingDbSelector_Changed"/>
-                    <TextBlock Text="Cumulative since restart; cells shaded per-column by wait time" Margin="12,0,0,0" VerticalAlignment="Center"
+                    <TextBlock Text="Cumulative since restart. Cells are shaded per column by wait time." Margin="12,0,0,0" VerticalAlignment="Center"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 </WrapPanel>
                 <StackPanel Grid.Row="1">
@@ -1258,16 +1126,16 @@
                             <DataGridTemplateColumn Width="140" SortMemberPath="RowLockWaitInMs" ui:DataGridNumberHeaders.IsNumberColumn="True">
                                 <DataGridTemplateColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="RowLockWaitInMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Row Lock Wait ms" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTemplateColumn.Header>
                                 <DataGridTemplateColumn.CellTemplate><DataTemplate>
-                                    <Border Background="{Binding RowLockHeat, Converter={StaticResource HeatBrush}, ConverterParameter=Lock}">
-                                        <TextBlock Text="{Binding RowLockWaitInMs, StringFormat='{}{0:N0}'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,2"/>
+                                    <Border Style="{StaticResource HeatCell}" Tag="{Binding RowLockHeat, Converter={StaticResource HeatBrush}, ConverterParameter=Lock}">
+                                        <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding RowLockWaitInMs, StringFormat='{}{0:N0}'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,2"/>
                                     </Border>
                                 </DataTemplate></DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
                             <DataGridTemplateColumn Width="140" SortMemberPath="PageLockWaitInMs" ui:DataGridNumberHeaders.IsNumberColumn="True">
                                 <DataGridTemplateColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="PageLockWaitInMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Page Lock Wait ms" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTemplateColumn.Header>
                                 <DataGridTemplateColumn.CellTemplate><DataTemplate>
-                                    <Border Background="{Binding PageLockHeat, Converter={StaticResource HeatBrush}, ConverterParameter=Lock}">
-                                        <TextBlock Text="{Binding PageLockWaitInMs, StringFormat='{}{0:N0}'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,2"/>
+                                    <Border Style="{StaticResource HeatCell}" Tag="{Binding PageLockHeat, Converter={StaticResource HeatBrush}, ConverterParameter=Lock}">
+                                        <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding PageLockWaitInMs, StringFormat='{}{0:N0}'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,2"/>
                                     </Border>
                                 </DataTemplate></DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -1277,16 +1145,16 @@
                             <DataGridTemplateColumn Width="145" SortMemberPath="PageLatchWaitInMs" ui:DataGridNumberHeaders.IsNumberColumn="True">
                                 <DataGridTemplateColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="PageLatchWaitInMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Page Latch Wait ms" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTemplateColumn.Header>
                                 <DataGridTemplateColumn.CellTemplate><DataTemplate>
-                                    <Border Background="{Binding PageLatchHeat, Converter={StaticResource HeatBrush}, ConverterParameter='Buffer Latch'}">
-                                        <TextBlock Text="{Binding PageLatchWaitInMs, StringFormat='{}{0:N0}'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,2"/>
+                                    <Border Style="{StaticResource HeatCell}" Tag="{Binding PageLatchHeat, Converter={StaticResource HeatBrush}, ConverterParameter='Buffer Latch'}">
+                                        <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding PageLatchWaitInMs, StringFormat='{}{0:N0}'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,2"/>
                                     </Border>
                                 </DataTemplate></DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
                             <DataGridTemplateColumn Width="160" SortMemberPath="PageIoLatchWaitInMs" ui:DataGridNumberHeaders.IsNumberColumn="True">
-                                <DataGridTemplateColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="PageIoLatchWaitInMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Page IO Latch Wait ms" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTemplateColumn.Header>
+                                <DataGridTemplateColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="PageIoLatchWaitInMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Page I/O Latch Wait ms" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTemplateColumn.Header>
                                 <DataGridTemplateColumn.CellTemplate><DataTemplate>
-                                    <Border Background="{Binding PageIoLatchHeat, Converter={StaticResource HeatBrush}, ConverterParameter='Buffer IO'}">
-                                        <TextBlock Text="{Binding PageIoLatchWaitInMs, StringFormat='{}{0:N0}'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,2"/>
+                                    <Border Style="{StaticResource HeatCell}" Tag="{Binding PageIoLatchHeat, Converter={StaticResource HeatBrush}, ConverterParameter='Buffer IO'}">
+                                        <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding PageIoLatchWaitInMs, StringFormat='{}{0:N0}'}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,2"/>
                                     </Border>
                                 </DataTemplate></DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -1296,7 +1164,7 @@
                         </DataGrid.Columns>
                     </DataGrid>
                     <TextBlock x:Name="NoIndexLockingMessage" Text="No locking/contention data recorded yet"
-                               FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
+                               FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" TextAlignment="Center"
                                HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
                   </Grid>
 
@@ -1306,7 +1174,7 @@
                       <StackPanel x:Name="LockingDetailPanel" Margin="2,2,2,8" MaxWidth="720" HorizontalAlignment="Left">
                         <TextBlock Margin="0,0,0,8" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}">
                             <Run Text="{Binding SchemaName, Mode=OneWay}"/><Run Text="."/><Run Text="{Binding TableName, Mode=OneWay}"/>
-                            <Run Text="  ·  "/><Run Text="{Binding IndexName, Mode=OneWay}"/>
+                            <Run Text=", "/><Run Text="{Binding IndexName, Mode=OneWay}"/>
                         </TextBlock>
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -1499,7 +1367,7 @@
                                     </Style>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Header="Monthly Cost ($)" Binding="{Binding MonthlyCostShare, StringFormat='{}{0:N2}'}" Width="125">
+                            <DataGridTextColumn Header="Monthly Cost ($)" Binding="{Binding MonthlyCostShare, StringFormat='{}{0:N2}', TargetNullValue='--'}" Width="125">
                                 <DataGridTextColumn.ElementStyle>
                                     <Style TargetType="TextBlock">
                                         <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -1556,7 +1424,7 @@
                 <StackPanel Grid.Row="1">
                     <TextBlock Margin="10,0,10,8" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"
-                               Text="PVS sizes count OFF-ROW versions only and do not include row versions stored in-row. When a large PVS will not shrink, the skipped-page counters attribute it: Secondary means a query on a secondary replica, Snapshot means a long-running snapshot scan, Aborted means space still held by aborted transactions. Requires SQL Server 2019 or later; always on for Azure SQL Database."/>
+                               Text="PVS size counts off-row row versions only." ToolTip="In-row versions are not included. When a large PVS will not shrink, the skipped-page counters say why: Secondary is a query on a secondary replica, Snapshot a long-running snapshot scan, Aborted space held by aborted transactions. Needs SQL Server 2019 or later, and is always on in Azure SQL Database."/>
                     <!-- #7706: a database this server holds only as an availability group secondary copy has no row here; the same sentence get_pvs_stats and Darling carry. -->
                     <TextBlock x:Name="PvsSecondaryNoteText" Visibility="Collapsed" TextWrapping="Wrap" Margin="10,0,10,8" FontSize="11"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -1764,7 +1632,7 @@
 
                     <!-- Empty State -->
                     <TextBlock x:Name="NoPvsStatsMessage"
-                               Text="No persistent version store data collected yet (SQL Server 2019+ only)"
+                               Text="No persistent version store data yet. Needs SQL Server 2019 or later."
                                FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                Visibility="Collapsed"/>
@@ -1794,7 +1662,7 @@
                               VerticalAlignment="Center" Margin="0,0,8,0"/>
                     <Button x:Name="RunIndexAnalysisButton" Content="Run Analysis" Click="RunIndexAnalysis_Click"
                             Padding="10,4" MinWidth="100"/>
-                    <TextBlock x:Name="IndexAnalysisStatusText" Text="" Margin="12,0,0,0"
+                    <TextBlock x:Name="IndexAnalysisStatusText" Text="" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="12,0,0,0"
                                VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                 </StackPanel>
 
@@ -2239,6 +2107,155 @@
             </Grid>
         </TabItem>
 
+        <!-- #8226: named apart from the main window's Recommendations tab. -->
+        <TabItem Header="Cost Savings">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <!-- Header -->
+                <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="10,8" Height="36">
+                    <TextBlock Text="Cost-Saving Recommendations" VerticalAlignment="Center" Margin="0,0,10,0"
+                               FontWeight="Bold" FontSize="14"
+                               Foreground="{DynamicResource ForegroundBrush}"/>
+                    <Button Content="Refresh" Click="RefreshRecommendations_Click"
+                            Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
+                    <TextBlock x:Name="RecommendationsCountIndicator" VerticalAlignment="Center" Margin="12,0,0,0"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                    <TextBlock Text="From collected data." Margin="16,0,0,0" VerticalAlignment="Center" FontSize="11" Foreground="{DynamicResource ForegroundDimBrush}"/>
+                </StackPanel>
+
+                <!-- The cost note and the skipped-databases note (#5558) share the row -->
+                <StackPanel Grid.Row="1">
+                    <!-- #12805: says why Est. Savings is blank; shown only while the cost is not set. -->
+                    <TextBlock x:Name="RecommendationsNoCostNote" Visibility="Collapsed" TextWrapping="Wrap"
+                               Margin="10,0,10,4" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"
+                               Text="Monthly cost not set, so savings estimates are blank. Set it in Manage Servers."/>
+                    <TextBlock x:Name="RecommendationsSecondaryNoteText" Visibility="Collapsed" TextWrapping="Wrap"
+                               Margin="10,0,10,4" FontSize="11"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                </StackPanel>
+
+                <!-- Recommendations DataGrid -->
+                <DataGrid x:Name="RecommendationsDataGrid"
+                              LoadingRow="MarkedGrid_LoadingRow" Grid.Row="2" Margin="10,4,10,10"
+                          AutoGenerateColumns="False" IsReadOnly="True"
+                          CanUserSortColumns="True" CanUserResizeColumns="True"
+                          HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                          RowStyle="{StaticResource DefaultRowStyle}"
+                          Background="Transparent" BorderThickness="0"
+                          RowBackground="Transparent">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Binding="{Binding Category}" MinWidth="120" Width="Auto">
+                            <DataGridTextColumn.Header>
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Category" Click="FilterButton_Click" Margin="0,0,4,0"/>
+                                    <TextBlock Text="Category" FontWeight="Bold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </DataGridTextColumn.Header>
+                        </DataGridTextColumn>
+                        <DataGridTextColumn Binding="{Binding Severity}" MinWidth="80" Width="Auto" SortMemberPath="SeveritySort">
+                            <DataGridTextColumn.Header>
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Severity" Click="FilterButton_Click" Margin="0,0,4,0"/>
+                                    <TextBlock Text="Severity" FontWeight="Bold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </DataGridTextColumn.Header>
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Severity}" Value="High">
+                                            <Setter Property="Foreground" Value="{DynamicResource PlanWarningCriticalTextBrush}"/>
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Severity}" Value="Medium">
+                                            <Setter Property="Foreground" Value="{DynamicResource PlanWarningTextBrush}"/>
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Severity}" Value="Low">
+                                            <Setter Property="Foreground" Value="{DynamicResource ComparisonBetterBrush}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                        <DataGridTextColumn Binding="{Binding Confidence}" MinWidth="90" Width="Auto">
+                            <DataGridTextColumn.Header>
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Confidence" Click="FilterButton_Click" Margin="0,0,4,0"/>
+                                    <TextBlock Text="Confidence" FontWeight="Bold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </DataGridTextColumn.Header>
+                        </DataGridTextColumn>
+                        <!-- Finding and Detail share the width the fixed columns leave, so a long finding cannot push Est. Savings past the grid's edge. -->
+                        <DataGridTextColumn Binding="{Binding Finding}" MinWidth="200" Width="*">
+                            <DataGridTextColumn.Header>
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Finding" Click="FilterButton_Click" Margin="0,0,4,0"/>
+                                    <TextBlock Text="Finding" FontWeight="Bold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </DataGridTextColumn.Header>
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="TextWrapping" Value="Wrap"/>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                        <!-- Detail wraps instead of running off the column edge, with the full text in a tooltip that wraps at a width a 900 px window can show. -->
+                        <DataGridTextColumn Binding="{Binding Detail}" MinWidth="300" Width="2*">
+                            <DataGridTextColumn.Header>
+                                <StackPanel Orientation="Horizontal" Background="Transparent" ToolTip="The full finding text: what was found and why it matters. Hover a row to read it in full.">
+                                    <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Detail" Click="FilterButton_Click" Margin="0,0,4,0"/>
+                                    <TextBlock Text="Detail" FontWeight="Bold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </DataGridTextColumn.Header>
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="TextWrapping" Value="Wrap"/>
+                                    <Setter Property="ToolTip">
+                                        <Setter.Value>
+                                            <ToolTip MaxWidth="480" Content="{Binding Detail}">
+                                                <ToolTip.ContentTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock Text="{Binding}" TextWrapping="Wrap"/>
+                                                    </DataTemplate>
+                                                </ToolTip.ContentTemplate>
+                                            </ToolTip>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                        <!-- No savings estimate (no monthly cost set for the server) reads as a dash with a tooltip naming the setting. -->
+                        <DataGridTextColumn Binding="{Binding EstMonthlySavings, StringFormat='${0:N0}', TargetNullValue='--'}" MinWidth="170" Width="Auto" SortMemberPath="EstMonthlySavings">
+                            <DataGridTextColumn.Header>
+                                <StackPanel Orientation="Horizontal" Background="Transparent" ToolTip="Estimated monthly savings in dollars if the finding is acted on, from this server's Monthly Cost. A dash means no estimate: no monthly cost is set.">
+                                    <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="EstMonthlySavings" Click="FilterButton_Click" Margin="0,0,4,0"/>
+                                    <TextBlock Text="Est. Savings ($/mo)" FontWeight="Bold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </DataGridTextColumn.Header>
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="HorizontalAlignment" Value="Right"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding EstMonthlySavings}" Value="{x:Null}">
+                                            <Setter Property="ToolTip" Value="No estimate: set this server's Monthly Cost ($) to see savings."/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <TextBlock Grid.Row="2" Style="{DynamicResource EmptyHint}" x:Name="RecommendationsNoDataMessage"
+                           Text="No recommendations, or not enough data yet." Visibility="Collapsed"/>
+            </Grid>
+        </TabItem>
+
         <!-- Optimization Sub-Tab -->
         <TabItem Header="Optimization">
             <Grid>
@@ -2306,11 +2323,11 @@
                                             <Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style>
                                         </DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding LastExecutionTime, StringFormat='{}{0:yyyy-MM-dd HH:mm}'}" Width="160">
+                                    <DataGridTextColumn Binding="{Binding LastExecutionTime, StringFormat='{}{0:yyyy-MM-dd HH:mm}'}" Width="220">
                                         <DataGridTextColumn.Header>
                                             <StackPanel Orientation="Horizontal">
                                                 <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="LastExecutionTime" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                                <TextBlock Text="Last Execution" FontWeight="Bold" VerticalAlignment="Center"/>
+                                                <TextBlock Text="Last execution (server time)" FontWeight="Bold" VerticalAlignment="Center"/>
                                             </StackPanel>
                                         </DataGridTextColumn.Header>
                                     </DataGridTextColumn>
@@ -2428,8 +2445,8 @@
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="TopWaitTimeMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Top Wait ms" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding MonthlyCostShare, StringFormat='{}{0:N2}'}" Width="120"
-                                                        ToolTipService.ToolTip="Proportional share of server budget for this time window, based on wait time fraction.">
+                                    <DataGridTextColumn Binding="{Binding MonthlyCostShare, StringFormat='{}{0:N2}', TargetNullValue='--'}" Width="120"
+                                                        ToolTipService.ToolTip="Proportional share of server budget for this time window, based on wait time fraction (-- when no budget is set).">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MonthlyCostShare" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Est. Cost ($)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
@@ -2471,7 +2488,10 @@
                                     <DataGridTemplateColumn Header="Query Preview" Width="*" MinWidth="100">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding QueryPreview, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2" ToolTip="{Binding FullQueryText}"/>
+                                                <Grid>
+                                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryPreview, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2" ToolTip="{Binding FullQueryText}"/>
+                                                    <TextBlock Style="{StaticResource MutedCellTemplateText}" Text="{Binding MissingTextNote}" TextTrimming="CharacterEllipsis" Margin="5,2" IsHitTestVisible="False"/>
+                                                </Grid>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
@@ -2479,24 +2499,24 @@
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="TotalCpuMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Total CPU ms" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgCpuMsPerExec, StringFormat='{}{0:N2}'}" Width="120">
-                                        <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgCpuMsPerExec" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Avg CPU/Exec" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
+                                    <DataGridTextColumn Binding="{Binding AvgCpuMsPerExec, StringFormat='{}{0:N2}'}" Width="125">
+                                        <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgCpuMsPerExec" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="CPU/exec (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding TotalReads, StringFormat='{}{0:N0}'}" Width="110">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="TotalReads" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Total Reads" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgReadsPerExec, StringFormat='{}{0:N0}'}" Width="130">
-                                        <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgReadsPerExec" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Avg Reads/Exec" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
+                                    <DataGridTextColumn Binding="{Binding AvgReadsPerExec, Converter={x:Static ui:AverageReadsConverter.Instance}}" Width="110">
+                                        <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgReadsPerExec" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Reads/exec" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding Executions, StringFormat='{}{0:N0}'}" Width="105">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Executions" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Executions" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding MonthlyCostShare, StringFormat='{}{0:N2}'}" Width="105">
-                                        <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MonthlyCostShare" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Est. Cost ($)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
+                                    <DataGridTextColumn Binding="{Binding MonthlyCostShare, StringFormat='{}{0:N2}', TargetNullValue='--'}" Width="105">
+                                        <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MonthlyCostShare" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Est. Cost ($)" ToolTip="Share of the server budget by CPU, out of all queries in the window, listed or not (-- when no budget is set). The budget starts at the first collection in the window; a gap after that still counts." FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
                                 </DataGrid.Columns>
@@ -2526,11 +2546,11 @@
                                     <DataGridTextColumn Binding="{Binding DayDisplay}" Width="100" SortMemberPath="Day">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="DayDisplay" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Day" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgGrantedMb, StringFormat='{}{0:#,##0.0###}'}" Width="150">
+                                    <DataGridTextColumn Binding="{Binding AvgGrantedMb, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" Width="150">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgGrantedMb" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Avg Granted MB" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgUsedMb, StringFormat='{}{0:#,##0.0###}'}" Width="135">
+                                    <DataGridTextColumn Binding="{Binding AvgUsedMb, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" Width="135">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgUsedMb" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Avg Used MB" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
@@ -2538,11 +2558,11 @@
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="EfficiencyPct" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Efficiency %" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding PeakGrantedMb, StringFormat='{}{0:#,##0.0###}'}" Width="140">
+                                    <DataGridTextColumn Binding="{Binding PeakGrantedMb, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" Width="140">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="PeakGrantedMb" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Peak Grant MB" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding WastedMb, StringFormat='{}{0:#,##0.0###}'}" Width="120">
+                                    <DataGridTextColumn Binding="{Binding WastedMb, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" Width="120">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="WastedMb" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Wasted MB" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
@@ -2625,13 +2645,13 @@
                                     <Setter Property="FontWeight" Value="Bold"/>
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding ImpactScoreColor}" Value="#E74C3C">
-                                            <Setter Property="Foreground" Value="#E74C3C"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource PlanWarningCriticalTextBrush}"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding ImpactScoreColor}" Value="#F39C12">
-                                            <Setter Property="Foreground" Value="#F39C12"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource PlanWarningTextBrush}"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding ImpactScoreColor}" Value="#27AE60">
-                                            <Setter Property="Foreground" Value="#27AE60"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource ComparisonBetterBrush}"/>
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
@@ -2660,7 +2680,10 @@
                             </DataGridTemplateColumn.Header>
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding SampleQueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2" ToolTip="{Binding FullQueryText}"/>
+                                    <Grid>
+                                        <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding SampleQueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2" ToolTip="{Binding FullQueryText}"/>
+                                        <TextBlock Style="{StaticResource MutedCellTemplateText}" Text="{Binding MissingTextNote}" TextTrimming="CharacterEllipsis" Margin="5,2" IsHitTestVisible="False"/>
+                                    </Grid>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -2686,11 +2709,11 @@
                                 <Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style>
                             </DataGridTextColumn.ElementStyle>
                         </DataGridTextColumn>
-                        <DataGridTextColumn Binding="{Binding CpuShare, StringFormat='{}{0:N1}%'}" Width="95">
+                        <DataGridTextColumn Binding="{Binding CpuShare, StringFormat='{}{0:N1}%', TargetNullValue=''}" Width="95">
                             <DataGridTextColumn.Header>
                                 <StackPanel Orientation="Horizontal">
                                     <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="CpuShare" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                    <TextBlock Text="CPU %" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    <TextBlock Text="CPU %" ToolTip="Share of all queries collected in the window, not only the listed ones. WAITFOR statements found for the list are left out." FontWeight="Bold" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </DataGridTextColumn.Header>
                             <DataGridTextColumn.ElementStyle>
@@ -2708,11 +2731,11 @@
                                 <Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style>
                             </DataGridTextColumn.ElementStyle>
                         </DataGridTextColumn>
-                        <DataGridTextColumn Binding="{Binding DurationShare, StringFormat='{}{0:N1}%'}" Width="120">
+                        <DataGridTextColumn Binding="{Binding DurationShare, StringFormat='{}{0:N1}%', TargetNullValue=''}" Width="120">
                             <DataGridTextColumn.Header>
                                 <StackPanel Orientation="Horizontal">
                                     <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="DurationShare" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                    <TextBlock Text="Duration %" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Duration %" ToolTip="Share of all queries collected in the window, not only the listed ones. WAITFOR statements found for the list are left out." FontWeight="Bold" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </DataGridTextColumn.Header>
                             <DataGridTextColumn.ElementStyle>
@@ -2730,11 +2753,11 @@
                                 <Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style>
                             </DataGridTextColumn.ElementStyle>
                         </DataGridTextColumn>
-                        <DataGridTextColumn Binding="{Binding ReadsShare, StringFormat='{}{0:N1}%'}" Width="105">
+                        <DataGridTextColumn Binding="{Binding ReadsShare, StringFormat='{}{0:N1}%', TargetNullValue=''}" Width="105">
                             <DataGridTextColumn.Header>
                                 <StackPanel Orientation="Horizontal">
                                     <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="ReadsShare" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                    <TextBlock Text="Reads %" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Reads %" ToolTip="Share of all queries collected in the window, not only the listed ones. WAITFOR statements found for the list are left out." FontWeight="Bold" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </DataGridTextColumn.Header>
                             <DataGridTextColumn.ElementStyle>
@@ -2778,7 +2801,7 @@
 
                 <!-- Header Controls -->
                 <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="10,8" Height="36">
-                    <TextBlock Text="Application Connections (24h)" VerticalAlignment="Center" Margin="0,0,10,0"
+                    <TextBlock Text="Application Connections, last 24 hours" VerticalAlignment="Center" Margin="0,0,10,0"
                                FontWeight="Bold" FontSize="14"
                                Foreground="{DynamicResource ForegroundBrush}"/>
                     <Button Content="Refresh" Click="RefreshApplicationConnections_Click"
@@ -2810,11 +2833,11 @@
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Binding="{Binding AvgConnections, StringFormat='{}{0:N0}'}" Width="150">
+                            <DataGridTextColumn Binding="{Binding AvgConnections, Converter={x:Static ui:SmallNumberConverter.OneDecimal}}" Width="150">
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgConnections" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                        <TextBlock Text="Avg Connections" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Avg Connections" ToolTip="Average over every capture of the server in the window. A capture without this application counts as 0." FontWeight="Bold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
@@ -2836,11 +2859,11 @@
                                     </Style>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Binding="{Binding AvgRunning, StringFormat='{}{0:N0}'}" Width="130">
+                            <DataGridTextColumn Binding="{Binding AvgRunning, Converter={x:Static ui:SmallNumberConverter.OneDecimal}}" Width="130">
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgRunning" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                        <TextBlock Text="Avg Running" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Avg Running" ToolTip="Average over every capture of the server in the window. A capture without this application counts as 0." FontWeight="Bold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
@@ -2862,11 +2885,11 @@
                                     </Style>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Binding="{Binding AvgSleeping, StringFormat='{}{0:N0}'}" Width="130">
+                            <DataGridTextColumn Binding="{Binding AvgSleeping, Converter={x:Static ui:SmallNumberConverter.OneDecimal}}" Width="130">
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgSleeping" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                        <TextBlock Text="Avg Sleeping" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Avg Sleeping" ToolTip="Average over every capture of the server in the window. A capture without this application counts as 0." FontWeight="Bold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
@@ -2888,11 +2911,11 @@
                                     </Style>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Binding="{Binding AvgDormant, StringFormat='{}{0:N0}'}" Width="135">
+                            <DataGridTextColumn Binding="{Binding AvgDormant, Converter={x:Static ui:SmallNumberConverter.OneDecimal}}" Width="135">
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgDormant" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                        <TextBlock Text="Avg Dormant" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Avg Dormant" ToolTip="Average over every capture of the server in the window. A capture without this application counts as 0." FontWeight="Bold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
@@ -2918,7 +2941,7 @@
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgCpuTimeMs" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                        <TextBlock Text="Avg CPU (ms)" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Avg CPU (ms)" ToolTip="Average over every capture of the server in the window. A capture without this application counts as 0." FontWeight="Bold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
@@ -2940,11 +2963,11 @@
                                     </Style>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Binding="{Binding AvgReads, StringFormat='{}{0:N0}'}" Width="120">
+                            <DataGridTextColumn Binding="{Binding AvgReads, Converter={x:Static ui:AverageReadsConverter.Instance}}" Width="120">
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgReads" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                        <TextBlock Text="Avg Reads" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Avg Reads" ToolTip="Average over every capture of the server in the window. A capture without this application counts as 0." FontWeight="Bold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
@@ -2970,7 +2993,7 @@
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgWrites" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                        <TextBlock Text="Avg Writes" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Avg Writes" ToolTip="Average over every capture of the server in the window. A capture without this application counts as 0." FontWeight="Bold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
@@ -2992,11 +3015,11 @@
                                     </Style>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Binding="{Binding AvgLogicalReads, StringFormat='{}{0:N0}'}" Width="161">
+                            <DataGridTextColumn Binding="{Binding AvgLogicalReads, Converter={x:Static ui:AverageReadsConverter.Instance}}" Width="161">
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgLogicalReads" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                        <TextBlock Text="Avg Logical Reads" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Avg Logical Reads" ToolTip="Average over every capture of the server in the window. A capture without this application counts as 0." FontWeight="Bold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
@@ -3052,7 +3075,7 @@
 
                     <!-- Empty State -->
                     <TextBlock x:Name="NoAppConnectionsMessage"
-                               Text="No application connection data collected yet. Select a server above."
+                               Text="No application connection data yet."
                                FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                Visibility="Collapsed"/>
@@ -3191,7 +3214,7 @@
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
                                     <Style TargetType="TextBlock">
-                                        <Setter Property="Foreground" Value="#F39C12"/>
+                                        <Setter Property="Foreground" Value="{DynamicResource PlanWarningTextBrush}"/>
                                         <Setter Property="FontWeight" Value="SemiBold"/>
                                         <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
                                         <Setter Property="ToolTip" Value="{Binding HardwareUnavailableReason}"/>
@@ -3210,15 +3233,15 @@
                                         <Setter Property="ToolTip" Value="{Binding ProvisioningNote}"/>
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding ProvisioningStatus}" Value="RIGHT_SIZED">
-                                                <Setter Property="Foreground" Value="#27AE60"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource ComparisonBetterBrush}"/>
                                                 <Setter Property="FontWeight" Value="SemiBold"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding ProvisioningStatus}" Value="OVER_PROVISIONED">
-                                                <Setter Property="Foreground" Value="#F39C12"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource PlanWarningTextBrush}"/>
                                                 <Setter Property="FontWeight" Value="SemiBold"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding ProvisioningStatus}" Value="UNDER_PROVISIONED">
-                                                <Setter Property="Foreground" Value="#E74C3C"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource PlanWarningCriticalTextBrush}"/>
                                                 <Setter Property="FontWeight" Value="SemiBold"/>
                                             </DataTrigger>
                                         </Style.Triggers>
@@ -3243,7 +3266,7 @@
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Binding="{Binding IdleDbCount, TargetNullValue='-'}" Width="105">
+                            <DataGridTextColumn Binding="{Binding IdleDbCount, TargetNullValue='--'}" Width="105">
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="IdleDbCount" Click="FilterButton_Click" Margin="0,0,4,0"/>
@@ -3279,10 +3302,10 @@
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Header="Monthly ($)" Binding="{Binding MonthlyCost, StringFormat='{}{0:N0}'}" Width="Auto" MinWidth="100">
+                            <DataGridTextColumn Header="Monthly ($)" Binding="{Binding MonthlyCost, StringFormat='{}{0:N0}', TargetNullValue='--'}" Width="Auto" MinWidth="100">
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Header="Annual ($)" Binding="{Binding AnnualCost, StringFormat='{}{0:N0}'}" Width="Auto" MinWidth="100">
+                            <DataGridTextColumn Header="Annual ($)" Binding="{Binding AnnualCost, StringFormat='{}{0:N0}', TargetNullValue='--'}" Width="Auto" MinWidth="100">
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
                             <DataGridTextColumn Header="Health" Binding="{Binding HealthDisplay}" SortMemberPath="HealthScore" Width="Auto" MinWidth="75">
@@ -3291,15 +3314,16 @@
                                         <Setter Property="ToolTip" Value="{Binding HealthScoreNote}"/>
                                         <Setter Property="HorizontalAlignment" Value="Center"/>
                                         <Setter Property="FontWeight" Value="Bold"/>
+                                        <Setter Property="Foreground" Value="{DynamicResource ForegroundDimBrush}"/>
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding HealthScoreColor}" Value="#27AE60">
-                                                <Setter Property="Foreground" Value="#27AE60"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource ComparisonBetterBrush}"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding HealthScoreColor}" Value="#F39C12">
-                                                <Setter Property="Foreground" Value="#F39C12"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource PlanWarningTextBrush}"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding HealthScoreColor}" Value="#E74C3C">
-                                                <Setter Property="Foreground" Value="#E74C3C"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource PlanWarningCriticalTextBrush}"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -3308,7 +3332,7 @@
                             <DataGridTextColumn Header="License Warning" Binding="{Binding LicenseWarning}" Width="250">
                                 <DataGridTextColumn.ElementStyle>
                                     <Style TargetType="TextBlock">
-                                        <Setter Property="Foreground" Value="#E74C3C"/>
+                                        <Setter Property="Foreground" Value="{DynamicResource PlanWarningCriticalTextBrush}"/>
                                         <Setter Property="FontWeight" Value="SemiBold"/>
                                     </Style>
                                 </DataGridTextColumn.ElementStyle>
@@ -3321,7 +3345,7 @@
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Binding="{Binding AgReplicaRoleDisplay}" Width="105">
+                            <DataGridTextColumn Binding="{Binding AgReplicaRoleDisplay}" Width="190">
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AgReplicaRoleDisplay" Click="FilterButton_Click" Margin="0,0,4,0"/>

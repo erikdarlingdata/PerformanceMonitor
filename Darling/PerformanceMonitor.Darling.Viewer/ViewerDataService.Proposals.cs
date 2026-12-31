@@ -140,7 +140,10 @@ public sealed class ProposalViewRow
 
     public required string Kind { get; init; }
 
-    public required string Server { get; init; }
+    public int? ServerId { get; init; }
+
+    /// <summary>The server's name. The tab adds the address when another server has that name (#14157).</summary>
+    public required string Server { get; set; }
 
     /// <summary>The short target line the service words for the tool (the session, its database and login time, the plan and query ids). It is
     /// built from the target after <c>mcp.dataDetail</c> has been applied, so a statement-class value never reaches it.</summary>
@@ -152,6 +155,10 @@ public sealed class ProposalViewRow
 
     /// <summary>The agent's own words, labelled as the agent's wherever they are shown.</summary>
     public string Reason { get; init; } = "";
+
+    public DateTime ProposedAtUtc { get; init; }
+
+    public string ProposedDisplay => ViewerTimeHelper.FormatFleetWide(ProposedAtUtc, "yyyy-MM-dd HH:mm");
 
     public DateTime ExpiresAtUtc { get; init; }
 
@@ -193,7 +200,7 @@ public sealed class ProposalViewRow
     /// <summary>The check before Approve: what is wrong with it, or null.</summary>
     internal static string? ApproveError(ProposalViewRow? selected) =>
         selected is null ? "Select a proposal first."
-        : !selected.IsPending ? "This proposal is " + selected.State + ", so there is nothing to approve."
+        : !selected.IsPending ? "This proposal is not waiting (" + selected.StateDisplay + "), so there is nothing to approve."
         : !selected.CanApproveHere ? selected.ApprovalDetail
         : null;
 
@@ -210,16 +217,21 @@ public sealed class ProposalViewRow
                     if (!Guid.TryParse(Text(item, "proposal_id"), out var id))
                         continue;
                     _ = DateTime.TryParse(Text(item, "expires_at"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var expires);
+                    _ = DateTime.TryParse(Text(item, "proposed_at"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var proposed);
                     rows.Add(new ProposalViewRow
                     {
                         ProposalId = id,
-                        Kind = Capitalized(Text(item, "kind") ?? Text(item, "tool") ?? ""),
+                        Kind = KindWords(Text(item, "tool"), Text(item, "kind")),
+                        RequestId = Text(item, "request_id"),
+                        BindingText = FactLines(item["binding"] as JsonObject),
+                        ServerId = item["server_id"] is JsonValue serverId && serverId.TryGetValue(out int sid) ? sid : null,
                         Server = Text(item, "server_name") ?? "",
                         Target = Text(item, "target_text")
                             ?? (item["target"] is JsonObject t ? string.Join(", ", t.Select(p => p.Key + "=" + (p.Value?.ToJsonString().Trim('"') ?? ""))) : ""),
                         State = Text(item, "state") ?? "",
                         Agent = Text(item, "agent") ?? "",
                         Reason = Text(item, "reason") ?? "",
+                        ProposedAtUtc = DateTime.SpecifyKind(proposed, DateTimeKind.Utc),
                         ExpiresAtUtc = DateTime.SpecifyKind(expires, DateTimeKind.Utc),
                         SinglePerson = Flag(item, "single_person"),
                         CanApproveHere = Flag(item, "can_approve_here"),
@@ -238,7 +250,46 @@ public sealed class ProposalViewRow
         return rows;
     }
 
-    private static string Capitalized(string text) => text.Length == 0 ? text : char.ToUpper(text[0], CultureInfo.CurrentCulture) + text[1..];
+    /// <summary>The web page's words for the server action of <paramref name="tool"/> (#12805). An unknown one shows as the service sent it.</summary>
+    private static string KindWords(string? tool, string? kind) => tool switch
+    {
+        "force_query_store_plan" or "unforce_query_store_plan" => "Force or unforce a plan",
+        "evict_cached_plan" => "Evict a cached plan",
+        "kill_session" => "Kill a session",
+        "recompile_module" => "Recompile a module",
+        "create_plan_guide" => "Create a plan guide",
+        "drop_plan_guide" => "Drop a plan guide",
+        _ => kind ?? tool ?? "",
+    };
+
+    /// <summary>The web page's words for a state; an unknown code shows as it is.</summary>
+    internal static string StateWords(string state) => state switch
+    {
+        ProposalStates.Pending => "Waiting for a person",
+        "approved" => "Approved, running",
+        "run" => "Run",
+        "failed" => "Failed",
+        "unknown" => "Outcome unknown",
+        "refused" => "Refused",
+        "expired" => "Expired",
+        "superseded" => "Superseded: the facts changed",
+        "voided" => "Voided",
+        _ => state,
+    };
+
+    /// <summary>One line per fact, in full; a fact with no value says so.</summary>
+    private static string FactLines(JsonObject? facts) => facts is null ? "" : string.Join(Environment.NewLine,
+        facts.Select(p => p.Key + ": " + (p.Value is null ? NotRecorded : p.Value is JsonValue v && v.TryGetValue(out string? s) ? s : p.Value.ToJsonString())));
+
+    internal const string NotRecorded = "not recorded";
+
+    public string StateDisplay => StateWords(State);
+
+    /// <summary>The investigation request the proposal came from.</summary>
+    public string? RequestId { get; init; }
+
+    /// <summary>What the agent saw when it proposed (the binding), one fact per line.</summary>
+    public string BindingText { get; init; } = "";
 
     private static string? Text(JsonObject o, string name) => o[name] is JsonValue v && v.TryGetValue(out string? s) ? s : null;
 

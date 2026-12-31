@@ -46,12 +46,12 @@ public static class DarlingSecrets
     /// </summary>
     internal static string DescribeDecryptFailure(string what) =>
         $"Could not DPAPI-decrypt {what}. This is a Windows Data Protection failure on THIS host, not SQL Server " +
-        "rejecting a login — no credential was ever sent to the server. These blobs are encrypted with " +
+        "rejecting a login. No credential was ever sent to the server. These blobs are encrypted with " +
         "LocalMachine scope, so they can only be decrypted on the machine that wrote them (any user on it, but " +
         "no other machine). The usual cause is a credential saved by a Viewer running on a DIFFERENT PC: the " +
         "Viewer encrypts on the machine it runs on, so a remotely-added server's password is unreadable here. " +
         "Fix it on this host, any one of: re-add the server from a Viewer running on this machine; run " +
-        "'--add-server' here; run '--encrypt-password' here and paste the blob; or store the password as an " +
+        "--add-server here; run --encrypt-password here and paste the blob; or store the password as an " +
         "'env:' / 'file:' reference, which is not machine-bound.";
 
     /// <summary>
@@ -305,6 +305,42 @@ public static class DarlingSecrets
         return ResolveStoredReference(
             reference, setting, server.HypotheticalIndexEncryptedPasswordDeclaredByFile,
             approval: ApprovalFor(server, DarlingSecretReferenceAllowList.HypotheticalIndexSlot, reference));
+    }
+
+    /// <summary>
+    /// The PgBouncer console password (#12844): an <c>env:</c>/<c>file:</c> reference that darling.json declares for this
+    /// server (<see cref="MonitoredServer.PgBouncerEncryptedPasswordDeclaredByFile"/>), and nothing else. Throws
+    /// <see cref="InvalidOperationException"/> naming the setting and no path, variable or value.
+    /// </summary>
+    public static string ResolvePgBouncerPassword(MonitoredServer server)
+    {
+        if (server is null)
+        {
+            throw new ArgumentNullException(nameof(server));
+        }
+
+        var reference = server.PgBouncerEncryptedPassword;
+        var setting = $"servers['{server.DisplayName}'].pgBouncerEncryptedPassword";
+        if (string.IsNullOrWhiteSpace(reference) || !DarlingSecretSource.IsReference(reference))
+        {
+            throw new InvalidOperationException($"{setting}: only an env:NAME or file:path reference is accepted, never a stored password.");
+        }
+
+        if (!server.PgBouncerEncryptedPasswordDeclaredByFile)
+        {
+            throw new InvalidOperationException(
+                $"{setting}: darling.json does not declare this reference for this server with the same PgBouncer addresses, user, encrypt mode and trust setting.");
+        }
+
+        try
+        {
+            return DarlingSecretSource.Resolve(reference, setting);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* The source's own sentence can name the variable or path, so it is not passed on. */
+            throw new InvalidOperationException($"{setting}: the referenced secret could not be read.");
+        }
     }
 
     /// <summary>

@@ -28,7 +28,7 @@ namespace Darling.Tests;
 /// background workers are stopped, so the only retention runs are the ones each test makes itself.</para>
 ///
 /// <para><b>#1776 own-store</b>: deliberately NOT <c>[Collection("live-postgres")]</c>. Goes through
-/// <see cref="ScratchPostgres.CreateAsync"/> and never touches the shared database's tables.</para>
+/// <see cref="PreparedStore"/> and never touches the shared database's tables.</para>
 /// </summary>
 public sealed class RawPurgeSourceGapLiveTests
 {
@@ -280,7 +280,9 @@ WHERE j.proc_name = 'policy_retention' AND j.hypertable_schema = 'collect' AND j
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
             "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #7961 source-gap tests.");
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, default, emptyStore: true);
+        /* The backfill needs one-day materialization chunks: TimescaleDB's default ten-day chunks, aligned to the epoch, make the
+           aggregate's 7-day drop keep a chunk these tests expect gone on some calendar days. */
+        await using var scratch = await PreparedStore.OneDayAggregates.CloneAsync(baseConnectionString!, default);
         var bodySucceeded = false;
         try
         {
@@ -289,19 +291,6 @@ WHERE j.proc_name = 'policy_retention' AND j.hypertable_schema = 'collect' AND j
             var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { MaxAutoPrepare = 0 }.ConnectionString;
             await using var connection = new NpgsqlConnection(connectionString);
             await connection.OpenAsync();
-            await PgMigrations.MigrateAsync(connection, default);
-
-            var enabled = await TimescaleSupport.TryEnableAsync(connection, null, default);
-            Assert.SkipWhen(!enabled, "The live #7961 source-gap tests need TimescaleDB.");
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, default);
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, default);
-            /* The store's start holds every aggregate's materialization at one-day chunks. Without it the backfill
-               builds TimescaleDB's default ten-day chunks, aligned to the epoch, and the aggregate's 7-day drop then
-               keeps a chunk these tests expect gone on some calendar days. */
-            var narrowed = await TimescaleSupport.EnsureMaterializationChunkIntervalAsync(connection, null, default);
-            Assert.True(narrowed > 0, "the fresh store's aggregates must take one-day materialization chunks, as a store's start gives them");
-            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()");
-
             await body(connection);
             bodySucceeded = true;
         }

@@ -86,8 +86,8 @@ the kit warns that Azure does not offer them (it intersects with the parameters'
 
 ## What Azure exposes inside the database, and what it does not
 
-- No host CPU or memory figure. `pg_cpu_utilization` is Aurora only (Performance Insights) and `pg_host_stats` needs
-  `system_stats`, which Azure does not offer, so an Azure target has neither. Host CPU, memory, IOPS and storage are
+- No host CPU or memory figure through SQL. `pg_host_stats` needs `system_stats`, which Azure does not offer.
+  `pg_cpu_utilization` reads CPU and memory from Azure Monitor when the server has an Azure resource id. Host CPU, memory, IOPS and storage are
   Azure Monitor metrics (`cpu_percent`, `memory_percent`, `storage_percent`, `read_iops`, `write_iops` and others),
   read through the Azure Resource Manager API, not through SQL.
 - `pg_catalog.pg_postmaster_memory()` returns the postmaster's private and shared writable KB. That is one process, not
@@ -95,9 +95,10 @@ the kit warns that Azure does not offer them (it intersects with the parameters'
 - The `azure_sys` database holds Azure's Query Store when `pg_qs.query_capture_mode` is on: `query_store.qs_view` has a
   per-query `cpu_time` beside the timing and block columns, in 15 minute intervals, and
   `query_store.pgms_wait_sampling_view` has waits by query when `pgms_wait_sampling.query_capture_mode` is on.
-- No server log files: `logging_collector` is off, `log_directory` does not exist, `pg_read_file` belongs to Azure's own
-  superuser and the admin can grant neither `EXECUTE` on it nor `pg_read_server_files`. Server logs leave only through
-  Azure diagnostic settings (Log Analytics, a storage account) or the server logs download feature.
+- No server log files through SQL: `logging_collector` is off, `log_directory` does not exist, `pg_read_file` belongs to Azure's own
+  superuser and the admin can grant neither `EXECUTE` on it nor `pg_read_server_files`. Darling reads the log
+  files through Azure instead. That needs the server's Azure resource id and the server parameter
+  `logfiles.download_enable` set to `on` (it is off by default). Azure HorizonDB has no such files.
 
 ## Azure Monitor identity (-WithApiIdentity, #12343)
 

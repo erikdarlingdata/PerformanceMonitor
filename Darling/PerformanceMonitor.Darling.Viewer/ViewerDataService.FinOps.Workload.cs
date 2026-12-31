@@ -51,12 +51,29 @@ public sealed partial class ViewerDataService
         CurrentDatabaseScope.ReadDroppedAsync(_dataSource, serverId, windowStartUtc: windowStartUtc, logger: ViewerStoreLogger.Instance, cancellationToken: cancellationToken);
 
     /* The window start is taken BEFORE the rollup probe; the reader resolves the tier AFTER it (its own clock read), as before the move. */
-    public async Task<List<DatabaseResourceUsageRow>> GetDatabaseResourceUsageAsync(int serverId, int hoursBack = 24, CancellationToken cancellationToken = default)
+    public async Task<List<DatabaseResourceUsageRow>> GetDatabaseResourceUsageAsync(int serverId, int hoursBack = 24, CancellationToken cancellationToken = default) =>
+        (await GetDatabaseResourceUsageWithNoteAsync(serverId, hoursBack, cancellationToken)).Rows;
+
+    /// <summary><see cref="GetDatabaseResourceUsageAsync"/> with what its CPU part leaves out (#13381), null when it covers the window.</summary>
+    public async Task<(List<DatabaseResourceUsageRow> Rows, DatabaseResourcesNote? Note)> GetDatabaseResourceUsageWithNoteAsync(
+        int serverId, int hoursBack, CancellationToken cancellationToken = default)
     {
         var cutoff = DateTime.UtcNow.AddHours(-hoursBack);
         var (rollups, coverage) = await GetRollupAvailabilityAsync(cancellationToken);
+        var sharedRoute = DarlingFinOpsDatabaseResourcesReader.SharedRoute(_dataSource, serverId, rollups, coverage, cutoff, cancellationToken);
         var items = await DarlingFinOpsDatabaseResourcesReader.GetDatabaseResourceUsageAsync(
-            _dataSource, serverId, rollups, coverage, cutoff, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+            _dataSource, serverId, rollups, coverage, cutoff, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken, sharedRoute);
+        var cpuRoute = await DarlingFinOpsDatabaseResourcesReader.ResolveCpuReadRouteAsync(rollups, coverage, cutoff, sharedRoute);
+        var edges = await DarlingFinOpsDatabaseResourcesReader.ReadCpuEdgesAsync(
+            _dataSource, serverId, coverage, cpuRoute, includeTop: false, cutoff, DateTime.UtcNow, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        DatabaseResourcesNote? note = null;
+        if (edges is not null)
+        {
+            var clock = ViewerTimeHelper.ClockForServerOrMachine(
+                await GetServerClocksAsync(serverId, cancellationToken), serverId, TimeZoneInfo.Local, DateTime.UtcNow);
+            note = DatabaseResourcesNote.From(edges, ViewerTimeHelper.CurrentDisplayMode, clock);
+        }
+
         /* #7725: a database the server no longer lists keeps its row and is marked, the rule the web page and get_finops_database_resources
            use (the one "still listed" source #5633 uses). An unknown set (no recent snapshot) marks nothing. */
         var dropped = await ReadDroppedForFinOpsAsync(serverId, cutoff, cancellationToken);
@@ -66,7 +83,7 @@ public sealed partial class ViewerDataService
             row.MarkDropped(dropped is not null && dropped.Contains(row.DatabaseName));
         }
 
-        return rows;
+        return (rows, note);
     }
 
     /// <summary>

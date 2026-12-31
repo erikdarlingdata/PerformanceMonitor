@@ -43,7 +43,8 @@ WITH latest AS (
 )
 SELECT configuration_name, value_in_use
 FROM latest
-WHERE rn = 1";
+WHERE rn = 1
+ORDER BY configuration_name";
 
     /// <summary>
     /// Collects server configuration settings relevant to analysis, so amplifiers and the config audit tool can be specific

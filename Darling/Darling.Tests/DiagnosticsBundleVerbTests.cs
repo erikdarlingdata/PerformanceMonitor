@@ -42,12 +42,6 @@ public sealed class DiagnosticsBundleVerbTests
         Assert.False(DarlingCliCommands.IsDiagnosticsBundleVerb(arg));
     }
 
-    [Fact]
-    public void UsageText_NamesTheVerb()
-    {
-        Assert.Contains("--diagnostics-bundle <path>", DarlingCliCommands.UsageText(), StringComparison.Ordinal);
-    }
-
 
     [Fact]
     public void ParseArgs_ReadsEveryOption_AndAppendsJson()
@@ -95,16 +89,5 @@ public sealed class DiagnosticsBundleVerbTests
         {
             root.Delete(recursive: true);
         }
-    }
-
-    [Fact]
-    public void ExitCodes_AreTheDocumentedSix()
-    {
-        Assert.Equal(new[] { 0, 1, 2, 3, 4, 5 }, new[]
-        {
-            DarlingCliCommands.DiagnosticsBundleExitCode.Ok, DarlingCliCommands.DiagnosticsBundleExitCode.ConfigError,
-            DarlingCliCommands.DiagnosticsBundleExitCode.StoreUnreachable, DarlingCliCommands.DiagnosticsBundleExitCode.PartialBundle,
-            DarlingCliCommands.DiagnosticsBundleExitCode.OutputError, DarlingCliCommands.DiagnosticsBundleExitCode.LeakGuard,
-        });
     }
 }

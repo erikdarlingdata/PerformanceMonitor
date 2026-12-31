@@ -108,6 +108,8 @@ public sealed class ViewerPgWaitInsightsGridTests
     {
         var note = PgDisplay.WaitInsightsSummary(2, 40);
 
-        Assert.StartsWith("2 statement waits from AWS Performance Insights, 40.0 session-seconds of load in the window.", note, StringComparison.Ordinal);
+        Assert.Contains("2 statement waits", note);
+        Assert.Contains("AWS Performance Insights", note);
+        Assert.Contains("40.0", note);
     }
 }

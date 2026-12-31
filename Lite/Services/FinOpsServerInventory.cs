@@ -43,21 +43,61 @@ internal static class FinOpsServerInventory
         return $"{servers} could not be reached: the collected properties of {unreadableServers} could not be read and {none} {(none == 1 ? "has" : "have")} none yet";
     }
 
+    /// <summary>A listed server and every saved setting its connection string is built from. The password is not in servers.json, so a
+    /// change of it alone is not seen.</summary>
+    internal sealed record ListedConnection(
+        string Id, string ServerName, string? DatabaseName, bool ReadOnlyIntent, bool MultiSubnetFailover, string EncryptMode,
+        bool TrustServerCertificate, string AuthenticationType, string? AzureClientId, string? ManagedIdentityClientId, string? CredentialProfileId, bool HostConfirmed);
+
+    internal static HashSet<ListedConnection> ConnectionsOf(IEnumerable<ServerConnection> servers, Func<ServerConnection, bool> hostConfirmed) =>
+        servers.Select(s => new ListedConnection(
+            s.Id, s.ServerName, s.DatabaseName, s.ReadOnlyIntent, s.MultiSubnetFailover, s.EncryptMode,
+            s.TrustServerCertificate, s.AuthenticationType, s.AzureClientId, s.ManagedIdentityClientId, s.CredentialProfileId, hostConfirmed(s))).ToHashSet();
+
+    /// <summary>
+    /// Takes the rows of servers that are not in <paramref name="servers"/> out of <paramref name="rows"/>, and gives the others the name and
+    /// cost of the list. True when that changed something. It adds no row: a new server's needs a read.
+    /// </summary>
+    internal static bool FollowServerList(List<ServerPropertyRow> rows, IReadOnlyCollection<ServerConnection> servers)
+    {
+        var names = SharedNamesOf(servers);
+        var listed = servers.ToLookup(RemoteCollectorService.GetServerId);
+        /* A hand-edited servers.json can list one server twice. It has as many rows as entries. */
+        var entries = listed.ToDictionary(server => server.Key, server => server.Count());
+        var changed = rows.RemoveAll(row => !entries.TryGetValue(row.StorageServerId, out var left) || (entries[row.StorageServerId] = left - 1) < 0) > 0;
+        foreach (var row in rows)
+        {
+            if (listed[row.StorageServerId].ToList() is not [var server]) continue;
+            var before = (row.ServerName, row.MonthlyCost);
+            row.ServerName = names.LabelOf(row.StorageServerId, server.DisplayName);
+            row.MonthlyCost = server.MonthlyCostUsd;
+            changed |= before != (row.ServerName, row.MonthlyCost);
+        }
+
+        return changed;
+    }
+
+    /// <summary>The names the rows show: the display name, with the address when another listed server has that name (#14157).</summary>
+    private static SharedServerNames SharedNamesOf(IEnumerable<ServerConnection> servers) => ServerConnection.SharedNames(servers, s => s.DisplayName);
+
     /// <summary>What <see cref="BuildAsync"/> produced: the rows, and the counts behind the sentence an empty grid shows.</summary>
     /// <param name="Rows">One row per server that answered live or had a collected row, in list order.</param>
     /// <param name="ListedServers">The servers the monitor lists.</param>
-    /// <param name="UnreadableServers">The servers left out because their collected read threw after the live read failed.</param>
+    /// <param name="UnreadableIds">The ids of the servers left out because their collected read threw after the live read failed.</param>
     /// <param name="OverlayReadFailed">True when the fleet-wide overlay read threw, which marks every row
     /// <see cref="ServerPropertyRow.OverlayReadFailed"/>.</param>
-    internal sealed record InventoryBuild(List<ServerPropertyRow> Rows, int ListedServers, int UnreadableServers, bool OverlayReadFailed = false)
+    internal sealed record InventoryBuild(List<ServerPropertyRow> Rows, int ListedServers, HashSet<string> UnreadableIds, bool OverlayReadFailed = false)
     {
+        public int UnreadableServers => UnreadableIds.Count;
+
         /// <summary>The sentence under the grid when it has no row, or null when it has rows.</summary>
         public string? EmptyText => Rows.Count == 0 ? FinOpsServerInventory.EmptyText(ListedServers, UnreadableServers) : null;
     }
 
     /// <summary>
     /// The inventory rows for <paramref name="servers"/>, in list order, with the counts behind the empty sentence. A server with
-    /// neither a live read nor a collected row is left out. A failing overlay marks its rows.
+    /// neither a live read nor a collected row is left out. A failing overlay marks its rows. The overlay read and the servers' reads
+    /// start together (#14010), and the rows are put together when all of them have ended.
     /// </summary>
     /// <param name="servers">The servers the monitor lists. Only these can produce a row.</param>
     /// <param name="readLive">One server's live properties (a network call to the monitored server).</param>
@@ -68,36 +108,49 @@ internal static class FinOpsServerInventory
     /// <param name="readStatus">One server's connection status, logged with a server left out for want of a collected row (#9769).
     /// Null logs the live read's failure alone.</param>
     public static async Task<InventoryBuild> BuildAsync(
-        IEnumerable<ServerConnection> servers,
+        IReadOnlyCollection<ServerConnection> servers,
         Func<ServerConnection, Task<ServerPropertyRow>> readLive,
         Func<ServerConnection, Task<ServerPropertiesRow?>> readCollected,
         Func<Task<IReadOnlyDictionary<int, LocalDataService.ServerMetricsRow>>> readCollectedMetrics,
         Func<ServerConnection, Task<ServerClock>>? readClock = null,
         Func<ServerConnection, ServerConnectionStatus?>? readStatus = null)
     {
-        var (fleetMetrics, overlayReadFailed) = await TryReadCollectedMetricsAsync(readCollectedMetrics);
+        var names = SharedNamesOf(servers);
+        var overlayRead = TryReadCollectedMetricsAsync(readCollectedMetrics);
 
-        var tasks = servers.Select(async server =>
+        var serverReads = Task.WhenAll(servers.Select(async server =>
         {
             ServerPropertyRow? item;
             try
             {
                 item = await readLive(server);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ReadScope.IsCancelled)
             {
                 AppLogger.Error("FinOps", $"Failed to query {server.DisplayName}: {ex.Message}", ex);
                 var (lastKnown, readFailed) = await ReadLastKnownAsync(server, readCollected, ex, readStatus?.Invoke(server));
-                if (lastKnown == null) return (Row: (ServerPropertyRow?)null, ReadFailed: readFailed);
+                if (lastKnown == null) return (Server: server, Row: (ServerPropertyRow?)null, UnreadableId: readFailed ? server.Id : null);
                 item = lastKnown;
             }
 
-            item.ServerName = server.DisplayName;
+            item.StorageServerId = RemoteCollectorService.GetServerId(server);
+            item.ServerName = names.LabelOf(item.StorageServerId, server.DisplayName);
             item.MonthlyCost = server.MonthlyCostUsd;
-            item.StorageServerId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
 
             /* The row's own server's clock, guarded on its own (see StampClockAsync), so a failed read costs the row nothing else. */
             if (readClock != null) await StampClockAsync(item, server, readClock);
+
+            return (Server: server, Row: item, UnreadableId: (string?)null);
+        }));
+
+        /* Waits for both also when one throws, so a stopped page leaves no read whose failure nobody sees. */
+        await Task.WhenAll(overlayRead, serverReads);
+        var (fleetMetrics, overlayReadFailed) = await overlayRead;
+        var results = await serverReads;
+
+        foreach (var (server, item, _) in results)
+        {
+            if (item == null) continue;
 
             /* Step 2: lay this server's collected metrics from the fleet-wide read on top. Guarded on its
                own (see ApplyCollectedMetrics), so it cannot cost the row above its place. The row keeps the storage
@@ -106,15 +159,12 @@ internal static class FinOpsServerInventory
             item.OwnStorageTotalGb = item.StorageTotalGb;
             item.OverlayReadFailed = overlayReadFailed;
             ApplyCollectedMetrics(item, server, fleetMetrics);
+        }
 
-            return (Row: item, ReadFailed: false);
-        });
-
-        var results = await Task.WhenAll(tasks);
         return new InventoryBuild(
             results.Where(r => r.Row != null).Select(r => r.Row!).ToList(),
             ListedServers: results.Length,
-            UnreadableServers: results.Count(r => r.ReadFailed),
+            UnreadableIds: results.Where(r => r.UnreadableId != null).Select(r => r.UnreadableId!).ToHashSet(),
             OverlayReadFailed: overlayReadFailed);
     }
 
@@ -139,7 +189,7 @@ internal static class FinOpsServerInventory
             }
             return (FromCollected(collected), false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Error("FinOps", $"Failed to read the collected server properties for {server.DisplayName}, so it is left out of the Server Inventory: {ex.Message}", ex);
             return (null, true);
@@ -172,8 +222,8 @@ internal static class FinOpsServerInventory
     }
 
     /// <summary>
-    /// A last-known inventory row from a collected <c>server_properties</c> row. The collector stores no host OS, start time or AG
-    /// replica role, so those stay blank, and a 0 socket or core count reads blank. A row with no CPU count and no memory was stored
+    /// A last-known inventory row from a collected <c>server_properties</c> row. The collector stores no host OS or start time, and
+    /// the role comes from the overlay's newest snapshot, so those start blank, and a 0 socket or core count reads blank. A row with no CPU count and no memory was stored
     /// when the login was denied the hardware read, so it carries <see cref="LocalDataService.HardwareUnavailableNote"/>. Last Updated
     /// is the collection time in UTC, read in the collected row's recorded clock (none when it has no UTC offset).
     /// </summary>
@@ -214,7 +264,7 @@ internal static class FinOpsServerInventory
         {
             item.Clock = await readClock(server);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Error("FinOps", $"Failed to read the clock of {server.DisplayName}, so its Last Updated is not shown on its own clock: {ex.Message}", ex);
         }
@@ -239,7 +289,7 @@ internal static class FinOpsServerInventory
         {
             return (await readCollectedMetrics(), false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Error("FinOps", $"Failed to read collected server metrics; the Server Inventory overlay stays blank: {ex.Message}", ex);
             return (new Dictionary<int, LocalDataService.ServerMetricsRow>(), true);
@@ -269,6 +319,30 @@ internal static class FinOpsServerInventory
             item.IdleDbCount = row.IdleDbCount;
             item.ProvisioningStatus = row.ProvisioningStatus;
             item.HealthScore = row.HealthScore;
+            ApplyNewerAgRole(item, row);
+        }
+    }
+
+    /// <summary>A row's own read says the role of its time, so only a later snapshot replaces it (#13616). A verdict that
+    /// went by the other role is not shown beside it.</summary>
+    private static void ApplyNewerAgRole(ServerPropertyRow item, LocalDataService.ServerMetricsRow row)
+    {
+        if (row.AgRole is { Role: { } role, AtUtc: var at } && at >= item.LastUpdated) item.AgReplicaRole = role;
+
+        /* #13748: the row's own read has the role in the local group only. A link snapshot of the hour before it says the rest. */
+        if (row.ForwarderAtUtc is { } linkAt && linkAt >= item.LastUpdated?.AddHours(-1)
+            && string.Equals(item.AgReplicaRole, "Primary", StringComparison.OrdinalIgnoreCase))
+        {
+            item.AgReplicaRole = DistributedGroupRole.SecondaryRole;
+        }
+
+        /* The row's own read is newer than the stored role after a failover, until the next snapshot is stored. A row with no role says nothing. */
+        if (item.ProvisioningStatus is not (null or ProvisioningVerdict.NotApplicable)
+            && !string.IsNullOrEmpty(item.AgReplicaRole)
+            && row.VerdictRole is { } judgedAs
+            && ProvisioningVerdict.IsSecondaryReplicaRole(judgedAs) != ProvisioningVerdict.IsSecondaryReplicaRole(item.AgReplicaRole))
+        {
+            item.ProvisioningStatus = ProvisioningVerdict.NotJudgedRoleChanged;
         }
     }
 
@@ -292,6 +366,7 @@ internal static class FinOpsServerInventory
             if (row.IdleDbCount.HasValue) item.IdleDbCount = row.IdleDbCount;
             if (row.ProvisioningStatus != null) item.ProvisioningStatus = row.ProvisioningStatus;
             if (row.HealthScore.HasValue) item.HealthScore = row.HealthScore;
+            ApplyNewerAgRole(item, row);
         }
         catch (Exception ex)
         {

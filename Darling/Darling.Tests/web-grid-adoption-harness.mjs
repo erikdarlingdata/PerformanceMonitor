@@ -3,6 +3,7 @@
    as one line of JSON. GridAdoptionBehaviourTests starts it as
        node web-grid-adoption-harness.mjs <path to the js folder> <scenario> */
 import { pathToFileURL } from "node:url";
+import { letLongTimersGo } from "./harness-wait.mjs";
 
 class FakeNode {
   constructor(tag) { this.style = {}; this.classList = { add: (c) => { this.className = (this.className + " " + c).trim(); }, remove: (c) => { this.className = this.className.split(" ").filter((x) => x !== c).join(" "); } }; this.tag = tag; this.children = []; this.attrs = {}; this.listeners = {}; this.parent = null; this._text = ""; this.className = ""; this.value = ""; }
@@ -30,6 +31,7 @@ globalThis.document = { activeElement: null, body, createElement: (t) => new Fak
 const origCreate = URL.createObjectURL;
 URL.createObjectURL = (blob) => { downloads.push({ blob }); return "blob:fake"; };
 URL.revokeObjectURL = () => {};
+letLongTimersGo();
 const origAppend = body.appendChild.bind(body);
 body.appendChild = (a) => { if (a.tag === "a") a.click = () => { downloads[downloads.length - 1].name = a.download; }; return origAppend(a); };
 const setNav = (v) => Object.defineProperty(globalThis, "navigator", { value: v, configurable: true, writable: true });
@@ -89,9 +91,10 @@ const watch = { entry_bar_sweeps: 2, exit_bar_sweeps: 2, items: [
   { server: null, server_id: 0, fleet_scope: true, item: "fleet", state: "pending", consecutive_hits: 1, consecutive_misses: 0, first_seen_at: "2026-01-02T09:30:00", last_seen_at: "2026-01-02T10:00:00", condition: "fleet wide" },
   { server: null, server_id: 9, item: "orphan", state: "open", consecutive_hits: 12, consecutive_misses: 0, first_seen_at: "2026-01-02T09:30:00", last_seen_at: "2026-01-02T10:00:00", condition: "no name" },
 ] };
+let fleet = {};
 globalThis.fetch = async (url) => {
   const u = String(url);
-  const body = u.includes("watch-items") ? watch : u.includes("/api/sweeps/latest") || /\/api\/sweeps\/\d/.test(u) ? sweepDoc : u.includes("/api/sweeps") ? { sweeps: [] } : {};
+  const body = u.includes("/api/fleet") ? fleet : u.includes("watch-items") ? watch : u.includes("/api/sweeps/latest") || /\/api\/sweeps\/\d/.test(u) ? sweepDoc : u.includes("/api/sweeps") ? { sweeps: [] } : {};
   const raw = JSON.stringify(body);
   return { ok: true, status: 200, text: async () => raw, json: async () => body };
 };
@@ -213,6 +216,39 @@ const scenarios = {
     out.serverCsv = (() => { tool(watchT, "Export CSV").click(); return csvText(); })();
     out.serverCsv = await out.serverCsv;
   },
+  /* #14157: servers 1 and 2 share a display name. The last two band changes carry no server_id, as in a stored older sweep. */
+  async sharedNames() {
+    globalThis.location = { hash: "#/sweeps" };
+    fleet = { cards: [
+    { server_id: 1, server_name: "sql-a.example.com", display_name: "Sales Reporting" },
+    { server_id: 2, server_name: "sql-b.example.com", display_name: "Sales Reporting" },
+    { server_id: 3, server_name: "sql-c.example.com", display_name: "Billing" },
+  ] };
+    const verdict = (server_id, server) => ({ server_id, server, band: "Critical", previous_band: "Healthy", band_changed: true });
+    const change = (server_id, server) => ({ ...(server_id == null ? {} : { server_id }), server, from: "Healthy", to: "Critical" });
+    const item = (server_id, server, extra) => ({ server_id, server, item: "cpu", state: "open", consecutive_hits: 1, consecutive_misses: 0, condition: "high", ...extra });
+    Object.assign(sweepDoc, {
+      alerts_enabled: false,
+      verdicts: [verdict(1, "Sales Reporting"), verdict(2, "Sales Reporting"), verdict(3, "Billing")],
+      would_have_paged: [{ server_id: 2, server: "Sales Reporting", family: "cpu" }, { server_id: 3, server: "Billing", family: "cpu" }],
+    });
+    sweepDoc.report.changes.band_transitions = [change(2, "Sales Reporting"), change(3, "Billing"), change(null, "Sales Reporting")];
+    watch.items = [item(1, "Sales Reporting"), item(3, "Billing"), item(0, null, { fleet_scope: true }), item(9, null)];
+    const main = await sweepPage();
+    const grids = { transitions: "From", ledger: "Family", verdicts: "Previous", watch: "Condition" };
+    for (const [name, head] of Object.entries(grids)) {
+      const t = sectionTable(main, head);
+      out[name] = cellsOf(t, 0);
+      tool(t, "Copy all").click(); await flush();
+      out[name + "Copy"] = clip[clip.length - 1].split("\n").slice(1).map((l) => l.split("\t")[0]);
+    }
+    const t = sectionTable(main, "Previous");
+    ths(t)[0].fire("click"); ths(t)[0].fire("click");
+    out.verdictsDesc = cellsOf(t, 0);
+    /* With one verdict of that name in the sweep, a band change without an id is that server's. */
+    sweepDoc.verdicts = [verdict(1, "Sales Reporting"), verdict(3, "Billing")];
+    out.oneVerdict = cellsOf(sectionTable(await sweepPage(), "From"), 0);
+  },
   async twoPanels() {
     globalThis.location = { hash: "#/view/dash" };
     const spec = { viz: "table", title: "", measure: "m", unit: "count" };
@@ -249,6 +285,11 @@ const scenarios = {
     const body3 = new FakeNode("div");
     await renderComposedInto(body3, { viz: "table", title: "", measure: "m", unit: "count" }, { server: "srv-a" }, { panelSlot: 4 });
     out.otherSlotSort = ths(wrapOf(body3.children))[2].getAttribute("aria-sort") || "";
+  },
+  alertPartial() {
+    const text = (data) => renderTestResult({ kind: "data", data }, "percent", "p").textContent;
+    out.partial = text({ status: "partial", note: "srv-x", servers_not_reached: ["srv-x"], results: [] });
+    out.noScope = text({ status: "no_in_scope_servers", results: [] });
   },
   async vizEdges() {
     globalThis.location = { hash: "#/server/a/viz-edges" };

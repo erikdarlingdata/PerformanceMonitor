@@ -25,7 +25,7 @@ import {
 } from "./viewer-local.js";
 import { favoriteStar, alertBadge } from "./viewer-local-ui.js";
 import { sidebarRows } from "./fleet-groups.js";
-import { byDisplayName, rememberFleet } from "./server-order.js";
+import { byDisplayName, distinctLabels, rememberFleet } from "./server-order.js";
 
 const INDENT_REM = 0.75; // per group depth
 const BASE_PAD_REM = 1.25; // .server-item's own left padding
@@ -67,21 +67,24 @@ export function sidebarSearchTerm() {
 
 /* `store` is the store the row belongs to (front door only; undefined keeps the link to the one store there is). `own` says the row's
    store is the one in use: the favourite star and the alert badge read ids and counts that belong to the current store, so a row of
-   another store carries neither. */
-function serverItem(c, depth, activeParam, grouped, store, own = true) {
+   another store carries neither. `shared` says another server of the store has the same display name: the address then has its own line, because
+   the name is cut with an ellipsis where the row is too narrow. */
+function serverItem(c, depth, activeParam, grouped, store, own, shared) {
   const target = c.server_name || c.display_name;
   const active = activeParam != null && (activeParam === c.server_name || activeParam === c.display_name);
+  const name = el("span", { class: "name", text: c.display_name });
   return el(
     "div",
     {
       class: "server-item" + (active ? " active" : ""),
+      title: c.server_name || null,
       dataset: { server: target, display: c.display_name },
       style: grouped ? "padding-left:" + (BASE_PAD_REM + depth * INDENT_REM) + "rem" : null,
       onActivate: () => navigateServer(target, store),
     },
     [
       el("span", { class: "dot " + bandClass(c.band) }),
-      el("span", { class: "name", text: c.display_name }),
+      shared ? el("span", { class: "server-names" }, [name, el("span", { class: "server-address", text: c.server_name })]) : name,
       own ? alertBadge(c.server_id) : null,
       own ? favoriteStar(c.server_id) : null,
     ]
@@ -129,6 +132,7 @@ export function paintServerList(container, fleet, activeParam) {
   }
   mount(container, rows.nodes);
   restoreGroupFocus(container, refocus);
+  revealActiveServer(container, activeParam);
 }
 
 /**
@@ -171,22 +175,50 @@ export function paintStoreServerLists(container, groups, activeParam, current) {
   if (anyRead && !anyRow && searchTerm.trim()) nodes.push(el("div", { class: "muted sidebar-no-match", text: "No servers match" }));
   mount(container, nodes);
   restoreGroupFocus(container, refocus);
+  revealActiveServer(container, activeParam, current);
+}
+
+/* The server whose row was last brought into view, so a repaint of the same page keeps the user's own scroll position. */
+let revealedKey = null;
+
+/**
+ * Scrolls the list, and never the page, until the open server's row shows. Runs once per opened server: a row that is
+ * not drawn yet, or a list that is hidden, is tried again on the next call.
+ */
+export function revealActiveServer(container, activeParam, store) {
+  const key = activeParam == null ? null : JSON.stringify([store || "", activeParam]);
+  if (key === null) revealedKey = null;
+  if (key === revealedKey || typeof container.getBoundingClientRect !== "function") return;
+  const box = container.getBoundingClientRect();
+  const rows = Array.from(container.children).filter((n) => /\bserver-item\b.*\bactive\b/.test(n.className));
+  if (!rows.length || !(box.bottom > box.top)) return;
+  revealedKey = key;
+  /* Under tag grouping one server can have several rows: one in view is enough. */
+  const spots = rows.map((n) => n.getBoundingClientRect());
+  if (spots.some((r) => r.top >= box.top && r.bottom <= box.bottom)) return;
+  const first = spots[0];
+  container.scrollTop += first.top < box.top ? first.top - box.top : first.bottom - box.bottom;
 }
 
 /* The rows (group headers and server rows) for one /api/fleet payload, under the search term and the grouping choice. */
 function serverNodes(fleet, activeParam, store, own, flat) {
   const grouped = flat ? false : isSidebarGrouped();
+  /* Judged over every card of the store, so a search that leaves one of two same-named servers still tells which one it is. */
+  const labelled = distinctLabels((fleet.cards || []).map((c) => ({ card: c, label: c.display_name, address: c.server_name })));
+  const labels = new Map(labelled.map((o) => [o.card, o.label]));
   const model = sidebarRows(fleet.cards || [], fleet.tags || [], {
     term: searchTerm,
+    labelOf: (c) => labels.get(c),
     grouped,
     sortFn: favoritesFirst(byName),
     isFavorite: (c) => isFavorite(c.server_id),
     isCollapsed: isSidebarGroupCollapsed,
   });
   if (model.empty) return { empty: true, nodes: [] };
+  const isShared = (c) => labels.get(c) !== c.display_name;
   return {
     empty: false,
-    nodes: model.rows.map((r) => (r.kind === "group" ? groupHeader(r) : serverItem(r.card, r.depth, activeParam, grouped, store, own))),
+    nodes: model.rows.map((r) => (r.kind === "group" ? groupHeader(r) : serverItem(r.card, r.depth, activeParam, grouped, store, own, isShared(r.card)))),
   };
 }
 

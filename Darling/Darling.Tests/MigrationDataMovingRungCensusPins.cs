@@ -638,6 +638,30 @@ public sealed class MigrationDataMovingRungCensusPins
             + "every one of them. The two ADD COLUMNs (that one and collect.pg_cpu_utilization.memory_percent) are nullable with no default, so each is catalog-only and "
             + "rewrites no row. Milliseconds, so it does not set the floor and does not move the MigrationLockWaitTimeoutSeconds multiple."),
         new(
+            409,
+            SetsTheFloor: false,
+            "#12875: ADD CONSTRAINT ... CHECK on config.config_monitored_servers validates every existing row, but the table is the server registry, one row per "
+            + "monitored server, and the new patroni_urls column is NULL on every one of them. The ADD COLUMN is nullable with no default, so it is catalog-only. "
+            + "Milliseconds, so it does not set the floor and does not move the MigrationLockWaitTimeoutSeconds multiple."),
+        new(
+            412,
+            SetsTheFloor: false,
+            "#13196: DROP then ADD CONSTRAINT ... CHECK on config.config_monitored_servers validates every existing row, but the table is the server registry, one row per "
+            + "monitored server, so the scan is milliseconds. It adds no column and rewrites no row. It does not set the floor and does not move the "
+            + "MigrationLockWaitTimeoutSeconds multiple."),
+        new(
+            416,
+            SetsTheFloor: false,
+            "#13243: DROP then ADD CONSTRAINT ... CHECK on config.config_monitored_servers validates every existing row, but the table is the server registry, one row per "
+            + "monitored server, so the scan is milliseconds. It adds no column and rewrites no row. It does not set the floor and does not move the "
+            + "MigrationLockWaitTimeoutSeconds multiple."),
+        new(
+            413,
+            SetsTheFloor: false,
+            "#13213: ADD CONSTRAINT ... CHECK on config.config_monitored_servers validates every existing row, but the table is the server registry, one row per "
+            + "monitored server, and the new google_resource_name column is NULL on every one of them. The ADD COLUMN is nullable with no default, so it is catalog-only. "
+            + "Milliseconds, so it does not set the floor and does not move the MigrationLockWaitTimeoutSeconds multiple."),
+        new(
             393,
             SetsTheFloor: false,
             "#12361: DROP then ADD CONSTRAINT ... CHECK on config.config_server_actions (created by V196) to add estimated_plans to the allowed action words. The ADD validates "
@@ -652,6 +676,11 @@ public sealed class MigrationDataMovingRungCensusPins
             + "existing row, but the table holds the operator-written tag rules, a handful per server, so the scan is milliseconds. The two ADD COLUMNs on "
             + "collect.pg_session_states (comment_tags and comment_maybe_cut) are nullable with no default, so each is catalog-only and rewrites no row. It does not set the floor "
             + "and does not move the MigrationLockWaitTimeoutSeconds multiple."),
+        new(
+            420,
+            SetsTheFloor: false,
+            "#14048: DROP then ADD CONSTRAINT ... CHECK on config.investigation_requests (created V184) validates every stored row, but the table holds at most a year of "
+            + "narrow investigation requests, so the scan is milliseconds, as for V191. It adds no column and rewrites no row. It does not move the lock-wait floor."),
     ];
 
     /// <summary>

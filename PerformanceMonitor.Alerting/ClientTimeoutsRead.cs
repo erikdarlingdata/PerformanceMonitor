@@ -177,7 +177,7 @@ public static class ClientTimeoutsRead
     /// cuts <c>sampled_events</c> and <c>matched_calls</c> together. Paging with <c>as_of</c> is advised only while a sampled
     /// event is listed to page from, since it cannot shrink a reply whose matched calls are the same ones.
     /// </summary>
-    private static string? BudgetNote(int eventsReturned, int eventsKept, int callsReturned, int callsKept, int? callTextLength)
+    private static string? BudgetNote(IReadOnlyList<ClientTimeoutSample> samples, int eventsReturned, int eventsKept, int callsReturned, int callsKept, int? callTextLength)
     {
         var eventsCut = eventsKept < eventsReturned;
         var callsCut = callsKept < callsReturned || callTextLength is not null;
@@ -214,8 +214,11 @@ public static class ClientTimeoutsRead
                 "matched_calls and the blocks that stay whole leave no room for a sampled event, so none is listed to page from. " + SmallerLimit +
                 "count, the rates, the top lists and matched_calls are whole.")
             : McpResponseBudget.PageCutNote(eventsReturned, eventsKept, "newest collected_at first", eventNoun,
-                "Move as_of back to the oldest returned collected_at, with hours_back wide enough to reach the older events, to read them (that collector run is read again whole, so no event is skipped), or pass a smaller limit. " +
-                "If every listed event has the same collected_at, that one run alone fills the reply and its older events cannot be paged this way. " +
+                (samples[0].CollectionTime == samples[eventsKept - 1].CollectionTime
+                    ? "Every listed event has the same collected_at, so that one run alone fills the reply and a window that ends there returns it again. " +
+                      $"Pass as_of {McpResponseBudget.JustBefore(samples[0].CollectionTime)} to read the runs before it" +
+                      (eventsKept < samples.Count && samples[eventsKept].CollectionTime == samples[0].CollectionTime ? ", which skips the rest of this run. " : ". ")
+                    : "Move as_of back to the oldest returned collected_at, with hours_back wide enough to reach the older events, to read them (that collector run is read again whole, so no event is skipped). ") +
                 "count, the rates, the top lists and matched_calls are whole.");
     }
 
@@ -319,7 +322,7 @@ public static class ClientTimeoutsRead
             sampled_events_returned = kept,
             sampled_events_truncated = samples.Count > limit,
             budget_truncated = kept < eventsReturned || callsKept < callsReturned || callTextLength is not null,
-            budget_note = BudgetNote(eventsReturned, kept, callsReturned, callsKept, callTextLength),
+            budget_note = BudgetNote(samples, eventsReturned, kept, callsReturned, callsKept, callTextLength),
             sampled_events = events.Take(kept).ToList(),
         };
     }

@@ -14,6 +14,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using Xunit;
 
@@ -88,6 +89,16 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
         foreach (var v in values)
             command.Parameters.AddWithValue(v ?? DBNull.Value);
         await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>Dates the server before any range a test asks about, and logs one fresh run of another collector, so that it is not offline.</summary>
+    public static async Task AddedLongAgoAsync(NpgsqlConnection connection, int serverId, CancellationToken ct)
+    {
+        await ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", serverId, Naive(new DateTime(2020, 1, 1)));
+        await ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT $2, server_id, server_name, 'server_config', $3, 10, 'SUCCESS', 1 FROM servers WHERE server_id = $1",
+            serverId, CollectionIdGenerator.Next(), Naive(DateTime.UtcNow));
     }
 
     /// <summary>

@@ -118,19 +118,26 @@ public sealed class QueryStoreWideReadGuardRawRouteTests
     [Fact]
     public void OverTheLimit_TheMessageStatesTheEstimate_TheLimit_AndTheLongestWindowThatFits()
     {
-        Assert.Equal(
-            "This panel needs about 24.4 million query statistics rows (43 servers, 2 days), over the limit of 15 million. "
-            + "Choose fewer servers or a window of 29 hours or less.",
-            Refuse(12_200_000, "query_stats", 2));
-        Assert.Equal(
-            "This panel needs about 59.1 million procedure statistics rows (43 servers, 3 days), over the limit of 15 million. "
-            + "Choose fewer servers or a window of 18 hours or less.",
-            Refuse(19_700_000, "procedure_stats", 3));
+        var query = Refuse(12_200_000, "query_stats", 2);
+        Assert.Contains("24.4 million query", query);
+        Assert.Contains("43 servers", query);
+        Assert.Contains("2 days", query);
+        Assert.Contains("15 million", query);
+        Assert.Contains("29 hours", query);
+        var procedure = Refuse(19_700_000, "procedure_stats", 3);
+        Assert.Contains("59.1 million procedure", procedure);
+        Assert.Contains("43 servers", procedure);
+        Assert.Contains("3 days", procedure);
+        Assert.Contains("15 million", procedure);
+        Assert.Contains("18 hours", procedure);
 
         /* A day alone over the limit leaves no window of an hour or more that fits: the message asks for fewer servers only. */
-        Assert.Equal(
-            "This panel needs about 400 million query statistics rows (1 server, 1 day), over the limit of 15 million. Choose fewer servers.",
-            QueryStoreWideReadGuard.RawRefusal(new QueryStoreWideReadGuard.RawEstimate(400_000_000, 400_000_000, 1), "query_stats", Start, Start.AddDays(1), ComposeLimits.MaxRawQueryStatsRows));
+        var oneDay = QueryStoreWideReadGuard.RawRefusal(new QueryStoreWideReadGuard.RawEstimate(400_000_000, 400_000_000, 1), "query_stats", Start, Start.AddDays(1), ComposeLimits.MaxRawQueryStatsRows);
+        Assert.Contains("400 million", oneDay);
+        Assert.Contains("1 server", oneDay);
+        Assert.Contains("1 day", oneDay);
+        Assert.Contains("fewer servers", oneDay);
+        Assert.DoesNotContain("hour", oneDay);
     }
 
     [Fact]

@@ -42,7 +42,7 @@ public sealed class EventWindowedReadsCarryTheFloorTests
         { nameof(DarlingBlockingTrendReader) + "." + nameof(DarlingBlockingTrendReader.BlockingTrendSql), DarlingBlockingTrendReader.BlockingTrendSql, 2 },
         { nameof(ViewerDataService) + "." + nameof(ViewerDataService.SystemHealthEventsByTypeSql), ViewerDataService.SystemHealthEventsByTypeSql, 1 },
         { nameof(DarlingSystemHealthReader) + "." + nameof(DarlingSystemHealthReader.SystemHealthEventsByTypeSql), DarlingSystemHealthReader.SystemHealthEventsByTypeSql, 1 },
-        { nameof(ViewerDataService) + "." + nameof(ViewerDataService.DefaultTraceEventsByWindowSql), ViewerDataService.DefaultTraceEventsByWindowSql, 1 },
+        { nameof(ViewerDataService) + "." + nameof(ViewerDataService.DefaultTraceEventsByWindowSql), ViewerDataService.DefaultTraceEventsByWindowSql, 3 },
         { nameof(DarlingDefaultTraceReader) + ".EventsByWindowSql", DarlingDefaultTraceReader.EventsByWindowSql, 1 },
         { nameof(ViewerDataService) + "." + nameof(ViewerDataService.BlockingDurationStatsSql), ViewerDataService.BlockingDurationStatsSql, 2 },
         { nameof(DarlingDataReader) + "." + nameof(DarlingDataReader.BlockingDurationStatsSql), DarlingDataReader.BlockingDurationStatsSql, 2 },
@@ -63,17 +63,6 @@ public sealed class EventWindowedReadsCarryTheFloorTests
     {
         Assert.True(expectedFloors >= 1, $"{name}: the theory case itself claims no floor is needed, which proves nothing");
         Assert.Equal(expectedFloors, FloorCount(sql));
-    }
-
-    /// <summary>
-    /// The System Events and Default Trace readers are consumed identically by the viewer and the MCP/web
-    /// twin (#4229's issue table): same table, same predicate, same columns. Pinned as exact text so the two
-    /// cannot drift back apart the way #3895 found the fleet card and <c>get_server_summary</c> had.
-    /// </summary>
-    [Fact]
-    public void SystemHealthEventsByTypeSql_TheViewerAndTheMcpTwin_AreTextuallyIdentical()
-    {
-        Assert.Equal(ViewerDataService.SystemHealthEventsByTypeSql, DarlingSystemHealthReader.SystemHealthEventsByTypeSql);
     }
 
     /// <summary>

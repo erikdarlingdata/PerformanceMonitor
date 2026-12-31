@@ -44,7 +44,7 @@ public sealed class AdminPageTests
 
     [Theory]
     [InlineData("SERVER_COLUMNS", new[] { "display_name", "server_name", "auth", "engine", "version", "status", "freshness", "monthly_cost", "read_only", "added", "last_collected", "same_machine_as" })]
-    [InlineData("ROUTE_COLUMNS", new[] { "route_id", "enabled", "metric_match", "match_kind", "family", "applies_to", "severities", "report_notice", "slack_bot_channel", "status", "channels", "agent", "resolutions", "smtp_recipients", "modified_at_utc" })]
+    [InlineData("ROUTE_COLUMNS", new[] { "route_id", "enabled", "metric_match", "match_kind", "family", "applies_to", "severities", "report_notice", "slack_bot_channel", "status", "channels", "agent", "resolutions", "fallback", "smtp_recipients", "modified_at_utc" })]
     [InlineData("SETTING_COLUMNS", new[] { "setting", "value" })]
     public void EachTab_DeclaresItsColumnKeys(string name, string[] keys)
     {
@@ -94,7 +94,7 @@ public sealed class AdminPageTests
     {
         var page = Page();
         var thresholds = page.IndexOf("title: \"Alert Thresholds\"", StringComparison.Ordinal);
-        var filters = page.IndexOf("title: \"Long Running Query Filters\"", StringComparison.Ordinal);
+        var filters = page.IndexOf("title: \"Long-Running Query Filters\"", StringComparison.Ordinal);
         var bands = page.IndexOf("title: \"Health Bands\"", StringComparison.Ordinal);
         Assert.True(thresholds >= 0 && filters > thresholds && bands > filters);
     }

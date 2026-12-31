@@ -101,7 +101,7 @@ public sealed partial class DarlingMcpServerAdminTools
         "central monitoring store, which the running service picks up within one collection sweep (no restart). " +
         "Each object: host (REQUIRED); display_name (optional, defaults to host); database (optional, set it only " +
         "to monitor a single database, e.g. one Azure SQL Database); engine (\"sqlserver\" default, or \"postgres\" " +
-        "for PostgreSQL / Amazon Aurora PostgreSQL); auth (\"Windows\" for integrated security, \"SQL\" for a SQL " +
+        "for any PostgreSQL, cloud services included); auth (\"Windows\" for integrated security, \"SQL\" for a SQL " +
         "login, or the non-interactive Microsoft Entra modes \"ServicePrincipal\" (Entra app/client id + secret) " +
         "and \"ManagedIdentity\" for Entra-authenticated Azure SQL, default \"Windows\"; a PostgreSQL target " +
         "REQUIRES \"SQL\"); username + password (REQUIRED for \"SQL\" auth, and for \"ServicePrincipal\", where " +
@@ -112,7 +112,7 @@ public sealed partial class DarlingMcpServerAdminTools
         "trust_server_certificate (bool, default false, set true to accept a self-signed server cert, and " +
         "typically REQUIRED for Aurora, which presents an RDS CA a stock trust store does not know); " +
         "read_only_intent (bool, default false); multi_subnet_failover (bool, default false); aws_role_arn (optional, " +
-        "PostgreSQL on Amazon RDS or Aurora only: the IAM role ARN to assume, such as " +
+        "Amazon RDS or Aurora only: the IAM role ARN to assume, such as " +
         "arn:aws:iam::123456789012:role/darling-monitor; accepted only if darling.json's allowedAwsRoles lists it) and " +
         "aws_external_id (optional, write-only, needs aws_role_arn); query_store_replica (optional, SQL Server only: a " +
         "readable secondary as host or host,port, or an availability group listener, to read Query Store from instead of " +
@@ -334,7 +334,8 @@ public sealed partial class DarlingMcpServerAdminTools
                     {
                         results.Add(new ServerResult(entry.Order, entry.DisplayName, AddStatus.Added,
                             DescribeProbe(probeResult, QueryStoreReplicaReply(entry.ProbeConfig, probeResult, logger, revealConnectError,
-                                entry.PlaintextPassword, entry.ProbeConfig.AwsExternalId)), entry.StorageKey));
+                                entry.PlaintextPassword, entry.ProbeConfig.AwsExternalId))
+                            + (MasterFiguresNote(probeResult, entry.ProbeConfig.Database) is { } masterNote ? " " + masterNote : ""), entry.StorageKey));
                     }
                     else if (rowsWritten == InsertKeyClaimed)
                     {
@@ -709,7 +710,7 @@ public sealed partial class DarlingMcpServerAdminTools
         }, McpHelpers.JsonOptions);
 
     /// <summary>The password placeholder the undo's add_servers entry carries: the stored password cannot be read back.</summary>
-    internal const string PasswordPlaceholder = "<password>";
+    internal const string PasswordPlaceholder = McpDataDetailMasker.PasswordPlaceholder;
 
     internal const string RemoveUndoNote =
         "The undo re-adds the definition, but its password is a placeholder (the stored one cannot be read back) and the add probes the connection first, so replace the placeholder before running it. " +
@@ -765,6 +766,16 @@ public sealed partial class DarlingMcpServerAdminTools
         if (row.AzureResourceId is not null)
         {
             entry["azure_resource_id"] = row.AzureResourceId;
+        }
+
+        if (row.GoogleResourceName is not null)
+        {
+            entry["google_resource_name"] = row.GoogleResourceName;
+        }
+
+        if (row.PatroniUrls is not null)
+        {
+            entry["patroni_urls"] = row.PatroniUrls;
         }
 
         /* #9635: the two per-server settings come back with the re-add. NULL (follow the service) is what an entry without them stores. */
@@ -846,13 +857,15 @@ ORDER BY d.host, d.database";
     /// healthy key and a key that is not ready each answer for a literal password.</summary>
     internal static (List<ParsedServerEntry> Entries, List<ServerResult> Invalid, string? WholeError) ParseRequest(
         string servers_json, PasswordKeyStatus key, bool allowSecretReferences = false, AwsRoleAllowlist? awsRoleAllowlist = null,
-        AzureSubscriptionAllowlist? azureSubscriptionAllowlist = null)
+        AzureSubscriptionAllowlist? azureSubscriptionAllowlist = null, GoogleProjectAllowlist? googleProjectAllowlist = null)
     {
         /* #5452: the roles this surface may set. The host command line (allowSecretReferences) is the operator's own and is
            not held to the list; the service runs a role only if it is listed. Null means the list in use. */
         var roleList = allowSecretReferences ? null : awsRoleAllowlist ?? AwsRoleAllowlist.Current;
         /* #12299: the same for the Azure subscriptions a resource id may name. */
         var subscriptionList = allowSecretReferences ? null : azureSubscriptionAllowlist ?? AzureSubscriptionAllowlist.Current;
+        /* #13213: the same for the Google Cloud projects a resource name may name. */
+        var projectList = allowSecretReferences ? null : googleProjectAllowlist ?? GoogleProjectAllowlist.Current;
         var entries = new List<ParsedServerEntry>();
         var invalid = new List<ServerResult>();
 
@@ -878,7 +891,7 @@ ORDER BY d.host, d.database";
 
         for (var i = 0; i < array.Count; i++)
         {
-            var (entry, result) = ParseEntry(i, array[i], key, allowSecretReferences, roleList, subscriptionList);
+            var (entry, result) = ParseEntry(i, array[i], key, allowSecretReferences, roleList, subscriptionList, projectList);
             if (entry != null)
             {
                 entries.Add(entry);
@@ -896,7 +909,7 @@ ORDER BY d.host, d.database";
     /// problem. The service honors Windows, SQL, and the two non-interactive Entra modes (ServicePrincipal,
     /// ManagedIdentity); the interactive Entra modes (MFA/device-code/default-credential) are rejected — they
     /// cannot run headless (#3484).</summary>
-    private static (ParsedServerEntry? Entry, ServerResult? Result) ParseEntry(int index, JsonNode? node, PasswordKeyStatus key, bool allowSecretReferences, AwsRoleAllowlist? roleList, AzureSubscriptionAllowlist? subscriptionList)
+    private static (ParsedServerEntry? Entry, ServerResult? Result) ParseEntry(int index, JsonNode? node, PasswordKeyStatus key, bool allowSecretReferences, AwsRoleAllowlist? roleList, AzureSubscriptionAllowlist? subscriptionList, GoogleProjectAllowlist? projectList)
     {
         if (node is not JsonObject obj)
         {
@@ -1051,7 +1064,7 @@ ORDER BY d.host, d.database";
         }
 
         /* #5452: the AWS role for an RDS or Aurora target, and its external ID. Blank is "not set"; the formats and the
-           pairing are AwsRoleSettings' own; a role is PostgreSQL-only; and, from the web and MCP, it must be on the list. */
+           pairing are AwsRoleSettings' own; a role needs a target that can be on RDS; and, from the web and MCP, it must be on the list. */
         if (obj["aws_role_arn"] is not null && TryGetString(obj, "aws_role_arn") is null)
         {
             return (null, Invalid("aws_role_arn must be text."));
@@ -1069,9 +1082,9 @@ ORDER BY d.host, d.database";
             return (null, Invalid(awsPairError));
         }
 
-        if (awsRole is not null && engine == EngineSqlServer)
+        if (awsRole is not null && AwsRoleSettings.ValidateTarget(engine != EngineSqlServer, host, null) is { } awsTargetError)
         {
-            return (null, Invalid(AwsRoleSettings.RoleNeedsPostgresMessage));
+            return (null, Invalid(awsTargetError));
         }
 
         if (roleList is not null && AwsRoleListRefusal(awsRole, null, roleList) is { } awsListRefusal)
@@ -1079,7 +1092,7 @@ ORDER BY d.host, d.database";
             return (null, Invalid(awsListRefusal));
         }
 
-        /* #12299: the Azure resource id of a flexible server. Blank is "not set"; the shape, PostgreSQL only, the host and the name match are
+        /* #12299, #13243: the Azure resource id. Blank is "not set"; the shape, the engine of its service, the host and the name match are
            AzureResourceSettings' own; and, from the web and MCP, its subscription must be on the list. */
         if (obj["azure_resource_id"] is not null && TryGetString(obj, "azure_resource_id") is null)
         {
@@ -1095,6 +1108,36 @@ ORDER BY d.host, d.database";
         if (subscriptionList is not null && AzureResourceListRefusal(azureResourceId, null, subscriptionList) is { } azureListRefusal)
         {
             return (null, Invalid(azureListRefusal));
+        }
+
+        /* #13213: the Google resource name of a Cloud SQL or AlloyDB server. Nothing compares it with the host, so from the web and MCP its
+           project must be on the list. */
+        if (obj["google_resource_name"] is not null && TryGetString(obj, "google_resource_name") is null)
+        {
+            return (null, Invalid("google_resource_name must be text."));
+        }
+
+        var googleResourceName = GoogleResourceSettings.Normalize(TryGetString(obj, "google_resource_name"));
+        if (GoogleResourceSettings.Validate(googleResourceName, engine != EngineSqlServer) is { } googleError)
+        {
+            return (null, Invalid(googleError));
+        }
+
+        if (projectList is not null && GoogleResourceListRefusal(googleResourceName, null, projectList) is { } googleListRefusal)
+        {
+            return (null, Invalid(googleListRefusal));
+        }
+
+        /* #12875: the Patroni addresses. Blank is "not set"; the rules are PatroniUrlsSetting's own. */
+        if (obj["patroni_urls"] is not null && TryGetString(obj, "patroni_urls") is null)
+        {
+            return (null, Invalid("patroni_urls must be text."));
+        }
+
+        var patroniUrls = PatroniUrlsSetting.Normalize(TryGetString(obj, "patroni_urls"));
+        if (PatroniUrlsSetting.Validate(patroniUrls, engine != EngineSqlServer) is { } patroniError)
+        {
+            return (null, Invalid(patroniError));
         }
 
         if (obj["query_store_replica"] is not null && TryGetString(obj, "query_store_replica") is null)
@@ -1164,6 +1207,8 @@ ORDER BY d.host, d.database";
             AwsRoleArn = awsRole,
             AwsExternalId = awsExternalId,
             AzureResourceId = azureResourceId,
+            GoogleResourceName = googleResourceName,
+            PatroniUrls = patroniUrls,
             Name = displayName,
             Host = host,
             Database = database,
@@ -1317,8 +1362,8 @@ INSERT INTO config_monitored_servers (
     server_id, name, host, database, auth, username, encrypted_password, encrypt_mode,
     trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
     monthly_cost_usd, capture_plans, alert_delivery_mode_override, engine, port, is_enabled, created_at, modified_at,
-    aws_role_arn, aws_external_id, query_store_replica, azure_resource_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $20, $21, $15, $16, $23, $14, $14, $17, $18, $19, $22)
+    aws_role_arn, aws_external_id, query_store_replica, azure_resource_id, patroni_urls, google_resource_name)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $20, $21, $15, $16, $23, $14, $14, $17, $18, $19, $22, $24, $25)
 ON CONFLICT (server_id) DO NOTHING";
 
     /// <summary>
@@ -1465,6 +1510,8 @@ ON CONFLICT (server_id) DO NOTHING";
         AddNullableText(command, config.AlertDeliveryModeOverride?.ToString());                                                       // $21 (#9635)
         AddNullableText(command, AzureResourceSettings.Normalize(config.AzureResourceId));                                            // $22 (#12299)
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = entry.IsEnabled });                                           // $23 (#12595)
+        AddNullableText(command, PatroniUrlsSetting.Normalize(config.PatroniUrls));                                                   // $24 (#12875)
+        AddNullableText(command, GoogleResourceSettings.Normalize(config.GoogleResourceName));                                        // $25 (#13213)
         var written = await command.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return written;
@@ -1761,6 +1808,10 @@ ON CONFLICT (server_id) DO NOTHING";
         $"Connected: {DarlingServerConnector.DescribeProbeFacts(probe)}." + (replicaLine is null ? "" : " " + replicaLine)
         /* #6472: the base grants the connecting login lacks, each with the statement that adds it. A note, never a refusal. */
         + (string.IsNullOrEmpty(probe.MissingGrantsNote) ? "" : " " + probe.MissingGrantsNote);
+
+    /// <summary>#13667: what an add or an edit says when the tested server's figures will be those of its <c>master</c> database, else null.</summary>
+    private static string? MasterFiguresNote(ConnectionProbeResult probe, string? database) =>
+        AzureMasterFigures.AppliesTo(probe.EngineEdition, database) ? AzureMasterFigures.Detail : null;
 
     /// <summary>
     /// #6254: what an add or an edit says about the Query Store replica its connection test also opened, or null when the server has none.

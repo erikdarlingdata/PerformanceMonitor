@@ -236,6 +236,12 @@ public class CollectionBackgroundService : BackgroundService
         _serverManager = serverManager;
         _scheduleManager = scheduleManager;
         _archiveService = archiveService;
+
+        /* #13367: work the start's repair could not finish leaves reads wrong until a pass resolves it, so the first pass is due at once. */
+        if (archiveService?.HasUnfinishedArchiveWork == true)
+        {
+            _lastArchiveTime = DateTime.MinValue;
+        }
         _retentionService = retentionService;
         _notificationService = notificationService;
         _logger = logger;
@@ -867,7 +873,7 @@ public class CollectionBackgroundService : BackgroundService
         }
         finally
         {
-            /* #12229: the view generation goes up when a pass moved rows or files, which makes every archive span cold. The warm that follows
+            /* #12229: the view generation goes up when a pass moved rows or files. The spans of a table whose rows moved are cold. The warm that follows
                retention in this tick reads them again. */
             if ((_duckDb?.ArchiveViewGeneration ?? 0) != generationBefore)
             {
@@ -1261,6 +1267,14 @@ public class CollectionBackgroundService : BackgroundService
             () => data.PurgeOldQueryTagSightingsAsync(),
             () => _lastDismissedAlertsCleanupTime = DateTime.UtcNow,
             _logger);
+        try
+        {
+            await new AgentIdentityStore(_duckDb).PurgeOldChangesAsync(DateTime.UtcNow);
+        }
+        catch (Exception ex)
+        {
+            LogPurgeFailure(_logger, ex, "Agent permission change cleanup", "nothing was purged and the next daily sweep retries");
+        }
     }
 
     /// <summary>
@@ -1377,7 +1391,9 @@ public class CollectionBackgroundService : BackgroundService
                     continue;
                 }
 
-                var detections = SameStatementPileupDetector.Evaluate(serverName, rows, DateTime.UtcNow);
+                var detections = SameStatementPileupDetector.Evaluate(
+                    serverName, rows, DateTime.UtcNow,
+                    PerformanceMonitor.Collectors.SnapshotPassReach.Shared.WhenNewestIsPartial(serverId)?.ByDatabase(), evaluated);
                 if (detections.Count == 0)
                 {
                     _lastPileupSnapshotEvaluated[serverId] = latest;
@@ -1407,14 +1423,7 @@ public class CollectionBackgroundService : BackgroundService
                     continue;
                 }
 
-                var drillDownByHash = detections.ToDictionary(d => d.Story.StoryPathHash, d => d.DrillDown);
-                foreach (var finding in findings)
-                {
-                    if (drillDownByHash.TryGetValue(finding.StoryPathHash, out var drillDown))
-                    {
-                        finding.DrillDown = drillDown;
-                    }
-                }
+                SameStatementPileupDetector.AttachDrillDowns(findings, detections);
 
                 await findingStore.InsertFindingsAsync(findings, context);
                 _lastPileupSnapshotEvaluated[serverId] = latest;
@@ -1474,7 +1483,7 @@ public class CollectionBackgroundService : BackgroundService
         _lastAnalysisTime = DateTime.UtcNow;
 
         var timeout = TimeSpan.FromSeconds(App.AnalysisTimeoutSeconds);
-        var planFetcher = new SqlPlanFetcher(_serverManager);
+        var planFetcher = new SqlPlanFetcher(_serverManager, _duckDb);
         /* #12910: nobody waits on the pass, so before each server it lets a running call finish first. */
         var stepAside = new AnalysisPassStepAside(PersonCallGate.For(_duckDb), AnalysisClock);
 
@@ -1522,7 +1531,10 @@ public class CollectionBackgroundService : BackgroundService
                     collectorFrequencyMinutes: schedules is null
                         ? null
                         : (id, collector) => schedules.GetFrequencyForStorageServer(servers, id, collector),
-                    baselineCache: BaselineCache.For(_duckDb));
+                    baselineCache: BaselineCache.For(_duckDb))
+                {
+                    LiveEngineEditionLookup = servers is null ? null : id => Mcp.McpEngineCapability.LiveEngineEditionOf(servers, id)
+                };
 
                 /* #2412: the TOKEN is the timeout now; the Task.Delay below is only this loop's
                    patience. Two things had to change for the budget to mean anything.
@@ -1543,7 +1555,7 @@ public class CollectionBackgroundService : BackgroundService
 
                 var cts = passCts;
                 var analyzeTask = Task.Run(
-                    () => analysisService.AnalyzeAsync(serverId, serverName, hoursBack: 4, cts.Token, scheduledPass: true),
+                    () => analysisService.AnalyzeAsync(serverId, serverName, hoursBack: QuietPasses.WindowHours, cts.Token, scheduledPass: true),
                     CancellationToken.None);
 
                 /* Clear the in-flight marker only when the task truly finishes — not

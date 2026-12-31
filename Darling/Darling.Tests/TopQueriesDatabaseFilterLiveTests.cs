@@ -289,6 +289,26 @@ public sealed class TopQueriesDatabaseFilterLiveTests
             }
         }, Cleanup + "; DELETE FROM collection_log WHERE server_id = {0}");
 
+    /// <summary>#13645: a picked database that the newest capture misses answers from its own newest capture, and a long dropped one has none.</summary>
+    [Fact]
+    public Task APickedDatabase_MissingInTheNewestCapture_AnswersFromItsOwn_UnlessThatIsTooOld() =>
+        WithSharedStoreAsync("qs-state-picked", async (connection, postgres, serverId, serverName, now, ct) =>
+        {
+            var offlineSince = now.AddHours(-3);
+            await PlantHealthAsync(connection, ct, serverId, serverName, offlineSince, A, "OFF");
+            await PlantHealthAsync(connection, ct, serverId, serverName, now.AddDays(-10), C, "OFF");
+            await PlantHealthAsync(connection, ct, serverId, serverName, now.AddMinutes(-10), B, "READ_WRITE");
+
+            async Task<string?> PickedAsync(DatabaseFilter databases, DateTime? endUtc = null) =>
+                await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, serverId, serverName, databases, endUtc, ct);
+
+            var offline = await PickedAsync(DatabaseFilter.One(A));
+            Assert.Contains(offlineSince.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture), offline, StringComparison.Ordinal);
+            Assert.Contains(A, await PickedAsync(Of(A, B), now.AddHours(-1)), StringComparison.Ordinal);
+            Assert.Null(await PickedAsync(DatabaseFilter.One(C)));
+            Assert.Null(await PickedAsync(DatabaseFilter.All));
+        }, Cleanup);
+
     /// <summary>The statement text pins: every pass of every tier carries the list predicate, and none keeps the one-name shape.</summary>
     [Theory]
     /* #8570: TopQueriesSql's pass 2 reads the window as two arms (the winners' hashes, the NULL-hash rows), each with the predicate. */
@@ -395,10 +415,7 @@ public sealed class TopQueriesDatabaseFilterScratchLiveTests
         Assert.SkipWhen(!timescaleEnabled, "The live hourly database filter test needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
@@ -511,10 +528,7 @@ public sealed class TopQueriesDatabaseFilterScratchLiveTests
         Assert.SkipWhen(!timescaleEnabled, "The live hourly refill database filter test needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
 
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);

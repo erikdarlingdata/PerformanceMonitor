@@ -110,7 +110,8 @@ public sealed class ServerCertificateTrustFailureTests
 
         Assert.NotNull(description);
         Assert.DoesNotContain("is not trusted", description, StringComparison.Ordinal);
-        Assert.Contains("check that it is current", description, StringComparison.Ordinal);
+        Assert.Contains("current", description, StringComparison.Ordinal);
+        Assert.Contains("name used to connect", description, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -125,6 +125,12 @@ public static class ViewerActualPlanFlow
                 }
             }
 
+            /* A closed window or server tab asks nothing and runs nothing (#13503). */
+            if (owner.IsGone() || cancellationToken.IsCancellationRequested)
+            {
+                return null;
+            }
+
             var modification = QueryModificationDetector.Detect(estimatedPlanXml, queryText);
             if (!Confirm(owner, serverDisplayName, databaseName, queryText, modification, databaseCount))
             {
@@ -135,6 +141,7 @@ public static class ViewerActualPlanFlow
             try
             {
                 var result = await dataService.ExecuteActualPlanAsync(serverId, argsJson, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested(); /* a plan that comes after the cancel is not opened */
                 var capture = ActualPlanCapture.FromResult(result, queryText);
                 if (capture != null)
                 {
@@ -197,18 +204,14 @@ public static class ViewerActualPlanFlow
             return;
         }
 
-        try
+        /* The owner can close while the plan is read. */
+        if (GraphViewerWindow.ShowGraph(owner, viewer, label) is not { } window)
         {
-            var window = GraphViewerWindow.ShowGraph(owner, viewer, label);
-            window.Closed += (_, _) => viewer.Cleanup();
-        }
-        catch (InvalidOperationException)
-        {
-            /* The owner window was closed while the plan was loading (a slow capture the user abandoned) —
-               setting Owner to a closed window throws. Clean up the orphaned control rather than crash the
-               async-void caller. */
             viewer.Cleanup();
+            return;
         }
+
+        window.Closed += (_, _) => viewer.Cleanup();
     }
 
     /// <summary>
@@ -294,7 +297,7 @@ public static class ViewerActualPlanFlow
     private static void ShowReadOnly(Window owner)
         => MessageBox.Show(owner,
             "Capturing an actual plan asks the service to re-execute the query, which it does by running a " +
-            "command: a read-only viewer seat can't enqueue commands. The command is queued in the MONITORING " +
+            "command: a read-only connection can't send commands. The command is queued in the MONITORING " +
             "STORE, not on the monitored server. Reconnect with a read-write store profile to capture actual " +
             "plans.",
             "Read-Only Viewer", MessageBoxButton.OK, MessageBoxImage.Information);

@@ -373,16 +373,30 @@ public static class DarlingPgSessionStatesReader
     /// sessions cannot fill the cap and blind the alert. Removed counts are attributed program, then login, then
     /// database, so they sum to the sessions removed. They are <c>count(*)</c> because <c>backend_id</c> and <c>pid</c>
     /// are NULL on a redacted target. The outer alias stays <c>s</c>: tests pin the text.</para>
+    /// <para>The table has no row for a quiet run, so a newer zero-row SUCCESS in <c>collection_log</c> means no session is running (#13388).</para>
     /// <para>$1 server_id, $2 threshold (ms), $3 recency floor (naive UTC), $4 row limit, $5 on the knob operands then
     /// database operands. A PROPERTY, not a string field: <c>DarlingPgReadSqlParsesLiveTests</c> parse-checks every
     /// static string field, and a placeholder cannot parse.</para>
     /// </summary>
     public static string CurrentLongRunningSessionsSqlTemplate => """
-        WITH recent AS (
+        WITH newest AS (
             SELECT max(collection_time) AS latest_capture
             FROM pg_session_states
             WHERE server_id = $1
             AND   collection_time >= $3
+        ),
+        recent AS (
+            SELECT n.latest_capture
+            FROM newest AS n
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM collection_log AS l
+                WHERE l.server_id = $1
+                AND   l.collector_name = 'pg_session_states'
+                AND   l.status = 'SUCCESS'
+                AND   l.rows_collected = 0
+                AND   l.collection_time >= $3
+                AND   l.collection_time > n.latest_capture)
         ),
         candidates AS (
             SELECT
@@ -406,7 +420,7 @@ public static class DarlingPgSessionStatesReader
             AND   s.is_idle_in_transaction = false
             AND   coalesce(s.backend_type, 'client backend') = 'client backend'
             AND   coalesce(s.command_tag, '') NOT IN ('VACUUM', 'ANALYZE', 'REINDEX', 'CLUSTER')
-            AND   s.database_name IS DISTINCT FROM '{4}'
+            AND   (s.database_name IS NULL OR s.database_name NOT IN ({4}))
             {0}
         )
         SELECT
@@ -427,11 +441,6 @@ public static class DarlingPgSessionStatesReader
         ORDER BY s.query_duration_ms DESC, s.pid
         LIMIT $4
         """;
-
-    /// <summary>The managed-platform maintenance database (#8970): the platform's own sessions run there and the operator cannot see, tune or stop them.
-    /// The read leaves them out ahead of the cap, always, as the per-database collector fan-out does (#2995, which spells it from this constant). Not the
-    /// opt-out knob and not <c>excludedDatabases</c>, so none of the three counts includes them. <c>IS DISTINCT FROM</c> keeps a session with no database name.</summary>
-    public const string ManagedMaintenanceDatabase = "rdsadmin";
 
     /// <summary>The <c>program_name</c> twin the knob's prefix arm is built over — libpq's
     /// <c>application_name</c>, the same column the backups opt-out filters on. Qualified with the
@@ -497,7 +506,8 @@ public static class DarlingPgSessionStatesReader
             .Replace("{1}", programPrefixPredicate)
             .Replace("{2}", loginPredicate)
             .Replace("{3}", databasePredicate)
-            .Replace("{4}", ManagedMaintenanceDatabase);
+            /* #8970: the operator cannot see, tune or stop a managed platform's own sessions, so they are out ahead of the cap and in none of the three counts. */
+            .Replace("{4}", PerformanceMonitor.Common.VendorControlledPostgresDatabase.SqlLiterals);
     }
 
     /// <summary>

@@ -9,9 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Net;
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -24,34 +22,20 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// CPU and memory of an Azure Database for PostgreSQL flexible server from Azure Monitor (#12299 part B), one row per minute on
-/// <c>collect.pg_cpu_utilization</c>. <c>cpu_percent</c> and <c>memory_percent</c> are the minute's averages, and every other column is NULL.
+/// CPU and memory of an Azure Database for PostgreSQL flexible server, or of an Azure HorizonDB cluster's read-write node,
+/// from Azure Monitor (#12299 part B), one row per minute on <c>collect.pg_cpu_utilization</c>. <c>cpu_percent</c> and <c>memory_percent</c> are the minute's averages, and every other column is NULL.
 /// Before any token or HTTP call the resource id must still pass <see cref="AzureResourceSettings.Validate"/> against the target's host
 /// and its subscription must be on <see cref="AzureSubscriptionAllowlist.Current"/>. A read starts at the newest stored
 /// <c>sample_time</c>, never more than <see cref="MaxReadWindow"/> back (#12337). Only minutes not after now with a finite average
-/// from 0 to 100 are stored.
+/// from 0 to 100 are stored, and a minute waits for its other figure (<see cref="CloudCpuMinutes"/>).
 /// </summary>
 internal sealed class AzureMonitorCpuIngestor
 {
-    /// <summary>The management endpoint, and the scope its token is requested for.</summary>
-    internal const string ManagementHost = "https://management.azure.com";
-
-    internal const string Scope = "https://management.azure.com/.default";
-
     /// <summary>How far back the first read of a server looks. Later reads start at the newest stored minute.</summary>
     internal static readonly TimeSpan FirstReadWindow = TimeSpan.FromMinutes(15);
 
     /// <summary>The longest span one read asks for. An older stored watermark is ignored and the read starts at now minus this.</summary>
-    internal static readonly TimeSpan MaxReadWindow = TimeSpan.FromHours(24);
-
-    /// <summary>Per-request time limit.</summary>
-    internal static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(20);
-
-    /// <summary>The largest metrics answer read. 24 hours of two one-minute series is a few hundred kilobytes.</summary>
-    internal const int MaxResponseBytes = 4 * 1024 * 1024;
-
-    private const string MonitoringReaderNote =
-        "Azure Monitor refused the read. The credential needs the Monitoring Reader role on the server or its resource group.";
+    internal static readonly TimeSpan MaxReadWindow = PerformanceMonitor.Darling.Storage.DarlingPgCpuUtilizationReader.LongestCatchup;
 
     private readonly NpgsqlDataSource _postgres;
     private readonly HttpClient _http;
@@ -61,8 +45,8 @@ internal sealed class AzureMonitorCpuIngestor
     /// <summary>The clock, replaced by a test. Nothing in the service sets it.</summary>
     internal Func<DateTime> UtcNow { get; init; } = () => DateTime.UtcNow;
 
-    /// <summary>The time limit of the token request and of the metrics request, replaced by a test with a short one.</summary>
-    internal TimeSpan Timeout { get; init; } = RequestTimeout;
+    /// <summary>The time limit of one run's token and metrics request together, replaced by a test with a short one.</summary>
+    internal TimeSpan Timeout { get; init; } = AzureMonitorClient.RequestTimeout;
 
     public AzureMonitorCpuIngestor(NpgsqlDataSource postgres, HttpClient http, Func<TokenCredential> credential, ILogger? logger = null)
     {
@@ -72,27 +56,10 @@ internal sealed class AzureMonitorCpuIngestor
         _logger = logger;
     }
 
-    /// <summary>The checks that run before any token or HTTP call. Null when the stored id may be read, else the sentence that names the failed check.</summary>
-    internal static string? Recheck(string? resourceId, string host)
-    {
-        var id = AzureResourceSettings.Normalize(resourceId);
-        if (AzureResourceSettings.Validate(id, isPostgres: true, host) is { } problem)
-        {
-            return "The stored Azure resource id no longer passes its checks, so Azure Monitor was not read: " + problem;
-        }
-
-        if (!AzureSubscriptionAllowlist.Current.IsAllowed(id))
-        {
-            return "The subscription of the stored Azure resource id is not in azureMonitor.allowedAzureSubscriptions, so Azure Monitor was not read.";
-        }
-
-        return null;
-    }
-
     public async Task<RdsIngestOutcome> IngestAsync(
         int serverId, string storageName, string host, string? resourceId, CancellationToken cancellationToken)
     {
-        if (Recheck(resourceId, host) is { } refusal)
+        if (AzureMonitorClient.Recheck(resourceId, host) is { } refusal)
         {
             throw new AzureMonitorPreconditionException(refusal);
         }
@@ -100,58 +67,20 @@ internal sealed class AzureMonitorCpuIngestor
         var id = AzureResourceSettings.Normalize(resourceId)!;
         var now = UtcNow();
         var store = new RdsStorePhase(null);
-        var watermark = await store.TimeAsync(() => GetWatermarkAsync(serverId, cancellationToken));
+        var watermark = await store.TimeAsync(() => GetWatermarkAsync(_postgres, serverId, cancellationToken));
         var from = watermark ?? now - FirstReadWindow;
         if (from < now - MaxReadWindow)
         {
             from = now - MaxReadWindow;
         }
 
-        var token = await GetTokenAsync(cancellationToken);
-        var url = ManagementHost + id + "/providers/Microsoft.Insights/metrics?api-version=2023-10-01&metricnames=cpu_percent,memory_percent"
-            + "&interval=PT1M&aggregation=Average&timespan=" + Iso(from) + "/" + Iso(now);
+        var client = new AzureMonitorClient(_http, _credential, Timeout);
+        var token = await client.GetTokenAsync(cancellationToken);
+        var body = AzureResourceSettings.IsHorizonDbId(id)
+            ? await client.GetMetricsAsync(token, id, "CpuUtilization,MemoryUtilization", from, now, cancellationToken, AzureMonitorClient.HorizonDbPrimaryFilter)
+            : await client.GetMetricsAsync(token, id, "cpu_percent,memory_percent", from, now, cancellationToken);
 
-        string body;
-        using (var request = new HttpRequestMessage(HttpMethod.Get, url))
-        {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            limit.CancelAfter(Timeout);
-            try
-            {
-                using var response = await _http.SendAsync(request, limit.Token);
-                if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-                {
-                    throw new AzureMonitorPreconditionException(MonitoringReaderNote);
-                }
-
-                if (response.StatusCode == HttpStatusCode.NotFound)
-                {
-                    throw new AzureMonitorPreconditionException(
-                        "Azure Monitor found no server for the stored Azure resource id. Check the id on the server's settings.");
-                }
-
-                if (!response.IsSuccessStatusCode)
-                {
-                    /* 429 and 5xx: this run's error, the next run retries. The body is not quoted. */
-                    throw new InvalidOperationException(
-                        $"Azure Monitor answered {(int)response.StatusCode} {response.ReasonPhrase}. The next run retries.");
-                }
-
-                body = await response.Content.ReadAsStringAsync(limit.Token);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                throw new TimeoutException($"Azure Monitor did not answer within {Timeout.TotalSeconds:0} seconds. The next run retries.");
-            }
-            catch (HttpRequestException ex)
-            {
-                /* The exception text can name the request URL, which is the resource id: no secret. No header is in it. */
-                throw new InvalidOperationException("Azure Monitor could not be reached: " + ex.Message, ex);
-            }
-        }
-
-        var rows = Parse(body, from, now);
+        var rows = CloudCpuMinutes.Ready(Parse(body, from, now), watermark == from ? watermark : null, now, hasMemory: true);
         if (rows.Count == 0)
         {
             return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
@@ -163,37 +92,25 @@ internal sealed class AzureMonitorCpuIngestor
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
     }
 
-    private async Task<string> GetTokenAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// One row per minute that has an average of either metric, in (<paramref name="after"/>, <paramref name="until"/>]. A point whose value is not
+    /// finite or is outside 0 to 100 is skipped, so a malformed answer cannot store a percentage that is not one. An answer that is not a
+    /// metrics list throws without quoting it.
+    /// </summary>
+    internal static List<PgCpuUtilizationCollector.Row> Parse(string json, DateTime after, DateTime until)
     {
-        /* WaitAsync bounds the wait even for a credential that ignores its cancellation token. */
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(Timeout);
         try
         {
-            var token = await _credential().GetTokenAsync(new TokenRequestContext(new[] { Scope }), limit.Token).AsTask().WaitAsync(limit.Token);
-            return token.Token;
+            return ParseAnswer(json, after, until);
         }
-        catch (AzureMonitorPreconditionException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
-            throw;
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new InvalidOperationException($"the credential did not return a token within {Timeout.TotalSeconds:0} s");
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            /* Only the type is carried: the credential's text can quote the response of the identity service. */
-            throw new InvalidOperationException(
-                $"The Azure Monitor credential could not get a token ({ex.GetType().Name}). Check azureMonitor.credential and the identity it uses.");
+            /* No inner exception: its text can hold a piece of the answer. */
+            throw new InvalidOperationException("Azure Monitor sent an answer that is not a metrics list. The next run retries.");
         }
     }
 
-    /// <summary>
-    /// One row per minute that has an average of either metric, in (<paramref name="after"/>, <paramref name="until"/>]. A point whose value is not
-    /// finite or is outside 0 to 100 is skipped, so a malformed answer cannot store a percentage that is not one.
-    /// </summary>
-    internal static List<PgCpuUtilizationCollector.Row> Parse(string json, DateTime after, DateTime until)
+    private static List<PgCpuUtilizationCollector.Row> ParseAnswer(string json, DateTime after, DateTime until)
     {
         var byMinute = new SortedDictionary<DateTime, (double? Cpu, double? Memory)>();
         using var document = JsonDocument.Parse(json);
@@ -202,7 +119,13 @@ internal sealed class AzureMonitorCpuIngestor
             foreach (var metric in metrics.EnumerateArray())
             {
                 var name = metric.TryGetProperty("name", out var n) && n.TryGetProperty("value", out var v) ? v.GetString() : null;
-                if (name is not ("cpu_percent" or "memory_percent") || !metric.TryGetProperty("timeseries", out var series))
+                bool? isCpu = name switch
+                {
+                    "cpu_percent" or "CpuUtilization" => true,
+                    "memory_percent" or "MemoryUtilization" => false,
+                    _ => null,
+                };
+                if (isCpu is null || !metric.TryGetProperty("timeseries", out var series))
                 {
                     continue;
                 }
@@ -222,8 +145,8 @@ internal sealed class AzureMonitorCpuIngestor
                             continue;
                         }
 
-                        var minute = DateTime.Parse(ts.GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
-                        if (minute <= after || minute > until)
+                        if (!DateTime.TryParse(ts.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var minute)
+                            || minute <= after || minute > until)
                         {
                             continue;
                         }
@@ -235,7 +158,7 @@ internal sealed class AzureMonitorCpuIngestor
                         }
 
                         byMinute.TryGetValue(minute, out var current);
-                        byMinute[minute] = name == "cpu_percent" ? (value, current.Memory) : (current.Cpu, value);
+                        byMinute[minute] = isCpu.Value ? (value, current.Memory) : (current.Cpu, value);
                     }
                 }
             }
@@ -250,11 +173,10 @@ internal sealed class AzureMonitorCpuIngestor
         return rows;
     }
 
-    private static string Iso(DateTime utc) => utc.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
-
-    private async Task<DateTime?> GetWatermarkAsync(int serverId, CancellationToken cancellationToken)
+    /// <summary>The newest stored minute of a server, where its next read starts.</summary>
+    internal static async Task<DateTime?> GetWatermarkAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
     {
-        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
         await using var command = new NpgsqlCommand("SELECT MAX(sample_time) FROM collect.pg_cpu_utilization WHERE server_id = $1", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);

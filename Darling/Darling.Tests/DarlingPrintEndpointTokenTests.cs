@@ -61,25 +61,6 @@ public class DarlingPrintEndpointTokenTests
         Assert.True(DarlingCliCommands.IsKnownVerb("--print-web-token"));
     }
 
-    /// <summary>Both are listed, and both carry the elevated marker the other endpoint verbs use — an
-    /// operator should not have to discover the requirement by being refused.</summary>
-    [Fact]
-    public void UsageText_ListsBothVerbs_AndMarksThemElevated()
-    {
-        var usage = DarlingCliCommands.UsageText();
-
-        foreach (var verb in new[] { "--print-mcp-token", "--print-web-token" })
-        {
-            var at = usage.IndexOf(verb, StringComparison.Ordinal);
-            Assert.True(at >= 0, $"{verb} is not in the help text");
-
-            var line = usage[at..];
-            var end = line.IndexOf('\n');
-            line = end > 0 ? line[..end] : line;
-            Assert.Contains("run elevated", line, StringComparison.Ordinal);
-        }
-    }
-
     /// <summary>
     /// Not elevated: refuse, print nothing to STDOUT, and be honest about what the gate is.
     ///

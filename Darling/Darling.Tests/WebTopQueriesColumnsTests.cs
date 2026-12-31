@@ -38,18 +38,18 @@ public sealed class WebTopQueriesColumnsTests
         Regex.Matches(ColumnsBlock(), "\\bkey: \"([a-z_]+)\"").Select(m => m.Groups[1].Value).ToList();
 
     [Fact]
-    public void TheGridShowsTheDesktopColumnsInTheDesktopOrder_WithTheQueryRightOfTheDatabase()
+    public void TheGridShowsTheDesktopColumns_WithTheQueryRightOfTheDatabase_AndTheModuleAfterTheNumbers()
     {
         Assert.Equal(new[]
         {
-            "database_name", "query_text", "host_object", "last_execution_time", "creation_time", "execution_count",
+            "database_name", "query_text", "last_execution_time", "creation_time", "execution_count",
             "total_cpu_ms", "avg_cpu_ms", "worker_time_per_second", "plan_generation_num", "total_clr_ms",
             "total_elapsed_ms", "avg_elapsed_ms", "total_logical_reads", "avg_reads", "total_logical_writes",
             "total_physical_reads", "total_rows", "total_spills", "min_cpu_ms", "max_cpu_ms", "min_elapsed_ms",
             "max_elapsed_ms", "min_physical_reads", "max_physical_reads", "min_rows", "max_rows", "min_grant_kb",
             "max_grant_kb", "min_used_grant_kb", "max_used_grant_kb", "min_ideal_grant_kb", "max_ideal_grant_kb",
             "min_spills", "max_spills", "min_dop", "max_dop", "min_reserved_threads", "max_reserved_threads",
-            "min_used_threads", "max_used_threads", "query_hash", "query_plan_hash", "sql_handle", "plan_handle",
+            "min_used_threads", "max_used_threads", "host_object", "query_hash", "query_plan_hash", "sql_handle", "plan_handle",
         }, Keys());
     }
 
@@ -68,8 +68,8 @@ public sealed class WebTopQueriesColumnsTests
         var core = Regex.Matches(cols, @"^  \{ key: ""([a-z_]+)""(?![^\n]*group:)", RegexOptions.Multiline).Select(m => m.Groups[1].Value).ToArray();
         Assert.Equal(new[]
         {
-            "database_name", "query_text", "host_object", "execution_count", "total_cpu_ms", "avg_cpu_ms",
-            "total_elapsed_ms", "avg_elapsed_ms", "total_logical_reads", "avg_reads", "total_spills", "query_hash",
+            "database_name", "query_text", "execution_count", "total_cpu_ms", "avg_cpu_ms",
+            "total_elapsed_ms", "avg_elapsed_ms", "total_logical_reads", "avg_reads", "total_spills", "host_object", "query_hash",
         }, core);
     }
 

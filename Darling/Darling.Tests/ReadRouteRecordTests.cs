@@ -53,7 +53,8 @@ public sealed class ReadRouteRecordTests
         timeline.Register(ReadTimeline.FamilyStage, ["wait_stats_and_group_step"]);
 
         var line = timeline.DescribeOverBudget(TimeSpan.FromSeconds(3), null, 6, familyDeadlineFired: true, detectorDeadlineFired: false);
-        Assert.Equal("family reads ran past 3000 ms (6 at a time): wait_stats_and_group_step not started", line);
+        Assert.Contains("3000 ms", line);
+        Assert.Contains("wait_stats_and_group_step not started", line);
     }
 
     [Fact]

@@ -9,6 +9,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { workerData } from "node:worker_threads";
+import { turns } from "./harness-wait.mjs";
 
 const [jsDir, scenario] = process.argv.slice(-2);
 
@@ -112,25 +114,32 @@ const rejections = [];
 process.on("unhandledRejection", (e) => rejections.push(String(e && e.stack ? e.stack : e)));
 
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "perfmon-multi-"));
+/* run-scenarios.mjs --serve hands every scenario of this harness one shared copy of the js folder. Run alone, the harness makes its own. */
+const shared = workerData?.jsCopy;
+const scratch = shared ?? fs.mkdtempSync(path.join(os.tmpdir(), "perfmon-multi-"));
 let modules;
 try {
   /* Copy the whole js tree (js/, js/pages/ and every subdirectory) rather than a hand-kept list (#5279): a page module that
      another PR adds then needs no edit here. Only imported files load, so the rest are inert; every stand-in below is
      written AFTER the copy, so it still replaces the real file. */
-  fs.cpSync(jsDir, scratch, { recursive: true });
-  fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
-  fs.copyFileSync(path.join(scratch, "charts.js"), path.join(scratch, "charts-real.js"));
-  fs.writeFileSync(
-    path.join(scratch, "charts.js"),
-    'import { zoomableLineChart as realZoomable } from "./charts-real.js";\n' +
-      'export * from "./charts-real.js";\n' +
-      "export const chartCalls = [];\n" +
-      "export function zoomableLineChart(spec, id, scope) {\n" +
-      "  chartCalls.push({ spec, id, scope });\n" +
-      "  return realZoomable(spec, id, scope);\n" +
-      "}\n"
-  );
+  if (!shared) {
+    fs.cpSync(jsDir, scratch, { recursive: true });
+    fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  }
+  /* The first scenario in a shared copy writes the stand-in, and copying it again would lose the real file. */
+  if (!fs.existsSync(path.join(scratch, "charts-real.js"))) {
+    fs.copyFileSync(path.join(scratch, "charts.js"), path.join(scratch, "charts-real.js"));
+    fs.writeFileSync(
+      path.join(scratch, "charts.js"),
+      'import { zoomableLineChart as realZoomable } from "./charts-real.js";\n' +
+        'export * from "./charts-real.js";\n' +
+        "export const chartCalls = [];\n" +
+        "export function zoomableLineChart(spec, id, scope) {\n" +
+        "  chartCalls.push({ spec, id, scope });\n" +
+        "  return realZoomable(spec, id, scope);\n" +
+        "}\n"
+    );
+  }
   const load = (rel) => import(pathToFileURL(path.join(scratch, rel)).href);
   modules = {
     util: await load("util.js"),
@@ -139,7 +148,7 @@ try {
     picker: await load("multi-picker.js"),
   };
 } finally {
-  fs.rmSync(scratch, { recursive: true, force: true });
+  if (!shared) fs.rmSync(scratch, { recursive: true, force: true });
 }
 
 const data = (b) => ({ status: 200, body: b });
@@ -162,6 +171,8 @@ const trendFor = (name) => data({
   discontinuities: [],
 });
 let failing = new Set();
+let once = new Set();
+let steps = [];
 let emptyTrends = false;
 let hintedEmpty = false;
 let statNames = NAMES;
@@ -172,6 +183,7 @@ answer = (url) => {
     const w = url.searchParams.get("counter_name");
     if (hintedEmpty && w === "SQL Compilations/sec") return data({ status: "no_data", message: "No trend data for counter '" + w + "'. It may not be a counter this server collects \u2014 see hints.collected_counters for the 2 that are.", hints: { collected_counters: ["Alpha/sec", "Beta pages"] } });
     if (emptyTrends) return data({ status: "no_data", message: "No trend rows for " + w + "." });
+    if (once.has(w)) return data({ server: "SRV1", counter_name: w, trend: [{ time: ago(5), value: 1000, delta_value: null, per_second: null }], discontinuities: steps });
     return failing.has(w) ? { status: 500, body: { error: "boom" } } : trendFor(w);
   }
   return data({});
@@ -183,7 +195,7 @@ const all = (node, pred, found = []) => {
   (node.children || []).forEach((c) => all(c, pred, found));
   return found;
 };
-const settle = async () => { for (let i = 0; i < 100; i++) await new Promise((r) => setTimeout(r, 0)); };
+const settle = async () => { await turns(100); };
 const ctx = { hours: 24, label: "last 24 hours" };
 
 async function build(server) {
@@ -412,6 +424,17 @@ const scenarios = {
     const search = all(rebuilt, (n) => n.tag === "input" && n.attrs.type === "search")[0].value;
     const other = await build("SRV2");
     return { rebuilt: checkedNames(rebuilt), search, other: checkedNames(other) };
+  },
+  noLine: async () => {
+    once = new Set(DEFAULTS.slice(0, 4));
+    const root = await build("SRV1");
+    const hover = (r) => all(r, (n) => String(n.className).includes("notice")).map((n) => n.attrs.title);
+    const out = { chart: chartInfo(), notes: notes(root), hovers: hover(root) };
+    once = new Set(DEFAULTS);
+    steps = [{ at: ago(6), reason: "restart" }];
+    const drawn = modules.charts.chartCalls.length;
+    const none = await build("SRV2");
+    return { ...out, noneNotes: notes(none), noneCharts: modules.charts.chartCalls.length - drawn, noneEmpties: all(none, (n) => n.className === "strip empty").map((n) => n.textContent) };
   },
   oneFailed: async () => {
     failing = new Set(["SQL Compilations/sec"]);

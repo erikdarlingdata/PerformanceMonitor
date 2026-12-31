@@ -74,7 +74,7 @@ public partial class StoreHealthWindow : Window
             if (seq == _readSeq)
             {
                 /* #10091: a failed read leaves the rows of the last good one on screen, and the line says so and when that read was. */
-                StatusText.Text = "The read failed: " + ex.Message
+                StatusText.Text = "Could not load store health: " + ex.Message
                     + (_lastGoodAtUtc is { } good ? " The rows below are from the last good read. " + StoreHealthText.ReadAt(good) : "");
             }
         }

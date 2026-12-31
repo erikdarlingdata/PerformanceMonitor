@@ -66,6 +66,9 @@ public sealed class CollectorRuntimeState
 
         /// <summary>Opening the store connection and applying the migration ladder.</summary>
         Store,
+
+        /// <summary>Reading the settings, with the server list, from the store (#13427).</summary>
+        Settings,
     }
 
     /// <summary>
@@ -82,6 +85,8 @@ public sealed class CollectorRuntimeState
                 "Bootstrapping the managed PostgreSQL store failed. The service log has the full error.",
             [StartupStep.Store] =
                 "The store connection or migration failed. The service log has the full error.",
+            [StartupStep.Settings] =
+                "The settings in the store cannot be read, so no server is monitored yet. The service log has the full error.",
         };
 
     /// <summary>The fixed, non-exception <see cref="Snapshot.Detail"/> text to publish for
@@ -115,7 +120,8 @@ public sealed class CollectorRuntimeState
     /// not-Windows sentence, never exception text (#4316). Null when collecting. <see cref="SustainedRetryDetail"/> is
     /// appended once <see cref="Sustained"/> (#4508).</param>
     /// <param name="Attempt">The attempt in flight, zero outside <see cref="CollectorPhase.Retrying"/>.</param>
-    /// <param name="Attempts">The attempt cap. Zero once <see cref="Sustained"/> (#4508), so a reader never sees
+    /// <param name="Attempts">The attempt cap. Zero when there is none: while the start waits for the settings (#13427), and
+    /// once <see cref="Sustained"/> (#4508), so a reader never sees
     /// "attempt 30 of 25".</param>
     /// <param name="AsOfUtc">When collection started, or the failure was last observed.</param>
     /// <param name="Sustained">True once a <see cref="CollectorPhase.Retrying"/> step is on the slow unbounded retry
@@ -173,6 +179,10 @@ public sealed class CollectorRuntimeState
             RemoveStoppedMarker();
         }
     }
+
+    /// <summary>Publishes a failed read of the settings that the start waits for (worker only, #13427). The wait has no cap, so
+    /// <see cref="Snapshot.Attempts"/> is zero.</summary>
+    public void PublishWaitingForSettings(int attempt) => PublishRetrying(StartupStep.Settings, attempt, attempts: 0);
 
     /// <summary>Publishes a terminal failure of <paramref name="step"/> (worker only), from each exception-path
     /// collection-blocking exit, after the critical log line so a throw here cannot cost the operator that line. The detail is

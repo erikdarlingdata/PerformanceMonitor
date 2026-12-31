@@ -66,6 +66,27 @@ public sealed class ManageQueryTagsModelTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(4, (await _data.GetQueryTagsAsync()).Count);
     }
 
+    /// <summary>#13504: a move deletes and adds, and the new row can get the id the list still shows.</summary>
+    [Fact]
+    public async Task RemovingARowThatMovedToAnotherTag_DeletesNothing()
+    {
+        var alpha = await _data.CreateQueryTagAsync("alpha", null);
+        var beta = await _data.CreateQueryTagAsync("beta", null);
+        const string hash = "0x00000000000000AB";
+        await _model.AddHashAssignmentAsync(alpha, hash, null);
+        var shown = Assert.Single(await _data.GetQueryTagAssignmentsAsync());
+        await _data.DeleteQueryTagAssignmentAsync(shown.Id);
+        await _model.AddHashAssignmentAsync(beta, hash, null);
+
+        var stale = await _model.RemoveAssignmentAsync(shown);
+
+        Assert.Equal((false, QueryTagStoreCodes.AssignmentChanged), (stale.Ok, stale.Code));
+        var moved = Assert.Single(await _data.GetQueryTagAssignmentsAsync());
+        Assert.Equal((shown.Id, beta), (moved.Id, moved.TagId));
+        Assert.True((await _model.RemoveAssignmentAsync(moved)).Ok);
+        Assert.Empty(await _data.GetQueryTagAssignmentsAsync());
+    }
+
     [Fact]
     public async Task ARuleWithAnInvalidPattern_IsRefusedAsABadRule_AndNothingIsStored()
     {
@@ -73,10 +94,15 @@ public sealed class ManageQueryTagsModelTests : IClassFixture<SharedDuckDbFixtur
 
         var blank = await _model.AddRuleAsync(new QueryTagRuleForm(QueryTagRuleField.Login, "  ", tag));
         var tooLong = await _model.AddRuleAsync(new QueryTagRuleForm(QueryTagRuleField.Login, new string('x', QueryTagLimits.MaxPatternLength + 1), tag));
+        var noTag = await _model.AddRuleAsync(new QueryTagRuleForm(QueryTagRuleField.Login, "app*", null));
+        var tested = await _model.TestRuleAsync(new QueryTagRuleForm(QueryTagRuleField.Login, "app*", null));
 
+        Assert.DoesNotContain(nameof(QueryTagRuleError.TagMissing), noTag.Message);
+        Assert.DoesNotContain(nameof(QueryTagRuleError.TagMissing), ManageQueryTagsModel.DescribeTest(tested));
         Assert.False(blank.Ok);
         Assert.Equal(QueryTagStoreCodes.BadRule, blank.Code);
         Assert.Equal(QueryTagStoreCodes.BadRule, tooLong.Code);
+        Assert.DoesNotContain(nameof(QueryTagRuleError.EmptyPattern), blank.Message);
         Assert.Empty(await _data.GetQueryTagRulesAsync());
     }
 
@@ -120,7 +146,7 @@ public sealed class ManageQueryTagsModelTests : IClassFixture<SharedDuckDbFixtur
         var outcome = await _model.CreateTagAsync("Reports", null);
 
         Assert.True(outcome.Ok);
-        Assert.Contains("next pass", outcome.Message, StringComparison.Ordinal);
+        Assert.Contains("next tag update", outcome.Message, StringComparison.Ordinal);
     }
 
     [Fact]

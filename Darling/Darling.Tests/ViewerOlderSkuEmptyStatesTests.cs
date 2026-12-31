@@ -38,7 +38,7 @@ public sealed class ViewerOlderSkuEmptyStatesTests
     private static readonly DateTime At = new(2026, 11, 7, 12, 0, 0, DateTimeKind.Utc);
 
     /// <summary>The Plan Corrections grid's own sentence for a quiet window on a server whose version has automatic tuning.</summary>
-    private const string QuietWindow = "No plan corrections in the selected time window.";
+    private const string QuietWindow = "No plan corrections in this window.";
 
     /// <summary>The sentence the FinOps "Top Databases by Avg CPU / Execution" card shows when the Total card has rows and it has none.</summary>
     private const string NoExecutions = "No database recorded an execution in the last 24 hours, so there is no CPU per execution to rank.";
@@ -132,6 +132,7 @@ public sealed class ViewerOlderSkuEmptyStatesTests
             var window = Open(tab, 1000, 760);
             try
             {
+                Find<FrameworkElement>(tab, "FinOpsSummaryContent").Visibility = Visibility.Visible; // collapsed until a read answers
                 var total = Find<DataGrid>(tab, "FinOpsTopTotalGrid");
                 var avg = Find<DataGrid>(tab, "FinOpsTopAvgGrid");
                 total.ItemsSource = new List<TopResourceConsumerRow> { new() { DatabaseName = "Sales", CpuTimeMs = 0, ExecutionCount = 0, IoTotalMb = 12m } };
@@ -181,6 +182,7 @@ public sealed class ViewerOlderSkuEmptyStatesTests
             var window = Open(host, 1000, 740);
             try
             {
+                Find<FrameworkElement>(tab, "FinOpsSummaryContent").Visibility = Visibility.Visible; // collapsed until a read answers
                 var total = Find<DataGrid>(tab, "FinOpsTopTotalGrid");
                 var avg = Find<DataGrid>(tab, "FinOpsTopAvgGrid");
                 total.ItemsSource = new List<TopResourceConsumerRow> { new() { DatabaseName = "Sales", CpuTimeMs = 0, ExecutionCount = 0, IoTotalMb = 12m } };
@@ -299,7 +301,7 @@ public sealed class ViewerOlderSkuEmptyStatesTests
     {
         if (grid.Parent is not Grid parent) return null;
         var text = parent.Children.OfType<TextBlock>().FirstOrDefault(t => t.Name == EmptyState.ElementName + "_" + grid.Name);
-        return text is { Visibility: Visibility.Visible } ? text.Text : null;
+        return text is { Visibility: Visibility.Visible } ? (System.Windows.Automation.AutomationProperties.GetHelpText(text) is { Length: > 0 } whole ? whole : text.Text) : null;
     }
 
     private static T WithServerTab<T>(string theme, Func<ViewerServerTab, T> body, int? sqlMajorVersion = null) =>

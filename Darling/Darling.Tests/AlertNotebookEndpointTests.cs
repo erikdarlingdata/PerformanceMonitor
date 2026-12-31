@@ -96,12 +96,12 @@ public sealed class AlertNotebookEndpointTests
         return app.GetTestServer();
     }
 
-    /// <summary>A pool pointed at a closed local port: any code path that actually dials Postgres throws
-    /// <see cref="NpgsqlException"/> (a real connection attempt against a dead port), while the auth gate's
+    /// <summary>A pool pointed at a store that closes every connection: any code path that actually dials Postgres throws
+    /// <see cref="NpgsqlException"/> (a real connection attempt against a dead store), while the auth gate's
     /// refusal never gets that far. Distinguishes "the gate answered" from "the handler ran and merely found
     /// an empty store" -- the security pin needs the FORMER, and a real store would let both look the same.</summary>
     private static NpgsqlDataSource DeadStore() =>
-        new NpgsqlDataSourceBuilder("Host=127.0.0.1;Port=1;Username=none;Password=none;Database=none;Timeout=2")
+        new NpgsqlDataSourceBuilder(FastFailingStore.Endpoint + ";Username=none;Password=none;Database=none;Timeout=2")
             .Build();
 
     private static Task<HttpContext> Send(
@@ -438,6 +438,11 @@ public sealed class AlertNotebookEndpointTests
         Assert.False((bool?)AlertNotebookEndpoint.AlertRowNode(measured, null)["state_only"]);
         Assert.True((bool?)DarlingTriageEndpoint.AlertRowNode(resolution)["state_only"]);
         Assert.False((bool?)DarlingTriageEndpoint.AlertRowNode(measured)["state_only"]);
+
+        /* #12805: both row nodes carry the figures with the unit the desktop grids print. */
+        var percent = measured with { CurrentValue = 96, ThresholdValue = 90 };
+        Assert.Equal("96.0%", (string?)AlertNotebookEndpoint.AlertRowNode(percent, null)["current_value_text"]);
+        Assert.Equal("90.0%", (string?)DarlingTriageEndpoint.AlertRowNode(percent)["threshold_value_text"]);
     }
 
     /* ═══════════════════════════ pure: StatusFromHistory (#4366 review F1/F2/F4) ═══════════════════════════ */

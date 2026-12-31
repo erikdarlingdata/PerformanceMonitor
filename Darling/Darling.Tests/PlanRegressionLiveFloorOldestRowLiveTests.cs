@@ -168,7 +168,7 @@ public sealed class PlanRegressionLiveFloorOldestRowLiveTests
 
     private static async Task<Rig> RigAsync(string baseCs, bool olderUnbuiltRow, CancellationToken ct)
     {
-        var scratch = await ScratchPostgres.CreateAsync(baseCs, ct, emptyStore: true);
+        var scratch = await ScratchPostgres.CreateAsync(baseCs, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         try
         {

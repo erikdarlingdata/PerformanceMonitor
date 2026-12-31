@@ -21,8 +21,8 @@ namespace Darling.Tests;
 ///
 /// <para>The templates are a literal, not a program, so the reader understands exactly the JavaScript they are
 /// written in: object and array literals, double-quoted strings, numbers, <c>true</c>/<c>false</c>, the
-/// <c>server</c> argument (alone, or as an object shorthand such as <c>{ server, hours: 24 }</c>), <c>"a" + server</c>
-/// joins, the <c>(server) =&gt; (...)</c> arrow around <c>make</c>, comments and trailing commas. Anything else
+/// <c>server</c> argument (alone, or as an object shorthand such as <c>{ server, hours: 24 }</c>), its <c>label</c>, which
+/// defaults to it, <c>"a" + label</c> joins, the <c>(server, label = server) =&gt; (...)</c> arrow around <c>make</c>, comments and trailing commas. Anything else
 /// throws, so a template that starts using a construct the reader does not know fails the build loudly instead of
 /// being half-read and passing.</para>
 /// </summary>
@@ -117,20 +117,32 @@ internal sealed class ViewTemplateLiteralReader
         {
             "true" => JsonValue.Create(true),
             "false" => JsonValue.Create(false),
-            "server" => JsonValue.Create(_server)!,
+            "server" or "label" => JsonValue.Create(_server)!,
             _ => throw Fail("unsupported identifier '" + word + "'"),
         };
     }
 
-    /// <summary>Either the <c>(server) =&gt;</c> arrow head (whose body is the next value) or a plain
+    /// <summary>Either the <c>(server, label = server) =&gt;</c> arrow head (whose body is the next value) or a plain
     /// parenthesized expression.</summary>
     private JsonNode ReadParenthesized()
     {
         Expect('(');
         var afterParen = _i;
-        if (Peek() == 's' && ReadWord() == "server" && Peek() == ')')
+        if (Peek() == 's' && ReadWord() == "server" && Peek() == ',')
         {
             _i++;
+            if (ReadWord() != "label")
+            {
+                throw Fail("the second argument of make is not 'label'");
+            }
+
+            Expect('=');
+            if (ReadWord() != "server")
+            {
+                throw Fail("the label of make does not default to 'server'");
+            }
+
+            Expect(')');
             Expect('=');
             Expect('>');
             return ReadValue();

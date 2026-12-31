@@ -80,10 +80,7 @@ WHERE j.proc_name = 'policy_retention' AND j.hypertable_schema = 'collect' AND j
         /* Stop the scratch database's own scheduler: PASS 0 below creates every policy PAUSED (the create's
            own transaction does that), so nothing here needs the background workers running, and a policy
            that fired on its own clock mid-test could flip the very flags these pins are reading. */
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync();
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, TestContext.Current.CancellationToken);
 
         return connection;
     }

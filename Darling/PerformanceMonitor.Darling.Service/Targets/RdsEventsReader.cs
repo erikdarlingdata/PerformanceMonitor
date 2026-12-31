@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Amazon.RDS;
 using Amazon.RDS.Model;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Targets;
 
@@ -46,8 +47,8 @@ public static class RdsEventsReader
     /// <summary>The action <c>DescribeEvents</c> needs.</summary>
     public const string DescribeEventsAction = "rds:DescribeEvents";
 
-    /// <summary>A first read (nothing stored yet) asks for no more than a day, so a new target starts with a short timeline.</summary>
-    public static readonly TimeSpan MaxLookback = TimeSpan.FromDays(1);
+    /// <summary>How far back a first read asks when its caller names no other span: the Azure and Google readers, whose lists can be cut (#13314).</summary>
+    public static readonly TimeSpan MaxLookback = CloudEventsFirstLook.ShortLook;
 
     /// <summary><c>DescribeEvents</c> keeps 14 days of events and refuses a longer window.</summary>
     public static readonly TimeSpan Retention = TimeSpan.FromDays(14);
@@ -58,12 +59,12 @@ public static class RdsEventsReader
     /// <summary>
     /// How far before the newest stored event a later read starts again (#12056, #12119). AWS can publish an event after
     /// a later one, and two can share a millisecond, so the window is re-read and the ingestor skips what it stored.
-    /// A day, like a first read: an hour missed events published later. The start cannot come from the last read time,
+    /// A day: an hour missed events published later. The start cannot come from the last read time,
     /// since every stored event is at or before it.
     /// </summary>
     public static readonly TimeSpan Overlap = MaxLookback;
 
-    /// <summary>The pages one read follows per source. A page holds up to 100 events, so a window of a day never needs more.</summary>
+    /// <summary>The pages one read follows per source. A page holds up to 100 events, so two weeks fit up to 71 events a day.</summary>
     internal const int MaxPages = 10;
 
     private static readonly IReadOnlyList<string> s_requiredActions = RdsControlPlaneUnavailableException.Actions(DescribeEventsAction);
@@ -72,14 +73,14 @@ public static class RdsEventsReader
     public static IReadOnlyList<string> RequiredActions => s_requiredActions;
 
     /// <summary>
-    /// Where a read starts (#12056). Nothing stored: the first read's one day. Otherwise the stored watermark less the overlap, so a service
+    /// Where a read starts (#12056). Nothing stored: <paramref name="firstLookback"/>, or one day when it is null. Otherwise the stored watermark less the overlap, so a service
     /// that was down for three days asks for those three days (AWS keeps 14), never only the last one. The floor is the retention less a margin.
     /// </summary>
-    public static DateTime StartFor(DateTime? sinceUtc, DateTime nowUtc)
+    public static DateTime StartFor(DateTime? sinceUtc, DateTime nowUtc, TimeSpan? firstLookback = null)
     {
         if (!sinceUtc.HasValue)
         {
-            return nowUtc - MaxLookback;
+            return nowUtc - (firstLookback ?? MaxLookback);
         }
 
         var floor = nowUtc - (Retention - RetentionMargin);
@@ -95,17 +96,20 @@ public static class RdsEventsReader
     /// <param name="nowUtc">The window's end.</param>
     /// <param name="memberInstanceIds">Aurora cluster instances (#12056): AWS reports restart, low storage and patch events against
     /// the instance, so each member is asked by its own id.</param>
+    /// <param name="firstLookback">How far back a first read asks, when it is not a day.</param>
+    /// <param name="onCut">Told the note for the run's log when a source held more pages than one read follows (#13326).</param>
     /// <returns>Every event from <see cref="StartFor"/> to <paramref name="nowUtc"/>, oldest first. The caller skips what is
     /// stored.</returns>
     public static async Task<IReadOnlyList<RdsInstanceEvent>> ReadAsync(
         IAmazonRDS rds, bool isCluster, string sourceId, DateTime? sinceUtc, DateTime nowUtc, CancellationToken cancellationToken,
-        IReadOnlyList<string>? memberInstanceIds = null)
+        IReadOnlyList<string>? memberInstanceIds = null, TimeSpan? firstLookback = null, Action<string>? onCut = null)
     {
         ArgumentNullException.ThrowIfNull(rds);
         ArgumentException.ThrowIfNullOrEmpty(sourceId);
 
-        var start = StartFor(sinceUtc, nowUtc);
+        var start = StartFor(sinceUtc, nowUtc, firstLookback);
         var found = new List<RdsInstanceEvent>();
+        var cut = new List<string>();
 
         var sources = new List<(string Id, bool Cluster)> { (sourceId, isCluster) };
 
@@ -160,6 +164,11 @@ public static class RdsEventsReader
                         break;
                     }
                 }
+
+                if (!string.IsNullOrEmpty(marker))
+                {
+                    cut.Add(id);
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -168,6 +177,11 @@ public static class RdsEventsReader
 
             throw new RdsControlPlaneUnavailableException(
                 refused ? ex.Message : RdsControlPlaneUnavailableException.FailureMessage("RDS DescribeEvents", ex), refused, s_requiredActions, ex);
+        }
+
+        if (cut.Count > 0)
+        {
+            onCut?.Invoke($"RDS DescribeEvents held more than {MaxPages} pages for {string.Join(", ", cut)}, so part of this window can be missing");
         }
 
         /* A call that is repeated or a window that overlaps its watermark reports an event twice: one row per time, source and
@@ -182,6 +196,9 @@ public static class RdsEventsReader
     /// The kind of an event, from RDS's category names. The message decides the case a category cannot:
     /// <c>availability</c> covers a restart, a shutdown and a start. An event with no category (#12090) is read from
     /// its message: parameter wording first, then failover, then restart.
+    /// <para><see cref="IsLowStorage"/> is asked before the restart words: AWS files a full disk under availability with
+    /// "shut down" in its text (#13242). A <c>configuration change</c> is a parameter change only when it names a parameter,
+    /// since storage, class and backup settings share the category.</para>
     /// </summary>
     internal static RdsEventKind Classify(IEnumerable<string> categories, string? message)
     {
@@ -193,7 +210,7 @@ public static class RdsEventsReader
             return RdsEventKind.Failover;
         }
 
-        if (set.Contains("low storage"))
+        if (set.Contains("low storage") || IsLowStorage(text))
         {
             return RdsEventKind.LowStorage;
         }
@@ -210,7 +227,7 @@ public static class RdsEventsReader
 
         if (set.Contains("configuration change"))
         {
-            return RdsEventKind.ParameterChange;
+            return text.Contains("parameter", StringComparison.OrdinalIgnoreCase) ? RdsEventKind.ParameterChange : RdsEventKind.Other;
         }
 
         if (set.Contains("maintenance") || set.Contains("security patching"))
@@ -243,4 +260,11 @@ public static class RdsEventsReader
 
         return RdsEventKind.Other;
     }
+
+    /// <summary>The storage events AWS sends under another category or none: a full disk, tempdb files almost full and a low gp2 burst balance.</summary>
+    private static bool IsLowStorage(string text) =>
+        text.Contains("storage-full", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("storage full", StringComparison.OrdinalIgnoreCase)
+        || (text.StartsWith("Storage for ", StringComparison.OrdinalIgnoreCase) && text.Contains("almost full", StringComparison.OrdinalIgnoreCase))
+        || (text.Contains("burst balance", StringComparison.OrdinalIgnoreCase) && text.Contains(" low", StringComparison.OrdinalIgnoreCase));
 }

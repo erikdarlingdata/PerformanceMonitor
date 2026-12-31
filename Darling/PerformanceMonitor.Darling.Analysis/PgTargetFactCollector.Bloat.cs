@@ -349,6 +349,7 @@ ORDER BY t.growth_bytes DESC NULLS LAST, t.index_bytes DESC";
                     fact.Value = growth;
                     fact.DatabaseName = databaseName;
                     fact.ObjectName = TableObjectName(schema, table);
+                    fact.Relation = PgRelationName.From(schema, table);
                     fact.Metadata[PgTargetScorer.BloatEstimateAvailableKey] = 1;
                     fact.Metadata[PgTargetScorer.BloatGrowthBytesKey] = growth;
                     fact.Metadata[PgTargetScorer.BloatEarlierBytesKey] = firstBloat;

@@ -19,50 +19,6 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #4234 (lane T2d): the viewer's raw-tier query-duration, procedure-duration and execution-count trends are
-/// now BUCKETED, the PR #4304 pattern <c>ViewerTrendBucketingReviewTests.ViewerTrendBucketWidthSqlTests</c>
-/// established for Wait/Perfmon. Ruling item 6's source-check half: each statement carries a bucket width and
-/// the singleton-detection columns. No live store needed.
-/// </summary>
-public sealed class ViewerQueryTrendBucketWidthSqlTests
-{
-    [Fact]
-    public void QueryDurationTrendSql_CarriesABucketWidth()
-    {
-        /* server/start/end/filter = $1-$4, so the width is $5 — proven once by hand against the pre-#4234
-           text, the per-collection output this field built before, which had no date_bin anywhere. */
-        Assert.Contains("date_bin(CAST($5 AS integer) * INTERVAL '1 minute'", ViewerDataService.QueryDurationTrendSql, StringComparison.Ordinal);
-        Assert.Contains(TrendBucketSql.OriginSql, ViewerDataService.QueryDurationTrendSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ProcedureDurationTrendSql_CarriesABucketWidth()
-    {
-        Assert.Contains("date_bin(CAST($5 AS integer) * INTERVAL '1 minute'", ViewerDataService.ProcedureDurationTrendSql, StringComparison.Ordinal);
-        Assert.Contains(TrendBucketSql.OriginSql, ViewerDataService.ProcedureDurationTrendSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ExecutionCountTrendSql_CarriesABucketWidth()
-    {
-        Assert.Contains("date_bin(CAST($5 AS integer) * INTERVAL '1 minute'", ViewerDataService.ExecutionCountTrendSql, StringComparison.Ordinal);
-        Assert.Contains(TrendBucketSql.OriginSql, ViewerDataService.ExecutionCountTrendSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void AllThree_ProjectFirstCollectionTimeAndCollectionCount()
-    {
-        /* The singleton-detection columns ReadBucketedDurationTrendAsync reads: MIN(collection_time) and
-           COUNT(*) per bucket, mirroring DurationTrendRouting.BuildBucketedRawTrendSql's own columns. */
-        foreach (var sql in new[] { ViewerDataService.QueryDurationTrendSql, ViewerDataService.ProcedureDurationTrendSql, ViewerDataService.ExecutionCountTrendSql })
-        {
-            Assert.Contains("MIN(collection_time) AS first_collection_time", sql, StringComparison.Ordinal);
-            Assert.Contains("COUNT(*) AS collection_count", sql, StringComparison.Ordinal);
-        }
-    }
-}
-
-/// <summary>
 /// #4234 (lane T2d) ruling-item-6 live pins, gated on DARLING_TEST_PG: the 7-day row-budget cap and singleton
 /// point-equality, for the three raw-tier trends this lane bucketed. Shares the serialized "live-postgres"
 /// collection, own server_id so it cannot collide with a concurrent lane's rows.

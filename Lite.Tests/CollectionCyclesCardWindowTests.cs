@@ -148,7 +148,7 @@ public sealed class CollectionCyclesCardWindowTests
         Pump(refresh);
         if (Find<TextBlock>(tab, "SkippedCyclesSummary").Text.Length == 0)
         {
-            Assert.Fail("The Collection Health refresh ended before it wrote the card. It logs its own failure: see the ServerTab line \"RefreshCollectionHealthAsync failed\" in Lite's log.");
+            Assert.Fail("The Collection Health refresh ended before it wrote the card. It logs its own failure: see the ServerTab line \"The read of the Collection Health tab failed\" in Lite's log.");
         }
     }
 

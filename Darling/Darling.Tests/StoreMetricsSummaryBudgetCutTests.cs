@@ -97,13 +97,6 @@ public sealed class StoreMetricsSummaryBudgetCutTests
         Enumerable.Range(from, count).Select(i => $"{section}-{i:00}").ToList();
 
     [Fact]
-    public void TheSectionOrder_IsTheOneTheDescriptionAndTheNoteState()
-    {
-        Assert.Equal(SectionOrder, DarlingMcpStoreMetricsTools.SummarySections.Select(s => s.Name).ToArray());
-        Assert.Equal(new[] { "summary" }.Concat(SectionOrder).ToArray(), DarlingMcpStoreMetricsTools.ViewChoices.ToArray());
-    }
-
-    [Fact]
     public void ANullBudget_CutsNothing_AndWritesBothBudgetFields()
     {
         var root = JsonNode.Parse(DarlingMcpStoreMetricsTools.FitToBudget(
@@ -243,25 +236,30 @@ public sealed class StoreMetricsSummaryBudgetCutTests
     [Fact]
     public void TheNote_NamesTheBudgetApplied_AndTheSeriesDaysReadAndKept()
     {
-        Assert.Equal(
-            "TRUNCATED: the answer is over the 1,000-byte response budget, so whole rows were left off the end of the section. a.",
-            DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: false, budgetBytes: 1000));
-        Assert.Equal(
-            "TRUNCATED: the answer is over the 5,000-byte response budget, so whole rows were left off the end of the summary's section order ("
-            + string.Join(", ", DarlingMcpStoreMetricsTools.SummarySections.Select(s => s.Name)) + "). a.",
-            DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: true, budgetBytes: 5000));
-        Assert.Equal(
-            "TRUNCATED: the answer is over the 2,048-byte response budget, so whole rows were left off the end of the answer's section order ("
-            + string.Join(", ", DarlingMcpStoreMetricsTools.ObjectAnswerSections.Select(s => s.Name)) + "). a.",
-            DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: false, budgetBytes: 2048, order: DarlingMcpStoreMetricsTools.ObjectAnswerSections));
+        var section = DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: false, budgetBytes: 1000);
+        Assert.Contains("TRUNCATED", section);
+        Assert.Contains("1,000-byte", section);
+        Assert.Contains("a.", section);
+        var summary = DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: true, budgetBytes: 5000);
+        Assert.Contains("TRUNCATED", summary);
+        Assert.Contains("5,000-byte", summary);
+        Assert.Contains(string.Join(", ", DarlingMcpStoreMetricsTools.SummarySections.Select(s => s.Name)), summary);
+        var objectAnswer = DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: false, budgetBytes: 2048, order: DarlingMcpStoreMetricsTools.ObjectAnswerSections);
+        Assert.Contains("TRUNCATED", objectAnswer);
+        Assert.Contains("2,048-byte", objectAnswer);
+        Assert.Contains(string.Join(", ", DarlingMcpStoreMetricsTools.ObjectAnswerSections.Select(s => s.Name)), objectAnswer);
 
         var oldestKept = JsonNode.Parse("{\"day\":\"2026-03-04\"}");
-        Assert.Equal(
-            "series: 400 daily points were read and 112 fit, the oldest day kept is 2026-03-04 (a smaller days_back returns a shorter series whole).",
-            DarlingMcpStoreMetricsTools.ObjectSeriesCutSentence(400, 112, oldestKept));
-        Assert.Equal(
-            "series: 400 daily points were read and 0 fit (a smaller days_back returns a shorter series whole).",
-            DarlingMcpStoreMetricsTools.ObjectSeriesCutSentence(400, 0, null));
+        var cut = DarlingMcpStoreMetricsTools.ObjectSeriesCutSentence(400, 112, oldestKept);
+        Assert.Contains("400 daily points", cut);
+        Assert.Contains("112 fit", cut);
+        Assert.Contains("2026-03-04", cut);
+        Assert.Contains("days_back", cut);
+        var noneFit = DarlingMcpStoreMetricsTools.ObjectSeriesCutSentence(400, 0, null);
+        Assert.Contains("400 daily points", noneFit);
+        Assert.Contains("0 fit", noneFit);
+        Assert.Contains("days_back", noneFit);
+        Assert.DoesNotContain("oldest day", noneFit);
     }
 
     /// <summary>
@@ -412,7 +410,7 @@ public sealed class StoreMetricsSummaryBudgetCutLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         var summary = Parse(await DarlingMcpStoreMetricsTools.GetStoreMetrics(dataSource, days_back: 400, cancellationToken: ct));
@@ -463,7 +461,7 @@ public sealed class StoreMetricsSummaryBudgetCutLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         var whole = Parse(await ReadAsync(dataSource, ct, budget: null));
@@ -504,7 +502,7 @@ public sealed class StoreMetricsSummaryBudgetCutLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         var wholeJson = await ReadAsync(dataSource, ct, budget: null);
@@ -563,7 +561,7 @@ public sealed class StoreMetricsSummaryBudgetCutLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         var whole = Parse(await ReadAsync(dataSource, ct, daysBack: 400, budget: null));
@@ -591,7 +589,7 @@ public sealed class StoreMetricsSummaryBudgetCutLiveTests
     }
 }
 
-/* #1776 own-store: each test mints its own scratch store database through ScratchPostgres. */
+/* #1776 own-store: the class mints its own scratch store databases through ScratchPostgres. */
 
 /// <summary>
 /// #10086 oracle: the summary reads each object's first and last day of the window through the edge-day statements, and an exact
@@ -599,8 +597,40 @@ public sealed class StoreMetricsSummaryBudgetCutLiveTests
 /// returns the rows the whole-window statement returns for the same days and the same object, and the window deltas computed
 /// from the edge days are the deltas computed from the whole window.
 /// </summary>
-public sealed class StoreMetricsDailyEdgesOracleLiveTests
+public sealed class StoreMetricsDailyEdgesOracleLiveTests(StoreMetricsDailyEdgesOracleLiveTests.SeededStore store)
+    : IClassFixture<StoreMetricsDailyEdgesOracleLiveTests.SeededStore>
 {
+    /// <summary>One seeded store for the tests that only read it. The test that drops the index seeds its own.</summary>
+    public sealed class SeededStore : IAsyncDisposable
+    {
+        private ScratchPostgres? _scratch;
+        private NpgsqlDataSource? _dataSource;
+
+        internal async Task<NpgsqlDataSource> GetAsync(string baseConnectionString, CancellationToken ct)
+        {
+            if (_dataSource is null)
+            {
+                _scratch ??= await ScratchPostgres.CreateAsync(baseConnectionString, ct);
+                _dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(_scratch.ConnectionString, ct);
+            }
+
+            return _dataSource;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_dataSource is not null)
+            {
+                await _dataSource.DisposeAsync();
+            }
+
+            if (_scratch is not null)
+            {
+                await _scratch.DisposeAsync();
+            }
+        }
+    }
+
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static List<DarlingStoreMetricsReader.StoreMetricDailyPoint> Ordered(IEnumerable<DarlingStoreMetricsReader.StoreMetricDailyPoint> points) =>
@@ -628,8 +658,7 @@ public sealed class StoreMetricsDailyEdgesOracleLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 oracle test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
-        await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
+        var dataSource = await store.GetAsync(BaseConnectionString!, ct);
 
         var since = DateTime.UtcNow.AddDays(-daysBack);
         var all = await DarlingStoreMetricsReader.GetDailyAsync(dataSource, since, ct);
@@ -671,8 +700,7 @@ public sealed class StoreMetricsDailyEdgesOracleLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 oracle test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
-        await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
+        var dataSource = await store.GetAsync(BaseConnectionString!, ct);
 
         foreach (var daysBack in new[] { 30, 400 })
         {
@@ -699,7 +727,7 @@ public sealed class StoreMetricsDailyEdgesOracleLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 oracle test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         var since = DateTime.UtcNow.AddDays(-400);

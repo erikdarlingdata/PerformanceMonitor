@@ -226,6 +226,7 @@ public sealed class ViewerListItemNamesRenderTests
         var (names, expected) = StaTestThread.Run(() => WithTheme(() =>
         {
             var tab = new FinOpsTab();
+            ((FrameworkElement)tab.FindName("FinOpsSummaryContent")!).Visibility = Visibility.Visible; // collapsed until a read answers
             var list = (ItemsControl)tab.FindName("FinOpsDbSizeChart")!;
             var rows = new List<DatabaseSizeSummaryRow>
             {
@@ -317,7 +318,7 @@ public sealed class ViewerListItemNamesRenderTests
                 },
             };
             LayOut(cards, 500, 200);
-            return NamesOf((ItemsControl)cards.Content);
+            return NamesOf(((Panel)cards.Content).Children.OfType<ItemsControl>().Single());
         });
 
         AssertReads(new[] { "Sales, 30%", "Archive, 10%" }, names);

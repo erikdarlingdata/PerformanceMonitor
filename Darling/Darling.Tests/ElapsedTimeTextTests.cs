@@ -30,4 +30,16 @@ public sealed class ElapsedTimeTextTests
     {
         Assert.Equal(shown, ElapsedTimeText.WithoutZeroDays(stored));
     }
+
+    /// <summary>#13855: a day count has its unit, and the counter's largest value says the request has run longer.</summary>
+    [Theory]
+    [InlineData("00 00:05:12.345", "00:05:12.345")]
+    [InlineData("01  02:03:04.005", "1 d 02:03:04")]
+    [InlineData("24  20:31:23.646", "24 d 20:31:23")]
+    [InlineData("24  20:31:23.647", "over 24 d 20:31:23")]
+    [InlineData(null, "")]
+    public void TheCellsText_GivesDaysTheirUnit_AndSaysOverAtTheLargestCount(string? stored, string shown)
+    {
+        Assert.Equal(shown, ElapsedTimeText.Shown(stored));
+    }
 }

@@ -37,34 +37,52 @@ function growthSort(row) {
 
 export const COLUMNS = [
   { key: "database_name", label: "Database", name: true },
-  { key: "file_name", label: "File", name: true },
-  { key: "file_type", label: "Type" },
-  { key: "total_size_mb", label: "Total", format: "mbfit" },
-  { key: "used_size_mb", label: "Used", format: "mbfit" },
-  { key: "free_space_mb", label: "Free", format: "mbfit" },
+  { key: "file_name", label: "File Name", name: true },
+  { key: "file_type", label: "File Type" },
+  { key: "total_size_mb", label: "Total Size", format: "mbfit" },
+  { key: "used_size_mb", label: "Used Size", format: "mbfit" },
+  { key: "free_space_mb", label: "Free Space", format: "mbfit" },
   { key: "used_pct", label: "Used %", format: "num1" },
   {
     key: "max_size_mb",
-    label: "Max size",
+    label: "Max Size",
     align: "right",
     sortValue: (row) => (row.max_size_mb === -1 ? Infinity : row.max_size_mb),
     render: (row) => el("span", { text: row.max_size_mb === -1 ? "Unlimited" : row.max_size_mb == null ? "—" : maxSizeText(row.max_size_mb) }),
   },
   {
     key: "auto_growth_mb",
-    label: "Auto growth",
+    label: "Auto Growth",
     align: "right",
     sortValue: growthSort,
     render: (row) => el("span", { text: growthText(row) }),
   },
-  { key: "recovery_model", label: "Recovery model" },
-  { key: "vlf_count", label: "VLF count", format: "int" },
+  { key: "recovery_model", label: "Recovery Model" },
+  { key: "vlf_count", label: "VLF Count", format: "int" },
   { key: "volume_mount_point", label: "Volume" },
-  { key: "volume_total_mb", label: "Volume total", format: "mbfit" },
-  { key: "volume_free_mb", label: "Volume free", format: "mbfit" },
-  { key: "monthly_cost_usd", label: "Monthly cost ($)", format: "num2", hideWhenEmpty: true },
+  { key: "volume_total_mb", label: "Volume Total", format: "mbfit" },
+  { key: "volume_free_mb", label: "Volume Free", format: "mbfit" },
+  { key: "monthly_cost_usd", label: "Monthly Cost ($)", format: "num2", hideWhenEmpty: true },
   { key: "size_note", label: "Note", wrap: true, hideWhenEmpty: true },
 ];
+
+/* The fixed drives with no database files (#13309). SQL Server reports their free space only, so there is no size and no percent. */
+export const DRIVE_COLUMNS = [
+  { key: "drive_path", label: "Drive", name: true },
+  { key: "free_mb", label: "Free Space", format: "mbfit" },
+  { key: "total_mb", label: "Total Size", align: "right", render: () => el("span", { text: "Not reported" }) },
+];
+
+function drivesSection(data) {
+  const drives = Array.isArray(data.fixed_drives) ? data.fixed_drives : [];
+  if (!drives.length) return typeof data.fixed_drives_note === "string" ? [noticeStrip(data.fixed_drives_note)] : [];
+  const at = data.fixed_drives_captured_at;
+  return [
+    el("h3", { text: "Other Fixed Drives" }),
+    captionStrip("No files of online databases on " + (drives.length === 1 ? "this drive" : "these drives") + "." + (at ? " Captured " + relTime(at) + " (" + localTime(at) + ")." : "")),
+    VIZ.table({ drives }, { rowsKey: "drives", columns: DRIVE_COLUMNS }),
+  ];
+}
 
 /* The most files the view lists; the grid shows every file, so the tab asks for the ceiling. */
 const MAX_FILES = 500;
@@ -88,7 +106,8 @@ export const tab = {
         if (typeof data.note === "string" && data.note.trim()) notes.push(noticeStrip(data.note));
         mount(body, [
           ...notes,
-          VIZ.table({ files }, { rowsKey: "files", columns: COLUMNS, emptyText: "No database files were reported for this server." }),
+          VIZ.table({ files }, { rowsKey: "files", columns: COLUMNS, emptyText: "No database size data collected yet." }),
+          ...drivesSection(data),
         ]);
       } catch (e) {
         if (e?.name !== "AbortError") mount(body, errorStrip(String(e)));

@@ -45,6 +45,7 @@ public sealed class ChangeWatchLiveTests
 
     private static DateTime Minute(DateTime t) => new(t.Year, t.Month, t.Day, t.Hour, t.Minute, 0, DateTimeKind.Utc);
 
+    /// <summary>Runs <paramref name="body"/> on a scratch database of its own.</summary>
     internal static async Task RunAsync(bool agentRoute, Func<Harness, CancellationToken, Task> body)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -52,10 +53,21 @@ public sealed class ChangeWatchLiveTests
 
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
-        var storeString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+        await using (var migrate = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await migrate.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(migrate, ct);
+        }
+
+        await RunOnAsync(scratch.ConnectionString, agentRoute, body, ct);
+    }
+
+    /// <summary>Runs <paramref name="body"/> on a migrated store the caller owns.</summary>
+    internal static async Task RunOnAsync(string connectionString, bool agentRoute, Func<Harness, CancellationToken, Task> body, CancellationToken ct)
+    {
+        var storeString = new NpgsqlConnectionStringBuilder(connectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
         await using var connection = new NpgsqlConnection(storeString);
         await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
 
         await using var source = NpgsqlDataSource.Create(storeString);
         await using var investigationSource = NpgsqlDataSource.Create(InvestigationDispatcher.WithLockTimeout(storeString));

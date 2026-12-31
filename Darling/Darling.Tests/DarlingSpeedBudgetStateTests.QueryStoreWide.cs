@@ -25,8 +25,7 @@ public sealed partial class DarlingSpeedBudgetStateTests
     private readonly QueryStoreSeedFixture _seedFixture = seedFixture;
 
     /// <summary>
-    /// #11715: the three tests below read one store, so the class seeds it once (the seed takes over 200 s at scale 0.01, so three seeds cost over ten
-    /// minutes of the nightly's PostgreSQL shard). The three call <c>SeedAsync</c> with the same arguments (now, scale 0.01, a fresh
+    /// #11715: the three tests below read one store, so the class seeds it once, and only with the tables and servers they read (#13088). The three call <c>SeedAsync</c> with the same arguments (now, scale 0.01, a fresh
     /// <see cref="DarlingSpeedBudgetState"/>) and only read the result, so nothing a test does changes what another sees. The seed is made on the first test
     /// that asks, not at class start, so a run of only the ScratchPostgres test above never pays for it. The seed's FinishAsync turns the cluster's job
     /// execution logging on, so the fixture reads the prior value before the seed and puts it back as soon as the seed is done, as each test did itself.
@@ -53,7 +52,12 @@ public sealed partial class DarlingSpeedBudgetStateTests
             var priorLogging = await PriorLoggingAsync(connectionString, CancellationToken.None);
             try
             {
-                _seeded = await DarlingSpeedBudgetStore.SeedAsync(connectionString, DateTime.UtcNow, 0.01, State, CancellationToken.None);
+                var subset = new DarlingSeedSubset
+                {
+                    Tables = [.. TimescaleSupport.RolledRawTables, "query_store_health"],
+                    ServerNames = ["SeedBusy01", "SeedQuiet01"],
+                };
+                _seeded = await DarlingSpeedBudgetStore.SeedAsync(connectionString, DateTime.UtcNow, 0.01, State, CancellationToken.None, subset);
             }
             finally
             {

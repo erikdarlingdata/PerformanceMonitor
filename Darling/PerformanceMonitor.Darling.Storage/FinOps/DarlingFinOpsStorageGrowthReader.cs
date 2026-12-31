@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,15 +18,24 @@ using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
-/// <summary>One database's size now against 7 and 30 days ago. The past sizes, growth, daily rate and percent are
-/// null when the database has no past snapshot to compare with, never 0.</summary>
+/// <summary>One database's size at the server's newest snapshot against 7 and 30 days before it. The past sizes, growth, daily rate and percent are
+/// null when the database has no past snapshot to compare with, never 0. The rate is over the 30-day baseline, or the 7-day one
+/// without it (<see cref="SnapshotGrowthRate"/>).</summary>
 public sealed record StorageGrowthDto(
     string DatabaseName, decimal CurrentSizeMb, decimal? Size7dAgoMb, decimal? Size30dAgoMb, decimal? Growth7dMb,
-    decimal? Growth30dMb, decimal? DailyGrowthRateMb, decimal? GrowthPct30d, bool HasSiblingRow, bool HasLogServiceFile);
+    decimal? Growth30dMb, decimal? DailyGrowthRateMb, decimal? GrowthPct30d, bool HasSiblingRow, bool HasLogServiceFile)
+{
+    /// <summary>The newest snapshot of the server, naive UTC: every row's current size is from it.</summary>
+    public DateTime? SnapshotTime { get; init; }
+
+    /// <summary>True when that snapshot is older than the collection should leave it (<see cref="DarlingFinOpsStorageGrowthReader.SnapshotIsOldSql"/>).</summary>
+    public bool SnapshotIsOld { get; init; }
+}
 
 /// <summary>One table in the ranked object-growth summary. The growth figures are null when the database has only one
 /// snapshot in the window, so there is nothing to compare with. A table missing from the earliest snapshot was created
-/// since, and counts its whole current size as growth (its percent stays null, because it grew from nothing).</summary>
+/// since, and counts its whole current size as growth (its percent stays null, because it grew from nothing). The daily rate
+/// is over the time between the two snapshots (<see cref="SnapshotGrowthRate"/>).</summary>
 public sealed record ObjectSizeGrowthDto(
     string SchemaName, string TableName, decimal CurrentReservedMb, decimal CurrentUsedMb, long TotalRows, int IndexCount,
     decimal? Growth30dMb, decimal? DailyGrowthRateMb, decimal? GrowthPct30d);
@@ -76,11 +86,11 @@ public static class DarlingFinOpsStorageGrowthReader
         return unbounded is DateTime unboundedStamp ? unboundedStamp : null;
     }
 
-    /// <summary>The words for a blank baseline cell (shown as n/a): no snapshot within a day of <paramref name="days"/> days ago. Null when there is a baseline.</summary>
+    /// <summary>The words for a blank baseline cell (shown as n/a): no snapshot within a day of <paramref name="days"/> days before the newest one. Null when there is a baseline.</summary>
     public static string? NoBaselineNote(int days, decimal? baselineSizeMb) =>
-        baselineSizeMb == null ? $"No sample from {days} days ago" : null;
+        baselineSizeMb == null ? $"No sample from {days} days before the newest" : null;
 
-    /// <summary>The note for a database row's blank baselines: "No sample from 7 days ago", "No sample from 30 days ago", both joined by a semicolon, or null when both exist.</summary>
+    /// <summary>The note for a database row's blank baselines: "No sample from 7 days before the newest", "No sample from 30 days before the newest", both joined by a semicolon, or null when both exist.</summary>
     public static string? BaselineNote(decimal? size7dAgoMb, decimal? size30dAgoMb)
     {
         var parts = new[] { NoBaselineNote(7, size7dAgoMb), NoBaselineNote(30, size30dAgoMb) }.Where(n => n != null);
@@ -88,15 +98,15 @@ public static class DarlingFinOpsStorageGrowthReader
         return joined.Length == 0 ? null : joined;
     }
 
-    /// <summary>How far from its mark (7 or 30 days ago) a baseline snapshot may be: one day either side. Beyond that the baseline
-    /// is not "N days ago" and the grid says there is no sample from that long ago. The table-size read judges its baselines by
-    /// the same day (<see cref="GrowthBaselineReach"/>), so a database's "7 days ago" and a table's are one span.</summary>
+    /// <summary>How far from its mark (7 or 30 days before the newest snapshot) a baseline snapshot may be: one day either side. Beyond that (and
+    /// an hour of run drift) the grid says there is no sample from that many days before the newest. The table-size read judges its baselines by
+    /// the same day (<see cref="GrowthBaselineReach"/>), so a database's 7 days and a table's are one span.</summary>
     public static readonly TimeSpan BaselineTolerance = GrowthBaselineReach.Tolerance;
 
     /// <summary>
-    /// The snapshot NEAREST <paramref name="mark"/> (7 or 30 days before now), only when it is within <see cref="BaselineTolerance"/>
+    /// The snapshot NEAREST <paramref name="mark"/> (7 or 30 days before the latest snapshot), only when it is within <see cref="GrowthBaselineReach.SearchTolerance"/>
     /// of the mark and strictly older than <paramref name="latestSnapshot"/>, otherwise null, so Growth % is never measured against a sample far from the mark.
-    /// With no snapshot near the mark the grid shows n/a with "No sample from N days ago".
+    /// With no snapshot near the mark the grid shows n/a with "No sample from N days before the newest".
     /// </summary>
     public static async Task<DateTime?> GetDatabaseSizeSnapshotNearestAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime mark, DateTime latestSnapshot, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -106,7 +116,7 @@ public static class DarlingFinOpsStorageGrowthReader
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(mark, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(latestSnapshot, DateTimeKind.Unspecified) });
-        command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = BaselineTolerance.TotalSeconds });
+        command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = GrowthBaselineReach.SearchTolerance.TotalSeconds });
         return await command.ExecuteScalarAsync(cancellationToken) is DateTime nearest ? nearest : null;
     }
 
@@ -198,9 +208,9 @@ WHERE server_id = $1";
 
 
     /// <summary>Per-database storage growth vs 7d/30d ago (Storage Growth parent grid). #4245: the three snapshot times are resolved
-    /// first (<see cref="GetLatestDatabaseSizeSnapshotAsync"/>, <see cref="GetDatabaseSizeSnapshotAtOrBeforeAsync"/>) and bound as
-    /// literal <c>collection_time</c> values, so no chunk scan is bound-free. A cutoff with no snapshot binds NULL: "no prior snapshot".
-    /// $1 server_id, $2 latest collection_time, $3 at or before 7d ago, $4 at or before 30d ago (either may be null).
+    /// first (<see cref="GetLatestDatabaseSizeSnapshotAsync"/>, <see cref="GetDatabaseSizeSnapshotNearestAsync"/>) and bound as
+    /// literal <c>collection_time</c> values, so no chunk scan is bound-free. A mark with no snapshot binds NULL: "no prior snapshot".
+    /// $1 server_id, $2 latest collection_time, $3 the 7-day baseline, $4 the 30-day baseline (either may be null).
     /// <para>A file with no size in the latest snapshot is left out of all three sums (<c>NOT EXISTS</c> against
     /// <c>log_service_files</c>, which binds the same <c>$2</c>). That is the log of an Azure SQL Database Hyperscale database
     /// (<see cref="HyperscaleLogSize"/>), whose older rows can hold a bogus size. A file gone from the latest snapshot still counts on
@@ -285,13 +295,6 @@ SELECT
     l.current_size_mb - p7.size_mb AS growth_7d_mb,
     l.current_size_mb - p30.size_mb AS growth_30d_mb,
     CASE
-        WHEN p30.size_mb IS NOT NULL
-        THEN (l.current_size_mb - p30.size_mb) / NULLIF(EXTRACT(EPOCH FROM ($2::timestamp - $4::timestamp)) / 86400.0, 0)
-        WHEN p7.size_mb IS NOT NULL
-        THEN (l.current_size_mb - p7.size_mb) / NULLIF(EXTRACT(EPOCH FROM ($2::timestamp - $3::timestamp)) / 86400.0, 0)
-        ELSE NULL
-    END AS daily_growth_rate_mb,
-    CASE
         WHEN p30.size_mb IS NOT NULL AND p30.size_mb > 0
         THEN (l.current_size_mb - p30.size_mb) * 100.0 / p30.size_mb
         ELSE NULL
@@ -301,13 +304,33 @@ SELECT
 FROM latest l
 LEFT JOIN past_7d p7 ON p7.database_name = l.database_name
 LEFT JOIN past_30d p30 ON p30.database_name = l.database_name
-ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.database_name";
+ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_size_mb DESC NULLS LAST, l.database_name";
+
+    /// <summary>Whether a <c>database_size_stats</c> snapshot is older than the server's collection should leave it (#13906).
+    /// $1 server_id, $2 the snapshot, $3 now, both naive UTC.</summary>
+    public static readonly string SnapshotIsOldSql =
+        "SELECT $2::timestamp < " + CollectorFreshnessSql.Cutoff(
+            "database_size_stats", SizeSnapshotAge.IntervalMultiplier, "$1", "$3::timestamp", SizeSnapshotAge.FloorMinutes.ToString(CultureInfo.InvariantCulture));
+
+    private static async Task<bool> SnapshotIsOldAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime snapshot, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        /* The bound is never shorter than the floor, so a snapshot inside it needs no schedule read. */
+        if (now - snapshot <= TimeSpan.FromMinutes(SizeSnapshotAge.FloorMinutes)) return false;
+
+        await using var command = dataSource.CreateCommand(SnapshotIsOldSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(snapshot, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
 
     public static async Task<List<StorageGrowthDto>> GetStorageGrowthAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime nowUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         var items = new List<StorageGrowthDto>();
-        var now = nowUtc;
 
         var latestSnapshot = await GetLatestDatabaseSizeSnapshotAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
         if (latestSnapshot is null)
@@ -315,11 +338,13 @@ ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.database
             return items;
         }
 
-        /* Each baseline is the snapshot nearest its mark and within a day of it, and strictly older than the latest one (the probe
-           bounds it): comparing the latest snapshot with itself would read as growth 0 over zero days. With none that near, the
-           baseline is null (n/a, "No sample from N days ago"). */
-        var past7Snapshot = await GetDatabaseSizeSnapshotNearestAsync(dataSource, serverId, now.AddDays(-7), latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
-        var past30Snapshot = await GetDatabaseSizeSnapshotNearestAsync(dataSource, serverId, now.AddDays(-30), latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
+        /* The marks count back from the latest snapshot, not from now, so growth spans 7 or 30 days however old that snapshot is
+           (#13890). Each baseline is the snapshot nearest its mark and within a day of it. With none that near it is null (n/a, "No
+           sample from N days before the newest"). */
+        var past7Snapshot = await GetDatabaseSizeSnapshotNearestAsync(dataSource, serverId, latestSnapshot.Value.AddDays(-GrowthBaselineReach.ShortWindowDays), latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
+        var past30Snapshot = await GetDatabaseSizeSnapshotNearestAsync(dataSource, serverId, latestSnapshot.Value.AddDays(-GrowthBaselineReach.LongWindowDays), latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
+
+        var snapshotIsOld = await SnapshotIsOldAsync(dataSource, serverId, latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
 
         await using var command = dataSource.CreateCommand(StorageGrowthSql);
         command.CommandTimeout = commandTimeoutSeconds;
@@ -331,24 +356,31 @@ ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.database
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
+            decimal? growth7d = reader.IsDBNull(4) ? null : Convert.ToDecimal(reader.GetValue(4));
+            decimal? growth30d = reader.IsDBNull(5) ? null : Convert.ToDecimal(reader.GetValue(5));
             items.Add(new StorageGrowthDto(
                 DatabaseName: reader.IsDBNull(0) ? "" : reader.GetString(0),
                 CurrentSizeMb: reader.IsDBNull(1) ? 0m : Convert.ToDecimal(reader.GetValue(1)),
                 Size7dAgoMb: reader.IsDBNull(2) ? null : Convert.ToDecimal(reader.GetValue(2)),
                 Size30dAgoMb: reader.IsDBNull(3) ? null : Convert.ToDecimal(reader.GetValue(3)),
-                Growth7dMb: reader.IsDBNull(4) ? null : Convert.ToDecimal(reader.GetValue(4)),
-                Growth30dMb: reader.IsDBNull(5) ? null : Convert.ToDecimal(reader.GetValue(5)),
-                DailyGrowthRateMb: reader.IsDBNull(6) ? null : Convert.ToDecimal(reader.GetValue(6)),
-                GrowthPct30d: reader.IsDBNull(7) ? null : Convert.ToDecimal(reader.GetValue(7)),
-                HasSiblingRow: !reader.IsDBNull(8) && reader.GetBoolean(8),
-                HasLogServiceFile: !reader.IsDBNull(9) && reader.GetBoolean(9)));
+                Growth7dMb: growth7d,
+                Growth30dMb: growth30d,
+                DailyGrowthRateMb: growth30d is not null && past30Snapshot is DateTime from30d ? SnapshotGrowthRate.PerDay(growth30d, from30d, latestSnapshot.Value)
+                    : past7Snapshot is DateTime from7d ? SnapshotGrowthRate.PerDay(growth7d, from7d, latestSnapshot.Value) : null,
+                GrowthPct30d: reader.IsDBNull(6) ? null : Convert.ToDecimal(reader.GetValue(6)),
+                HasSiblingRow: !reader.IsDBNull(7) && reader.GetBoolean(7),
+                HasLogServiceFile: !reader.IsDBNull(8) && reader.GetBoolean(8))
+            {
+                SnapshotTime = latestSnapshot.Value,
+                SnapshotIsOld = snapshotIsOld,
+            });
         }
         return items;
     }
 
     /// <summary>
-    /// The latest and earliest collection_time in the window for a server and database, computed once (#4227) and passed as exact instants to both
-    /// <see cref="ObjectGrowthSummarySql"/> and <see cref="ObjectGrowthSeriesSql"/>. $1 server_id, $2 database, $3 window start.
+    /// The latest and earliest collection_time in the window for a server and database, computed once (#4227) and passed as exact instants to the
+    /// reads below. The earliest is the growth's start only when <see cref="ObjectGrowthBaselineSql"/> finds none. $1 server_id, $2 database, $3 window start.
     /// NULL/NULL when nothing in v_index_object_stats matches, and the caller short-circuits to empty.
     /// </summary>
     public const string ObjectGrowthBoundsSql = @"
@@ -356,7 +388,19 @@ SELECT MAX(collection_time) AS latest_time, MIN(collection_time) AS earliest_tim
 FROM v_index_object_stats
 WHERE server_id = $1 AND database_name = $2 AND collection_time >= $3";
 
-    /// <summary>Ranked top-N object growth summary for the object drill (#1138 §3A). $1 server_id, $2 database, $3 latest instant, $4 earliest instant, $5 topN — the two instants come from <see cref="ObjectGrowthBoundsSql"/>.</summary>
+    /// <summary>
+    /// The database's snapshot nearest the window's mark, the later one on a tie: the rule of <see cref="DarlingTableSizeGrowthReader.Sql"/>.
+    /// $1 server_id, $2 database, $3 the mark, $4 and $5 the ends of the search, $6 the latest instant. The ends are bound as values so the
+    /// planner leaves out every other chunk.
+    /// </summary>
+    public const string ObjectGrowthBaselineSql = @"
+SELECT collection_time
+FROM v_index_object_stats
+WHERE server_id = $1 AND database_name = $2 AND collection_time >= $4 AND collection_time <= $5 AND collection_time < $6
+ORDER BY GREATEST(collection_time - $3, $3 - collection_time), collection_time DESC
+LIMIT 1";
+
+    /// <summary>Ranked top-N object growth summary for the object drill (#1138 §3A). $1 server_id, $2 database, $3 latest instant, $4 baseline instant, $5 topN. The baseline comes from <see cref="ObjectGrowthBaselineSql"/>, else <see cref="ObjectGrowthBoundsSql"/>. Every row's object_count is the number of tables ranked, before the LIMIT (#13954).</summary>
     public const string ObjectGrowthSummarySql = @"
 WITH latest AS (
     SELECT schema_name, table_name,
@@ -381,13 +425,14 @@ SELECT
     l.cur_used_mb,
     l.cur_rows,
     l.index_count,
-    l.cur_reserved_mb - COALESCE(e.e_reserved_mb, 0) AS growth_mb
+    l.cur_reserved_mb - COALESCE(e.e_reserved_mb, 0) AS growth_mb,
+    COUNT(*) OVER () AS object_count
 FROM latest l
 LEFT JOIN earliest e ON e.schema_name = l.schema_name AND e.table_name = l.table_name
-ORDER BY growth_mb DESC NULLS LAST, l.schema_name, l.table_name
+ORDER BY growth_mb DESC NULLS LAST, l.cur_reserved_mb DESC NULLS LAST, l.schema_name, l.table_name
 LIMIT $5";
 
-    /// <summary>Daily reserved-MB series for the ranked top-N objects (heatmap). $1 server_id, $2 database, $3 window start, $4 latest instant, $5 earliest instant, $6 topN — the two instants come from <see cref="ObjectGrowthBoundsSql"/> — $7 the days' labels (date[]), $8 their starts and $9 their ends (timestamp[], naive UTC, half-open): one element per <see cref="DayBucket"/>. Each sample lands in the day whose range holds it, so a column is a day of the caller's calendar: UTC, or the selected time display's.</summary>
+    /// <summary>Daily reserved-MB series for the ranked top-N objects (heatmap). $1 server_id, $2 database, $3 window start, $4 latest instant, $5 baseline instant, $6 topN (the instants of <see cref="ObjectGrowthSummarySql"/>), $7 the days' labels (date[]), $8 their starts and $9 their ends (timestamp[], naive UTC, half-open): one element per <see cref="DayBucket"/>. Each snapshot lands in the day whose range holds it, and a day shows its last snapshot of the database, so a table missing from that one has no value that day (#13332). A column is a day of the caller's calendar: UTC, or the selected time display's.</summary>
     public const string ObjectGrowthSeriesSql = @"
 WITH latest AS (
     SELECT schema_name, table_name, SUM(reserved_mb) AS cur_reserved_mb
@@ -406,32 +451,44 @@ ranked AS (
         l.cur_reserved_mb - COALESCE(e.e_reserved_mb, 0) AS growth_mb
     FROM latest l
     LEFT JOIN earliest e ON e.schema_name = l.schema_name AND e.table_name = l.table_name
-    ORDER BY growth_mb DESC NULLS LAST, l.schema_name, l.table_name
+    ORDER BY growth_mb DESC NULLS LAST, l.cur_reserved_mb DESC NULLS LAST, l.schema_name, l.table_name
     LIMIT $6
 ),
 days AS (
     SELECT day, start_utc, end_utc
     FROM unnest($7::date[], $8::timestamp[], $9::timestamp[]) AS d(day, start_utc, end_utc)
+),
+/* One row per snapshot and ranked table, and one row (NULL names) for all other tables, which keeps every snapshot of the database visible in one pass (#13332). */
+per_snapshot AS (
+    SELECT ios.collection_time, r.schema_name, r.table_name, SUM(ios.reserved_mb) AS reserved_mb
+    FROM v_index_object_stats ios
+    LEFT JOIN ranked r ON r.schema_name = ios.schema_name AND r.table_name = ios.table_name
+    WHERE ios.server_id = $1 AND ios.database_name = $2 AND ios.collection_time >= $3
+    GROUP BY ios.collection_time, r.schema_name, r.table_name
+),
+/* A size is a stock, so a day shows its last snapshot and never a sum over snapshots. */
+per_day AS (
+    SELECT d.day, p.collection_time, p.schema_name, p.table_name, p.reserved_mb,
+        MAX(p.collection_time) OVER (PARTITION BY d.day) AS last_time
+    FROM per_snapshot p
+    JOIN days d
+      ON p.collection_time >= d.start_utc
+     AND p.collection_time < d.end_utc
 )
 SELECT
-    ios.schema_name,
-    ios.table_name,
-    d.day AS the_day,
-    SUM(ios.reserved_mb) AS reserved_mb
-FROM v_index_object_stats ios
-JOIN ranked r ON r.schema_name = ios.schema_name AND r.table_name = ios.table_name
-JOIN days d
-  ON ios.collection_time >= d.start_utc
- AND ios.collection_time < d.end_utc
-WHERE ios.server_id = $1 AND ios.database_name = $2 AND ios.collection_time >= $3
-GROUP BY ios.schema_name, ios.table_name, d.day
-ORDER BY ios.schema_name, ios.table_name, the_day";
+    schema_name,
+    table_name,
+    day AS the_day,
+    reserved_mb
+FROM per_day
+WHERE collection_time = last_time AND table_name IS NOT NULL
+ORDER BY schema_name, table_name, the_day";
 
     /// <summary>
     /// Object-growth heatmap data for one database (#1138 §3A), with samples bucketed by UTC day, the day a caller with no display (such as the MCP tools) names:
     /// the UTC days of the window, from <paramref name="windowStart"/> to <paramref name="daysBack"/> days after it.
     /// </summary>
-    public static Task<(List<ObjectSizeGrowthDto> Objects, List<FinOpsObjectDaySample> Samples)> GetObjectGrowthHeatmapDataAsync(
+    public static Task<ObjectGrowthHeatmap<ObjectSizeGrowthDto>> GetObjectGrowthHeatmapDataAsync(
         NpgsqlDataSource dataSource, int serverId, string databaseName, DateTime windowStart, int daysBack, int topN,
         int commandTimeoutSeconds, CancellationToken cancellationToken) =>
         GetObjectGrowthHeatmapDataAsync(
@@ -441,15 +498,17 @@ ORDER BY ios.schema_name, ios.table_name, the_day";
     /// <summary>
     /// Object-growth heatmap data for one database (#1138 §3A): the ranked top-N summary rows and the long-form daily reserved-MB samples (pivoted
     /// by FinOpsHeatmapBuilder). Two pooled commands, as Lite splits them for DuckDB's one-result-set-per-command limit.
-    /// <paramref name="windowStart"/> is the naive-UTC window start from <paramref name="daysBack"/>.
+    /// <paramref name="windowStart"/> is the naive-UTC window start. The growth runs from the snapshot nearest <paramref name="daysBack"/> days before
+    /// the database's newest one, which can lie before the first day, or from the earliest inside the window when none is within reach.
     /// <paramref name="days"/> are the days the samples are bucketed by (<see cref="DayBucket"/>): UTC days for a caller with no display, the selected time display's days for the Viewer.
     /// </summary>
-    public static async Task<(List<ObjectSizeGrowthDto> Objects, List<FinOpsObjectDaySample> Samples)> GetObjectGrowthHeatmapDataAsync(
+    public static async Task<ObjectGrowthHeatmap<ObjectSizeGrowthDto>> GetObjectGrowthHeatmapDataAsync(
         NpgsqlDataSource dataSource, int serverId, string databaseName, DateTime windowStart, int daysBack, IReadOnlyList<DayBucket> days, int topN,
         int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         var objects = new List<ObjectSizeGrowthDto>();
         var samples = new List<FinOpsObjectDaySample>();
+        var objectCount = 0;
 
         /* #4227: bounds computed once, then handed to both statements below as exact instants instead of
            each re-deriving them via its own `bounds` CTE. */
@@ -472,9 +531,22 @@ ORDER BY ios.schema_name, ios.table_name, the_day";
         /* No v_index_object_stats row in the window (collection hasn't started, or stopped before the window
            started) — both old statements' `collection_time = (SELECT ... FROM bounds)` matched nothing in
            that case, so this is the same empty result without issuing either statement. */
-        if (latestTime is not DateTime latest || earliestTime is not DateTime earliest)
+        if (latestTime is not DateTime latest || earliestTime is not DateTime baseline)
         {
-            return (objects, samples);
+            return new(objects, samples, null, null, objectCount);
+        }
+
+        var mark = latest.AddDays(-daysBack);
+        await using (var baselineCommand = dataSource.CreateCommand(ObjectGrowthBaselineSql))
+        {
+            baselineCommand.CommandTimeout = commandTimeoutSeconds;
+            baselineCommand.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            baselineCommand.Parameters.Add(new NpgsqlParameter<string> { TypedValue = databaseName });
+            baselineCommand.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = mark });
+            baselineCommand.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = mark - GrowthBaselineReach.SearchTolerance });
+            baselineCommand.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = mark + GrowthBaselineReach.SearchTolerance });
+            baselineCommand.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = latest });
+            if (await baselineCommand.ExecuteScalarAsync(cancellationToken) is DateTime nearest) baseline = nearest;
         }
 
         days = DarlingFinOpsUtilizationReader.DaysThrough(days, latest);
@@ -485,15 +557,16 @@ ORDER BY ios.schema_name, ios.table_name, the_day";
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = databaseName });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = latest });
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = earliest });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = baseline });
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = topN });
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
+                objectCount = Convert.ToInt32(reader.GetValue(7), CultureInfo.InvariantCulture);
                 var current = reader.IsDBNull(2) ? 0m : Convert.ToDecimal(reader.GetValue(2));
-                /* One snapshot only: null, not 0. A table missing from the earliest snapshot was created since and counts its whole size (its percent stays null: it grew from nothing); an existing table whose earliest size is NULL also counts its whole current size, because COALESCE treats it like a new table, and that is rare. */
-                decimal? growth = reader.IsDBNull(6) || latest == earliest ? null : Convert.ToDecimal(reader.GetValue(6));
+                /* One snapshot only: null, not 0. A table missing from the baseline snapshot was created since and counts its whole size (its percent stays null: it grew from nothing); an existing table whose baseline size is NULL also counts its whole current size, because COALESCE treats it like a new table, and that is rare. */
+                decimal? growth = reader.IsDBNull(6) || latest == baseline ? null : Convert.ToDecimal(reader.GetValue(6));
                 objects.Add(new ObjectSizeGrowthDto(
                     SchemaName: reader.IsDBNull(0) ? "" : reader.GetString(0),
                     TableName: reader.IsDBNull(1) ? "" : reader.GetString(1),
@@ -502,7 +575,7 @@ ORDER BY ios.schema_name, ios.table_name, the_day";
                     TotalRows: reader.IsDBNull(4) ? 0L : Convert.ToInt64(reader.GetValue(4)),
                     IndexCount: reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5)),
                     Growth30dMb: growth,
-                    DailyGrowthRateMb: growth is decimal g && daysBack > 0 ? g / daysBack : null,
+                    DailyGrowthRateMb: SnapshotGrowthRate.PerDay(growth, baseline, latest),
                     GrowthPct30d: growth is decimal g2 && current - g2 > 0 ? g2 * 100m / (current - g2) : null));
             }
         }
@@ -514,7 +587,7 @@ ORDER BY ios.schema_name, ios.table_name, the_day";
             command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = databaseName });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = windowStart });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = latest });
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = earliest });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = baseline });
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = topN });
             DarlingFinOpsUtilizationReader.AddDayBuckets(command, days);
 
@@ -525,11 +598,11 @@ ORDER BY ios.schema_name, ios.table_name, the_day";
                 var table = reader.IsDBNull(1) ? "" : reader.GetString(1);
                 var day = reader.IsDBNull(2) ? DateTime.MinValue : reader.GetDateTime(2);
                 var reservedMb = reader.IsDBNull(3) ? 0d : Convert.ToDouble(reader.GetValue(3));
-                samples.Add(new FinOpsObjectDaySample($"{schema}.{table}", day, reservedMb));
+                samples.Add(new FinOpsObjectDaySample(FinOpsHeatmapBuilder.ObjectKey(schema, table), day, reservedMb));
             }
         }
 
-        return (objects, samples);
+        return new(objects, samples, baseline == latest ? null : baseline, latest, objectCount);
     }
 
     /// <summary>Per-index size + usage for one object at its database's latest snapshot (Storage Growth index drill).

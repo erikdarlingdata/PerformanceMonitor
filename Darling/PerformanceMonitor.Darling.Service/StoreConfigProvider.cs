@@ -132,6 +132,7 @@ public sealed class StoreConfigProvider
                never stops the service row below from being seeded. */
             await SyncRemediationLoginsAsync(connection, config, cancellationToken);
             await SyncHypotheticalIndexLoginsAsync(connection, config, cancellationToken);
+            await SyncPgBouncerSettingsAsync(connection, config, cancellationToken);
 
             /* LAST — its presence marks the seed complete (the reload gate keys on config_version). */
             if (!importRecorded)
@@ -148,10 +149,10 @@ public sealed class StoreConfigProvider
     }
 
     /// <summary>One registry row as the login sync reads it: the slot, the connection the row names (the one raw-row mapping every other comparison uses) and <c>modified_at</c>, the token the write is conditional on.</summary>
-    internal sealed record StoredLoginRow(int Id, string Name, string? Username, string? Secret, DateTime ModifiedAt, ServerConnectionIdentity Identity);
+    internal sealed record StoredLoginRow(int Id, string Name, string? Username, string? Secret, DateTime ModifiedAt, ServerConnectionIdentity Identity, IReadOnlyList<string?>? Extra = null);
 
     /// <summary>One change <see cref="PlanRemediationSync"/> or <see cref="PlanHypotheticalIndexSync"/> found: the registry row to write, what it becomes, the verb for the log, and the <c>modified_at</c> the row had when it was read.</summary>
-    internal sealed record RemediationSyncChange(int ServerId, string Name, string? Username, string? Secret, string Action, DateTime ExpectedModifiedAt, ServerConnectionIdentity Identity);
+    internal sealed record RemediationSyncChange(int ServerId, string Name, string? Username, string? Secret, string Action, DateTime ExpectedModifiedAt, ServerConnectionIdentity Identity, IReadOnlyList<string?>? Extra = null);
 
     /// <summary>Why a sync pass left a file entry's login alone.</summary>
     internal enum LoginSyncSkipReason
@@ -167,6 +168,9 @@ public sealed class StoreConfigProvider
 
         /// <summary>The secret is a shape the code that connects with this login refuses.</summary>
         SecretShapeRefused,
+
+        /// <summary>The slot's own rules refuse the entry. <see cref="LoginSyncSkip.Detail"/> is the sentence.</summary>
+        SettingsRefused,
     }
 
     /// <summary>A file entry whose login a sync pass did not write, and why. <see cref="Detail"/> is the secret's shape for a refused shape and empty otherwise; it is never a value.</summary>
@@ -178,7 +182,17 @@ public sealed class StoreConfigProvider
     /// <summary>Which of a registered server's two login slots a sync pass writes, how the file's keys map onto it, and which secret shapes the code that connects with the slot accepts.</summary>
     private sealed record LoginSlot(
         string Label, string UserColumn, string SecretColumn, string UserKey, string SecretKey,
-        Func<MonitoredServer, string?> FileUser, Func<MonitoredServer, string?> FileSecret, Func<string, bool> AcceptsSecret);
+        Func<MonitoredServer, string?> FileUser, Func<MonitoredServer, string?> FileSecret, Func<string, bool> AcceptsSecret)
+    {
+        /// <summary>Further columns the same UPDATE writes, with the value the file gives each (blank is null).</summary>
+        public IReadOnlyList<(string Column, Func<MonitoredServer, string?> FileValue)> Extra { get; init; } = [];
+
+        /// <summary>The slot's own rules for an entry, given the entries listed before it: a sentence, or null.</summary>
+        public Func<MonitoredServer, IEnumerable<MonitoredServer>, string?>? Refusal { get; init; }
+
+        /// <summary>darling.json is the only place these settings are set, so an entry with none of them clears the row's.</summary>
+        public bool FileOnly { get; init; }
+    }
 
     /* The remediation connection (ResolveRemediationPassword) opens an env:/file: reference, a sealed value or a DPAPI blob; a plain
        password has no arm there, so it is not copied into the store. */
@@ -192,6 +206,20 @@ public sealed class StoreConfigProvider
         "Hypothetical-index login", "hypothetical_index_username", "hypothetical_index_encrypted_password",
         "hypotheticalIndexUsername", "hypotheticalIndexEncryptedPassword",
         s => s.HypotheticalIndexUsername, s => s.HypotheticalIndexEncryptedPassword, DarlingSecretSource.IsReference);
+
+    private static readonly LoginSlot PgBouncerSlot = new(
+        "PgBouncer settings", "pgbouncer_username", "pgbouncer_encrypted_password",
+        "pgBouncerUsername", "pgBouncerEncryptedPassword",
+        s => s.PgBouncerUsername, s => s.PgBouncerEncryptedPassword, DarlingSecretSource.IsReference)
+    {
+        Extra =
+        [
+            ("pgbouncer_addresses", s => Targets.PgBouncerSettings.Normalize(s.PgBouncer)),
+            ("pgbouncer_encrypt_mode", s => Targets.PgBouncerSettings.Normalize(s.PgBouncerEncryptMode)),
+        ],
+        Refusal = Targets.PgBouncerSettings.Validate,
+        FileOnly = true,
+    };
 
     /// <summary>
     /// #6262: on every start, a darling.json entry naming both keys of a server's remediation login sets or replaces that
@@ -212,6 +240,11 @@ public sealed class StoreConfigProvider
         NpgsqlConnection connection, DarlingConfig config, CancellationToken ct, Func<CancellationToken, Task>? afterRead = null) =>
         SyncLoginSlotAsync(connection, config, HypotheticalIndexSlot, afterRead, ct);
 
+    /// <summary>#12844: the same sync for the four PgBouncer settings, in one UPDATE. darling.json is the only place they are set, so an entry with none of them clears the row's.</summary>
+    internal Task SyncPgBouncerSettingsAsync(
+        NpgsqlConnection connection, DarlingConfig config, CancellationToken ct, Func<CancellationToken, Task>? afterRead = null) =>
+        SyncLoginSlotAsync(connection, config, PgBouncerSlot, afterRead, ct);
+
     private async Task SyncLoginSlotAsync(
         NpgsqlConnection connection, DarlingConfig config, LoginSlot slot, Func<CancellationToken, Task>? afterRead, CancellationToken ct)
     {
@@ -219,8 +252,9 @@ public sealed class StoreConfigProvider
         try
         {
             var stored = new List<StoredLoginRow>();
+            var extraColumns = string.Concat(slot.Extra.Select(e => ", " + e.Column));
             using (var read = new NpgsqlCommand(
-                $"SELECT server_id, name, {slot.UserColumn}, {slot.SecretColumn}, modified_at, {ServerConnectionIdentity.StoredColumns} "
+                $"SELECT server_id, name, {slot.UserColumn}, {slot.SecretColumn}, modified_at, {ServerConnectionIdentity.StoredColumns}{extraColumns} "
                 + "FROM config_monitored_servers",
                 connection) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds })
             await using (var reader = await read.ExecuteReaderAsync(ct))
@@ -237,7 +271,8 @@ public sealed class StoreConfigProvider
                             !reader.IsDBNull(9) && reader.GetBoolean(9), reader.IsDBNull(10) ? null : reader.GetString(10),
                             reader.IsDBNull(11) ? null : reader.GetString(11), reader.IsDBNull(12) ? null : reader.GetString(12),
                             !reader.IsDBNull(13) && reader.GetBoolean(13), !reader.IsDBNull(14) && reader.GetBoolean(14),
-                            reader.IsDBNull(15) ? null : reader.GetString(15))));
+                            reader.IsDBNull(15) ? null : reader.GetString(15)),
+                        Enumerable.Range(16, slot.Extra.Count).Select(o => reader.IsDBNull(o) ? null : reader.GetString(o)).ToArray()));
                 }
             }
 
@@ -268,8 +303,9 @@ public sealed class StoreConfigProvider
                    waits on the row lock, PostgreSQL re-checks the WHERE against the new row version. With the connection columns in
                    the WHERE a moved row matches nothing, and the next start plans again. Each column is compared the way
                    ServerConnectionIdentity.FromStoredColumns maps it (NULL becomes the empty text, 0 or false). */
+                var extraSets = string.Concat(slot.Extra.Select((e, i) => $"{e.Column} = ${16 + i}, "));
                 using var write = new NpgsqlCommand(
-                    $"UPDATE config_monitored_servers SET {slot.UserColumn} = $2, {slot.SecretColumn} = $3, modified_at = $4 "
+                    $"UPDATE config_monitored_servers SET {slot.UserColumn} = $2, {slot.SecretColumn} = $3, {extraSets}modified_at = $4 "
                     + "WHERE server_id = $1 AND modified_at = $5 "
                     + "AND COALESCE(host, '') = $6 AND COALESCE(port, 0) = $7 AND COALESCE(engine, '') = $8 "
                     + "AND COALESCE(database, '') = $9 AND COALESCE(read_only_intent, false) = $10 AND COALESCE(auth, '') = $11 "
@@ -292,6 +328,11 @@ public sealed class StoreConfigProvider
                 write.Parameters.AddWithValue(read.EncryptMode ?? "");
                 write.Parameters.AddWithValue(read.TrustServerCertificate);
                 write.Parameters.AddWithValue(read.MultiSubnetFailover);
+                foreach (var value in change.Extra ?? [])
+                {
+                    AddNullableText(write, value);
+                }
+
                 if (await write.ExecuteNonQueryAsync(ct) > 0)
                 {
                     _logger?.LogInformation(
@@ -331,6 +372,9 @@ public sealed class StoreConfigProvider
                     "{Slot} for server '{Server}' not applied: the registered server connects differently from its darling.json entry. Update the entry.",
                     slot.Label, skip.Name);
                 break;
+            case LoginSyncSkipReason.SettingsRefused:
+                _logger?.LogWarning("{Slot} for server '{Server}' not applied: {Reason}", slot.Label, skip.Name, skip.Detail);
+                break;
             default:
                 _logger?.LogWarning(
                     "{Slot} for server '{Server}' not applied: the secret is a {Shape}, which the login's connection refuses. Use an env:NAME or file:/path reference.",
@@ -366,6 +410,10 @@ public sealed class StoreConfigProvider
     internal static LoginSyncPlan PlanHypotheticalIndexSync(IEnumerable<MonitoredServer>? fileServers, IReadOnlyList<StoredLoginRow> stored) =>
         PlanLoginSync(fileServers, stored, HypotheticalIndexSlot);
 
+    /// <summary>The pure half of <see cref="SyncPgBouncerSettingsAsync"/>.</summary>
+    internal static LoginSyncPlan PlanPgBouncerSync(IEnumerable<MonitoredServer>? fileServers, IReadOnlyList<StoredLoginRow> stored) =>
+        PlanLoginSync(fileServers, stored, PgBouncerSlot);
+
     /// <summary>
     /// Pairs file entries with registered servers one to one. An entry takes the row with its server id, else a name match
     /// among unclaimed rows. A row claimed by two entries, or a name matching several rows, pairs nobody. A paired entry is
@@ -384,8 +432,20 @@ public sealed class StoreConfigProvider
             var entry = file[i];
             var user = string.IsNullOrWhiteSpace(slot.FileUser(entry)) ? null : slot.FileUser(entry);
             var secret = string.IsNullOrWhiteSpace(slot.FileSecret(entry)) ? null : slot.FileSecret(entry);
-            if (user is null && secret is null)
+            var extra = slot.Extra.Select(e => e.FileValue(entry)).ToArray();
+            if (user is null && secret is null && extra.All(v => v is null))
             {
+                if (slot.FileOnly && pairs[i] is { Ambiguous: false, Row: { } held } && HoldsAny(held))
+                {
+                    changes.Add(new RemediationSyncChange(held.Id, held.Name ?? string.Empty, null, null, "cleared", held.ModifiedAt, held.Identity, extra));
+                }
+
+                continue;
+            }
+
+            if (slot.Refusal?.Invoke(entry, file.Take(i)) is { } refused)
+            {
+                skips.Add(new LoginSyncSkip(entry.DisplayName, LoginSyncSkipReason.SettingsRefused, refused));
                 continue;
             }
 
@@ -421,16 +481,21 @@ public sealed class StoreConfigProvider
 
             var heldUser = string.IsNullOrWhiteSpace(row.Username) ? null : row.Username;
             var heldSecret = string.IsNullOrWhiteSpace(row.Secret) ? null : row.Secret;
-            if (string.Equals(user, heldUser, StringComparison.Ordinal) && string.Equals(secret, heldSecret, StringComparison.Ordinal))
+            var heldExtra = slot.Extra.Select((_, x) => row.Extra is { } held && !string.IsNullOrWhiteSpace(held[x]) ? held[x] : null).ToArray();
+            if (string.Equals(user, heldUser, StringComparison.Ordinal) && string.Equals(secret, heldSecret, StringComparison.Ordinal)
+                && extra.SequenceEqual(heldExtra, StringComparer.Ordinal))
             {
                 continue;
             }
 
-            var action = heldUser is null && heldSecret is null ? "set" : "changed";
-            changes.Add(new RemediationSyncChange(row.Id, row.Name ?? string.Empty, user, secret, action, row.ModifiedAt, row.Identity));
+            var action = heldUser is null && heldSecret is null && heldExtra.All(v => v is null) ? "set" : "changed";
+            changes.Add(new RemediationSyncChange(row.Id, row.Name ?? string.Empty, user, secret, action, row.ModifiedAt, row.Identity, extra));
         }
 
         return new LoginSyncPlan(changes, skips);
+
+        static bool HoldsAny(StoredLoginRow row) =>
+            !string.IsNullOrWhiteSpace(row.Username) || !string.IsNullOrWhiteSpace(row.Secret) || row.Extra?.Any(v => !string.IsNullOrWhiteSpace(v)) == true;
     }
 
     /// <summary>One entry per file entry, in order: the row it pairs with (id first, then name among rows no entry claimed by id), or whether it is ambiguous.</summary>
@@ -882,7 +947,8 @@ public sealed class StoreConfigProvider
         using var command = new NpgsqlCommand(@"
 SELECT server_id, name, host, database, auth, username, encrypt_mode, trust_server_certificate,
        read_only_intent, multi_subnet_failover, excluded_databases, monthly_cost_usd,
-       alert_delivery_mode_override, engine, port, is_enabled, aws_role_arn, query_store_replica, xe_session_databases, azure_resource_id
+       alert_delivery_mode_override, engine, port, is_enabled, aws_role_arn, query_store_replica, xe_session_databases, azure_resource_id,
+       patroni_urls, google_resource_name
 FROM config_monitored_servers", connection) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds };
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -915,6 +981,10 @@ FROM config_monitored_servers", connection) { CommandTimeout = ServiceCommandDea
                     XeSessionDatabases = ReadTextArray(reader, 18),
                     /* V390 (#12299): compared, so a darling.json id that differs from the store's is reported. */
                     AzureResourceId = reader.IsDBNull(19) ? null : reader.GetString(19),
+                    /* V409 (#12875): compared, so darling.json addresses that differ from the store's are reported. */
+                    PatroniUrls = reader.IsDBNull(20) ? null : reader.GetString(20),
+                    /* V413 (#13213): compared, so a darling.json name that differs from the store's is reported. */
+                    GoogleResourceName = reader.IsDBNull(21) ? null : reader.GetString(21),
                 },
                 /* NOT NULL DEFAULT TRUE in the table, so the guard is for a store mid-migration; an unknown
                    enablement reads as ENABLED, which is the direction that keeps the drift visible. */
@@ -1160,6 +1230,23 @@ FROM config_monitored_servers", connection) { CommandTimeout = ServiceCommandDea
                 "azureResourceId",
                 NoneIfBlank(Trimmed(AzureResourceSettings.Normalize(file.AzureResourceId))),
                 NoneIfBlank(Trimmed(AzureResourceSettings.Normalize(store.AzureResourceId))),
+                StringComparison.OrdinalIgnoreCase,
+                false);
+
+            /* V413 (#13213): the Google resource name of a Cloud SQL or AlloyDB server. Its characters are lower case only. */
+            AddDrift(
+                drift,
+                "googleResourceName",
+                NoneIfBlank(Trimmed(GoogleResourceSettings.Normalize(file.GoogleResourceName))),
+                NoneIfBlank(Trimmed(GoogleResourceSettings.Normalize(store.GoogleResourceName))),
+                StringComparison.Ordinal,
+                false);
+
+            AddDrift(
+                drift,
+                "patroniUrls",
+                NoneIfBlank(Trimmed(PatroniUrlsSetting.Normalize(file.PatroniUrls))),
+                NoneIfBlank(Trimmed(PatroniUrlsSetting.Normalize(store.PatroniUrls))),
                 StringComparison.OrdinalIgnoreCase,
                 false);
         }
@@ -1470,11 +1557,12 @@ INSERT INTO config_alert_settings (
     severe_error_enabled,
     wait_pileup_enabled, wait_pileup_warning_requests, wait_pileup_critical_requests, wait_pileup_window_minutes,
     long_running_job_max_minutes,
-    report_failure_enabled, report_failure_lookback_minutes)
+    report_failure_enabled, report_failure_lookback_minutes,
+    agent_alert_fired_enabled)
 VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
         $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42,
         $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63,
-        $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76, $77, $78, $79, $80, $81, $82, $83, $84, $85, $86, $87, $88, $89, $90, $91, $92, $93, $94, $95, $96, $97, $98, $99, $100, $101, $102, $103, $104, $105, $106, $107, $108, $109, $110, $111, $112, $113, $114, $115)
+        $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76, $77, $78, $79, $80, $81, $82, $83, $84, $85, $86, $87, $88, $89, $90, $91, $92, $93, $94, $95, $96, $97, $98, $99, $100, $101, $102, $103, $104, $105, $106, $107, $108, $109, $110, $111, $112, $113, $114, $115, $116)
 ON CONFLICT (id) DO NOTHING", connection) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds };
         command.Parameters.AddWithValue(a.Enabled);
         command.Parameters.AddWithValue(a.CpuEnabled);
@@ -1642,6 +1730,8 @@ ON CONFLICT (id) DO NOTHING", connection) { CommandTimeout = ServiceCommandDeadl
         /* #1119 (V363), bound last in the order the columns were appended. The switch seeds FALSE (darling.json's default): the alert ships off. */
         command.Parameters.AddWithValue(a.ReportFailureEnabled);
         command.Parameters.AddWithValue(a.ReportFailureLookbackMinutes);
+        /* #14043 (V422), bound last. */
+        command.Parameters.AddWithValue(a.AgentAlertFiredEnabled);
         await command.ExecuteNonQueryAsync(ct);
     }
 
@@ -1950,6 +2040,7 @@ ON CONFLICT (id) DO NOTHING", connection) { CommandTimeout = ServiceCommandDeadl
                INSERT's ON CONFLICT (server_id) did when both derived the same id. */
             if (!heldAddresses.Add(server.StorageName))
             {
+                logger?.LogWarning("Server '{Server}' in darling.json was not added: another entry has the same address.", server.DisplayName);
                 continue;
             }
 
@@ -1959,8 +2050,9 @@ INSERT INTO config_monitored_servers (
     trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
     monthly_cost_usd, capture_plans, alert_delivery_mode_override, engine, port, is_enabled, plan_force_bot_enabled,
     remediation_username, remediation_encrypted_password, aws_role_arn, aws_external_id,
-    hypothetical_index_username, hypothetical_index_encrypted_password, query_store_replica, xe_session_databases, azure_resource_id, created_at, modified_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NULL, $14, $16, $17, TRUE, FALSE, $18, $19, $20, $21, $22, $23, $24, $25, $26, $15, $15)
+    hypothetical_index_username, hypothetical_index_encrypted_password, query_store_replica, xe_session_databases, azure_resource_id, pgbouncer_addresses, pgbouncer_username,
+    pgbouncer_encrypted_password, pgbouncer_encrypt_mode, patroni_urls, google_resource_name, created_at, modified_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NULL, $14, $16, $17, TRUE, FALSE, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $15, $15)
 ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds };
             /* THE ALLOCATION SITE. A darling.json entry has no StoredServerId, so this is the derivation —
                and this is where it is minted and made permanent. When new rows stop being hash-keyed
@@ -2017,6 +2109,18 @@ ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout =
             AddTextArray(command, server.XeSessionDatabases);
             /* V390 (#12299): the Azure resource id, trimmed with blank as NULL. Seeded for a NEW row only. NULL is every server nobody set one on. */
             AddNullableText(command, AzureResourceSettings.Normalize(server.AzureResourceId));
+            /* V407 (#12844): the PgBouncer settings. An entry the rules refuse seeds none of them. */
+            var pgBouncer = Targets.PgBouncerSettings.Validate(server, config.Servers.TakeWhile(s => !ReferenceEquals(s, server))) is null
+                ? server
+                : null;
+            AddNullableText(command, Targets.PgBouncerSettings.Normalize(pgBouncer?.PgBouncer));
+            AddNullableText(command, Targets.PgBouncerSettings.Normalize(pgBouncer?.PgBouncerUsername) is null ? null : pgBouncer!.PgBouncerUsername);
+            AddNullableText(command, Targets.PgBouncerSettings.Normalize(pgBouncer?.PgBouncerEncryptedPassword) is null ? null : pgBouncer!.PgBouncerEncryptedPassword);
+            AddNullableText(command, Targets.PgBouncerSettings.Normalize(pgBouncer?.PgBouncerEncryptMode));
+            /* V409 (#12875): the Patroni addresses, for a NEW row only. */
+            AddNullableText(command, PatroniUrlsSetting.Normalize(server.PatroniUrls));
+            /* V413 (#13213): the Google resource name, for a NEW row only. */
+            AddNullableText(command, GoogleResourceSettings.Normalize(server.GoogleResourceName));
             await command.ExecuteNonQueryAsync(ct);
         }
 
@@ -2201,6 +2305,58 @@ ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout =
         }
     }
 
+    /// <summary>How long a start waits between two tries to read the settings.</summary>
+    internal static readonly TimeSpan StartupViewRetryDelay = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// The view a start runs on (#13427). While the settings cannot be read, darling.json may name servers the operator removed, so
+    /// this waits and tries again. Null only when the first-run import is known not to be finished: the file is the source then.
+    /// <paramref name="onFailedRead"/> gets the number of failed reads so far, so the caller can report that nothing is monitored.
+    /// </summary>
+    public async Task<StoreConfigView?> LoadStartupViewAsync(
+        DarlingConfig bootstrap, TimeSpan retryDelay, Action<int>? onFailedRead, CancellationToken cancellationToken)
+    {
+        var failedReads = 0;
+        while (true)
+        {
+            var view = await LoadViewAsync(bootstrap, cancellationToken);
+            if (view is not null || await ImportKnownUnfinishedAsync(cancellationToken))
+            {
+                return view;
+            }
+
+            failedReads++;
+            onFailedRead?.Invoke(failedReads);
+            if (failedReads == 1)
+            {
+                _logger?.LogWarning(
+                    "The settings in the store cannot be read, so no server is monitored yet. The server list in darling.json is not used, because the store's list replaces it after the first start. Trying again every {Seconds} seconds.",
+                    retryDelay.TotalSeconds);
+            }
+
+            await Task.Delay(retryDelay, cancellationToken);
+        }
+    }
+
+    /// <summary>True when the store answers that it holds no <c>config_service</c> row, or no such table yet. False when the row is there or the store does not answer.</summary>
+    private async Task<bool> ImportKnownUnfinishedAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.StoreConfig, cancellationToken);
+            return await CountAsync(connection, "config_service", cancellationToken) == 0;
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
+        {
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger?.LogDebug("Could not read whether the first-run import is done: {Message}", ex.Message);
+            return false;
+        }
+    }
+
     /// <summary>The V59 collector-memory knob clamps (#2164/#2170) — a bad stored value degrades to a sane
     /// one rather than failing the config load, matching the alert knobs' posture.</summary>
     internal const int MinTextBudgetMb = PerformanceMonitor.Darling.Storage.ServiceFlagLimits.TextBudgetMbMin;
@@ -2339,7 +2495,8 @@ SELECT enabled, cpu_enabled, cpu_threshold_percent, cpu_mode, blocking_enabled, 
        severe_error_enabled,
        wait_pileup_enabled, wait_pileup_warning_requests, wait_pileup_critical_requests, wait_pileup_window_minutes,
        long_running_job_max_minutes,
-       report_failure_enabled, report_failure_lookback_minutes
+       report_failure_enabled, report_failure_lookback_minutes,
+       agent_alert_fired_enabled
 FROM config_alert_settings WHERE id = 1", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoopSeconds };
         using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
@@ -2549,6 +2706,8 @@ FROM config_alert_settings WHERE id = 1", connection) { CommandTimeout = Service
             /* #1119 (V363): the Report Failure switch and its lookback at 113-114. */
             ReportFailureEnabled = reader.GetBoolean(113),
             ReportFailureLookbackMinutes = reader.GetInt32(114),
+            /* #14043 (V422): the Agent Alert Fired switch at 115. */
+            AgentAlertFiredEnabled = reader.GetBoolean(115),
         };
         var analysis = new AnalysisConfig
         {
@@ -2664,7 +2823,8 @@ SELECT name, host, database, auth, username, encrypted_password, encrypt_mode, t
        read_only_intent, multi_subnet_failover, excluded_databases, monthly_cost_usd, alert_delivery_mode_override,
        engine, port, server_id, plan_force_bot_enabled, remediation_username, remediation_encrypted_password,
        aws_role_arn, aws_external_id, hypothetical_index_username, hypothetical_index_encrypted_password,
-       query_store_replica, capture_plans, xe_session_databases, is_enabled, azure_resource_id
+       query_store_replica, capture_plans, xe_session_databases, is_enabled, azure_resource_id,
+       pgbouncer_addresses, pgbouncer_username, pgbouncer_encrypted_password, pgbouncer_encrypt_mode, patroni_urls, google_resource_name
 FROM config_monitored_servers WHERE is_enabled = TRUE OR $1
 ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoopSeconds };
         /* Only a caller that hands in a set (--set-login-password, #9689) gets the disabled rows, and its set names them. The
@@ -2852,6 +3012,15 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
             XeSessionDatabases = ReadTextArray(reader, 25),
             /* V390 (#12299): the Azure resource id. Nullable with no default: NULL is every server nobody set one on, and no Azure Monitor read runs. */
             AzureResourceId = reader.IsDBNull(27) ? null : reader.GetString(27),
+            /* V407 (#12844): the PgBouncer settings. NULL is every server nobody set one up on. */
+            PgBouncer = reader.IsDBNull(28) ? null : reader.GetString(28),
+            PgBouncerUsername = reader.IsDBNull(29) ? null : reader.GetString(29),
+            PgBouncerEncryptedPassword = reader.IsDBNull(30) ? null : reader.GetString(30),
+            PgBouncerEncryptMode = reader.IsDBNull(31) ? null : reader.GetString(31),
+            /* V409 (#12875): NULL is every server with no Patroni read. */
+            PatroniUrls = reader.IsDBNull(32) ? null : reader.GetString(32),
+            /* V413 (#13213): NULL is every server with no Google Cloud read. */
+            GoogleResourceName = reader.IsDBNull(33) ? null : reader.GetString(33),
         };
 
         /* #5366: the identity a sealed password is bound to is the row's own text, read through the one raw-row mapping
@@ -2905,7 +3074,8 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
     /// #5240: marks a secret slot of a store-row server when darling.json declares that same reference, in that same slot,
     /// for the same server id, the one case where an owned reference may resolve (<see cref="DarlingSecrets.ResolvePassword"/>).
     /// Nothing in the row can set a mark. The row must also agree with the entry on the connection settings plus engine, so
-    /// a reference the file declares for one connection is never sent to another.
+    /// a reference the file declares for one connection is never sent to another. The PgBouncer password never goes to the
+    /// main host, so its slot has its own match (<see cref="DeclaresPgBouncerPassword"/>).
     /// </summary>
     internal static void MarkSlotsTheFileDeclares(MonitoredServer server, DarlingConfig bootstrap)
     {
@@ -2917,12 +3087,19 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
                 continue;
             }
 
+            var sameServer = declared.ServerId == server.ServerId
+                || string.Equals(declared.DisplayName, server.DisplayName, StringComparison.OrdinalIgnoreCase);
+            if (sameServer && DeclaresPgBouncerPassword(declared, server))
+            {
+                server.PgBouncerEncryptedPasswordDeclaredByFile = true;
+            }
+
             if (ServerConnectionIdentity.Differ(ConnectionIdentityOf(declared), ConnectionIdentityOf(server)))
             {
                 /* #9693: the file declares this same reference for this server (by id, or by name when a changed host or database
                    gave the entry another id) with other connection settings. The reference stays unused, and the mark below
                    only lets the refusal say that the settings differ instead of that the reference is the service's own. */
-                if ((declared.ServerId == server.ServerId || string.Equals(declared.DisplayName, server.DisplayName, StringComparison.OrdinalIgnoreCase))
+                if (sameServer
                     && declared.EncryptedPasswordDeclaredByFile
                     && DarlingSecrets.DeclaresSecretText(server.EncryptedPassword)
                     && string.Equals(declared.EncryptedPassword, server.EncryptedPassword, StringComparison.Ordinal))
@@ -2963,6 +3140,24 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
                 server.HypotheticalIndexEncryptedPasswordDeclaredByFile = true;
             }
         }
+    }
+
+    /// <summary>
+    /// #12844: whether the entry declares the row's PgBouncer reference for the same destination: the same addresses, login,
+    /// encrypt modes and trust setting. The entry's own encrypt mode counts because a blank PgBouncer mode falls back to it.
+    /// </summary>
+    private static bool DeclaresPgBouncerPassword(MonitoredServer declared, MonitoredServer server)
+    {
+        var fileSide = ConnectionIdentityOf(declared);
+        var rowSide = ConnectionIdentityOf(server);
+        return declared.PgBouncerEncryptedPasswordDeclaredByFile
+            && DarlingSecrets.DeclaresSecretText(server.PgBouncerEncryptedPassword)
+            && string.Equals(declared.PgBouncerEncryptedPassword, server.PgBouncerEncryptedPassword, StringComparison.Ordinal)
+            && string.Equals(Targets.PgBouncerSettings.Normalize(declared.PgBouncer), Targets.PgBouncerSettings.Normalize(server.PgBouncer), StringComparison.Ordinal)
+            && string.Equals(declared.PgBouncerUsername ?? string.Empty, server.PgBouncerUsername ?? string.Empty, StringComparison.Ordinal)
+            && string.Equals(Targets.PgBouncerSettings.Normalize(declared.PgBouncerEncryptMode), Targets.PgBouncerSettings.Normalize(server.PgBouncerEncryptMode), StringComparison.OrdinalIgnoreCase)
+            && string.Equals(fileSide.EncryptMode, rowSide.EncryptMode, StringComparison.OrdinalIgnoreCase)
+            && fileSide.TrustServerCertificate == rowSide.TrustServerCertificate;
     }
 
     /// <summary>The routes SELECT, public so the viewer's writer and the tests can pin column parity against it (as
@@ -3271,40 +3466,9 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
         return rows;
     }
 
-    /// <summary>
-    /// Layers the run-time rows onto the schedule rows (#4938), one entry per scope and collector. A run time without a
-    /// schedule row gets an entry with a null <see cref="ScheduleOverride.Enabled"/>, so it cannot switch a collector on or
-    /// off. Collector names match case-insensitively, as the resolver does.
-    /// </summary>
-    public static IReadOnlyList<ScheduleOverride> MergeRunTimes(IReadOnlyList<ScheduleOverride> schedules, IReadOnlyList<RunTimeOverride> runTimes)
-    {
-        if (runTimes is null || runTimes.Count == 0)
-        {
-            return schedules;
-        }
-
-        var merged = new List<ScheduleOverride>(schedules);
-        foreach (var runTime in runTimes)
-        {
-            var carried = false;
-            for (var i = 0; i < merged.Count; i++)
-            {
-                if (merged[i].ServerId == runTime.ServerId
-                    && string.Equals(merged[i].CollectorName, runTime.CollectorName, StringComparison.OrdinalIgnoreCase))
-                {
-                    merged[i] = merged[i] with { RunAtMinute = runTime.RunAtMinute };
-                    carried = true;
-                }
-            }
-
-            if (!carried)
-            {
-                merged.Add(new ScheduleOverride(runTime.ServerId, runTime.CollectorName, null, null, null, null, runTime.RunAtMinute));
-            }
-        }
-
-        return merged;
-    }
+    /// <summary>#4938: <see cref="CollectorScheduleResolver.MergeRunTimes"/>.</summary>
+    public static IReadOnlyList<ScheduleOverride> MergeRunTimes(IReadOnlyList<ScheduleOverride> schedules, IReadOnlyList<RunTimeOverride> runTimes) =>
+        CollectorScheduleResolver.MergeRunTimes(schedules, runTimes);
 
     /* ---------------- apply (view -> held config, in place) ---------------- */
 
@@ -3361,18 +3525,6 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
 
     /* ---------------- schedule resolution (pure) ---------------- */
 
-    /// <summary>The value of a run time that means "no fixed time on this server": it stops a fleet-wide time.</summary>
-    private const int NoFixedRunTime = -1;
-
-    /// <summary>The last minute of the day, the top of the run-time table's CHECK.</summary>
-    private const int LastRunAtMinute = 1439;
-
-    /// <summary>A stored run time, or null when there is none at that level or it holds a value the table's CHECK would
-    /// refuse (a store whose CHECK was dropped by hand): either way it counts as not set at that level and falls through.
-    /// This runs every sweep and stays silent; <see cref="LogDroppedRunTimes"/> names such a value once per load.</summary>
-    private static int? ValidRunAt(int? minute) =>
-        minute is >= NoFixedRunTime and <= LastRunAtMinute ? minute : null;
-
     /// <summary>
     /// #4938: every configured run time that resolves to none because the collector's effective interval is not a whole
     /// number of days, one entry per enabled server (a per-server frequency override changes the interval). A collector the
@@ -3402,7 +3554,7 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
                     continue;
                 }
 
-                var schedule = ResolveScheduleCore(name, server.ServerId, overrides, out var droppedRunAt, out var fromServerRow);
+                var schedule = CollectorScheduleResolver.ResolveScheduleCore(name, server.ServerId, overrides, out var droppedRunAt, out var fromServerRow);
                 if (droppedRunAt is int minute)
                 {
                     dropped.Add(new DroppedRunTime(
@@ -3442,7 +3594,7 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
 
         foreach (var o in overrides)
         {
-            if (o.RunAtMinute is int stored && ValidRunAt(stored) is null)
+            if (o.RunAtMinute is int stored && CollectorScheduleResolver.ValidRunAt(stored) is null)
             {
                 logger.LogWarning(
                     "Collector run time ignored: collector '{Collector}', {Scope} run time value {Value} is outside 0 to 1439 minutes after midnight (or -1 on a server), so it counts as not set.",
@@ -3451,57 +3603,10 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
         }
     }
 
-    /// <summary>
-    /// One collector's effective schedule on one server, per column: per-server, then fleet (<c>server_id</c> NULL), then
-    /// <see cref="CollectorScheduleDefaults"/>.
-    /// <para>#4938: a run time layers the same way, with -1 meaning "no fixed time". It applies only to a whole-day
-    /// interval. A dropped one is silent here and <see cref="LogDroppedRunTimes"/> warns once per load.</para>
-    /// </summary>
+    /// <summary>One collector's effective schedule on one server: <see cref="CollectorScheduleResolver.ResolveSchedule"/>.
+    /// A dropped run time is silent here and <see cref="LogDroppedRunTimes"/> warns once per load.</summary>
     public static EffectiveSchedule ResolveSchedule(string collectorName, int serverId, IReadOnlyList<ScheduleOverride> overrides) =>
-        ResolveScheduleCore(collectorName, serverId, overrides, out _, out _);
-
-    private static EffectiveSchedule ResolveScheduleCore(
-        string collectorName, int serverId, IReadOnlyList<ScheduleOverride>? overrides, out int? droppedRunAt, out bool droppedFromServerRow)
-    {
-        var def = CollectorScheduleDefaults.All[collectorName];
-
-        /* #4999: the rows are picked where every collection-health surface picks them, so a surface that judges a
-           collector against its interval cannot pick a different row than the one this schedules it by. */
-        var (perServer, fleet) = CollectorScheduleDefaults.SelectScheduleOverrides(collectorName, serverId, overrides);
-
-        /* Sanitize operator-supplied overrides before they drive scheduling / a destructive purge: a
-           negative frequency, a retention < 1 (0 would invert the purge cutoff and wipe the table), or a
-           delta-family cadence past the gap-policy cap (#3532 — every cycle would exceed
-           CollectorDeltaCalculator.DefaultMaxGapSeconds, re-baseline, and store a zero delta forever) is
-           treated as "no override" and falls through to the next level. Defense in depth with the
-           V17 CHECK constraints, the viewer editor's ValidateSchedule, and the DarlingRetention sink clamp. */
-        /* #3896: the frequency rule lives in CollectorScheduleDefaults so the analysis pass bounds its
-           latest-value reads by exactly the cadence this schedules the collector at. */
-        /* #11009: a server_config row that sets a run time and no frequency resolves to on-load (daily), as it did before the
-           default became hourly, so its run time is not dropped below. */
-        var frequency = CollectorScheduleDefaults.ResolveScheduledFrequencyMinutes(collectorName, perServer, fleet);
-        var retention = ValidRetention(perServer?.RetentionDays) ?? ValidRetention(fleet?.RetentionDays) ?? def.RetentionDays;
-        /* No override row falls back to the collector's shared default enabled state — true for nearly
-           every collector, but false for an opt-in one like long_query_completions (#1496). Falling back
-           to def.DefaultEnabled (not a bare true) is what makes "reset to defaults" — which DELETES the
-           override rows — return a default-off collector to OFF instead of silently re-enabling it. */
-        var enabled = perServer?.Enabled ?? fleet?.Enabled ?? def.DefaultEnabled;
-
-        var layered = ValidRunAt(perServer?.RunAtMinute);
-        var fromServerRow = layered is not null;
-        layered ??= ValidRunAt(fleet?.RunAtMinute);
-        int? runAt = layered is >= 0 ? layered : null;
-        droppedRunAt = null;
-        droppedFromServerRow = false;
-        if (runAt is not null && !CollectorRunTime.AllowsRunAt(CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(frequency)))
-        {
-            droppedRunAt = runAt;
-            droppedFromServerRow = fromServerRow;
-            runAt = null;
-        }
-
-        return new EffectiveSchedule(frequency, retention, enabled, runAt);
-    }
+        CollectorScheduleResolver.ResolveSchedule(collectorName, serverId, overrides);
 
     /// <summary>
     /// The fleet-wide retention for a collector (a per-server override cannot apply to a shared-table purge). The rule is
@@ -3564,7 +3669,7 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
             return Array.Empty<string>();
         }
 
-        /* Sanitize the ValidRetention way: blank entries are hand-edit noise, not databases, and a
+        /* Sanitize the retention way: blank entries are hand-edit noise, not databases, and a
            list that sanitizes to nothing degrades to "no scope" — the direction that keeps
            collecting rather than silently collecting nothing on a row full of whitespace. */
         var names = new List<string>(scope.Count);
@@ -3578,10 +3683,6 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
 
         return names;
     }
-
-    /// <summary>A retention override is honored only when &gt;= 1 day; 0/negative would invert the purge
-    /// cutoff and delete everything, so it degrades to "no override" (fall through to the default).</summary>
-    private static int? ValidRetention(int? days) => days is int v && v >= 1 ? Math.Min(v, CollectorScheduleDefaults.MaxRetentionDays) : null;
 
     /* ---------------- helpers ---------------- */
 
@@ -3610,22 +3711,6 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
     private static List<string> ReadTextArray(NpgsqlDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? new List<string>() : reader.GetFieldValue<string[]>(ordinal).ToList();
 }
-
-/// <summary>One sparse <c>config_collector_schedules</c> row, NULL <c>ServerId</c> = fleet-wide.
-/// <see cref="Databases"/> (#3477): null falls through, an empty list stops the fall-through.
-/// <see cref="RunAtMinute"/> (#4938): minutes after midnight on the server's clock, -1 = no fixed time.
-/// <see cref="Enabled"/> is null only on the entry a run time makes when there is no schedule row.</summary>
-public sealed record ScheduleOverride(int? ServerId, string CollectorName, int? FrequencyMinutes, int? RetentionDays, bool? Enabled, IReadOnlyList<string>? Databases = null, int? RunAtMinute = null) : IScheduleFrequencyOverride;
-
-/// <summary>One row of <c>config_collector_run_times</c> (#4938): a run time for a collector, fleet-wide when
-/// <see cref="ServerId"/> is null. <see cref="RunAtMinute"/> is minutes after midnight on the server's clock, or -1 on a
-/// server's row for "no fixed time on this server".</summary>
-public sealed record RunTimeOverride(int? ServerId, string CollectorName, int RunAtMinute);
-
-/// <summary>The resolved per-collector schedule (override layered on <see cref="CollectorScheduleDefaults"/>).
-/// <see cref="RunAtMinute"/> is the collector's run time in minutes after midnight on the server's clock, or null when it
-/// has none (#4938); a value is present only where the effective interval is a whole number of days.</summary>
-public sealed record EffectiveSchedule(int FrequencyMinutes, int RetentionDays, bool Enabled, int? RunAtMinute = null);
 
 /// <summary>One configured run time that resolves to none for a server, because the collector's effective interval there is
 /// not a whole number of days (#4938). <see cref="FromServerRow"/> says which row set it: the server's or the fleet-wide one.</summary>

@@ -27,7 +27,7 @@ public sealed class ViewerAvailabilityGroupDisplayNameTests
     {
         var card = CardFor(1, "host-a,1433");
         ViewerDataService.ApplyDisplayNames([card], [new DarlingServer(1, "host-a,1433", "Orders", true, 16)]);
-        Assert.StartsWith("As reported by Orders · ", card.SubtitleDisplay);
+        Assert.StartsWith("As reported by Orders, ", card.SubtitleDisplay);
     }
 
     [Fact]
@@ -36,7 +36,21 @@ public sealed class ViewerAvailabilityGroupDisplayNameTests
         var blank = CardFor(1, "host-a,1433");
         var unlisted = CardFor(2, "host-b,1433");
         ViewerDataService.ApplyDisplayNames([blank, unlisted], [new DarlingServer(1, "host-a,1433", "", true, 16)]);
-        Assert.StartsWith("As reported by host-a,1433 · ", blank.SubtitleDisplay);
-        Assert.StartsWith("As reported by host-b,1433 · ", unlisted.SubtitleDisplay);
+        Assert.StartsWith("As reported by host-a,1433, ", blank.SubtitleDisplay);
+        Assert.StartsWith("As reported by host-b,1433, ", unlisted.SubtitleDisplay);
+    }
+
+    /// <summary>#14157: two servers with one display name are told apart by the address.</summary>
+    [Fact]
+    public void ACardOfASharedName_CarriesTheAddress_AndAnUnsharedOneDoesNot()
+    {
+        AgTopologyCard[] cards = [CardFor(1, "sql-a.example.com"), CardFor(2, "sql-b.example.com"), CardFor(3, "sql-c.example.com")];
+        ViewerDataService.ApplyDisplayNames(cards,
+        [
+            new DarlingServer(1, "sql-a.example.com", "Sales Reporting", true, 16),
+            new DarlingServer(2, "sql-b.example.com", "Sales Reporting", true, 16),
+            new DarlingServer(3, "sql-c.example.com", "Billing", true, 16),
+        ]);
+        Assert.Equal(["Sales Reporting (sql-a.example.com)", "Sales Reporting (sql-b.example.com)", "Billing"], cards.Select(c => c.ServerName));
     }
 }

@@ -73,6 +73,7 @@ lite_linked_shard:
   - 'Darling/Darling.Tests/CSharpSourceWalker.cs'
   - 'Darling/Darling.Tests/ChartLayoutProbe.cs'
   - 'Darling/Darling.Tests/ClippedTextProbe.cs'
+  - 'Darling/Darling.Tests/SelectedRowProbe.cs'
   - 'Darling/Darling.Tests/GridColumnLayoutProbe.cs'
   - 'Darling/Darling.Tests/GridPolishProbe.cs'
   - 'Darling/Darling.Tests/GridlineContrast.cs'
@@ -93,4 +94,3 @@ lite_linked_shard:
   - 'Darling/Darling.Tests/TrayIconTipProbe.cs'
   - 'Darling/Darling.Tests/TestTimeHelpers.cs'
   - 'Darling/Darling.Tests/TestWait.cs'
-  - 'Darling/Darling.Tests/WpfExitSwitchTests.cs'

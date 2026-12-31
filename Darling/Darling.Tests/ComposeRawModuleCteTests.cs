@@ -405,7 +405,8 @@ CROSS JOIN generate_series(0, 20) AS p", ct, WindowStart, 58160000L + (i * 10000
             UnregisteredServers: scope is null ? null : [UnregisteredName]);
         var (compiled, error) = ComposeCompiler.Compile(plan!, context);
         Assert.True(error is null, error);
-        var cut = compiled!.Sql.IndexOf(")\nSELECT ", StringComparison.Ordinal);
+        /* The keys of m are read in a CTE of their own, which stays. */
+        var cut = compiled!.Sql.IndexOf(")\n, mk AS ", StringComparison.Ordinal);
         Assert.True(cut > 0);
         var sql = OldModuleCte + compiled.Sql[(cut + 2)..];
 

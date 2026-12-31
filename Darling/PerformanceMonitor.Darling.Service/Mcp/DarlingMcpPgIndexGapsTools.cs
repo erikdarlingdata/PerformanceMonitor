@@ -48,10 +48,10 @@ public sealed class DarlingMcpPgIndexGapsTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_pg_index_gaps"), Description(
-        "Duplicate and overlapping indexes, and foreign keys with no supporting index, on a PostgreSQL target, with the scan counts of each index. <<GUIDE>> " +
+        "Duplicate and overlapping indexes, and foreign keys with no supporting index, on a PostgreSQL target, with the scan counts of each index. Tables that an extension owns are left out. <<GUIDE>> " +
         "The pg_index_gaps collector (daily, per database, catalogs only, any role) stores what only DDL changes. findings[] lists duplicate_index first (same access method, key columns, operator classes, collations, sort options, INCLUDE columns, predicate and expressions), then overlapping_index (a btree whose key columns lead a wider btree on the same table, neither partial nor an expression index, the shorter one not unique), then fk_without_index (the referencing columns are not the leading columns, in any order, of a valid non-partial btree or hash index). " +
         "For an index kind, index is the redundant one and covering_index is the one that makes it redundant. droppable is false when the redundant index backs a primary key, unique, exclusion or foreign key constraint, is the replica identity, or is unique in a way the covering index does not enforce, so the pair is reported and not recommended for a drop. scans and covering_scans come from pg_index_usage_stats in the same window, with stats_reset, and are null for an index the usage collector skips (under 64 kB) or has not captured. " +
-        "A redundant index with scans above 0 is still read by queries: they move to the covering index when it is dropped, so check the covering one's scans too before dropping. The fix text is a suggestion: build the foreign key index CONCURRENTLY, and drop with DROP INDEX CONCURRENTLY. An fk_without_index row ranks by table_bytes, since the scan it forces is as long as the child table. " +
+        "A redundant index with scans above 0 is still read by queries: they move to the covering index when it is dropped, so check the covering one's scans too before dropping. The fix text is a suggestion (on a read replica replica_note says to run it on the primary): build the foreign key index CONCURRENTLY, and drop with DROP INDEX CONCURRENTLY. An fk_without_index row ranks by table_bytes, since the scan it forces is as long as the child table. " +
         "Foreign keys on a partitioned table are reported once, for the parent. Reads the pg_index_gaps collector, never a monitored server. Status words: empty (the collector completed a clean run in the window and stored no finding), unavailable (no capture and no clean run in the window: the collector runs daily and stores a row only for a finding, so a new server has not been looked at yet), precondition (the collector's latest run was refused or denied), not_collected (the engine has no such data).")]
     public static async Task<string> GetPgIndexGaps(
         NpgsqlDataSource postgres,
@@ -91,13 +91,19 @@ public sealed class DarlingMcpPgIndexGapsTools
             if (stored.Count == 0)
             {
                 var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, cancellationToken)
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, cancellationToken);
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken)
+                    /* A finding of another kind proves that the database was read. */
+                    ?? (kind is not null && database_name is not null
+                        && (await DarlingPgIndexGapsReader.ReadAsync(postgres, resolved.ServerId, start, windowEnd, database_name, null, cancellationToken)).Count > 0
+                            ? null
+                            : await DarlingRuntimePrecondition.DatabaseNotCollectedAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, database_name, start, windowEnd, cancellationToken));
                 if (unmet is not null) return unmet;
 
                 /* #12137: the collector stores a row only for a finding, so no row means either "ran and found nothing" or "has not run yet". Only a clean run in the
                    window makes it the first: a new server's caller must not read "healthy" from a collector that never looked. */
                 var where = (string.IsNullOrEmpty(database_name) ? "" : $" in database '{database_name}'") + (kind is null ? "" : $" of kind {kind}");
                 var cleanRun = await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, resolved.ServerId, CollectorTable, start, windowEnd, cancellationToken);
+                if (cleanRun is not null) notice = notice.WithCleanRun();
                 var answer = cleanRun is { } ranAt
                     ? McpHelpers.Status(
                         "empty",
@@ -146,6 +152,7 @@ public sealed class DarlingMcpPgIndexGapsTools
                 reclaimable_bytes = droppable.Sum(r => r.IndexBytes ?? 0),
             };
 
+            var replicaNote = await DarlingPgIndexGapsReader.ReadReplicaNoteAsync(postgres, resolved.ServerId, cancellationToken);
             return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
@@ -155,6 +162,7 @@ public sealed class DarlingMcpPgIndexGapsTools
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
                 summary,
+                replica_note = replicaNote,
                 findings_returned = listed.Count,
                 truncated = listed.Count < ranked.Count,
                 findings = listed.Select(r => r.Kind == PgIndexGapsCollector.KindForeignKey

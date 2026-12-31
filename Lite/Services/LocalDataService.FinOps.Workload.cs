@@ -8,8 +8,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -156,31 +158,50 @@ ORDER BY c.cpu_time_ms DESC";
         var cutoff = DateTime.UtcNow.AddHours(-24);
 
         command.CommandText = @"
+WITH samples AS MATERIALIZED (
+    SELECT program_name, collection_time, connection_count, running_count, sleeping_count, dormant_count,
+           total_cpu_time_ms, total_reads, total_writes, total_logical_reads
+    FROM v_session_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+),
+/* #13431: a capture stores no row for a program without a session, and none at all when no program has one. So every average divides by the
+   stored captures and the collector's good runs with no row, and a missing row counts as 0. A run whose rows were purged had rows, so it does
+   not count. A row whose figure was not collected (NULL) leaves its capture out of that figure's average. */
+captures AS (
+    SELECT (SELECT COUNT(DISTINCT collection_time) FROM samples)
+        + (SELECT COUNT(*)
+           FROM v_collection_log
+           WHERE server_id = $1
+           AND   collector_name = 'session_stats'
+           AND   status = 'SUCCESS'
+           AND   rows_collected = 0
+           AND   collection_time >= $2) AS n
+)
 SELECT
-    program_name,
-    CAST(AVG(connection_count) AS INTEGER) AS avg_connections,
-    MAX(connection_count) AS max_connections,
-    CAST(AVG(running_count) AS INTEGER) AS avg_running,
-    MAX(running_count) AS max_running,
-    CAST(AVG(sleeping_count) AS INTEGER) AS avg_sleeping,
-    MAX(sleeping_count) AS max_sleeping,
-    CAST(AVG(dormant_count) AS INTEGER) AS avg_dormant,
-    MAX(dormant_count) AS max_dormant,
-    CAST(AVG(total_cpu_time_ms) AS BIGINT) AS avg_cpu_time_ms,
-    MAX(total_cpu_time_ms) AS max_cpu_time_ms,
-    CAST(AVG(total_reads) AS BIGINT) AS avg_reads,
-    MAX(total_reads) AS max_reads,
-    CAST(AVG(total_writes) AS BIGINT) AS avg_writes,
-    MAX(total_writes) AS max_writes,
-    CAST(AVG(total_logical_reads) AS BIGINT) AS avg_logical_reads,
-    MAX(total_logical_reads) AS max_logical_reads,
+    s.program_name,
+    CAST(SUM(s.connection_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.connection_count), 0) AS DECIMAL(18,8)) AS avg_connections,
+    MAX(s.connection_count) AS max_connections,
+    CAST(SUM(s.running_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.running_count), 0) AS DECIMAL(18,8)) AS avg_running,
+    MAX(s.running_count) AS max_running,
+    CAST(SUM(s.sleeping_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.sleeping_count), 0) AS DECIMAL(18,8)) AS avg_sleeping,
+    MAX(s.sleeping_count) AS max_sleeping,
+    CAST(SUM(s.dormant_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.dormant_count), 0) AS DECIMAL(18,8)) AS avg_dormant,
+    MAX(s.dormant_count) AS max_dormant,
+    CAST(SUM(s.total_cpu_time_ms) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.total_cpu_time_ms), 0) AS BIGINT) AS avg_cpu_time_ms,
+    MAX(s.total_cpu_time_ms) AS max_cpu_time_ms,
+    CAST(SUM(s.total_reads) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.total_reads), 0) AS DOUBLE) AS avg_reads,
+    MAX(s.total_reads) AS max_reads,
+    CAST(SUM(s.total_writes) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.total_writes), 0) AS BIGINT) AS avg_writes,
+    MAX(s.total_writes) AS max_writes,
+    CAST(SUM(s.total_logical_reads) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.total_logical_reads), 0) AS DOUBLE) AS avg_logical_reads,
+    MAX(s.total_logical_reads) AS max_logical_reads,
     COUNT(*) AS sample_count,
-    MIN(collection_time) AS first_seen,
-    MAX(collection_time) AS last_seen
-FROM v_session_stats
-WHERE server_id = $1
-AND   collection_time >= $2
-GROUP BY program_name
+    MIN(s.collection_time) AS first_seen,
+    MAX(s.collection_time) AS last_seen
+FROM samples AS s
+CROSS JOIN captures AS w
+GROUP BY s.program_name
 ORDER BY max_connections DESC";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -193,21 +214,21 @@ ORDER BY max_connections DESC";
             items.Add(new ApplicationConnectionRow
             {
                 ApplicationName = reader.GetString(0),
-                AvgConnections = reader.IsDBNull(1) ? 0 : Convert.ToInt32(reader.GetValue(1)),
+                AvgConnections = reader.IsDBNull(1) ? 0m : SmallNumber.Rounded(Convert.ToDecimal(reader.GetValue(1)), 1),
                 MaxConnections = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2)),
-                AvgRunning = reader.IsDBNull(3) ? 0 : Convert.ToInt32(reader.GetValue(3)),
+                AvgRunning = reader.IsDBNull(3) ? 0m : SmallNumber.Rounded(Convert.ToDecimal(reader.GetValue(3)), 1),
                 MaxRunning = reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4)),
-                AvgSleeping = reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5)),
+                AvgSleeping = reader.IsDBNull(5) ? 0m : SmallNumber.Rounded(Convert.ToDecimal(reader.GetValue(5)), 1),
                 MaxSleeping = reader.IsDBNull(6) ? 0 : Convert.ToInt32(reader.GetValue(6)),
-                AvgDormant = reader.IsDBNull(7) ? 0 : Convert.ToInt32(reader.GetValue(7)),
+                AvgDormant = reader.IsDBNull(7) ? 0m : SmallNumber.Rounded(Convert.ToDecimal(reader.GetValue(7)), 1),
                 MaxDormant = reader.IsDBNull(8) ? 0 : Convert.ToInt32(reader.GetValue(8)),
                 AvgCpuTimeMs = reader.IsDBNull(9) ? 0L : ToInt64(reader.GetValue(9)),
                 MaxCpuTimeMs = reader.IsDBNull(10) ? 0L : ToInt64(reader.GetValue(10)),
-                AvgReads = reader.IsDBNull(11) ? 0L : ToInt64(reader.GetValue(11)),
+                AvgReads = reader.IsDBNull(11) ? 0d : ToDouble(reader.GetValue(11)),
                 MaxReads = reader.IsDBNull(12) ? 0L : ToInt64(reader.GetValue(12)),
                 AvgWrites = reader.IsDBNull(13) ? 0L : ToInt64(reader.GetValue(13)),
                 MaxWrites = reader.IsDBNull(14) ? 0L : ToInt64(reader.GetValue(14)),
-                AvgLogicalReads = reader.IsDBNull(15) ? 0L : ToInt64(reader.GetValue(15)),
+                AvgLogicalReads = reader.IsDBNull(15) ? 0d : ToDouble(reader.GetValue(15)),
                 MaxLogicalReads = reader.IsDBNull(16) ? 0L : ToInt64(reader.GetValue(16)),
                 SampleCount = reader.IsDBNull(17) ? 0 : ToInt64(reader.GetValue(17)),
                 FirstSeen = reader.GetDateTime(18),
@@ -299,26 +320,21 @@ ORDER BY lower(c.database_name), c.database_name";
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            var dbNameIsNull = reader.IsDBNull(0);
-            var dbName = dbNameIsNull ? "" : reader.GetString(0);
+            var dbName = reader.IsDBNull(0) ? "" : reader.GetString(0);
             var cpuTimeMs = reader.IsDBNull(1) ? 0L : ToInt64(reader.GetValue(1));
             var executionCount = reader.IsDBNull(2) ? 0L : ToInt64(reader.GetValue(2));
             var ioTotalMb = reader.IsDBNull(3) ? 0m : Convert.ToDecimal(reader.GetValue(3));
 
-            /* The ByTotal grid has always excluded an unattributed (NULL) database_name — the old
-               GetTopResourceConsumersByTotalAsync statement's WHERE c.database_name IS NOT NULL. */
-            if (!dbNameIsNull)
+            /* #12805: an unattributed (NULL) database_name keeps its row in both grids, with a blank name. */
+            totalCandidates.Add(new TopResourceConsumerRow
             {
-                totalCandidates.Add(new TopResourceConsumerRow
-                {
-                    DatabaseName = dbName,
-                    CpuTimeMs = cpuTimeMs,
-                    ExecutionCount = executionCount,
-                    IoTotalMb = ioTotalMb,
-                    PctCpu = reader.IsDBNull(4) ? 0m : Convert.ToDecimal(reader.GetValue(4)),
-                    PctIo = reader.IsDBNull(5) ? 0m : Convert.ToDecimal(reader.GetValue(5))
-                });
-            }
+                DatabaseName = dbName,
+                CpuTimeMs = cpuTimeMs,
+                ExecutionCount = executionCount,
+                IoTotalMb = ioTotalMb,
+                PctCpu = reader.IsDBNull(4) ? 0m : Convert.ToDecimal(reader.GetValue(4)),
+                PctIo = reader.IsDBNull(5) ? 0m : Convert.ToDecimal(reader.GetValue(5))
+            });
 
             /* The ByAvg grid never filtered a NULL database_name, only a zero-execution one; avg_cpu_ms (col 6)
                is NULL exactly for those, so testing it here reproduces the old HAVING SUM(delta_execution_count) > 0. */
@@ -470,19 +486,29 @@ SELECT
     SUM(delta_worker_time) / 1000.0 AS total_cpu_ms,
     CAST(SUM(delta_worker_time) / 1000.0 / NULLIF(SUM(delta_execution_count), 0) AS DECIMAL(19,2)) AS avg_cpu_ms,
     SUM(delta_logical_reads) AS total_reads,
-    CAST(SUM(delta_logical_reads) * 1.0 / NULLIF(SUM(delta_execution_count), 0) AS DECIMAL(19,0)) AS avg_reads,
+    CAST(SUM(delta_logical_reads) * 1.0 / NULLIF(SUM(delta_execution_count), 0) AS DOUBLE) AS avg_reads,
     SUM(delta_execution_count) AS executions,
     LEFT(query_text, 200) AS query_preview,
-    query_text AS full_query_text
+    query_text AS full_query_text,
+    SUM(SUM(delta_worker_time)) OVER () / 1000.0 AS window_cpu_ms,
+    /* #13509: the read starts at the first good run of the collector: a run that found nothing stores no row. The first row stands in for a missing log. */
+    COALESCE((SELECT MIN(l.collection_time)
+              FROM v_collection_log AS l
+              WHERE l.server_id = $1
+              AND   l.collector_name = 'query_stats'
+              AND   l.status = 'SUCCESS'
+              AND   l.collection_time >= $2), MIN(MIN(collection_time)) OVER ()) AS read_from
 FROM v_query_stats
 WHERE server_id = $1
 AND   collection_time >= $2
 AND   delta_worker_time IS NOT NULL
-AND   delta_worker_time > 0
 GROUP BY
     database_name,
     sql_handle,
     query_text
+HAVING SUM(delta_worker_time) > 0
+/* #13812: a WAITFOR shell takes no place, and its CPU stays in window_cpu_ms. */
+QUALIFY query_text IS NULL OR " + PerformanceMonitor.Common.WaitForText.Before + "query_text" + PerformanceMonitor.Common.WaitForText.After + @"
 ORDER BY SUM(delta_worker_time) DESC, database_name, sql_handle, query_text
 LIMIT $3";
         command.CommandText = command.CommandText.Replace("v_query_stats", relation, StringComparison.Ordinal);
@@ -501,10 +527,12 @@ LIMIT $3";
                 TotalCpuMs = reader.IsDBNull(1) ? 0 : ToInt64(reader.GetValue(1)),
                 AvgCpuMsPerExec = reader.IsDBNull(2) ? 0m : Convert.ToDecimal(reader.GetValue(2)),
                 TotalReads = reader.IsDBNull(3) ? 0 : ToInt64(reader.GetValue(3)),
-                AvgReadsPerExec = reader.IsDBNull(4) ? 0m : Convert.ToDecimal(reader.GetValue(4)),
+                AvgReadsPerExec = reader.IsDBNull(4) ? 0d : ToDouble(reader.GetValue(4)),
                 Executions = reader.IsDBNull(5) ? 0 : ToInt64(reader.GetValue(5)),
                 QueryPreview = reader.IsDBNull(6) ? "" : reader.GetString(6),
-                FullQueryText = reader.IsDBNull(7) ? "" : reader.GetString(7)
+                FullQueryText = reader.IsDBNull(7) ? "" : reader.GetString(7),
+                WindowCpuMs = reader.IsDBNull(8) ? 0m : Convert.ToDecimal(reader.GetValue(8)),
+                FirstCollectionUtc = reader.IsDBNull(9) ? null : reader.GetDateTime(9)
             });
         }
         return items;
@@ -542,7 +570,7 @@ WITH win AS MATERIALIZED
     FROM v_query_stats
     WHERE server_id = $1
     AND   collection_time >= $2
-    AND   query_hash IS NOT NULL AND query_hash != ''
+    AND   query_hash IS NOT NULL AND query_hash != '' AND query_hash != '0x0000000000000000' -- #13865: a zero hash is no statement's identity
 ),
 per_database AS
 (
@@ -581,6 +609,13 @@ ranked AS
     -- way the scorer's stable sort over this statement's final order does: more CPU first, then query_hash. A NULL
     -- measure ranks as 0. A NULL grant stays NULL in the row: the picked row carries none, which is not a grant of zero.
     SELECT h.*, g.max_grant_kb AS peak_grant_kb,
+           -- #13749: the totals of every hash of the window, the denominators of the shares.
+           CAST(SUM(h.total_worker_time) OVER () AS DOUBLE) / 1000.0 AS all_cpu_ms,
+           CAST(SUM(h.total_elapsed_time) OVER () AS DOUBLE) / 1000.0 AS all_duration_ms,
+           CAST(SUM(h.total_reads) OVER () AS DOUBLE) AS all_reads,
+           CAST(SUM(h.total_writes) OVER () AS DOUBLE) AS all_writes,
+           CAST(SUM(g.max_grant_kb) OVER () AS DOUBLE) / 1024.0 AS all_memory_mb,
+           CAST(SUM(h.total_executions) OVER () AS DOUBLE) AS all_executions,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_worker_time, 0) DESC, h.total_worker_time DESC, h.query_hash) AS cpu_rank,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_elapsed_time, 0) DESC, h.total_worker_time DESC, h.query_hash) AS duration_rank,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_reads, 0) DESC, h.total_worker_time DESC, h.query_hash) AS reads_rank,
@@ -669,7 +704,13 @@ SELECT
     k.peak_grant_kb / 1024.0 AS peak_memory_mb,
     k.database_count,
     LEFT(COALESCE(t.query_text, e.query_text), 200) AS sample_query_text,
-    COALESCE(t.query_text, e.query_text) AS full_query_text
+    COALESCE(t.query_text, e.query_text) AS full_query_text,
+    k.all_cpu_ms,
+    k.all_duration_ms,
+    k.all_reads,
+    k.all_writes,
+    k.all_memory_mb,
+    k.all_executions
 FROM kept AS k
 LEFT JOIN span_text AS t ON t.query_hash = k.query_hash
 LEFT JOIN earlier_text AS e ON e.query_hash = k.query_hash
@@ -693,7 +734,27 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
         MarkDropped(impact, dropped, row => row.DatabaseName, (row, flag) => row.MarkDropped(flag));
         return impact;
 
+        /* #13836: a WAITFOR takes no place on any measure. The statement ranks a few hashes more than the scorer keeps, and is asked for
+           more only when a measure is left with too few. */
         async Task<List<HighImpactQueryRow>> ReadAsync(string relation)
+        {
+            var limit = TopFill.FirstCandidates(HighImpactTopN);
+            for (var round = 1; ; round++)
+            {
+                var rows = await ReadCandidatesAsync(relation, limit);
+                var (kept, fewest) = PerformanceMonitor.Common.HighImpactPlaces.Cut(rows, s_highImpactMeasures, IsHighImpactWaitFor, limit, HighImpactTopN);
+                if (TopFill.NextCandidates(HighImpactTopN, round, limit, fewest, rows.Count) is int next)
+                {
+                    limit = next;
+                    continue;
+                }
+
+                LeaveWaitForOutOfTotals(rows, kept);
+                return HighImpactScorer.Score(kept, HighImpactTopN);
+            }
+        }
+
+        async Task<List<HighImpactQueryRow>> ReadCandidatesAsync(string relation, int limit)
         {
         using var connection = await OpenConnectionAsync(null, cancellationToken);
         using var command = connection.CreateCommand();
@@ -702,14 +763,15 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = cutoff });
-        command.Parameters.Add(new DuckDBParameter { Value = HighImpactTopN });
+        command.Parameters.Add(new DuckDBParameter { Value = limit });
         command.Parameters.Add(new DuckDBParameter { Value = spanStart });
 
-        // Step 1: Read the hashes the scorer can keep
         var allRows = new List<HighImpactQueryRow>();
+        HighImpactTotals? totals = null;
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
+            totals ??= new HighImpactTotals(Total(11), Total(12), Total(13), Total(14), Total(15), Total(16));
             allRows.Add(new HighImpactQueryRow
             {
                 QueryHash = reader.IsDBNull(0) ? "" : reader.GetString(0),
@@ -724,9 +786,36 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
                 FullQueryText = reader.IsDBNull(10) ? "" : reader.GetString(10),
                 DatabaseCount = reader.IsDBNull(8) ? 1 : Convert.ToInt32(reader.GetValue(8))
             });
+            allRows[^1].SetWindowTotals(totals);
         }
 
-        return HighImpactScorer.Score(allRows, HighImpactTopN);
+        return allRows;
+
+        decimal? Total(int ordinal) => reader.IsDBNull(ordinal) ? null : Convert.ToDecimal(reader.GetValue(ordinal));
         }
+    }
+
+    /* The orders of the statement's six ranks. The rows arrive with more CPU first, then by hash, which breaks each tie as the ranks do. */
+    private static readonly Func<HighImpactQueryRow, decimal>[] s_highImpactMeasures =
+    [
+        r => r.TotalCpuMs, r => r.TotalDurationMs, r => r.TotalReads, r => r.TotalWrites, r => r.PeakMemoryMb ?? 0m, r => r.TotalExecutions
+    ];
+
+    private static bool IsHighImpactWaitFor(HighImpactQueryRow row) => PerformanceMonitor.Common.WaitForText.StartsWithWaitFor(row.FullQueryText);
+
+    /// <summary>#13836: takes the WAITFOR hashes that were found out of the window totals the shares divide by.</summary>
+    private static void LeaveWaitForOutOfTotals(List<HighImpactQueryRow> rows, List<HighImpactQueryRow> kept)
+    {
+        var waits = rows.FindAll(IsHighImpactWaitFor);
+        if (waits.Count == 0 || kept.Count == 0 || kept[0].WindowTotals is not HighImpactTotals all) return;
+
+        var totals = new HighImpactTotals(
+            PerformanceMonitor.Common.HighImpactPlaces.Without(all.Cpu, waits.Sum(r => r.TotalCpuMs)),
+            PerformanceMonitor.Common.HighImpactPlaces.Without(all.Duration, waits.Sum(r => r.TotalDurationMs)),
+            PerformanceMonitor.Common.HighImpactPlaces.Without(all.Reads, waits.Sum(r => (decimal)r.TotalReads)),
+            PerformanceMonitor.Common.HighImpactPlaces.Without(all.Writes, waits.Sum(r => (decimal)r.TotalWrites)),
+            PerformanceMonitor.Common.HighImpactPlaces.Without(all.Memory, waits.Sum(r => r.PeakMemoryMb ?? 0m)),
+            PerformanceMonitor.Common.HighImpactPlaces.Without(all.Executions, waits.Sum(r => (decimal)r.TotalExecutions)));
+        kept.ForEach(r => r.SetWindowTotals(totals));
     }
 }

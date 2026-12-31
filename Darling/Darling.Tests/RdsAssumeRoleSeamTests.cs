@@ -218,7 +218,7 @@ public sealed class RdsAssumeRoleSeamTests
         Task call = reader switch
         {
             "cpu" => new RdsCpuIngestor(UnusedDataSource(), verifier: verifier, roles: cache)
-                .IngestAsync(1, "s", InstanceHost, ConnectionString, KeyA, CancellationToken.None),
+                .IngestAsync(1, "s", InstanceHost, ConnectionString, KeyA, cancellationToken: CancellationToken.None),
             "plan" => new RdsPlanIngestor(UnusedDataSource(), verifier: verifier, roles: cache)
                 .IngestAsync(1, "s", InstanceHost, false, ConnectionString, KeyA, CancellationToken.None),
             "deadlock" => new RdsDeadlockIngestor(UnusedDataSource(), verifier: verifier, roles: cache)
@@ -268,7 +268,7 @@ public sealed class RdsAssumeRoleSeamTests
         Task call = reader switch
         {
             "cpu" => new RdsCpuIngestor(UnusedDataSource(), verifier: verifier, roles: cache)
-                .IngestAsync(1, "s", InstanceHost, ConnectionString, KeyA, CancellationToken.None),
+                .IngestAsync(1, "s", InstanceHost, ConnectionString, KeyA, cancellationToken: CancellationToken.None),
             "plan" => new RdsPlanIngestor(UnusedDataSource(), verifier: verifier, roles: cache)
                 .IngestAsync(1, "s", InstanceHost, false, ConnectionString, KeyA, CancellationToken.None),
             "deadlock" => new RdsDeadlockIngestor(UnusedDataSource(), verifier: verifier, roles: cache)
@@ -306,7 +306,7 @@ public sealed class RdsAssumeRoleSeamTests
         var ingestor = new RdsCpuIngestor(UnusedDataSource(), verifier: Enforcing(), roles: Cache(sts, Role));
 
         var ex = Assert.IsType<AwsRoleAssumeException>(await Record.ExceptionAsync(
-            () => ingestor.IngestAsync(1, "s", InstanceHost, ConnectionString, KeyA, CancellationToken.None)));
+            () => ingestor.IngestAsync(1, "s", InstanceHost, ConnectionString, KeyA, cancellationToken: CancellationToken.None)));
 
         Assert.Equal(AwsRoleAssumeKind.SourceCredentials, ex.Kind);
         Assert.False(ex.IsConfiguration);
@@ -338,7 +338,7 @@ public sealed class RdsAssumeRoleSeamTests
     {
         var ingestor = new RdsCpuIngestor(UnusedDataSource(), verifier: Enforcing());
 
-        var ex = await Record.ExceptionAsync(() => ingestor.IngestAsync(1, "s", InstanceHost, ConnectionString, KeyA, CancellationToken.None));
+        var ex = await Record.ExceptionAsync(() => ingestor.IngestAsync(1, "s", InstanceHost, ConnectionString, KeyA, cancellationToken: CancellationToken.None));
 
         var wrapped = Assert.IsType<PiMetricsUnavailableException>(ex);
         Assert.IsType<InvalidOperationException>(wrapped.InnerException);

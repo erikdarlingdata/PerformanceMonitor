@@ -122,14 +122,8 @@ jobs:
               # so a README edit alone no longer has to pay the Lite suite to keep it exercised.
               # A README-only PR takes the docs fast path below and does not build or test
               # anything; the trade is deliberate and is Erik's call, not an oversight.
-              # Same silently-stops-guarding reason as the darling filter's Lite entries below:
-              # Lite.Tests/ThemeParityLiteDarlingTests.cs READS the Darling viewer's theme
-              # dictionaries to assert the two apps' shared brush keys still resolve to the same
-              # colors. A Darling-theme-only edit is exactly the drift that guard exists to catch,
-              # so it has to reach the suite.
-              #
-              # WIDENED from Themes/*.xaml to the whole Viewer tree (#2839): Lite.Tests reads eight
-              # other Viewer files as source - MainWindow.xaml, SettingsWindow.xaml.cs,
+              # Same silently-stops-guarding reason as the darling filter's Lite entries below, for
+              # the whole Viewer tree (#2839): Lite.Tests reads Viewer files as source - MainWindow.xaml, SettingsWindow.xaml.cs,
               # CollectorSchedulePresets.cs, ViewerDataService.AlertSettings.cs,
               # ViewerDataService.Fleet.cs, AvailabilityGroupsTab.xaml, ViewerServerTab.xaml and
               # AddServerDialog.xaml.cs - so the Themes-only pattern left every guard reading any of

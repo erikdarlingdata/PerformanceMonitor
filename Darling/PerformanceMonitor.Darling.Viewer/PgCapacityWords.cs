@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Globalization;
 using PerformanceMonitor.Darling.Storage;
 
@@ -17,7 +18,7 @@ internal static class PgCapacityWords
     public static string Resource(string resource) => resource switch
     {
         "disk" => "Disk",
-        "transaction_ids" => "Transaction IDs",
+        "transaction_ids" => "XIDs",
         "multixacts" => "MultiXacts",
         "sequences" => "Sequence",
         "connections" => "Connections",
@@ -27,9 +28,12 @@ internal static class PgCapacityWords
     public static string Value(PgCapacityForecastStore.Soon soon) =>
         Resource(soon.Resource) + (soon.Days == 0 ? " today" : soon.Days == 1 ? " in 1 day" : $" in {soon.Days} days");
 
+    /// <summary>A forecast is a calendar day, so it takes the reader's short date and no time zone shift.</summary>
+    public static string Day(DateTime date) => date.ToString("d", CultureInfo.CurrentCulture);
+
     public static string Detail(PgCapacityForecastStore.Soon soon)
     {
-        var date = soon.DateUtc.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var date = Day(soon.DateUtc);
         return soon.Name is null ? date : soon.Name + ", " + date;
     }
 }

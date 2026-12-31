@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Helpers;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Windows;
@@ -60,6 +61,7 @@ public partial class ServerTab
         }
 
         _queryTagChoice = next;
+        ShowPickedChoice();
         await RefreshAllDataAsync(Helpers.LoadStarter.Refresh);
     }
 
@@ -76,6 +78,11 @@ public partial class ServerTab
         try
         {
             var tags = await Task.Run(() => _dataService.GetQueryTagsAsync());
+            if (owner.IsGone())
+            {
+                return;
+            }
+
             if (tags.Count == 0)
             {
                 MessageBox.Show(owner, "There are no query tags yet. Create one in Manage Query Tags first.", "Assign query tag",

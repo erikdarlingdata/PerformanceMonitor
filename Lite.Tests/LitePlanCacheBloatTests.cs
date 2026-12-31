@@ -7,8 +7,11 @@
  */
 
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Lite.Tests.Helpers;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Tests;
@@ -87,6 +90,47 @@ public sealed class LitePlanCacheBloatTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal("CRITICAL", bloat.Level);
         Assert.StartsWith("Optimize for ad hoc workloads", bloat.Recommendation, StringComparison.Ordinal);
         Assert.Contains("Forced Parameterization", bloat.Recommendation, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13736: the badge and the analysis card advise on the plan type that holds most of the single-use memory, and not on a
+    /// setting the server already has on.</summary>
+    [Theory]
+    [InlineData(100, 400, 0, 0, "parameter types or lengths", "first step")]
+    [InlineData(400, 100, 0, 1, "already on", "first step")]
+    [InlineData(200, 200, 0, 0, "For prepared plans", "Most of the single-use memory")]
+    [InlineData(400, 450, 300, 0, "For prepared plans", "Most of the single-use memory")]
+    public async Task Advice_FitsThePlanType_AndTheSetting(int adHocMb, int preparedMb, int procedureMb, int settingOn, string says, string leavesOut)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var collected = DateTime.UtcNow.AddMinutes(-5);
+        await InsertGroupAsync(collected, "Compiled Plan", "Adhoc", totalPlans: 100, totalMb: 500, singlePlans: 80, singleMb: adHocMb, ct);
+        await InsertGroupAsync(collected, "Compiled Plan", "Prepared", totalPlans: 100, totalMb: 500, singlePlans: 80, singleMb: preparedMb, ct);
+        await InsertGroupAsync(collected, "Compiled Plan", "Proc", totalPlans: 100, totalMb: 500, singlePlans: 80, singleMb: procedureMb, ct);
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync(ct);
+            using var command = connection.CreateCommand();
+            command.CommandText = $@"
+INSERT INTO server_config
+    (config_id, capture_time, server_id, server_name, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced)
+VALUES (13736, TIMESTAMP '{collected.AddDays(-3):yyyy-MM-dd HH:mm:ss}', {ServerId}, 'lite-7445', 'optimize for ad hoc workloads', {settingOn}, {settingOn}, true, true)";
+            await command.ExecuteNonQueryAsync(ct);
+        }
+
+        var bloat = LocalDataService.ClassifyPlanCacheBloat(await new LocalDataService(_duckDb).GetPlanCacheSummaryAsync(ServerId));
+        Assert.Contains(says, bloat.Recommendation, StringComparison.Ordinal);
+        Assert.DoesNotContain(leavesOut, bloat.Recommendation, StringComparison.Ordinal);
+
+        var facts = (await new DuckDbFactCollector(_duckDb).CollectFactsAsync(new AnalysisContext
+        {
+            ServerId = ServerId,
+            ServerName = "lite-7445",
+            TimeRangeStart = collected.AddHours(-4),
+            TimeRangeEnd = collected.AddMinutes(1)
+        })).ToDictionary(f => f.Key);
+        var card = FactAdvice.Compose("PLAN_CACHE_BLOAT", facts)!;
+        Assert.Contains(says, card.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain(leavesOut, card.Remediation, StringComparison.Ordinal);
     }
 
     private async Task InsertGroupAsync(

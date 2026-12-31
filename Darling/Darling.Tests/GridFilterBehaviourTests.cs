@@ -20,7 +20,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class GridFilterBehaviourTests
 {
-    private static JsonElement Run(string scenario)
+    private static readonly ScenarioRuns Harness = new(RunHarness);
+
+    private static JsonElement Run(string scenario) => Harness.Get(scenario);
+
+    private static JsonElement RunHarness(string scenario)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-grid-filter-harness.mjs"));
@@ -222,6 +226,23 @@ public sealed class GridFilterBehaviourTests
         Assert.Equal(new[] { "gamma", "\u2014", "-" }, Arr(r, "neList"));
         Assert.Equal(new[] { "alpha" }, Arr(r, "starts"));
         Assert.Equal(new[] { "beta" }, Arr(r, "ends"));
+    }
+
+    /* #13252: a statement cell is matched on its whole text once, on one line, and Equals takes a statement with commas. */
+    [Fact]
+    public void AStatementCell_IsMatchedOnItsWholeText_Once()
+    {
+        var r = Run("statements");
+        Assert.Equal(new[] { "short" }, Arr(r, "eqShort"));
+        Assert.Equal(new[] { "long" }, Arr(r, "eqLong"));
+        Assert.Equal(new[] { "long" }, Arr(r, "eqLongOneLine"));
+        Assert.Equal(new[] { "short", "other" }, Arr(r, "eqList"));
+        Assert.Equal(new[] { "long", "other" }, Arr(r, "neShort"));
+        Assert.Equal(new[] { "short", "other" }, Arr(r, "neLong"));
+        Assert.Equal(new[] { "long" }, Arr(r, "tail"));
+        Assert.Equal(new[] { "long" }, Arr(r, "acrossLines"));
+        Assert.Empty(Arr(r, "acrossJoin"));
+        Assert.Equal(new[] { "short" }, Arr(r, "endsShort"));
     }
 
     [Fact]

@@ -13,21 +13,43 @@ using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using Microsoft.Data.SqlClient;
+using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
+using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
 
 public partial class LocalDataService
 {
+    /// <summary>The logical count and, where the engine has the columns (2016 SP2 on), the topology <see cref="LicensedCores"/> counts from.</summary>
+    internal const string LicensedCoresSql = @"
+DECLARE
+    @sql nvarchar(max) = N'SELECT cpu_count, NULL, NULL, NULL FROM sys.dm_os_sys_info;';
+
+IF EXISTS
+(
+    SELECT
+        1/0
+    FROM sys.all_columns AS ac
+    WHERE ac.object_id = OBJECT_ID(N'sys.dm_os_sys_info')
+    AND   ac.name = N'cores_per_socket'
+)
+BEGIN
+    SET @sql = N'SELECT cpu_count, socket_count, cores_per_socket, virtual_machine_type_desc FROM sys.dm_os_sys_info;';
+END;
+
+EXECUTE sys.sp_executesql
+    @sql;";
+
     // ============================================
     // FinOps Recommendations Engine
     // ============================================
 
     /// <summary>Returns the Availability Group role of the connected instance: "Primary", "Secondary", or "Standalone". "Standalone" also
     /// covers non-AG instances and platforms without the AG state DMVs (e.g. Azure SQL Database), so callers can treat it as "not a secondary".</summary>
-    private static async Task<string> GetAgReplicaRoleAsync(SqlConnection connection)
+    private static async Task<string> GetAgReplicaRoleAsync(SqlConnection connection, Action<string, Exception> onCheckFailed)
     {
         /* The DMV is referenced only inside dynamic SQL guarded by an OBJECT_ID
            check, so the outer batch still compiles on platforms without it. */
@@ -53,18 +75,19 @@ SELECT @role;";
         try
         {
             using var command = new SqlCommand(sql, connection) { CommandTimeout = 30 };
-            return await command.ExecuteScalarAsync() as string ?? "Standalone";
+            return await command.ExecuteScalarAsync(ReadScope.Current) as string ?? "Standalone";
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Error("FinOps", $"AG replica role detection failed: {ex.Message}", ex);
+            onCheckFailed("Enterprise features", ex);
             return "Standalone";
         }
     }
 
     /// <summary>Returns the number of Availability Groups hosted on this instance that use advanced features (NOT Basic AGs, which run on
     /// Standard Edition). Returns 0 for non-AG instances or platforms without the AG catalog views.</summary>
-    private static async Task<int> GetAdvancedAgCountAsync(SqlConnection connection)
+    private static async Task<int> GetAdvancedAgCountAsync(SqlConnection connection, Action<string, Exception> onCheckFailed)
     {
         /* sys.availability_groups returns one row per AG the local instance hosts a
            replica for; basic_features = 0 marks an AG that uses advanced
@@ -86,12 +109,13 @@ SELECT @count;";
         try
         {
             using var command = new SqlCommand(sql, connection) { CommandTimeout = 30 };
-            var result = await command.ExecuteScalarAsync();
+            var result = await command.ExecuteScalarAsync(ReadScope.Current);
             return result != null && result != DBNull.Value ? Convert.ToInt32(result) : 0;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Error("FinOps", $"Advanced AG detection failed: {ex.Message}", ex);
+            onCheckFailed("Enterprise features", ex);
             return 0;
         }
     }
@@ -107,6 +131,123 @@ SELECT @count;";
         && !edition.Contains("Developer", StringComparison.OrdinalIgnoreCase)
         && !edition.Contains("Evaluation", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>#13736: the edition advice for a server over a limit of Standard Edition. It is not urgent and names no saving.</summary>
+    internal static RecommendationRow OverStandardLimitRecommendation(StandardEditionFit fit, string agDowngradeCaveat) => new()
+    {
+        Category = "Licensing",
+        Severity = "Low",
+        Confidence = "High",
+        Finding = StandardEditionFit.OverLimitFinding,
+        Detail = fit.OverLimitDetail + agDowngradeCaveat
+    };
+
+    /// <summary>The live figures the limits of Standard Edition are compared with. A null or 0 was not read.</summary>
+    private readonly record struct EditionHardware(
+        int CpuCount, int? SocketCount, int? CoresPerSocket, string? VirtualMachineType, double? BufferPoolMb, double? MaxServerMemoryMb);
+
+    /// <summary>The buffer pool size and max server memory in MB, one row. The counter is the one the memory collector stores.</summary>
+    internal const string EditionMemorySql = @"
+SELECT
+    buffer_pool_mb =
+    (
+        SELECT MAX(CONVERT(float, pc.cntr_value)) / 1024.
+        FROM sys.dm_os_performance_counters AS pc
+        WHERE pc.counter_name = N'Database Cache Memory (KB)'
+    ),
+    max_server_memory_mb =
+    (
+        SELECT CONVERT(float, c.value_in_use)
+        FROM sys.configurations AS c
+        WHERE c.name = N'max server memory (MB)'
+    );";
+
+    /// <summary>The larger of the live buffer pool size and the largest stored one of the last 7 days, because it is small after a restart.</summary>
+    internal async Task<double?> LargestBufferPoolMbAsync(int serverId, double? liveMb)
+    {
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = @"
+SELECT CAST(MAX(buffer_pool_mb) AS DOUBLE)
+FROM v_memory_stats
+WHERE server_id = $1
+AND   collection_time >= $2";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddDays(-7) });
+        return await command.ExecuteScalarAsync() is double stored && !(liveMb >= stored) ? stored : liveMb;
+    }
+
+    /// <summary>Reads the cores and the memory apart, so a failed read costs only its own figure.</summary>
+    private static async Task<EditionHardware> ReadEditionHardwareAsync(SqlConnection connection, Action<string, Exception> onCheckFailed)
+    {
+        var hardware = default(EditionHardware);
+        try
+        {
+            using var command = new SqlCommand(LicensedCoresSql, connection) { CommandTimeout = 30 };
+            using var reader = await command.ExecuteReaderAsync(ReadScope.Current);
+            if (await reader.ReadAsync(ReadScope.Current))
+            {
+                hardware = hardware with
+                {
+                    CpuCount = Convert.ToInt32(reader.GetValue(0)),
+                    SocketCount = reader.IsDBNull(1) ? null : Convert.ToInt32(reader.GetValue(1)),
+                    CoresPerSocket = reader.IsDBNull(2) ? null : Convert.ToInt32(reader.GetValue(2)),
+                    VirtualMachineType = reader.IsDBNull(3) ? null : reader.GetString(3)
+                };
+            }
+        }
+        catch (Exception ex)
+        {
+            onCheckFailed("Enterprise features", ex);
+        }
+
+        try
+        {
+            using var command = new SqlCommand(EditionMemorySql, connection) { CommandTimeout = 30 };
+            using var reader = await command.ExecuteReaderAsync(ReadScope.Current);
+            if (await reader.ReadAsync(ReadScope.Current))
+            {
+                hardware = hardware with
+                {
+                    BufferPoolMb = reader.IsDBNull(0) ? null : reader.GetDouble(0),
+                    MaxServerMemoryMb = reader.IsDBNull(1) ? null : reader.GetDouble(1)
+                };
+            }
+        }
+        catch (Exception ex)
+        {
+            onCheckFailed("Enterprise features", ex);
+        }
+
+        return hardware;
+    }
+
+    /// <summary>#13429: the edition advice before SQL Server 2019 when the TDE read failed. It names no saving, because TDE there needs Enterprise.</summary>
+    internal static RecommendationRow TdeNotCheckedRecommendation(string agDowngradeCaveat) => new()
+    {
+        Category = "Licensing",
+        Severity = "Low",
+        Confidence = "Low",
+        Finding = "Enterprise Edition: TDE use could not be checked",
+        Detail = "Whether a database uses Transparent Data Encryption (TDE) could not be checked, because the read failed on this server. The log has the error. " +
+                 "On this version TDE needs Enterprise Edition, so check it before considering a downgrade." + agDowngradeCaveat
+    };
+
+    /// <summary>The label of every check, as the failure callback names it.</summary>
+    internal static readonly IReadOnlyList<string> RecommendationCheckLabels =
+    [
+        "Enterprise features",
+        "CPU right-sizing",
+        "Memory right-sizing",
+        "Index analysis",
+        "Compression",
+        "Dormant databases",
+        "Dev/test detection",
+        "Maintenance window",
+        "VM right-sizing",
+        "Storage tier",
+        "Reserved capacity",
+    ];
+
     /// <summary>
     /// Runs all Phase 1 recommendation checks and returns a consolidated list.
     /// Uses DuckDB for collected data and live SQL queries for server-specific checks.
@@ -121,53 +262,90 @@ SELECT @count;";
     /// <para>The Enterprise edition note keys on <c>GetAgReplicaRoleAsync</c>, because edition is one decision for the whole group. Its
     /// TDE blocker list alone uses the per-database set, so an instance primary for one group and secondary for another still lists the
     /// databases it holds as primary.</para>
+    /// <para>It throws when every check failed, and names the failed ones otherwise (#13501).</para>
     /// </summary>
-    public async Task<(List<RecommendationRow> Rows, string? SkippedNote)> GetRecommendationsWithNoteAsync(
+    public async Task<(List<RecommendationRow> Rows, string? SkippedNote, FinOpsCheckFailures Failures)> GetRecommendationsWithNoteAsync(
         int serverId, string connectionString, string utilityConnectionString, decimal monthlyCost)
     {
         var recommendations = new List<RecommendationRow>();
-        var secondary = await SecondaryReplicaScope.ReadAsync(_duckDb, serverId, DateTime.UtcNow, System.Threading.CancellationToken.None);
+        var failures = new FinOpsCheckFailures();
+        void CheckFailed(string label, Exception ex)
+        {
+            /* A stopped read is no failed check (#13891): it ends the whole pass. */
+            ReadScope.Current.ThrowIfCancellationRequested();
+            AppLogger.Error("FinOps", $"Recommendation check failed ({label}): {ex.Message}", ex);
+            failures.Add(label, ex);
+        }
+
+        var secondary = await SecondaryReplicaScope.ReadAsync(_duckDb, serverId, DateTime.UtcNow, withForwarders: true, System.Threading.CancellationToken.None);
         /* #5633 review M3: the databases the server has now (its newest database_states snapshot; null when unknown, which filters
            nothing), as Darling's recommendations reader does. The two rules below read DuckDB history, where a database dropped
            last week still has rows; the live-query rules (1, 4, 5, 7) are current by construction. */
         var currentDatabases = await GetCurrentDatabasesAsync(serverId);
 
+        /* #13799: rule 7 gives no row on an edition with nothing to save. Null while unread. */
+        string? serverEdition = null;
+
         // 1. Enterprise feature usage audit (live SQL query)
         try
         {
             using var sqlConn = new SqlConnection(connectionString);
-            await sqlConn.OpenAsync();
+            await sqlConn.OpenAsync(ReadScope.Current);
 
             using var editionCmd = new SqlCommand(
                 "SELECT CAST(SERVERPROPERTY('Edition') AS nvarchar(128)), " +
                 "CAST(SERVERPROPERTY('ProductMajorVersion') AS integer)", sqlConn);
             editionCmd.CommandTimeout = 30;
-            using var editionReader = await editionCmd.ExecuteReaderAsync();
+            using var editionReader = await editionCmd.ExecuteReaderAsync(ReadScope.Current);
             string edition = "";
             int majorVersion = 0;
-            if (await editionReader.ReadAsync())
+            if (await editionReader.ReadAsync(ReadScope.Current))
             {
                 edition = editionReader.IsDBNull(0) ? "" : editionReader.GetString(0);
                 majorVersion = editionReader.IsDBNull(1) ? 0 : editionReader.GetInt32(1);
             }
+            serverEdition = edition;
 
             if (EditionNeedsLicensingAdvice(edition))
             {
-                var agRole = await GetAgReplicaRoleAsync(sqlConn);
+                var agRole = await GetAgReplicaRoleAsync(sqlConn, CheckFailed);
+                var isForwarder = false;
+                try
+                {
+                    /* #13748: the forwarder of a distributed group reads Primary in its own group, and gets a secondary's advice. */
+                    isForwarder = agRole == "Primary" && await IsDistributedForwarderAsync(serverId);
+                    if (isForwarder) agRole = "Secondary";
+                }
+                catch (Exception ex)
+                {
+                    CheckFailed("Enterprise features", ex);
+                }
 
                 /* Standard Edition offers only Basic Availability Groups, so detect
                    advanced (non-basic) AGs to caveat any edition-downgrade guidance:
                    a downgrade would force the workload onto Basic AG limitations (#1085).
                    Skip the probe on a secondary, which gets its own note below. */
-                var advancedAgCount = agRole == "Secondary" ? 0 : await GetAdvancedAgCountAsync(sqlConn);
+                var advancedAgCount = agRole == "Secondary" ? 0 : await GetAdvancedAgCountAsync(sqlConn, CheckFailed);
                 string agDowngradeCaveat = advancedAgCount > 0
-                    ? $" Note: this instance hosts {advancedAgCount} Always On Availability Group" +
-                      (advancedAgCount == 1 ? "" : "s") + " using advanced features. Standard Edition " +
-                      "supports only Basic Availability Groups, which are limited to two replicas, a single " +
-                      "database per group, and provide no readable secondary or backups on the secondary " +
-                      "(see https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/basic-availability-groups-always-on-availability-groups#limitations). " +
-                      "Factor this into any downgrade decision."
+                    ? $" This instance hosts {advancedAgCount} Always On Availability Group" +
+                      (advancedAgCount == 1 ? "" : "s") + " using advanced features. Standard Edition allows only Basic Availability Groups: two replicas, one database per group, and no readable secondary or backups on the secondary (see https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/basic-availability-groups-always-on-availability-groups#limitations)."
                     : "";
+
+                var hardware = agRole == "Secondary" ? default : await ReadEditionHardwareAsync(sqlConn, CheckFailed);
+                if (agRole != "Secondary")
+                {
+                    try
+                    {
+                        hardware = hardware with { BufferPoolMb = await LargestBufferPoolMbAsync(serverId, hardware.BufferPoolMb) };
+                    }
+                    catch (Exception ex)
+                    {
+                        CheckFailed("Enterprise features", ex);
+                    }
+                }
+
+                var fit = StandardEditionFit.For(majorVersion, hardware.CpuCount, hardware.SocketCount, hardware.CoresPerSocket,
+                    hardware.VirtualMachineType, hardware.BufferPoolMb, hardware.MaxServerMemoryMb);
 
                 if (agRole == "Secondary")
                 {
@@ -183,12 +361,16 @@ SELECT @count;";
                         Severity = "Low",
                         Confidence = "High",
                         Finding = "Enterprise Edition: Availability Group secondary replica",
-                        Detail = "This instance is currently a secondary replica in an Availability Group. " +
-                                 "Every replica in an AG must run the same SQL Server edition, so edition and " +
-                                 "licensing decisions apply to the whole group and should be evaluated on the " +
-                                 "primary replica. A secondary used only for failover may also be covered by " +
-                                 "Software Assurance rather than separately licensed."
+                        Detail = isForwarder
+                            ? DistributedGroupRole.EditionDetail
+                            : "This is an Availability Group secondary replica, and every replica must run the same SQL Server edition, so decide edition and licensing on the primary. " +
+                              "A failover-only secondary may be covered by Software Assurance rather than separately licensed."
                     });
+                }
+                /* #13736: over a limit there is no saving to name, and TDE does not have to be read first. */
+                else if (fit.OverLimit is not null && majorVersion >= 15)
+                {
+                    recommendations.Add(OverStandardLimitRecommendation(fit, agDowngradeCaveat));
                 }
                 // SQL Server 2019 (major version 15) moved TDE to Standard Edition.
                 // On 2019+, dm_db_persisted_sku_features won't report TDE since it's
@@ -205,11 +387,8 @@ SELECT @count;";
                         Severity = "High",
                         Confidence = advancedAgCount > 0 ? "Low" : "Medium",
                         Finding = "Enterprise Edition may not be required",
-                        Detail = "Starting with SQL Server 2019, most previously Enterprise-only features " +
-                                 "(including TDE, compression, partitioning, and columnstore) are available " +
-                                 "in Standard Edition. Review whether remaining Enterprise-only features " +
-                                 "(such as Always On availability groups with multiple secondaries) are in use " +
-                                 "before considering a downgrade to Standard Edition." + agDowngradeCaveat,
+                        Detail = "Since SQL Server 2019, TDE, compression, partitioning, columnstore and most other former Enterprise-only features are in Standard Edition. " +
+                                 "Before downgrading, check whether any other Enterprise-only feature is in use, such as Always On availability groups with multiple secondaries." + fit.Note + agDowngradeCaveat,
                         EstMonthlySavings = monthlyCost > 0 ? monthlyCost * 0.40m : null
                     });
                 }
@@ -241,17 +420,35 @@ END;", sqlConn);
                     featCmd.CommandTimeout = 30;
 
                     var tdeAllNames = new List<string>();
-                    using var featReader = await featCmd.ExecuteReaderAsync();
-                    while (await featReader.ReadAsync())
+                    var tdeRead = false;
+                    try
                     {
-                        if (!featReader.IsDBNull(0))
-                            tdeAllNames.Add(featReader.GetString(0));
+                        using var featReader = await featCmd.ExecuteReaderAsync(ReadScope.Current);
+                        while (await featReader.ReadAsync(ReadScope.Current))
+                        {
+                            if (!featReader.IsDBNull(0))
+                                tdeAllNames.Add(featReader.GetString(0));
+                        }
+
+                        tdeRead = true;
+                    }
+                    catch (SqlException ex) when (!ReadScope.IsCancelled)
+                    {
+                        AppLogger.Error("FinOps", $"TDE check failed: {ex.Message}", ex);
                     }
 
                     /* #5558: a secondary copy's TDE is the primary's to report. */
                     var tdeDbNames = AgReplicaScope.WithoutSecondaries(tdeAllNames, secondary);
 
-                    if (tdeAllNames.Count > 0 && tdeDbNames.Count == 0)
+                    if (fit.OverLimit is not null && (!tdeRead || tdeAllNames.Count == 0))
+                    {
+                        recommendations.Add(OverStandardLimitRecommendation(fit, agDowngradeCaveat));
+                    }
+                    else if (!tdeRead)
+                    {
+                        recommendations.Add(TdeNotCheckedRecommendation(agDowngradeCaveat));
+                    }
+                    else if (tdeAllNames.Count > 0 && tdeDbNames.Count == 0)
                     {
                         /* Every TDE database here is a secondary copy: the blocker (and the licensing estimate that follows it) is
                            the primary's finding. "No Enterprise-only features" would be false, so nothing is said. */
@@ -265,12 +462,10 @@ END;", sqlConn);
                             Confidence = advancedAgCount > 0 ? "Low" : "Medium",
                             Finding = advancedAgCount > 0
                                 ? "Enterprise Edition: review Availability Group requirements before downgrading"
-                                : "Enterprise Edition: no database uses TDE (only TDE was checked)",
-                            Detail = "No databases use Transparent Data Encryption (TDE). Only TDE was checked: other features, " +
-                                     "such as Resource Governor, online index operations, or more cores or memory than Standard Edition can use, " +
-                                     "can also need Enterprise Edition on this version. " +
-                                     "Review whether Standard Edition would meet workload requirements for potential license savings." +
-                                     agDowngradeCaveat,
+                                : "Enterprise Edition: no database uses TDE (no other feature was checked)",
+                            Detail = "No database uses Transparent Data Encryption (TDE), and no other feature was checked. Resource Governor or online index operations " +
+                                 "can also need Enterprise on this version, so check your workload against Standard Edition before downgrading to save on licensing." +
+                                     fit.Note + agDowngradeCaveat,
                             EstMonthlySavings = monthlyCost > 0 ? monthlyCost * 0.40m : null
                         });
                     }
@@ -288,22 +483,22 @@ END;", sqlConn);
                         });
 
                         // Check 10: License cost impact estimate (only when features ARE in use)
-                        using var cpuInfoCmd = new SqlCommand(
-                            "SELECT cpu_count FROM sys.dm_os_sys_info", sqlConn);
-                        cpuInfoCmd.CommandTimeout = 30;
-                        var cpuCountObj = await cpuInfoCmd.ExecuteScalarAsync();
-                        var coreLicenseCount = cpuCountObj != null ? Convert.ToInt32(cpuCountObj) : 0;
-                        if (coreLicenseCount > 0)
+                        var licensed = LicensedCores.For(hardware.CpuCount, hardware.SocketCount, hardware.CoresPerSocket, hardware.VirtualMachineType);
+                        if (fit.OverLimit is not null)
                         {
-                            var monthlySavings = coreLicenseCount * 5000m / 12m;
+                            recommendations.Add(OverStandardLimitRecommendation(fit, agDowngradeCaveat));
+                        }
+                        else if (licensed.Count > 0)
+                        {
+                            var monthlySavings = licensed.Count * 5000m / 12m;
                             recommendations.Add(new RecommendationRow
                             {
                                 Category = "Licensing",
                                 Severity = "Low",
                                 Confidence = "Low",
-                                Finding = $"Enterprise to Standard would save ~${monthlySavings:N0}/mo at list pricing ({coreLicenseCount} cores)",
-                                Detail = "Based on list pricing differential of ~$5,000/core/year between Enterprise and Standard. " +
-                                         "Actual savings depend on your licensing agreement. See Enterprise feature audit for downgrade blockers.",
+                                Finding = $"Enterprise to Standard would save ~${monthlySavings:N0}/mo at list pricing ({licensed.Count} {licensed.Noun})",
+                                Detail = "Based on about $5,000 per core per year between Enterprise and Standard list prices, and your licensing agreement changes the real figure. " +
+                                 "Check the Enterprise feature audit for downgrade blockers first." + licensed.Note,
                                 EstMonthlySavings = monthlySavings
                             });
                         }
@@ -313,7 +508,7 @@ END;", sqlConn);
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Enterprise features): {ex.Message}", ex);
+            CheckFailed("Enterprise features", ex);
         }
 
         /* A server enrolled minutes ago holds only the ring-buffer backfill of its first collect ("68 samples over 4 minutes"), which
@@ -322,7 +517,7 @@ END;", sqlConn);
            (#5633 item 11, #5644 W18). The advice waits until the oldest sample INSIDE those 24 hours is at least 23 hours old: a
            server collected for two days last week, closed, and restarted with 60 minutes of backfill has a 7-day span of days but a
            24-hour window of one hour. They never both land in the list: the one that keeps more cores wins. */
-        var cpuWindowCoversDay = CpuWindowCoversEnough(await GetOldestCpuSampleAgeAsync(serverId, TimeSpan.FromHours(24)));
+        var cpuWindowCoversDay = CpuWindowCoversEnough(await GetOldestCpuSampleAgeAsync(serverId, TimeSpan.FromHours(24), CheckFailed));
         RecommendationRow? computeCpuRow = null;
         var computeCpuTarget = 0;
         RecommendationRow? computeMemoryRow = null;
@@ -362,7 +557,7 @@ END;", sqlConn);
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (CPU right-sizing): {ex.Message}", ex);
+            CheckFailed("CPU right-sizing", ex);
         }
 
         // 3. Memory right-sizing score (from DuckDB)
@@ -378,7 +573,7 @@ END;", sqlConn);
                and cannot be resized on its own. util.PhysicalMemoryMb is the database's own memory limit there
                (memory_stats, filled from committed_target_kb), not the host's, so the skip is not about a wrong
                denominator: there is nothing to resize. Managed Instance (8) and SQL Server are unchanged. */
-            if (util != null && !util.IsAgSecondary && util.PhysicalMemoryMb > 8192
+            if (util != null && !util.IsAgSecondary && !util.ReplicaRoleChanged && util.PhysicalMemoryMb > 8192
                 && await GetSqlEngineEditionAsync(serverId) != CollectorEngineCapability.AzureSqlDatabaseEngineEdition)
             {
                 int p95Mb = 0;
@@ -437,13 +632,13 @@ AND   collection_time >= $2";
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Memory right-sizing): {ex.Message}", ex);
+            CheckFailed("Memory right-sizing", ex);
         }
 
         // 4. Unused index cost quantification (live SQL query)
         try
         {
-            var spExists = await CheckSpIndexCleanupExistsAsync(utilityConnectionString);
+            var spExists = await CheckSpIndexCleanupExistsAsync(utilityConnectionString, ReadScope.Current);
             if (!spExists)
             {
                 recommendations.Add(new RecommendationRow
@@ -459,14 +654,14 @@ AND   collection_time >= $2";
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Index analysis): {ex.Message}", ex);
+            CheckFailed("Index analysis", ex);
         }
 
         // 5. Compression savings estimator (live SQL query)
         try
         {
             using var sqlConn = new SqlConnection(connectionString);
-            await sqlConn.OpenAsync();
+            await sqlConn.OpenAsync(ReadScope.Current);
 
             /* The query reads the database the connection opens in; when that is a secondary copy here, the primary reports it (#5558). */
             var compressionSkipped = AgReplicaScope.IsSkipped(secondary, sqlConn.Database);
@@ -499,8 +694,8 @@ ORDER BY
             var candidates = new List<(string Schema, string Table, string Index, string Type, decimal SizeMb)>();
             if (!compressionSkipped)
             {
-                using var compReader = await compCmd.ExecuteReaderAsync();
-                while (await compReader.ReadAsync())
+                using var compReader = await compCmd.ExecuteReaderAsync(ReadScope.Current);
+                while (await compReader.ReadAsync(ReadScope.Current))
                 {
                     candidates.Add((
                         compReader.IsDBNull(0) ? "" : compReader.GetString(0),
@@ -533,7 +728,7 @@ ORDER BY
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Compression): {ex.Message}", ex);
+            CheckFailed("Compression", ex);
         }
 
         // 6. Dormant database detection with cost impact (from DuckDB)
@@ -575,14 +770,14 @@ ORDER BY
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Dormant databases): {ex.Message}", ex);
+            CheckFailed("Dormant databases", ex);
         }
 
         // 7. Dev/test workload detection (live SQL query)
         try
         {
             using var sqlConn = new SqlConnection(connectionString);
-            await sqlConn.OpenAsync();
+            await sqlConn.OpenAsync(ReadScope.Current);
 
             using var devTestCmd = new SqlCommand(@"
 SELECT name
@@ -592,31 +787,29 @@ AND   database_id > 4", sqlConn);
             devTestCmd.CommandTimeout = 30;
 
             var devDbs = new List<string>();
-            using var devReader = await devTestCmd.ExecuteReaderAsync();
-            while (await devReader.ReadAsync())
+            using var devReader = await devTestCmd.ExecuteReaderAsync(ReadScope.Current);
+            while (await devReader.ReadAsync(ReadScope.Current))
             {
                 if (!devReader.IsDBNull(0))
                     devDbs.Add(devReader.GetString(0));
             }
             devDbs = AgReplicaScope.WithoutSecondaries(devDbs, secondary);
 
-            if (devDbs.Count > 0)
+            if (devDbs.Count > 0 && DevTestDatabaseAdvice.Applies(serverEdition))
             {
                 recommendations.Add(new RecommendationRow
                 {
                     Category = "Environment",
                     Severity = "Medium",
                     Confidence = "Low",
-                    Finding = $"{CountText.Plural(devDbs.Count, "possible dev/test database")} on production server",
-                    Detail = $"Databases matching dev/test patterns: {string.Join(", ", devDbs.Take(10))}" +
-                             (devDbs.Count > 10 ? $" and {devDbs.Count - 10} more" : "") +
-                             ". If these are non-production workloads, consider moving to a lower-cost tier or separate server."
+                    Finding = DevTestDatabaseAdvice.Finding(devDbs.Count),
+                    Detail = DevTestDatabaseAdvice.Detail(devDbs)
                 });
             }
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Dev/test detection): {ex.Message}", ex);
+            CheckFailed("Dev/test detection", ex);
         }
 
         // 11. Maintenance window efficiency — jobs running long (from DuckDB)
@@ -666,7 +859,7 @@ LIMIT 10";
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Maintenance window): {ex.Message}", ex);
+            CheckFailed("Maintenance window", ex);
         }
 
         // 12. VM right-sizing — prescriptive core/memory targets (from DuckDB)
@@ -674,16 +867,16 @@ LIMIT 10";
         {
             var vmUtil = await ReadUtilizationAsync();
             /* #7705: an Availability Group secondary's load is only its work as a secondary, not the load it must carry after a
-               failover, so it gets one informational row in place of the CPU and memory rows below. */
-            if (vmUtil != null && vmUtil.IsAgSecondary)
+               failover, so it gets one informational row in place of the CPU and memory rows below. So does a server whose role changed (#13432). */
+            if (vmUtil != null && (vmUtil.IsAgSecondary || vmUtil.ReplicaRoleChanged))
             {
                 recommendations.Add(new RecommendationRow
                 {
                     Category = "Hardware",
                     Severity = "Low",
                     Confidence = "High",
-                    Finding = ProvisioningVerdict.NotJudgedSecondaryFinding,
-                    Detail = ProvisioningVerdict.NotJudgedSecondaryExplanation
+                    Finding = vmUtil.ReplicaRoleChanged ? ProvisioningVerdict.NotJudgedRoleChangedFinding : ProvisioningVerdict.NotJudgedSecondaryFinding,
+                    Detail = vmUtil.ReplicaRoleChanged ? ProvisioningVerdict.NotJudgedRoleChanged24HoursExplanation : ProvisioningVerdict.NotJudgedSecondaryExplanation
                 });
             }
             /* No VM to resize on Azure SQL Database (its cores and memory come with its service objective),
@@ -787,7 +980,7 @@ AND   collection_time >= $2";
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (VM right-sizing): {ex.Message}", ex);
+            CheckFailed("VM right-sizing", ex);
         }
 
         // 13. Storage tier optimization — flag databases with low IO latency (from DuckDB)
@@ -802,13 +995,13 @@ SELECT
     SUM(delta_stall_read_ms) AS total_stall_read_ms,
     SUM(delta_writes) AS total_writes,
     SUM(delta_stall_write_ms) AS total_stall_write_ms,
-    MIN(collection_time) AS first_sample,
-    MAX(collection_time) AS last_sample,
-    COUNT(*) AS window_samples
+    MIN(collection_time) FILTER (WHERE delta_reads > 0) AS first_sample,
+    MAX(collection_time) FILTER (WHERE delta_reads > 0) AS last_sample,
+    COUNT(*) FILTER (WHERE delta_reads > 0) AS window_samples
 FROM v_file_io_stats
 WHERE server_id = $1
 AND   collection_time >= $2
-AND   delta_reads > 0
+AND   (delta_reads > 0 OR delta_writes > 0)
 GROUP BY database_name
 HAVING SUM(delta_reads) > 1000";
             ioCmd.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -850,7 +1043,7 @@ HAVING SUM(delta_reads) > 1000";
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Storage tier): {ex.Message}", ex);
+            CheckFailed("Storage tier", ex);
         }
 
         // 14. Reserved capacity candidates — stable CPU utilization (from DuckDB). Read through the archive view,
@@ -898,10 +1091,11 @@ HAVING COUNT(*) >= 24";
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Reserved capacity): {ex.Message}", ex);
+            CheckFailed("Reserved capacity", ex);
         }
 
-        return (recommendations.OrderBy(r => r.SeveritySort).ToList(), AgReplicaScope.SkippedNote(secondary));
+        failures.ThrowIfAllFailed(RecommendationCheckLabels, recommendations.Count);
+        return (recommendations.OrderBy(r => r.SeveritySort).ToList(), AgReplicaScope.SkippedNote(secondary), failures);
     }
 
     /// <summary>The window the samples a rule read cover: their count and the oldest-to-newest span, in the right-sizing wording. Columns <paramref name="firstOrdinal"/> and the next are MIN and MAX of collection_time; <paramref name="countOrdinal"/> is the count of the value rows the rule's percentile read.</summary>
@@ -944,7 +1138,7 @@ HAVING COUNT(*) >= 24";
         computeTargetMb is not int compute || prescriptiveTargetMb > compute;
 
     /// <summary>How long ago the oldest CPU sample inside the last <paramref name="window"/> was taken (rule 2 reads the last 24 hours): zero when there is none or the read fails.</summary>
-    private async Task<TimeSpan> GetOldestCpuSampleAgeAsync(int serverId, TimeSpan window)
+    private async Task<TimeSpan> GetOldestCpuSampleAgeAsync(int serverId, TimeSpan window, Action<string, Exception> onCheckFailed)
     {
         try
         {
@@ -965,7 +1159,7 @@ AND   sqlserver_cpu_utilization IS NOT NULL";
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (CPU window coverage): {ex.Message}", ex);
+            onCheckFailed("CPU right-sizing", ex); // with no window age that check gives no advice
         }
 
         return TimeSpan.Zero;
@@ -1000,54 +1194,55 @@ AND   sqlserver_cpu_utilization IS NOT NULL";
 
     /// <summary>
     /// The servers meeting the idle-coverage rule at <paramref name="nowUtc"/>, shared by the per-server check and the fleet read
-    /// (#7014): each of the 7 complete UTC days holds a sample (a range count, so Parquet row groups prune), and the oldest sample is
-    /// at or before now minus 7 days (an existence probe, not a MIN). The hot read and day count share one connection and the archive
-    /// probes use a second. The profile reports only the last statement per connection, harmless for the hot read (no Parquet).
+    /// (#7014). One scan from a day before the first required day counts each server's sampled days and sees most old samples.
+    /// Only a server with every day and no old sample there goes to an existence probe over the whole archive (#14013).
     /// </summary>
     internal async Task<HashSet<int>> IdleCoveredServerIdsAsync(DateTime nowUtc, int? serverId)
+    {
+        using var connection = await OpenConnectionAsync();
+        return await IdleCoveredServerIdsAsync(connection, nowUtc, serverId);
+    }
+
+    /// <summary>The same read on the caller's connection, for a caller that already holds the store's read lock (#14022).</summary>
+    private static async Task<HashSet<int>> IdleCoveredServerIdsAsync(LockedConnection connection, DateTime nowUtc, int? serverId)
     {
         var (startDay, endDay, oldestCutoff) = IdleCoverageBounds(nowUtc);
         /* serverId is an int from this process, never text. */
         var serverFilter = serverId is { } id ? " AND server_id = " + id.ToString(System.Globalization.CultureInfo.InvariantCulture) : "";
 
-        var covered = new HashSet<int>();
-        var oldEnoughInHot = new HashSet<int>();
-        using (var connection = await OpenConnectionAsync())
+        var result = new HashSet<int>();
+        var undecided = new List<int>();
+        using (var days = connection.CreateCommand())
         {
-            using (var hot = connection.CreateCommand())
-            {
-                hot.CommandText = "SELECT DISTINCT server_id FROM query_stats WHERE collection_time <= $1" + serverFilter;
-                hot.Parameters.Add(new DuckDBParameter { Value = oldestCutoff });
-                using var hotReader = await hot.ExecuteReaderAsync();
-                while (await hotReader.ReadAsync())
-                    oldEnoughInHot.Add(Convert.ToInt32(hotReader.GetValue(0)));
-            }
-
-            using var days = connection.CreateCommand();
             days.CommandText = @"
-SELECT server_id
+SELECT server_id, MIN(collection_time) <= $4 AS old_enough
 FROM v_query_stats
-WHERE collection_time >= $1 AND collection_time < $2" + serverFilter + @"
+WHERE collection_time >= $5 AND collection_time < $2" + serverFilter + @"
 GROUP BY server_id
-HAVING COUNT(DISTINCT CAST(collection_time AS DATE)) >= $3";
+HAVING COUNT(DISTINCT CAST(collection_time AS DATE)) FILTER (WHERE collection_time >= $1) >= $3";
             days.Parameters.Add(new DuckDBParameter { Value = startDay });
             days.Parameters.Add(new DuckDBParameter { Value = endDay });
             days.Parameters.Add(new DuckDBParameter { Value = (long)IdleCoverageDays });
+            days.Parameters.Add(new DuckDBParameter { Value = oldestCutoff });
+            days.Parameters.Add(new DuckDBParameter { Value = startDay.AddDays(-1) });
             using var daysReader = await days.ExecuteReaderAsync();
             while (await daysReader.ReadAsync())
-                covered.Add(Convert.ToInt32(daysReader.GetValue(0)));
+            {
+                var server = Convert.ToInt32(daysReader.GetValue(0));
+                if (Convert.ToBoolean(daysReader.GetValue(1)))
+                    result.Add(server);
+                else
+                    undecided.Add(server);
+            }
         }
 
-        var undecided = covered.Where(c => !oldEnoughInHot.Contains(c)).ToList();
-        var result = covered.Where(oldEnoughInHot.Contains).ToHashSet();
         if (undecided.Count == 0)
             return result;
 
         /* One uncorrelated LIMIT 1 branch per server. A correlated EXISTS or a join would be a semi-join over the whole archive
            up to the cutoff; a LIMIT 1 over the filtered scan stops at the first row it finds. */
-        using (var connection = await OpenConnectionAsync())
+        using (var probe = connection.CreateCommand())
         {
-            using var probe = connection.CreateCommand();
             probe.CommandText = string.Join(" UNION ALL ", undecided.Select(u =>
                 "SELECT " + u.ToString(System.Globalization.CultureInfo.InvariantCulture)
                 + " AS server_id FROM (SELECT 1 FROM v_query_stats WHERE server_id = " + u.ToString(System.Globalization.CultureInfo.InvariantCulture)

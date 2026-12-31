@@ -58,8 +58,7 @@ public sealed class ConfigValueWhitespaceTests
         Assert.Equal("“Latin1” (white space only)", row.NewValue);
     }
 
-    [Fact]
-    public void TheWebGrids_ShowTheWhitespace_RunningTheShippedScript()
+    private static JsonElement RunPage()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "config-values-harness.mjs"));
@@ -78,21 +77,26 @@ public sealed class ConfigValueWhitespaceTests
 
         using (proc)
         {
-            var error = proc.StandardError.ReadToEnd();
+            /* Both pipes are read at once: node waits when one is full, and a Windows pipe holds 4 KB (#13223). */
+            var error = proc.StandardError.ReadToEndAsync();
             var output = proc.StandardOutput.ReadToEnd().Trim();
             Assert.True(proc.WaitForExit(30000), "the config values harness did not finish in 30 s");
-            Assert.True(proc.ExitCode == 0, "the config values harness failed: " + error);
-
-            using var doc = JsonDocument.Parse(output.Split('\n')[0]);
-            var cases = doc.RootElement;
-            Assert.Equal("“%m·[%p]·” (white space only)", cases[0][0].GetString());
-            Assert.Equal("“%m·[%p]” (white space only)", cases[0][1].GetString());
-            Assert.Equal("“a→b” (white space only)", cases[1][0].GetString());
-            Assert.Equal("FULL", cases[2][0].GetString());
-            Assert.Equal("SIMPLE", cases[2][1].GetString());
-            Assert.Equal(JsonValueKind.Null, cases[3][0].ValueKind);
-            Assert.Equal("“” (white space only)", cases[4][0].GetString());
-            Assert.Equal("“·” (white space only)", cases[4][1].GetString());
+            Assert.True(proc.ExitCode == 0, "the config values harness failed: " + error.GetAwaiter().GetResult());
+            return JsonDocument.Parse(output.Split('\n')[0]).RootElement.Clone();
         }
+    }
+
+    [Fact]
+    public void TheWebGrids_ShowTheWhitespace_RunningTheShippedScript()
+    {
+        var cases = RunPage();
+        Assert.Equal("“%m·[%p]·” (white space only)", cases[0][0].GetString());
+        Assert.Equal("“%m·[%p]” (white space only)", cases[0][1].GetString());
+        Assert.Equal("“a→b” (white space only)", cases[1][0].GetString());
+        Assert.Equal("FULL", cases[2][0].GetString());
+        Assert.Equal("SIMPLE", cases[2][1].GetString());
+        Assert.Equal(JsonValueKind.Null, cases[3][0].ValueKind);
+        Assert.Equal("“” (white space only)", cases[4][0].GetString());
+        Assert.Equal("“·” (white space only)", cases[4][1].GetString());
     }
 }

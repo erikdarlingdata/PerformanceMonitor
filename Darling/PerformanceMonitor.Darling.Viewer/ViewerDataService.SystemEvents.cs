@@ -56,7 +56,30 @@ internal static class SystemEventRowFormat
         utc is { } t ? ViewerTimeHelper.FormatForDisplay(t, "yyyy-MM-dd HH:mm:ss") : "";
 }
 
-/// <summary>One scheduler-monitor utilization sample (Scheduler Issues sub-tab), flagged the way sp_HealthParser flags this section: SQL CPU pinned, other-process CPU high, or memory utilization low.</summary>
+/// <summary>One system_health snapshot row (system_health Entries sub-tab), the web table's columns.</summary>
+public sealed class SystemHealthEntryRow(SystemHealthRecord record)
+{
+    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
+    public DateTime? EventTime => record.EventTime;
+    public long? SqlCpuUtilization => record.SqlCpuUtilization;
+    public long? SystemCpuUtilization => record.SystemCpuUtilization;
+    public long? NonYieldingTasksReported => record.NonYieldingTasksReported;
+    public long? LatchWarnings => record.LatchWarnings;
+    public long? SpinlockBackoffs => record.SpinlockBackoffs;
+    public string? SickSpinlockType => record.SickSpinlockType;
+    public long? BadPagesDetected => record.BadPagesDetected;
+    public long? BadPagesFixed => record.BadPagesFixed;
+    public long? IsAccessViolationOccurred => record.IsAccessViolationOccurred;
+    public long? TotalDumpRequests => record.TotalDumpRequests;
+    public long? PageFaults => record.PageFaults;
+
+    /// <summary>The grid's rows from the charts' oldest-first read, newest first.</summary>
+    public static List<SystemHealthEntryRow> NewestFirst(IEnumerable<SystemHealthRecord> records) =>
+        records.OrderByDescending(r => r.EventTime).Select(r => new SystemHealthEntryRow(r)).ToList();
+}
+
+/// <summary>One row of the Scheduler Issues sub-tab: a scheduler problem event, or a utilization sample with SQL CPU pinned,
+/// other-process CPU high, or memory utilization low.</summary>
 public sealed class SchedulerIssueRow(SchedulerIssueRecord record)
 {
     public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
@@ -68,6 +91,9 @@ public sealed class SchedulerIssueRow(SchedulerIssueRecord record)
     public int? MemoryUtilization => record.MemoryUtilization;
     public long? PageFaults => record.PageFaults;
     public decimal? WorkingSetDeltaMb => record.WorkingSetDeltaMb;
+    public string Problem => record.ProblemLabel;
+    public int? NodeId => record.NodeId;
+    public string? Scheduler => record.Scheduler;
 }
 
 /// <summary>
@@ -304,7 +330,7 @@ public sealed partial class ViewerDataService
         WHERE server_id = $1
         AND   event_time > $2
         AND   event_time <= $3
-        AND   event_type = $4
+        AND   event_type = ANY($4)
         AND   event_xml IS NOT NULL
         AND   collection_time >= $5
         ORDER BY event_time DESC
@@ -317,7 +343,7 @@ public sealed partial class ViewerDataService
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
-        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = eventType });
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = SystemHealthParser.StoredTypes(eventType) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(startUtc) });
     }
 
@@ -339,7 +365,7 @@ public sealed partial class ViewerDataService
 
     // ── Scheduler Issues ──
 
-    /// <summary>Significant scheduler-monitor warnings (WARNING status) for the window, newest first.</summary>
+    /// <summary>Scheduler problem events and the utilization samples <see cref="SystemEventSignificance"/> finds significant, for the window, newest first.</summary>
     public async Task<List<SchedulerIssueRow>> GetSchedulerIssuesAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
@@ -604,19 +630,56 @@ public sealed partial class ViewerDataService
     /// Significant Default Trace events, newest first, from the base <c>default_trace_events</c> table.
     /// <c>event_time</c> is server local time and returns raw: PostgreSQL <c>AT TIME ZONE</c> cannot resolve Windows zone ids,
     /// and one offset is an hour off across a DST change (#4766). So the SQL window is a pre-filter widened by an hour and
-    /// C# keeps the rows inside [$2, $3] after converting. No LIMIT, so the widening drops nothing.
-    /// $1 server_id, $2/$3 window (naive UTC). The ErrorLog severity gate is applied on read.
-    /// $5 floors <c>collection_time</c> for chunk exclusion (#4229). Real time is at most collection_time, so no row is lost.
+    /// C# keeps the rows inside [$2, $3] after converting.
+    /// $1 server_id, $2/$3 window (naive UTC). $5 floors <c>collection_time</c> for chunk exclusion (#4229): real time is at most
+    /// collection_time, so no row is lost.
+    /// <para>An event name with more than $7 events up to $6 (the window's end, server local) is read from the time of its $7th
+    /// newest one on (#13918). $8 is the window's start, server local. <c>cut_local</c> is that time and <c>first_local</c> the name's oldest event in the window, both
+    /// NULL for a name that is whole.</para>
+    /// <para>The 16 is <see cref="DefaultTraceEventSignificance.SevereErrorLogMinSeverity"/>, which a const string cannot hold.</para>
     /// </summary>
     public const string DefaultTraceEventsByWindowSql = """
-        WITH svr AS (
-            SELECT COALESCE((
+        WITH svr AS MATERIALIZED (
+            SELECT make_interval(mins => COALESCE((
                 SELECT sp.utc_offset_minutes
                 FROM server_properties AS sp
                 WHERE sp.server_id = $1
                 AND   sp.utc_offset_minutes IS NOT NULL
                 ORDER BY sp.collection_time DESC
-                LIMIT 1), 0) AS offset_minutes
+                LIMIT 1), 0)) AS shift
+        ), noisy AS MATERIALIZED (
+            SELECT
+                dte.event_name,
+                MIN(dte.event_time) FILTER (WHERE dte.event_time >= $8) AS first_time
+            FROM default_trace_events AS dte
+            WHERE dte.server_id = $1
+            AND   dte.event_time >= $2 + (SELECT shift FROM svr) - interval '1 hour'
+            AND   dte.event_time <= $6
+            AND   ($4::text[] IS NULL OR dte.database_name = ANY($4))
+            AND   dte.collection_time >= $5
+            AND   (dte.event_name IS DISTINCT FROM 'ErrorLog' OR dte.severity IS NULL OR dte.severity >= 16)
+            GROUP BY dte.event_name
+            HAVING COUNT(*) > $7
+        ), cut AS MATERIALIZED (
+            SELECT n.event_name, n.first_time, c.event_time
+            FROM noisy AS n
+            CROSS JOIN LATERAL (
+                SELECT dte.event_time
+                FROM default_trace_events AS dte
+                WHERE dte.server_id = $1
+                AND   dte.event_name = n.event_name
+                AND   dte.event_time >= $2 + (SELECT shift FROM svr) - interval '1 hour'
+                AND   dte.event_time <= $6
+                AND   ($4::text[] IS NULL OR dte.database_name = ANY($4))
+                AND   dte.collection_time >= $5
+                AND   (dte.event_name IS DISTINCT FROM 'ErrorLog' OR dte.severity IS NULL OR dte.severity >= 16)
+                ORDER BY dte.event_time DESC
+                OFFSET $7 - 1 LIMIT 1
+            ) AS c
+            WHERE n.first_time < c.event_time
+        ), cuts AS MATERIALIZED (
+            SELECT array_agg(event_name) AS names, array_agg(event_time) AS times, array_agg(first_time) AS firsts
+            FROM cut
         )
         SELECT
             dte.event_time AS event_time_local,
@@ -634,13 +697,17 @@ public sealed partial class ViewerDataService
             dte.text_data,
             dte.filename,
             dte.event_class,
-            dte.event_sequence
-        FROM default_trace_events AS dte, svr
+            dte.event_sequence,
+            (SELECT times FROM cuts)[array_position((SELECT names FROM cuts), dte.event_name)] AS cut_local,
+            (SELECT firsts FROM cuts)[array_position((SELECT names FROM cuts), dte.event_name)] AS first_local
+        FROM default_trace_events AS dte
         WHERE dte.server_id = $1
-        AND   dte.event_time - make_interval(mins => svr.offset_minutes) >= $2 - interval '1 hour'
-        AND   dte.event_time - make_interval(mins => svr.offset_minutes) <= $3 + interval '1 hour'
+        AND   dte.event_time >= $2 + (SELECT shift FROM svr) - interval '1 hour'
+        AND   dte.event_time <= $3 + (SELECT shift FROM svr) + interval '1 hour'
         AND   ($4::text[] IS NULL OR dte.database_name = ANY($4))
         AND   dte.collection_time >= $5
+        AND   (dte.event_name IS DISTINCT FROM 'ErrorLog' OR dte.severity IS NULL OR dte.severity >= 16)
+        AND   dte.event_time >= COALESCE((SELECT times FROM cuts)[array_position((SELECT names FROM cuts), dte.event_name)], '-infinity'::timestamp)
         ORDER BY event_time_local DESC
         """;
 
@@ -650,8 +717,9 @@ public sealed partial class ViewerDataService
     /// Gated by <see cref="SystemEventSignificance.IsSignificantDefaultTraceEvent"/> and tagged with their category.
     /// The gate is a cheap category and severity check, so it runs inline rather than off-thread like the XML-shredding system_health categories.
     /// </summary>
-    public async Task<List<DefaultTraceEventRow>> GetDefaultTraceEventsAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
+    public async Task<DefaultTraceEventPage> GetDefaultTraceEventsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null,
+        int newestPerEvent = DefaultTraceCountText.NewestPerEvent, CancellationToken cancellationToken = default)
     {
         var clock = ClockFor(await GetServerClocksAsync(serverId, cancellationToken), serverId);
 
@@ -662,9 +730,14 @@ public sealed partial class ViewerDataService
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(DatabaseFilterParameter(databaseNames));
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(startUtc) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(clock.ToServerLocal(endUtc), DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = newestPerEvent });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(clock.ToServerLocal(startUtc), DateTimeKind.Unspecified) });
 
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-        return await ReadDefaultTraceEventsAsync(reader, clock, startUtc, endUtc, cancellationToken);
+        var cuts = new Dictionary<string, DefaultTraceEventCut>(StringComparer.Ordinal);
+        var rows = await ReadDefaultTraceEventsAndCutsAsync(reader, clock, startUtc, endUtc, cuts, cancellationToken);
+        return new DefaultTraceEventPage(rows, [.. cuts.Values]);
     }
 
     /// <summary>
@@ -672,8 +745,15 @@ public sealed partial class ViewerDataService
     /// The SQL window is an hour wider on each side, so rows outside [<paramref name="startUtc"/>, <paramref name="endUtc"/>] once converted are dropped here.
     /// Rows come back newest first by that UTC time in a stable sort, so events at the same instant keep the reader's order (#4766).
     /// </summary>
-    internal static async Task<List<DefaultTraceEventRow>> ReadDefaultTraceEventsAsync(
-        DbDataReader reader, ServerClock clock, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    internal static Task<List<DefaultTraceEventRow>> ReadDefaultTraceEventsAsync(
+        DbDataReader reader, ServerClock clock, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken) =>
+        ReadDefaultTraceEventsAndCutsAsync(reader, clock, startUtc, endUtc, cuts: null, cancellationToken);
+
+    /// <summary>The same rows, and in <paramref name="cuts"/> each event name whose older events the statement left out (#13918).
+    /// A cut at or before the window's start leaves nothing of the window out, so it is not one.</summary>
+    private static async Task<List<DefaultTraceEventRow>> ReadDefaultTraceEventsAndCutsAsync(
+        DbDataReader reader, ServerClock clock, DateTime startUtc, DateTime endUtc, Dictionary<string, DefaultTraceEventCut>? cuts,
+        CancellationToken cancellationToken)
     {
         var rows = new List<DefaultTraceEventRow>();
         var seen = new HashSet<(DateTime?, string?, string?, string?, string?, string?, string?, int?, long?, long?, int?, int?, string?, string?, int?, long?)>();
@@ -689,6 +769,12 @@ public sealed partial class ViewerDataService
 
             if (!SystemEventSignificance.IsSignificantDefaultTraceEvent(eventName, severity))
                 continue;
+
+            if (cuts is not null && eventName is not null && !reader.IsDBNull(16) && !cuts.ContainsKey(eventName)
+                && clock.ToUtc(reader.GetDateTime(16)) is var completeSinceUtc && completeSinceUtc > startUtc)
+            {
+                cuts.Add(eventName, new DefaultTraceEventCut(eventName, completeSinceUtc, clock.ToUtc(reader.GetDateTime(17))));
+            }
 
             var databaseName = reader.IsDBNull(2) ? null : reader.GetString(2);
             var objectName = reader.IsDBNull(3) ? null : reader.GetString(3);
@@ -758,3 +844,6 @@ public sealed partial class ViewerDataService
         DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable("default_trace_events"), serverId, startUtc, endUtc,
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
 }
+
+/// <summary>The Default Trace grid's events, and the kinds of event whose older ones are left out (#13918).</summary>
+public sealed record DefaultTraceEventPage(List<DefaultTraceEventRow> Rows, IReadOnlyList<DefaultTraceEventCut> Cuts);

@@ -111,7 +111,7 @@ public sealed class ArchiveViewConcurrentRebuildTests : IDisposable
     public async Task ARebuildThatThrows_LetsTheNextOneRun()
     {
         using var initializer = new DuckDbInitializer(_dbPath);
-        await initializer.InitializeAsync();
+        await initializer.InitializeFromTemplateAsync();
         await ArchiveOneWaitStatsRowAsync(_guard.Token);
 
         initializer.OnArchiveViewRebuildForTests = () => throw new InvalidOperationException("rebuild failed");
@@ -128,7 +128,7 @@ public sealed class ArchiveViewConcurrentRebuildTests : IDisposable
     public async Task ABuildThatFailsOnce_KeepsTheArchivedRows()
     {
         using var initializer = new DuckDbInitializer(_dbPath);
-        await initializer.InitializeAsync();
+        await initializer.InitializeFromTemplateAsync();
         await ArchiveOneWaitStatsRowAsync(_guard.Token);
 
         FailWaitStatsBuild(initializer, 1);
@@ -142,7 +142,7 @@ public sealed class ArchiveViewConcurrentRebuildTests : IDisposable
     public async Task ABuildOverTheReadableFilesThatFailsOnce_KeepsTheirRows()
     {
         using var initializer = new DuckDbInitializer(_dbPath);
-        await initializer.InitializeAsync();
+        await initializer.InitializeFromTemplateAsync();
         await ArchiveOneWaitStatsRowAsync(_guard.Token);
         await File.WriteAllTextAsync(Path.Combine(_dir, "archive", "20260902_0000_wait_stats.parquet"), "not parquet", _guard.Token);
 

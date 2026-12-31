@@ -12,6 +12,9 @@ import path from "node:path";
 class FakeNode {
   constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.dataset = {}; this.listeners = {}; this.parent = null; this._text = ""; this.className = ""; this.style = {}; this.isConnected = FakeNode.newConnected; this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false }; }
   get firstChild() { return this.children[0] || null; }
+  get parentNode() { return this.parent; }
+  closest(sel) { for (let n = this; n; n = n.parent) if (n.tag === sel || "." + n.className === sel) return n; return null; }
+  bubbleClick() { const e = { preventDefault() {}, stopPropagation() {}, target: this }; for (let n = this; n; n = n.parent) for (const fn of n.listeners.click || []) fn(e); }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
   set textContent(v) { this._text = String(v); this.children = []; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
@@ -127,6 +130,36 @@ const scenarios = {
     await flush();
     out.rowTexts = tables(cell)[0].all((n) => n.tag === "tr").slice(1).map((r) => r.textContent);
   },
+  /* #12805: the snapshot grid reads once for the open panel's window, a rebuild keeps its rows, and a failed read is not "no data". */
+  async snapshots() {
+    const plans = history().plans;
+    plans[0].avg_logical_reads = 0.04;
+    respond(history({ plans }));
+    const cell = col().render(row);
+    cell.byText("History").click();
+    await flush();
+    respond({ database_name: "Orders", query_id: 42, truncated: false, snapshots: [
+      { collection_time: "2026-03-04T06:00:00", plan_id: 7, execution_count: 20, avg_logical_reads: 0.04, avg_physical_reads: 0.04, avg_num_physical_reads: 0.04 },
+      { collection_time: "2026-03-04T05:00:00", plan_id: 7, execution_count: 10 },
+    ] });
+    cell.byText("Show snapshots").click();
+    await flush();
+    out.query = query(1).query;
+    out.rows = tables(cell)[1].all((n) => n.tag === "tr").length - 1;
+    /* #13324: the average reads cells of the plan table and of the snapshot grid. */
+    out.fractions = tables(cell).map((t) => t.all((n) => n.tag === "td" && n.textContent === "0.04").length);
+    const rebuilt = col().render(row);
+    await flush();
+    out.fetches = fetches.length;
+    out.rebuiltTables = tables(rebuilt).length;
+    rebuilt.byText("Hide snapshots").click();
+    out.hiddenTables = tables(rebuilt).length;
+    reply = { status: 200, body: JSON.stringify({ status: "error", message: "The store read failed." }) };
+    rebuilt.byText("Show snapshots").click();
+    await flush();
+    out.errors = rebuilt.all((n) => n.className === "strip error").map((n) => n.textContent);
+    out.errorTables = tables(rebuilt).length;
+  },
   async rebuild() {
     respond(history());
     const first = col().render(row);
@@ -189,6 +222,27 @@ const scenarios = {
     await flush();
     Object.assign(out, query(0));
   },
+  /* #13751: custom ranges read as whole hours: one of 6 h 20 min, one of 6 h. */
+  async widenedAfterAnswer() {
+    respond(history());
+    const noticesFor = async (hours, start) => {
+      util.setActiveRange({ server: "srv-a", hours, startMs: Date.parse(start), endMs: Date.parse("2026-03-04T06:00:00Z"), asOf: "2026-03-04T06:00:00.000Z" });
+      const cell = mod.queryStoreHistoryColumn("srv-a", hours).render({ ...row, query_id: hours });
+      cell.byText("History").click();
+      await flush();
+      return cell.all((n) => n.className === "strip notice").map((n) => n.textContent);
+    };
+    out.widened = await noticesFor(7, "2026-03-03T23:40:00Z");
+    out.wholeHours = await noticesFor(6, "2026-03-04T00:00:00Z");
+  },
+  /* #13751: the reply's note about the range arrives with window_truncated false. */
+  async rangeNote() {
+    respond(history({ truncation_note: "The reply's own note about the range." }));
+    const cell = col().render(row);
+    cell.byText("History").click();
+    await flush();
+    out.notices = cell.all((n) => n.className === "strip notice").map((n) => n.textContent);
+  },
   async windowChange() {
     respond(history());
     const first = col().render(row);
@@ -220,6 +274,75 @@ const scenarios = {
     out.goneTables = tables(gone).length;
     out.keptTables = tables(kept).length;
     out.cells = mod.queryStoreHistoryViewCounts()[KEY];
+  },
+  /* #13120: a read is out while a refresh builds a second grid off the page. The answer must settle that grid, so the page's own
+     swap (refreshUnit) puts it on the page, and its button must still work there. */
+  async refreshWhileReading() {
+    Object.defineProperty(FakeNode.prototype, "isConnected", { get() { let n = this; while (n.parent) n = n.parent; return n === body; }, set() {}, configurable: true });
+    document.querySelectorAll = () => [];
+    let watchers = [];
+    globalThis.MutationObserver = class { constructor(cb) { this.cb = cb; } observe() { watchers.push(this); } disconnect() { watchers = watchers.filter((w) => w !== this); } };
+    const { refreshUnit } = await import(pathToFileURL(scratch + "/refresh-in-place.js").href);
+    const run = async (column, r, openText, hideText, answer, whileWaiting) => {
+      let release;
+      const gate = new Promise((done) => { release = done; });
+      globalThis.fetch = async () => { await gate; return { status: 200, ok: true, text: async () => JSON.stringify(answer) }; };
+      const build = () => { const panel = document.createElement("div"); panel.appendChild(column().render(r)); return panel; };
+      const grid = body.appendChild(document.createElement("div"));
+      const live = grid.appendChild(build());
+      live.byText(openText).click();
+      const fresh = build();
+      const cell = fresh.firstChild;
+      refreshUnit(grid, live, fresh);
+      if (whileWaiting) whileWaiting();
+      release();
+      await flush();
+      [...watchers].forEach((w) => w.cb());
+      await flush();
+      const landed = cell.isConnected;
+      const loading = cell.all((n) => n.className === "strip loading").length;
+      cell.byText(hideText)?.click();
+      return { landed, loading, closes: cell.byText(openText) !== null };
+    };
+    const plan = (handle) => ({ sql_handle: handle, plan_xml: "<ShowPlanXML/>", truncated: false });
+    const procedures = () => pv.procedurePlanColumn("srv-a");
+    out.history = await run(col, row, "History", "Hide history", history());
+    out.plan = await run(procedures, { sql_handle: "0x01" }, "Plan", "Hide plan", plan("0x01"));
+    /* Top Queries starts its own build, off the page too, while the Top Procedures grid waits. */
+    out.planBesideAnotherGrid = await run(procedures, { sql_handle: "0x02" }, "Plan", "Hide plan", plan("0x02"),
+      () => pv.planColumn("srv-a").render({ query_hash: "0xAA", database_name: "Orders" }));
+  },
+  /* #13126: a metric pick and Show snapshots draw the History table again with new Plan cells. Each step lists the cells held for each plan
+     button on the page, first for a history on the page, then for one whose grid still waits off it. */
+  async replacedPlanCells() {
+    FakeNode.newConnected = false;
+    respond(history());
+    const held = () => Object.values(pv.planViewerViewCounts()).join();
+    const pick = (cell, value) => {
+      const select = cell.all((n) => n.className === "qs-history-metric")[0];
+      select.value = value;
+      select.listeners.change.forEach((fn) => fn());
+    };
+    const cell = body.appendChild(col().render(row));
+    cell.byText("History").click();
+    await flush();
+    out.opened = held();
+    for (const metric of ["avg_rows", "avg_duration_ms", "execution_count"]) pick(cell, metric);
+    out.afterPicks = held();
+    respond({ database_name: "Orders", query_id: 42, truncated: false, snapshots: [{ collection_time: "2026-03-04T06:00:00", plan_id: 7, execution_count: 20 }] });
+    cell.byText("Show snapshots").click();
+    await flush();
+    out.afterSnapshots = held();
+    cell.byText("Hide history").click();
+    out.afterClose = held();
+    respond(history());
+    const waiting = col().render(row);
+    cell.byText("History").click();
+    await flush();
+    out.withOneWaiting = held();
+    pick(cell, "avg_rows");
+    out.waitingAfterPick = held();
+    out.waitingTables = tables(waiting).length;
   },
   /* The last cell for a key goes: the key itself leaves the redraw map, not an empty set left behind. */
   async lastCellGone() {
@@ -324,6 +447,13 @@ const scenarios = {
       await flush();
       out.widened = axis();
       out.widenedRefetched = fetches.length - before;
+      /* #13341: the last interval, collected again five minutes after the window's end. */
+      const late = history();
+      late.points[1].collection_time = "2026-03-04T06:35:00";
+      respond(late);
+      body.appendChild(mod.queryStoreHistoryColumn("srv-a", 2).render(row));
+      await flush();
+      out.reached = axis();
     } finally {
       Date.now = realNow;
     }
@@ -375,6 +505,63 @@ const scenarios = {
     const overlay = host.all((n) => n.listeners.mousemove)[0];
     overlay.listeners.mousemove[0]({ clientX: 58, clientY: 100 });
     out.tooltip = Object.fromEntries(host.all((n) => n.className === "t-row").map((r) => [r.children[1].textContent, r.children[2].textContent]));
+  },
+  /* #13397: the Query Store grid with the History panel and its snapshots open under two queries. The first query's grids are sorted, then the
+     page rebuilds. Then a cell of the outer grid is picked, and the first panel's plan table is clicked, copied from and sorted. */
+  async nestedGrids() {
+    const { VIZ } = await import(pathToFileURL(scratch + "/panels.js").href);
+    const build = () => body.appendChild(VIZ.table({ rows: [row, { ...row, query_id: 43 }] }, { rowsKey: "rows", title: "Outer", columns: [{ key: "query_id", label: "Query ID" }, col()] }));
+    const head = (t) => t.children[0].children[0].children;
+    const at = (t, label) => head(t).findIndex((th) => th.textContent.startsWith(label));
+    const executions = (t) => t.children[1].children.map((tr) => tr.children[at(t, "Executions")].textContent);
+    let w = build();
+    for (let i = 0; i < 2; i++) {
+      respond(history());
+      w.byText("History").click();
+      await flush();
+      respond({ database_name: "Orders", query_id: 42, truncated: false, snapshots: [
+        { collection_time: "2026-03-04T06:00:00", plan_id: 7, execution_count: 20 }, { collection_time: "2026-03-04T05:00:00", plan_id: 7, execution_count: 10 } ] });
+      w.byText("Show snapshots").click();
+      await flush();
+    }
+    /* tables: the outer grid, then each query's plan table and snapshot grid. */
+    out.before = tables(w).slice(1).map(executions);
+    for (const i of [1, 2]) { const t = tables(w)[i]; head(t)[at(t, "Executions")].bubbleClick(); }
+    w = build();
+    out.after = tables(w).slice(1).map(executions);
+
+    const copyCell = (i) => w.all((n) => n.tag === "button" && n.textContent === "Copy cell")[i];
+    tables(w)[0].children[1].children[0].children[0].bubbleClick();
+    const plans = tables(w)[1];
+    plans.children[1].children[0].children[0].bubbleClick();
+    copyCell(1).bubbleClick();
+    await flush();
+    copyCell(0).bubbleClick();
+    await flush();
+    head(plans)[at(plans, "Plan ID")].bubbleClick();
+    copyCell(0).bubbleClick();
+    await flush();
+    out.copied = clip;
+  },
+  /* #13856: the service's own answers (stdin: { plans, snapshots, trend }) in the page's grids: "column text" for each number column. */
+  async answers() {
+    let text = "";
+    for await (const chunk of process.stdin) text += chunk;
+    const given = JSON.parse(text);
+    respond(given.plans);
+    const cell = col().render(row);
+    cell.byText("History").click();
+    await flush();
+    respond(given.snapshots);
+    cell.byText("Show snapshots").click();
+    await flush();
+    const cells = (t) => {
+      const labels = t.children[0].children[0].children.map((th) => th.textContent.replace(/[^\w)]+$/, "").trim());
+      return Object.fromEntries(t.children[1].children[0].children.map((td, i) => [labels[i], td.textContent]));
+    };
+    [out.plans, out.snapshots] = tables(cell).map(cells);
+    const { QUERY_COLUMNS } = await import(pathToFileURL(scratch + "/pages/stats-history.js").href);
+    out.trend = Object.fromEntries(QUERY_COLUMNS.map((c) => [c.label, util.applyFormat(c.format, given.trend.trend[0][c.key])]));
   },
   async noKey() {
     out.noDb = col().render({ query_id: 1 }).textContent;

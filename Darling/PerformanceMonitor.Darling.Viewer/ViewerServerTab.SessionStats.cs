@@ -49,11 +49,30 @@ public partial class ViewerServerTab
         /* #9112: both reads are named on the load's clock, the chart draw is a named client step. */
         var dataTask = Timed(timer, "Session Stats read", _dataService.GetSessionStatsAsync(_server.ServerId, startUtc, endUtc));
         var applicationsTask = Timed(timer, "Sessions by Application read", _dataService.GetSessionsByApplicationAsync(_server.ServerId));
-        await Task.WhenAll(dataTask, applicationsTask);
+        await LoadParts.SettleAsync(Task.WhenAll(dataTask, applicationsTask));
         /* Both reads are done; the engine-gap probe below is a store read, so release or it is priced at this width. */
         readFanOut.Release();
-        ClientStep(timer, "Session Stats chart draw", () => RenderSessionStatsChart(dataTask.Result));
-        await RenderSessionsByApplicationAsync(applicationsTask.Result, timer);
+        var parts = new LoadParts(this, timer, "Session Stats");
+        if (parts.Answered(dataTask, "Session Stats read", SessionStatsChart))
+        {
+            ClientStep(timer, "Session Stats chart draw", () => RenderSessionStatsChart(dataTask.Result));
+        }
+        else
+        {
+            UpdateSessionStatsSummary(null);
+        }
+
+        var applications = parts.Answered(applicationsTask, "Sessions by Application read", readHasRange: false, SessionsByApplicationGrid) ? applicationsTask.Result : null;
+        if (applications is null)
+        {
+            SessionsByApplicationCollectedText.Text = HistoryTime.SnapshotCollected(null, "--");
+        }
+
+        parts.Finish();
+        if (applications is not null)
+        {
+            await RenderSessionsByApplicationAsync(applications, timer);
+        }
     }
 
     /// <summary>The session-status trend: hands the settable-window bounds + snapshots to the shared
@@ -64,9 +83,13 @@ public partial class ViewerServerTab
         double xMin = ChartXStart(startUtc, endUtc);
         double xMax = endUtc.ToOADate();
 
+        NoteDrawn(SessionStatsChart);
         SessionStatsRenderer.Render(SessionStatsChart, _sessionStatsHover, data, xMin, xMax);
-        ViewerChartCards.SetUnit(SessionStatsChart, "count"); // #8151: the shared renderer names the axis; the card carries the name
-        KeepPlottedInView(SessionStatsChart, startUtc, endUtc);
+        if (data.Count > 0)
+        {
+            ViewerChartCards.SetUnit(SessionStatsChart, "count"); // #8151: the shared renderer names the axis; the card carries the name
+            KeepPlottedInView(SessionStatsChart, startUtc, endUtc);
+        }
 
         /* Summary panel reflects the latest snapshot in the window (Dashboard uses the last data point). */
         var ordered = data.OrderBy(d => d.CollectionTime).ToList();
@@ -75,7 +98,7 @@ public partial class ViewerServerTab
 
     /// <summary>Writes the latest snapshot's attribution into the summary strip (Dashboard parity: the
     /// non-chartable Top Application / Top Host / Databases values), delegating the formatting to the shared
-    /// <see cref="SessionStatsSummary.Format"/> so the "name (count)" / N/A shaping is unit-tested.</summary>
+    /// <see cref="SessionStatsSummary.Format"/> so the "name (count)" / -- shaping is unit-tested.</summary>
     private void UpdateSessionStatsSummary(SessionStatsPoint? data)
     {
         var (topApp, topHost, databases) = SessionStatsSummary.Format(data);
@@ -83,7 +106,7 @@ public partial class ViewerServerTab
         SessionStatsTopHostText.Text = topHost;
         SessionStatsDatabasesText.Text = databases;
         /* #4966: the newest collection in the last bucket (where Top Application and Top Host come from), not the bucket's grid time. */
-        SessionStatsCollectedText.Text = HistoryTime.SnapshotCollected(data?.LatestCollectionTime, "N/A");
+        SessionStatsCollectedText.Text = HistoryTime.SnapshotCollected(data?.LatestCollectionTime, "--");
     }
 
     /// <summary>Tears down the Session Stats hover helper (mirrors the other tabs' dispose) so its tooltip

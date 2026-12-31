@@ -1,6 +1,7 @@
 <Window x:Class="PerformanceMonitorLite.Windows.InvestigationsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:PerformanceMonitorLite.Windows"
         Title="Investigations"
         Height="720" Width="1180"
         WindowStartupLocation="CenterOwner"
@@ -12,7 +13,9 @@
          Investigations page in the Darling web UI (the order differs: State leads here, Opened there). Reports, the stored
          brief and the journal are shown in full, as on the web page and in the Darling Viewer: mcp_data_detail masks agents
          over MCP only. -->
-    <Grid Margin="16">
+    <TabControl Margin="8">
+    <TabItem Header="Requests">
+    <Grid Margin="8">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -25,7 +28,7 @@
         <TextBlock Grid.Row="0" Text="Investigations" FontSize="18" FontWeight="Bold"
                    Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
         <TextBlock Grid.Row="1" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundDimBrush}" Margin="0,0,0,8"
-                   Text="Requests Lite opened for agents to look into, newest first. Read only. A report is an agent's own claim: unreviewed and self-attributed, not a finding."/>
+                   Text="Read only. A report is the agent's own claim, unreviewed." ToolTip="Requests Lite opened for agents to look into, newest first."/>
 
         <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,8">
             <TextBlock Text="State" VerticalAlignment="Center" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,6,0"/>
@@ -52,7 +55,14 @@
                   SelectionChanged="RequestsGrid_SelectionChanged">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="State" Binding="{Binding State}" Width="80"/>
-                <DataGridTextColumn Header="Server" Binding="{Binding ServerName}" Width="160"/>
+                <DataGridTextColumn Header="Server" Binding="{Binding ServerName}" Width="160">
+                    <!-- A shared name carries its address, which can be wider than the column. -->
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource DataGridCellText}">
+                            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
                 <DataGridTextColumn Header="Metric" Binding="{Binding FirstMetric}" Width="180"/>
                 <DataGridTextColumn Header="Family" Binding="{Binding Family}" Width="130"/>
                 <DataGridTextColumn Header="Alerts" Binding="{Binding AlertCount}" ElementStyle="{StaticResource NumericCell}" Width="60"/>
@@ -64,7 +74,7 @@
             </DataGrid.Columns>
         </DataGrid>
         <TextBlock x:Name="NoRequestsMessage" Style="{DynamicResource EmptyHint}" Margin="0,30,0,0" VerticalAlignment="Top"
-                   Text="No investigation requests to show. Change the State or Family filter to see others."/>
+                   Text="No requests match the State and Family filters."/>
         </Grid>
 
         <TextBlock Grid.Row="4" x:Name="DetailHead" TextWrapping="Wrap" Margin="0,10,0,6" FontWeight="SemiBold"
@@ -82,7 +92,7 @@
                         <Style TargetType="ContentPresenter">
                             <Setter Property="AutomationProperties.Name">
                                 <Setter.Value>
-                                    <MultiBinding StringFormat="{}Agent {0} reported {1} | verdict {2} | root cause found: {3}" Mode="OneTime">
+                                    <MultiBinding StringFormat="{}Agent {0} reported {1}, verdict {2}, root cause found: {3}" Mode="OneTime">
                                         <Binding Path="AgentId"/>
                                         <Binding Path="Submitted"/>
                                         <Binding Path="Verdict"/>
@@ -99,8 +109,8 @@
                                     <TextBlock Foreground="{DynamicResource ForegroundDimBrush}">
                                         <Run Text="Agent "/><Run Text="{Binding AgentId, Mode=OneWay}"/>
                                         <Run Text=" reported "/><Run Text="{Binding Submitted, Mode=OneWay}"/>
-                                        <Run Text=" | verdict "/><Run Text="{Binding Verdict, Mode=OneWay}" FontWeight="Bold"/>
-                                        <Run Text=" | root cause found: "/><Run Text="{Binding RootCauseFound, Mode=OneWay}"/>
+                                        <Run Text=", verdict "/><Run Text="{Binding Verdict, Mode=OneWay}" FontWeight="Bold"/>
+                                        <Run Text=", root cause found: "/><Run Text="{Binding RootCauseFound, Mode=OneWay}"/>
                                     </TextBlock>
                                     <TextBlock Text="Summary" FontWeight="SemiBold" Margin="0,6,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox Text="{Binding Summary, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0"
@@ -163,4 +173,9 @@
             </StackPanel>
         </ScrollViewer>
     </Grid>
+    </TabItem>
+    <TabItem x:Name="AgentIdentitiesItem" Header="Agent Identities">
+        <local:AgentIdentitiesTab x:Name="AgentIdentities"/>
+    </TabItem>
+    </TabControl>
 </Window>

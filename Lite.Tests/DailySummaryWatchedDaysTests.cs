@@ -92,6 +92,8 @@ FROM range(0, {count}) AS m");
         await SeedAllAsync(whole, whole.AddMinutes(1435));
         await SeedAllAsync(office.AddHours(9), office.AddHours(17));
         await SeedAllAsync(tenMinutes.AddHours(9), tenMinutes.AddHours(9).AddMinutes(10));
+        /* The session restarted in the pause, so the later run read none of it back. */
+        await ExecAsync($"UPDATE collection_log SET error_message = '{XeShredGate.SessionRestartedMeasurement}=1' WHERE collection_time = TIMESTAMP '{tenMinutes:yyyy-MM-dd} 09:00:00'");
         var service = new LocalDataService(_duckDb);
 
         var range = Root(await McpHealthTools.GetDailySummaryRange(service, _serverManager, ServerName, 10));
@@ -147,7 +149,7 @@ FROM range(0, 200) AS m");
 
         var bothEnds = Root(await McpHealthTools.GetDailySummary(service, _serverManager, ServerName, ends.ToString("yyyy-MM-dd")));
         Assert.Equal("NoData", bothEnds.GetProperty("health_band").GetString());
-        Assert.Contains("The longest gap in it is", bothEnds.GetProperty("data_note").GetString(), StringComparison.Ordinal);
+        Assert.Contains($"{ends.AddMinutes(10):yyyy-MM-dd HH:mm}", bothEnds.GetProperty("data_note").GetString(), StringComparison.Ordinal);
 
         /* A collector the engine does not run is nothing to fix, and says so. */
         var gatedDay = _today.AddDays(-12);
@@ -159,6 +161,31 @@ FROM range(0, 200) AS m");
         Assert.EndsWith("Deadlocks: This server's engine does not run the deadlocks collector, so nothing was watched.",
             gated.GetProperty("data_note").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("Blocking: ", gated.GetProperty("data_note").GetString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>#13486: 60 blocking events in the two hours that their own collector watched are 30 an hour, also when the other collector
+    /// watched the whole day and saw nothing.</summary>
+    [Theory]
+    [InlineData("blocked_process_report", "dmv_blocking_snapshot", "blocked_process_reports", "blocked_report_id")]
+    [InlineData("dmv_blocking_snapshot", "blocked_process_report", "dmv_blocking_snapshots", "collection_id")]
+    public async Task TheBlockingRate_DividesByTheHoursOfTheCollectorThatGaveTheCount(string counted, string quiet, string table, string idColumn)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var day = _today.AddDays(-6);
+        await SeedAsync(counted, day.AddHours(9), day.AddHours(11));
+        await SeedAsync(quiet, day, day.AddMinutes(1435));
+        await SeedAsync("deadlocks", day, day.AddMinutes(1435));
+        await ExecAsync($@"
+INSERT INTO {table} ({idColumn}, collection_time, event_time, server_id, server_name, database_name, monitor_loop, wait_time_ms, blocked_spid, blocking_spid)
+SELECT 1 + m.range, t, t, {_serverId}, '{ServerName}', 'db', 1, 1000, 100 + m.range, 51
+FROM (SELECT range, TIMESTAMP '{day:yyyy-MM-dd} 09:10:00' + to_minutes(range) AS t FROM range(0, 60)) AS m");
+
+        var row = (await new LocalDataService(_duckDb).GetDailySummaryAsync(_serverId, day))!;
+
+        Assert.Equal(60, row.BlockingEvents);
+        Assert.Equal(2.0, row.ToSignals().BlockingWatched?.TotalHours);
+        Assert.Equal("Critical", row.OverallHealth);
+        Assert.Null(row.Watch!.Sentence);
     }
 
     /// <summary>The read for many days gives each day and collector the facts that <see cref="LocalDataService.GetWatchedRangeAsync"/> gives,

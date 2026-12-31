@@ -71,8 +71,7 @@ public sealed class DarlingWatermarkFloorPlanShapeLiveTests
             Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
 
             /* No background policy job reshapes the chunks under the plan assertion. */
-            await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
-            await stop.ExecuteNonQueryAsync(ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
 
         await DeleteLiveRowsAsync(connection, ct);
@@ -100,7 +99,7 @@ public sealed class DarlingWatermarkFloorPlanShapeLiveTests
             var expectedIndex = await ScalarMaxAsync(connection, ct, OldUnboundedSql, "index_object_stats");
 
             await using var postgres = NpgsqlDataSource.Create(connectionString!);
-            var watermarks = await DarlingWorker.ReadCollectorWatermarksAsync(postgres, LiveServerId, logger: null, ct);
+            var watermarks = await DarlingWorker.ReadCollectorWatermarksAsync(postgres, LiveServerId, [], logger: null, ct);
 
             Assert.Equal(expectedWait, watermarks["wait_stats"].Ticks);
             Assert.Equal(expectedIndex, watermarks["index_object_stats"].Ticks);

@@ -6,12 +6,14 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, chartStartNotes, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, dataClaimStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
-import { renderPanel, panelEmptyStrip, emptyHeadline, emptyHeadlineStrip, saysClaim, setPanelSignal, getPanelSignal, loadingBodyClass, loadingClass, holdBodyClass, filledBodyClass, isEmptyLine, VIZ } from "../../panels.js";
+import { el, emptyMessageText, dbScopeState, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, chartStartNotes, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, dataClaimStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
+import { renderPanel, panelEmptyStrip, emptyHeadline, saysClaim, setPanelSignal, getPanelSignal, drawController, loadingBodyClass, loadingClass, holdBodyClass, filledBodyClass, isEmptyLine, VIZ } from "../../panels.js";
+import { panelSlot, canReachPage } from "../../refresh-in-place.js";
 import { estimatedPlotPx } from "../../trend-points.js";
 import { SNAPSHOT_LIST_CAP, snapshotTruncatedNote } from "../active-snapshots.js";
 import { skippedCycleCause, skippedCyclesNote } from "./skipped-cycles.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS, CATEGORICAL_COLORS } from "../../charts.js";
+import { bucketMsOf } from "../../chart-gaps.js";
 import { historyTarget, procedurePoints } from "../stats-history.js";
 import { mergeSeriesRows } from "../../multi-picker.js";
 import { findingTitle, severityLabel, mergeBySentence, chainLine } from "../analysis-findings.js";
@@ -29,7 +31,7 @@ export { pgQueryIdLink, withPgQueryLinks } from "../pg-query-link.js";
 export function codeDisclosure(rawText) {
   if (rawText == null || rawText === "") return document.createTextNode("—");
   const text = withheldDisplayText(rawText); /* #7548: the stored marker reads as words; every other text is shown as stored. */
-  return disclosure(text, el("pre", { class: "code" }, [text]), { max: 100 });
+  return disclosure(text, el("pre", { class: "code" }, [text]), { max: 100, whole: text });
 }
 
 /**
@@ -100,6 +102,18 @@ const panelHadRows = new Map();
 function panelMemoryKey(read, params, spec) {
   return read + "|" + JSON.stringify(params || {}) + "|" + spec.title;
 }
+/* `statusKey`: the field of a data answer that holds "not_collected" when the panel's own list does not exist on this kind of server while a
+   sibling list does (an Azure server has signals and no control-plane events). The panel then takes that as its whole answer.
+   `rowsWhenUnavailable` (#13585): the panel draws the rows an unavailable reply still carries. */
+function panelAnswer(spec, res) {
+  if (spec.rowsWhenUnavailable && res.kind === "empty" && res.status === "unavailable" && (getPath(res.data, spec.rowsKey) || []).length > 0) {
+    return { ...res, kind: "data" };
+  }
+  if (!spec.statusKey || res.kind !== "data" || getPath(res.data, spec.statusKey) !== "not_collected") return res;
+  if ((getPath(res.data, spec.rowsKey) || []).length > 0) return res;
+  const message = emptyMessageText({ message: getPath(res.data, spec.noteKey) || spec.emptyText });
+  return { kind: "empty", status: "not_collected", message, hints: null, data: { status: "not_collected", message } };
+}
 function hidesPanel(spec, res, shell, key) {
   /* #7409: a spec that says `hideWhenNotCollected` is not drawn when the read answers "not collected" (it does not apply to this
      kind of server), the same switch tablePanel and the Instance CPU panel use. Any other answer draws it again. */
@@ -132,7 +146,7 @@ function withoutKeys(spec, keys) {
   return { ...spec, series: keep(spec.series), columns: keep(spec.columns) };
 }
 
-/* `intro` (#6439): an optional `{ text, when }`. An empty full-width slot is put before the panels and gets the notice only once the
+/* `intro` (#6439): an optional `{ text, when }`, or `{ strip, when }` with a function that builds the strip from the data. An empty full-width slot is put before the panels and gets the notice only once the
    read's data passes `when(data)`, so a sentence about what the cards below draw is shown only when they draw it. */
 export function fanout(read, params, specs, intro = null) {
   for (const spec of specs) {
@@ -156,7 +170,7 @@ export function fanout(read, params, specs, intro = null) {
     const res = await readToolWithinKeptHistory(read, params, signal, plotPx > 0 ? { plotPx } : undefined);
     if (res.kind === "aborted") return;
     if (introNode && res.kind === "data" && intro.when(res.data)) {
-      mount(introNode, [captionStrip(intro.text)]);
+      mount(introNode, [intro.strip ? intro.strip(res.data) : captionStrip(intro.text)]);
     }
     /* #7410: panels over one read that all come back empty share one message, so the first says it and the rest point at it. The pointer says "the panel that says why" because span panels can sit side by side, so the
        first one may be to the left rather than above. A panel that shows its own emptyWins sentence does not say the message, so it neither
@@ -178,9 +192,16 @@ export function fanout(read, params, specs, intro = null) {
       notedAllClear = notedAllClear || (allClear && (said || !!note));
       return note;
     };
+    const answer = res;
     specs.forEach((spec, i) => {
       const body = shells[i].body;
-      if (hidesPanel(spec, res, shells[i], keys[i])) return;
+      const own = panelAnswer(spec, answer);
+      const res = own.kind === "data" ? own : answer;
+      if (hidesPanel(spec, own, shells[i], keys[i])) return;
+      if (own !== res) {
+        body.className = holdBodyClass(spec);
+        return mount(body, panelEmptyStrip(spec, own));
+      }
       /* #11930: a spec with `holdHeight` keeps its reserved height when it ends empty or failed, so the panels below do not move up. */
       if (res.kind === "error" || res.kind === "empty") body.className = holdBodyClass(spec);
       if (res.kind === "error") return mount(body, readErrorStrip(res.message));
@@ -192,7 +213,9 @@ export function fanout(read, params, specs, intro = null) {
         if (!saidEmpty && emptyHeadline(spec, res) === res.message) saidBy = spec.title;
         saidEmpty = saidEmpty || emptyHeadline(spec, res) === res.message;
         /* #7552: the pointer names the panel that says why. */
-        const strip = repeats ? emptyStrip("Empty for the same reason as " + (saidBy || "the panel that says why") + ".") : panelEmptyStrip(spec, res);
+        /* #13135: a panel fed by its own collector (`ownCollector`) does not take over the reason another collector was refused or failed.
+           #13143: an offline server is the reason for all of them. */
+        const strip = repeats && spec.ownCollector && res.status !== "empty" && res.data?.hints?.server_offline !== true ? emptyStrip(spec.emptyText) : repeats ? emptyStrip("Empty for the same reason as " + (saidBy || "the panel that says why") + ".") : panelEmptyStrip(spec, res);
         return mount(body, [keptWindowStrip(res), floorOf(spec, strip), leftOutStrip(res.data, spec), strip]);
       }
       try {
@@ -222,7 +245,10 @@ export function fanout(read, params, specs, intro = null) {
         const below = typeof spec.noteBelowFrom === "function" ? spec.noteBelowFrom(res.data) : null;
         if (isEmptyLine(rendered)) body.className = holdBodyClass(spec);
         else if (loadingClass(spec) === "loading-grid") body.className = filledBodyClass(spec);
-        mount(body, [keptWindowStrip(res), floorOf(spec, rendered), typeof note === "string" && note.trim() ? noteStrip(spec, note, res.data) : null, leftOutStrip(res.data, spec), rendered, typeof below === "string" && below.trim() ? noteStrip(null, below) : null]);
+        const noted = typeof note === "string" && note.trim() ? noteStrip(spec, note, res.data) : null;
+        /* #13270: with `noteForEmpty`, the note of an empty list takes the place of the panel's empty sentence. */
+        const drawnRows = noted && spec.noteForEmpty && isEmptyLine(rendered) ? null : rendered;
+        mount(body, [keptWindowStrip(res), floorOf(spec, rendered), noted, leftOutStrip(res.data, spec), drawnRows, typeof below === "string" && below.trim() ? noteStrip(null, below) : null]);
       } catch (e) {
         mount(body, errorStrip("Could not render this panel: " + (e && e.message ? e.message : String(e))));
       }
@@ -280,6 +306,23 @@ export function discontinuityStrip(data, opts) {
   const strip = noticeStrip(notes.join(" "));
   strip.appendChild(el("details", { class: "strip-detail" }, [el("summary", { text: "Full text" }), el("div", { text: discontinuityFullNotes(data).join(" ") })]));
   return strip;
+}
+
+/** Three names, then a count of the rest. */
+export function firstNames(names) {
+  return names.slice(0, 3).join(", ") + (names.length > 3 ? " and " + (names.length - 3) + " more" : "");
+}
+
+/**
+ * #13821: parts the picker's series that have a line from those with no value to draw, which get no legend entry. The note names
+ * three of them and then a count, with every name in its hover, in the desktop apps' words.
+ */
+export function splitByLine(drawn, valueKey, lead) {
+  const lined = drawn.filter((d) => d.rows.some((r) => Number.isFinite(r[valueKey])));
+  const names = drawn.filter((d) => !lined.includes(d)).map((d) => d.label);
+  if (!names.length) return { lined, note: null };
+  const note = el("div", { class: "strip notice", role: "status", title: names.join("\n"), text: lead + ": " + firstNames(names) + "." });
+  return { lined, note };
 }
 
 /**
@@ -428,11 +471,12 @@ export function compareDrawn(kind, cmp, ranking, title, picker, signal, plain) {
     endMs: cmp.ctx.narrowed ? cmp.ctx.endMs : undefined,
     pick: comparePick.value,
     title,
-    subtitle: cmp.ctx.label,
+    subtitle: narrowedLabel(cmp.ctx),
     picker,
     signal,
     shell: panelShell,
     viz: VIZ,
+    statement: codeDisclosure,
     params: kind === "querystore" ? withTagPick(base, "querystore") : rankedParams(base, ranking, kind),
     /* The plain grid is drawn after the two reads, so it takes this draw's signal again: a pick that redraws still aborts its read. */
     plain: () => {
@@ -457,18 +501,14 @@ export function compareDrawn(kind, cmp, ranking, title, picker, signal, plain) {
  * server draws its grid again for it; the strip itself is not redrawn, so a sort pick or a slice never reads the strip's activity again.
  */
 export function rankedCard(kind, build, cmp) {
-  const slot = el("div", {}, []);
-  slot.style.display = "contents";
-  const gridSlot = el("div", {}, []);
-  gridSlot.style.display = "contents";
+  const slot = panelSlot();
   const slicer = rankedSlicer(kind, cmp);
   let drawing = null;
   const draw = () => {
     if (drawing) drawing.abort();
-    const mine = new AbortController();
-    drawing = mine;
     const outer = getPanelSignal();
-    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
+    const mine = drawController(outer);
+    drawing = mine;
     const ranking = topRankingPick[kind];
     const w = effectiveContext(cmp.server, cmp.ctx);
     const picker = el("div", { class: "picker-row" }, [
@@ -482,7 +522,7 @@ export function rankedCard(kind, build, cmp) {
         ranking
       ),
       tagFilterPicker(kind, draw),
-      compareControl(draw, slot),
+      compareControl(draw, slot.inner),
     ]);
     setPanelSignal(mine.signal);
     const onRow = slicer ? slicer.onRow(ranking) : null;
@@ -491,57 +531,69 @@ export function rankedCard(kind, build, cmp) {
         ? compareDrawn(kind, { server: cmp.server, ctx: w }, ranking, (kind === "queries" ? "Top Queries by " : "Top Procedures by ") + topRankingLabel(ranking), picker, mine.signal, () => build(ranking, picker, w, onRow))
         : build(ranking, picker, w, onRow);
     setPanelSignal(outer);
-    mount(gridSlot, [card]);
+    slot.show([card]);
   };
-  mountSliced(slot, gridSlot, slicer, cmp, draw);
+  mountSliced(slot, slicer, cmp, draw);
   draw();
-  return slot;
+  return slot.outer;
 }
 
+/* The cards that draw again when the page narrows (#6301). The slot is held weakly and the rest through it, so a card the page drops is freed (#13107). */
+const slicedSlots = new Set();
+const sliceDrawOf = new WeakMap();
+
+/* The slots a slice can still reach: the ones on the page and the ones waiting to go on it. */
+function reachableSlots() {
+  const reachable = [];
+  for (const ref of [...slicedSlots]) {
+    const node = ref.deref();
+    if (node && canReachPage(node, sliceDrawOf.get(node).built)) reachable.push(node);
+    else slicedSlots.delete(ref);
+  }
+  return reachable;
+}
+
+onSliceChange((server) => {
+  for (const node of reachableSlots()) {
+    const card = sliceDrawOf.get(node);
+    if (card.server === server) card.redraw();
+  }
+});
+
 /* The slicer panel over a card's grid slot, and the card drawing again when ANY card narrows the page for this server (#6301). */
-function mountSliced(slot, gridSlot, slicer, cmp, draw, follow = false) {
+function mountSliced(slot, slicer, cmp, draw, follow = false) {
   /* `follow`: a grid with no strip of its own (a slicer for another grid narrows it too) still draws again when the page narrows. */
   if ((slicer && slicer.node) || (follow && cmp)) {
-    const off = onSliceChange((server) => {
-      if (slot.isConnected === false) return off();
-      if (server !== cmp.server) return;
+    reachableSlots();
+    const redraw = () => {
       if (slicer) slicer.follow();
       draw();
-    });
-    /* The page redraws (the 60 s poll, a range or tab change) abort this signal, and a card that dies with it must not stay subscribed: a rebuilt
-       grid used to add its listener every time and keep the dead card tree alive until some later slice found it detached (#6301 review). */
-    const outer = getPanelSignal();
-    if (outer) {
-      if (outer.aborted) off();
-      else outer.addEventListener("abort", off, { once: true });
-    }
+    };
+    sliceDrawOf.set(slot.inner, { server: cmp.server, built: getPanelSignal(), redraw });
+    slicedSlots.add(new WeakRef(slot.inner));
   }
-  mount(slot, slicer && slicer.node ? [el("div", { class: "panel card span-2 slicer-panel" }, [slicer.node]), gridSlot] : [gridSlot]);
+  if (slicer && slicer.node) mount(slot.outer, [el("div", { class: "panel card span-2 slicer-panel" }, [slicer.node]), slot.inner]);
 }
 
 /* The slot every sliced grid shares: the strip (when `strip`) over a grid slot that draws again, aborting the draw before it, whenever the page narrows. */
 export function slicedSlot(kind, cmp, strip, drawCard) {
-  const slot = el("div", {}, []);
-  slot.style.display = "contents";
-  const gridSlot = el("div", {}, []);
-  gridSlot.style.display = "contents";
+  const slot = panelSlot();
   const slicer = strip ? rankedSlicer(kind, cmp) : null;
   let drawing = null;
   const draw = () => {
     if (drawing) drawing.abort();
-    const mine = new AbortController();
-    drawing = mine;
     const outer = getPanelSignal();
-    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
+    const mine = drawController(outer);
+    drawing = mine;
     const w = effectiveContext(cmp.server, cmp.ctx);
     setPanelSignal(mine.signal);
     const card = drawCard(w, slicer);
     setPanelSignal(outer);
-    mount(gridSlot, [card]);
+    slot.show([card]);
   };
-  mountSliced(slot, gridSlot, slicer, cmp, draw, true);
+  mountSliced(slot, slicer, cmp, draw, true);
   draw();
-  return slot;
+  return slot.outer;
 }
 
 /* ─────────── #6301: the time slicer over the Top Queries and Top Procedures cards ─────────── */
@@ -578,17 +630,17 @@ const PROCEDURE_OVERLAY_METRICS = {
  */
 function stripOf(kind, server, ctx) {
   if (kind === "active") {
-    return { title: "Active queries", tool: "get_active_queries", params: { server, hours: ctx.hours, limit: SNAPSHOT_LIST_CAP, snapshots_only: true, ...(activeQueriesMonitor.include ? { include_monitor: true } : {}) }, rows: (d) => d.snapshots, time: "collection_time", value: "row_count", note: (d) => snapshotTruncatedNote(d.truncated === true, Array.isArray(d.snapshots) ? d.snapshots.length : 0, d.total_snapshot_times) };
+    return { title: "Active Queries", tool: "get_active_queries", params: { server, hours: ctx.hours, limit: SNAPSHOT_LIST_CAP, snapshots_only: true, ...(activeQueriesMonitor.include ? { include_monitor: true } : {}) }, rows: (d) => d.snapshots, time: "collection_time", value: "row_count", note: (d) => snapshotTruncatedNote(d.truncated === true, Array.isArray(d.snapshots) ? d.snapshots.length : 0, d.total_snapshot_times) };
   }
   if (kind === "blocking" || kind === "deadlocks") {
     const blocking = kind === "blocking";
-    return { title: blocking ? "Blocked process reports" : "Deadlocks", tool: blocking ? "get_blocking_trend" : "get_deadlock_trend", params: { server, hours: ctx.hours }, rows: (d) => d.trend, time: "time", value: "count", stepMs: 60000 };
+    return { title: blocking ? "Blocked Process Reports" : "Deadlocks", tool: blocking ? "get_blocking_trend" : "get_deadlock_trend", params: { server, hours: ctx.hours }, rows: (d) => d.trend, time: "time", value: "count", stepMs: 60000 };
   }
   if (kind === "querystore") {
-    return { title: "Query Store duration", tool: "get_query_store_duration_trend", params: { server, hours: ctx.hours }, rows: (d) => d.trend, time: "time", value: "value", seam: (d) => d && d.routing && d.routing.raw_from };
+    return { title: "Query Store Duration", tool: "get_query_store_duration_trend", params: { server, hours: ctx.hours }, rows: (d) => d.trend, time: "time", value: "value", seam: (d) => d && d.routing && d.routing.raw_from };
   }
   const queries = kind === "queries";
-  return { title: queries ? "Query duration" : "Procedure duration", tool: queries ? "get_query_duration_trend" : "get_procedure_duration_trend", params: { server, hours: ctx.hours }, rows: (d) => d.trend, time: "time", value: "value", bucketed: true };
+  return { title: queries ? "Query Duration" : "Procedure Duration", tool: queries ? "get_query_duration_trend" : "get_procedure_duration_trend", params: { server, hours: ctx.hours }, rows: (d) => d.trend, time: "time", value: "value", bucketed: true };
 }
 
 const timeOf = (v) => (parseUtc(v) || { getTime: () => NaN }).getTime();
@@ -605,7 +657,7 @@ function overlayOf(kind, server, ctx) {
         const trend = await readToolWithinKeptHistory("get_query_trend", { server, query_hash: row.query_hash, database_name: row.database_name, hours: ctx.hours }, signal);
         if (trend.kind !== "data" || !trend.data) return null;
         const points = (Array.isArray(trend.data.trend) ? trend.data.trend : []).map((r) => ({ t: timeOf(r.collection_time), v: Number(r[metric.key]) }));
-        return { points, label: row.database_name + " · " + truncate(row.query_text || "(no statement text captured)", 40) + " (" + metric.label + ")" };
+        return { points, label: row.database_name + ", " + truncate(row.query_text || "(no statement text captured)", 40) + " (" + metric.label + ")" };
       },
     };
   }
@@ -619,7 +671,7 @@ function overlayOf(kind, server, ctx) {
         const trend = await readToolWithinKeptHistory("get_procedure_duration_trend", { server, hours: ctx.hours, ...historyTarget("procedures", row) }, signal, { plotPx: estimatedPlotPx() });
         if (trend.kind !== "data" || !trend.data) return null;
         const points = procedurePoints(trend.data.trend).map((p) => ({ t: timeOf(p.time), v: p[metric.key] == null ? NaN : Number(p[metric.key]) }));
-        return { points, label: row.database_name + " · " + truncate(row.full_name, 40) + " (" + metric.label + ")" };
+        return { points, label: row.database_name + ", " + truncate(row.full_name, 40) + " (" + metric.label + ")" };
       },
     };
   }
@@ -629,12 +681,15 @@ function overlayOf(kind, server, ctx) {
       eligible: (row) => !!(row && row.database_name != null && row.query_id != null),
       key: (row) => row.database_name + "|" + row.query_id + "|" + row.plan_id,
       read: async (row, ranking, signal) => {
-        const res = await readToolWithinKeptHistory("get_query_store_query_history", { server, database_name: row.database_name, query_id: row.query_id, hours: ctx.hours }, signal);
+        const res = await readToolWithinKeptHistory("get_query_store_query_history", { server, database_name: row.database_name, query_id: row.query_id, hours: ctx.hours }, signal, { wholeWindow: true });
         if (res.kind !== "data" || !res.data) return null;
         const all = Array.isArray(res.data.points) ? res.data.points : [];
         const mine = row.plan_id == null ? all : all.filter((p) => p.plan_id === row.plan_id);
-        const points = mine.map((p) => ({ t: timeOf(p.collection_time), v: Number(p.avg_duration_ms) }));
-        return { points, label: row.database_name + " · query " + row.query_id + (row.plan_id == null ? "" : " plan " + row.plan_id) + " (avg duration ms)" };
+        /* #13341: the window's last interval can be collected after the window's end, where the strip draws nothing, so its point stands at the end.
+           `wholeWindow` keeps that point under a custom range, and also points before the range's start, which are dropped here. */
+        const { startMs, endMs } = windowOf(ctx);
+        const points = mine.map((p) => ({ t: Math.min(timeOf(p.collection_time), endMs), v: Number(p.avg_duration_ms) })).filter((p) => p.t >= startMs);
+        return { points, label: row.database_name + ", query " + row.query_id + (row.plan_id == null ? "" : " plan " + row.plan_id) + " (avg duration ms)" };
       },
     };
   }
@@ -656,10 +711,10 @@ function rankedSlicer(kind, cmp) {
     win,
     selection: getSlice(server, rangeKey),
     title: strip.title,
+    mark: dbScopeState(strip.tool) === "unfiltered" ? dbScopeChip(strip.tool) : null,
     onCommit: (sel) => setSlice(server, rangeKey, sel),
   });
   if (!slicer.node) return null;
-  const signal = getPanelSignal();
   /* #7416: a window with no samples has nothing to narrow, so the strip (and the panel around it) is not drawn: a "Drag across the strip" line
      over an empty strip, above a grid with no rows, sent the reader to a control that did nothing. A narrowing already held keeps its strip,
      because the strip is where its Reset button lives. */
@@ -672,7 +727,7 @@ function rankedSlicer(kind, cmp) {
      asks for the chart's plot budget (#7661). The two requests are then the same path, and apiGetJoined shares one answer between them instead of
      the tool running twice per paint: while the chart's read is in flight, and (#11848, PASS_SHARED_READS) after it landed, for the rest of the
      pass, because a lazy card's strip can load later than the chart above it. */
-  readToolWithinKeptHistory(strip.tool, strip.params, signal, strip.bucketed ? { plotPx: estimatedPlotPx() } : undefined).then((res) => {
+  readToolWithinKeptHistory(strip.tool, strip.params, getPanelSignal(), strip.bucketed ? { plotPx: estimatedPlotPx() } : undefined).then((res) => {
     if (res.kind === "empty") return hideEmpty();
     if (res.kind !== "data" || !res.data) return;
     const rows = strip.rows(res.data);
@@ -693,7 +748,8 @@ function rankedSlicer(kind, cmp) {
     const cacheKey = overlay.key(row) + "|" + ranking;
     let pending = drawnReads.get(cacheKey);
     if (!pending) {
-      pending = overlay.read(row, ranking, signal).then(
+      /* The signal held now: a card kept on the page by a refresh outlives the one it was built on (#13124). */
+      pending = overlay.read(row, ranking, getPanelSignal()).then(
         (drawn) => {
           if (!drawn) drawnReads.delete(cacheKey);
           return drawn;
@@ -868,6 +924,7 @@ export function linePanel(title, read, params, rowsKey, xKey, series, opts = {})
     format: opts.format,
     unit: opts.unit,
     emptyText: opts.emptyText,
+    emptyTextFrom: opts.emptyTextFrom,
     /* #7682: a series with no measured value is left out (CPU's Other and Total on a Linux server), and the reply's footNoteKey field says why under the chart. */
     hideEmptySeries: opts.hideEmptySeries === true,
     footNoteKey: opts.footNoteKey,
@@ -881,15 +938,19 @@ export function linePanel(title, read, params, rowsKey, xKey, series, opts = {})
     emptyWins: opts.emptyWins === true,
     /* #5244: the answer's field naming the collector that answered (get_blocking_trend's `source`); absent on every other line. */
     sourceKey: opts.sourceKey,
-    /* An event-count read that returns only the buckets with events: the buckets it leaves out are drawn at 0 (zeroFilledPoints), unless the
-       answer's `sourceKey` names the DMV snapshot, a sample whose trend is drawn as it came. */
-    zeroFill: opts.zeroFill === true,
+    /* The answer's field holding the server's own line above the chart, as tablePanel takes it. */
+    noteKey: opts.noteKey,
     /* #7508: the answer's field holding the instant a series changes grain (get_query_store_duration_trend's routing.raw_from); absent on every other line. */
     seamKey: opts.seamKey,
     /* #7692: the answer's field stating the bucket width (bucket_minutes), for a read with rows only where something ran; absent on every other line. */
     bucketKey: opts.bucketKey,
-    /* #7699: a function of the seam instant that returns the sentence drawn under the chart. */
+    /* #7699: a function of the seam instant and the reply that returns the sentence drawn under the chart. */
     seamCaption: opts.seamCaption,
+    /* #13950: a function of the reply that returns the sentence drawn under the chart. */
+    replyCaption: opts.replyCaption,
+    /* #13975: a function of the reply that returns the test for the points drawn with a ring (or null), and the tooltip's line for such a point. */
+    markPoint: opts.markPoint,
+    markText: opts.markText,
     /* #5644 W16: wording that follows the collector that answered (see BLOCKING_BY_SOURCE); absent on every other line. */
     bySource: opts.bySource,
     /* The panel is not drawn when the server answers "not collected" (it does not apply to this kind of server). */
@@ -906,6 +967,9 @@ export function linePanel(title, read, params, rowsKey, xKey, series, opts = {})
    most recent collected snapshot — so letting the page's range label sit above them would claim a window the
    data does not have. */
 export const SNAPSHOT = "latest snapshot";
+
+/* The page's range picker names the range, so a subtitle only names a window the picker does not: a slicer's narrowing. */
+export const narrowedLabel = (w) => (w && w.narrowed ? w.label : "");
 
 /* An Azure SQL Database (engine_edition 5) reports the HOST's sockets, cores per socket, hyperthread ratio and physical
    memory, none of which is the database's allocation (a 1-vCore database read "0 sockets, 32 cores/socket, HT ratio 64,
@@ -1025,8 +1089,8 @@ export const SERVER_CONNECTION_PANEL = {
   stats: [
     { key: "server_connection.message", label: "Connection", format: "text", sentence: true, localizeText: true, localizeMinutes: true, sinceKey: "server_connection.since" },
     { key: "server_connection.status", label: "Collection", format: "status", small: true },
-    { key: "server_connection.since", label: "Unreachable since", format: "time", small: true },
-    { key: "server_connection.next_connect_attempt", label: "Next retry", format: "time", small: true },
+    { key: "server_connection.since", label: "Unreachable since", format: "time", small: true, wrap: true },
+    { key: "server_connection.next_connect_attempt", label: "Next retry", format: "time", small: true, wrap: true },
   ],
 };
 
@@ -1070,7 +1134,7 @@ function waitLinkCell(server, row, timeKey) {
   const btn = el("button", {
     type: "button",
     class: "wait-link",
-    title: "Show the active queries waiting on " + wait.trim() + (tMs == null ? "" : " around this time"),
+    title: "Open the active queries drill-down on " + wait.trim() + (tMs == null ? "" : " around this time"),
     text: wait,
   });
   btn.addEventListener("click", async () => {
@@ -1089,27 +1153,26 @@ function waitLinkCell(server, row, timeKey) {
 
 /* #1949 ordering, which every query grid in both apps follows: the time/identity anchor, then the QUERY TEXT,
    then the metrics. Text pushed behind the metrics is text nobody scrolls to.
-   The desktop grid's columns in its order, except that Query and Module sit right of Database (the rule above)
-   rather than behind the two timestamps. The ungrouped columns are the core set and always show; the rest follow the toggles in
+   The desktop grid's columns in its order, except that Query sits right of Database (the rule above) and Module
+   follows the numbers, so Execs and the CPU columns that rank the list are in view at 1280 px. The ungrouped columns are the core set and always show; the rest follow the toggles in
    TOP_QUERY_GROUPS, all off at first. Last Execution and Creation Time arrive as UTC instants (the read converts them from the monitored
    server's clock) and print in the browser's local time; every grouped field is omitted by the read on the hourly tier and prints a dash. */
 export const TOP_QUERY_COLUMNS = [
   { key: "database_name", label: "Database", name: true },
   tagColumn(),
-  { key: "query_text", label: "Query", valueList: false, render: (r) => codeDisclosure(r.query_text) },
-  { key: "host_object", label: "Module" },
+  { key: "query_text", label: "Query", valueList: false, wrap: true, render: (r) => codeDisclosure(r.query_text) },
   { key: "last_execution_time", label: "Last Execution", format: "time", group: "Times" },
   { key: "creation_time", label: "Creation Time", format: "time", group: "Times" },
   { key: "execution_count", label: "Execs", format: "int" },
   { key: "total_cpu_ms", label: "Total CPU", format: "ms" },
   { key: "avg_cpu_ms", label: "Avg CPU", format: "ms" },
-  { key: "worker_time_per_second", label: "Peak CPU ms/s", format: "num1", group: "Times" },
+  { key: "worker_time_per_second", label: "Peak CPU ms/sec", format: "num1", group: "Times" },
   { key: "plan_generation_num", label: "Plan Gen", format: "int", group: "Times" },
   { key: "total_clr_ms", label: "Total CLR", format: "ms", group: "Times" },
   { key: "total_elapsed_ms", label: "Total Duration", format: "ms" },
   { key: "avg_elapsed_ms", label: "Avg Duration", format: "ms" },
   { key: "total_logical_reads", label: "Total Reads", format: "int" },
-  { key: "avg_reads", label: "Avg Reads", format: "int" },
+  { key: "avg_reads", label: "Avg Reads", format: "avgreads" },
   { key: "total_logical_writes", label: "Total Writes", format: "int", group: "I/O and rows" },
   { key: "total_physical_reads", label: "Physical Reads", format: "int", group: "I/O and rows" },
   { key: "total_rows", label: "Total Rows", format: "int", group: "I/O and rows" },
@@ -1136,6 +1199,7 @@ export const TOP_QUERY_COLUMNS = [
   { key: "max_reserved_threads", label: "Max Rsvd Threads", format: "int", group: "Parallelism" },
   { key: "min_used_threads", label: "Min Used Threads", format: "int", group: "Parallelism" },
   { key: "max_used_threads", label: "Max Used Threads", format: "int", group: "Parallelism" },
+  { key: "host_object", label: "Module" },
   { key: "query_hash", label: "Query Hash", mono: true },
   { key: "query_plan_hash", label: "Plan Hash", group: "Hashes and handles", mono: true },
   { key: "sql_handle", label: "SQL Handle", group: "Hashes and handles", mono: true },
@@ -1165,7 +1229,7 @@ export const TOP_PROC_COLUMNS = [
   { key: "total_elapsed_ms", label: "Total Duration", format: "ms" },
   { key: "avg_elapsed_ms", label: "Avg Duration", format: "ms" },
   { key: "total_logical_reads", label: "Total Reads", format: "int" },
-  { key: "avg_reads", label: "Avg Reads", format: "int" },
+  { key: "avg_reads", label: "Avg Reads", format: "avgreads" },
   { key: "total_logical_writes", label: "Total Writes", format: "int", group: "I/O and spills" },
   { key: "total_physical_reads", label: "Physical Reads", format: "int", group: "I/O and spills" },
   { key: "total_spills", label: "Total Spilled Pages", format: "int" },
@@ -1240,12 +1304,12 @@ export function withPanelSignal(ctx) {
 export function serverTrendPanel(server, ctx, kind) {
   ctx = withPanelSignal(ctx);
   const spec = SERVER_TRENDS[kind];
-  const { panel, body } = panelShell(spec.title + " Trend", ctx.label, 2, "get_server_trend", null, null, null, "line");
+  const { panel, body } = panelShell(spec.title + " Trend", null, 2, "get_server_trend", null, null, null, "line");
   (async () => {
     const res = await readToolWithinKeptHistory("get_server_trend", { server, metric: spec.metric, hours: ctx.hours }, ctx && ctx.signal, { plotPx: estimatedPlotPx() });
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyHeadlineStrip(spec, res)]);
+    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), panelEmptyStrip(spec, res)]);
     const points = res.data.trend || [];
     if (!points.length) return mount(body, [keptWindowStrip(res), dataClaimStrip(res.data, spec) || emptyStrip(spec.emptyText)]);
     /* #7416: these trends are levels (scheduler tasks, plan cache, tempdb allocated size), so a restart is no step in them and draws no restart strip. */
@@ -1292,6 +1356,8 @@ const SERIES_TRENDS = {
   tempdb_file_io: {
     title: "tempdb File I/O Latency",
     subtitle: "avg read plus write latency per tempdb file",
+    /* #13745: an idle bucket has no point, so the steps are uneven and only the bucket's width can judge a gap. */
+    bucketGaps: true,
     seriesKey: "file_name",
     emptyText: "No tempdb file I/O samples in this window.",
     emptyWins: true,
@@ -1301,7 +1367,7 @@ const SERIES_TRENDS = {
         title: "Read plus write latency",
         unit: "ms",
         value: (r) => (r.avg_read_latency_ms == null && r.avg_write_latency_ms == null ? null : (r.avg_read_latency_ms || 0) + (r.avg_write_latency_ms || 0)),
-        empty: "No tempdb file I/O samples in this window.",
+        empty: "No reads or writes in this window.",
       },
     ],
   },
@@ -1313,10 +1379,10 @@ const SERIES_TRENDS = {
     levels: true,
     emptyText: "No successful collector runs in this window.",
     emptyWins: true,
-    note: "One line per collector, the five with the longest run in the window. Each point is the longest run in its bucket, and a collector needs runs in two buckets to draw a line, so a collector that ran in only one bucket of a short window has no line.",
-    minPoints: 2,
+    noteShort: "The five collectors with the longest run in the window.",
+    note: "One line per collector, the five with the longest run in the window. Each point is the longest run in its bucket. A collector that ran in only one bucket of the window is a dot, not a line.",
     charts: [
-      { title: "Longest run (ms)", unit: "ms", value: (r) => r.max_duration_ms, empty: "No collector ran in two or more buckets of this window, so there is no line to draw." },
+      { title: "Longest run (ms)", unit: "ms", value: (r) => r.max_duration_ms, empty: "No successful collector runs in this window." },
     ],
   },
 };
@@ -1325,21 +1391,25 @@ const SERIES_TRENDS = {
 export function seriesTrendPanel(server, ctx, kind) {
   ctx = withPanelSignal(ctx);
   const spec = SERIES_TRENDS[kind];
-  const { panel, body } = panelShell(spec.title, spec.subtitle + ", " + ctx.label, 2, "get_server_trend", null, null, null, "line");
+  const { panel, body } = panelShell(spec.title, spec.subtitle, 2, "get_server_trend", null, null, null, "line");
   (async () => {
     const res = await readToolWithinKeptHistory("get_server_trend", { server, metric: kind, hours: ctx.hours }, ctx && ctx.signal, { plotPx: estimatedPlotPx() });
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyHeadlineStrip(spec, res)]);
+    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), panelEmptyStrip(spec, res)]);
     const series = (res.data.series || []).filter((s) => s && s[spec.seriesKey] != null);
     if (!series.length) return mount(body, [keptWindowStrip(res), dataClaimStrip(res.data, spec) || emptyStrip(spec.emptyText)]);
+    /* Every row's time, also of a row with no figure: it still marks a collection. */
+    const bucketMs = spec.bucketGaps
+      ? bucketMsOf(res.data.bucket_minutes, series.flatMap((s) => (s.trend || []).map((r) => { const d = parseUtc(r.time); return d ? d.getTime() : NaN; })))
+      : null;
     /* #3653 A5: the payload's baseline discontinuities as a notice above the charts. */
     const draw = (chart) => {
       /* A file or collector keeps its colour in every chart of the panel: the palette index is its place in the read, not in the
          chart it has points in (the write chart skips a file that wrote nothing). */
       const drawn = series
         .map((s, i) => ({ index: i, label: s[spec.seriesKey], rows: (s.trend || []).map((r) => ({ time: r.time, v: chart.value(r) })).filter((r) => r.v != null) }))
-        .filter((d) => d.rows.length >= (spec.minPoints || 1))
+        .filter((d) => d.rows.length > 0)
         .map((d) => ({ ...d, key: "s" + d.index, color: SERIES_COLORS[d.index % SERIES_COLORS.length] }));
       /* #7578: a unit prints once. These axes print it on every tick ("0.3 MB/s"), so the heading drops its "(MB/s)": the same rule as the caption over an axis (`ticksCarryUnit`). A chart with nothing drawn has no ticks and keeps the unit in its heading. */
       /* #7670: a duration in ms reads in the unit its axis tops out in (80 s, not 80,000 ms), as every other ms axis on the web does (fmtMs). */
@@ -1348,7 +1418,7 @@ export function seriesTrendPanel(server, ctx, kind) {
       const heading = ticksCarryUnit([tick(1)]) && chart.title.endsWith(unitSuffix) ? chart.title.slice(0, -unitSuffix.length) : chart.title;
       return drawn.length
         ? [
-            el("h4", { text: heading }),
+            spec.charts.length > 1 ? el("h4", { text: heading }) : null,
             zoomableLineChart({
               atTime: { server },
               points: mergeSeriesRows(drawn, "time", "v"),
@@ -1359,16 +1429,20 @@ export function seriesTrendPanel(server, ctx, kind) {
               /* #7670: the ticks are picked in the unit the labels print in, so a 78 s top reads 0, 0.5, 1.0, 1.5 min and not 20 s steps rounded to 0.3, 0.7 min. */
               sizeUnit: chart.unit === "ms" ? "ms" : null,
               ...windowFromHours(res.keptHours || ctx.hours),
+              bucketMs,
             }, "series-trend|" + server + "|" + kind + "|" + chart.unit, chartZoomScope(ctx.hours)),
           ]
-        : [el("h4", { text: chart.title }), dataClaimStrip(res.data, spec) || emptyStrip(chart.empty)];
+        : [spec.charts.length > 1 ? el("h4", { text: chart.title }) : null, dataClaimStrip(res.data, spec) || emptyStrip(chart.empty)];
     };
     mount(body, [
       keptWindowStrip(res),
       discontinuityStrip(res.data, { delta: spec.levels !== true }),
       ...spec.charts.flatMap(draw),
-      el("div", { class: "mp-metric-note", text: spec.note }),
-      chartNote(res.data, spec.noteKind),
+      el("div", { class: "trend-notes" }, [
+        el("div", { class: "mp-metric-note", text: spec.noteShort || spec.note }),
+        spec.noteShort ? disclosure("More detail", spec.note) : null,
+        chartNote(res.data, spec.noteKind),
+      ]),
     ]);
   })();
   return panel;
@@ -1405,7 +1479,7 @@ export const FINDING_COLUMNS = [
 /** The Analysis Findings grid of the Overview, its rows merged to one per sentence (#7582; the Recommendations tab merges the same way). */
 export function findingsPanel(server, ctx, emptyText, loadingViz = null) {
   /* #12569: `loadingViz` "grid" is for the SQL Server Overview, whose findings fill the scroll area of a ranked grid, so it holds that height while it loads. */
-  return tablePanel("Analysis Findings", "get_analysis_findings", { server, hours: ctx.hours }, "findings", FINDING_COLUMNS, ctx.label, emptyText, 2, null, null, null, null, null, null, false, null, false, { orderRows: mergeBySentence, ...(loadingViz ? { loadingViz } : {}) });
+  return tablePanel("Analysis Findings", "get_analysis_findings", { server, hours: ctx.hours }, "findings", FINDING_COLUMNS, "", emptyText, 2, null, null, null, null, null, null, false, null, false, { orderRows: mergeBySentence, ...(loadingViz ? { loadingViz } : {}) });
 }
 
 /* #2484: the raw log's columns. The duration SPLIT is the reason this table earns its place beside the
@@ -1424,20 +1498,20 @@ export function findingsPanel(server, ctx, emptyText, loadingViz = null) {
    is a store read inside the same stopwatch and is recorded nowhere, which is why that column is a floor
    and "On Store" (the binary COPY of the collected rows) is not where the probe went either. */
 export const COLLECTION_LOG_COLUMNS = [
-  { key: "collection_time", label: "When", format: "time" },
+  { key: "collection_time", label: "Collection Time", format: "time" },
   { key: "collector", label: "Collector" },
   { key: "status", label: "Status", statusSev: true },
-  { key: "duration_ms", label: "Total", format: "ms" },
-  { key: "sql_duration_ms", label: "SQL", format: "ms" },
+  { key: "duration_ms", label: "Duration", format: "ms" },
+  { key: "sql_duration_ms", label: "SQL (ms)", format: "ms" },
   { key: "sql_store_ms", label: "Store (in SQL)", format: "ms" },
-  { key: "store_duration_ms", label: "On Store", format: "ms" },
+  { key: "store_duration_ms", label: "Store (ms)", format: "ms" },
   { key: "rows_collected", label: "Rows", format: "int" },
   /* #8096: the two long-text columns are one-line clamps that open on a click, the shape the Collectors grid uses for its notes: a wrapping
      column grows a long error or run note's row to eight or nine lines at laptop widths while the column itself sits past the grid's visible
      edge, so the reader sees a tall blank row with no visible cause until the grid is scrolled sideways. */
   { key: "error_message", label: "Error", clamp: true, localizeText: true, plain: "counts" },
   /* #7416: what a successful run left ("shred gated: 1"). The read keeps it out of error_message, so a note is never read as an error. */
-  { key: "run_note", label: "Run note", clamp: true, localizeText: true, plain: "counts", hideWhenEmpty: true },
+  { key: "run_note", label: "Note", clamp: true, localizeText: true, plain: "counts", hideWhenEmpty: true },
 ];
 
 export function selectionInside(node) {
@@ -1445,18 +1519,28 @@ export function selectionInside(node) {
   return !!sel && !sel.isCollapsed && String(sel).length > 0 && !!sel.anchorNode && node.contains(sel.anchorNode);
 }
 
+/* Over the Collectors table when the server could not read the run times: its run-time columns are then left out, and a collector
+   that never ran is not listed. */
+export const collectorsUnreadNote = (data) =>
+  data && (data.never_ran_read_failed === true || data.run_times_read_failed === true)
+    ? "Run times could not be read, so collectors that never ran can be missing here."
+    : null;
+
 export const COLLECTOR_COLUMNS = [
   { key: "collector", label: "Collector" },
-  { key: "status", label: "Status", statusSev: true },
+  { key: "status", label: "Status", statusSev: true, display: (r) => (r.status == null ? "—" : String(r.status).replace(/_/g, " ")) },
+  { key: "last_error_at", label: "Last Error At", format: "time" },
+  { key: "last_error", label: "Last Error", clamp: true, localizeText: true, plain: "named" },
   { key: "total_runs", label: "Runs", format: "int" },
+  { key: "successes", label: "Success", format: "int" },
   { key: "errors", label: "Errors", format: "int" },
   { key: "yields", label: "Yields", format: "int" },
   /* #2804: cycles the wall-clock budget gave up on. Beside Yields because both are guards firing rather
      than faults, but this one is data LOSS — the cycle stored nothing and advanced no watermark — and it
      is why a WARNING in the Status column may have nothing to do with the Errors beside it. */
   { key: "abandoned", label: "Abandoned", format: "int" },
-  { key: "failure_rate_pct", label: "Failure %", format: "num1" },
-  { key: "avg_duration_ms", label: "Avg Dur", format: "ms" },
+  { key: "failure_rate_pct", label: "Fail %", format: "num1" },
+  { key: "avg_duration_ms", label: "Avg Duration", format: "ms" },
   { key: "p95_duration_ms", label: "p95 Dur", format: "ms" },
   /* #3017: what the spend BOUGHT, in the columns right after what it cost. Every column to the left of
      these describes cost and none said whether any of it bought anything; the rows figure lived on
@@ -1468,6 +1552,7 @@ export const COLLECTOR_COLUMNS = [
   { key: "rows_stored", label: "Rows", format: "int" },
   { key: "runs_with_rows", label: "Runs w/ Rows", format: "int" },
   { key: "last_success", label: "Last Success", format: "time" },
+  { key: "last_run", label: "Last Run", format: "time" },
   /* #4938: a daily collector's run time on the monitored server's clock, when it is next due (UTC, shown in local
      time like Last Success), and the note a skipped day carries. The Heaviest Collectors table below ranks by cost
      per minute, which puts a once-a-day collector last, so this is the table that lists every collector with a run
@@ -1475,7 +1560,6 @@ export const COLLECTOR_COLUMNS = [
   { key: "run_at", label: "Run at", hideWhenEmpty: true },
   { key: "next_run_utc", label: "Next run", format: "time", hideWhenEmpty: true },
   { key: "run_time_note", label: "Run time", clamp: true, localizeText: true, hideWhenEmpty: true },
-  { key: "last_error", label: "Last Error", clamp: true, localizeText: true, plain: "named" },
   /* #1837: what a NON-failing run reported (an enumeration that came back with 0 items). Blank for a
      plainly healthy collector; the same column the two WPF grids carry, so the web view is not the one
      Collection Health surface that still hides it. note_summary, not the raw last_note: it carries the
@@ -1500,10 +1584,11 @@ export const COLLECTOR_COLUMNS = [
      every other cell blank. Composed server-side from the shared formatter, like the two columns above. */
   { key: "regression_finding", label: "Regression", clamp: true, localizeText: true, plain: true },
   /* #5249: a PostgreSQL collector this server's engine does not collect (a collector this engine kind can never run: an Aurora-only reader on stock PostgreSQL, the sampler on Aurora) has no log row,
-     so the server lists it with status not_collected and the sentence saying why. The status paints with the
+     so the server lists it with status not_collected and the sentence saying why. A collector with a run time and no run in the
+     7 days (#13585) carries its sentence here too. The status paints with the
      neutral Unknown band, not an error one: a gate is not a fault. Left out unless a row has a message, so a
      server with no such collector (and every SQL Server tab) shows no column of dashes. */
-  { key: "message", label: "Why not collected", clamp: true, localizeText: true, hideWhenEmpty: true, plain: true },
+  { key: "message", label: "Message", clamp: true, localizeText: true, hideWhenEmpty: true, plain: true },
 ];
 
 export const HEAVIEST_COLUMNS = [
@@ -1528,23 +1613,33 @@ export const HEAVIEST_COLUMNS = [
    prints its plain name (#7486), so a tile and the grid under it name one severity one way. The three severity levels are
    the words the other severity tiles and columns use, and a reason follows its level in words. */
 const PG_SEVERITY_WORDS = { ok: "Healthy", warning: "Warning", critical: "Critical" };
+const PG_ACRONYMS = { wal: "WAL", xid: "XID" };
 export function pgSeverityWord(token) {
   if (token == null || token === "") return null;
   const [level, ...reason] = String(token).split("_");
   const word = PG_SEVERITY_WORDS[level.toLowerCase()] || level.charAt(0).toUpperCase() + level.slice(1).toLowerCase();
-  return reason.length ? word + ": " + reason.join(" ") : word;
+  return reason.length ? word + ": " + reason.map((w) => PG_ACRONYMS[w.toLowerCase()] || w).join(" ") : word;
 }
 const PG_SEVERITY_TILE = { key: "worst_severity", label: "Severity", display: (d) => pgSeverityWord(d.worst_severity), small: true };
 
 export const PG_WRAPAROUND_STATS = [
-  { key: "worst_database", label: "Closest to wraparound", format: "text", small: true },
+  { key: "worst_database", label: "Closest to wraparound", format: "text", small: true, wrap: true },
   PG_SEVERITY_TILE,
   { key: "worst_pct_toward_wraparound", label: "Toward wraparound (%)", format: "num2" },
 ];
 
+/** The words for what holds the xmin horizon. */
+export const PG_XMIN_SOURCES = {
+  session: "Session",
+  replication_slot: "Replication slot",
+  replication_slot_catalog: "Replication slot (catalog)",
+  standby_feedback: "Standby feedback",
+  prepared_transaction: "Prepared transaction",
+};
+
 export const PG_XMIN_STATS = [
-  { key: "winning_source", label: "Holding the horizon", format: "text", small: true },
-  { key: "winning_holder", label: "Holder", format: "text", small: true },
+  { key: "winning_source", label: "Holding the horizon", format: "text", small: true, display: (d) => (d && PG_XMIN_SOURCES[d.winning_source]) || null },
+  { key: "winning_holder", label: "Holder", format: "text", small: true, display: (d) => (d && d.winning_source === "session" && d.winning_holder ? "PID " + d.winning_holder : null) },
   { key: "winning_xmin_age", label: "xmin age (XIDs)", format: "int" },
 ];
 
@@ -1552,7 +1647,7 @@ export const PG_SLOT_STATS = [
   { key: "slot_count", label: "Slots", format: "int" },
   { key: "inactive_count", label: "Inactive", format: "int" },
   { key: "total_retained_wal_gb", label: "Retained WAL (GB)", format: "num2" },
-  { key: "worst_slot", label: "Worst slot", format: "text", small: true },
+  { key: "worst_slot", label: "Worst slot", format: "text", small: true, wrap: true },
   PG_SEVERITY_TILE,
 ];
 
@@ -1566,14 +1661,14 @@ export const PG_STANDBY_STATS = [
   { key: "conflict_cancels.total", label: "Queries cancelled", format: "int" },
   { key: "window.samples_receiver_not_streaming", label: "Samples not streaming", format: "int" },
   { key: "window.samples_replay_paused", label: "Samples replay paused", format: "int" },
-  { key: "standby.captured_at", label: "Sampled", format: "time", small: true },
+  { key: "standby.captured_at", label: "Sampled", format: "time", small: true, wrap: true },
 ];
 
 export const PG_AUTOVACUUM_STATS = [
   { key: "past_threshold_count", label: "Past threshold", format: "int" },
   { key: "growing_count", label: "Still growing", format: "int" },
   { key: "autovacuum_disabled_count", label: "Autovacuum off", format: "int" },
-  { key: "worst_table", label: "Worst table", format: "text", small: true },
+  { key: "worst_table", label: "Worst table", format: "text", small: true, wrap: true },
   PG_SEVERITY_TILE,
 ];
 

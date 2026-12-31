@@ -195,6 +195,29 @@ public sealed class WebDataStartNoteTests
         }
     }
 
+    /// <summary>#13455: with no answer from the store, a tool that says its range was cut keeps that, in the fields the page writes its note from.
+    /// A tool that says the range is covered sends no keys to the page.</summary>
+    [Fact]
+    public async Task AToolsOwnCut_StaysOnTheAnswer_WhenTheStoreGivesNone()
+    {
+        await using var broken = NpgsqlDataSource.Create("Host=127.0.0.1;Port=9;Username=x;Database=x;Timeout=15;Pooling=false");
+        async Task<JsonObject> Run(string cut) => JsonNode.Parse(await WebDataStartNote.AddAsync(
+            broken, "get_pg_write_stats", "pg1", 24, "2026-01-02T00:00:00Z",
+            "{\"server\":\"pg1\",\"effective_start\":\"2026-01-01T06:00:00Z\",\"window_truncated\":" + cut + ",\"truncation_note\":\"UTC sentence\",\"wal_bytes\":1}",
+            null, CancellationToken.None))!.AsObject();
+
+        var kept = await Run("true");
+        Assert.True(kept["window_truncated"]?.GetValue<bool>());
+        Assert.Equal("2026-01-01T06:00:00.0000000Z", kept["data_start_utc"]?.GetValue<string>());
+        Assert.Equal("2026-01-01T00:00:00.0000000Z", kept["window_start_utc"]?.GetValue<string>());
+        Assert.NotEqual("UTC sentence", kept["truncation_note"]?.GetValue<string>());
+
+        var covered = await Run("false");
+        Assert.False(covered.ContainsKey("window_truncated"));
+        Assert.False(covered.ContainsKey("effective_start"));
+        Assert.True(covered.ContainsKey("wal_bytes"));
+    }
+
     [Fact]
     public async Task AToolNamedInNeitherMap_CostsOnlyTheNotice()
     {
@@ -644,9 +667,9 @@ public sealed class WebDataStartNoteTests
 
         var notices = Strings(r, "notices");
         Assert.Equal(2, notices.Length);
-        Assert.Contains(notices, n => n.StartsWith("Query Store Clutter", StringComparison.Ordinal) && n.EndsWith("Plan churn covers the last 4 days, not the whole time range.", StringComparison.Ordinal));
-        Assert.Contains(notices, n => n.StartsWith("Query Store Overhead", StringComparison.Ordinal) && n.EndsWith("The QDS wait table covers the last 3 days, not the whole time range.", StringComparison.Ordinal));
-        Assert.DoesNotContain(notices, n => n.StartsWith("Query Store Memory Clerk", StringComparison.Ordinal));
+        Assert.Contains(notices, n => n.StartsWith("Query Store Clutter", StringComparison.Ordinal) && n.EndsWith("Plan churn covers only the last 4 days of the time range.", StringComparison.Ordinal));
+        Assert.Contains(notices, n => n.StartsWith("Query Store Overhead", StringComparison.Ordinal) && n.EndsWith("The QDS wait table covers only the last 3 days of the time range.", StringComparison.Ordinal));
+        Assert.DoesNotContain(notices, n => n.StartsWith("Query Store Memory Clerks", StringComparison.Ordinal));
     }
 
     /// <summary>The page wiring no Node test runs, in the source text: the strip's place in the descriptor panel's mount
@@ -716,10 +739,8 @@ public sealed class WebDataStartNoteTests
     {
         string At(string key) => local.GetProperty(answer[key]!.GetValue<string>()).GetString()!;
         return answer["oldest_shown_utc"] is not null
-            ? "Partial window: this grid shows only the newest rows, back to " + At("oldest_shown_utc") + ", because it stops at its row limit. "
-              + "The window you asked for runs from " + At("window_start_utc") + " to " + At("window_end_utc") + "."
-            : "Partial window: this panel's data starts at " + At("data_start_utc") + ", after the window's start at " + At("window_start_utc") + ". "
-              + "It runs to " + At("window_end_utc") + ".";
+            ? "Newest rows only, back to " + At("oldest_shown_utc")
+            : "Data starts " + At("data_start_utc");
     }
 
     /// <summary>What a coverage note's answer carries: the sentence the server builds, and the three instants as fields.</summary>
@@ -869,7 +890,61 @@ public sealed class WebDataStartNoteTests
         foreach (var scenario in new[] { "queryStoreLocal", "topQueriesLocal" })
         {
             if (!WebRangeKeptHistoryBehaviourTests.TryRun(scenario + ":" + NewYork, out var r, answer.ToJsonString())) return;
-            Assert.Equal(Note, Assert.Single(Strings(r, "notices")));
+            Assert.Equal("Older data in this range was not read.More detail" + Note, Assert.Single(Strings(r, "notices")));
         }
+    }
+
+    /// <summary>#13185: a past range that ends before the server was added says so for any read, listed here or not, and asks the store nothing.</summary>
+    [Theory]
+    [InlineData("get_blocking", "unavailable")]
+    [InlineData("get_pg_column_stats", "empty")]
+    [InlineData("get_a_read_nobody_listed", "empty")]
+    public async Task ARangeBeforeTheServerWasAdded_NamesTheDate_AndKeepsTheReadsText(string read, string status)
+    {
+        await using var postgres = NeverConnects();
+        var own = "{\"status\":\"" + status + "\",\"message\":\"The read's own text.\"}";
+
+        var answer = JsonNode.Parse(await WebDataStartNote.AddAsync(
+            postgres, read, "sql01", 24, WindowEnd, own, null, Cancelled, Utc(2026, 1, 4, 5)))!;
+
+        var line = answer["hints"]!["range_line"]!.GetValue<string>();
+        Assert.Contains("2026-01-04 05:00:00 UTC", line, StringComparison.Ordinal);
+        Assert.StartsWith(line, answer["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains("The read's own text.", answer["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal("unavailable", answer["status"]!.GetValue<string>());
+    }
+
+    /// <summary>#13185: rows, a setup step, runs or samples in the range, an unknown date and a range that reaches the added date keep the read's own answer.</summary>
+    [Theory]
+    [InlineData("{\"server\":\"sql01\",\"rows\":[1]}", 4)]
+    [InlineData("{\"status\":\"precondition\",\"message\":\"x\"}", 4)]
+    [InlineData("{\"status\":\"unavailable\",\"message\":\"x\",\"hints\":{\"reason\":\"extension_missing\"}}", 4)]
+    [InlineData("{\"status\":\"empty\",\"message\":\"x\",\"hints\":{\"window_state\":\"all_clear\"}}", 4)]
+    [InlineData("{\"status\":\"empty\",\"message\":\"x\",\"hints\":{\"samples_in_window\":3}}", 4)]
+    [InlineData("{\"status\":\"unavailable\",\"message\":\"x\"}", null)]
+    [InlineData("{\"status\":\"unavailable\",\"message\":\"x\"}", 2)]
+    public async Task AnAnswerWithAnotherReason_IsNotPutDownToTheAddedDate(string own, int? addedDay)
+    {
+        await using var postgres = NeverConnects();
+        DateTime? added = addedDay is { } day ? Utc(2026, 1, day) : null;
+
+        Assert.Same(own, await WebDataStartNote.AddAsync(postgres, "get_a_read_nobody_listed", "sql01", 24, WindowEnd, own, null, Cancelled, added));
+    }
+
+    /// <summary>#13185: a past range of a listed read that names another reason keeps its answer, and the store is not asked where the data starts.</summary>
+    [Theory]
+    [InlineData("\"reason\":\"extension_missing\"")]
+    [InlineData("\"window_state\":\"every_run_failed\"")]
+    [InlineData("\"samples_in_window\":3")]
+    public async Task APastRangeWithAnotherReason_IsNotPutDownToTheDataStart(string hint)
+    {
+        await using var postgres = NeverConnects();
+        var own = "{\"status\":\"unavailable\",\"message\":\"x\",\"hints\":{" + hint + "}}";
+
+        Assert.Same(own, await WebDataStartNote.AddAsync(postgres, "get_memory_grants", "sql01", 1, WindowEnd, own, null, Cancelled));
+
+        /* Without the reason the same range asks the store. */
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WebDataStartNote.AddAsync(
+            postgres, "get_memory_grants", "sql01", 1, WindowEnd, "{\"status\":\"unavailable\",\"message\":\"x\"}", null, Cancelled));
     }
 }

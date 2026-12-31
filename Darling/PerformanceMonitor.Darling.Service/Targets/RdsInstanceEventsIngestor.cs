@@ -59,14 +59,18 @@ public sealed class RdsInstanceEventsIngestor
     }
 
     /// <param name="host">The target's connection host. A non-RDS host means the control plane was never asked, and the outcome says so.</param>
+    /// <param name="into">The collector whose table takes the rows: the PostgreSQL one, or its SQL Server twin (#13242).</param>
     public async Task<RdsIngestOutcome> IngestAsync(
         int serverId,
         string storageName,
         string host,
         string? loginConnectionString = null,
         AwsRoleKey? role = null,
+        CollectorDefinitionBase<PgInstanceEventsCollector.Row>? into = null,
+        RdsStorePhase? store = null,
         CancellationToken cancellationToken = default)
     {
+        into ??= PgInstanceEventsCollector.Instance;
         var endpoint = RdsEndpoint.TryParse(host);
 
         if (endpoint is null)
@@ -85,8 +89,9 @@ public sealed class RdsInstanceEventsIngestor
                 + "specific instance so events belong to a server that can be named.");
         }
 
-        var store = new RdsStorePhase(StoreClock);
+        store ??= new RdsStorePhase(StoreClock);
         IReadOnlyList<RdsInstanceEvent> events;
+        string? cutNote = null;
 
         try
         {
@@ -95,7 +100,7 @@ public sealed class RdsInstanceEventsIngestor
             await _verifier.EnsureAsync(
                 rds, parsed, host, serverId, cancellationToken, loginConnectionString, AwsRoleKey.ScopeOf(role));
 
-            var watermark = await store.TimeAsync(() => GetWatermarkAsync(serverId, cancellationToken));
+            var watermark = await store.TimeAsync(() => GetWatermarkAsync(into, serverId, cancellationToken));
             var isCluster = parsed.Kind == RdsEndpointKind.ClusterWriter;
 
             /* The members are what the ownership check already received, so they cost no AWS call (#12056). */
@@ -105,11 +110,14 @@ public sealed class RdsInstanceEventsIngestor
 
             var now = (UtcNow ?? (() => DateTime.UtcNow))();
 
-            events = await RdsEventsReader.ReadAsync(rds, isCluster, parsed.Identifier, watermark, now, cancellationToken, members);
+            /* With nothing stored, the read takes all that AWS keeps: runs before it can have been refused for days (#13242, #13314). */
+            var firstLookback = CollectorWatchRules.MaxCatchup(into.Name);
+
+            events = await RdsEventsReader.ReadAsync(rds, isCluster, parsed.Identifier, watermark, now, cancellationToken, members, firstLookback, note => cutNote = CollectorWatchRules.PartReadNote(note));
 
             if (events.Count > 0)
             {
-                var stored = await store.TimeAsync(() => GetStoredKeysAsync(serverId, RdsEventsReader.StartFor(watermark, now), cancellationToken));
+                var stored = await store.TimeAsync(() => GetStoredKeysAsync(_postgres, into, serverId, RdsEventsReader.StartFor(watermark, now, firstLookback), cancellationToken));
                 events = events.Where(e => !stored.Contains((e.EventTimeUtc, e.SourceId, e.Message))).ToList();
             }
         }
@@ -125,18 +133,23 @@ public sealed class RdsInstanceEventsIngestor
         }
         catch (Exception ex)
         {
-            _logger?.LogWarning(
-                "RDS events unavailable for {Server}: {Message} - event capture is skipped for this target this cycle, every other collector is unaffected.",
-                storageName, ex.Message);
+            var refused = RdsControlPlaneUnavailableException.IsRefusal(ex);
+
+            /* A refusal is in the run log on every run, so it is no warning here (#13302). */
+            if (!refused)
+            {
+                _logger?.LogWarning(
+                    "RDS events unavailable for {Server}: {Message} - event capture is skipped for this target this cycle, every other collector is unaffected.",
+                    storageName, ex.Message);
+            }
 
             throw new RdsControlPlaneUnavailableException(
-                RdsControlPlaneUnavailableException.IsRefusal(ex) ? ex.Message : RdsControlPlaneUnavailableException.FailureMessage("RDS DescribeEvents", ex),
-                RdsControlPlaneUnavailableException.IsRefusal(ex), s_endpointCheckActions, ex);
+                refused ? ex.Message : RdsControlPlaneUnavailableException.FailureMessage("RDS DescribeEvents", ex), refused, s_endpointCheckActions, ex);
         }
 
         if (events.Count == 0)
         {
-            return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
+            return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs, ReadGapNote = cutNote };
         }
 
         var rows = events
@@ -144,10 +157,10 @@ public sealed class RdsInstanceEventsIngestor
             .ToList();
 
         var written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
-            PgInstanceEventsCollector.Instance, _postgres, _logger, serverId, storageName, rows, "instance event(s)", "RDS DescribeEvents",
+            into, _postgres, _logger, serverId, storageName, rows, "instance event(s)", "RDS DescribeEvents",
             cancellationToken));
 
-        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
+        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = cutNote };
     }
 
     /// <summary>The stored spelling of an event kind. Stable text, so a stored row stays readable if the enum is reordered.</summary>
@@ -162,14 +175,14 @@ public sealed class RdsInstanceEventsIngestor
     };
 
     /// <summary>The identity of every stored event of this server from <paramref name="fromUtc"/> on, for the overlap the read repeats.</summary>
-    private async Task<HashSet<(DateTime EventTimeUtc, string SourceId, string Message)>> GetStoredKeysAsync(
-        int serverId, DateTime fromUtc, CancellationToken cancellationToken)
+    internal static async Task<HashSet<(DateTime EventTimeUtc, string SourceId, string Message)>> GetStoredKeysAsync(
+        NpgsqlDataSource postgres, ICollectorSchemaInfo collector, int serverId, DateTime fromUtc, CancellationToken cancellationToken)
     {
         var keys = new HashSet<(DateTime, string, string)>();
 
-        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
         await using var command = new NpgsqlCommand(
-            "SELECT event_time, source_id, message FROM collect.pg_instance_events WHERE server_id = $1 AND event_time >= $2", connection);
+            $"SELECT event_time, source_id, message FROM collect.{collector.TargetTable} WHERE server_id = $1 AND event_time >= $2", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
         /* event_time is a naive UTC timestamp: bound naive, so the compare never goes through the session's TimeZone. */
@@ -186,11 +199,12 @@ public sealed class RdsInstanceEventsIngestor
         return keys;
     }
 
-    private async Task<DateTime?> GetWatermarkAsync(int serverId, CancellationToken cancellationToken)
+    /// <summary>The newest stored event time of this server, or null.</summary>
+    private async Task<DateTime?> GetWatermarkAsync(CollectorDefinitionBase<PgInstanceEventsCollector.Row> collector, int serverId, CancellationToken cancellationToken)
     {
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
         await using var command = new NpgsqlCommand(
-            "SELECT MAX(event_time) FROM collect.pg_instance_events WHERE server_id = $1", connection);
+            $"SELECT MAX(event_time) FROM collect.{collector.TargetTable} WHERE server_id = $1", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
 

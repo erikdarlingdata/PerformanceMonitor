@@ -124,6 +124,38 @@ public sealed class McpAnalyzeServerResponseBudgetTests : IClassFixture<SharedDu
         Assert.Contains("narrow hours_back", note, StringComparison.Ordinal);
     }
 
+    /// <summary>#13347: <c>next_tools</c> follow the stored engine edition: a stored Azure SQL Database is sent to no config audit.</summary>
+    [Theory]
+    [InlineData(5, false)]
+    [InlineData(3, true)]
+    public async Task NextTools_FollowTheStoredEngineEdition(int engineEdition, bool namesAuditConfig)
+    {
+        var now = DateTime.UtcNow;
+        using (_duckDb.AcquireReadLock())
+        {
+            using var cmd = (await SeedConnectionAsync()).CreateCommand();
+            cmd.CommandText = @"
+INSERT INTO server_properties
+    (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition,
+     cpu_count, hyperthread_ratio, physical_memory_mb)
+VALUES ($1, $2, $3, 'TestServer', 'Test Edition', '16.0.4150.1', 'RTM', $4, 8, 1, 16384)";
+            foreach (var value in new object[] { _nextId--, now.AddMinutes(-5), _serverId, engineEdition })
+                cmd.Parameters.Add(new DuckDBParameter { Value = value });
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        for (var i = 0; i <= 16; i++)
+            await PlantWaitAsync(now.AddMinutes((15 * i) - 241), "CXPACKET", i == 0 ? 0L : 450_000L);
+
+        using var doc = JsonDocument.Parse(await McpAnalysisTools.AnalyzeServer(CreateTestService(), _serverManager));
+
+        var finding = doc.RootElement.GetProperty("findings").EnumerateArray()
+            .Single(f => f.GetProperty("root_fact").GetProperty("key").GetString() == "CXPACKET");
+        var tools = finding.GetProperty("next_tools").EnumerateArray().Select(t => t.GetProperty("tool").GetString()).ToList();
+        Assert.Contains("get_wait_trend", tools);
+        Assert.Equal(namesAuditConfig, tools.Contains("audit_config"));
+    }
+
     private AnalysisService CreateTestService() => new(_duckDb) { MinimumDataHours = 0 };
 
     /// <summary>Every scored wait type saturated for the four hours ending a minute ago, and six queries whose

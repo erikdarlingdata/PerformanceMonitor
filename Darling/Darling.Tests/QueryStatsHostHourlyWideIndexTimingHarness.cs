@@ -146,7 +146,7 @@ INCLUDE (total_spills, max_dop, total_executions, total_cpu_us, raw_rows) NULLS 
                     var clock = Stopwatch.StartNew();
                     await using (var command = new NpgsqlCommand(statement, fresh) { CommandTimeout = 600 })
                     {
-                        command.Parameters.AddRange(QueryStatsHostHourlyWideIndexLiveTests.WindowParameters());
+                        command.Parameters.AddRange(QueryStatsHostHourlyWideIndexLiveTests.WindowParameters(statement));
                         await using var reader = await command.ExecuteReaderAsync(ct);
                         while (await reader.ReadAsync(ct))
                         {

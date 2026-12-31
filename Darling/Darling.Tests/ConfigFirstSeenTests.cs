@@ -115,10 +115,10 @@ public sealed class ConfigFirstSeenTests
         Assert.DoesNotContain("between", single, StringComparison.Ordinal);
     }
 
-    private static JsonElement RunNode()
+    private static JsonElement RunNode(string harness = "config-first-seen-harness.mjs")
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "config-first-seen-harness.mjs"));
+        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", harness));
         psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
         Process proc;
         try
@@ -138,10 +138,10 @@ public sealed class ConfigFirstSeenTests
             if (!proc.WaitForExit(30000))
             {
                 proc.Kill(entireProcessTree: true);
-                Assert.Fail("the first-seen harness did not finish in 30 s");
+                Assert.Fail(harness + " did not finish in 30 s");
             }
 
-            Assert.True(proc.ExitCode == 0, "the first-seen harness failed: " + error.Result);
+            Assert.True(proc.ExitCode == 0, harness + " failed: " + error.Result);
             using var doc = JsonDocument.Parse(output);
             return doc.RootElement.Clone();
         }
@@ -176,5 +176,30 @@ public sealed class ConfigFirstSeenTests
         Assert.Equal(" latest snapshot", result.GetProperty("appliedNoCapturedAt").GetString());
         Assert.Equal(" hourly collection", result.GetProperty("appliedOtherSubtitle").GetString());
         Assert.Equal(" from the answer", result.GetProperty("appliedSubtitleFrom").GetString());
+    }
+
+    /* #13188: a settings copy a day old is normal, so the Server Configuration heading says when a new one is stored. A copy past that is not called
+       normal, and the Database Configuration panel, whose collector stores on connect and once a day without comparing, does not get the sentence. */
+    [Fact]
+    public void TheServerConfigurationHeading_SaysWhenANewCopyIsStored_AndNotForACopyOlderThanTheDailyOne()
+    {
+        var result = RunNode("web-settings-copy-age-harness.mjs");
+        string Heading(string age, string panel = "server") => result.GetProperty(age).GetProperty(panel).GetString()!;
+        string Note(string age, string words)
+        {
+            var parts = Heading(age).Split(words);
+            Assert.Equal(2, parts.Length);
+            return parts[1];
+        }
+
+        var normal = Note("hours3", "(3h ago)");
+        var late = Note("hours27", "(1d ago)");
+        Assert.NotEmpty(normal);
+        Assert.NotEmpty(late);
+        Assert.NotEqual(normal, late);
+        Assert.Equal(normal, Note("hours25", "(1d ago)"));
+        Assert.Equal(late, Note("days3", "(3d ago)"));
+        Assert.Equal("latest snapshot", Heading("unstamped"));
+        Assert.EndsWith("(1d ago)", Heading("hours25", "database"), StringComparison.Ordinal);
     }
 }

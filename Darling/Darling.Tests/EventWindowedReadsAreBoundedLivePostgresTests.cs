@@ -289,13 +289,14 @@ public sealed class EventWindowedReadsAreBoundedLivePostgresTests
             /* SystemHealthEventsByTypeSql */
             await AssertEqualAsync(connection,
                 OldSystemHealthEventsByTypeSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), P(SystemHealthEventType) },
-                ViewerDataService.SystemHealthEventsByTypeSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), P(SystemHealthEventType), P(floor) },
+                ViewerDataService.SystemHealthEventsByTypeSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), P(new[] { SystemHealthEventType }), P(floor) },
                 ct, expectedCount: 3, "SystemHealthEventsByTypeSql");
 
             /* DefaultTraceEventsByWindowSql */
+            /* The oracle gets the two cut columns as NULL: fewer events than a name keeps, so no cut. */
             await AssertEqualAsync(connection,
-                OldDefaultTraceEventsByWindowSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), NoDatabaseFilter() },
-                ViewerDataService.DefaultTraceEventsByWindowSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), NoDatabaseFilter(), P(floor) },
+                "SELECT o.*, NULL AS cut_local, NULL AS first_local FROM (" + OldDefaultTraceEventsByWindowSql + ") AS o", new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), NoDatabaseFilter() },
+                ViewerDataService.DefaultTraceEventsByWindowSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), NoDatabaseFilter(), P(floor), P(now), P(2000), P(marks.WindowStart) },
                 ct, expectedCount: 3, "DefaultTraceEventsByWindowSql");
 
             /* BlockingDurationStatsSql: same two-CTE shape as BlockingTrendSql. */
@@ -358,10 +359,7 @@ public sealed class EventWindowedReadsAreBoundedLivePostgresTests
         if (timescale)
         {
             /* No background policy job reshapes the chunks under the plan assertion. */
-            await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-            {
-                await stop.ExecuteNonQueryAsync(ct);
-            }
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
         Assert.SkipUnless(timescale, "TimescaleDB is not available on this store: there are no chunks to exclude.");
 
@@ -384,13 +382,13 @@ public sealed class EventWindowedReadsAreBoundedLivePostgresTests
 
             await AssertChunksAsync(connection,
                 OldSystemHealthEventsByTypeSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), P(SystemHealthEventType) },
-                ViewerDataService.SystemHealthEventsByTypeSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), P(SystemHealthEventType), P(floor) },
+                ViewerDataService.SystemHealthEventsByTypeSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), P(new[] { SystemHealthEventType }), P(floor) },
                 ct, "SystemHealthEventsByTypeSql — the issue's own named live pin", maxChunks: 3);
 
             await AssertChunksAsync(connection,
                 OldDefaultTraceEventsByWindowSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), NoDatabaseFilter() },
-                ViewerDataService.DefaultTraceEventsByWindowSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), NoDatabaseFilter(), P(floor) },
-                ct, "DefaultTraceEventsByWindowSql", maxChunks: 3);
+                ViewerDataService.DefaultTraceEventsByWindowSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), NoDatabaseFilter(), P(floor), P(now), P(2000), P(marks.WindowStart) },
+                ct, "DefaultTraceEventsByWindowSql", maxChunks: 9);
 
             await AssertChunksAsync(connection,
                 OldBlockingDurationStatsSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now) },
@@ -591,6 +589,7 @@ public sealed class EventWindowedReadsAreBoundedLivePostgresTests
     private static NpgsqlParameter P(DateTime value) => new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(value, DateTimeKind.Unspecified) };
     private static NpgsqlParameter P(int value) => new NpgsqlParameter<int> { TypedValue = value };
     private static NpgsqlParameter P(string value) => new NpgsqlParameter<string> { TypedValue = value };
+    private static NpgsqlParameter P(string[] value) => new NpgsqlParameter<string[]> { TypedValue = value };
 
     /// <summary>The always-present global database filter, unset — <see cref="ViewerDataService.DatabaseFilterParameter"/>.</summary>
     private static NpgsqlParameter NoDatabaseFilter() => ViewerDataService.DatabaseFilterParameter(null);

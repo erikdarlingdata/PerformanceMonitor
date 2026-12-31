@@ -72,6 +72,7 @@ public sealed class PgPoisonWaitHoldLiveTests
 
             /* Idle classes and a quieter event: the top three leaves the idle class out. */
             await SeedWaitAsync(connection, ct, now.AddMinutes(-3.5), "Client", "ClientRead", 50 * MinuteAtTwoPointFourBackendsUs);
+            await SeedWaitAsync(connection, ct, now.AddMinutes(-3.5), "Extension", "Extension", 50 * MinuteAtTwoPointFourBackendsUs);
             await SeedWaitAsync(connection, ct, now.AddMinutes(-3.5), "LWLock", "BufferMapping", MinuteAtTwoPointFourBackendsUs / 8);
 
             var window = await adapter.GetPoisonWaitPressureAsync(ServerId, ct);

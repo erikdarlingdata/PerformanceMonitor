@@ -145,10 +145,10 @@ public static class QueryStoreTrendRouting
     /// The rollup-routed trend SQL. $1 server_id, $2/$3 window (naive UTC), $4 the raw boundary. $5 is the viewer's
     /// database filter (#1319) on every arm. The rollup arm uses <c>bucket &lt; $3</c>: a bucket is stamped at its START.
     /// <para>A bucket or interval that overlaps the window's start is returned whole (#13035), so the first point can be
-    /// stamped before $2. An interval that started below $4 is the exception: the raw arm never takes it.</para>
+    /// stamped before $2.</para>
     /// <para>The rollup arm takes buckets strictly BELOW $4 and raw at or above it, so a refresh between probe and read
-    /// cannot serve a bucket twice. An interval starting below $4 lags until the next refresh: never admit it to the
-    /// raw arm by <c>collection_time</c>, which counts it twice.</para>
+    /// cannot serve a bucket twice. An interval that started below $4 is read from raw only when no row of it was
+    /// collected below $4 (#13458): the rollup holds every other one. It joins the hourly point of its start hour.</para>
     /// <para>Raw chunk floor <c>GREATEST($2 - 1 day, $4) - 1 hour</c>, ceiling <c>$3 + 1 day</c> (the largest
     /// <c>INTERVAL_LENGTH_MINUTES</c>). Legacy rows (<c>interval_start_time_utc IS NULL</c>) below $4 come from the
     /// rollup.</para>
@@ -160,15 +160,119 @@ public static class QueryStoreTrendRouting
         var rollupFilter = withDatabaseFilter
             ? "\n    AND   ($5::text[] IS NULL OR database_name = ANY($5))"
             : "";
-        var rawFilter = withDatabaseFilter
-            ? "\n            AND   ($5::text[] IS NULL OR database_name = ANY($5))"
-            : "";
         var legacyFilter = withDatabaseFilter
             ? "\n    AND   ($5::text[] IS NULL OR database_name = ANY($5))"
             : "";
 
         return $"""
-WITH rollup_points AS
+WITH {QueryStoreTrendOpenInterval.Ctes},
+identified AS
+(
+    SELECT
+        database_name,
+        query_id,
+        plan_id,
+        runtime_stats_interval_id,
+        first_execution_time,
+        execution_type_desc,
+        replica_role,
+        interval_start_time_utc,
+        interval_end_time_utc,
+        execution_count,
+        avg_duration_us,
+        collection_time AS snapshot_time,
+        MIN(collection_time) OVER
+        (
+            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+        ) AS first_collected,
+        ROW_NUMBER() OVER
+        (
+            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+            ORDER BY collection_time DESC, execution_count DESC
+        ) AS rn
+    FROM query_store_stats
+    WHERE server_id = $1
+    /* #13035: an interval that started before $2 and ends after it belongs to the answer. The one-day bound is
+       the longest INTERVAL_LENGTH_MINUTES, and a row that stored no end counts from its start. */
+    AND   interval_start_time_utc >= $2 - interval '1 day'
+    AND   (interval_start_time_utc >= $2 OR interval_end_time_utc > $2)
+    AND   interval_start_time_utc < $3
+    /* Tail-tight chunk exclusion — the #2736 fix. See the builder remarks for both margins. */
+    AND   collection_time >= GREATEST($2 - interval '1 day', $4) - interval '1 hour'
+    AND   collection_time <= $3 + interval '1 day'
+    AND   interval_start_time_utc IS NOT NULL{legacyFilter}
+),
+late_candidates AS MATERIALIZED
+(
+    /* #13458: started below $4 with no row collected in the last hour below $4, which the scan above shows. */
+    SELECT *
+    FROM identified
+    WHERE rn = 1
+    AND   interval_start_time_utc < $4
+    AND   first_collected >= $4
+),
+late_checked AS
+(
+    /* An interval that started before that hour can have an older row, and the rollup then holds it. One scan
+       reads those rows for all candidates: a lookup per interval has no index to use here. */
+    SELECT
+        c.point_time,
+        c.execution_count,
+        c.avg_duration_us,
+        bool_or(c.is_held) OVER
+        (
+            PARTITION BY c.database_name, c.query_id, c.plan_id, c.runtime_stats_interval_id, c.first_execution_time, c.execution_type_desc, c.replica_role
+        ) AS held_by_rollup
+    FROM
+    (
+        SELECT
+            database_name,
+            query_id,
+            plan_id,
+            runtime_stats_interval_id,
+            first_execution_time,
+            execution_type_desc,
+            replica_role,
+            date_trunc('hour', interval_start_time_utc) AS point_time,
+            execution_count,
+            avg_duration_us,
+            false AS is_held
+        FROM late_candidates
+
+        UNION ALL
+
+        SELECT
+            database_name,
+            query_id,
+            plan_id,
+            runtime_stats_interval_id,
+            first_execution_time,
+            execution_type_desc,
+            replica_role,
+            NULL,
+            NULL,
+            NULL,
+            true
+        FROM query_store_stats
+        WHERE server_id = $1
+        AND   EXISTS (SELECT 1 FROM late_candidates WHERE interval_start_time_utc < $4 - interval '1 hour')
+        AND   collection_time >= $2 - interval '1 day'
+        AND   collection_time >= (SELECT MIN(interval_start_time_utc) FROM late_candidates)
+        AND   collection_time < $4 - interval '1 hour'
+        AND   interval_start_time_utc = ANY (ARRAY(SELECT DISTINCT interval_start_time_utc FROM late_candidates WHERE interval_start_time_utc < $4 - interval '1 hour')){legacyFilter}
+    ) AS c
+),
+late_intervals AS
+(
+    SELECT
+        point_time,
+        execution_count * avg_duration_us / 1000.0 AS total_duration_ms,
+        execution_count AS total_executions
+    FROM late_checked
+    WHERE point_time IS NOT NULL
+    AND   NOT held_by_rollup
+),
+hourly_points AS
 (
     /* The materialized region: one point per collection-hour bucket, already deduped at interval grain by
        L1's last() — the sum here is a rollup scan, not a rank. Weighted sums recompose the same
@@ -185,44 +289,35 @@ WITH rollup_points AS
     AND   bucket < $4{rollupFilter}
     GROUP BY bucket
 ),
+rollup_points AS
+(
+    SELECT
+        point_time,
+        SUM(total_duration_ms) AS total_duration_ms,
+        SUM(total_executions) AS total_executions
+    FROM
+    (
+        SELECT point_time, total_duration_ms, total_executions FROM hourly_points
+        UNION ALL
+        SELECT point_time, total_duration_ms, total_executions FROM late_intervals
+    ) AS h
+    GROUP BY point_time
+),
 placed AS
 (
     /* Arm 1 (#1841 tier 2), restricted to the unmaterialized tail: dedup each interval to its FINAL
        cumulative snapshot, placed at interval_start_time_utc. Whole intervals stay on one side of the $4
        seam — see the builder remarks. */
     SELECT
+        database_name,
         interval_start_time_utc AS point_time,
         interval_end_time_utc,
         execution_count,
         avg_duration_us,
         snapshot_time
-    FROM
-    (
-        SELECT
-            interval_start_time_utc,
-            interval_end_time_utc,
-            execution_count,
-            avg_duration_us,
-            collection_time AS snapshot_time,
-            ROW_NUMBER() OVER
-            (
-                PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-                ORDER BY collection_time DESC, execution_count DESC
-            ) AS rn
-        FROM query_store_stats
-        WHERE server_id = $1
-        /* #13035: an interval that started before $2 and ends after it belongs to the answer. The one-day bound is
-           the longest INTERVAL_LENGTH_MINUTES, and a row that stored no end counts from its start. */
-        AND   interval_start_time_utc >= $2 - interval '1 day'
-        AND   (interval_start_time_utc >= $2 OR interval_end_time_utc > $2)
-        AND   interval_start_time_utc >= $4
-        AND   interval_start_time_utc < $3
-        /* Tail-tight chunk exclusion — the #2736 fix. See the builder remarks for both margins. */
-        AND   collection_time >= GREATEST($2 - interval '1 day', $4) - interval '1 hour'
-        AND   collection_time <= $3 + interval '1 day'
-        AND   interval_start_time_utc IS NOT NULL{rawFilter}
-    ) AS identified
+    FROM identified
     WHERE rn = 1
+    AND   interval_start_time_utc >= $4
 
     UNION ALL
 
@@ -231,6 +326,7 @@ placed AS
        tail's rows with no overlap and no gap. The end is stated NULL (#4765): a row placed at its collection
        time is not measured from an interval start, so it keeps the spacing to the previous point below. */
     SELECT
+        database_name,
         collection_time AS point_time,
         CAST(NULL AS timestamp) AS interval_end_time_utc,
         execution_count,
@@ -243,25 +339,23 @@ placed AS
     AND   collection_time < $3
     AND   interval_start_time_utc IS NULL{legacyFilter}
 ),
+{QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)", legacyFilter)},
 raw_points AS
 (
     SELECT
         point_time,
-        SUM(execution_count * avg_duration_us / 1000.0) AS total_duration_ms,
-        SUM(execution_count) AS total_executions,
+        SUM(duration_ms) AS total_duration_ms,
+        SUM(executions) AS total_executions,
+        SUM(stored_executions) AS stored_executions,
         /* #11187: the interval's stored end, NULL when no row of the point stored one. The latest end when databases sharing the start differ in interval length (#11192). */
         MAX(interval_end_time_utc) AS interval_end,
         /* #4765: the interval's OWN length, its stored end less its start. NULL when no row of the point
            stored an end (collected before the column); the rated step below then falls back to the spacing
            to the previous point. Computed here, where the end can still be aggregated per point. */
         extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))) AS own_interval_seconds,
-        /* #8575: an interval whose end is still in the future is OPEN: it has run only until the newest snapshot that
-           stored one of its rows, so that is the time its totals cover. NULL for a closed interval. A rollup point is
-           never open: the corrected hourly's refresh policy keeps an hour behind the clock. */
-        CASE WHEN date_trunc('second', MAX(interval_end_time_utc)) > date_trunc('second', timezone('UTC', now()))
-             THEN extract(epoch FROM (date_trunc('second', MAX(snapshot_time)) - date_trunc('second', point_time)))
-        END AS open_covered_seconds
-    FROM placed
+        /* #13895: the shortest covered time of the databases whose interval was not read after its end or that holds a part of a skipped range (#13927). NULL when there is none. */
+        MIN(open_covered_seconds) AS open_covered_seconds
+    FROM per_database
     GROUP BY point_time
 ),
 united AS
@@ -269,10 +363,11 @@ united AS
     /* Rollup points sit strictly below $4 and raw points at or above it, so the union never carries the
        same instant twice. Each point carries its CLASS, because the two classes are rated over different
        denominators below. A rollup point has no own length to carry (its denominator is the bucket width),
-       so its column is an untyped NULL that takes the raw arm's type. */
-    SELECT point_time, total_duration_ms, total_executions, NULL AS own_interval_seconds, NULL AS open_covered_seconds, CAST(NULL AS timestamp) AS interval_end, TRUE AS from_rollup FROM rollup_points
+       so its column is an untyped NULL that takes the raw arm's type. #13895: a rollup point is never marked open. The bucket
+       holds no covered time, and $4 is one seam for all servers, so the last hour of a server that stopped can be on this side. */
+    SELECT point_time, total_duration_ms, total_executions, total_executions AS stored_executions, NULL AS own_interval_seconds, NULL AS open_covered_seconds, CAST(NULL AS timestamp) AS interval_end, TRUE AS from_rollup FROM rollup_points
     UNION ALL
-    SELECT point_time, total_duration_ms, total_executions, own_interval_seconds, open_covered_seconds, interval_end, FALSE AS from_rollup FROM raw_points
+    SELECT point_time, total_duration_ms, total_executions, stored_executions, own_interval_seconds, open_covered_seconds, interval_end, FALSE AS from_rollup FROM raw_points
 ),
 rated AS
 (
@@ -307,6 +402,7 @@ rated AS
         point_time,
         total_duration_ms,
         total_executions,
+        stored_executions,
         CASE WHEN from_rollup
              THEN {DurationTrendRouting.HourlyBucketSecondsSql}
              ELSE COALESCE(own_interval_seconds, extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time)))))
@@ -317,18 +413,15 @@ rated AS
 ),
 rated_open AS
 (
-    /* #8575: an open raw interval is partial when its covered time is under its whole length. It is then rated over that
-       covered time, and left unrated (NULL, so no rate below) when that is under 60 seconds: a rate over a few seconds is
-       noise. A closed interval and every rollup point have no covered time and keep interval_seconds. */
+    /* #8575: a rate over under 60 seconds is noise. One open database under that leaves the point unrated (NULL, so no rate
+       below), because a rate without that database's work would look complete. */
     SELECT
         point_time,
         total_duration_ms,
         total_executions,
-        CASE WHEN open_covered_seconds < interval_seconds
-             THEN CASE WHEN open_covered_seconds >= 60 THEN open_covered_seconds END
-             ELSE interval_seconds
-        END AS interval_seconds,
-        CASE WHEN open_covered_seconds < interval_seconds THEN open_covered_seconds END AS covered_seconds,
+        stored_executions,
+        CASE WHEN open_covered_seconds IS NULL OR open_covered_seconds >= 60 THEN interval_seconds END AS interval_seconds,
+        open_covered_seconds AS covered_seconds,
         interval_end
     FROM rated
 )
@@ -343,8 +436,8 @@ SELECT
     CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second,
     /* #8073: the point's stored executions (an hour's sum on the rollup arm, the interval's on the raw arms), a count
        the store holds whether or not the point's length is knowable. */
-    CAST(total_executions AS bigint) AS execution_count,
-    /* #8575: the seconds an OPEN interval's rates cover, null on a closed interval and on every rollup point. */
+    CAST(stored_executions AS bigint) AS execution_count,
+    /* #8575: the shortest time a partial interval's rates cover, null on any other and on every rollup point. */
     covered_seconds,
     /* #11187: the interval's stored end, null on a rollup point (an hour bucket, not a Query Store interval) and on a point that stored none. */
     interval_end

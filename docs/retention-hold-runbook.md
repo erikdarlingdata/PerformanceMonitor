@@ -153,12 +153,14 @@ operator checking whether a hold has released will meet all of them:
 - `policy_retention` — one per retained tier (raw tables, hourly history rollups, the interval-dedup layers, the
   baselines). `scheduled = false` on one of these is the hold this runbook is about.
 - `policy_refresh_continuous_aggregate` — one per rollup; hourly ones on a fixed minute of the hour, daily ones on
-  TimescaleDB's finish-to-start scheduling.
+  TimescaleDB's finish-to-start scheduling. Two daily ones have a fixed start: `collect.query_stats_io_daily` at 01:34 UTC
+  and `collect.procedure_stats_io_daily` at 01:44 UTC.
 - `policy_compression` on a **raw hypertable** (`collect.query_stats`, `collect.wait_stats`, ...) — hourly tick,
   chunks older than 1 day, on the hourly phase grid's compression band.
 - `policy_compression` on a **continuous aggregate** (`collect.query_stats_hourly`, `collect.procedure_stats_daily`,
   ...) — **once a day**, one aggregate per hour at `:35` UTC, compressing chunks older than 2 days (hourly-refreshed
-  rollups) or 4 days (daily rollups). Added by #3581; before it the rollups were never compressed at all. On a store
+  rollups), 5 days (daily rollups and `collect.query_stats_io_hourly`), or 6 days (a daily rollup built on another
+  daily rollup). Added by #3581; before it the rollups were never compressed at all. On a store
   that had already materialized weeks of history their `next_start` values read as consecutive calendar days on
   the first pass — that is the backlog being staged one aggregate per night, largest first, not a scheduling
   fault. Every run after the first finds only the chunks that aged in since the day before. The materializations
@@ -216,7 +218,7 @@ That output is the authority, and it is generated from the parser that actually 
 Both tiers live on the store's alert settings, so a change takes effect on the service's next sweep with no
 restart. Three ways in, all writing the same two values:
 
-- **Darling Viewer → Settings → Alerts**, the "Retention held past _ x its horizon; critical at _ x" row.
+- **Darling Viewer → Settings → Monitor health**, the "Old data kept past _ x its retention period, critical at _ x" row.
 - **`update_alert_settings`**, under `self_alerts`:
 
   ```json

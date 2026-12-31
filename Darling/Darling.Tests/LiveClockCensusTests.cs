@@ -90,6 +90,7 @@ public sealed class LiveClockCensusTests
         ["StoreMetricsLatestSkipScanLiveTests.cs"] = "A plain table; it asserts index names, not chunks.",
         ["StoreSelfMetricsTests.cs"] = "Seeds are placed at midday of a date (#1972); the clock is only a stamp.",
         ["TimescaleSupportTests.cs"] = "Seeds are placed at midday of a date (#1972); the clock is only a stamp.",
+        ["TopProceduresMidSeekNullKeyLiveTests.cs"] = "The routed read picks its tier and its seek boundary from the product's own real clock, so a seed placed by the test clock override can fall out of the raw tier. The compressed chunks are named by a time in them, seeds a whole day apart sit in different chunks at any hour, and the plan test's rows sit within four minutes of one hour.",
     };
 
     private static readonly Regex s_clock = new(@"\bDateTime(?:Offset)?\s*\.\s*(?:UtcNow|Now)\b", RegexOptions.Compiled);

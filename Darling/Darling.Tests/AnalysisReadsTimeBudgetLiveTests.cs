@@ -160,7 +160,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
         {
             register.Parameters.AddWithValue(SqlServerId);
             register.Parameters.AddWithValue(SqlServerName);
-            register.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified));
+            register.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow.AddYears(-1), DateTimeKind.Unspecified));
             await register.ExecuteNonQueryAsync(ct);
         }
 

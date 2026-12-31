@@ -30,7 +30,7 @@ internal static class DarlingWebBlockChain
     public const int SqlTextLength = DarlingMcpBlockingTools.WebSqlTextPreviewLength;
 
     public static async Task<string> GetBlockChain(
-        NpgsqlDataSource postgres, string? serverName, string eventTime, int blockedSpid, int blockedEcid, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string? serverName, string eventTime, int blockedSpid, int blockedEcid, string? database, CancellationToken cancellationToken)
     {
         /* The row's event_time exactly as get_blocking printed it ("o", UTC, microseconds kept); the store is matched for equality. */
         if (!DarlingMcpPlanTools.TryParseCollectionTime(eventTime, out var eventTimeUtc))
@@ -47,7 +47,7 @@ internal static class DarlingWebBlockChain
                two times (#6292). */
             var clock = await DarlingServerClockReader.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var model = await PgBlockChainRead.ReadModelAsync(
-                postgres, resolved.ServerId, eventTimeUtc, blockedSpid, blockedEcid, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                postgres, resolved.ServerId, eventTimeUtc, blockedSpid, blockedEcid, database, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
             if (model == null || model.Roots.Count == 0)
                 return McpHelpers.Status("empty",

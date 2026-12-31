@@ -40,7 +40,7 @@ public sealed class AttentionHypertableSwapLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the attention swap live pins (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
@@ -50,7 +50,7 @@ public sealed class AttentionHypertableSwapLiveTests
         {
             timescale = await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct);
             Assert.SkipUnless(timescale, "TimescaleDB is not available on this PostgreSQL.");
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await ScratchPostgres.StopSchedulerAsync(connection, ct);
         }
 
         var bodySucceeded = false;

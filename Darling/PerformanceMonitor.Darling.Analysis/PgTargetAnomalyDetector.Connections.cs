@@ -36,7 +36,7 @@ FROM session_rates
 GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
-    /// <summary>The applications and clients with the most new connections in one capture. $1 server_id, $2 collection_time.</summary>
+    /// <summary>The applications and clients with the most new connections in one capture, then the new connections it stored without a name (#13474). $1 server_id, $2 collection_time.</summary>
     public static readonly string ConnectionStormHoldersSql = @"
 (SELECT 'application' AS kind, coalesce(nullif(application_name, ''), '(not set)') AS name, sum(new_connections)::bigint AS opened
  FROM pg_connection_stats
@@ -52,7 +52,12 @@ UNION ALL
  GROUP BY 2
  HAVING sum(new_connections) > 0
  ORDER BY 3 DESC, 2
- LIMIT 3)";
+ LIMIT 3)
+UNION ALL
+(SELECT 'unnamed', '', sum(new_connections)::bigint
+ FROM pg_connection_stats
+ WHERE server_id = $1 AND collection_time = $2 AND NOT is_total AND is_other
+ HAVING sum(new_connections) > 0)";
 
     /// <summary>
     /// <see cref="PgTargetFactKeys.AnomalyConnectionStorm"/> (#12769): the window's peak new sessions per minute against the
@@ -142,6 +147,12 @@ UNION ALL
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
         {
+            if (reader.GetString(0) == "unnamed")
+            {
+                metadata[PgTargetConnectionNames.NewUnnamed] = reader.GetInt64(2);
+                continue;
+            }
+
             var prefix = reader.GetString(0) == "application" ? PgTargetConnectionNames.NewByApplication : PgTargetConnectionNames.NewByClient;
             metadata[prefix + reader.GetString(1)] = reader.GetInt64(2);
         }

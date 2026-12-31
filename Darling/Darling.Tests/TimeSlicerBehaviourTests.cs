@@ -147,8 +147,8 @@ public sealed class TimeSlicerBehaviourTests
     {
         var tab = Page().GetProperty("queriesTab");
         var titles = tab.GetProperty("slicers").EnumerateArray().Select(e => e.GetString()).ToList();
-        Assert.Contains("Active queries", titles);
-        Assert.Contains("Query Store duration", titles);
+        Assert.Contains("Active Queries", titles);
+        Assert.Contains("Query Store Duration", titles);
         Assert.True(tab.GetProperty("activeStripDrawn").GetBoolean());
         Assert.True(tab.GetProperty("storeStripDrawn").GetBoolean());
         Assert.Equal(("24", null), Ask(tab.GetProperty("activeList")));
@@ -183,6 +183,17 @@ public sealed class TimeSlicerBehaviourTests
         Assert.True(overlay.GetProperty("selected").GetBoolean());
     }
 
+    /// <summary>#13341: the last interval of a past window is collected after its end. Its point stays on the overlay, at the end, also when it is the only one.</summary>
+    [Fact]
+    public void APointCollectedAfterTheWindowsEnd_StaysOnTheQueryStoreOverlay()
+    {
+        var late = Page().GetProperty("lateOverlay");
+        double[] Xs(string server) => late.GetProperty(server).GetProperty("xs").EnumerateArray().Select(x => x.GetDouble()).ToArray();
+        Assert.Equal(new[] { 100 * 4 / 24.0, 100 }, Xs("y"), (a, b) => Math.Abs(a - b) < 0.01);
+        Assert.Equal(new[] { 100.0 }, Xs("z"));
+        Assert.StartsWith("Overlay: ", late.GetProperty("z").GetProperty("note").GetString());
+    }
+
     /// <summary>Reset on the Query Store strip puts the page's range back for the Query Store grid and the Active Queries list and grid.</summary>
     [Fact]
     public void ResetOnTheQueriesTab_RestoresThePageRange()
@@ -209,13 +220,22 @@ public sealed class TimeSlicerBehaviourTests
     public void TheBlockingTab_HasTwoStrips_FromItsOwnTrendReads()
     {
         var tab = Page().GetProperty("blockingTab");
-        Assert.Equal(["Blocked process reports", "Deadlocks"], tab.GetProperty("slicers").EnumerateArray().Select(e => e.GetString()).ToArray());
+        Assert.Equal(["Blocked Process Reports", "Deadlocks"], tab.GetProperty("slicers").EnumerateArray().Select(e => e.GetString()).ToArray());
         Assert.True(tab.GetProperty("stripsDrawn").GetBoolean());
         Assert.Equal([1, 1], tab.GetProperty("trendReads").EnumerateArray().Select(e => e.GetInt32()).ToArray());
         foreach (var read in BlockingReads)
         {
             Assert.Equal(("24", null), Ask(tab.GetProperty("grids").GetProperty(read)));
         }
+    }
+
+    /// <summary>#13985: with a database picked, only the Deadlocks strip is marked, because its read counts every database.</summary>
+    [Fact]
+    public void WithADatabasePicked_OnlyTheDeadlocksStripIsMarkedAsUnfiltered()
+    {
+        var scopes = Page().GetProperty("stripScopes");
+        Assert.Equal(["", "unfiltered"], scopes.GetProperty("picked").EnumerateArray().Select(e => e.GetString()).ToArray());
+        Assert.Equal(["", ""], scopes.GetProperty("none").EnumerateArray().Select(e => e.GetString()).ToArray());
     }
 
     /// <summary>A drag on the Deadlocks strip narrows the Blocking and Deadlocks grids, the deadlock graphs and the report XML to the same window.</summary>

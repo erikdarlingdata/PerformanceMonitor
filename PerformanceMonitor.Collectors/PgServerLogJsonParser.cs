@@ -149,6 +149,9 @@ public static class PgServerLogJsonParser
                entirely rather than writing it empty, exactly as it does for user/dbname on a
                pre-authentication line, so TryGetString's absent-key handling already reads it right. */
             TryGetString(root, "func_name", out var location);
+            /* The port is its own key, remote_port, and is not read. */
+            TryGetString(root, "remote_host", out var clientAddress);
+            TryGetString(root, "application_name", out var applicationName);
 
             entry = new PgLogEntry(
                 TimestampText: timestampText!,
@@ -167,7 +170,9 @@ public static class PgServerLogJsonParser
                 SqlState: sqlState,
                 RawText: line,
                 DetailComplete: true,
-                Location: location);
+                Location: location,
+                ApplicationName: applicationName,
+                ClientAddress: string.IsNullOrEmpty(clientAddress) ? null : clientAddress);
 
             return true;
         }

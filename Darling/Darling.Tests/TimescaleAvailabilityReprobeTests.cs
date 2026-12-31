@@ -37,8 +37,8 @@ public sealed class TimescaleAvailabilityReprobeTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Role provisioning is retried on Windows only.");
         var logger = new CapturingLogger();
         var worker = MakeWorker(logger);
-        /* Nothing listens on port 1, so every step of the tick fails. */
-        await using var unreachable = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=nobody;Password=x;Database=none;Timeout=2");
+        /* The store closes every connection, so every step of the tick fails. */
+        await using var unreachable = NpgsqlDataSource.Create(FastFailingStore.Endpoint + ";Username=nobody;Password=x;Database=none;Timeout=2");
         worker.StoreForTests = unreachable;
         var dataDirectory = Directory.CreateTempSubdirectory("darling-retry-");
         try

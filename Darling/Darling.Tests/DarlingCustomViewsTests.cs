@@ -58,8 +58,8 @@ public sealed class DarlingCustomViewsTests
     {
         /* This file's concern is that V31 IS custom-views; newer migrations simply append after it.
            The global "StorageVersion == the last script" invariant is asserted version-agnostically so a
-           future migration does not have to churn this test (ScaffoldTests pins the same rule, and
-           DarlingObservabilityTests carries the full index->version ladder). */
+           future migration does not have to churn this test
+           (DarlingObservabilityTests carries the full index->version ladder). */
         Assert.Equal(31, PgMigrations.Scripts[30].Version);
     }
 

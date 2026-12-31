@@ -200,6 +200,11 @@ public sealed class BlockingHeldRowLiteTests
                 return Task.FromResult(new List<BlockedProcessAlertRow>(Blocking));
             }
 
+            if (returnType == typeof(IReadOnlyList<CollectorReads>))
+            {
+                return new List<CollectorReads> { new("blocked_process_report", DateTime.MaxValue, 1) };
+            }
+
             if (returnType == typeof(Task))
             {
                 return Task.CompletedTask;

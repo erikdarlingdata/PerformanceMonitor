@@ -123,10 +123,7 @@ public class CollectionHealthAggregateTests
             await scratch.DisposeAsync();
             return null;
         }
-        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
-        {
-            await stop.ExecuteNonQueryAsync(ct);
-        }
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         Assert.Equal(0L, await SchedulersAsync(connection, ct));
 
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
@@ -559,7 +556,7 @@ CROSS JOIN runs r", connection);
 
     private static DateTime NaiveUtcNow() => DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
 
-    private static async Task DropAggregateAsync(NpgsqlConnection connection, CancellationToken ct)
+    internal static async Task DropAggregateAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await using var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{TimescaleSupport.CollectionHealthHourlyView}", connection);
         await drop.ExecuteNonQueryAsync(ct);
@@ -811,7 +808,7 @@ ORDER BY range_start", connection);
     /// <summary>Deletes the aggregate's materialized bucket for exactly one whole hour, engineering a
     /// continuity hole below the watermark the same way <c>ContinuityGuard_HourMissingBelowWatermark…</c>
     /// does.</summary>
-    private static async Task<DateTime> DeleteOneBucketAsync(NpgsqlConnection connection, DateTime hour, CancellationToken ct)
+    internal static async Task<DateTime> DeleteOneBucketAsync(NpgsqlConnection connection, DateTime hour, CancellationToken ct)
     {
         string materialization;
         await using (var find = new NpgsqlCommand(

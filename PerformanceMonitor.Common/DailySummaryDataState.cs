@@ -59,12 +59,26 @@ namespace PerformanceMonitor.Common
         public bool IsWhole => !Unwatched(Blocking) && !Unwatched(Deadlocks);
 
         /// <summary>Neither collector watched the hour that a deadlock or blocking rate needs, so a quiet day is no Healthy day. The
-        /// longest gap is taken off the watched part. An app that runs only in office hours watches part of each day and keeps its band.</summary>
+        /// gaps are taken off the watched part. An app that runs only in office hours watches part of each day and keeps its band.</summary>
         public bool TooShortForVerdict => TooShort(Blocking) && TooShort(Deadlocks);
 
+        /// <summary>The blocked process report collector's own verdict.</summary>
+        public WatchVerdict? BlockingReports { get; init; }
+
+        /// <summary>The DMV snapshot collector's own verdict.</summary>
+        public WatchVerdict? BlockingSnapshots { get; init; }
+
+        /// <summary>The verdict of the one collector that gave the day's blocking count, or null when none or both did (#13486).</summary>
+        private WatchVerdict? BlockingCounted { get; init; }
+
+        /// <summary>This watch for a day whose blocking count came from <paramref name="reports"/>, <paramref name="snapshots"/> or both (#13486).</summary>
+        public DailySummaryWatch CountedFrom(bool reports, bool snapshots) =>
+            this with { BlockingCounted = reports == snapshots ? null : reports ? BlockingReports : BlockingSnapshots };
+
         /// <summary>The watched time the day's blocking count covers, or null when the whole window stands: a rate over unwatched hours is
-        /// too low (#13018).</summary>
-        public TimeSpan? BlockingWatched => WatchedTime(Blocking);
+        /// too low (#13018). A counting collector with no known watched part leaves the better verdict.</summary>
+        public TimeSpan? BlockingWatched =>
+            WatchedTime(BlockingCounted is { Kind: WatchKind.AllClear or WatchKind.PartlyWatched } counted ? counted : Blocking);
 
         /// <summary><see cref="BlockingWatched"/> for the deadlock count.</summary>
         public TimeSpan? DeadlocksWatched => WatchedTime(Deadlocks);
@@ -85,6 +99,10 @@ namespace PerformanceMonitor.Common
             }
         }
 
+        /// <summary>The day is only partly watched because the server's engine does not run a collector: every known gap is of that kind.</summary>
+        public bool OnlyEngineGaps =>
+            !IsWhole && (!Unwatched(Blocking) || Blocking!.EngineDoesNotRun) && (!Unwatched(Deadlocks) || Deadlocks!.EngineDoesNotRun);
+
         private static bool Unwatched(WatchVerdict? verdict) =>
             verdict is { Kind: WatchKind.EveryRunFailed or WatchKind.NotWatched } or { Kind: WatchKind.PartlyWatched, OnlyOlderPartUnknown: false };
 
@@ -92,10 +110,10 @@ namespace PerformanceMonitor.Common
             Unwatched(verdict)
             && !(WatchedTime(verdict) >= ServerHealthThresholds.DeadlockRateMinimumWindow);
 
-        /// <summary>The watched part less its longest gap, for a verdict with a known unwatched part, else null.</summary>
+        /// <summary>The watched part less all its gaps, for a verdict with a known unwatched part, else null.</summary>
         private static TimeSpan? WatchedTime(WatchVerdict? verdict) =>
             Unwatched(verdict) && verdict is { Kind: WatchKind.PartlyWatched, FromUtc: { } from, ToUtc: { } to }
-                ? to - from - verdict.LongestGap
+                ? to - from - verdict.UnwatchedGaps
                 : null;
     }
 
@@ -153,6 +171,25 @@ namespace PerformanceMonitor.Common
             DailySummaryDataState.PastHorizon => "past_horizon",
             DailySummaryDataState.PartlyWatched => "partly_watched",
             _ => "no_run_record",
+        };
+
+        /// <summary>#12805: what a single day before the horizon says in place of a verdict: <c>get_daily_summary</c>'s message and both
+        /// calendars' day detail.</summary>
+        public static string PurgedDayMessage(DateTime summaryDate, string serverName, DateTime? retentionHorizon) => string.Create(
+            CultureInfo.InvariantCulture,
+            $"{summaryDate:yyyy-MM-dd} is before {serverName}'s retention_horizon ({retentionHorizon:yyyy-MM-dd}): the per-signal tables the health band reads (deadlocks, blocking, CPU, memory, waits) have been purged for that day, so no health verdict is possible and the counts would be zeros by construction, not by measurement. Longer-lived sources may still record the day: collection_runs and alert_count below are real where non-zero.");
+
+        /// <summary>#12805: what a calendar's day detail shows for a day that is not <see cref="DailySummaryDataState.Collected"/>. The full
+        /// text (<see cref="PurgedDayMessage"/> or <see cref="Note"/>) goes in its tooltip.</summary>
+        public static string? ShortNote(DailySummaryDataState state, DailySummaryWatch? watch = null) => state switch
+        {
+            DailySummaryDataState.PartlyWatched when watch is { OnlyEngineGaps: true } =>
+                "This server's engine does not run every collector behind this day's blocking and deadlock counts.",
+            DailySummaryDataState.PartlyWatched => "The collectors ran for only part of this day, so its counts may be too low.",
+            DailySummaryDataState.Purged => "This day's data is older than the store keeps, so it has no health verdict.",
+            DailySummaryDataState.PastHorizon => "Some of this day's data is older than the store keeps, so it has no health verdict.",
+            DailySummaryDataState.NoRunRecord => "No collector run is recorded for this day, so its counts may be incomplete.",
+            _ => null,
         };
 
         /// <summary>The one-sentence reason a non-collected day carries on its row, <c>null</c> for a collected day.

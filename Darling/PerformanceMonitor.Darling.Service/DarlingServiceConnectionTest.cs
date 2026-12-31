@@ -252,12 +252,16 @@ public static class DarlingServiceConnectionTest
                 PostgresVersionNum: TryInt(root, "postgresVersionNum"),
                 IsAurora: TryBool(root, "isAurora"),
                 IsAzurePostgres: TryBool(root, "isAzurePostgres"),
+                IsCloudSqlPostgres: TryBool(root, "isCloudSqlPostgres"),
+                IsAlloyDb: TryBool(root, "isAlloyDb"),
                 IsInRecovery: TryBool(root, "isInRecovery"),
                 ConnectedDatabase: TryString(root, "connectedDatabase"),
                 MachineIdentity: TryString(root, "machineIdentity"),
                 QueryStoreReplica: TryString(root, "queryStoreReplica"),
                 QueryStoreReplicaError: TryString(root, "queryStoreReplicaError"),
-                MissingGrantsNote: TryString(root, "missingGrantsNote"));
+                MissingGrantsNote: TryString(root, "missingGrantsNote"),
+                IsCloudSql: TryBool(root, "isCloudSql"),
+                IsHorizonDb: TryBool(root, "isHorizonDb"));
         }
         catch (JsonException)
         {

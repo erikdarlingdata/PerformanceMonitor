@@ -338,7 +338,8 @@ LIMIT 1";
                     ReplicaServerName: reader.GetString(1),
                     RoleDesc: reader.IsDBNull(2) ? null : reader.GetString(2),
                     ConnectedStateDesc: reader.IsDBNull(3) ? null : reader.GetString(3),
-                    IsLocal: reader.IsDBNull(4) ? null : reader.GetBoolean(4)));
+                    IsLocal: reader.IsDBNull(4) ? null : reader.GetBoolean(4),
+                    GroupId: reader.IsDBNull(6) ? null : reader.GetString(6)));
             }
 
             return newest;
@@ -349,7 +350,7 @@ LIMIT 1";
 
     /// <summary>The server's newest <c>ag_replica_states</c> snapshot (the read before #7017).</summary>
     internal const string LatestAgReplicaStatesSql = @"
-SELECT ag_name, replica_server_name, role_desc, connected_state_desc, is_local, collection_time
+SELECT ag_name, replica_server_name, role_desc, connected_state_desc, is_local, collection_time, group_id
 FROM ag_replica_states
 WHERE server_id = $1
 AND   collection_time = (SELECT MAX(collection_time) FROM ag_replica_states WHERE server_id = $1)
@@ -361,7 +362,7 @@ ORDER BY ag_name, replica_server_name";
     /// filter. Same rows, same order.
     /// </summary>
     internal const string LatestAgReplicaStatesSinceSql = @"
-SELECT ag_name, replica_server_name, role_desc, connected_state_desc, is_local, collection_time
+SELECT ag_name, replica_server_name, role_desc, connected_state_desc, is_local, collection_time, group_id
 FROM ag_replica_states
 WHERE server_id = $1
 AND   collection_time >= $2
@@ -412,7 +413,8 @@ ORDER BY ag_name, replica_server_name";
                     SecondaryLagSeconds: reader.IsDBNull(3) ? null : reader.GetInt64(3),
                     RedoQueueSizeKb: reader.IsDBNull(4) ? null : reader.GetInt64(4),
                     IsSuspended: reader.IsDBNull(5) ? null : reader.GetBoolean(5),
-                    SuspendReasonDesc: reader.IsDBNull(6) ? null : reader.GetString(6)));
+                    SuspendReasonDesc: reader.IsDBNull(6) ? null : reader.GetString(6),
+                    GroupId: reader.IsDBNull(8) ? null : reader.GetString(8)));
             }
 
             return newest;
@@ -424,7 +426,7 @@ ORDER BY ag_name, replica_server_name";
     /// <summary>The server's newest <c>ag_database_replica_states</c> snapshot (the read before #7017).</summary>
     internal const string LatestAgDatabaseReplicaStatesSql = @"
 SELECT ag_name, database_name, replica_server_name, secondary_lag_seconds, redo_queue_size,
-       is_suspended, suspend_reason_desc, collection_time
+       is_suspended, suspend_reason_desc, collection_time, group_id
 FROM ag_database_replica_states
 WHERE server_id = $1
 AND   collection_time = (SELECT MAX(collection_time) FROM ag_database_replica_states WHERE server_id = $1)
@@ -436,7 +438,7 @@ ORDER BY ag_name, database_name, replica_server_name";
     /// </summary>
     internal const string LatestAgDatabaseReplicaStatesSinceSql = @"
 SELECT ag_name, database_name, replica_server_name, secondary_lag_seconds, redo_queue_size,
-       is_suspended, suspend_reason_desc, collection_time
+       is_suspended, suspend_reason_desc, collection_time, group_id
 FROM ag_database_replica_states
 WHERE server_id = $1
 AND   collection_time >= $2

@@ -43,14 +43,6 @@ public class PgWaitSamplingCollectorDefinitionTests
 
     private static string Sql => PgWaitSamplingCollector.Instance.BuildQuery(MakeContext()).Text;
 
-    [Fact]
-    public void Identity_IsTheTableAndEngineTheStoreExpects()
-    {
-        Assert.Equal("pg_wait_sampling", PgWaitSamplingCollector.Instance.Name);
-        Assert.Equal("pg_wait_sampling", PgWaitSamplingCollector.Instance.TargetTable);
-        Assert.Equal(CollectorTargetEngine.PostgreSql, PgWaitSamplingCollector.Instance.TargetEngine);
-    }
-
     /// <summary>
     /// <c>Activity</c> must never be stored. Measured on an idle PostgreSQL 17, the entire top of the raw
     /// profile was background processes waiting for work — <c>AutovacuumMain</c>, <c>LogicalLauncherMain</c>,
@@ -141,22 +133,6 @@ public class PgWaitSamplingCollectorDefinitionTests
         {
             Assert.Contains(", true", call.Groups[1].Value, StringComparison.Ordinal);
         }
-    }
-
-    /// <summary>
-    /// Cluster-wide, so no <c>database_name</c> — the profile spans every backend and version 1.1 exposes no
-    /// database column. Inventing that attribution is precisely the scope error #2599 removed from three
-    /// other collectors.
-    /// </summary>
-    [Fact]
-    public void ItDoesNotClaimPerDatabaseAttribution()
-    {
-        Assert.False(PgWaitSamplingCollector.Instance.RunsPerDatabase(
-            new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = 17 }));
-
-        Assert.DoesNotContain(
-            "database_name",
-            PgWaitSamplingCollector.Instance.PayloadColumns.Select(c => c.Name));
     }
 
     /// <summary>

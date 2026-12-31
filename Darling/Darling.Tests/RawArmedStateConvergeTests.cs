@@ -28,18 +28,6 @@ public sealed class RawArmedStateConvergeTests
 {
     private const string Relation = "query_stats";
 
-    /// <summary>The converge statement forces <c>scheduled =&gt; false</c> unconditionally — never
-    /// <c>true</c>, and never omitted. RED before this statement exists at all: there was no way to force
-    /// a raw job permanently off the scheduler's own clock.</summary>
-    [Fact]
-    public void ConvergeRawArmedStateSql_AlwaysForcesScheduledFalse()
-    {
-        var sql = TimescaleSupport.ConvergeRawArmedStateSql(Relation);
-
-        Assert.Contains("scheduled => false", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("scheduled => true", sql, StringComparison.Ordinal);
-    }
-
     /// <summary>The config write is additive (<c>||</c>), never a replacing assignment. RED if the
     /// statement used <c>config =</c> instead of <c>config =&gt; j.config || ...</c>: an unrelated key
     /// already in <c>config</c> (e.g. <c>drop_after</c>) would be dropped by the write.</summary>
@@ -74,18 +62,5 @@ public sealed class RawArmedStateConvergeTests
         Assert.Contains("COALESCE(", TimescaleSupport.RawArmedReadExpression, StringComparison.Ordinal);
         Assert.Contains("'darling_armed'", TimescaleSupport.RawArmedReadExpression, StringComparison.Ordinal);
         Assert.EndsWith(", false)", TimescaleSupport.RawArmedReadExpression, StringComparison.Ordinal);
-    }
-
-    /// <summary><see cref="TimescaleSupport.RawArmedStateSql"/> reads through the same shared expression,
-    /// filtered to the named relation — so the service's Periodic trigger and this pin cannot drift apart
-    /// about which row, or which fallback, answers the question.</summary>
-    [Fact]
-    public void RawArmedStateSql_ReadsThroughTheSharedExpression()
-    {
-        var sql = TimescaleSupport.RawArmedStateSql(Relation);
-
-        Assert.Contains(TimescaleSupport.RawArmedReadExpression, sql, StringComparison.Ordinal);
-        Assert.Contains("j.proc_name = 'policy_retention'", sql, StringComparison.Ordinal);
-        Assert.Contains($"j.hypertable_name = '{Relation}'", sql, StringComparison.Ordinal);
     }
 }

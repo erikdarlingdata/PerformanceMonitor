@@ -144,10 +144,10 @@ public partial class ViewerServerTab
     {
         if (BlockedByReadOnlySeat()) return;
 
-        BeginLivePlanFetch(label);
+        var cancel = BeginLivePlanFetch(label);
         try
         {
-            var result = await _dataService.FetchLivePlanAsync(_server.ServerId, argsJson, _planLoadCts!.Token);
+            var result = await cancel.ReadAsync(ct => _dataService.FetchLivePlanAsync(_server.ServerId, argsJson, ct));
             if (result.Status == LivePlanFetchStatus.Fetched)
             {
                 _ = OpenPlanTab(result.PlanXml!, label, queryText); /* HidePlanLoading runs inside OpenPlanTab */
@@ -186,17 +186,15 @@ public partial class ViewerServerTab
     {
         if (BlockedByReadOnlySeat()) return;
 
-        BeginLivePlanFetch(label);
+        var cancel = BeginLivePlanFetch(label);
         try
         {
             LivePlanFetchResult? last = null;
             foreach (var frame in frames)
             {
-                _planLoadCts!.Token.ThrowIfCancellationRequested();
-
                 var argsJson = ViewerDataService.BuildPlanFetchArgsBySqlHandle(
                     frame.SqlHandle, frame.StmtStart, frame.StmtEnd, databaseName);
-                var result = await _dataService.FetchLivePlanAsync(_server.ServerId, argsJson, _planLoadCts.Token);
+                var result = await cancel.ReadAsync(ct => _dataService.FetchLivePlanAsync(_server.ServerId, argsJson, ct));
                 last = result;
 
                 if (result.Status == LivePlanFetchStatus.Fetched)
@@ -245,12 +243,12 @@ public partial class ViewerServerTab
     }
 
     /// <summary>Shows the Plan Viewer's loading overlay with a fetch-specific label + a fresh cancellation source.</summary>
-    private void BeginLivePlanFetch(string label)
+    private BackgroundCancelSource BeginLivePlanFetch(string label)
     {
         ShowPlanLoading(label);
         PlanLoadingLabel.Text = $"Fetching live plan: {label}";
         _planLoadCts?.Dispose();
-        _planLoadCts = new CancellationTokenSource();
+        return _planLoadCts = new BackgroundCancelSource();
     }
 
     /// <summary>Surfaces a non-fetched outcome (not-in-cache info, or a failure/timeout warning).</summary>

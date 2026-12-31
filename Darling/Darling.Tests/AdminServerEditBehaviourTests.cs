@@ -8,11 +8,8 @@
 
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
@@ -37,63 +34,15 @@ public sealed class AdminServerEditBehaviourTests
 
     internal static JsonElement Run(string scenario, string? stdin = null)
     {
-        var psi = new ProcessStartInfo("node")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            RedirectStandardInput = stdin is not null,
-            StandardOutputEncoding = Encoding.UTF8,
-            UseShellExecute = false,
-        };
-        if (stdin is not null)
-        {
-            psi.StandardInputEncoding = new UTF8Encoding(false);
-        }
-
-        // The grid's time cells follow the machine's zone; the harness pins UTC itself and so does the process it runs in.
-        psi.Environment["TZ"] = "UTC";
-        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "admin-server-edit-harness.mjs"));
-        psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
-        psi.ArgumentList.Add(scenario);
-
-        Process proc;
-        try
-        {
-            proc = Process.Start(psi)!;
-        }
-        catch (Win32Exception)
-        {
-            Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
-            return default;
-        }
-
-        using (proc)
-        {
-            if (stdin is not null)
-            {
-                proc.StandardInput.Write(stdin);
-                proc.StandardInput.Close();
-            }
-
-            var error = proc.StandardError.ReadToEndAsync();
-            var output = proc.StandardOutput.ReadToEnd().Trim();
-            if (!proc.WaitForExit(30000))
-            {
-                proc.Kill(entireProcessTree: true);
-                Assert.Fail("the admin server edit harness did not finish in 30 s for scenario " + scenario);
-            }
-
-            Assert.True(proc.ExitCode == 0, "the admin server edit harness failed for scenario " + scenario + ": " + error.Result);
-            using var doc = JsonDocument.Parse(output);
-            return doc.RootElement.Clone();
-        }
+        using var doc = JsonDocument.Parse(NodeRunner.Run("admin-server-edit-harness.mjs", scenario, stdin));
+        return doc.RootElement.Clone();
     }
 
     // One call of an admin.js export; the result is JSON null when the export answers null.
     private static JsonElement Pure(string fn, params object?[] args) =>
         Run("pure", JsonSerializer.Serialize(new { fn, args })).GetProperty("result");
 
-    // A table of calls answered by one Node process.
+    // A table of calls answered by one run of the harness.
     private static JsonElement[] PureAll(params (string Fn, object?[] Args)[] calls) =>
         Run("pure", JsonSerializer.Serialize(new { calls = calls.Select(c => new { fn = c.Fn, args = c.Args }) }))
             .GetProperty("results").EnumerateArray().ToArray();
@@ -377,7 +326,7 @@ public sealed class AdminServerEditBehaviourTests
     [InlineData("postgres", """{"port":"65536"}""", "typed", "Port must be between 1 and 65535, or blank for the default (5432).")]
     [InlineData("postgres", """{"port":"","username":" "}""", "typed", "Username is required for SQL Server authentication.")]
     [InlineData("sql", """{"username":" ","monthly_cost_usd":"x"}""", "typed", "Username is required for SQL Server authentication.")]
-    [InlineData("sp", """{"username":""}""", "typed", "The Application (client) ID is required for service-principal authentication.")]
+    [InlineData("sp", """{"username":""}""", "typed", "Client (Application) ID is required for service principal authentication.")]
     [InlineData("windows", """{"auth":"SQL","username":"","monthly_cost_usd":"x"}""", "", "Username is required for SQL Server authentication.")]
     [InlineData("sql", """{"host":"sql-b","monthly_cost_usd":"x"}""", "", PasswordNeeded)]
     [InlineData("windows", """{"monthly_cost_usd":"-5"}""", "", "Monthly cost must be a number, zero or more.")]
@@ -447,7 +396,7 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal(lead, results[2].GetProperty("notice").GetString());
     }
 
-    private const string UnexpectedAnswer = "The service gave an answer this page does not understand, so it is not known whether anything was saved. Your entries are kept; check the server list before saving again.";
+    private const string UnexpectedAnswer = "Unexpected answer from the service, so it may or may not have saved. Your entries are kept. Check the server list before saving again.";
 
     [Fact]
     public void OnlyTheTransportsExpiredFlag_OrA401_ClosesTheFormAsAnExpiredSession()
@@ -522,7 +471,7 @@ public sealed class AdminServerEditBehaviourTests
             """{"status":"updated","display_name":"Orders","tested":false,"note":"Done.","message":"connection_failed"}""", null,
             """{"kind":"updated","close":true,"reread":true,"notice":"Saved \"Orders\". Done."}"""),
         ("an unchanged edit closes the form and writes nothing", 200, """{"status":"unchanged","message":"Nothing to change."}""", null,
-            """{"kind":"unchanged","close":true,"reread":false,"notice":"No change was needed; nothing was written."}"""),
+            """{"kind":"unchanged","close":true,"reread":false,"notice":"No change was needed."}"""),
     ];
 
     [Theory]
@@ -648,6 +597,8 @@ public sealed class AdminServerEditBehaviourTests
                 ("username", "Username"), ("encrypt_mode", "Encryption"), ("trust_server_certificate", "Trust server certificate"),
                 ("database", "Database"), ("read_only_intent", "Read-only intent"), ("multi_subnet_failover", "Multi-subnet failover"), ("query_store_replica", "QS replica"),
                 ("monthly_cost_usd", "Monthly Cost ($)"), ("aws_role_arn", "AWS role ARN"), ("azure_resource_id", "Azure resource id"),
+                ("google_resource_name", "Google resource name"),
+                ("patroni_urls", "Patroni addresses"),
             },
             fields);
         Assert.Equal(new[] { "Windows", "SQL", "ServicePrincipal", "ManagedIdentity" }, Pure("EDIT_AUTHS").EnumerateArray().Select(a => a.GetString()).ToArray());
@@ -659,18 +610,18 @@ public sealed class AdminServerEditBehaviourTests
     // true only when exactly true, and no secret, id or token comes along.
     [InlineData(
         """{"server_id":7,"display_name":"Orders","engine":"sqlserver","host":"sql-a","port":0,"database":null,"read_only_intent":true,"auth":"SQL","username":"sa","encrypt_mode":"mandatory","trust_server_certificate":true,"multi_subnet_failover":false,"monthly_cost_usd":1234.5,"modified_at":"2026-01-02T03:04:05.1234567Z"}""",
-        """{"engine":"sqlserver","host":"sql-a","display_name":"Orders","port":"","auth":"SQL","username":"sa","encrypt_mode":"Mandatory","trust_server_certificate":true,"database":"","read_only_intent":true,"multi_subnet_failover":false,"query_store_replica":"","monthly_cost_usd":"1234.5","aws_role_arn":"","azure_resource_id":"","aws_external_id_set":false,"aws_remove_role":false,"aws_clear_external_id":false}""")]
+        """{"engine":"sqlserver","host":"sql-a","display_name":"Orders","port":"","auth":"SQL","username":"sa","encrypt_mode":"Mandatory","trust_server_certificate":true,"database":"","read_only_intent":true,"multi_subnet_failover":false,"query_store_replica":"","monthly_cost_usd":"1234.5","aws_role_arn":"","azure_resource_id":"","google_resource_name":"","patroni_urls":"","aws_external_id_set":false,"aws_remove_role":false,"aws_clear_external_id":false}""")]
     // PostgreSQL always shows auth "SQL" and its port; an engine that is not sqlserver is PostgreSQL, whatever its case or spelling.
     [InlineData(
         """{"display_name":"Pg","engine":"postgres","host":"pg-a","port":5433,"database":"mon","read_only_intent":false,"auth":"Windows","username":"pgmon","encrypt_mode":"Optional","trust_server_certificate":"true","multi_subnet_failover":1,"monthly_cost_usd":0}""",
-        """{"engine":"postgres","host":"pg-a","display_name":"Pg","port":"5433","auth":"SQL","username":"pgmon","encrypt_mode":"Optional","trust_server_certificate":false,"database":"mon","read_only_intent":false,"multi_subnet_failover":false,"query_store_replica":"","monthly_cost_usd":"0","aws_role_arn":"","azure_resource_id":"","aws_external_id_set":false,"aws_remove_role":false,"aws_clear_external_id":false}""")]
+        """{"engine":"postgres","host":"pg-a","display_name":"Pg","port":"5433","auth":"SQL","username":"pgmon","encrypt_mode":"Optional","trust_server_certificate":false,"database":"mon","read_only_intent":false,"multi_subnet_failover":false,"query_store_replica":"","monthly_cost_usd":"0","aws_role_arn":"","azure_resource_id":"","google_resource_name":"","patroni_urls":"","aws_external_id_set":false,"aws_remove_role":false,"aws_clear_external_id":false}""")]
     [InlineData(
         """{"display_name":"X","engine":"MySQL","host":"h","port":3306,"auth":"SQL","username":"u","encrypt_mode":"Optional"}""",
-        """{"engine":"postgres","host":"h","display_name":"X","port":"3306","auth":"SQL","username":"u","encrypt_mode":"Optional","trust_server_certificate":false,"database":"","read_only_intent":false,"multi_subnet_failover":false,"query_store_replica":"","monthly_cost_usd":"0","aws_role_arn":"","azure_resource_id":"","aws_external_id_set":false,"aws_remove_role":false,"aws_clear_external_id":false}""")]
+        """{"engine":"postgres","host":"h","display_name":"X","port":"3306","auth":"SQL","username":"u","encrypt_mode":"Optional","trust_server_certificate":false,"database":"","read_only_intent":false,"multi_subnet_failover":false,"query_store_replica":"","monthly_cost_usd":"0","aws_role_arn":"","azure_resource_id":"","google_resource_name":"","patroni_urls":"","aws_external_id_set":false,"aws_remove_role":false,"aws_clear_external_id":false}""")]
     // An auth the list does not know shows as Windows, as the service's own word for it does; an unknown encryption mode stays as text.
     [InlineData(
         """{"display_name":"X","engine":"SQLServer","host":"h","auth":"Kerberos","username":null,"encrypt_mode":"Weird","monthly_cost_usd":12}""",
-        """{"engine":"sqlserver","host":"h","display_name":"X","port":"","auth":"Windows","username":"","encrypt_mode":"Weird","trust_server_certificate":false,"database":"","read_only_intent":false,"multi_subnet_failover":false,"query_store_replica":"","monthly_cost_usd":"12","aws_role_arn":"","azure_resource_id":"","aws_external_id_set":false,"aws_remove_role":false,"aws_clear_external_id":false}""")]
+        """{"engine":"sqlserver","host":"h","display_name":"X","port":"","auth":"Windows","username":"","encrypt_mode":"Weird","trust_server_certificate":false,"database":"","read_only_intent":false,"multi_subnet_failover":false,"query_store_replica":"","monthly_cost_usd":"12","aws_role_arn":"","azure_resource_id":"","google_resource_name":"","patroni_urls":"","aws_external_id_set":false,"aws_remove_role":false,"aws_clear_external_id":false}""")]
     public void TheFormValues_AreTheReadAsTheFormHoldsIt_Pure(string read, string expected)
     {
         var values = Pure("editFormValues", JsonNode.Parse(read));
@@ -781,7 +732,6 @@ public sealed class AdminServerEditBehaviourTests
 
     // ------------------------------------------------------------------ the page: Edit column, notes, opening and closing the form
 
-    private const string NoteStart = "Every configured server, enabled or disabled. ";
 
     private static string[] Strings(JsonElement array) => array.EnumerateArray().Select(e => e.GetString()!).ToArray();
 
@@ -796,7 +746,7 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal(0, page.GetProperty("editButtons").GetInt32());
         // The session probe and the list are the only requests: no by-id read and no PATCH.
         Assert.Equal(new[] { "GET /api/session", "GET /api/admin/servers" }, Strings(page.GetProperty("requests")));
-        Assert.Equal("3 servers. " + NoteStart + "This sign-in is read-only. Add, edit and remove stay in the desktop Manage Servers window.", Assert.Single(Strings(page.GetProperty("notice"))));
+        Assert.Equal("3 servers. This sign-in is read-only. Add, edit and remove servers in the desktop Manage Servers window.", Assert.Single(Strings(page.GetProperty("notice"))));
         Assert.False(page.GetProperty("form").GetBoolean());
     }
 
@@ -810,7 +760,7 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal(0, page.GetProperty("editHeaders").GetInt32());
         Assert.Equal(0, page.GetProperty("editButtons").GetInt32());
         Assert.Equal(
-            "3 servers. " + NoteStart + "Could not check whether this sign-in can make changes. Reload the page to try again.",
+            "3 servers. Could not check whether this sign-in can make changes. Reload the page.",
             Assert.Single(Strings(page.GetProperty("notice"))));
         Assert.DoesNotContain("read-only", Assert.Single(Strings(page.GetProperty("notice"))), StringComparison.Ordinal);
     }
@@ -826,7 +776,7 @@ public sealed class AdminServerEditBehaviourTests
         // Echo is listed without a server_id, so it has no button.
         Assert.Equal(new[] { "Alpha", "Bravo", "Echo" }, Strings(page.GetProperty("rows")));
         Assert.Equal(
-            "3 servers. " + NoteStart + "Edit changes a server in place. Add, remove, enable or disable, and excluded databases stay in the desktop Manage Servers window.",
+            "3 servers. Add, remove, enable or disable a server, and set its excluded databases, capture plans and alert delivery mode, in the desktop Manage Servers window.",
             Assert.Single(Strings(page.GetProperty("notice"))));
     }
 
@@ -842,7 +792,7 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal("-1", form.GetProperty("headingTabindex").GetString());
         Assert.Equal("SQL Server", form.GetProperty("engine").GetString());
         Assert.Equal(
-            new[] { "engine", "host", "display_name", "auth", "username", "password", "encrypt_mode", "trust_server_certificate", "database", "read_only_intent", "multi_subnet_failover", "query_store_replica", "monthly_cost_usd" },
+            new[] { "engine", "host", "display_name", "auth", "username", "password", "encrypt_mode", "trust_server_certificate", "database", "read_only_intent", "multi_subnet_failover", "query_store_replica", "monthly_cost_usd", "aws_role_arn", "aws_remove_role", "aws_external_id", "aws_clear_external_id", "azure_resource_id", "google_resource_name" },
             Strings(form.GetProperty("keys")));
         var values = form.GetProperty("values");
         Assert.Equal("charlie", values.GetProperty("host").GetString());
@@ -884,14 +834,14 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal("PostgreSQL", form.GetProperty("engine").GetString());
         // No auth radios, no read-only intent and no multi-subnet failover; the port is there, blank when stored as 0.
         Assert.Equal(
-            new[] { "engine", "host", "display_name", "port", "username", "password", "encrypt_mode", "trust_server_certificate", "database", "monthly_cost_usd", "aws_role_arn", "aws_remove_role", "aws_external_id", "aws_clear_external_id", "azure_resource_id" },
+            new[] { "engine", "host", "display_name", "port", "username", "password", "encrypt_mode", "trust_server_certificate", "database", "monthly_cost_usd", "aws_role_arn", "aws_remove_role", "aws_external_id", "aws_clear_external_id", "azure_resource_id", "google_resource_name", "patroni_urls" },
             Strings(form.GetProperty("keys")));
         Assert.Empty(form.GetProperty("auth").EnumerateArray());
         Assert.Equal(port, form.GetProperty("values").GetProperty("port").GetString());
         Assert.Equal("pgmon", form.GetProperty("values").GetProperty("username").GetString());
         var notes = Strings(form.GetProperty("muted"));
         Assert.Contains("blank = 5432, the default", notes);
-        Assert.Contains(notes, n => n.StartsWith("PostgreSQL targets connect with username and password authentication.", StringComparison.Ordinal));
+        Assert.Contains(notes, n => n.StartsWith("PostgreSQL targets use username and password.", StringComparison.Ordinal));
         Assert.DoesNotContain(notes, n => n.Contains('—') || n.Contains('→'));
     }
 
@@ -1010,17 +960,17 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal("Username", sql.GetProperty("username").GetProperty("label").GetString());
         Assert.Equal("sa-new", sql.GetProperty("usernameValue").GetString());
         Assert.False(Hidden(sql.GetProperty("password")));
-        Assert.Equal("Password (required for this change)", sql.GetProperty("password").GetProperty("label").GetString());
+        Assert.Equal("Password, required for this change", sql.GetProperty("password").GetProperty("label").GetString());
 
         // The username typed under SQL does not become a client id: each mode has its own box contents.
         var principal = Step("serviceprincipal");
         Assert.Equal("Client (Application) ID", principal.GetProperty("username").GetProperty("label").GetString());
         Assert.Equal("", principal.GetProperty("usernameValue").GetString());
-        Assert.Equal("Client Secret (required for this change)", principal.GetProperty("password").GetProperty("label").GetString());
+        Assert.Equal("Client Secret, required for this change", principal.GetProperty("password").GetProperty("label").GetString());
         Assert.Equal("sa-new", Step("sql again").GetProperty("usernameValue").GetString());
 
         var managed = Step("managed identity");
-        Assert.Equal("User-Assigned Identity Client ID (optional)", managed.GetProperty("username").GetProperty("label").GetString());
+        Assert.Equal("User-Assigned Identity Client ID, optional", managed.GetProperty("username").GetProperty("label").GetString());
         Assert.False(Hidden(managed.GetProperty("username")));
         Assert.True(Hidden(managed.GetProperty("password")));
         Assert.False(Hidden(managed.GetProperty("note")));
@@ -1032,7 +982,7 @@ public sealed class AdminServerEditBehaviourTests
 
         // A SQL login's password is asked for again only once its host changes, and not once the host is put back.
         Assert.Equal(
-            new[] { "Password (leave blank to keep the stored one)", "Password (required for this change)", "Password (leave blank to keep the stored one)" },
+            new[] { "Password, blank keeps the stored one", "Password, required for this change", "Password, blank keeps the stored one" },
             Strings(page.GetProperty("suffixes")));
     }
 
@@ -1061,9 +1011,9 @@ public sealed class AdminServerEditBehaviourTests
             page.GetProperty("headers").EnumerateArray().Select(h => h.GetString()).ToArray());
         var cells = page.GetProperty("cells").EnumerateArray().Select(r => r.EnumerateArray().Select(c => c.GetString()).ToArray()).ToArray();
         Assert.Equal(2, cells.Length);
-        // #7702: the Engine cell prints the registry's word for a person (sqlserver reads SQL Server, postgres reads PostgreSQL).
+        // #7702, #13374: the Engine cell prints the name the service sent, or its own words for a bare sqlserver or postgres.
         Assert.Equal(new[] { "Alpha", "alpha", "Windows", "SQL Server", "SQL Server 2022", "Enabled", "Online", "$1,234" }, cells[0].Take(8).ToArray());
-        Assert.Equal(new[] { "Bravo", "bravo", "SQL Server", "PostgreSQL", "PostgreSQL 18", "Disabled", "AwaitingFirstCollection", "—" }, cells[1].Take(8).ToArray());
+        Assert.Equal(new[] { "Bravo", "bravo", "SQL Server", "Google AlloyDB for PostgreSQL", "PostgreSQL 18", "Disabled", "AwaitingFirstCollection", "—" }, cells[1].Take(8).ToArray());
         // The grid's time cells follow the process zone, so the harness pins UTC; the cell text itself depends on the locale.
         Assert.Equal(0, page.GetProperty("utcOffsetMinutes").GetInt32());
         Assert.Equal(12, cells[0].Length);
@@ -1257,6 +1207,63 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal(JsonValueKind.Null, body.GetProperty("azure_resource_id").ValueKind);
     }
 
+    // #13243: the form of a SQL Server entry has the Azure box too.
+    [Theory]
+    [InlineData("save:azuresqltyped", "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Sql/servers/sql1")]
+    [InlineData("save:azuresqlcleared", null)]
+    public void AzureResourceIdBox_OfASqlServer_SendsTheTypedId_OrNullWhenCleared(string scenario, string? expected)
+    {
+        var body = Assert.Single(Patches(Run(scenario).GetProperty("after"))).GetProperty("body");
+
+        Assert.Equal(expected, body.GetProperty("azure_resource_id").GetString());
+        Assert.Equal(new[] { "azure_resource_id", "expected_modified_at" }, body.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+    }
+
+    // #13213: typed text goes out trimmed and alone, and a cleared box over a stored name removes it.
+    [Theory]
+    [InlineData("save:googletyped", "projects/test-project/instances/pg1")]
+    [InlineData("save:googlecleared", null)]
+    [InlineData("save:googlesqltyped", "projects/test-project/instances/sql1")]
+    [InlineData("save:googlesqlcleared", null)]
+    public void GoogleResourceNameBox_SendsTheTypedName_OrNullWhenCleared(string scenario, string? expected)
+    {
+        var body = Assert.Single(Patches(Run(scenario).GetProperty("after"))).GetProperty("body");
+
+        Assert.Equal(expected, body.GetProperty("google_resource_name").GetString());
+        Assert.Equal(new[] { "expected_modified_at", "google_resource_name" }, body.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+    }
+
+    [Theory]
+    [InlineData("", " https://pg1:8008 ", "\"https://pg1:8008\"")]
+    [InlineData("https://pg1:8008", "  ", "null")]
+    [InlineData("https://pg1:8008", "https://pg1:8008", null)]
+    public void ThePatroniBox_SendsOnlyAChange_AndClearedSendsNull(string stored, string typed, string? sent)
+    {
+        var original = PgWithRole(false);
+        original["patroni_urls"] = stored;
+        var values = PgEdited(false, "{}");
+        values["patroni_urls"] = typed;
+
+        var body = Pure("buildEditBody", original, values, Token, "", "");
+
+        if (sent is null)
+        {
+            Assert.Equal(JsonValueKind.Null, body.ValueKind);
+        }
+        else
+        {
+            Assert.Equal(sent, body.GetProperty("patroni_urls").GetRawText());
+        }
+    }
+
+    [Fact]
+    public void ThePatroniAddresses_AreNeverSentForSqlServer()
+    {
+        var body = Pure("buildEditBody", Base("windows"), Edited("windows", """{"display_name":"Payments","patroni_urls":"https://pg1:8008"}"""), Token, "");
+
+        Assert.False(body.TryGetProperty("patroni_urls", out _));
+    }
+
     [Fact]
     public void ASaveThatTestedTheConnection_SaysSo()
     {
@@ -1271,7 +1278,7 @@ public sealed class AdminServerEditBehaviourTests
     {
         var after = Run("save:unchanged").GetProperty("after");
 
-        Assert.Equal("No change was needed; nothing was written.", Notice(after));
+        Assert.Equal("No change was needed.", Notice(after));
         Assert.Equal(0, after.GetProperty("forms").GetInt32());
         Assert.Equal(1, after.GetProperty("listReads").GetInt32());
     }
@@ -1407,6 +1414,8 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal(0, page.GetProperty("mid").GetProperty("forms").GetInt32());
         var shown = how == "tab" ? page.GetProperty("back") : page.GetProperty("late");
         Assert.Equal("Saved \"Alpha Two\". Takes effect at the next collection cycle.", Notice(shown));
+        // Another page opened after the answer landed does not drop it: nobody has seen it yet.
+        Assert.Equal("Saved \"Alpha Two\". Takes effect at the next collection cycle.", Notice(page.GetProperty("back")));
         Assert.Equal(0, shown.GetProperty("forms").GetInt32());
         Assert.All(Flags(shown, "editDisabled"), disabled => Assert.False(disabled));
         Assert.Equal(3, Flags(shown, "editDisabled").Length);
@@ -1737,7 +1746,7 @@ public sealed class AdminServerEditBehaviourTests
         var page = Flow(kind, edits, password);
         var after = page.GetProperty("after");
 
-        Assert.EndsWith(required ? "(required for this change)" : "(leave blank to keep the stored one)", page.GetProperty("label").GetString(), StringComparison.Ordinal);
+        Assert.EndsWith(required ? "required for this change" : "blank keeps the stored one", page.GetProperty("label").GetString(), StringComparison.Ordinal);
         if (sentence is null)
         {
             var body = Assert.Single(Patches(after)).GetProperty("body");

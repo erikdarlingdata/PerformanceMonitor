@@ -42,7 +42,7 @@ public partial class LocalDataService
                 : WatchVerdict.Either(verdict, await JudgeWatchedRangeAsync(serverId, "dmv_blocking_snapshot", startUtc, endUtc, EmptyClaimTime(zone))).Sentence;
         }
 
-        return $"No reconstructable blocking chain for SPID {spid} in the selected range.\n\n" +
+        return $"No reconstructable blocking chain for SPID {spid} in this window.\n\n" +
             (unwatched ?? "The session may not have been blocked (or blocking) in any captured blocked-process " +
                 "report or DMV blocking snapshot in this window.");
     }

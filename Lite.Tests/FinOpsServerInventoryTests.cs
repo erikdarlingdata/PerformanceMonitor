@@ -14,6 +14,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
@@ -96,6 +97,40 @@ public sealed class FinOpsServerInventoryTests : IDisposable
         Assert.Null(row.ProvisioningStatus);
     }
 
+    /// <summary>A server with no monthly cost has empty cost cells, and a server with one keeps both figures.</summary>
+    /// <summary>#14157: two servers with one display name each show their address, after a load and after a list change.</summary>
+    [Fact]
+    public async Task ServersThatShareADisplayName_ShowTheirAddress_AndAnUnchangedListChangesNothing()
+    {
+        var a = Server("sql-a.example.com");
+        var b = Server("sql-b.example.com");
+        var billing = Server("sql-c.example.com");
+        a.DisplayName = b.DisplayName = "Sales Reporting";
+        billing.DisplayName = "Billing";
+
+        var rows = (await FinOpsServerInventory.BuildAsync(new[] { a, b, billing }, Live, NoCollected, () => Overlay(new()))).Rows;
+
+        Assert.Contains("sql-a.example.com", rows[0].ServerName);
+        Assert.Contains("sql-b.example.com", rows[1].ServerName);
+        Assert.Equal("Billing", rows[2].ServerName);
+
+        Assert.False(FinOpsServerInventory.FollowServerList(rows, new[] { a, b, billing }));
+        Assert.True(FinOpsServerInventory.FollowServerList(rows, new[] { a, billing }));
+        Assert.Equal(new[] { "Sales Reporting", "Billing" }, rows.Select(r => r.ServerName));
+    }
+
+    [Fact]
+    public void InventoryCost_WithNoMonthlyCostSet_IsEmpty()
+    {
+        var unset = new ServerPropertyRow { MonthlyCost = 0m };
+        Assert.Equal((decimal?)null, unset.MonthlyCost);
+        Assert.Equal((decimal?)null, unset.AnnualCost);
+
+        var set = new ServerPropertyRow { MonthlyCost = 100m };
+        Assert.Equal(100m, set.MonthlyCost);
+        Assert.Equal(1200m, set.AnnualCost);
+    }
+
     /// <summary>A planted throw in the overlay's read - thrown before the read returns a task, and from a
     /// faulted task - leaves every server's overlay blank, logs it, and still returns every live row.</summary>
     [Theory]
@@ -123,6 +158,62 @@ public sealed class FinOpsServerInventoryTests : IDisposable
         Assert.Contains(log, l => l.Contains("[FinOps]", StringComparison.Ordinal)
             && l.Contains("planted overlay read failure", StringComparison.Ordinal)
             && l.Contains("overlay stays blank", StringComparison.Ordinal));
+    }
+
+    /// <summary>#14010: the servers are asked while the store read still runs, the last-known and clock reads included. The rows wait for that
+    /// read, keep the list's order and take its figures, or its failure.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheServersAreAsked_WhileTheOverlayReadRuns(bool overlayFails)
+    {
+        var offline = Server("inv-side-offline");
+        var healthy = Server("inv-side-healthy");
+        var overlay = new TaskCompletionSource<IReadOnlyDictionary<int, LocalDataService.ServerMetricsRow>>();
+        var asked = new List<string>();
+
+        var build = FinOpsServerInventory.BuildAsync(
+            new[] { offline, healthy },
+            server =>
+            {
+                asked.Add("live " + server.ServerName);
+                return server == offline ? throw new InvalidOperationException("planted live failure") : Live(server);
+            },
+            server =>
+            {
+                asked.Add("collected " + server.ServerName);
+                return Task.FromResult<ServerPropertiesRow?>(Collected());
+            },
+            () => overlay.Task,
+            server =>
+            {
+                asked.Add("clock " + server.ServerName);
+                return Task.FromResult(ServerClock.Resolve(null, 60));
+            });
+
+        Assert.Equal(
+            ["live inv-side-offline", "collected inv-side-offline", "clock inv-side-offline", "live inv-side-healthy", "clock inv-side-healthy"],
+            asked);
+        Assert.False(build.IsCompleted);
+
+        if (overlayFails)
+        {
+            overlay.SetException(new InvalidOperationException("planted overlay read failure"));
+        }
+        else
+        {
+            overlay.SetResult(new Dictionary<int, LocalDataService.ServerMetricsRow>
+            {
+                [IdOf(offline)] = new(AvgCpuPct: 11m, StorageTotalGb: 1m, IdleDbCount: 1, ProvisioningStatus: "right_sized"),
+                [IdOf(healthy)] = new(AvgCpuPct: 22m, StorageTotalGb: 2m, IdleDbCount: 2, ProvisioningStatus: "right_sized"),
+            });
+        }
+
+        var result = await build;
+        Assert.Equal(new[] { offline.DisplayName, healthy.DisplayName }, result.Rows.Select(r => r.ServerName));
+        Assert.Equal(overlayFails, result.OverlayReadFailed);
+        Assert.All(result.Rows, r => Assert.Equal(overlayFails, r.OverlayReadFailed));
+        Assert.Equal(overlayFails ? new decimal?[] { null, null } : new decimal?[] { 11m, 22m }, result.Rows.Select(r => r.AvgCpuPct));
     }
 
     /// <summary>A planted throw in the per-server merge leaves that overlay blank and logs it. The merge used
@@ -319,13 +410,21 @@ public sealed class FinOpsServerInventoryTests : IDisposable
     [Fact]
     public void TheEmptySentence_SaysNothingWasCollected_OnlyWhenNoServerIsListed_AndSaysWhenTheStoreCouldNotBeRead()
     {
-        Assert.Equal("No server property data collected yet", FinOpsServerInventory.EmptyText(0, 0));
-        Assert.Equal("1 server could not be reached and has no collected properties yet", FinOpsServerInventory.EmptyText(1, 0));
-        Assert.Equal("3 servers could not be reached and have no collected properties yet", FinOpsServerInventory.EmptyText(3, 0));
-        Assert.Equal("1 server could not be reached and its collected properties could not be read", FinOpsServerInventory.EmptyText(1, 1));
-        Assert.Equal("2 servers could not be reached and their collected properties could not be read", FinOpsServerInventory.EmptyText(2, 2));
-        Assert.Equal("3 servers could not be reached: the collected properties of 1 could not be read and 2 have none yet", FinOpsServerInventory.EmptyText(3, 1));
-        Assert.Equal("3 servers could not be reached: the collected properties of 2 could not be read and 1 has none yet", FinOpsServerInventory.EmptyText(3, 2));
+        Assert.Contains("No server property data", FinOpsServerInventory.EmptyText(0, 0));
+        Assert.Contains("1 server ", FinOpsServerInventory.EmptyText(1, 0));
+        Assert.Contains("no collected properties", FinOpsServerInventory.EmptyText(1, 0));
+        Assert.Contains("3 servers", FinOpsServerInventory.EmptyText(3, 0));
+        Assert.Contains("no collected properties", FinOpsServerInventory.EmptyText(3, 0));
+        Assert.Contains("1 server ", FinOpsServerInventory.EmptyText(1, 1));
+        Assert.Contains("could not be read", FinOpsServerInventory.EmptyText(1, 1));
+        Assert.Contains("2 servers", FinOpsServerInventory.EmptyText(2, 2));
+        Assert.Contains("could not be read", FinOpsServerInventory.EmptyText(2, 2));
+        Assert.Contains("3 servers", FinOpsServerInventory.EmptyText(3, 1));
+        Assert.Contains("of 1 could not be read", FinOpsServerInventory.EmptyText(3, 1));
+        Assert.Contains("2 have none", FinOpsServerInventory.EmptyText(3, 1));
+        Assert.Contains("3 servers", FinOpsServerInventory.EmptyText(3, 2));
+        Assert.Contains("of 2 could not be read", FinOpsServerInventory.EmptyText(3, 2));
+        Assert.Contains("1 has none", FinOpsServerInventory.EmptyText(3, 2));
     }
 
     /// <summary>Built with every live read failing and every collected read throwing, the result has no row and its empty
@@ -458,7 +557,7 @@ public sealed class FinOpsServerInventoryTests : IDisposable
 
     /// <summary>A live row whose own read brought a storage total, as the live inventory read does.</summary>
     private static Task<ServerPropertyRow> LiveWithStorage(ServerConnection server) =>
-        Task.FromResult(new ServerPropertyRow { Edition = "Enterprise Edition", CpuCount = 8, StorageTotalGb = 500m });
+        Task.FromResult(new ServerPropertyRow { Edition = "Enterprise Edition", CpuCount = 8, StorageTotalGb = 500m, LastUpdated = DateTime.UtcNow });
 
     /// <summary>What a row shows from the collected overlay: its five values, and the words and tooltips of its Status and Health cells.</summary>
     private static string OverlayCells(ServerPropertyRow row) =>
@@ -466,7 +565,7 @@ public sealed class FinOpsServerInventoryTests : IDisposable
         + $", storage={row.StorageTotalGb?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "(none)"}"
         + $", idle={row.IdleDbCount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "(none)"}"
         + $", status=\"{row.ProvisioningDisplay}\" ({row.ProvisioningNote ?? "no tooltip"})"
-        + $", health=\"{row.HealthDisplay}\" ({row.HealthScoreNote ?? "no tooltip"})";
+        + $", health=\"{row.HealthDisplay}\" ({row.HealthScoreNote ?? "no tooltip"}), role={row.AgReplicaRoleDisplay}";
 
     /// <summary>A row with a verdict and a score, then a good re-read whose entry for the server has neither (its last CPU sample
     /// left the 24-hour window): the Status and Health cells read "Not collected", and the average CPU is gone with them.</summary>
@@ -542,8 +641,13 @@ public sealed class FinOpsServerInventoryTests : IDisposable
         {
             [IdOf(emptied)] = new(AvgCpuPct: null, StorageTotalGb: null, IdleDbCount: null, ProvisioningStatus: null),
             [IdOf(offline)] = new(AvgCpuPct: 12m, StorageTotalGb: null, IdleDbCount: 1, ProvisioningStatus: ProvisioningVerdict.OverProvisioned),
-            [IdOf(changed)] = new(AvgCpuPct: 55m, StorageTotalGb: 9m, IdleDbCount: 0, ProvisioningStatus: ProvisioningVerdict.OverProvisioned, HealthScore: 61),
+            [IdOf(changed)] = new(AvgCpuPct: 55m, StorageTotalGb: 9m, IdleDbCount: 0, ProvisioningStatus: ProvisioningVerdict.OverProvisioned, HealthScore: 61)
+            {
+                AgRole = ("Secondary", DateTime.UtcNow.AddMinutes(5)),
+            },
         };
+        newer[IdOf(offline)] = newer[IdOf(offline)] with { AgRole = ("Secondary", CollectedAtUtc.AddHours(1)) };
+        newer[IdOf(emptied)] = newer[IdOf(emptied)] with { AgRole = ("Secondary", DateTime.UtcNow.AddHours(-1)) };
 
         var reRead = (await FinOpsServerInventory.BuildAsync(servers, ReadLive, ReadCollected, () => Overlay(earlier))).Rows;
         Assert.All(reRead, r => Assert.Equal(7m, r.StorageTotalGb));
@@ -563,6 +667,39 @@ public sealed class FinOpsServerInventoryTests : IDisposable
         Assert.Equal("No memory sample", reRead[2].HealthDisplay);
         Assert.Equal(9m, reRead[3].StorageTotalGb);
         Assert.Equal("61", reRead[3].HealthDisplay);
+
+        /* A role taken before the row's own read says nothing newer. */
+        Assert.Equal(new[] { "Secondary", "Secondary" }, new[] { reRead[2].AgReplicaRoleDisplay, reRead[3].AgReplicaRoleDisplay });
+        Assert.NotEqual("Secondary", reRead[0].AgReplicaRoleDisplay);
+    }
+
+    /// <summary>#13616: a live role newer than the stored one, as between a failover and the next snapshot, takes the verdict of the other role away. A row
+    /// with no role, as one of the last known properties, keeps it.</summary>
+    [Theory]
+    [InlineData("Primary", "Secondary", ProvisioningVerdict.NotJudgedSecondary, ProvisioningVerdict.NotJudgedRoleChanged)]
+    [InlineData("Secondary", "Primary", ProvisioningVerdict.OverProvisioned, ProvisioningVerdict.NotJudgedRoleChanged)]
+    [InlineData("Primary", "Standalone", ProvisioningVerdict.OverProvisioned, ProvisioningVerdict.OverProvisioned)]
+    [InlineData("Secondary", "Primary", null, null)]
+    [InlineData("", "Secondary", ProvisioningVerdict.NotJudgedSecondary, ProvisioningVerdict.NotJudgedSecondary)]
+    public async Task ALiveRoleNewerThanTheStoredOne_TakesTheOtherRolesVerdictAway(string live, string stored, string? verdict, string? shown)
+    {
+        var server = Server("inv-live-role-newer");
+        var overlay = new Dictionary<int, LocalDataService.ServerMetricsRow>
+        {
+            [IdOf(server)] = new(AvgCpuPct: 5m, StorageTotalGb: 7m, IdleDbCount: 0, ProvisioningStatus: verdict)
+            {
+                AgRole = (stored == "Standalone" ? null : stored, DateTime.UtcNow.AddMinutes(-3)),
+                VerdictRole = stored,
+            },
+        };
+
+        var rows = (await FinOpsServerInventory.BuildAsync(new[] { server },
+            _ => Task.FromResult(new ServerPropertyRow { Edition = "Enterprise Edition", CpuCount = 8, AgReplicaRole = live, LastUpdated = DateTime.UtcNow }),
+            NoCollected, () => Overlay(overlay))).Rows;
+        Assert.Equal((live, shown), (rows[0].AgReplicaRole, rows[0].ProvisioningStatus));
+
+        FinOpsServerInventory.ReapplyCollectedMetrics(rows, overlay);
+        Assert.Equal((live, shown), (rows[0].AgReplicaRole, rows[0].ProvisioningStatus));
     }
 
     /// <summary>A failed re-read says nothing about any server: a row keeps the values it has, a cell with no value reads "Could

@@ -74,6 +74,12 @@ public class FactScorer
             };
         }
 
+        // #13337: a server with fewer than 8 processors gets no MAXDOP judgement. The count is on another fact.
+        var maxdopFact = facts.Find(f => f.Key == "CONFIG_MAXDOP");
+        if (maxdopFact is not null
+            && FactRemediation.RecommendedMaxdop(FactRemediation.MaxdopBasisFrom(facts.ToFactLookup()).Cores) is null)
+            maxdopFact.BaseSeverity = 0;
+
         // Build lookup for amplifier evaluation (include context facts that amplifiers reference)
         var contextSources = new HashSet<string>
             { "config", "cpu", "io", "tempdb", "memory", "queries", "perfmon",
@@ -155,7 +161,7 @@ public class FactScorer
                 || avgMs < ThreadpoolMinAvgMsPerWait) return 0.0;
         }
 
-        // PAGELATCH_UP (tempdb allocation contention) scores wait_time_ms per observed hour, matching the one-hour bar of the
+        // PAGELATCH_UP (allocation page contention in any database) scores wait_time_ms per observed hour, matching the one-hour bar of the
         // Dashboard's report.tempdb_contention_analysis source (install/47: pagelatch_up_ms > 10000 is MEDIUM). Flat 0.5
         // because the source has one tier. Its CRITICAL comes from a tempdb-scoped flag this fact does not carry (#3538).
         if (fact.Key == "PAGELATCH_UP")
@@ -1226,7 +1232,7 @@ public class FactScorer
         {
             Description = "MAXDOP at 0: unlimited parallelism",
             Boost = 0.2,
-            Predicate = facts => facts.TryGetValue("CONFIG_MAXDOP", out var maxdop) && maxdop.Value == 0
+            Predicate = facts => facts.TryGetValue("CONFIG_MAXDOP", out var maxdop) && maxdop.BaseSeverity > 0
         },
         new()
         {

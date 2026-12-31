@@ -940,7 +940,7 @@ namespace PerformanceMonitor.Common
             if (arms.Snapshot >= best && (qualifier is null || arms.Snapshot > best))
             {
                 best = arms.Snapshot;
-                qualifier = "peak snapshot " + DailyHealthBandCalculator.FormatDurationMs(SecondsToMs(peakSnapshotWaitSeconds ?? 0));
+                qualifier = DailyHealthBandCalculator.PeakSnapshotText(SecondsToMs(peakSnapshotWaitSeconds ?? 0));
             }
 
             if (arms.RatePerHour.HasValue && arms.Rate >= best && (qualifier is null || arms.Rate > best))
@@ -1443,6 +1443,8 @@ namespace PerformanceMonitor.Common
             "pg_lock_stats",
             "pg_session_states",
             "query_stats",
+            /* A row only when a report ran (#13259). It lists user databases, so it cannot be an event collector. */
+            "ssrs_execution_log",
         };
 
         /// <summary>
@@ -1515,9 +1517,14 @@ namespace PerformanceMonitor.Common
             "pg_log_events",
             "pg_plan_capture",
             "pg_blocking",
+            /* A row only when someone changed a schema (#13259). */
+            "pg_schema_changes",
+            /* A row only for a Patroni timeline the store does not hold, so only after a promotion (#13259). */
+            "pg_patroni_history",
             "pg_xmin_horizon",
             /* A row only when AWS reports a new control-plane event (#12144). */
             "pg_instance_events",
+            "instance_cloud_events",
         };
 
         /// <summary>
@@ -1542,6 +1549,12 @@ namespace PerformanceMonitor.Common
             "server_config",
             /* #12302: pg_slru_stats stores a cache's row only on change, after a start or every RefreshHours, so a quiet target logs many successful zero-row runs between rows. */
             "pg_slru_stats",
+            /* The job list is stored on a change or once an hour, so runs between two job runs store no row (#13259). */
+            "pg_cron_job_runs",
+            /* What a marked agent identity holds is stored on a change or once a day, so most hourly runs store no row (#14040). */
+            "agent_permission_snapshots",
+            /* Most servers have no marked agent login, and an agent that ran nothing stores no row (#14086). */
+            "agent_activity",
             "running_jobs",
             "plan_correction",
             "pg_replication_slots",
@@ -1638,6 +1651,10 @@ namespace PerformanceMonitor.Common
         public static bool IsDidNotLookNote(string? note) =>
             note is not null && note.Contains(DidNotLookNoteWords, StringComparison.Ordinal);
 
+        /// <summary>What a did-not-look note says before its marker words, as a sentence for a panel (#13242). Null for any other note.</summary>
+        public static string? DidNotLookReason(string? note) =>
+            IsDidNotLookNote(note) ? note![..note!.IndexOf(DidNotLookNoteWords, StringComparison.Ordinal)].TrimEnd(' ', '-', '.') + "." : null;
+
         /// <summary>
         /// Whether the newest denial postdates the newest success, so the undated <c>last_error</c> is current (#3010).
         /// </summary>
@@ -1693,11 +1710,8 @@ namespace PerformanceMonitor.Common
                 return false;
             }
 
-            /* And the productivity has to sit BEFORE the streak rather than inside it. A named skip stores
-               nothing, so this holds on every row the store can currently produce; asserted anyway, because
-               what makes this a regression is the ORDER of the two facts, and a predicate that assumed the
-               order would be reporting its own assumption. */
-            return lastProductiveTimeUtc.Value <= lastNonSkipTimeUtc.Value;
+            /* A refused run can store part of its rows (#13143), so rows inside the streak do not end the regression. */
+            return true;
         }
 
         /// <summary>
@@ -2082,17 +2096,28 @@ namespace PerformanceMonitor.Common
         /// The sentence a regressed collector carries (#3819), or null. It names a restart or upgrade because nothing changed
         /// on the monitored server.
         /// </summary>
-        /// <param name="rowsInPriorWindow">Rows stored over the window. A skip stores nothing, so all are pre-regression.</param>
+        /// <param name="rowsInPriorWindow">Rows stored over the window.</param>
         /// <param name="lastNonSkipTimeUtc">Newest run that was not a named skip.</param>
         /// <param name="currentStatus">Status reported since. Null where a surface does not read it, which answers null.</param>
+        /// <param name="lastProductiveTimeUtc">Newest run that stored rows. Later than the newest non-skip: a refused run stored them.</param>
         public static string? FormatRegressedFromProductiveFinding(
             long rowsInPriorWindow,
             DateTime? lastNonSkipTimeUtc,
-            string? currentStatus)
+            string? currentStatus,
+            DateTime? lastProductiveTimeUtc = null)
         {
             if (lastNonSkipTimeUtc is null || string.IsNullOrWhiteSpace(currentStatus))
             {
                 return null;
+            }
+
+            if (StoresRowsWhileRefused(lastNonSkipTimeUtc, lastProductiveTimeUtc))
+            {
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "has reported {0} on every run after {1} and still stores part of its rows. A permission it needs is missing",
+                    currentStatus,
+                    DateTime.SpecifyKind(lastNonSkipTimeUtc.Value, DateTimeKind.Utc).ToString("u", CultureInfo.InvariantCulture));
             }
 
             return string.Format(
@@ -2104,6 +2129,10 @@ namespace PerformanceMonitor.Common
                     .ToString("u", CultureInfo.InvariantCulture),
                 currentStatus);
         }
+
+        /// <summary>Whether a run after the newest non-skip stored rows, so the window's rows are not all from before the refusals (#13143).</summary>
+        public static bool StoresRowsWhileRefused(DateTime? lastNonSkipTimeUtc, DateTime? lastProductiveTimeUtc) =>
+            lastProductiveTimeUtc > lastNonSkipTimeUtc;
 
         /// <summary>The FAILING cutoff (hours since last success) for a collector of the given cadence.</summary>
         public static double FailingThresholdHours(int frequencyMinutes) =>

@@ -84,7 +84,7 @@ ORDER BY collector_name;";
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = await MigratedConnectionAsync(scratch, ct);
 
         Assert.Equal(new[] { "server_id", "observed_bytes" }, await KeyColumnsAsync(connection, ServerIndex, ct));
@@ -119,7 +119,7 @@ ORDER BY collector_name;";
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = await MigratedConnectionAsync(scratch, ct);
         await ExecuteAsync(connection, SeedSql, ct);
         await ExecuteAsync(connection, "ANALYZE collect.oversized_plan_backlog", ct);
@@ -182,7 +182,7 @@ ORDER BY collector_name;";
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = await MigratedConnectionAsync(scratch, ct);
         await ExecuteAsync(connection, @"
 INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES (5101, 'plan-1', TRUE), (5102, 'plan-2', TRUE), (5103, 'plan-3', TRUE);
@@ -215,7 +215,7 @@ FROM generate_series(1, 120000) AS n;", ct);
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = await MigratedConnectionAsync(scratch, ct);
         await ExecuteAsync(connection, @"
 INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES (5201, 'once-1', TRUE), (5202, 'once-2', TRUE), (5203, 'once-3', TRUE);

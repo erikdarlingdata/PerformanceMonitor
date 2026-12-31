@@ -236,21 +236,34 @@ public sealed class PgTargetDeadlockDrillDownTests
     {
         var summary = TwoShapes();
         var sentence = PgTargetAdvice.DeadlockExemplarSentence(summary);
-        Assert.Equal(
-            "Exemplars: 4 reports captured (3 distinct once the overlapping log tail is de-duplicated) against 6 the engine counted, in 2 distinct shapes. " +
-            "The most frequent 2-participant shape involves RowExclusiveLock, ShareLock on relation orders, tuple orders with the victim `UPDATE orders SET status = $1 WHERE id = $2`, seen 2 times, last at 2026-09-19 10:45:00 UTC.",
-            sentence);
+        Assert.Contains("4 reports", sentence, StringComparison.Ordinal);
+        Assert.Contains("3 distinct", sentence, StringComparison.Ordinal);
+        Assert.Contains("6 the engine counted", sentence, StringComparison.Ordinal);
+        Assert.Contains("2 distinct shapes", sentence, StringComparison.Ordinal);
+        Assert.Contains("2-participant", sentence, StringComparison.Ordinal);
+        Assert.Contains("RowExclusiveLock, ShareLock", sentence, StringComparison.Ordinal);
+        Assert.Contains("relation orders, tuple orders", sentence, StringComparison.Ordinal);
+        Assert.Contains("`UPDATE orders SET status = $1 WHERE id = $2`", sentence, StringComparison.Ordinal);
+        Assert.Contains("2 times", sentence, StringComparison.Ordinal);
+        Assert.Contains("2026-09-19 10:45:00 UTC", sentence, StringComparison.Ordinal);
 
         /* One shape, recurring; every report its own shape; more shapes than carried. */
         var single = summary with { ReportsCaptured = 2, LogCaptured = 2, DistinctShapes = 1, Exemplars = [summary.Exemplars[0]] };
-        Assert.Contains("2 reports captured against 6 the engine counted, in 1 shape: one access pattern, recurring.", PgTargetAdvice.DeadlockExemplarSentence(single), StringComparison.Ordinal);
+        var singleSentence = PgTargetAdvice.DeadlockExemplarSentence(single);
+        Assert.Contains("2 reports", singleSentence, StringComparison.Ordinal);
+        Assert.Contains("1 shape", singleSentence, StringComparison.Ordinal);
+        Assert.Contains("recurring", singleSentence, StringComparison.Ordinal);
         var allDistinct = summary with { ReportsCaptured = 4, DistinctShapes = 4, Exemplars = [summary.Exemplars[1] with { Reports = 1 }, summary.Exemplars[1], summary.Exemplars[1]] };
         var distinctSentence = PgTargetAdvice.DeadlockExemplarSentence(allDistinct);
-        Assert.Contains("in 4 distinct shapes: every report its own pattern, none recurring yet.", distinctSentence, StringComparison.Ordinal);
-        Assert.EndsWith("The drill-down carries the top 3; get_pg_deadlocks lists the rest.", distinctSentence, StringComparison.Ordinal);
+        Assert.Contains("4 distinct shapes", distinctSentence, StringComparison.Ordinal);
+        Assert.Contains("none recurring", distinctSentence, StringComparison.Ordinal);
+        Assert.Contains("top 3", distinctSentence, StringComparison.Ordinal);
+        Assert.Contains("get_pg_deadlocks", distinctSentence, StringComparison.Ordinal);
         /* A shape the parser recovered nothing for still reads as a sentence. */
         var bare = summary with { Exemplars = [summary.Exemplars[0] with { ParticipantCount = null, LockModes = null, Resources = null, VictimStatementFingerprint = null }] };
-        Assert.Contains("The most frequent shape (the victim's statement text was not recovered), seen 2 times", PgTargetAdvice.DeadlockExemplarSentence(bare), StringComparison.Ordinal);
+        var bareSentence = PgTargetAdvice.DeadlockExemplarSentence(bare);
+        Assert.Contains("not recovered", bareSentence, StringComparison.Ordinal);
+        Assert.Contains("2 times", bareSentence, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -12,7 +12,7 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The FinOps provisioning verdict for one server, one predicate both apps call.
-/// <para>Never test total over target server memory: it converges at 1.0 on a warm instance, so every server would read
+/// <para>Never test total over target server memory on its own: it converges at 1.0 on a warm instance, so every server would read
 /// under-provisioned (#2246). The thresholds come from fleet distributions with no grant pressure in them, so only the tests
 /// show the memory term can fire.</para>
 /// <para>Pressure outranks idleness: <see cref="Evaluate"/> tests under-provisioning first, since a CPU-quiet server can still
@@ -67,12 +67,12 @@ public static class ProvisioningVerdict
     public const string NoStatusNote = "No CPU sample in the last 24 hours";
 
     /// <summary>What a Server Inventory Health cell shows in place of a score for a server whose Status holds a verdict. A score needs
-    /// a CPU sample in the last 24 hours and a memory sample; a verdict needs only the CPU sample, so this server lacks the memory
+    /// a CPU sample and a memory sample in the last 24 hours; a verdict needs only the CPU sample, so this server lacks the memory
     /// sample.</summary>
     public const string NoMemorySampleLabel = "No memory sample";
 
     /// <summary>The tooltip on a Health cell that reads <see cref="NoMemorySampleLabel"/>.</summary>
-    public const string NoMemorySampleNote = "No health score: no memory sample has been collected";
+    public const string NoMemorySampleNote = "No health score: the last 24 hours hold no memory sample";
 
     /// <summary>The tooltip on a Health cell that reads <see cref="NotCollectedLabel"/>: the server has no verdict either, so the
     /// last 24 hours hold no CPU sample.</summary>
@@ -101,14 +101,19 @@ public static class ProvisioningVerdict
         string.Create(System.Globalization.CultureInfo.CurrentCulture, $"{NotEnoughDataShortLabel} ({samples:N0} {(samples == 1 ? "sample" : "samples")})");
 
     /// <summary>The words a screen shows for a verdict token: "No Data" for none, "N/A" for a logical server's master, "not enough data yet
-    /// (6 samples)" for <see cref="NotEnoughData"/> (the short form when <paramref name="samples"/> is null), else the token with spaces.
+    /// (6 samples)" for <see cref="NotEnoughData"/> (the short form when <paramref name="samples"/> is null), else the token in sentence case.
     /// One place, so the Viewer, Lite and the web page read alike (#6139).</summary>
     public static string StatusLabel(string? status, long? samples = null) =>
         string.IsNullOrEmpty(status) ? "No Data"
         : status == NotApplicable ? NotApplicableLabel
         : status == NotJudgedSecondary ? NotJudgedSecondaryLabel
+        : status == NotJudgedRoleChanged ? NotJudgedRoleChangedLabel
         : status == NotEnoughData ? (samples is long n ? NotEnoughDataLabel(n) : NotEnoughDataShortLabel)
-        : status.Replace("_", " ");
+        : SentenceCase(status);
+
+    /* RIGHT_SIZED reads "Right sized". */
+    private static string SentenceCase(string token) =>
+        string.Concat(token[..1].ToUpperInvariant(), token[1..].Replace('_', ' ').ToLowerInvariant());
 
     /// <summary>The sentence shown beside <see cref="NotEnoughData"/>.</summary>
     public static string NotEnoughDataExplanation(long samples) =>
@@ -120,13 +125,24 @@ public static class ProvisioningVerdict
         totalServerMemoryMb > 0 ? (decimal)((totalServerMemoryMb - bufferPoolMb) / totalServerMemoryMb * 100.0) : 0m;
 
     /// <summary>The tooltip for a Stolen Mem % figure that reads amber or red, so a coloured figure says why; empty when it is not.</summary>
-    /// <param name="stolenPercent">The Stolen Mem % figure.</param>
+    /// <param name="stolen">The memory sample the Stolen Mem % figure comes from.</param>
+    /// <param name="engineEdition">The target's engine edition, when known.</param>
     /// <param name="culture">The culture the figures are written in: the current culture for a desktop tooltip (so it matches the tile beside it), the invariant culture for MCP text.</param>
-    public static string StolenMemoryNote(double stolenPercent, IFormatProvider culture) =>
-        stolenPercent < (double)HighStolenMemoryPercent
+    public static string StolenMemoryNote(StolenMemory stolen, int? engineEdition, IFormatProvider culture) =>
+        !StolenMemoryIsHigh(stolen, engineEdition)
             ? ""
             : string.Create(culture,
-                $"{stolenPercent:0.#}% of the memory SQL Server holds is outside the buffer pool (plans, grants, other caches). Amber from {HighStolenMemoryPercent:N0}%, red above 85%.");
+                $"{stolen.Percent:0.#}% of the memory SQL Server holds is outside the buffer pool (plans, grants, other caches). Amber from {HighStolenMemoryPercent:N0}%, red above 85%.");
+
+    /// <summary>#13443: puts the age of an old memory reading before <paramref name="reason"/>, the verdict's sentence. An empty reason is a window
+    /// with no verdict: the age still shows. <paramref name="oldReadingUtc"/> is null when the window holds a memory reading.</summary>
+    public static string WithStaleMemoryNote(string reason, DateTime? oldReadingUtc)
+    {
+        if (oldReadingUtc is not DateTime at) return reason;
+        var note = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"No memory was collected in the last 24 hours: the memory figures are from {at:yyyy-MM-dd HH:mm} UTC");
+        return reason.Length == 0 ? note + "." : note + " and did not decide this verdict. " + reason;
+    }
 
     /// <summary>Over-provisioned: a downsizing candidate.</summary>
     public const string OverProvisioned = "OVER_PROVISIONED";
@@ -159,9 +175,40 @@ public static class ProvisioningVerdict
     /// <summary>The headline of the one informational recommendation row a secondary replica gets in place of the CPU and memory right-sizing rows.</summary>
     public const string NotJudgedSecondaryFinding = "Availability Group secondary replica: not right-sized from its own load";
 
-    /// <summary>The Availability Group replica role the collector stores for a secondary replica.</summary>
+    /// <summary>A trend day, or the last 24 hours, with the secondary role and another one (#13432): part of the load is a secondary's, so it sizes nothing.</summary>
+    public const string NotJudgedRoleChanged = "NOT_JUDGED_ROLE_CHANGED";
+
+    /// <summary>What a grid cell shows for <see cref="NotJudgedRoleChanged"/>.</summary>
+    public const string NotJudgedRoleChangedLabel = "Not judged (replica role changed)";
+
+    /// <summary>The sentence shown beside <see cref="NotJudgedRoleChanged"/> on a trend day.</summary>
+    public const string NotJudgedRoleChangedExplanation =
+        "This server was a secondary replica for only a part of this day, so the day's load does not size it.";
+
+    /// <summary>The sentence shown beside <see cref="NotJudgedRoleChanged"/> for the last 24 hours.</summary>
+    public const string NotJudgedRoleChanged24HoursExplanation =
+        "This server was a secondary replica for only a part of the last 24 hours, so their load does not size it.";
+
+    /// <summary>The headline of the one informational recommendation row such a server gets in place of the CPU and memory right-sizing rows.</summary>
+    public const string NotJudgedRoleChangedFinding = "Availability Group replica role changed in the last 24 hours: not right-sized from its load";
+
+    /// <summary>What separates the roles in a read's roles column.</summary>
+    public const char RoleSeparator = '|';
+
+    /// <summary>The replica roles a trend day or the last 24 hours hold, joined by <see cref="RoleSeparator"/>, as the verdict reads them. No stored role is neither.</summary>
+    public static (bool IsSecondary, bool RoleChanged) DayRole(string? roles)
+    {
+        var all = (roles ?? "").Split(RoleSeparator, StringSplitOptions.RemoveEmptyEntries);
+        var secondary = Array.Exists(all, IsSecondaryReplicaRole);
+        var changed = secondary && !Array.TrueForAll(all, IsSecondaryReplicaRole);
+        return (secondary && !changed, changed);
+    }
+
+    /// <summary>The Availability Group replica role the collector stores for a secondary replica, or the one of a server that is a secondary
+    /// through a distributed group (<see cref="DistributedGroupRole.SecondaryRole"/>, #13748).</summary>
     public static bool IsSecondaryReplicaRole(string? agReplicaRole) =>
-        string.Equals(agReplicaRole?.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase);
+        string.Equals(agReplicaRole?.Trim(), "Secondary", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(agReplicaRole?.Trim(), DistributedGroupRole.SecondaryRole, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The verdict for one server over one window. A logical server's <c>master</c>
@@ -180,6 +227,7 @@ public static class ProvisioningVerdict
     /// <param name="engineEdition">The target's engine edition, when known.</param>
     /// <param name="edition">The target's stored edition, when known.</param>
     /// <param name="isAgSecondary">An Availability Group secondary (#7705) gets <see cref="NotJudgedSecondary"/>.</param>
+    /// <param name="replicaRoleChanged">A window with the secondary role and another one (#13432) gets <see cref="NotJudgedRoleChanged"/>.</param>
     public static string Evaluate(
         decimal avgCpuPercent,
         decimal maxCpuPercent,
@@ -193,12 +241,18 @@ public static class ProvisioningVerdict
         int? engineEdition = null,
         string? edition = null,
         long? cpuSamples = null,
-        decimal? stolenMemoryPercent = null,
-        bool isAgSecondary = false)
+        StolenMemory? stolenMemory = null,
+        bool isAgSecondary = false,
+        bool replicaRoleChanged = false)
     {
         if (ServerHardwareScope.IsLogicalServerMaster(engineEdition, edition))
         {
             return NotApplicable;
+        }
+
+        if (replicaRoleChanged)
+        {
+            return NotJudgedRoleChanged;
         }
 
         /* #7705: a secondary replica's load is only what it does as a secondary, not what it must carry after a failover, so neither
@@ -227,7 +281,7 @@ public static class ProvisioningVerdict
             && currentWorkers is int inUse
             && inUse / (double)maxWorkers > HighWorkerRatio;
 
-        if (p95CpuPercent > HighCpuP95Percent || memoryPressure || workerPressure || StolenMemoryIsHigh(stolenMemoryPercent, engineEdition))
+        if (p95CpuPercent > HighCpuP95Percent || memoryPressure || workerPressure || StolenMemoryIsHigh(stolenMemory, engineEdition))
         {
             return UnderProvisioned;
         }
@@ -242,10 +296,18 @@ public static class ProvisioningVerdict
         return RightSized;
     }
 
-    /// <summary>Stolen memory is at or above <see cref="HighStolenMemoryPercent"/> (#6139). Not on an Azure SQL Database, whose memory
-    /// figures describe the database's own limit and not a host's RAM.</summary>
-    public static bool StolenMemoryIsHigh(decimal? stolenMemoryPercent, int? engineEdition) =>
-        stolenMemoryPercent is decimal stolen && stolen >= HighStolenMemoryPercent && !ServerHardwareScope.HardwareIsTheHosts(engineEdition);
+    /// <summary>Total server memory, as a percent of target, from which a high stolen share is memory pressure (#13260). Below it the
+    /// server has memory it has not asked for yet.</summary>
+    public const double MemoryInUsePercent = 90;
+
+    /// <summary>Stolen memory is memory pressure: at or above <see cref="HighStolenMemoryPercent"/> (#6139), with total server memory at or
+    /// above <see cref="MemoryInUsePercent"/> of target, or no known target. Never on an Azure SQL Database, whose memory figures
+    /// describe the database's own limit and not a host's RAM.</summary>
+    public static bool StolenMemoryIsHigh(StolenMemory? stolenMemory, int? engineEdition) =>
+        stolenMemory is StolenMemory stolen
+        && stolen.Percent >= HighStolenMemoryPercent
+        && !(stolen.TargetMb > 0 && stolen.TotalMb * 100.0 < stolen.TargetMb * MemoryInUsePercent)
+        && !ServerHardwareScope.HardwareIsTheHosts(engineEdition);
 
     /// <summary>
     /// Why <see cref="Evaluate"/> returned <see cref="UnderProvisioned"/>, in the operator's words. Derived beside the decision
@@ -259,7 +321,7 @@ public static class ProvisioningVerdict
         long forcedGrants,
         int maxWorkers,
         int? currentWorkers,
-        decimal? stolenMemoryPercent = null,
+        StolenMemory? stolenMemory = null,
         int? engineEdition = null)
     {
         if (p95CpuPercent > HighCpuP95Percent)
@@ -282,9 +344,9 @@ public static class ProvisioningVerdict
                 + $"(threshold: {PercentText.Of(HighWorkerRatio)}). This server may need more CPU capacity.";
         }
 
-        if (StolenMemoryIsHigh(stolenMemoryPercent, engineEdition))
+        if (StolenMemoryIsHigh(stolenMemory, engineEdition))
         {
-            return $"Memory is under pressure: stolen memory is {stolenMemoryPercent:N0}% of total server memory (threshold: {HighStolenMemoryPercent:N0}%), "
+            return $"Memory is under pressure: stolen memory is {stolenMemory?.Percent:N0}% of total server memory (threshold: {HighStolenMemoryPercent:N0}%), "
                 + "so the buffer pool's small share of RAM is not spare memory. This server may need more memory.";
         }
 
@@ -292,4 +354,14 @@ public static class ProvisioningVerdict
            rather than inventing a cause, which is the failure this method exists to end. */
         return "No under-provisioning condition is currently met.";
     }
+}
+
+/// <summary>One memory sample, or one day's averages, as the stolen-memory rule reads it.</summary>
+/// <param name="TotalMb">Total server memory.</param>
+/// <param name="TargetMb">Target server memory from the same sample or average; null or 0 is unknown.</param>
+/// <param name="BufferPoolMb">The buffer pool.</param>
+public readonly record struct StolenMemory(double TotalMb, double? TargetMb, double BufferPoolMb)
+{
+    /// <summary>The Stolen Mem % figure.</summary>
+    public decimal Percent => ProvisioningVerdict.StolenMemoryPercent(TotalMb, BufferPoolMb);
 }

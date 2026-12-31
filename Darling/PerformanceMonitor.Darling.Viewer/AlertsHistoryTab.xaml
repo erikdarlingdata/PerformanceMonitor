@@ -92,7 +92,7 @@
             <StackPanel Orientation="Horizontal" Margin="12,0,0,4">
                 <TextBlock Text="Server:" VerticalAlignment="Center" Margin="0,0,4,0"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <ComboBox x:Name="ServerFilterComboBox" Width="160" VerticalAlignment="Center"
+                <ComboBox x:Name="ServerFilterComboBox" Width="240" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" VerticalAlignment="Center"
                           SelectionChanged="ServerFilterComboBox_SelectionChanged">
                     <ComboBoxItem Content="All Servers" Tag="" IsSelected="True"/>
                 </ComboBox>
@@ -148,10 +148,10 @@
                             </StackPanel>
                         </DataGridTextColumn.Header>
                     </DataGridTextColumn>
-                    <DataGridTextColumn Binding="{Binding ServerName}" Width="Auto" MinWidth="140">
+                    <DataGridTextColumn Binding="{Binding ServerLabel}" Width="Auto" MinWidth="140">
                         <DataGridTextColumn.Header>
                             <StackPanel Orientation="Horizontal">
-                                <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="ServerName" Click="FilterButton_Click" Margin="0,0,4,0"/>
+                                <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="ServerLabel" Click="FilterButton_Click" Margin="0,0,4,0"/>
                                 <TextBlock Text="Server" FontWeight="Bold" VerticalAlignment="Center"/>
                             </StackPanel>
                         </DataGridTextColumn.Header>
@@ -209,11 +209,12 @@
                         <DataGridTextColumn.Header>
                             <StackPanel Orientation="Horizontal">
                                 <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="NewestSampleDisplay" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                <TextBlock Text="Newest Sample" FontWeight="Bold" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="NewestSampleHeaderText" Text="Newest Sample" FontWeight="Bold" VerticalAlignment="Center"/>
                             </StackPanel>
                         </DataGridTextColumn.Header>
                     </DataGridTextColumn>
-                    <DataGridTextColumn Binding="{Binding StatusDisplay}" Width="100">
+                    <!-- The last column fills the row, so its text has room and the colour of a selected row reaches the edge. -->
+                    <DataGridTextColumn Binding="{Binding StatusDisplay}" Width="*" MinWidth="190">
                         <!-- #7124: the routing reason as a hover on the status text, on the text element's own style so the cell and theme styles stay; a row with none shows no tooltip. -->
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock" BasedOn="{x:Static DataGridTextColumn.DefaultElementStyle}">
@@ -232,7 +233,7 @@
 
             <!-- Empty State -->
             <TextBlock x:Name="NoAlertsMessage"
-                       Text="No alerts recorded in the selected time range"
+                       Text="No alerts recorded in this window"
                        FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
                        HorizontalAlignment="Center" VerticalAlignment="Center"
                        Visibility="Collapsed"/>

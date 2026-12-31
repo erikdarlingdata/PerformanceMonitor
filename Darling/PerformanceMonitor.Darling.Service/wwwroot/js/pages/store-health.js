@@ -35,7 +35,7 @@
  * and the Refresh button on this page is the way to run it again.
  */
 
-import { el, mount, loadingStrip, errorStrip, emptyStrip, noticeStrip, readTool, onPageLeave, fmtInt, fmtBytes, fmtPct, rollupTextId, localTime } from "../util.js";
+import { el, mount, loadingStrip, errorStrip, noticeStrip, readTool, onPageLeave, fmtInt, fmtBytes, fmtPct, rollupTextId, localTime, plainEmptyStrip } from "../util.js";
 import { gridTable } from "../panels.js";
 import { detailColumn, firstSentence } from "../pg-grid-text.js";
 import { countWord, plainText } from "../plain-text.js";
@@ -52,12 +52,12 @@ const KIND_LABELS = {
 
 /** The sentence under the tables grid. */
 /** Under the grid when the statistics were never reset: why the per-day columns are empty (#8823). */
-export const RATES_NOTE = "The per-day columns are empty because the statistics were never reset. The counters are older than the last start, so their age is not known. A statistics reset gives rates.";
+export const RATES_NOTE = "Per-day columns are empty because statistics were never reset. A statistics reset gives rates.";
 
-export const ESTIMATE_NOTE = "Empty space is an estimate worked out from table statistics. Measure reads one table and gives a measured figure.";
+export const ESTIMATE_NOTE = "Empty space is estimated from table statistics. Measure reads one table for an exact figure.";
 
 /** The one line that replaces the coverage section when every partition has every index. */
-export const COVERAGE_CLEAN_LINE = "Every partition of every partitioned table has each index of its parent, and none is invalid.";
+export const COVERAGE_CLEAN_LINE = "All partitions have every index of their parent, and none is invalid.";
 
 const upperFirst = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 const named = (r) => r.schema_name + "." + r.table_name;
@@ -139,23 +139,25 @@ export function countedSinceText(r) {
   return r.stats_since_source === "postmaster_start" ? "before " + at : at;
 }
 
+const estimateCoversText = (r) => (Number(r.estimate_relations) > 1 ? r.estimate_relations_usable + " of " + r.estimate_relations + " parts" : "—");
+
 export const TABLE_COLUMNS = [
-  { key: "table_name", label: "Table", name: true, display: named, sortValue: named },
-  { key: "kind", label: "Kind", display: kindText, sortValue: kindText },
+  { key: "table_name", label: "Table", name: true, display: named, sortValue: named, copyValue: named },
+  { key: "kind", label: "Kind", display: kindText, sortValue: kindText, copyValue: kindText },
   { key: "behind_text", label: "Autovacuum behind", sevKey: "behind_sev", sortValue: (r) => r.behind_rank,
     hint: "Behind: a part of the table is past the point where autovacuum starts (its dead rows, or for a plain table its new rows) and no vacuum, automatic or manual, has finished on it in 24 hours. The time is since its last vacuum, or since the statistics began when it has had none. It crossed the point some time after that. A table with autovacuum off is never behind." },
   { key: "rewrite_text", label: "Rewrite", sevKey: "rewrite_sev", sortValue: (r) => r.rewrite_rank,
     hint: "Rewrite candidate: about half of the table or more is estimated empty, and that is a large amount of space. VACUUM gives space back only by cutting empty pages off the end of the file. A live row near the end, or a table set not to truncate, means only a rewrite can." },
-  { key: "total_bytes", label: "Total", format: "bytes" },
-  { key: "heap_bytes", label: "Heap", format: "bytes", hint: "The table's own pages, without indexes and TOAST." },
+  { key: "total_bytes", label: "Total size", format: "bytes" },
+  { key: "heap_bytes", label: "Table data", format: "bytes", hint: "The table's own pages, without indexes and large values." },
   { key: "index_bytes", label: "Indexes", format: "bytes" },
-  { key: "toast_bytes", label: "TOAST", format: "bytes" },
+  { key: "toast_bytes", label: "Large values", format: "bytes" },
   { key: "estimated_empty_share", label: "Empty % (est.)", wrap: true, display: emptyShareText,
     sortValue: (r) => (r.estimated_empty_share == null ? null : Number(r.estimated_empty_share)),
     hint: "The estimated share of the table that is empty space. When no estimate can be made, the cell says why." },
   { key: "estimated_empty_bytes", label: "Empty (est.)", format: "bytes", hint: "The estimated empty space in bytes. Blank when no estimate can be made." },
   { key: "estimate_relations_usable", label: "Estimate covers",
-    display: (r) => (Number(r.estimate_relations) > 1 ? r.estimate_relations_usable + " of " + r.estimate_relations + " parts" : "—"),
+    display: estimateCoversText, copyValue: estimateCoversText,
     sortValue: (r) => (Number(r.estimate_relations) > 1 ? Number(r.estimate_relations_usable) / Number(r.estimate_relations) : null),
     hint: "For a hypertable or a partitioned table: how many of its chunks or partitions had usable statistics." },
   { key: "shrink_text", label: "VACUUM can shrink it", wrap: true, display: (r) => dash(r.shrink_text),
@@ -178,7 +180,7 @@ export const TABLE_COLUMNS = [
   { key: "last_autovacuum_cancel", label: "Last cancel", format: "time", group: "Maintenance" },
   { key: "relations_past_trigger", label: "Parts past the start point", format: "int", group: "Maintenance",
     hint: "How many parts of the table (the table itself, or its chunks or partitions) are past the point where autovacuum starts, by dead rows or, for a plain table, by new rows." },
-  { key: "growth_bytes_7d", label: "7-day growth", format: "bytes", group: "Maintenance", hint: "Blank for a table the store does not record sizes for." },
+  { key: "growth_bytes_7d", label: "7-day growth", format: "bytes", group: "Maintenance", hint: "Blank for a table the store does not record sizes for, or records together with another table." },
 
   { key: "inserts_per_day", label: "Inserts per day", format: "int", group: "Churn" },
   { key: "updates_per_day", label: "Updates per day", format: "int", group: "Churn" },
@@ -244,7 +246,7 @@ export const INDEX_COLUMNS = [
   { key: "flags", label: "Flags", display: indexFlagText, sortValue: (r) => (r.valid === false ? 3 : r.larger_than_heap === true ? 2 : r.rarely_used === true ? 1 : 0),
     cellClass: (r) => (r.valid === false ? "sev-Critical" : indexFlags(r).length ? "sev-Warning" : null) },
   { key: "index_name", label: "Index", name: true },
-  { key: "table_name", label: "Table", display: named, sortValue: named },
+  { key: "table_name", label: "Table", display: named, sortValue: named, copyValue: named },
   { key: "kind", label: "Kind", group: "More", display: (r) => KIND_LABELS[r.kind] || String(r.kind ?? "") },
   { key: "bytes", label: "Size", format: "bytes" },
   { key: "heap_bytes", label: "Table size", group: "More", format: "bytes" },
@@ -275,7 +277,7 @@ function leafList(names, total) {
 }
 
 export const COVERAGE_COLUMNS = [
-  { key: "table_name", label: "Partitioned table", name: true, display: named, sortValue: named },
+  { key: "table_name", label: "Partitioned table", name: true, display: named, sortValue: named, copyValue: named },
   { key: "index_name", label: "Index" },
   { key: "parent_index_valid", label: "Index valid", format: "bool" },
   { key: "leaf_count", label: "Partitions", format: "int" },
@@ -429,7 +431,7 @@ export function readAtLine(part, asOf, ageSeconds) {
 export function heldLine(heldForSeconds) {
   const held = Number(heldForSeconds);
   return Number.isFinite(held) && held > 0
-    ? "The store's tables and indexes are read at most once every " + spanText(held) + ". A refresh inside that time shows the same read; after it, a refresh shows the last read at once and a new read runs behind it."
+    ? "Table and index figures are read at most once every " + spanText(held) + ". Refreshing sooner shows the same figures."
     : "";
 }
 
@@ -441,8 +443,15 @@ function usable(res) {
 /** The strip for a read that did not return data, or null when the answer is data. */
 function failure(res) {
   if (res.kind === "error") return errorStrip(res.message);
-  if (res.kind === "empty") return emptyStrip(res.message);
+  if (res.kind === "empty") return plainEmptyStrip(res);
   return res.kind === "data" ? null : errorStrip("The store did not answer.");
+}
+
+/** The read's own sentence that a part's figures are old and what came of reading them again (#13781), or [] when the reply has none. */
+function staleNote(d, part) {
+  const note = d[part + "_stale_note"];
+  /* The page writes the read time itself, so the pointer to the reply's field goes. */
+  return typeof note === "string" && note ? [noticeStrip(note.replace(/ \(see \w+_as_of\)/, ""))] : [];
 }
 
 /* ─────────────────────────── the header and the tables ─────────────────────────── */
@@ -492,6 +501,7 @@ function drawTables(res, headerBox, tablesBox) {
   else if (typeof d.autovacuum_settings_left_out_note === "string" && d.autovacuum_settings_left_out_note) {
     head.push(noticeStrip("The autovacuum settings were left out. " + d.autovacuum_settings_left_out_note));
   }
+  head.push(...staleNote(d, "autovacuum_settings"));
   const reasons = d.without_estimate_by_reason && typeof d.without_estimate_by_reason === "object" ? Object.entries(d.without_estimate_by_reason) : [];
   if (reasons.length) {
     const text = d.without_estimate_reason_text || {};
@@ -503,7 +513,7 @@ function drawTables(res, headerBox, tablesBox) {
   }
   mount(headerBox, head);
 
-  const parts = [];
+  const parts = staleNote(d, "tables");
   if (d.truncated === true) parts.push(noticeStrip("The grid lists " + fmtInt(d.tables_returned) + " of the " + fmtInt(d.store_tables) + " tables."));
   parts.push(gridTable(rows, {
     id: "store-health|tables",
@@ -514,6 +524,8 @@ function drawTables(res, headerBox, tablesBox) {
     emptyText: "The store has no tables to show.",
   }));
   parts.push(el("div", { class: "meta store-health-note", text: ESTIMATE_NOTE }));
+  const growthNote = rows.map((r) => r.growth_note).find(Boolean);
+  if (growthNote) parts.push(el("div", { class: "meta store-health-note", text: String(growthNote) }));
   if (d.rates_known === false) parts.push(el("div", { class: "meta store-health-note", text: RATES_NOTE }));
   mount(tablesBox, parts);
   applyMeasureLock();
@@ -581,6 +593,7 @@ function drawIndexes(res, indexesBox, coverageBox) {
   ];
   const readAt = readAtLine("Indexes", d.indexes_as_of, d.indexes_age_seconds);
   if (readAt) parts.push(el("div", { class: "meta", text: readAt + "." }));
+  parts.push(...staleNote(d, "indexes"));
   if (d.indexes_truncated === true) parts.push(noticeStrip("The grid lists " + fmtInt(d.indexes_returned) + " of the " + fmtInt(total) + " indexes."));
   parts.push(gridTable(rows, {
     id: "store-health|indexes",
@@ -602,12 +615,13 @@ function drawIndexes(res, indexesBox, coverageBox) {
   }
   const incomplete = incompleteCoverage(d.partition_index_coverage);
   if (!incomplete.length) {
-    mount(coverageBox, el("div", { class: "meta", text: COVERAGE_CLEAN_LINE }));
+    mount(coverageBox, [el("div", { class: "meta", text: COVERAGE_CLEAN_LINE }), ...staleNote(d, "partition_index_coverage")]);
     return;
   }
   mount(coverageBox, [
     el("h3", { class: "section-title", text: "Partition index coverage" }),
     el("div", { class: "meta", text: "These partitioned tables have partitions that miss an index of their parent or hold it invalid." }),
+    ...staleNote(d, "partition_index_coverage"),
     gridTable(incomplete, { id: "store-health|coverage", title: "Partition index coverage", columns: COVERAGE_COLUMNS }),
   ]);
 }

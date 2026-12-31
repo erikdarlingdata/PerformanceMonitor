@@ -495,16 +495,50 @@ public sealed class ObjectUsageReportTests
     public void TheTimeBeforeAReset_IsReported_AndLeftOutOfTheCoveredDays()
     {
         var reset = new ObjectUsageReset(Now.AddDays(-10), ObjectUsageResetReasons.Restart, "NODE1", "NODE1", Now.AddDays(-11));
-        var arrival = new ObjectUsageReset(Now.AddDays(-5), ObjectUsageResetReasons.NodeChanged, "NODE1", "NODE2");
+        /* NODE2 took over within a day of NODE1's last snapshot, and NODE1 was not read again (#13739). */
+        var arrival = new ObjectUsageReset(Now.AddDays(-5), ObjectUsageResetReasons.NodeChanged, "NODE1", "NODE2", Now.AddDays(-5.5));
         var tables = new ObjectUsageWindowResult(
-            WindowStart, Now, 91, TimeSpan.FromDays(1), [reset, arrival], ["NODE1", "NODE2"], [Table("Orders")], 0, TimeSpan.FromDays(1));
+            WindowStart, Now, 91, TimeSpan.FromDays(1), [reset, arrival], ["NODE1", "NODE2"], [Table("Orders")], 0, TimeSpan.FromDays(1.5));
 
         var coverage = Build(Side("srv", tables)).GetProperty("coverage")[0].GetProperty("tables");
 
-        Assert.Equal(24, coverage.GetProperty("blind_hours").GetDouble());
-        Assert.Equal(89, coverage.GetProperty("covered_days").GetDouble());
+        Assert.Equal(36, coverage.GetProperty("blind_hours").GetDouble());
+        Assert.Equal(88.5, coverage.GetProperty("covered_days").GetDouble());
         Assert.Equal(24, coverage.GetProperty("resets")[0].GetProperty("blind_hours").GetDouble());
-        Assert.Equal(JsonValueKind.Null, coverage.GetProperty("resets")[1].GetProperty("blind_hours").ValueKind);
+        Assert.Equal(12, coverage.GetProperty("resets")[1].GetProperty("blind_hours").GetDouble());
+    }
+
+    [Fact]
+    public void AFailover_ShowsItsBlindHours_AndTheNoteSaysWhoWasNotRead()
+    {
+        JsonElement Reply(Func<int, string> node, int days = 30)
+        {
+            var window = new ObjectUsageWindow();
+            for (var day = 0; day <= days; day++)
+            {
+                window.Add(new ObjectUsageSample(
+                    Now.AddDays(day - days), Now.AddDays(-400), node(day), 100, 1, "dbo", "Orders", false, 0, 0, 0, 0, null, null, null, null));
+            }
+
+            return JsonDocument.Parse(ObjectUsageReport.Build("Sales", days, Now.AddDays(-days), Now, [Side("srv", window.Complete())], null, 100, 0)).RootElement;
+        }
+
+        static JsonElement Coverage(JsonElement root) => root.GetProperty("coverage")[0].GetProperty("tables");
+        var same = Reply(_ => "NODE1");
+        var failedOver = Reply(day => day == 0 ? "NODE1" : "NODE2");
+        var cameBack = Reply(day => day == 10 ? "NODE2" : "NODE1");
+
+        Assert.Equal((0d, 30d), (Coverage(same).GetProperty("blind_hours").GetDouble(), Coverage(same).GetProperty("covered_days").GetDouble()));
+        Assert.Equal((24d, 29d), (Coverage(failedOver).GetProperty("blind_hours").GetDouble(), Coverage(failedOver).GetProperty("covered_days").GetDouble()));
+        Assert.Equal("Not used in window", Obj(failedOver, "Orders").GetProperty("classification").GetString());
+        Assert.NotEqual(same.GetProperty("note").GetString(), failedOver.GetProperty("note").GetString());
+
+        /* The return: NODE1's day is read, NODE2's is not, and its entry says which instance that was. */
+        Assert.Equal(24, Coverage(cameBack).GetProperty("blind_hours").GetDouble());
+        var resets = Coverage(cameBack).GetProperty("resets");
+        Assert.Equal(JsonValueKind.Null, resets[0].GetProperty("blind_hours").ValueKind);
+        Assert.Equal(24, resets[1].GetProperty("blind_hours").GetDouble());
+        Assert.Equal("NODE2", resets[1].GetProperty("from_server").GetString());
     }
 
     [Fact]

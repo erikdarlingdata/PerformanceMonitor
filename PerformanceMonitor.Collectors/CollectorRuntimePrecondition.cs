@@ -44,11 +44,29 @@ public static class CollectorRuntimePrecondition
     public const string DegradedStatus = "PERMISSIONS";
 
     /// <summary>
-    /// collection_log status meaning a declared PostgreSQL extension is not installed (#3240). The only remedy is
-    /// <c>CREATE EXTENSION</c>, so it is split from <see cref="DegradedStatus"/> and its pg_monitor hint.
+    /// collection_log status meaning a declared PostgreSQL extension is not installed (#3240), or is created while its library is not
+    /// loaded (<see cref="IsLibraryNotLoaded"/>). Performance Insights off and auto_explain not loaded are stored under it too (#13734). No grant helps, so it is split from <see cref="DegradedStatus"/> and its pg_monitor hint.
     /// <para>Baked into <c>collect.collection_health_hourly</c>: changing it needs the aggregate rebuilt (#3893).</para>
     /// </summary>
     public const string ExtensionMissingStatus = "EXTENSION_MISSING";
+
+    /// <summary>#13230: how the stored text of an <see cref="ExtensionMissingStatus"/> run names an extension that is created but not loaded.</summary>
+    public const string LibraryNotLoadedText = " is created, but its library is not loaded at server start";
+
+    /// <summary>#13230: whether a stored text, or a message that quotes it, is about an extension that is created but not loaded.</summary>
+    public static bool IsLibraryNotLoaded(string? text) => text?.Contains(LibraryNotLoadedText, StringComparison.Ordinal) == true;
+
+    /// <summary>#13734: how the stored text of an <see cref="ExtensionMissingStatus"/> run opens when Performance Insights is off on the instance.</summary>
+    public const string PerformanceInsightsOffText = "Performance Insights is off on this instance";
+
+    /// <summary>#13734: how the stored text of an <see cref="ExtensionMissingStatus"/> run opens when <c>auto_explain</c>, a library without an extension, is not loaded.</summary>
+    public const string AutoExplainNotLoadedText = "auto_explain is not loaded on this target";
+
+    /// <summary>#13734: whether a stored text, or a message that quotes it, says that Performance Insights is off.</summary>
+    public static bool IsPerformanceInsightsOff(string? text) => text?.Contains(PerformanceInsightsOffText, StringComparison.Ordinal) == true;
+
+    /// <summary>#13734: whether a stored text, or a message that quotes it, says that <c>auto_explain</c> is not loaded.</summary>
+    public static bool IsAutoExplainNotLoaded(string? text) => text?.Contains(AutoExplainNotLoadedText, StringComparison.Ordinal) == true;
 
     /// <summary>
     /// Statuses meaning the run stood down because a runtime precondition was unmet. Built from the constants so a
@@ -139,13 +157,51 @@ public static class CollectorRuntimePrecondition
     /// <param name="status">The <c>collection_log</c> status of that collector's most recent run.</param>
     /// <param name="errorMessage">That run's stored explanation, the sentence the runner already wrote.</param>
     /// <param name="observedUtc">When that run happened, so the reader can judge how current this is.</param>
+    /// <param name="isCloudSql">The server is Google Cloud SQL, where no msdb right can be granted (#13192).</param>
+    /// <param name="pastRange">The run is the newest inside a range that ended in the past (#13447), so nothing is said about today.</param>
     public static string? CollectionOutcomeMessage(
         string serverName,
         string collectorName,
         string? status,
         string? errorMessage,
-        DateTime? observedUtc) =>
-        BuildCollectionOutcome(serverName, collectorName, status, errorMessage, observedUtc, forReader: false);
+        DateTime? observedUtc,
+        bool isCloudSql = false,
+        bool pastRange = false) =>
+        pastRange
+            ? PastRangeOutcome(serverName, collectorName, status, errorMessage, observedUtc)
+            : BuildCollectionOutcome(serverName, collectorName, status, errorMessage, observedUtc, forReader: false, isCloudSql);
+
+    /// <summary>What stopped a collector in a range that ended in the past, for every surface. No remedy and no epilogue: a later cycle
+    /// cannot change the answer, and the cause can be gone (#13447).</summary>
+    private static string? PastRangeOutcome(string serverName, string collectorName, string? status, string? errorMessage, DateTime? observedUtc)
+    {
+        bool Is(string word) => string.Equals(status, word, StringComparison.OrdinalIgnoreCase);
+
+        /* The run read nothing, but the runs before it can have, so only the end of the range is claimed. */
+        if (Is(CollectorSuccessStatus) && PerformanceMonitor.Common.DefaultTraceOffNote.TryParse(errorMessage))
+        {
+            return $"The default trace of {serverName} was off at the end of this range: the {collectorName} collector's newest run " +
+                   $"in it{DescribeObserved(observedUtc)} found no default trace to read.";
+        }
+
+        var cause = Is(CaptureSessionMissingStatus) ? $"{serverName} did not have the Extended Events session the {collectorName} collector reads"
+            : Is(ExtensionMissingStatus) && IsLibraryNotLoaded(errorMessage)
+                ? $"the library of the PostgreSQL extension the {collectorName} collector reads was not loaded on {serverName}"
+            : Is(ExtensionMissingStatus) && IsPerformanceInsightsOff(errorMessage)
+                ? $"Performance Insights, which the {collectorName} collector reads, was off on {serverName}"
+            : Is(ExtensionMissingStatus) && IsAutoExplainNotLoaded(errorMessage)
+                ? $"the auto_explain library, which the {collectorName} collector needs, was not loaded on {serverName}"
+            : Is(ExtensionMissingStatus) ? $"the PostgreSQL extension the {collectorName} collector reads was not installed on {serverName}"
+            : Is(DegradedStatus) ? $"the {collectorName} collector could not read its source on {serverName}"
+            : null;
+        if (cause is null)
+        {
+            return null;
+        }
+
+        var said = string.IsNullOrWhiteSpace(errorMessage) ? "" : $" The server said then: {errorMessage.Trim()}";
+        return $"In this range {cause}. The collector's newest run in the range{DescribeObserved(observedUtc)} recorded that.{said}";
+    }
 
     /// <summary>
     /// Closing sentence of the DEGRADED answer for MCP clients only (#6869). The reader variant and
@@ -162,7 +218,8 @@ public static class CollectorRuntimePrecondition
         string? status,
         string? errorMessage,
         DateTime? observedUtc,
-        bool forReader)
+        bool forReader,
+        bool isCloudSql)
     {
         if (string.IsNullOrWhiteSpace(status))
         {
@@ -197,6 +254,35 @@ public static class CollectorRuntimePrecondition
                    PreconditionEpilogue;
         }
 
+        if (string.Equals(status, ExtensionMissingStatus, StringComparison.OrdinalIgnoreCase) && IsLibraryNotLoaded(errorMessage))
+        {
+            return $"The {collectorName} collector is running against {serverName}, but the library of the PostgreSQL extension it reads " +
+                   $"is not loaded there: its last run{observed} was recorded as a named non-fatal skip, so nothing from " +
+                   $"{CapturePathOf(collectorName)} is being stored.{said} " +
+                   "Loading the library at server start is the remedy, which takes a restart. No grant will change this. " +
+                   PreconditionEpilogue;
+        }
+
+        if (string.Equals(status, ExtensionMissingStatus, StringComparison.OrdinalIgnoreCase) && IsPerformanceInsightsOff(errorMessage))
+        {
+            return $"The {collectorName} collector is running against {serverName}, but Performance Insights, which it reads, " +
+                   $"is off there: its last run{observed} was recorded as a named non-fatal skip, so nothing from " +
+                   $"{CapturePathOf(collectorName)} is being stored.{said} " +
+                   "Turning Performance Insights on for the instance is the remedy. Leaving it off is also a legitimate choice. " +
+                   PreconditionEpilogue;
+        }
+
+        if (string.Equals(status, ExtensionMissingStatus, StringComparison.OrdinalIgnoreCase) && IsAutoExplainNotLoaded(errorMessage))
+        {
+            return $"The {collectorName} collector is running against {serverName}, but the auto_explain library is not loaded there: " +
+                   $"its last run{observed} was recorded as a named non-fatal skip, so nothing from " +
+                   $"{CapturePathOf(collectorName)} is being stored.{said} " +
+                   "The remedy has two steps: add auto_explain to shared_preload_libraries, which takes a restart, and set auto_explain.log_min_duration " +
+                   "to a threshold in milliseconds, not to 0, which logs every statement. At its default of -1 no plan is logged. The library has no CREATE EXTENSION step, " +
+                   "and no grant will change this. " +
+                   PreconditionEpilogue;
+        }
+
         if (string.Equals(status, ExtensionMissingStatus, StringComparison.OrdinalIgnoreCase))
         {
             return $"The {collectorName} collector is running against {serverName} but the PostgreSQL " +
@@ -214,7 +300,7 @@ public static class CollectorRuntimePrecondition
             return $"The {collectorName} collector is running against {serverName} but cannot read its " +
                    $"source: its last run{observed} was recorded as a non-fatal skip rather than a failure, " +
                    $"so nothing from {CapturePathOf(collectorName)} is being stored.{said} " +
-                   MsdbGrantSentence(collectorName) +
+                   MsdbGrantSentence(collectorName, isCloudSql) +
                    (forReader ? "" : DegradedClientSentence + " ") +
                    PreconditionEpilogue;
         }
@@ -231,9 +317,16 @@ public static class CollectorRuntimePrecondition
         string collectorName,
         string? status,
         string? errorMessage,
-        DateTime? observedUtc)
+        DateTime? observedUtc,
+        bool isCloudSql = false,
+        bool pastRange = false)
     {
-        var message = BuildCollectionOutcome(serverName, collectorName, status, errorMessage, observedUtc, forReader: true);
+        if (pastRange)
+        {
+            return PastRangeOutcome(serverName, collectorName, status, errorMessage, observedUtc);
+        }
+
+        var message = BuildCollectionOutcome(serverName, collectorName, status, errorMessage, observedUtc, forReader: true, isCloudSql);
 
         return message is not null && message.EndsWith(PreconditionEpilogue, StringComparison.Ordinal)
             ? message[..^PreconditionEpilogue.Length].TrimEnd()
@@ -338,21 +431,39 @@ public static class CollectorRuntimePrecondition
             " ",
             collectorName.Split('_').Select(w => w.Length == 0 ? w : char.ToUpperInvariant(w[0]) + w[1..]));
 
+    /// <summary>The reason word of an <see cref="ExtensionMissingStatus"/> run, told apart by its stored text (#13734).</summary>
+    private static string ExtensionMissingReason(string? message) =>
+        IsLibraryNotLoaded(message) ? "extension_not_loaded"
+        : IsPerformanceInsightsOff(message) ? "performance_insights_off"
+        : IsAutoExplainNotLoaded(message) ? "auto_explain_not_loaded"
+        : "extension_missing";
+
     /// <summary>
     /// Structured fields the web page builds its sentence from, so it never parses the tool's message (#7410).
-    /// Null for any other status. Lite and Darling both call it.
+    /// Null for any other status. Lite and Darling both call it. <paramref name="message"/> is the answer that quotes the run's stored text.
     /// </summary>
-    public static object? StructuredReason(string collectorName, string? status)
+    /// <remarks><paramref name="pastRange"/> adds <c>past_range</c>, and the page then words the reason in the past (#13447).</remarks>
+    public static object? StructuredReason(string collectorName, string? status, string? message = null, bool pastRange = false)
     {
+        if (pastRange)
+        {
+            var reason = string.Equals(status, ExtensionMissingStatus, StringComparison.OrdinalIgnoreCase)
+                    ? ExtensionMissingReason(message)
+                : string.Equals(status, DegradedStatus, StringComparison.OrdinalIgnoreCase) ? "source_unreadable"
+                : string.Equals(status, CaptureSessionMissingStatus, StringComparison.OrdinalIgnoreCase) ? "capture_session_missing"
+                : null;
+            return reason is null ? null : new { reason, collector = collectorName, past_range = true };
+        }
+
         if (string.Equals(status, ExtensionMissingStatus, StringComparison.OrdinalIgnoreCase))
         {
             var required = CollectorCatalog.Find(collectorName)?.RequiredPgExtensions ?? Array.Empty<PgExtensionDependency>();
             return new
             {
-                reason = "extension_missing",
+                reason = ExtensionMissingReason(message),
                 collector = collectorName,
                 extensions = required.Select(r => r.ExtensionName).ToArray(),
-                restart_required = required.Any(r => r.InstallKind == PgExtensionInstallKind.SharedPreloadLibraries),
+                restart_required = IsAutoExplainNotLoaded(message) || required.Any(r => r.InstallKind == PgExtensionInstallKind.SharedPreloadLibraries),
             };
         }
 
@@ -381,6 +492,7 @@ public static class CollectorRuntimePrecondition
     /// <param name="observedUtc">When that run happened.</param>
     /// <param name="watched">The verdict on the range the read asked for (#12948), or null for a read with no range. One clean run is
     /// no all-clear for a range that was not watched to its ends.</param>
+    /// <param name="quoteRun">False for a past range that the run given here is outside of: its time is then left out (#13447).</param>
     public static string? HealthyEmptyMessage(
         string serverName,
         string collectorName,
@@ -388,13 +500,25 @@ public static class CollectorRuntimePrecondition
         string? status,
         string? errorMessage,
         DateTime? observedUtc,
-        WatchVerdict? watched = null)
+        WatchVerdict? watched = null,
+        bool quoteRun = true)
     {
         if (observedUtc is not DateTime at
             || !string.Equals(status, "SUCCESS", StringComparison.OrdinalIgnoreCase)
             || (!string.IsNullOrWhiteSpace(errorMessage) && !CollectorMeasurementNote.IsMeasurementsOnly(errorMessage)))
         {
             return null;
+        }
+
+        if (!quoteRun)
+        {
+            return watched is { IsAllClear: false }
+                ? string.Format(CultureInfo.InvariantCulture, "No {0} are stored for {1}. {2}", what, serverName, watched.Sentence)
+                : string.Format(
+                    CultureInfo.InvariantCulture,
+                    "No {0} are stored for {1}, and that is a true negative rather than missing data: the {2} collector watched this range. "
+                    + "get_collection_health shows the run history.",
+                    what, serverName, collectorName);
         }
 
         if (watched is { IsAllClear: false })
@@ -599,8 +723,26 @@ public static class CollectorRuntimePrecondition
     /// DESIRED READ_WRITE with ACTUAL READ_ONLY is a silent failure.
     /// </summary>
     /// <param name="ReadonlyReason">The engine's <c>readonly_reason</c> bitmap, or null when not read. Bit 8 is a secondary replica.</param>
+    /// <param name="CapturedUtc">When the state was captured. After <see cref="NewestCapture"/> only a state older than the answer's own time keeps it.</param>
     public readonly record struct QueryStoreDatabaseState(
-        string DatabaseName, string? ActualState, long? IntervalLengthMinutes = null, int? ReadonlyReason = null);
+        string DatabaseName, string? ActualState, long? IntervalLengthMinutes = null, int? ReadonlyReason = null, DateTime? CapturedUtc = null)
+    {
+        internal string NameAndAge => DatabaseName + DescribeObserved(CapturedUtc);
+    }
+
+    /// <summary>
+    /// How far before the server's newest capture a picked database's own newest capture may lie (#13645): three intervals of the collector, at
+    /// least two days. A database dropped before that has no state.
+    /// </summary>
+    public static int QueryStoreStateLookbackMinutes(int? intervalMinutes) => (int)Math.Min(Math.Max(3L * (intervalMinutes ?? 0), 2 * 1440), int.MaxValue);
+
+    /// <summary>The newest capture time of <paramref name="states"/>, and the states with their own time only where it is older (#13645).</summary>
+    public static (List<QueryStoreDatabaseState> States, DateTime? ObservedUtc) NewestCapture(IReadOnlyList<QueryStoreDatabaseState> states)
+    {
+        ArgumentNullException.ThrowIfNull(states);
+        var newest = states.Max(s => s.CapturedUtc);
+        return (states.Select(s => s.CapturedUtc < newest ? s : s with { CapturedUtc = null }).ToList(), newest);
+    }
 
     /// <summary>The Query Store statistics interval when no database reports one: the engine's default.</summary>
     public const int DefaultQueryStoreIntervalMinutes = 60;
@@ -693,7 +835,8 @@ public static class CollectorRuntimePrecondition
     public static string? QueryStoreDisabledMessage(
         string serverName,
         IReadOnlyList<QueryStoreDatabaseState> states,
-        DateTime? observedUtc)
+        DateTime? observedUtc,
+        bool pastRange = false)
     {
         if (states is null || states.Count == 0)
         {
@@ -706,6 +849,13 @@ public static class CollectorRuntimePrecondition
         }
 
         var observed = DescribeObserved(observedUtc);
+        if (pastRange)
+        {
+            /* #13447: the newest snapshot up to the range's end says nothing about the time before it, nor about today. */
+            return $"At the end of this range Query Store was not recording on {Describe(states.ToList())} of {serverName}: the newest stored state up to " +
+                   $"then{observed} was {string.Join(", ", states.Select(s => string.IsNullOrWhiteSpace(s.ActualState) ? "unknown" : s.ActualState).Distinct(StringComparer.OrdinalIgnoreCase))}.";
+        }
+
         var errored = states.Where(s => IsErrored(s.ActualState)).ToList();
         var readOnly = states.Where(s => IsReadOnly(s.ActualState)).ToList();
         var off = states.Where(s => !IsErrored(s.ActualState) && !IsReadOnly(s.ActualState)).ToList();
@@ -809,7 +959,7 @@ public static class CollectorRuntimePrecondition
     /// <summary>Database names alone, for a sentence about some of the databases a read covers: "A", "A and B", "A, B and C", or the first three and how many more.</summary>
     private static string Names(IReadOnlyList<QueryStoreDatabaseState> states)
     {
-        var names = states.Select(s => s.DatabaseName).ToList();
+        var names = states.Select(s => s.NameAndAge).ToList();
         return names.Count switch
         {
             1 => names[0],
@@ -886,7 +1036,7 @@ public static class CollectorRuntimePrecondition
         }
 
         var named = string.Join(", ", notWriting.Take(3).Select(s =>
-            $"{s.DatabaseName} ({(string.IsNullOrWhiteSpace(s.ActualState) ? "no state recorded" : s.ActualState!.Trim().ToUpperInvariant())})"));
+            $"{s.NameAndAge} ({(string.IsNullOrWhiteSpace(s.ActualState) ? "no state recorded" : s.ActualState!.Trim().ToUpperInvariant())})"));
         var more = notWriting.Count > 3 ? $" and {notWriting.Count - 3} more" : string.Empty;
 
         return $" Query Store is not READ_WRITE on {named}{more}{DescribeObserved(observedUtc)}, so it records nothing new there and " +
@@ -912,7 +1062,7 @@ public static class CollectorRuntimePrecondition
             return null;
         }
 
-        var named = string.Join(", ", errored.Take(3).Select(s => s.DatabaseName));
+        var named = string.Join(", ", errored.Take(3).Select(s => s.NameAndAge));
         var more = errored.Count > 3 ? $" and {errored.Count - 3} more" : string.Empty;
         var noun = errored.Count == 1 ? "database" : "databases";
         return $"These rows come from a Query Store in the ERROR state on the {noun} {named}{more}{DescribeObserved(observedUtc)}. " +
@@ -942,7 +1092,7 @@ public static class CollectorRuntimePrecondition
     /// </summary>
     private static string Describe(List<QueryStoreDatabaseState> states)
     {
-        var named = string.Join(", ", states.Take(3).Select(s => s.DatabaseName));
+        var named = string.Join(", ", states.Take(3).Select(s => s.NameAndAge));
         var noun = states.Count == 1 ? "database" : "databases";
 
         return states.Count <= 3
@@ -990,11 +1140,16 @@ public static class CollectorRuntimePrecondition
     /// The sentence naming the grants a refused msdb collector needs, else empty (#6932). Lists every object it
     /// reads, since a login missing one often misses the others.
     /// </summary>
-    internal static string MsdbGrantSentence(string collectorName)
+    internal static string MsdbGrantSentence(string collectorName, bool isCloudSql = false)
     {
         if (!MsdbGrantsByCollector.TryGetValue(collectorName, out var grants))
         {
             return string.Empty;
+        }
+
+        if (isCloudSql)
+        {
+            return "If that is a permission denial, it stays: Google Cloud SQL does not let the monitoring login be given more msdb rights. ";
         }
 
         var parts = new List<string>();

@@ -120,7 +120,15 @@ public static class ActualPlanExecutor
 
         var fullScript = sb.ToString();
 
-        return await run(connectionString, databaseName, fullScript, isAzureSqlDb, timeoutSeconds, cancellationToken);
+        try
+        {
+            return await run(connectionString, databaseName, fullScript, isAzureSqlDb, timeoutSeconds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && cancellationToken.IsCancellationRequested)
+        {
+            /* SqlCommand.Cancel ends a run with a SqlException, which the callers would show as a failure (#13989). */
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+        }
     }
 
     /// <summary>

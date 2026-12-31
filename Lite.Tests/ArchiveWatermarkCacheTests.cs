@@ -81,7 +81,8 @@ public sealed class ArchiveWatermarkCacheTests : IDisposable
         var archivePath = Path.Combine(_tempDir, "archive");
         Directory.CreateDirectory(archivePath);
         using var initializer = new DuckDbInitializer(dbPath);
-        await initializer.InitializeFromTemplateAsync();
+        /* The real start, not the template: only it builds the archive views, and a delete rebuilds a view it does not know (#13367). */
+        await initializer.InitializeAsync();
 
         using (var connection = new DuckDBConnection($"Data Source={dbPath}"))
         {

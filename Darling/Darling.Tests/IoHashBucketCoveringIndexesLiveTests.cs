@@ -157,7 +157,7 @@ public sealed class IoHashBucketCoveringIndexesLiveTests
     private static async Task WithStoreAsync(bool seed, Func<NpgsqlConnection, string, string, string, CancellationToken, Task> body)
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         await c.OpenAsync(ct);
         var bodySucceeded = false;
@@ -166,10 +166,10 @@ public sealed class IoHashBucketCoveringIndexesLiveTests
             await PgMigrations.MigrateAsync(c, ct);
             Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The V353 tests index continuous aggregates, which need TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
-            await DarlingMcpTestData.ExecAsync(c, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(c, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(c, null, ct);
             await TimescaleSupport.EnsureAggregateCompressionAsync(c, null, ct);
-            await DarlingMcpTestData.ExecAsync(c, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+            await ScratchPostgres.StopSchedulerAsync(c, ct);
             var hourly = await MaterializationAsync(c, TimescaleSupport.QueryStatsIoHourlyView, ct);
             var daily = await MaterializationAsync(c, TimescaleSupport.QueryStatsIoDailyView, ct);
             if (seed)
@@ -237,7 +237,10 @@ CROSS JOIN (VALUES
             [TimescaleSupport.QueryStatsIoHourlyView] = HourlyCeiling,
             [TimescaleSupport.QueryStatsIoDailyView] = DailyCeiling,
         };
-        return new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All, ceilings);
+        return new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All, ceilings)
+        {
+            IoDailyUnsettled = new Dictionary<string, IReadOnlyList<(DateTime From, DateTime To)>>(StringComparer.Ordinal) { [TimescaleSupport.QueryStatsIoDailyView] = [] },
+        };
     }
 
     private static async Task<List<string>> RankAsync(NpgsqlDataSource postgres, RollupCoverage coverage, CancellationToken ct) =>

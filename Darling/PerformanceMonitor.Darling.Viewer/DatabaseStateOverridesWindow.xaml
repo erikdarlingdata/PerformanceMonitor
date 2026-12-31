@@ -19,16 +19,16 @@
 
         <TextBlock Grid.Row="0" FontWeight="Bold" FontSize="14"
                    Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,8"
-                   Text="Database State Alert: Expected State per Database"/>
+                   Text="Expected state per database"/>
 
         <TextBlock Grid.Row="1" TextWrapping="Wrap" FontSize="11"
                    Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,12"
-                   Text="Each database's expected state is captured automatically the first time it is seen. The alert fires when the current state differs from the expected state. Change a database's expected state to stop false alarms (e.g. a log-shipping secondary is expected to be RESTORING), or set it to (ignore) to never alert on it."/>
+                   Text="The alert fires when a database leaves its expected state. Set (ignore) to never alert." ToolTip="The expected state is recorded the first time a database is seen. Change it to stop false alarms, for example a log-shipping secondary is expected to be RESTORING."/>
 
         <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,10">
             <TextBlock Text="Server:" VerticalAlignment="Center" Margin="0,0,8,0"
                        Foreground="{DynamicResource ForegroundBrush}"/>
-            <ComboBox x:Name="ServerCombo" Width="320" VerticalAlignment="Center"
+            <ComboBox x:Name="ServerCombo" Width="320" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" VerticalAlignment="Center"
                       DisplayMemberPath="DisplayName" SelectionChanged="ServerCombo_SelectionChanged"/>
             <Button x:Name="RefreshButton" Content="Refresh" Margin="10,0,0,0" Padding="10,3" Click="RefreshButton_Click"/>
         </StackPanel>
@@ -42,7 +42,21 @@
                     <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" IsReadOnly="True" Width="2*"/>
                     <DataGridTextColumn Header="Last Known State" Binding="{Binding CurrentState}" IsReadOnly="True" Width="1.4*"/>
                     <DataGridComboBoxColumn x:Name="ExpectedColumn" Header="Expected State"
-                                            SelectedItemBinding="{Binding ExpectedState}" Width="1.6*"/>
+                                            SelectedItemBinding="{Binding ExpectedState}" Width="1.6*">
+                        <!-- Each row has its own list: only a database with no expected state offers "not set". -->
+                        <DataGridComboBoxColumn.ElementStyle>
+                            <Style TargetType="ComboBox">
+                                <Setter Property="IsSynchronizedWithCurrentItem" Value="False"/>
+                                <Setter Property="ItemsSource" Value="{Binding Choices}"/>
+                            </Style>
+                        </DataGridComboBoxColumn.ElementStyle>
+                        <DataGridComboBoxColumn.EditingElementStyle>
+                            <Style TargetType="ComboBox">
+                                <Setter Property="IsSynchronizedWithCurrentItem" Value="False"/>
+                                <Setter Property="ItemsSource" Value="{Binding Choices}"/>
+                            </Style>
+                        </DataGridComboBoxColumn.EditingElementStyle>
+                    </DataGridComboBoxColumn>
                     <DataGridTextColumn Header="Source" Binding="{Binding SourceLabel}" IsReadOnly="True" Width="1*"/>
                 </DataGrid.Columns>
             </DataGrid>

@@ -6,9 +6,9 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-/* Stored plan viewer (#4843): a "Plan" action on a grid row. It reads the row's stored showplan XML and shows it,
-   indented, in a panel under the button, with Copy and Download .sqlplan. The XML is only ever drawn as text
-   (textContent of a <pre>), never as markup.
+/* Stored plan viewer (#4843): a "Plan" action on a grid row. It reads the row's stored showplan XML and shows it in a
+   panel under the button, drawn (sql-plan-tree.js, #12805) or as indented XML, with Copy and Download .sqlplan. The XML
+   is only ever drawn as text (textContent of a <pre>), never as markup.
 
    A row names its plan with a SOURCE (#5228): { kind, ...the row's own key }. SOURCES says, per kind, which read
    answers it and how the key travels. The plan is fetched when the button is clicked and never carried in the
@@ -23,8 +23,10 @@ import { el, readTool } from "../util.js";
 import { copyText, downloadText } from "../grid-tools.js";
 import { dockPanelUnderRow, undockPanel } from "../plan-row.js";
 import { isWithheldMarker, WITHHELD_PLAN_WORDS } from "../mute-context.js";
+import { sqlPlanTreeView } from "./sql-plan-tree.js";
 
 const NO_PLAN = "No stored plan was found for this query.";
+const TRUNCATED_DRAWING_NOTE = "The drawing shows the whole plan. The XML is cut at 500 KB, so Download is turned off.";
 const TRUNCATED_NOTE =
   "The stored plan is larger than the 500 KB the read returns, so it is cut off here. A cut-off plan will not open " +
   "in a plan viewer, so Download is turned off; Copy still copies what is shown.";
@@ -34,13 +36,20 @@ const openPlans = new Map();
 /* key -> { phase: "loading" | "done", result: { kind: "script" | "none" | "error", ... } } for the Repro script under
    an open plan panel (#5233). Same module-scope reason as openPlans: the 60 s rebuild draws it open again. */
 const openRepros = new Map();
+/* Keys whose panel shows the XML (the rest show the drawing), and the statement picked in a drawing. Kept like openPlans. */
+const xmlViews = new Set();
+const pickedStatements = new Map();
 /* key -> Set of redraw functions, one per cell currently showing the key. */
 const views = new Map();
-/* The grid build a cell belongs to. Each plan column factory below runs once per grid build, so each call starts a new
-   generation, and a cell stamps its draw with the generation it registers under. `sweptGeneration` is the last one swept
-   (see dropOlderDetached). */
-let generation = 0;
-let sweptGeneration = 0;
+/* source kind -> how many grid builds it has had. Each plan column factory below starts one, and a cell stamps its draw with
+   its own kind's count, so a build of one grid never makes the waiting cells of another look old (#13120). */
+const builds = new Map();
+let sweepDue = false;
+function startBuild(kind) {
+  builds.set(kind, buildOf(kind) + 1);
+  sweepDue = true;
+}
+const buildOf = (kind) => builds.get(kind) || 0;
 
 /* The plan sources. `read` is the tool; `params(source)` is its query (empty values are dropped by the read call);
    `stem(source)` names a download. `query_hash` keeps its original panel key (server|database|hash) so a panel open
@@ -61,8 +70,10 @@ const SOURCES = {
       session_id: s.session_id,
       request_id: s.request_id == null ? 0 : s.request_id,
       live: s.live ? "true" : null,
+      /* #13661: a session id is unique only inside its database on Azure SQL Database. */
+      database_name: s.database_name || null,
     }),
-    key: (s) => [s.collection_time, s.session_id, s.request_id == null ? 0 : s.request_id, s.live ? "live" : "est"],
+    key: (s) => [s.collection_time, s.session_id, s.request_id == null ? 0 : s.request_id, s.live ? "live" : "est", s.database_name || ""],
     stem: (s) => "active-" + s.session_id + "-" + s.collection_time + (s.live ? "-live" : ""),
     /* The script is built from the row's stored text and its estimated plan; a live plan row sends no `live`. */
     repro: true,
@@ -71,6 +82,7 @@ const SOURCES = {
       collection_time: s.collection_time,
       session_id: s.session_id,
       request_id: s.request_id == null ? 0 : s.request_id,
+      database_name: s.database_name || null,
     }),
   },
   query_store: {
@@ -155,6 +167,8 @@ export function openPlanKeys() {
 export function resetPlanViewer() {
   openPlans.clear();
   openRepros.clear();
+  xmlViews.clear();
+  pickedStatements.clear();
   views.clear();
 }
 
@@ -232,29 +246,46 @@ export function downloadPlan(queryHash, xml) {
   setTimeout(() => URL.revokeObjectURL(url), REVOKE_AFTER_MS);
 }
 
+/* True for a cell off the page that is not coming back: it has been seen on the page, or a newer build of its grid replaces it.
+   A cell of the newest build waits off the page until its grid is swapped in, so it keeps its draw (#13120). */
+function thrownAway(draw) {
+  if (draw.host.isConnected !== false) {
+    draw.shown = true;
+    return false;
+  }
+  return draw.shown === true || draw.build < buildOf(draw.kind);
+}
+
 function redraw(key) {
   const set = views.get(key);
   if (!set) return;
   for (const draw of [...set]) {
-    if (draw.host && draw.host.isConnected === false) set.delete(draw);
+    if (thrownAway(draw)) set.delete(draw);
     else draw();
   }
   if (set.size === 0) views.delete(key);
 }
 
-/* Runs when the first cell of a generation registers: every draw of an OLDER generation whose cell has left the page goes,
-   under whatever key. redraw() prunes only the key it is called for, and a row nobody clicks (or one that has left the grid)
-   never reaches it, so without this each rebuild would leave a cell per row in the set for the life of the page (#5234).
-   The generation is what makes this safe: the cells of the build in progress are not on the page yet (the grid is attached
-   after its rows are drawn) and are never dropped here, and a cell of an older build that is still on the page stays too. */
+/* Runs when the first cell after a new build registers, over every key: redraw() prunes only the key it is called for, and a
+   row nobody clicks never reaches it, so each rebuild would leave a cell per row in the set (#5234). */
 const dropOlderDetached = () => {
   for (const [key, set] of views) {
     for (const draw of [...set]) {
-      if (draw.generation < generation && draw.host && draw.host.isConnected === false) set.delete(draw);
+      if (thrownAway(draw)) set.delete(draw);
     }
     if (set.size === 0) views.delete(key);
   }
 };
+
+/** Forgets the plan cells inside `box`, whose content is about to be replaced without a new build of their grid (#13126). */
+export function releasePlanCells(box) {
+  for (const [key, set] of views) {
+    for (const draw of [...set]) {
+      if (box.contains(draw.host)) set.delete(draw);
+    }
+    if (set.size === 0) views.delete(key);
+  }
+}
 
 /* What every plan read answers (the web route's wrapper around the DarlingMcpPlanTools reads): JSON { <the key it was
    read by>, plan_xml, truncated } for a stored plan (`truncated` is decided on the server), or a status envelope
@@ -267,7 +298,8 @@ export function classifyPlanRead(res) {
   if (res.kind === "data" && res.data && typeof res.data.plan_xml === "string") {
     /* #7548: a plan the statement filter withheld whole is stored as the marker, which is not a plan. The page says so in words. */
     if (isWithheldMarker(res.data.plan_xml)) return { kind: "none", message: WITHHELD_PLAN_WORDS };
-    return { kind: "plan", xml: res.data.plan_xml, truncated: res.data.truncated === true };
+    const tree = res.data.tree && Array.isArray(res.data.tree.statements) && res.data.tree.statements.length > 0 ? res.data.tree : null;
+    return { kind: "plan", xml: res.data.plan_xml, truncated: res.data.truncated === true, tree };
   }
   if (res.kind === "error") return { kind: "error", message: text || "The plan could not be read." };
   if (res.kind === "empty") return { kind: "none", message: text || NO_PLAN };
@@ -349,7 +381,7 @@ async function load(key, server, source) {
   const spec = SOURCES[source.kind];
   let res;
   try {
-    res = await readTool(spec.read, { server, ...spec.params(source) });
+    res = await readTool(spec.read, { server, ...spec.params(source), view: "tree" });
   } catch (e) {
     res = { kind: "error", message: e && e.message ? e.message : String(e) };
   }
@@ -366,6 +398,8 @@ export function openPlanSource(server, source) {
   if (openPlans.has(key)) {
     openPlans.delete(key);
     openRepros.delete(key);
+    xmlViews.delete(key);
+    pickedStatements.delete(key);
     redraw(key);
     return;
   }
@@ -428,14 +462,33 @@ function panelFor(key, stem, server, source) {
       }
     });
   }
-  const tools = [copy, download];
+  const tools = [];
+  const showXml = !r.tree || xmlViews.has(key);
+  if (r.tree) {
+    for (const [name, xml] of [["Plan", false], ["XML", true]]) {
+      const button = el("button", { type: "button", class: "btn grid-tool", text: name, "aria-pressed": showXml === xml ? "true" : "false" });
+      button.addEventListener("click", () => {
+        if (xml) xmlViews.add(key);
+        else xmlViews.delete(key);
+        redraw(key);
+      });
+      tools.push(button);
+    }
+  }
+  tools.push(copy, download);
   if (SOURCES[source.kind].repro) tools.push(reproButton(key, server, source));
   tools.push(status);
   return el("div", { class: "plan-panel" }, [
     el("div", { class: "grid-tools" }, tools),
     openRepros.has(key) ? reproPanel(key, stem) : null,
-    r.truncated ? el("div", { class: "strip notice", text: TRUNCATED_NOTE }) : null,
-    el("pre", { class: "code plan-xml", text: pretty }),
+    r.truncated ? el("div", { class: "strip notice", text: showXml ? TRUNCATED_NOTE : TRUNCATED_DRAWING_NOTE }) : null,
+    r.tree ? null : el("div", { class: "muted plan-fallback", text: "This plan could not be drawn, so the XML is shown." }),
+    showXml
+      ? el("pre", { class: "code plan-xml", text: pretty })
+      : sqlPlanTreeView(r.tree, pickedStatements.get(key), (i) => {
+          pickedStatements.set(key, i);
+          redraw(key);
+        }),
   ]);
 }
 
@@ -466,9 +519,10 @@ export function planSourceCell(server, source, label, title) {
     else undockPanel(host);
   };
   draw.host = host;
-  draw.generation = generation;
-  if (sweptGeneration !== generation) {
-    sweptGeneration = generation;
+  draw.kind = source.kind;
+  draw.build = buildOf(source.kind);
+  if (sweepDue) {
+    sweepDue = false;
     dropOlderDetached();
   }
   if (!views.has(key)) views.set(key, new Set());
@@ -483,7 +537,8 @@ export function planSourceCell(server, source, label, title) {
  */
 export function storedPlanCell(server, row) {
   const hash = row && row.query_hash;
-  if (hash == null || hash === "") return planSourceCell(server, null);
+  /* #13865: a zero hash is several statements, so there is no one plan to show. */
+  if (hash == null || hash === "" || /^(0x)?0+$/i.test(hash)) return planSourceCell(server, null);
   return planSourceCell(server, { kind: "query_hash", query_hash: hash, database_name: row.database_name || null }, "Plan", "Show the stored plan for this query");
 }
 
@@ -495,12 +550,13 @@ export function storedPlanCell(server, row) {
 /** Active Queries: an "Estimated plan" and a "Live plan" column, each gated on the row's own presence flag (the flags
  *  arrive only when true, so a row without one gets a dash). */
 export function activePlanColumns(server) {
-  generation += 1;
+  startBuild("active_snapshot");
   const source = (row, live) => ({
     kind: "active_snapshot",
     collection_time: row.collection_time,
     session_id: row.session_id,
     request_id: row.request_id == null ? 0 : row.request_id,
+    database_name: row.database_name || null,
     live,
   });
   return [
@@ -532,7 +588,7 @@ export function activePlanColumns(server) {
 /** Query Store: a plan button keyed by database, query and plan. Keyed on query_id, which every row has, so the
  *  column always shows; a query with no stored plan answers "No stored plan" in the panel. */
 export function queryStorePlanColumn(server) {
-  generation += 1;
+  startBuild("query_store");
   return {
     key: "query_id",
     label: "Plan",
@@ -554,7 +610,7 @@ export function queryStorePlanColumn(server) {
 
 /** Top Procedures: a plan button keyed by sql_handle. Hidden when no row has one (the hourly tier carries none). */
 export function procedurePlanColumn(server) {
-  generation += 1;
+  startBuild("procedure");
   return {
     key: "sql_handle",
     label: "Plan",
@@ -574,6 +630,7 @@ export function procedurePlanColumn(server) {
  *  session ids the read keys on; without them there is nothing to read by, so it is a dash too. The row's database_name
  *  goes along when it has one, so a server that collects several databases reads each row's own. */
 export function blockingPlanColumns(server) {
+  startBuild("blocking");
   const source = (row, side) => ({
     kind: "blocking",
     event_time: row.event_time,
@@ -615,6 +672,7 @@ export function blockingPlanColumns(server) {
  *  flags). The read keys on the row's collection and deadlock times, with the victim's process id and the database_name
  *  when the row has them; a row missing either time is a dash. */
 export function deadlockPlanColumn(server) {
+  startBuild("deadlock_victim");
   return {
     key: "has_victim_plan",
     label: "Victim plan",
@@ -643,7 +701,7 @@ export function deadlockPlanColumn(server) {
 
 /** The grid column every plan-capable grid adds: hidden when no row carries a query_hash. */
 export function planColumn(server) {
-  generation += 1;
+  startBuild("query_hash");
   return {
     key: "query_hash",
     label: "Plan",

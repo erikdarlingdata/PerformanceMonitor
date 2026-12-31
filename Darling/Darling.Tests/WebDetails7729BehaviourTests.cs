@@ -24,7 +24,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebDetails7729BehaviourTests
 {
-    private static JsonElement Run()
+    private static readonly Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-details-7729-harness.mjs"));
@@ -59,11 +63,51 @@ public sealed class WebDetails7729BehaviourTests
 
     private static string[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString() ?? "").ToArray();
 
+    /// <summary>#13879: a report whose XML the statement filter withheld has nothing to save.</summary>
+    [Fact]
+    public void SaveXml_IsOffForAWithheldReport_AlsoAfterItsLoad()
+    {
+        var disabled = Run().GetProperty("saveXmlDisabled");
+        Assert.True(disabled.GetProperty("withheld").GetBoolean());
+        Assert.True(disabled.GetProperty("withheldAfterLoad").GetBoolean());
+        Assert.False(disabled.GetProperty("plain").GetBoolean());
+        Assert.False(disabled.GetProperty("plainAfterLoad").GetBoolean());
+        Assert.True(disabled.GetProperty("withheldAfterLoadXml").GetBoolean());
+        Assert.False(disabled.GetProperty("plainAfterLoadXml").GetBoolean());
+    }
+
     [Fact]
     public void AWholeNumber_PrintsWithoutADecimal_AndAFractionKeepsItsPlace()
     {
         var r = Run();
         Assert.Equal(new[] { "1", "309", "2,485", "1.5", "309", "0", "—", "12.3" }, Strings(r.GetProperty("num1")));
+    }
+
+    /// <summary>#13324: the average reads columns print a fraction of a read as the desktop's AverageReadsConverter does.</summary>
+    [Fact]
+    public void AnAverageOfAFractionOfARead_PrintsItsDecimals_InEveryColumn()
+    {
+        var r = Run();
+        Assert.Equal(new[] { "0.04", "0", "3.46", "13", "—", "0.063", "2,485" }, Strings(r.GetProperty("averageReads")));
+        Assert.Equal(new[] { "0.0", "0.2", "5.0" }, Strings(r.GetProperty("averageReadsTicks")));
+        Assert.Equal(new[] { "<0.1", "0", "0.1", "4.2", "—" }, Strings(r.GetProperty("averageCounts")));
+        Assert.Equal(
+            new[]
+            {
+                "cpu_ms <0.01", "elapsed_ms <0.01", "avg_cpu_ms 0.001", "avg_elapsed_ms 0.001", "avg_reads 0.001", "avg_rows <0.1", "avg_writes <0.1",
+                "avg_physical_reads 0.001",
+            },
+            Strings(r.GetProperty("smallHistory"))); // #13856
+        Assert.Equal(
+            new[]
+            {
+                "topQueries.avg_reads 0.04", "topProcedures.avg_reads 0.04", "applications.avg_reads 0.04", "applications.avg_logical_reads 0.04",
+                "expensive.avg_reads_per_exec 0.04", "queryHistory.avg_reads 0.04", "queryHistory.avg_physical_reads 0.04",
+            },
+            Strings(r.GetProperty("averageReadsColumns")));
+        Assert.Equal(
+            new[] { "avg_logical_reads avgreads", "avg_physical_reads avgreads", "avg_reads avgreads", "avg_read_latency_ms ms", "total_logical_reads int" },
+            Strings(r.GetProperty("averageReadsDerived")));
     }
 
     [Fact]

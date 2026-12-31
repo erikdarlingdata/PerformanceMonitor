@@ -391,14 +391,15 @@ public sealed partial class DarlingWorker : BackgroundService
 
         /* #3745: directly after the window converge, because both are alter_job passes over the same policy
            jobs and this one reaches the tier that one deliberately passes over (daily). It only writes the
-           buckets_per_batch key — no initial_start, so the daily tier keeps its finish-to-start scheduling —
+           buckets_per_batch key — no initial_start, so each daily keeps the schedule it has —
            and it selects only policies whose stored value differs, so a converged store issues no DDL. */
         new("aggregate batching converge", StoreObjectConvergenceStage.Timescale, StoreObjectChangeSignal.Delta,
             (connection, logger, ct) => TimescaleSupport.ConvergeContinuousAggregateBatchingAsync(connection, logger, ct)),
 
         /* #6070: a daily whose parent is another daily keeps a window one bucket wider than the 4-day one, so the
            day its parent writes after it ran is still in its window the next run. config only (start_offset),
-           no schedule, so the daily tier keeps finish-to-start. Before the ensure for the same 22023 reason as
+           so those dailies keep finish-to-start. The two io dailies also get their one-hour end offset and fixed
+           UTC start here (#13613). Before the ensure for the same 22023 reason as
            the window converge above. */
         new("daily child window converge", StoreObjectConvergenceStage.Timescale, StoreObjectChangeSignal.Delta,
             (connection, logger, ct) => TimescaleSupport.ConvergeDailyChildRefreshWindowAsync(connection, logger, ct)),
@@ -642,6 +643,11 @@ public sealed partial class DarlingWorker : BackgroundService
        composed panel that joins module names read an overlay of procedure_stats rows 10 to 70 minutes wide (the overlay starts a slack behind the
        watermark). Every 15 minutes it is 10 to 25. Each refresh re-reads its 10-minute slack, so the store reads about 1.4 times the rows an hour. */
     private static readonly TimeSpan s_moduleMapRecentInterval = TimeSpan.FromMinutes(15);
+
+    /* #13613: the stored top query lists' own timer. A tick with no list due is one cheap check. A tick that found lists due and built none
+       waits the retry interval, so a build that keeps failing does not run back to back. */
+    internal static readonly TimeSpan QueryStatsTopListsInterval = TimeSpan.FromMinutes(1);
+    internal static readonly TimeSpan QueryStatsTopListsRetryInterval = TimeSpan.FromMinutes(2);
 
     /* #10580: how often the launch loop looks for the Query Store corrected daily copy's long batch. The step reads one marker row and returns
        when no long day is owed or it already ran that day today, so ten minutes costs one small read, and a step that found the copy's lock held
@@ -1146,7 +1152,8 @@ public sealed partial class DarlingWorker : BackgroundService
         public int ReportCount { get; set; }
     }
 
-    /* MinValue = the first sweep after startup runs the retention purge, then daily. */
+    /* MinValue = the first sweep after startup launches the retention pass, which purges only when the store holds no
+       finished purge from the last 24 hours (RestorePurgeTimesAsync), then daily. */
     private DateTime _nextPurgeUtc = DateTime.MinValue;
 
     /// <summary>The once-per-24-hours rule for the <c>collect.query_store_text</c> prune, shared by the scheduled passes (a pass the wall budget stopped brings the next one forward to within the hour).</summary>
@@ -1321,6 +1328,12 @@ public sealed partial class DarlingWorker : BackgroundService
     /* #9960: the in-flight recent module-map refresh tick and its next due time, same contract as the compose rollup's two above. */
     private Task? _moduleMapRecentTick;
 
+    /* #13613: the in-flight tick of the stored top query lists, when the next one is due and whether it also looks for missing older days. The
+       tick writes the last two as it ends, and the launch loop reads them only while no tick is in flight. */
+    private Task? _queryStatsTopListsTick;
+    private DateTime _nextQueryStatsTopListsUtc = DateTime.MinValue;
+    private bool _queryStatsTopListsFull = true;
+
     /* #10442: the procedure plan locator's catch-up and the signal it waits on. The sweep loop's first pass, which runs after the collectors
        start, raises the signal and launches the first run; the hourly pass launches it again while this process is not caught up and no run
        is in flight. The task and the drained flag change only under the gate, so a launch either lands before the shutdown drain takes the
@@ -1350,6 +1363,7 @@ public sealed partial class DarlingWorker : BackgroundService
     internal Task? StoreMetricsTickForTests => _storeMetricsTick;
     internal Task? ComposeStampTickForTests => _composeStampTick;
     internal Task? ModuleMapRecentTickForTests => _moduleMapRecentTick;
+    internal Task? QueryStatsTopListsTickForTests => _queryStatsTopListsTick;
     internal Task? ProcedurePlanLocatorCatchUpForTests => _procedurePlanLocatorCatchUp;
     private DateTime _nextModuleMapRecentUtc = DateTime.MinValue;
     private DateTime _nextComposeStampUtc = DateTime.MinValue;
@@ -1537,6 +1551,10 @@ public sealed partial class DarlingWorker : BackgroundService
        AlertEngine itself uses for its own SQL Server Long-Running Query check, not RollingCountAlertGate. */
     private readonly ConcurrentDictionary<string, DateTime> _lastPgLongRunningQueryAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _activePgLongRunningQueryAlert = new(StringComparer.Ordinal);
+    /* #13785: per server, the time of the newest reading the open alert counted. ResolvePgWhenRecheckedAsync clears only on a collector run after it. */
+    private readonly ConcurrentDictionary<string, DateTime> _newestPgLongRunningQueryReading = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTime> _newestPgBlockingReading = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTime> _newestPgDeadlockReading = new(StringComparer.Ordinal);
     /* #12274: the connection saturation and idle in transaction alerts. The cooldown stamp is per server|metric|subject|severity, and the standing set (server|metric|subject)
        is what a cleared notice is judged against. Both live in memory, as the Long-Running Query alert's active flag does. */
     private readonly ConcurrentDictionary<string, DateTime> _lastPgStandingAlert = new(StringComparer.Ordinal);
@@ -1785,6 +1803,7 @@ LIMIT 1";
 
     /* #5632 step 7: where the worker publishes its store owner data source for the force and unforce tools. Null in a test-built worker. */
     private readonly StoreOwnerSource? _ownerSource;
+    private readonly DarlingPersonalTokenSnapshot? _personalTokenSnapshot;
     /* #6066: the store's pseudonym key, read over the owner connection the first time a metadataOnly webhook token needs it. */
     private readonly PseudonymKeySource? _pseudonymKeys;
     /* #7041: where the running evaluator is published for send_daily_health_report_now. Null in a test-constructed worker. */
@@ -1845,11 +1864,12 @@ LIMIT 1";
        and at each hourly flush); its own reads never go through admission. */
     private readonly ReadAdmission? _readAdmission;
 
-    public DarlingWorker(ILogger<DarlingWorker> logger, ILoggerFactory loggerFactory, McpRuntimeState mcpState, WebRuntimeState webState, MonitoredServerRegistryState registryState, CollectorRuntimeState collectorState, WebTlsCertificateState webTlsCertState, BaselineCache baselineCache, ReadLatencyAccumulator readLatency, SlowReadLog? slowReads = null, McpTlsCertificateState? mcpTlsCertState = null, ReadAdmission? readAdmission = null, StoreOwnerSource? ownerSource = null, PseudonymKeySource? pseudonymKeys = null, DailyHealthReportHub? dailyReportHub = null, PerformanceMonitor.Darling.Service.Chat.SlackListenerRuntimeState? slackListenerState = null, PerformanceMonitor.Darling.Service.Mcp.PasswordKeyStartupFacts? passwordKeyFacts = null)
+    public DarlingWorker(ILogger<DarlingWorker> logger, ILoggerFactory loggerFactory, McpRuntimeState mcpState, WebRuntimeState webState, MonitoredServerRegistryState registryState, CollectorRuntimeState collectorState, WebTlsCertificateState webTlsCertState, BaselineCache baselineCache, ReadLatencyAccumulator readLatency, SlowReadLog? slowReads = null, McpTlsCertificateState? mcpTlsCertState = null, ReadAdmission? readAdmission = null, StoreOwnerSource? ownerSource = null, PseudonymKeySource? pseudonymKeys = null, DailyHealthReportHub? dailyReportHub = null, PerformanceMonitor.Darling.Service.Chat.SlackListenerRuntimeState? slackListenerState = null, PerformanceMonitor.Darling.Service.Mcp.PasswordKeyStartupFacts? passwordKeyFacts = null, IServiceProvider? services = null)
     {
         _passwordKeyFacts = passwordKeyFacts;
         _slackListenerState = slackListenerState;
         _ownerSource = ownerSource;
+        _personalTokenSnapshot = services?.GetService(typeof(DarlingPersonalTokenSnapshot)) as DarlingPersonalTokenSnapshot;
         _pseudonymKeys = pseudonymKeys;
         _dailyReportHub = dailyReportHub;
         _slowReads = slowReads;
@@ -2232,6 +2252,12 @@ LIMIT 1";
            sweep body and the connect path (both run on the pool thread, one at a time per server —
            INV-2), like the DateTime schedule fields above. */
         public bool? LongQueryTraceApplied { get; set; }
+
+        /// <summary>When the drop of a disabled collector's agent activity session is next due (#14086). MaxValue when it is settled.</summary>
+        public DateTime AgentActivityDropDueUtc { get; set; }
+
+        /// <summary>True once the log says that a drop reached an instance without the session (#14086). Later tries do not repeat it.</summary>
+        public bool AgentActivityOtherInstanceLogged { get; set; }
 
         /* #3754: what the last long-query reconcile could NOT do, carried from the reconcile (which runs
            before the collector sweep and outside any collector run) to the run record the collector sweep

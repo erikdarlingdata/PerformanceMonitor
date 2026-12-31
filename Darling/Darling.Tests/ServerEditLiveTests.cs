@@ -18,6 +18,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Service.Targets;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 using Edit = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpServerAdminTools;
@@ -119,10 +120,14 @@ public sealed partial class ServerEditLiveTests : IDisposable
         await ExecAsync(owner, DarlingManagedRoles.BuildEditMonitoredServerSeventeenWrapperSql("config"), ct);
         await ExecAsync(owner, DarlingManagedRoles.BuildEditMonitoredServerLegacyWrapperSql("config"), ct);
         await ExecAsync(owner, DarlingManagedRoles.BuildSetAzureResourceIdFunctionSql("config"), ct);
+        await ExecAsync(owner, DarlingManagedRoles.BuildSetPatroniUrlsFunctionSql("config"), ct);
+        await ExecAsync(owner, DarlingManagedRoles.BuildSetGoogleResourceNameFunctionSql("config"), ct);
         await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.edit_monitored_server({DarlingManagedRoles.EditMonitoredServerSignature}) TO {role}", ct);
         await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.edit_monitored_server({DarlingManagedRoles.EditMonitoredServerSeventeenSignature}) TO {role}", ct);
         await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.edit_monitored_server({DarlingManagedRoles.EditMonitoredServerLegacySignature}) TO {role}", ct);
         await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.set_monitored_server_azure_resource_id({DarlingManagedRoles.SetAzureResourceIdSignature}) TO {role}", ct);
+        await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.set_monitored_server_patroni_urls({DarlingManagedRoles.SetPatroniUrlsSignature}) TO {role}", ct);
+        await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.set_monitored_server_google_resource_name({DarlingManagedRoles.SetGoogleResourceNameSignature}) TO {role}", ct);
         await ExecAsync(owner, "INSERT INTO config_service (id) VALUES (1) ON CONFLICT DO NOTHING", ct);
         /* Npgsql blanks an error's DETAIL unless asked: the login a person opens with psql gets it, so the rig's login does too (#12315). */
         var mcp = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(ownerString) { Username = role, Password = RolePassword, IncludeErrorDetail = true }.ConnectionString);
@@ -139,6 +144,93 @@ public sealed partial class ServerEditLiveTests : IDisposable
                 await ExecAsync(rig.Owner, $"DROP OWNED BY {role}; DROP ROLE IF EXISTS {role};", CancellationToken.None);
             }
         });
+
+    [Fact]
+    public async Task AsTheMcpRole_PatroniAddresses_AreAddedKeptRemoved_AndARefusedWriteChangesNothing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await OpenAsync(ct);
+        var ok = false;
+        try
+        {
+            var added = Parse(await Edit.AddServersAsync(rig.Mcp,
+                "[{\"host\":\"patroni-node.example.test\",\"engine\":\"postgres\",\"auth\":\"SQL\",\"username\":\"pgmon\",\"password\":\"pw\",\"patroni_urls\":\" https://pg1:8008,https://pg2:8008 \"}]",
+                Reachable, ct, ring: TestKeyRings.Healthy, policy: DarlingMcpAddServersPolicy.Default));
+            Assert.True(added["added"]!.GetValue<int>() == 1, added.ToJsonString());
+            await ExecAsync(rig.Owner, "UPDATE config_monitored_servers SET pgbouncer_addresses = 'pgb.example.test:6432', pgbouncer_username = 'bouncer'", ct);
+
+            const string Read = "SELECT concat_ws('|', name, coalesce(patroni_urls, 'none'), monthly_cost_usd::int, pgbouncer_addresses, pgbouncer_username) FROM config_monitored_servers";
+            const string Kept = "|pgb.example.test:6432|bouncer";
+            async Task<string> EditAsync(string changes) =>
+                Parse(await Edit.EditServerByNameAsync(rig.Mcp, "patroni-node.example.test", changes, Reachable, TestKeyRings.Healthy, null, ct))["status"]!.GetValue<string>();
+
+            Assert.Equal("updated", await EditAsync("{\"monthly_cost_usd\":5}"));
+            Assert.Equal("patroni-node.example.test|https://pg1:8008, https://pg2:8008|5" + Kept, await ScalarAsync<string>(rig.Owner, Read, ct));
+
+            Assert.Equal("updated", await EditAsync("{\"patroni_urls\":\"https://pg3:8008\"}"));
+            Assert.Equal("patroni-node.example.test|https://pg3:8008|5" + Kept, await ScalarAsync<string>(rig.Owner, Read, ct));
+
+            Assert.Equal("updated", await EditAsync("{\"patroni_urls\":null}"));
+            Assert.Equal("patroni-node.example.test|none|5" + Kept, await ScalarAsync<string>(rig.Owner, Read, ct));
+
+            /* The app's rules match the store's, so the store's refusal is stood in by a function that answers it. */
+            await ExecAsync(rig.Owner, "CREATE OR REPLACE FUNCTION config.set_monitored_server_patroni_urls(p_server_id integer, p_patroni_urls text) "
+                + "RETURNS text LANGUAGE sql SECURITY DEFINER AS $$ SELECT 'invalid_value'::text $$", ct);
+            Assert.Equal("invalid", await EditAsync("{\"monthly_cost_usd\":9,\"patroni_urls\":\"https://pg4:8008\"}"));
+            Assert.Equal("patroni-node.example.test|none|5" + Kept, await ScalarAsync<string>(rig.Owner, Read, ct));
+            ok = true;
+        }
+        finally
+        {
+            await DropRoleAsync(rig, ok);
+        }
+    }
+
+    [Fact]
+    public async Task AsTheMcpRole_AGoogleResourceName_IsAddedChangedAndRemoved_AndTheOtherServicesNameIsRefused()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await OpenAsync(ct);
+        var saved = GoogleProjectAllowlist.Current;
+        var ok = false;
+        try
+        {
+            const string First = "projects/edit-live-proj/instances/orders-db";
+            const string Second = "projects/edit-live-proj/instances/orders-replica";
+            const string AlloyDb = "projects/edit-live-proj/locations/us-central1/clusters/orders/instances/orders-primary";
+            GoogleProjectAllowlist.Current = GoogleProjectAllowlist.From(["edit-live-proj"]);
+            var added = Parse(await Edit.AddServersAsync(rig.Mcp,
+                "[{\"host\":\"google-node.example.test\",\"engine\":\"postgres\",\"auth\":\"SQL\",\"username\":\"pgmon\",\"password\":\"pw\",\"google_resource_name\":\"" + First + "\"}]",
+                Reachable, ct, ring: TestKeyRings.Healthy, policy: DarlingMcpAddServersPolicy.Default));
+            Assert.True(added["added"]!.GetValue<int>() == 1, added.ToJsonString());
+
+            const string Read = "SELECT coalesce(google_resource_name, 'none') || '|' || monthly_cost_usd::int FROM config_monitored_servers";
+            async Task<string> EditAsync(string changes) =>
+                Parse(await Edit.EditServerByNameAsync(rig.Mcp, "google-node.example.test", changes, Reachable, TestKeyRings.Healthy, null, ct))["status"]!.GetValue<string>();
+
+            Assert.Equal(First + "|0", await ScalarAsync<string>(rig.Owner, Read, ct));
+            Assert.Equal("updated", await EditAsync("{\"google_resource_name\":\"" + Second + "\"}"));
+
+            /* The engine kind the service stored at connect says Cloud SQL, so an AlloyDB name is of the other service. */
+            await ExecAsync(rig.Owner, "INSERT INTO servers (server_id, server_name, engine_kind) SELECT server_id, name, 'cloudsql-postgres' FROM config_monitored_servers "
+                + "ON CONFLICT (server_id) DO UPDATE SET engine_kind = excluded.engine_kind", ct);
+            Assert.Equal("invalid", await EditAsync("{\"google_resource_name\":\"" + AlloyDb + "\"}"));
+
+            /* With no list left the stored name stays, and other fields still change. */
+            GoogleProjectAllowlist.Current = GoogleProjectAllowlist.Empty;
+            Assert.Equal("updated", await EditAsync("{\"monthly_cost_usd\":5}"));
+            Assert.Equal(Second + "|5", await ScalarAsync<string>(rig.Owner, Read, ct));
+
+            Assert.Equal("updated", await EditAsync("{\"google_resource_name\":null}"));
+            Assert.Equal("none|5", await ScalarAsync<string>(rig.Owner, Read, ct));
+            ok = true;
+        }
+        finally
+        {
+            GoogleProjectAllowlist.Current = saved;
+            await DropRoleAsync(rig, ok);
+        }
+    }
 
     private static async Task ExecAsync(NpgsqlDataSource source, string sql, CancellationToken ct)
     {
@@ -648,11 +740,11 @@ public sealed partial class ServerEditLiveTests : IDisposable
             Assert.Equal("arn:aws:iam::123456789012:role/a|tenant-1234",
                 await ScalarAsync<string>(rig.Owner, "SELECT concat_ws('|', aws_role_arn, aws_external_id) FROM config_monitored_servers WHERE server_id = 5192", ct));
 
-            /* Every other column is still updatable: the grant names each column of the table but the three AWS ones and the two hypothetical-index login ones (#6170, set on the service host). */
+            /* Every other column is still updatable: the grant names each column of the table but the three AWS ones, the two hypothetical-index login ones (#6170) and the PgBouncer ones (#12844), set on the service host. */
             await ExecAsync(rig.Mcp, "UPDATE config_monitored_servers SET name = 'alpha-92b', is_enabled = TRUE, excluded_databases = ARRAY['model'] WHERE server_id = 5192", ct);
             var columns = await ScalarAsync<string>(rig.Owner,
                 "SELECT string_agg(attname, ',' ORDER BY attname) FROM pg_attribute WHERE attrelid = 'config.config_monitored_servers'::regclass "
-                + "AND attnum > 0 AND NOT attisdropped AND attname NOT IN ('aws_role_arn', 'aws_external_id', 'aws_external_id_set', 'azure_resource_id', 'hypothetical_index_username', 'hypothetical_index_encrypted_password', 'query_store_replica')", ct);
+                + "AND attnum > 0 AND NOT attisdropped AND attname NOT IN ('aws_role_arn', 'aws_external_id', 'aws_external_id_set', 'azure_resource_id', 'patroni_urls', 'google_resource_name', 'hypothetical_index_username', 'hypothetical_index_encrypted_password', 'query_store_replica', 'pgbouncer_addresses', 'pgbouncer_username', 'pgbouncer_encrypted_password', 'pgbouncer_encrypt_mode')", ct);
             Assert.Equal(
                 string.Join(',', DarlingManagedRoles.McpMonitoredServerUpdateColumns.Split(',', StringSplitOptions.TrimEntries).Order(StringComparer.Ordinal)),
                 columns);

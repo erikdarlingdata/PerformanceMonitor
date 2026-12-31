@@ -50,6 +50,9 @@ public partial class AlertsHistoryTab : UserControl
     /* #4766: the clock of the open server tab for a server id, or null when that server has no tab open. */
     private Func<int, ServerClock?> _openTabClock = _ => null;
 
+    /// <summary>The configured servers' names and addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
+    internal Func<IReadOnlyDictionary<int, (string Name, string Address)>>? RegisteredServers { get; set; }
+
     public MuteRuleService? MuteRuleService { get; set; }
 
     /// <summary>
@@ -149,6 +152,7 @@ public partial class AlertsHistoryTab : UserControl
     /// rows the grid shows. Split out of the load so a test can drive it with rows (#5542 L6).</summary>
     internal int ShowAlerts(List<AlertHistoryRow> alerts)
     {
+        PopulateServerFilter(alerts); // first: it names the rows that the grid then sorts and filters
         _serversSeen.UnionWith(alerts.Select(a => a.ServerId));
         foreach (var row in alerts)
         {
@@ -173,6 +177,7 @@ public partial class AlertsHistoryTab : UserControl
         NoAlertsMessage.Visibility = displayCount == 0 ? Visibility.Visible : Visibility.Collapsed;
         DismissAllButton.IsEnabled = displayCount > 0 && !_dismissInFlight;
         AlertTimeHeaderText.Text = TimeColumnTitle.For("Time", ServerTimeHelper.CurrentDisplayMode, ListSpansServers); // D5: the column names its clock
+        NewestSampleHeaderText.Text = TimeColumnTitle.For("Newest Sample", ServerTimeHelper.CurrentDisplayMode, ListSpansServers);
         RangePicker.Refresh(); // the range label names the same clock
         DataGridHeaderFit.Apply(AlertsDataGrid); // #6136: the longer title widens its column
         /* D7: the cap applies to the READ (alerts.Count), not to what a column filter leaves on screen. */
@@ -214,7 +219,6 @@ public partial class AlertsHistoryTab : UserControl
             _lastRefreshed = DateTime.UtcNow;
             UpdateStaleDataIndicator();
 
-            PopulateServerFilter(alerts);
             ClearFailure(fromAction: false);
         }
         catch (Exception ex)
@@ -306,7 +310,7 @@ public partial class AlertsHistoryTab : UserControl
     }
 
     /// <summary>
-    /// Brings the Server filter combo up to date after a read (#7211). The list only grows
+    /// Brings the Server filter combo up to date after a read (#7211), and gives the rows the names it shows (#14148). The list only grows
     /// (<see cref="JobHistoryFilterChoices.MergeServers"/>, #5703), so a narrowed read never removes a choice.
     /// A pick that cannot be found falls back to "All Servers" rather than leaving the combo blank.
     /// </summary>
@@ -316,7 +320,7 @@ public partial class AlertsHistoryTab : UserControl
             .OfType<ComboBoxItem>()
             .Skip(1)
             .Where(i => int.TryParse(i.Tag?.ToString(), out _))
-            .Select(i => new JobHistoryFilterChoices.ServerChoice(int.Parse(i.Tag!.ToString()!), i.Content?.ToString() ?? string.Empty))
+            .Select(i => new JobHistoryFilterChoices.ServerChoice(int.Parse(i.Tag!.ToString()!), (i.DataContext ?? i.Content)?.ToString() ?? string.Empty))
             .ToList();
 
         var currentSelection = ServerFilterComboBox.SelectedIndex > 0
@@ -328,20 +332,32 @@ public partial class AlertsHistoryTab : UserControl
             [],
             alerts.Select(a => new JobHistoryFilterChoices.ServerChoice(a.ServerId, a.ServerName ?? string.Empty)));
 
+        /* The item keeps the plain name in DataContext, because the next read merges by it. */
+        var labels = JobHistoryFilterChoices.ServerLabels(servers, RegisteredServers?.Invoke());
+
+        /* A row whose own name is not the choice's name keeps its own. */
+        var labelOf = servers.Zip(labels).ToDictionary(p => p.First, p => p.Second);
+        foreach (var row in alerts)
+        {
+            if (labelOf.TryGetValue(new JobHistoryFilterChoices.ServerChoice(row.ServerId, row.ServerName), out var label)) row.ServerLabel = label;
+        }
+
         var newIds = servers.Select(s => s.ServerId.ToString()).ToList();
         var existingIds = offered.Select(o => o.ServerId.ToString()).ToList();
-        if (newIds.SequenceEqual(existingIds) && ServerFilterComboBox.SelectedIndex >= 0) return;
+        if (newIds.SequenceEqual(existingIds) && ServerFilterComboBox.SelectedIndex >= 0
+            && labels.SequenceEqual(ServerFilterComboBox.Items.OfType<ComboBoxItem>().Skip(1).Select(i => i.Content))) return;
 
         ServerFilterComboBox.SelectionChanged -= ServerFilterComboBox_SelectionChanged;
 
         while (ServerFilterComboBox.Items.Count > 1)
             ServerFilterComboBox.Items.RemoveAt(1);
 
-        foreach (var (serverId, serverName) in servers)
+        foreach (var ((serverId, serverName), label) in servers.Zip(labels))
         {
             ServerFilterComboBox.Items.Add(new ComboBoxItem
             {
-                Content = serverName,
+                Content = label,
+                DataContext = serverName,
                 Tag = serverId.ToString()
             });
         }
@@ -700,8 +716,12 @@ public partial class AlertsHistoryTab : UserControl
         }
 
         var owner = Window.GetWindow(this);
-        var detailWindow = new Windows.AlertDetailWindow(item, FullChainOpener?.Invoke(item), DetailWindowSizeStore, attached);
-        if (owner != null) detailWindow.Owner = owner;
+        if (owner.IsGone())
+        {
+            return;
+        }
+
+        var detailWindow = new Windows.AlertDetailWindow(item, FullChainOpener?.Invoke(item), DetailWindowSizeStore, attached) { Owner = owner };
         ShowDetailDialog(detailWindow, Dispatcher);
     }
 

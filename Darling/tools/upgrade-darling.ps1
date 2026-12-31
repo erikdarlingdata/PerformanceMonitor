@@ -186,7 +186,7 @@ $operatorGroupName = 'PerformanceMonitor Darling Operators'
 # before it refuses. Get-Service reporting Stopped means the SCM's own state machine reached that state,
 # not that every process the service spawned has finished unwinding - a postmaster or a child process can
 # still be a few seconds from actually exiting. A bound this generous is still bounded: it never turns into
-# an indefinite hang, and it is far short of the two minutes already spent waiting for the service itself.
+# an indefinite hang, and it is far short of the six minutes allowed for the service's own stop.
 $script:InstallTreeClearWaitSeconds = 120
 $script:InstallTreeClearPollSeconds = 2
 $manifestName = 'darling-install-manifest.txt'
@@ -3236,13 +3236,23 @@ function Get-DarlingInstallRootFromService([string]$name) {
     catch { return $null }
 }
 
+# Runs sc.exe with one command line, handed over verbatim, and returns its exit code. Process.Start keeps the handle of the process,
+# where the one from Start-Process -PassThru can have no exit code when sc.exe ends at once (#13690). Kept byte-identical in
+# install-darling.ps1 and upgrade-darling.ps1.
+function Invoke-ScLine([string]$argLine) {
+    $info = New-Object System.Diagnostics.ProcessStartInfo("$env:SystemRoot\System32\sc.exe", $argLine)
+    $info.UseShellExecute = $false
+    $process = [System.Diagnostics.Process]::Start($info)
+    try { $process.WaitForExit(); return $process.ExitCode } finally { $process.Dispose() }
+}
+
 # #6597: a service a released install-darling.ps1 registered carries its image path bare, which is how the MSI never
 # registered it, and the upgrade never touched the registration. When the registered path is exactly this install's
 # service exe and has no quotes, register it again in quotes. A quoted path, a path with arguments after it and a path
 # to some other folder are left alone. Call it with the service stopped. Returns $true when it re-registered.
 # sc.exe strips a plain pair of quotes as it parses its command line, so the value goes in as "\"path\"" (the outer
 # pair is stripped, the \" pair is kept). PowerShell 5.1 and 7.x turn a quoted native argument into a command line
-# differently, so the command line is handed over verbatim as ONE string through Start-Process (same as install-darling.ps1).
+# differently, so the command line is handed over verbatim as ONE string (same as install-darling.ps1).
 function Set-DarlingServiceQuotedPath([string]$name, [string]$exePath) {
     try {
         $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$name'" -ErrorAction Stop
@@ -3260,8 +3270,8 @@ function Set-DarlingServiceQuotedPath([string]$name, [string]$exePath) {
     if (-not $sameExe) { return $false }
 
     $argLine = "config `"$name`" binPath= `"\`"$exePath\`"`""
-    $p = Start-Process -FilePath "$env:SystemRoot\System32\sc.exe" -ArgumentList $argLine -Wait -PassThru -NoNewWindow
-    if ($p.ExitCode -ne 0) { Fail "sc config failed ($($p.ExitCode)) while registering the service path in quotes. The new build IS in place and the service is STOPPED: fix the cause and re-run this script." }
+    $scExit = Invoke-ScLine $argLine
+    if ($scExit -ne 0) { Fail "sc config failed ($scExit) while registering the service path in quotes. The new build IS in place and the service is STOPPED: fix the cause and re-run this script." }
     return $true
 }
 
@@ -3357,8 +3367,9 @@ function Stop-DarlingLeftoverStore([string]$RuntimeFolder, [string]$DataDirector
 }
 
 # #11703: SCM waits this long after SERVICE_CONTROL_PRESHUTDOWN for the service to report STOPPED, and the service stops the
-# managed store on it, ahead of the console shutdown event that makes a PostgreSQL 18 store PANIC. The value is 155000 ms: the
-# service's host shutdown timeout of 140 seconds (the worker's drains and flushes, up to 50, and the store's pg_ctl stop, up to 90;
+# managed store on it, ahead of the console shutdown event that makes a PostgreSQL 18 store PANIC. The value is 315000 ms: the
+# service's host shutdown timeout of 300 seconds (its web, MCP, metrics and Slack hosts, up to 40, the worker's drains and flushes,
+# up to 50, and the store's pg_ctl stop, up to 210;
 # DarlingWindowsServiceLifetime.ServiceShutdownTimeout) plus 15 for the process to exit. ChangeServiceConfig2 reaches SCM at once,
 # where a direct registry write is read only at the next boot, and sc.exe has no switch for it. A failure is a warning, not a stop.
 function Set-DarlingPreshutdownTimeout([string]$name, [int]$milliseconds) {
@@ -5053,9 +5064,9 @@ $previousManifest = Read-DarlingInstallManifest $manifestPath
 # between the two the service can legitimately have been stopped by someone else or crashed on its own.
 if ((Get-Service -Name $serviceName).Status -ne 'Stopped') {
     Note "Stopping '$serviceName'..."
-    Stop-Service -Name $serviceName -Force
-    try { (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromMinutes(2)) }
-    catch { Fail "'$serviceName' did not reach Stopped within two minutes. Nothing has been copied. Check what it is waiting on and re-run." }
+    Stop-Service -Name $serviceName -Force -NoWait
+    try { (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromMinutes(6)) }
+    catch { Fail "'$serviceName' did not reach Stopped within six minutes. Nothing has been copied. Check what it is waiting on and re-run." }
 }
 Good "Service is stopped."
 
@@ -5488,8 +5499,8 @@ if (Set-DarlingServiceQuotedPath $serviceName (Join-Path $InstallRoot $serviceEx
 # #11703: a service registered before this release has the default preshutdown time-out (10 seconds on Windows 10 1703 and
 # later), too short for the stop of the store that the service runs on SERVICE_CONTROL_PRESHUTDOWN. Same value and same call as
 # install-darling.ps1 (see Set-DarlingPreshutdownTimeout there).
-if (Set-DarlingPreshutdownTimeout $serviceName 155000) {
-    Good "Set the preshutdown time-out of '$serviceName' to 155000 ms."
+if (Set-DarlingPreshutdownTimeout $serviceName 315000) {
+    Good "Set the preshutdown time-out of '$serviceName' to 315000 ms."
 }
 
 # #12009: a service registered before this release has no recovery actions. Same call as install-darling.ps1. A service that has

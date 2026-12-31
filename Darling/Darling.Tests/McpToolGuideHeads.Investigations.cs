@@ -70,7 +70,7 @@ public sealed class McpToolGuideHeadsInvestigationsTests
         var list = McpToolGuideTests.Served("list_investigation_requests").Tail!;
         Assert.Contains("a lapsed lease reads open", list, StringComparison.Ordinal);
         Assert.Contains("the read writes nothing", list, StringComparison.Ordinal);
-        Assert.Contains("self_monitor", list, StringComparison.Ordinal);
+        Assert.Contains("self_monitor, security", list, StringComparison.Ordinal);
 
         var claim = McpToolGuideTests.Served("claim_investigation_request").Tail!;
         Assert.Contains("at most three claims", claim, StringComparison.Ordinal);

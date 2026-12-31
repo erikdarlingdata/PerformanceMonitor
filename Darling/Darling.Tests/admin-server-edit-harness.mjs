@@ -13,6 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { workerData } from "node:worker_threads";
 
 const [jsDir, scenarioArg] = process.argv.slice(-2);
 const [scenario, scenarioParam] = scenarioArg.split(":");
@@ -306,13 +307,17 @@ const readStdin = async () => {
   return s;
 };
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "admin-server-edit-"));
+/* run-scenarios.mjs --serve hands every scenario of this harness one shared copy of the js folder. Run alone, the harness makes its own. */
+const shared = workerData?.jsCopy;
+const scratch = shared ?? fs.mkdtempSync(path.join(os.tmpdir(), "admin-server-edit-"));
 let output = {};
 try {
   /* The whole js tree (js/, js/pages/ and every subdirectory) rather than a hand-kept list (#5279); any stand-in written
      below goes AFTER the copy so it still replaces the real file. */
-  fs.cpSync(jsDir, scratch, { recursive: true });
-  fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  if (!shared) {
+    fs.cpSync(jsDir, scratch, { recursive: true });
+    fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  }
   const page = await import(pathToFileURL(path.join(scratch, "pages", "admin.js")).href);
   const util = await import(pathToFileURL(path.join(scratch, "util.js")).href);
   const actionsPage = await import(pathToFileURL(path.join(scratch, "pages", "admin-server-actions.js")).href);
@@ -331,7 +336,7 @@ try {
   });
   const alpha = server(1, "Alpha");
   const bravo = server(2, "Bravo", {
-    engine: "postgres", version: "PostgreSQL 18", freshness: "AwaitingFirstCollection", status: "Disabled", auth: "SQL Server",
+    engine: "alloydb-postgres", engine_name: "Google AlloyDB for PostgreSQL", version: "PostgreSQL 18", freshness: "AwaitingFirstCollection", status: "Disabled", auth: "SQL Server",
     monthly_cost: "$0", monthly_cost_usd: 0, added: "2026-01-02T00:00:00.0000000", last_collected: null,
   });
 
@@ -492,10 +497,17 @@ try {
      n-th PATCH (1 first) with the body it was sent; it may also change what the list read answers next. `typed` types SECRET into
      the password box; `down` makes the transport fail; `again` presses Save a second time after the first answer. */
   const AZURE_ID = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.DBforPostgreSQL/flexibleServers/pg1";
+  const AZURE_SQL_ID = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Sql/servers/sql1";
   const SAVES = {
     nochange: { id: 1, edits: {}, answer: () => updated("Alpha") },
     /* #12299: the Azure resource id box on a PostgreSQL server's form. Typed text goes out, and a cleared box over a stored id sends null. */
     azuretyped: { id: 2, edits: { azure_resource_id: "  " + AZURE_ID + " " }, answer: () => updated("Bravo") },
+    azuresqltyped: { id: 1, edits: { azure_resource_id: " " + AZURE_SQL_ID + " " }, answer: () => updated("Alpha") },
+    azuresqlcleared: { id: 1, read: { azure_resource_id: AZURE_SQL_ID }, edits: { azure_resource_id: "" }, answer: () => updated("Alpha") },
+    googletyped: { id: 2, edits: { google_resource_name: "  projects/test-project/instances/pg1 " }, answer: () => updated("Bravo") },
+    googlesqltyped: { id: 1, edits: { google_resource_name: " projects/test-project/instances/sql1 " }, answer: () => updated("Alpha") },
+    googlesqlcleared: { id: 1, read: { google_resource_name: "projects/test-project/instances/sql1" }, edits: { google_resource_name: "" }, answer: () => updated("Alpha") },
+    googlecleared: { id: 2, read: { google_resource_name: "projects/test-project/instances/pg1" }, edits: { google_resource_name: "" }, answer: () => updated("Bravo") },
     azurecleared: { id: 2, read: { azure_resource_id: AZURE_ID }, edits: { azure_resource_id: "" }, answer: () => updated("Bravo") },
     connfail: { id: 3, edits: { host: "charlie-two" }, typed: true, answer: () => ({ status: 200, body: { status: "connection_failed", message: "Could not connect to charlie-two: login failed for user 'sa'." } }) },
     forbidden: { id: 1, edits: { display_name: "Alpha Two" }, answer: () => ({ status: 403, body: { error: "This account has read-only access." } }) },
@@ -736,8 +748,10 @@ try {
       await typeInto(pw, "SECRET-PW");
       const typed = pw.value;
       if (path === "cancel") await clickText(main, "Cancel");
-      else if (path === "another") await clickEdit(1);
-      else await mountPage("routes");
+      else if (path === "another") {
+        await clickEdit(1);
+        await clickText(main, "Leave without saving");
+      } else await mountPage("routes");
       await settle();
       const secret = (n) => n.value === "SECRET-PW" || n.textContent.includes("SECRET-PW") || Object.values(n.attrs).some((v) => String(v).includes("SECRET-PW"));
       const open = formSnapshot();
@@ -852,7 +866,8 @@ try {
        disabled Save and a click forced past it send no second PATCH; "429": the same, and the service then answers 429. "edit": Edit on
        another row (clicked, and forced past the disabled state) opens nothing; after the answer the notice shows the outcome and the
        next row's form saves. "tab" and "hash": the form is discarded mid-save (the Routes tab; another page) and the late answer
-       still sets the notice, which shows when the Servers tab is back, and the list is read again. */
+       still sets the notice, which shows when the Servers tab is back, and the list is read again. "hash" opens one more page after
+       the answer, before the way back. */
     midsave: async (how) => {
       seed();
       await mountPage("servers");
@@ -885,7 +900,8 @@ try {
       await settle(30);
       state.gate = null;
       const result = { during, mid, late: view() };
-      if (how === "tab") {
+      if (how === "hash") await leaveHash("#/alerts");
+      if (how === "tab" || how === "hash") {
         await mountPage("servers");
         result.back = view();
       }
@@ -1190,7 +1206,7 @@ try {
         gone: () => ({ status: 404, body: { error: "No investigation request has that id." } }),
       };
       state.responder = (method, url, sent) => {
-        if (method === "GET" && url === "/api/investigation-feedback") {
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-feedback") {
           return { status: 200, body: { hours_back: 168, can_record: !kind.startsWith("nostore"), requests_returned: 1, truncated: false,
             families: [{ family: "blocking", reported: 1, with_feedback: held.length, marked_wrong: 0, agent_false_positives: 0, false_positives: 0 }], requests: [report()] } };
         }
@@ -1199,7 +1215,7 @@ try {
       };
       await mountPage("feedback");
       const field = (name) => byAttr(main, "data-fb-field", name)[0] || null;
-      const reads = () => requests.filter((r) => r.method === "GET" && r.url === "/api/investigation-feedback").length;
+      const reads = () => requests.filter((r) => r.method === "GET" && r.url.split("?")[0] === "/api/investigation-feedback").length;
       const formsBefore = byAttr(main, "data-fb-form").length;
       const readsBefore = reads();
       const result = {
@@ -1239,14 +1255,14 @@ try {
         feedback: stored ? [{ verdict: "wrong", corrected_verdict: null, missed_step: null, comment: "never a real block", author: "web", recorded_at_utc: "2026-10-01T01:00:00Z" }] : [],
       });
       state.responder = (method, url) => {
-        if (method === "GET" && url === "/api/investigation-feedback") {
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-feedback") {
           return { status: 200, body: { hours_back: 168, can_record: true, requests_returned: 1, truncated: false,
             families: [{ family: "blocking", reported: 1, with_feedback: stored ? 1 : 0, marked_wrong: 0, agent_false_positives: 0, false_positives: 0 }], requests: [report()] } };
         }
         if (method === "PUT" && url === "/api/investigation-feedback/" + id) { stored = true; return { status: 200, body: { status: "recorded", request_id: id, author: "web" } }; }
         return { status: 404, body: { error: "no such request " + url } };
       };
-      const reads = () => requests.filter((r) => r.method === "GET" && r.url === "/api/investigation-feedback").length;
+      const reads = () => requests.filter((r) => r.method === "GET" && r.url.split("?")[0] === "/api/investigation-feedback").length;
       const lines = () => byAttr(main, "data-fb-line").map((n) => n.textContent);
       await mountPage("feedback");
       const field = (name) => byAttr(main, "data-fb-field", name)[0];
@@ -1282,7 +1298,7 @@ try {
       const line = (author, mine, verdict, comment) => ({ verdict, corrected_verdict: "false_positive", missed_step: "step of " + author, comment, author, mine, recorded_at_utc: "2026-10-01T01:00:00Z" });
       const held = [line("bob", false, "wrong", "bob says")].concat(kind === "own" ? [line("ann", true, "partly", "ann says")] : []);
       state.responder = (method, url) => {
-        if (method === "GET" && url === "/api/investigation-feedback") {
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-feedback") {
           return { status: 200, body: { hours_back: 168, can_record: true, requests_returned: 1, truncated: false, families: [], requests: [{
             request_id: id, server_name: "alpha", family: "blocking", first_metric: "Blocking", opened_at_utc: "2026-10-01T00:00:00Z",
             reported_at_utc: "2026-10-01T00:10:00Z", agent_id: "agent-a", report_verdict: "real", root_cause: "the nightly load blocks", summary: null, feedback: held }] } };
@@ -1303,13 +1319,13 @@ try {
         writes: requests.filter((r) => r.method === "PUT").length, status: byAttr(main, "data-fb-status").map(text) };
     },
     /* #12974: the Write a note form. "removed" and "unreadable": server 5 is picked, the poll redraws with a list that lacks it or cannot be
-       read, then Write note, then Fleet is picked and Write note again. "slow": the poll redraws while the write is out and the new button is
+       read, then Write note, then All servers is picked and Write note again. "slow": the poll redraws while the write is out and the new button is
        pressed. "notNumber": the days box holds text the browser gives as blank, the poll redraws, then Write note. "long": a note over the limit. */
     noteWrite: async (kind) => {
       state.canEdit = true;
       state.servers = [server(1, "Alpha"), server(5, "Echo")];
       state.responder = (method, url) => {
-        if (method === "GET" && url === "/api/investigation-notes/pending") return { status: 200, body: { notes_returned: 0, truncated: false, notes: [] } };
+        if (method === "GET" && url === "/api/investigation-notes/pending?all=true") return { status: 200, body: { notes_returned: 0, truncated: false, notes: [] } };
         if (method === "PUT" && url === "/api/investigation-notes") return { status: 200, body: { status: "approved", note_id: 9 } };
         return { status: 404, body: { error: "no such request " + url } };
       };
@@ -1394,12 +1410,12 @@ try {
         broken: () => ({ status: 500, body: { error: "The store did not answer." } }),
       };
       state.responder = (method, url) => {
-        if (method === "GET" && url === "/api/investigation-notes/pending") return { status: 200, body: { notes_returned: pending.length, truncated: false, notes: pending } };
+        if (method === "GET" && url === "/api/investigation-notes/pending?all=true") return { status: 200, body: { notes_returned: pending.length, truncated: false, notes: pending } };
         if (method === "PUT" && url === "/api/investigation-notes/7/approve") return answers[kind]();
         return { status: 404, body: { error: "no such request " + url } };
       };
       await mountPage("pending");
-      const listReads = () => requests.filter((r) => r.method === "GET" && r.url === "/api/investigation-notes/pending").length;
+      const listReads = () => requests.filter((r) => r.method === "GET" && r.url === "/api/investigation-notes/pending?all=true").length;
       const approveIds = () => byAttr(main, "data-note-id").filter((b) => b.textContent === "Approve").map((b) => b.attrs["data-note-id"]);
       const before = listReads();
       const rowsBefore = approveIds();
@@ -1474,13 +1490,38 @@ try {
     feedbackEmpty: async (hours) => {
       state.canEdit = false;
       state.responder = (method, url) => {
-        if (method === "GET" && url === "/api/investigation-feedback") {
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-feedback") {
           return { status: 200, body: { hours_back: Number(hours), can_record: false, requests_returned: 0, truncated: false, families: [], requests: [] } };
         }
         return { status: 404, body: { error: "no such request " + url } };
       };
       await mountPage("feedback");
       return { text: main.textContent };
+    },
+    /* #14157: servers 1 and 2 share a display name: the headings of the Feedback tab and the cases the Practice tab offers. */
+    feedbackSharedNames: async () => {
+      state.canEdit = true;
+      const on = (id, server_id, server_name) => ({ request_id: id, server_id, server_name, family: "Blocking", first_metric: "Blocking Detected",
+        opened_at_utc: "2026-10-14T10:00:00Z", reported_at_utc: "2026-10-14T10:12:00Z", agent_id: "agent:a", report_verdict: "real", root_cause: "a job",
+        summary: null, corrections: [], feedback: [{ verdict: "right", corrected_verdict: null, missed_step: null, comment: null, author: "dana", mine: false, recorded_at_utc: "2026-10-14T11:00:00Z" }] });
+      const requests = [on("r1", 1, "Sales Reporting"), on("r2", 2, "Sales Reporting"), on("r3", 3, "Billing")];
+      const servers = [
+        { server_id: 1, server_name: "sql-a.example.com", display_name: "Sales Reporting" },
+        { server_id: 2, server_name: "sql-b.example.com", display_name: "Sales Reporting" },
+        { server_id: 3, server_name: "sql-c.example.com", display_name: "Billing" },
+      ];
+      state.listReply = () => ({ status: 200, body: { server_count: 3, servers } });
+      state.responder = (method, url) => {
+        const path = url.split("?")[0];
+        if (method === "GET" && path === "/api/investigation-feedback") return { status: 200, body: { hours_back: 720, can_record: true, requests_returned: 3, truncated: false, families: [], requests } };
+        if (method === "GET" && path === "/api/investigation-practice-scores") return { status: 200, body: { hours_back: 720, agents: [] } };
+        return { status: 404, body: { error: "no such request " + url } };
+      };
+      await mountPage("feedback");
+      const headings = all(main, (n) => n.tag === "h4").map((n) => n.textContent);
+      await mountPage("practice");
+      const cases = all(byAttr(main, "data-practice-case")[0], (n) => n.tag === "option").map((n) => n.textContent);
+      return { headings, cases: cases.slice(1) };
     },
     /* #6265: a seat that can edit but holds no sign-in (a dashboard with no web token) sees the Pending Notes and Practice Scores lists,
        the sign-in sentence, and none of the write forms or the Approve and Reject buttons. */
@@ -1490,8 +1531,8 @@ try {
       const note = { note_id: 7, server_id: 1, server_name: "alpha", metric_name: "Blocking", family: "blocking", story_path_hash: "ABCDEF0123456789",
         note_text: "note 7", author: "agent:a", source_request_id: null, proposed_at_utc: "2026-10-01T00:00:00Z", expires_at_utc: "2026-12-30T00:00:00Z" };
       state.responder = (method, url) => {
-        if (method === "GET" && url === "/api/investigation-notes/pending") return { status: 200, body: { notes_returned: 1, truncated: false, notes: [note] } };
-        if (method === "GET" && url === "/api/investigation-practice-scores") return { status: 200, body: { hours_back: 720, agents: [] } };
+        if (method === "GET" && url === "/api/investigation-notes/pending?all=true") return { status: 200, body: { notes_returned: 1, truncated: false, notes: [note] } };
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-practice-scores") return { status: 200, body: { hours_back: 720, agents: [] } };
         return { status: 404, body: { error: "no such request " + url } };
       };
       await mountPage(tab);
@@ -1525,10 +1566,10 @@ try {
       await fire(byAttr(main, "data-action", "edit-route")[0], "click");
       await settle(30);
       const reportNoticeShown = field("reportNotice").value;
-      /* The hint under the notice box shows while the route has no agent level of its own and is gone (hidden and display none, because the
-         author .mute-label rule outranks [hidden]) once a level is chosen. The level goes back before Save so the write is unchanged. */
+      /* The hint under the notice box shows while the route has no agent level of its own and is hidden once a level is chosen.
+         The level goes back before Save so the write is unchanged. */
       const hintNode = all(main, (n) => n.tag === "span" && (n.textContent || "").startsWith(" Applies once the Agent level"))[0];
-      const hintState = () => ({ hidden: hintNode.hidden, display: hintNode.style.display || "", disabled: field("reportNotice").disabled });
+      const hintState = () => ({ hidden: hintNode.hidden, disabled: field("reportNotice").disabled });
       const noticeAtInherit = hintState();
       await typeInto(field("level"), "1");
       const noticeAtInvestigate = hintState();
@@ -1720,6 +1761,36 @@ try {
       }
       return { rowTexts, form: before !== null, before, labels, after, writes: requests.filter((r) => r.method === "PUT").map((r) => ({ url: r.url, body: r.body })) };
     },
+    /* #12805: editing a settings section in place. Edit, type one value, let the poll repaint, then Save twice: the first answer
+       refuses, the second saves. */
+    settingsEdit: async () => {
+      state.canEdit = true;
+      state.sessionReply = () => ({ status: 200, body: { can_edit: true, signed_in_admin: true, managed_store: false, admin_writes_off: false } });
+      const settings = { alerts_enabled: true, cpu: { enabled: true, threshold_percent: 80, mode: "sql" } };
+      let refuse = true;
+      state.responder = (method, url) => {
+        if (method === "GET" && url === "/api/read/get_alert_settings") return { status: 200, body: settings };
+        if (method === "GET" && url === "/api/service-flags") return { status: 200, body: { status: "ok", flags: { paused: false, max_concurrent_sweeps: 4 } } };
+        if (method === "PUT" && url === "/api/alert-settings") {
+          if (refuse) { refuse = false; return { status: 400, body: { error: "The service refused that." } }; }
+          return { status: 200, body: { status: "updated" } };
+        }
+        return { status: 404, body: { error: "no such request " + url } };
+      };
+      await mountPage("settings");
+      const box = () => byAttr(main, "data-setting", "cpu.threshold_percent")[0] || null;
+      const press = async (action) => { await fire(byAttr(main, "data-action", action)[0], "click"); await settle(30); };
+      await press("edit-settings");
+      await typeInto(box(), "90");
+      activeElement = null;
+      page.renderAdmin(main, "settings", { poll: true });
+      await settle(30);
+      const afterPoll = box().value;
+      await press("save-settings");
+      const refused = { box: box() && box().value, status: all(main, (n) => n.attrs && n.attrs["data-field"] === "settings-status").map(text) };
+      await press("save-settings");
+      return { afterPoll, refused, open: box() !== null, writes: requests.filter((r) => r.method === "PUT").map((r) => ({ url: r.url, body: r.body })) };
+    },
     /* #7951: the 60 s poll's render (renderAdmin with { poll: true }) on an Admin tab that holds a form, for a signed-in admin.
        "focus": the Routes tab, the Match box focused, then the poll's render; returns whether that same box is still on the page and still
        focused. "draft": Alert Settings, text typed into the report Title, the poll's render with the focus still in the box, then "200"
@@ -1855,8 +1926,8 @@ try {
       };
       state.responder = (method, url) => {
         if (method === "GET" && url === "/api/read/get_alert_settings") return { status: 200, body: settings };
-        if (method === "GET" && url === "/api/investigation-notes/pending") return { status: 200, body: { notes_returned: 1, truncated: false, notes: [note] } };
-        if (method === "GET" && url === "/api/investigation-practice-scores") return { status: 200, body: { hours_back: 720, agents: [] } };
+        if (method === "GET" && url === "/api/investigation-notes/pending?all=true") return { status: 200, body: { notes_returned: 1, truncated: false, notes: [note] } };
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-practice-scores") return { status: 200, body: { hours_back: 720, agents: [] } };
         return { status: 404, body: { error: "no such request " + url } };
       };
       await mountPage(tab);
@@ -2053,8 +2124,13 @@ try {
     },
     /* #7949: what the scope pickers (routes, profiles and the People grant box all read it) are built from. */
     scopes: async (param) => {
-      scopeSetup(param, () => null);
-      return await page.readScopes();
+      scopeSetup(param, (method, url) => (param === "samename" && method === "GET" && url === "/api/investigation-notes/pending?all=true"
+        ? { status: 200, body: { notes_returned: 0, truncated: false, notes: [] } } : null));
+      if (param !== "samename") return await page.readScopes();
+      state.servers = [server(3, "Orders", { server_name: "sql-a" }), server(7, "Orders", { server_name: "sql-b", status: "Disabled" })];
+      const scopes = await page.readScopes();
+      await mountPage("pending");
+      return { ...scopes, note: optionValues(byAttr(main, "data-note-field", "server_id")[0]) };
     },
     pure: async () => {
       const request = JSON.parse(await readStdin());
@@ -2072,7 +2148,7 @@ try {
   if (!(scenario in scenarios)) throw new Error("unknown scenario " + scenario);
   output = await scenarios[scenario](scenarioParam);
 } finally {
-  fs.rmSync(scratch, { recursive: true, force: true });
+  if (!shared) fs.rmSync(scratch, { recursive: true, force: true });
 }
 const nonFinite = (k, v) => (typeof v === "number" && !Number.isFinite(v) ? { $number: String(v) } : v);
 process.stdout.write(JSON.stringify(output, nonFinite) + "\n", () => process.exit(0));

@@ -207,10 +207,15 @@ try {
   const quietCard = fleet.metricBands({ server_name: "srv-q", display_name: "srv-q", is_online: true, has_memory_pressure: false, available_threads: null }, null);
   /* #8778: an idle replica holding more workers than the ceiling (pooled workers, system tasks) with nothing waiting for one. */
   const threadsChip = (card) => findAll(fleet.metricBands(card, null), (n) => hasClass(n, "metric-chip")).map((x) => x.textContent).find((t) => t.startsWith("Threads")) ?? "no chip";
+  const cpuChip = (extra) => findAll(fleet.metricBands({ server_name: "pg", display_name: "pg", is_online: true, is_postgres: true, cpu_severity: "Unknown", ...extra }, null), (n) => hasClass(n, "metric-chip")).map((x) => x.textContent).find((t) => /CPU/.test(t)) ?? "no chip";
+  const cpuSources = {
+    noGoogleName: cpuChip({ cpu_source: "PreconditionGoogleResourceName" }), noAzureId: cpuChip({ cpu_source: "PreconditionAzureResourceId" }),
+    google: cpuChip({ cpu_source: "GoogleMonitoring", total_cpu_percent: 40, cpu_severity: "Healthy" }), gap: cpuChip({ cpu_source: "NotCollected" }),
+  };
   const workersPastCeiling = threadsChip({ server_name: "ag", display_name: "ag", is_online: true, has_memory_pressure: false, total_threads: 1472, current_workers: 1782, available_threads: 0, threads_waiting_for_cpu: 0, requests_waiting_for_threads: 0, threads_severity: "Healthy" });
   /* #8778: a Warning band from runnable tasks names them, the same as the Viewer's Threads value. */
   const runnableWarning = threadsChip({ server_name: "rq", display_name: "rq", is_online: true, has_memory_pressure: false, total_threads: 512, current_workers: 100, threads_waiting_for_cpu: 25, requests_waiting_for_threads: 0, threads_severity: "Warning" });
-  /* #7560: a PostgreSQL card (has_memory_pressure null, blocking_count a structural 0, Unknown severities) prints n/a on Memory and
+  /* #7560: a PostgreSQL card (has_memory_pressure null, blocking_count a structural 0, Unknown severities) has no Memory tile and prints -- on
      Blocking, and a SQL Server card with the same zero keeps printing it. */
   const unmeasuredChips = (card) => Object.fromEntries(
     findAll(fleet.metricBands(card, null), (n) => hasClass(n, "metric-chip"))
@@ -224,7 +229,7 @@ try {
     postgres: unmeasuredChips({ server_name: "pg", display_name: "pg", is_online: true, is_postgres: true, has_memory_pressure: null, memory_severity: "Unknown", blocking_count: 0, blocking_severity: "Unknown" }),
     sqlServer: unmeasuredChips({ server_name: "sq", display_name: "sq", is_online: true, is_postgres: false, has_memory_pressure: false, memory_severity: "Healthy", blocking_count: 0, blocking_severity: "Healthy", deadlock_count: 0, deadlock_severity: "Healthy" }),
     /* #7616 / #7654: a PostgreSQL card with captures prints the count of captures that saw blocking, a measured 0 prints 0, and only a target
-       with no capture in the window prints n/a with a plain sentence. */
+       with no capture in the window prints -- with a plain sentence. */
     postgresBlocking: unmeasuredChips({ server_name: "pgb", display_name: "pgb", is_online: true, is_postgres: true, has_memory_pressure: null, memory_severity: "Unknown", blocking_count: 2, blocking_captures: 60, blocking_measured: true, blocking_severity: "Healthy" }),
     postgresQuiet: unmeasuredChips({ server_name: "pgq", display_name: "pgq", is_online: true, is_postgres: true, has_memory_pressure: null, memory_severity: "Unknown", blocking_count: 0, blocking_captures: 60, blocking_measured: true, blocking_severity: "Healthy" }),
     postgresNoCapture: unmeasuredChips({ server_name: "pgn", display_name: "pgn", is_online: true, is_postgres: true, has_memory_pressure: null, memory_severity: "Unknown", blocking_count: 0, blocking_captures: 0, blocking_measured: false, blocking_severity: "Unknown" }),
@@ -234,7 +239,7 @@ try {
   /* #7616 / #3631: the Blocking (recent) tile adds waits and captures into one number, so its hover names the units the service sent. */
   const blockingTileTitle = (detail) => {
     const tile = findAll(fleet.rollup({ total_servers: 2, total_blocking_events: 31, total_blocking_detail: detail, total_deadlocks: 0 }), (n) => hasClass(n, "tile"))
-      .find((n) => n.children[1] && n.children[1].textContent === "Blocking (recent)");
+      .find((n) => n.children[1] && n.children[1].textContent === "Blocking (past hour)");
     return tile ? tile.getAttribute("title") : "no tile";
   };
   const blockingTile = {
@@ -243,7 +248,7 @@ try {
     /* #12948: the two event totals by whether any card measured them: value, class, hover. */
     totals: Object.fromEntries([["measured", true, 2], ["partly", true, 1], ["unmeasured", false, 0]].map(([key, measured, servers]) => [key,
       findAll(fleet.rollup({ total_servers: 2, total_blocking_events: 0, blocking_servers_measured: servers, deadlock_servers_measured: servers, total_blocking_measured: measured, total_blocking_severity: "Unknown", total_deadlocks: 0, total_deadlocks_measured: measured, total_deadlock_severity: "Unknown", deadlock_coverage: { servers_total: 2, servers_read: 1, note: "NOTE" } }), (n) => hasClass(n, "tile"))
-        .filter((n) => /\(recent\)/.test(n.textContent))
+        .filter((n) => /\(past hour\)/.test(n.textContent))
         .map((n) => [n.children[0].textContent, hasClass(n, "warning") ? "warning" : "", n.getAttribute("title")].join("|"))])),
   };
   const quietChips = Object.fromEntries(findAll(quietCard, (n) => hasClass(n, "metric-chip")).map((n) => [n.textContent, true]));
@@ -580,26 +585,26 @@ try {
         note.offsetHeight = px;
         return note;
       };
-      const settle = (note, postgres, id = "activity") => {
+      const settle = (note, postgres, id = "io") => {
         const slot = new FakeNode("div");
         serverPage.settleNoteHeight(slot, note, { id }, postgres);
         return slot.style["--tab-note-height"] ?? null;
       };
 
       realLocal.rememberEngine("srv-note-height-pg", true);
-      const firstVisit = await firstFrame("srv-note-height-pg", "activity");
-      const drawn = { held: settle(drewNote(96), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true)) };
-      const revisit = await firstFrame("srv-note-height-pg", "activity");
-      const changed = { held: settle(drewNote(48), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true)) };
-      const revisitChanged = await firstFrame("srv-note-height-pg", "activity");
-      const notAHeight = { held: settle(drewNote(0), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true)) };
-      const noNote = { held: settle(new FakeNode("div"), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true)) };
-      const revisitNoNote = await firstFrame("srv-note-height-pg", "activity");
+      const firstVisit = await firstFrame("srv-note-height-pg", "io");
+      const drawn = { held: settle(drewNote(96), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("io", true)) };
+      const revisit = await firstFrame("srv-note-height-pg", "io");
+      const changed = { held: settle(drewNote(48), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("io", true)) };
+      const revisitChanged = await firstFrame("srv-note-height-pg", "io");
+      const notAHeight = { held: settle(drewNote(0), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("io", true)) };
+      const noNote = { held: settle(new FakeNode("div"), true), stored: realLocal.rememberedNoteHeight(serverPage.noteHeightKey("io", true)) };
+      const revisitNoNote = await firstFrame("srv-note-height-pg", "io");
 
       /* A height drawn under the other engine's key is not the PostgreSQL tab's. */
-      realLocal.rememberEngine("srv-note-height-pg-io", true);
-      settle(drewNote(130), false, "io");
-      const otherEngine = await firstFrame("srv-note-height-pg-io", "io");
+      realLocal.rememberEngine("srv-note-height-pg-waits", true);
+      settle(drewNote(130), false, "waits");
+      const otherEngine = await firstFrame("srv-note-height-pg-waits", "waits");
 
       /* The page's own write: a card answers a page that reserved the note for a server remembered as PostgreSQL, the page draws the note slot the harness gives a measured
          height, and the height is stored under that engine and tab and held on the page's slot. */
@@ -624,15 +629,15 @@ try {
       const pgCard = { server_name: "srv-note-write", display_name: "srv-note-write", is_online: true, collector_count: 4, band: "green", status: "Healthy", is_postgres: true };
       realLocal.rememberEngine("srv-note-write", true);
       tabNoteSlotHeight = 84;
-      const writePage = startPage("srv-note-write", "activity");
+      const writePage = startPage("srv-note-write", "io");
       const written = { before: writePage.before, after: await writePage.answer(pgCard) };
-      written.stored = realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", true));
-      written.otherEngine = realLocal.rememberedNoteHeight(serverPage.noteHeightKey("activity", false));
+      written.stored = realLocal.rememberedNoteHeight(serverPage.noteHeightKey("io", true));
+      written.otherEngine = realLocal.rememberedNoteHeight(serverPage.noteHeightKey("io", false));
 
       /* A server remembered as PostgreSQL whose card names SQL Server draws a tab with no note, so the reserve the first frame held is given up. */
       const sqlCard = { server_name: "srv-note-flip", display_name: "srv-note-flip", is_online: true, collector_count: 4, band: "green", status: "Healthy" };
       realLocal.rememberEngine("srv-note-flip", true);
-      const flipPage = startPage("srv-note-flip", "activity");
+      const flipPage = startPage("srv-note-flip", "io");
       const flipped = { before: flipPage.before, after: await flipPage.answer(sqlCard) };
 
       return { firstVisit, drawn, revisit, changed, revisitChanged, notAHeight, noNote, revisitNoNote, otherEngine, written, flipped };
@@ -863,6 +868,31 @@ try {
     }
   })();
 
+  /* #13667: the strips each tab's note slot holds for a server whose card carries master_figures, and for one whose card does not. */
+  const masterFigures = await (async () => {
+    try {
+      fleetGate = null;
+      const base = { is_online: true, collector_count: 4, band: "green", status: "Healthy", engine_edition: 5, is_azure_sql_db: true };
+      const drawn = async (name, tabId, extra) => {
+        fleetReply = { cards: [{ ...base, ...extra, server_name: name, display_name: name }], worst_servers: [] };
+        const main = new FakeNode("main");
+        serverPage.renderServer(main, name, tabId, { poll: true });
+        const slots = () => findAll(main, (n) => hasClass(n, "tab-note-slot"));
+        for (let i = 0; i < 1000 && slots().length === 0; i++) await wait(5);
+        return slots()[0].children.map((n) => ({ text: n.textContent, title: findAll(n, (x) => hasClass(x, "info-tip")).map((x) => x.attrs.title)[0] ?? null }));
+      };
+      const marked = { master_figures: true, master_figures_line: "LINE", master_figures_note: "WHOLE" };
+      const result = { marked: {}, plain: {} };
+      for (const id of ["overview", "waits", "cpu", "memory", "blocking", "io", "iotrends", "activity", "queries"]) {
+        result.marked[id] = await drawn("srv-master", id, marked);
+        result.plain[id] = await drawn("srv-plain", id, {});
+      }
+      return result;
+    } catch (e) {
+      return { error: String((e && e.stack) || e) };
+    }
+  })();
+
   /* #12568: the tab bar's slot reserves the tab note's line before the fleet card arrives. The page is the shipped server.js, and the engine this browser remembers for a
      server goes through the shipped viewer-local.js. The fleet read is held for the whole section, so no card arrives and each class is the slot's first paint. */
   const noteSlot = await (async () => {
@@ -877,13 +907,13 @@ try {
         return main.children[2].className;
       };
       const result = {
-        pgActivity: slotClass("srv-note-pg", "activity"),
+        pgWaits: slotClass("srv-note-pg", "waits"),
         pgIo: slotClass("srv-note-pg", "io"),
         pgOverview: slotClass("srv-note-pg", "overview"),
         pgQueries: slotClass("srv-note-pg", "queries"),
-        sqlActivity: slotClass("srv-note-sql", "activity"),
+        sqlIo: slotClass("srv-note-sql", "io"),
         sqlQueries: slotClass("srv-note-sql", "queries"),
-        unknownActivity: slotClass("srv-note-unseen", "activity"),
+        unknownIo: slotClass("srv-note-unseen", "io"),
         unknownQueries: slotClass("srv-note-unseen", "queries"),
       };
       // Lets the reads these renders start park on the held fleet read before the finally clears the gate.
@@ -913,10 +943,11 @@ try {
     pending,
     headerHeight,
     noteSlot,
+    masterFigures,
     noteHeight,
     noteStore,
     headHeight,
-    alertSetup, quietChips, workersPastCeiling, runnableWarning, engineChips, blockingTile, windowChips, sweepTiles, skippedCycles, recommendations, pools, semaphoreWords, windowCellClasses, windowHeaderClasses, windowHeaderClassesAfterSort, sortedState, fileIoHeaders, runnable, platform, unrateable,
+    alertSetup, quietChips, cpuSources, workersPastCeiling, runnableWarning, engineChips, blockingTile, windowChips, sweepTiles, skippedCycles, recommendations, pools, semaphoreWords, windowCellClasses, windowHeaderClasses, windowHeaderClassesAfterSort, sortedState, fileIoHeaders, runnable, platform, unrateable,
     deadlockRates,
     protectionChip: chipText("Protection"),
     identityChip: chipText("Identity capacity"),
@@ -932,6 +963,15 @@ try {
     healthSentenceClasses: findAll(health, (n) => hasClass(n, "stat-sentence")).map((n) => n.textContent),
     healthTiles: findAll(health, (n) => hasClass(n, "stat")).map((n) => n.textContent),
     gapHeadersWithoutAlerts: headersOf(gapsMissing),
+    /* #14043: a reply of an older service lacks the covered fields and keeps the panel's own words. */
+    gapCoverage: [
+      {},
+      { covered_severities: [20, 21], covered_errors: [823], covered_alerts_without_operator: [], covered_fired_unnotified: [] },
+      { covered_alerts_without_operator: ["Error 825"], covered_fired_unnotified: ["Error 825"] },
+    ].map((covered) => {
+      const data = { gaps: [], ...covered };
+      return [gapSpec.noteFrom(data) || "", panels.VIZ.table(data, gapSpec).textContent];
+    }),
     gapHeadersWithAlerts: headersOf(gapsNamed),
     pressure,
     legend,

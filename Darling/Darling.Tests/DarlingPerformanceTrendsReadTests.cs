@@ -403,6 +403,8 @@ public sealed class DarlingPerformanceTrendsTierRoutingLiveTests
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, NeverSampledServerId, NeverSampledServerName, ct);
+        await DarlingMcpTestData.AddedLongAgoAsync(connection, ServerId, ct);
+        await DarlingMcpTestData.AddedLongAgoAsync(connection, NeverSampledServerId, ct);
 
         var hour10 = new DateTime(2026, 3, 4, 10, 0, 0, DateTimeKind.Unspecified);
         var hour11 = hour10.AddHours(1);

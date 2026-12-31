@@ -30,7 +30,7 @@ try {
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
   fs.writeFileSync(path.join(scratch, "panels.js"),
     'import { el } from "./util.js";\n' +
-    'export const renderPanel = (desc) => { (globalThis.__panels = globalThis.__panels || []).push(desc); return null; }; export const getPanelSignal = () => null; export const setPanelSignal = () => {};\n' +
+    'export const renderPanel = (desc) => { (globalThis.__panels = globalThis.__panels || []).push(desc); return null; }; export const getPanelSignal = () => null; export const setPanelSignal = () => {}; export const drawController = () => new AbortController();\n' +
     'export const gridTable = (rows) => el("div", { class: "stub-table", "data-rows": String(rows.length), "data-texts": rows.map((r) => r.top_query_text).join("|") });\n');
   /* #12018: the follow-up reads go through util.js's readTool, which the pending scenario answers from globalThis.__read. */
   const utilPath = path.join(scratch, "util.js");

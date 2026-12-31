@@ -1,16 +1,23 @@
 /* Runs the shipped FinOps page under Node for the PostgreSQL-target rules (Darling web click-through, FinOps):
    the page opens on a SQL Server target, the server list says which targets are PostgreSQL, and on a PostgreSQL target a
-   panel that does not apply says one short line instead of the gate paragraph. FinOpsPostgresTargetTests starts it as
+   panel that does not apply says one short line instead of the gate paragraph. It starts as
        node finops-postgres-target-harness.mjs <path to wwwroot/js> <scenario>
-   with HARNESS_REGISTRY (the list_servers rows) and HARNESS_READS (tool name -> answer body) in the environment, and
-   HARNESS_SESSION (the /api/session answer) when the page is to be drawn under a given session.
+   where <scenario> is a JSON object { scenario, registry, reads, server, tab, session }: registry is the list_servers rows,
+   reads is tool name -> answer body, and session is the /api/session answer when the page is to be drawn under a given one.
+   <scenario> may also be the name alone, with the rest in HARNESS_REGISTRY, HARNESS_READS, HARNESS_SERVER, HARNESS_TAB and
+   HARNESS_SESSION.
    `fetch` and the DOM are stand-ins; everything else is the shipped code. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [jsDir, scenario] = process.argv.slice(-2);
+const [jsDir, asked] = process.argv.slice(-2);
+const env = process.env;
+const { scenario, registry: REGISTRY, reads: READS, server, tab, session: SESSION } = asked.startsWith("{") ? JSON.parse(asked) : {
+  scenario: asked, registry: JSON.parse(env.HARNESS_REGISTRY || "[]"), reads: JSON.parse(env.HARNESS_READS || "{}"),
+  server: env.HARNESS_SERVER, tab: env.HARNESS_TAB, session: JSON.parse(env.HARNESS_SESSION || "null"),
+};
 
 class FakeNode {
   constructor(tag, text) {
@@ -88,9 +95,6 @@ globalThis.document = {
   querySelectorAll: () => [], /* keepScroll lists the page's grids; this fake page draws none */
 };
 
-const REGISTRY = JSON.parse(process.env.HARNESS_REGISTRY || "[]");
-const READS = JSON.parse(process.env.HARNESS_READS || "{}");
-const SESSION = process.env.HARNESS_SESSION ? JSON.parse(process.env.HARNESS_SESSION) : null;
 globalThis.fetch = async (url) => {
   await new Promise((r) => setTimeout(r, 2));
   const u = String(url);
@@ -143,13 +147,13 @@ const scenarios = {
   },
   /* A tab opened on a named server: the text of every empty strip and notice strip on the page. */
   strips: async () => {
-    const main = await render(process.env.HARNESS_SERVER, process.env.HARNESS_TAB);
+    const main = await render(server, tab);
     const strips = all(main, (n) => /\bstrip\b/.test(String(n.className))).map((n) => n.textContent);
     return { strips };
   },
   /* #8555: the headings and strips of a tab in page order, so a test can tell which heading a strip sits under. */
   outline: async () => {
-    const main = await render(process.env.HARNESS_SERVER, process.env.HARNESS_TAB);
+    const main = await render(server, tab);
     const nodes = all(main, (n) => n.tag === "h3" || /\bstrip\b/.test(String(n.className))).map((n) => (n.tag === "h3" ? "h3: " : "strip: ") + n.textContent);
     return { nodes };
   },

@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Media;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
@@ -29,9 +30,11 @@ public partial class LocalDataService
     /// </summary>
     /// <param name="registeredAtUtc">When the server was added (<see cref="Models.ServerConnection.RegisteredAtUtc"/>), or null when
     /// the caller has none. Required (#3967): it tells a server whose history has aged out of the archive from one that never collected.</param>
-    public async Task<ServerSummaryItem?> GetServerSummaryAsync(int serverId, string displayName, DateTime? registeredAtUtc)
+    /// <param name="asOfUtc">A past time that ends every figure (#13582), or null for now. The newest rows are then looked for in the
+    /// <see cref="AsOfSnapshot.ServerSummaryLookback"/> before it, and the card's database states are not read.</param>
+    public async Task<ServerSummaryItem?> GetServerSummaryAsync(int serverId, string displayName, DateTime? registeredAtUtc, DateTime? asOfUtc = null)
     {
-        var summary = await ReadServerSummaryAsync(serverId, displayName, registeredAtUtc);
+        var summary = await ReadServerSummaryAsync(serverId, displayName, registeredAtUtc, asOfUtc);
         if (summary is null)
         {
             return null;
@@ -39,7 +42,7 @@ public partial class LocalDataService
 
         /* #12948: a count of 0 is an all-clear only when a collector watched the hour. Asked after the read above has closed its
            connection. A judge read that fails logs one line and counts as not watched. */
-        var end = DateTime.UtcNow;
+        var end = AsOfSnapshot.EndOrNow(asOfUtc);
         var start = end.AddHours(-1);
         /* A server added within the hour is judged from the moment it was added. */
         if (registeredAtUtc is { } added && added > start && added < end)
@@ -62,7 +65,7 @@ public partial class LocalDataService
     }
 
     /// <summary>The stored figures of <see cref="GetServerSummaryAsync"/>, before it asks whether the hour was watched.</summary>
-    private async Task<ServerSummaryItem?> ReadServerSummaryAsync(int serverId, string displayName, DateTime? registeredAtUtc)
+    private async Task<ServerSummaryItem?> ReadServerSummaryAsync(int serverId, string displayName, DateTime? registeredAtUtc, DateTime? asOfUtc)
     {
         /* #10946: the 1-hour blocking and deadlock counts read a table's hot rows alone when its Parquet archive holds nothing in
            that hour, and the archive view otherwise. Archival moves only rows older than its cutoff (7 days,
@@ -72,13 +75,22 @@ public partial class LocalDataService
            column each count filters on is what says so (the #7256 form: cached per archive view generation, no file opened on a
            hit), and a span that is unknown or reaches into the hour keeps the view, as does a generation that moves after it is
            read (ArchiveReadPlan.Apply). The plan is taken with no lock held, before the connection opens. */
-        var oneHourAgo = DateTime.UtcNow.AddHours(-1);
+        var oneHourAgo = AsOfSnapshot.EndOrNow(asOfUtc).AddHours(-1);
+        var newestRowBounds = asOfUtc is null ? "" : " AND collection_time >= $2 AND collection_time <= $3";
+        void AddNewestRowBounds(DuckDBCommand command)
+        {
+            if (asOfUtc is not { } newestEnd) return;
+            command.Parameters.Add(new DuckDBParameter { Value = newestEnd - AsOfSnapshot.ServerSummaryLookback });
+            command.Parameters.Add(new DuckDBParameter { Value = newestEnd });
+        }
+
         var plan = await PlanArchiveReadAsync(
             System.Threading.CancellationToken.None,
             new ArchiveWindow("blocked_process_reports", "event_time", oneHourAgo),
             new ArchiveWindow("dmv_blocking_snapshots", "event_time", oneHourAgo),
             new ArchiveWindow("deadlocks", "deadlock_time", oneHourAgo));
 
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
 
         double? cpuPercent = null;
@@ -110,10 +122,11 @@ public partial class LocalDataService
             cmd.CommandText = @"
 SELECT sqlserver_cpu_utilization, other_process_cpu_utilization, sample_time, collection_time, sample_time_utc
 FROM " + relation + @"
-WHERE server_id = $1
+WHERE server_id = $1" + newestRowBounds + @"
 ORDER BY sample_time DESC
 LIMIT 1";
             cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            AddNewestRowBounds(cmd);
             using var reader = await cmd.ExecuteReaderAsync();
             if (await reader.ReadAsync())
             {
@@ -148,7 +161,7 @@ LIMIT 1";
            between samples. CpuPercent and the sample stamps keep the raw reading: MainWindow.AlertEngine feeds the
            alert gate from them, and Darling left its alert-gate reads alone too. */
         var cpuIsStale = cpuCollectionTime is { } cpuCollected
-            && DateTime.UtcNow - cpuCollected > CpuFreshnessBound(serverId);
+            && AsOfSnapshot.EndOrNow(asOfUtc) - cpuCollected > CpuFreshnessBound(serverId);
 
         /* Latest SQL Memory — hot table first (#3895). */
         foreach (var relation in NewestFirstRelations("memory_stats"))
@@ -157,10 +170,11 @@ LIMIT 1";
             cmd.CommandText = @"
 SELECT total_server_memory_mb, collection_time
 FROM " + relation + @"
-WHERE server_id = $1
+WHERE server_id = $1" + newestRowBounds + @"
 ORDER BY collection_time DESC
 LIMIT 1";
             cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            AddNewestRowBounds(cmd);
             using var reader = await cmd.ExecuteReaderAsync();
             if (await reader.ReadAsync())
             {
@@ -175,26 +189,33 @@ LIMIT 1";
            A null or empty list leaves today's SQL untouched. */
         var separate = AnalysisService.ResolveSeparatelyMonitoredDatabases(serverId);
 
+        /* The end of the hour is $3, so the names of the databases to skip start after it. */
+        var eventEnd = asOfUtc is null ? "" : " AND event_time <= $3";
+        var separateAt = asOfUtc is null ? 3 : 4;
+
         /* Blocking count in last hour - uses XE blocked process reports */
         using (var cmd = connection.CreateCommand())
         {
-            /* Prefer the blocked-process-report; fall back to the always-on DMV snapshot (AWS RDS).
+            /* The blocked process reports of each session_scope, else its DMV snapshot waits (AWS RDS writes no reports).
                #5644 W1: both sides count WAITS, not report rows (BlockingWaits.WaitsCteSql, the definition the
                alert engine, the analysis fact and Darling's fleet tile share): SQL Server writes a report for a
                still-blocked session every threshold seconds, so one one-minute wait counted about eleven times. */
-            cmd.CommandText = plan.Apply(@"
+            cmd.CommandText = plan.Apply(ApplySessionScope(@"
 WITH " + BlockingWaits.WaitsCteSql(
                 BlockingWaits.SqlDialect.DuckDb, "xe_waits",
-                @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms
-    FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2" + SeparatelyMonitoredScope.BprFilter(separate, 3)) + @" AS ev") + "," + BlockingWaits.WaitsCteSql(
+                @"SELECT /*SCOPE:ev.*/ AS session_scope, blocked_spid, blocking_spid, event_time, wait_time_ms
+    FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2" + eventEnd + SeparatelyMonitoredScope.BprFilter(separate, separateAt)) + @" AS ev", new[] { "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
                 BlockingWaits.SqlDialect.DuckDb, "dmv_waits",
-                @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms
-    FROM v_dmv_blocking_snapshots WHERE server_id = $1 AND event_time >= $2" + SeparatelyMonitoredScope.BprFilter(separate, 3)) + @"
-SELECT COALESCE(NULLIF(
-    (SELECT COUNT(*) FROM xe_waits), 0),
-    (SELECT COUNT(*) FROM dmv_waits))");
+                @"SELECT /*SCOPE:*/ AS session_scope, blocked_spid, blocking_spid, event_time, wait_time_ms
+    FROM v_dmv_blocking_snapshots WHERE server_id = $1 AND event_time >= $2" + eventEnd + SeparatelyMonitoredScope.BprFilter(separate, separateAt), new[] { "session_scope" }) + @"
+SELECT " + BlockingWaits.ChosenWaitCountSql("xe_waits", "dmv_waits", new[] { "session_scope" }), perDatabase));
             cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
             cmd.Parameters.Add(new DuckDBParameter { Value = oneHourAgo });
+            if (asOfUtc is { } blockingEnd)
+            {
+                cmd.Parameters.Add(new DuckDBParameter { Value = blockingEnd });
+            }
+
             SeparatelyMonitoredScope.AddParameters(cmd, separate);
             var result = await cmd.ExecuteScalarAsync();
             blockingCount = result != null ? Convert.ToInt32(result) : 0;
@@ -204,9 +225,9 @@ SELECT COALESCE(NULLIF(
         if (separate is { Count: > 0 })
         {
             /* One row per stored identity, minus deadlocks wholly inside the separately monitored databases. */
-            var now = DateTime.UtcNow;
+            var now = AsOfSnapshot.EndOrNow(asOfUtc);
             deadlockCount = (int)await SeparatelyMonitoredScope.CountDeadlocksAsync(
-                connection, serverId, now.AddHours(-1), now.AddDays(1), inclusiveEnd: true, separate, System.Threading.CancellationToken.None);
+                connection, serverId, now.AddHours(-1), asOfUtc ?? now.AddDays(1), inclusiveEnd: true, separate, System.Threading.CancellationToken.None);
         }
         else
         {
@@ -215,9 +236,14 @@ SELECT COALESCE(NULLIF(
                 cmd.CommandText = plan.Apply(@"
 SELECT " + StoredEventCopies.DeadlockDistinctCount + @"
 FROM v_deadlocks AS dl
-WHERE server_id = $1 AND deadlock_time >= $2");
+WHERE server_id = $1 AND deadlock_time >= $2" + (asOfUtc is null ? "" : " AND deadlock_time <= $3"));
                 cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = oneHourAgo });
+                if (asOfUtc is { } deadlockEnd)
+                {
+                    cmd.Parameters.Add(new DuckDBParameter { Value = deadlockEnd });
+                }
+
                 var result = await cmd.ExecuteScalarAsync();
                 deadlockCount = result != null ? Convert.ToInt32(result) : 0;
             }
@@ -238,9 +264,10 @@ WHERE server_id = $1 AND deadlock_time >= $2");
             cmd.CommandText = @"
 SELECT MAX(collection_time)
 FROM " + relation + $@"
-WHERE server_id = $1
+WHERE server_id = $1{newestRowBounds}
 AND   {CollectionRunSql.SuccessfulCollectorRun}";
             cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            AddNewestRowBounds(cmd);
             var result = await cmd.ExecuteScalarAsync();
             if (result != null && result != DBNull.Value)
             {
@@ -253,8 +280,24 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
            server at all. One with failed rows and no SUCCESS row is Offline; one with no row is awaiting its first collection. */
         var attempted = lastCollection.HasValue || await HasAnyCollectorRowAsync(connection, serverId);
 
+        /* #12805: the Database state row. A failed read says so on the row and leaves the rest of the card. */
+        DatabaseStateCardRead databaseStates;
+        try
+        {
+            databaseStates = asOfUtc is not null
+                ? new DatabaseStateCardRead(false, [])
+                : await ReadCardDatabaseStatesAsync(
+                connection, serverId, DateTime.UtcNow, CollectorFrequencyMinutes?.Invoke(serverId, "database_states"));
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn(nameof(GetServerSummaryAsync), $"database states for server {serverId} could not be read: {ex.Message}");
+            databaseStates = new DatabaseStateCardRead(false, [], ex.Message);
+        }
+
         var summary = new ServerSummaryItem
         {
+            DatabaseStates = databaseStates,
             DisplayName = displayName,
             ServerId = serverId,
             CpuPercent = cpuPercent,
@@ -276,7 +319,7 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
            rather than read inside the band, so the classification stays a pure function of
            (last collection, now) — the shape the viewer's ApplyFreshness already has. The registration rides
            in with the caller for #3967, so every caller's card bands a dark-past-retention server alike. */
-        summary.ApplyCollectionFreshness(DateTime.UtcNow, registeredAtUtc, attempted);
+        summary.ApplyCollectionFreshness(AsOfSnapshot.EndOrNow(asOfUtc), registeredAtUtc, attempted);
         return summary;
     }
 
@@ -368,6 +411,26 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
     {
         using var connection = await OpenConnectionAsync();
         return await HasAnyCollectorRowAsync(connection, serverId);
+    }
+
+    /// <summary>Whether any collector ran against the server after <paramref name="startUtc"/> and up to <paramref name="endUtc"/>, a failed
+    /// attempt included (#13756). The loop's skipped-slots row does not count.</summary>
+    public async Task<bool> HasCollectorRunInRangeAsync(int serverId, DateTime startUtc, DateTime endUtc)
+    {
+        using var connection = await OpenConnectionAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $@"
+SELECT 1
+FROM v_collection_log
+WHERE server_id = $1
+AND   collection_time > $2
+AND   collection_time <= $3
+AND   collector_name <> '{CollectionCycleSkip.CollectorName}'
+LIMIT 1";
+        cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
+        return await cmd.ExecuteScalarAsync() is not (null or DBNull);
     }
 
     /// <summary>The probe over a connection the caller already holds, so a reader that has the store's read lock in hand (the Overview
@@ -515,15 +578,61 @@ public static class ServerCardStatusRules
     };
 }
 
-public class ServerSummaryItem
+/// <summary>#12805: what the card's database-state read found. <see cref="Collected"/> false is unknown, not "none deviates".
+/// <see cref="Error"/> is set when the read failed.</summary>
+public sealed record DatabaseStateCardRead(bool Collected, IReadOnlyList<DatabaseStateInfo> Deviations, string? Error = null);
+
+public class ServerSummaryItem : StampedItem
 {
+    /// <summary>#12805: null on a hand-built item, which shows no row.</summary>
+    public DatabaseStateCardRead? DatabaseStates { get; set; }
+
+    private IReadOnlyList<DatabaseStateInfo> Deviating => DatabaseStates is { Collected: true } read ? read.Deviations : [];
+
+    private bool DatabaseStateIsCritical => DatabaseStateCardRules.Critical(Deviating, d => d.StateDesc).Count > 0;
+
+    private string DatabaseStateReason => Deviating.Count > 0 ? DatabaseStateCardRules.Reason(Deviating, d => d.DatabaseName, d => d.StateDesc) : "";
+
+    /// <summary>The row shows for a deviation, a state that is not collected and a failed read. Never on an offline or disabled card.</summary>
+    public bool ShowsDatabaseState => !ShowsNoLiveFigures && DatabaseStates is { } read && (!read.Collected || read.Deviations.Count > 0);
+
+    public string DatabaseStateDisplay => DatabaseStates switch
+    {
+        { Error: not null } => "--",
+        { Collected: false } => "n/a",
+        _ => Deviating.Count > 0 ? DatabaseStateCardRules.CountText(Deviating.Count) : "",
+    };
+
+    public string DatabaseStateDetail => DatabaseStates switch
+    {
+        { Error: not null } => "read failed",
+        { Collected: false } => DatabaseStateCardRules.NotCollected,
+        _ => DatabaseStateReason,
+    };
+
+    public string DatabaseStateTooltip => DatabaseStates is { Error: { } error } ? "The database state could not be read: " + error : DatabaseStateDetail;
+
+    public SolidColorBrush DatabaseStateBrush => MakeBrush(Deviating.Count == 0 ? "#888888" : DatabaseStateIsCritical ? "#E57373" : "#FFD54F");
+
     public string DisplayName { get; set; } = "";
 
+    /// <summary>The name the card shows (#14156): <see cref="DisplayName"/>, with the address when another server has that name too.
+    /// For reading only: search, sort and alerts use <see cref="DisplayName"/>.</summary>
+    public string ShownName { get => field ?? DisplayName; private set; }
+
     /// <summary>What a screen reader announces for an Overview card item: the server's name, not the type name.</summary>
-    public override string ToString() => DisplayName;
+    public override string ToString() => ShownName;
 
     public string ServerName { get; set; } = "";
     public int ServerId { get; set; }
+
+    /// <summary>Puts the names of the registered server on its card. The caller takes them with the server id it reads the card under: an edit
+    /// of the server while the card loads changes all three.</summary>
+    internal void TakeNames(string serverName, string shownName)
+    {
+        ServerName = serverName;
+        ShownName = shownName;
+    }
 
     /// <summary>
     /// True when this card is <paramref name="server"/>'s card. The card was loaded under the server's storage server id
@@ -550,6 +659,7 @@ public class ServerSummaryItem
             if (card.IsCardFor(server) && card.IsSilenced != silenced)
             {
                 card.IsSilenced = silenced;
+                card.NotifyStamped();
                 changed = true;
             }
         }
@@ -816,6 +926,25 @@ public class ServerSummaryItem
     public bool IsEnabled { get; set; } = true;
 
     public string StatusDisplay => CardStatus.Word();
+
+    /// <summary>#12805: the card's status line, the word plus how many of its own metric rows have a reading when some do not,
+    /// as the Viewer's and the web card's say it. The rows are CPU, Memory, Blocking and Deadlocks, so the total is this card's.</summary>
+    public string StatusLine
+    {
+        get
+        {
+            /* #12805: a server that has never collected has no count to give, as on the Viewer's card. */
+            if (CollectionFreshness == ServerFreshness.NeverCollected)
+            {
+                return StatusDisplay;
+            }
+
+            string[] rows = [CpuDisplay, MemoryDisplay, BlockingDisplay, DeadlockDisplay];
+            var measured = rows.Count(r => !r.StartsWith("--", StringComparison.Ordinal));
+            return measured < rows.Length ? $"{StatusDisplay}, {measured} of {rows.Length} measured" : StatusDisplay;
+        }
+    }
+
     public SolidColorBrush StatusBrush => MakeBrush(CardStatus switch
     {
         ServerCardStatus.CollectorErrors => "#FFD54F",  // amber — connected but collectors failing
@@ -862,6 +991,14 @@ public class ServerSummaryItem
        with no shown figure; the gates below are read only for a reachable server, by the brush and the reason alike. */
     public SolidColorBrush BlockingBrush => ShowsNoLiveFigures || !BlockingIsMeasured ? MakeBrush("#888888") : MakeBrush(BlockingIsElevated ? "#FFB74D" : "#81C784");
     public SolidColorBrush DeadlockBrush => ShowsNoLiveFigures || !DeadlocksAreMeasured ? MakeBrush("#888888") : MakeBrush(DeadlocksAreElevated ? "#E57373" : "#81C784");
+    /// <summary>Severity sort rank, 0 = worst: offline, critical (red border), warning (amber border), else healthy.</summary>
+    public int SeverityRank =>
+        CardStatus == ServerCardStatus.Offline ? 0 :
+        CardStatus == ServerCardStatus.Disabled ? 3 :
+        DeadlocksAreElevated || DatabaseStateIsCritical ? 1 :
+        BlockingIsElevated || CpuIsCritical || CardStatus == ServerCardStatus.CollectorErrors || CollectionIsNotFresh ? 2 :
+        3;
+
     /* The border ranks the same states the status word names, so it reads the SAME discriminant rather than
        the flags behind it — see ServerCardStatus for the pair the raw reads disagreed on. The precedence is
        unchanged: a dark server first, then the metric rows worst-first, then failing collectors. */
@@ -874,7 +1011,7 @@ public class ServerSummaryItem
             var band =
         CardStatus == ServerCardStatus.Disabled ? null :
         CardStatus == ServerCardStatus.Offline ? "#E57373" :
-        DeadlocksAreElevated ? "#E57373" :
+        DeadlocksAreElevated || DatabaseStateIsCritical ? "#E57373" :
         BlockingIsElevated ? "#FFB74D" :
         CpuIsCritical ? "#FFB74D" :
         CardStatus == ServerCardStatus.CollectorErrors ? "#FFD54F" :   // amber border when collectors are failing
@@ -964,6 +1101,11 @@ public class ServerSummaryItem
                 if (DeadlocksAreElevated)
                 {
                     parts.Add("Deadlocks " + DeadlockDisplay);
+                }
+
+                if (Deviating.Count > 0)
+                {
+                    parts.Add(DatabaseStateReason);
                 }
             }
 

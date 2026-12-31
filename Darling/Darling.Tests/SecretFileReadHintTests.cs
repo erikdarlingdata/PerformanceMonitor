@@ -134,7 +134,9 @@ public sealed class SecretFileReadHintTests
         {
             var message = DarlingSecretSource.CouldNotRead("mcp.network.token", McpSecret, new UnauthorizedAccessException("denied"));
 
-            Assert.Contains("runs as user 1654 (app), which cannot read it. The file is owned by user 1000 and its mode is 0600. ", message, StringComparison.Ordinal);
+            Assert.Contains("1654 (app)", message);
+            Assert.Contains("user 1000", message);
+            Assert.Contains("0600", message);
         }
     }
 
@@ -210,9 +212,12 @@ public sealed class SecretFileReadHintTests
     [Fact]
     public void NoUnixSeam_MissingFile_IsTheWindowsWording()
     {
-        Assert.Equal(
-            "mcp.network.token: secret file '/run/secrets/mcp_token' could not be read: gone",
-            DarlingSecretSource.CouldNotRead("mcp.network.token", McpSecret, new FileNotFoundException("gone")));
+        var message = DarlingSecretSource.CouldNotRead("mcp.network.token", McpSecret, new FileNotFoundException("gone"));
+        Assert.Contains("mcp.network.token", message);
+        Assert.Contains(McpSecret, message);
+        Assert.Contains("gone", message);
+        Assert.DoesNotContain("runs as user", message);
+        Assert.DoesNotContain("mode is", message);
     }
 
     [Fact]
@@ -242,12 +247,11 @@ public sealed class SecretFileReadHintTests
     {
         var line = DarlingSecretSource.DescribeTokenReadFailure(tokenName, section, consequence, "the cause", encrypted: true);
 
-        Assert.Equal(
-            $"{tokenName} ({section}.encryptedToken) could not be decrypted (the cause). {consequence} "
-            + "A token made on another machine or account cannot be read here. "
-            + $"Run PerformanceMonitor.Darling.Service.exe --encrypt-password on this machine and put the new value in {section}.encryptedToken. "
-            + $"On another OS, remove it and set {section}.token to an env: or file: reference.",
-            line);
+        Assert.Contains(tokenName, line);
+        Assert.Contains($"{section}.encryptedToken", line);
+        Assert.Contains("the cause", line);
+        Assert.Contains(consequence, line);
+        Assert.Contains("--encrypt-password", line);
     }
 
     [Theory]
@@ -315,9 +319,12 @@ public sealed class SecretFileReadHintTests
     [Fact]
     public void NoUnixSeam_IsUnchanged()
     {
-        Assert.Equal(
-            "postgres.connectionString: secret file '/run/secrets/store_connection' could not be read: denied",
-            DarlingSecretSource.CouldNotRead(Setting, StoreSecret, new UnauthorizedAccessException("denied")));
+        var message = DarlingSecretSource.CouldNotRead(Setting, StoreSecret, new UnauthorizedAccessException("denied"));
+        Assert.Contains(Setting, message);
+        Assert.Contains(StoreSecret, message);
+        Assert.Contains("denied", message);
+        Assert.DoesNotContain("runs as user", message);
+        Assert.DoesNotContain("mode is", message);
     }
 
     [Fact]

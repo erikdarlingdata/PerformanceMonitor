@@ -22,6 +22,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runShots } from "./shots.mjs";
 import { runLayout } from "./layout.mjs";
+import { runMemory } from "./memory.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const baseUrl = (process.env.UI_SMOKE_URL || "http://127.0.0.1:5153").replace(/\/+$/, "");
@@ -267,7 +268,7 @@ if ((process.env.UI_SMOKE_LAYOUT || "on").toLowerCase() !== "off") {
    source tag longer). It fails when the two tops differ by more than ALIGN_TOLERANCE px. UI_SMOKE_LAYOUT=off skips it with the pass. */
 const ALIGN_TOLERANCE = 1;
 const ALIGN_PAGE = "ui-sql-blocking";
-const ALIGN_TITLES = ["Blocked process report trend", "Deadlock trend"];
+const ALIGN_TITLES = ["Blocked Process Report Trend", "Deadlock Trend"];
 const LONG_SOURCE = " Source: blocked-process-report collected from the extended events session and the DMV snapshot together";
 const LONG_OTHER = " compared with the same window a week earlier on every monitored server in the fleet";
 if ((process.env.UI_SMOKE_LAYOUT || "on").toLowerCase() !== "off" && (!only.length || only.includes(ALIGN_PAGE))) {
@@ -298,7 +299,7 @@ if ((process.env.UI_SMOKE_LAYOUT || "on").toLowerCase() !== "off" && (!only.leng
       for (const name of variants) {
         if (name === "long source label") {
           await page.evaluate((text) => {
-            const panel = document.querySelector('#main [data-title="Blocked process report trend"]');
+            const panel = document.querySelector('#main [data-title="Blocked Process Report Trend"]');
             let sp = panel.querySelector(".panel-source");
             if (!sp) { sp = document.createElement("span"); sp.className = "panel-sub panel-source"; panel.querySelector("h3").appendChild(sp); }
             sp.hidden = false;
@@ -306,8 +307,9 @@ if ((process.env.UI_SMOKE_LAYOUT || "on").toLowerCase() !== "off" && (!only.leng
           }, LONG_SOURCE);
         } else if (name === "long label on the other heading") {
           await page.evaluate((text) => {
-            const panel = document.querySelector('#main [data-title="Deadlock trend"]');
-            const sub = panel.querySelector(".panel-sub");
+            const panel = document.querySelector('#main [data-title="Deadlock Trend"]');
+            let sub = panel.querySelector(".panel-sub");
+            if (!sub) { sub = document.createElement("span"); sub.className = "panel-sub"; panel.querySelector("h3").appendChild(sub); }
             sub.textContent = sub.textContent + text;
           }, LONG_OTHER);
         }
@@ -320,7 +322,7 @@ if ((process.env.UI_SMOKE_LAYOUT || "on").toLowerCase() !== "off" && (!only.leng
         const diff = Math.abs(t[0].top - t[1].top);
         console.log(`align @${width} ${name}: plot tops ${t[0].top.toFixed(1)} vs ${t[1].top.toFixed(1)} (heading heights ${t[0].head.toFixed(1)} / ${t[1].head.toFixed(1)})`);
         if (diff > ALIGN_TOLERANCE) {
-          alignFailures.push({ page: ALIGN_PAGE, width, check: "trend-plot-alignment", selector: "[data-title=Blocked process report trend] vs [data-title=Deadlock trend]", detail: `${name}: plot tops ${t[0].top.toFixed(1)} and ${t[1].top.toFixed(1)}, ${diff.toFixed(1)} px apart (allowed ${ALIGN_TOLERANCE})` });
+          alignFailures.push({ page: ALIGN_PAGE, width, check: "trend-plot-alignment", selector: "[data-title=Blocked Process Report Trend] vs [data-title=Deadlock Trend]", detail: `${name}: plot tops ${t[0].top.toFixed(1)} and ${t[1].top.toFixed(1)}, ${diff.toFixed(1)} px apart (allowed ${ALIGN_TOLERANCE})` });
         }
       }
     }
@@ -330,6 +332,19 @@ if ((process.env.UI_SMOKE_LAYOUT || "on").toLowerCase() !== "off" && (!only.leng
   await context.close();
   for (const f of alignFailures) console.log(`LAYOUT ${f.page} @${f.width} ${f.check} ${f.selector} : ${f.detail}`);
   layout.failures.push(...alignFailures);
+}
+
+/* The memory pass (#13107): every page refreshed 15 times, its elements and listeners counted on the way. UI_SMOKE_MEMORY=off skips it. A failure fails the run. */
+let memory = { failures: [], rows: [], seconds: 0 };
+if ((process.env.UI_SMOKE_MEMORY || "on").toLowerCase() !== "off") {
+  try {
+    memory = await runMemory({ config, baseUrl, outDir, only, settle, browser, sessionCookie: process.env.UI_SMOKE_SESSION_COOKIE });
+  } catch (e) {
+    memory.failures.push({ page: "-", check: "memory-stage-threw", detail: e && e.message ? e.message.split("\n")[0] : String(e) });
+  }
+  for (const f of memory.failures) console.log(`MEMORY ${f.page} ${f.check}: ${f.detail}`);
+  for (const f of memory.exempted || []) console.log(`MEMORY-EXEMPT ${f.page} ${f.check}: ${f.detail} (exempt: ${f.reason})`);
+  console.log(`memory: ${memory.rows.length} pages in ${memory.seconds}s, ${memory.failures.length} failures; Refresh does not redraw: ${(memory.skipped || []).join(", ") || "none"}`);
 }
 await browser.close();
 
@@ -349,11 +364,11 @@ if ((process.env.UI_SMOKE_SHOTS || "compare").toLowerCase() === "compare" && (sh
   console.log(`screenshots: ${shots.length - differ} matched, ${differ} differ (advisory), ${shotProblems.length} problems`);
 }
 
-writeFileSync(join(outDir, "report.json"), JSON.stringify({ pages: results, screenshotProblems: shotProblems, screenshots: shots, layout }, null, 2));
+writeFileSync(join(outDir, "report.json"), JSON.stringify({ pages: results, screenshotProblems: shotProblems, screenshots: shots, layout, memory }, null, 2));
 const failed = results.filter((r) => r.problems.length);
 console.log(`\nui-smoke: ${results.length - failed.length}/${results.length} pages clean, ${results.filter((r) => r.flaked).length} flaked`);
 if (results.length === 0) {
   console.log("ui-smoke: no page ran.");
   process.exit(1);
 }
-process.exit(failed.length || shotProblems.length || layout.failures.length ? 1 : 0);
+process.exit(failed.length || shotProblems.length || layout.failures.length || memory.failures.length ? 1 : 0);

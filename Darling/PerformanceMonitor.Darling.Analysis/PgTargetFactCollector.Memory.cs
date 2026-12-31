@@ -40,6 +40,7 @@ AND   c.collection_time = (
           AND   collection_time >= $3
           AND   collection_time <= $2)
 AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+AND   coalesce(c.source, '') NOT IN ('user', 'database', 'database user')
 /* V138 (#3691): server-wide rows only. The per-database and per-role overrides pg_server_config now also
    holds repeat a setting's NAME under a different scope, and the memory facts key on the name - an
    override row would shadow the server-wide value. The inner MAX(collection_time) is per SERVER, so it
@@ -98,13 +99,13 @@ ORDER BY w.collection_time";
 
     /// <summary>One <c>pg_cpu_utilization</c> row's memory columns; every field nullable because a pre-V136 row (or a
     /// Performance Insights endpoint without <c>os.memory.*</c>) has them NULL.</summary>
-    internal readonly record struct HostMemorySample(long? TotalBytes, long? FreeBytes, long? CachedBytes, long? ActiveBytes, long? ConfiguredBytes, long? BuffersBytes = null, double? MemoryPercent = null);
+    internal readonly record struct HostMemorySample(long? TotalBytes, long? FreeBytes, long? CachedBytes, long? ActiveBytes, long? ConfiguredBytes, long? BuffersBytes = null, double? MemoryPercent = null, DateTime? At = null);
 
     /// <summary>
     /// Host-memory summary of the window's samples. <c>SamplesWithMemory</c> counts a positive <c>memory_total_bytes</c> (a zero total is not a measurement).
     /// Shares use each sample's own total so a Serverless instance that scaled mid-window reads correctly.
     /// <c>SustainedMinReclaimableShare</c> is the minimum over runs of <c>sustain</c> consecutive memory-carrying rows of the run's maximum share,
-    /// null when no run exists (a memory-less row breaks a run). <c>PeakBuffersShare</c> is stated, not folded into the reclaimable (free + cached) share.
+    /// null when no run exists (a memory-less row, or more than <c>maxGap</c> between two rows, breaks a run). <c>PeakBuffersShare</c> is stated, not folded into the reclaimable (free + cached) share.
     /// </summary>
     internal readonly record struct HostMemorySummary(
         int Samples,
@@ -119,7 +120,10 @@ ORDER BY w.collection_time";
         double? PeakBuffersShare,
         int SamplesWithPercent = 0);
 
-    internal static HostMemorySummary SummariseHostMemory(IReadOnlyList<HostMemorySample> samples, int sustain)
+    /// <summary>The longest time between two rows of one run: three collection intervals, and never under 15 minutes.</summary>
+    internal static TimeSpan HostMemoryRunGap(int intervalMinutes) => TimeSpan.FromMinutes(Math.Max(15, 3 * intervalMinutes));
+
+    internal static HostMemorySummary SummariseHostMemory(IReadOnlyList<HostMemorySample> samples, int sustain, TimeSpan? maxGap = null)
     {
         var withMemory = 0;
         var withPercent = 0;
@@ -128,16 +132,28 @@ ORDER BY w.collection_time";
         var shareSum = 0.0;
         var run = new List<double>(Math.Max(sustain, 1));
 
+        DateTime? previousAt = null;
+
         foreach (var s in samples)
         {
-            if (s.TotalBytes is not { } total || total <= 0)
+            if (maxGap is { } gap && s.At - previousAt > gap) run.Clear();
+            previousAt = s.At;
+
+            /* A total with no percent, free or cached figure beside it says nothing about how full the host is (#13471). */
+            if (s.TotalBytes is not { } total || total <= 0 || (s.FreeBytes is null && s.CachedBytes is null))
             {
-                /* #12299: an Azure Monitor row carries memory_percent (percent in use) and no bytes. Its reclaimable share is the rest of the
-                   percent, read minute by minute like the byte shares. No byte total is derived from it. */
-                if (s.MemoryPercent is { } percentUsed && s.TotalBytes is null)
+                /* #12299: an Azure Monitor or Google Cloud Monitoring row carries memory_percent (percent in use) and no free or cached bytes. Its reclaimable share is
+                   the rest of the percent, read minute by minute like the byte shares. A Cloud SQL row has the instance's size beside it. No total is derived from the percent. */
+                if (s.MemoryPercent is { } percentUsed && s.TotalBytes is null or > 0)
                 {
                     withMemory++;
                     withPercent++;
+                    if (s.TotalBytes is { } size)
+                    {
+                        totalMin = Math.Min(totalMin ?? size, size);
+                        totalMax = Math.Max(totalMax ?? size, size);
+                    }
+
                     var share = Math.Clamp(1.0 - percentUsed / 100.0, 0.0, 1.0);
                     shareSum += share;
                     minShare = minShare is { } pm ? Math.Min(pm, share) : share;
@@ -163,7 +179,7 @@ ORDER BY w.collection_time";
             if (s.ConfiguredBytes is { } configured && configured > 0)
                 configuredMin = configuredMin is { } cmin ? Math.Min(cmin, configured) : configured;
 
-            /* Reclaimable = free + cached, each NULL read as 0 — a missing cached counter understates what the OS could
+            /* Reclaimable = free + cached, one NULL read as 0 — a missing cached counter understates what the OS could
                give back, which errs toward reporting pressure, never toward hiding it. Clamped to [0, 1]: PI's minute
                averages of separately sampled counters can sum a hair past the total. */
             var reclaimable = Math.Clamp(((s.FreeBytes ?? 0) + (s.CachedBytes ?? 0)) / (double)total, 0.0, 1.0);
@@ -358,7 +374,8 @@ ORDER BY w.collection_time";
                         ActiveBytes: reader.IsDBNull(4) ? null : reader.GetInt64(4),
                         ConfiguredBytes: reader.IsDBNull(5) ? null : reader.GetInt64(5),
                         BuffersBytes: reader.IsDBNull(6) ? null : reader.GetInt64(6),
-                        MemoryPercent: reader.IsDBNull(7) ? null : Convert.ToDouble(reader.GetValue(7))));
+                        MemoryPercent: reader.IsDBNull(7) ? null : Convert.ToDouble(reader.GetValue(7)),
+                        At: reader.GetDateTime(0)));
                 }
 
                 if (samples.Count > 0) break;
@@ -366,6 +383,10 @@ ORDER BY w.collection_time";
             }
 
             fromHostStats = fromHostStats && samples.Count > 0;
+
+            var maxGap = HostMemoryRunGap(samples.Count == 0
+                ? 0
+                : await ReadCollectorIntervalMinutesAsync(fromHostStats ? "pg_host_stats" : "pg_cpu_utilization", context));
 
             /* Engine off the registry fact emitted first in the pass (emission order: Metadata before everything), through
                MonitoredEngineKind — never a column's presence (#2530). Null when the registry fact is absent: unknown. */
@@ -395,8 +416,11 @@ ORDER BY w.collection_time";
                 }
             }
 
-            var azureMonitor = registry is not null && registry.Metadata.GetValueOrDefault(PgTargetScorer.AzureMonitorKey) > 0;
-            EmitMemoryFacts(context, facts, SummariseHostMemory(samples, PgTargetScorer.HostMemoryPressureSustainSamples), terms, snapshotAgeSeconds, isAurora, azureMonitor);
+            bool Says(string key) => registry is not null && registry.Metadata.GetValueOrDefault(key) > 0;
+            var azureMonitor = Says(PgTargetScorer.AzureMonitorKey);
+            var googleReason = !Says(PgTargetScorer.GoogleMonitorKey) ? null
+                : Says(PgTargetScorer.IsAlloyDbKey) ? PgTargetScorer.HostMemoryReasonAlloyDbKey : PgTargetScorer.HostMemoryReasonGoogleNoRowsKey;
+            EmitMemoryFacts(context, facts, SummariseHostMemory(samples, PgTargetScorer.HostMemoryPressureSustainSamples, maxGap), terms, snapshotAgeSeconds, isAurora, azureMonitor, googleReason, Says(PgTargetScorer.IsGoogleKey));
             if (fromHostStats)
                 foreach (var f in facts)
                     if (f.Key == PgTargetFactKeys.HostMemoryPressure) f.Metadata[PgTargetScorer.HostSourceKey] = 1;
@@ -452,7 +476,7 @@ ORDER BY w.collection_time";
     /// <c>unavailable</c> fact with <c>reason_no_host_memory_source</c> is emitted. On Aurora zero rows is unknown (collector not yet run, or Performance
     /// Insights off) and nothing is emitted, since "unavailable" might mean "not yet". A missing registry fact is unknown too.
     /// </summary>
-    internal static void EmitMemoryFacts(AnalysisContext context, List<Fact> facts, HostMemorySummary host, MemoryTerms? terms, double? snapshotAgeSeconds, bool? isAurora, bool azureMonitor = false)
+    internal static void EmitMemoryFacts(AnalysisContext context, List<Fact> facts, HostMemorySummary host, MemoryTerms? terms, double? snapshotAgeSeconds, bool? isAurora, bool azureMonitor = false, string? googleReason = null, bool isGoogle = false)
     {
         if (host.Samples == 0 && isAurora != false) return;
 
@@ -475,8 +499,9 @@ ORDER BY w.collection_time";
         {
             pressure.Metadata["unavailable"] = 1;
             /* #12299: an Azure server with a stored resource id has a source, so zero rows is the source giving nothing. */
-            pressure.Metadata[host.Samples == 0
-                ? (azureMonitor ? PgTargetScorer.HostMemoryReasonAzureNoRowsKey : PgTargetScorer.HostMemoryReasonNoSourceKey)
+            pressure.Metadata[googleReason == PgTargetScorer.HostMemoryReasonAlloyDbKey ? googleReason
+                : host.Samples == 0
+                ? (azureMonitor ? PgTargetScorer.HostMemoryReasonAzureNoRowsKey : googleReason ?? PgTargetScorer.HostMemoryReasonNoSourceKey)
                 : PgTargetScorer.HostMemoryReasonSparseKey] = 1;
             /* The configured sum rides the unavailable fact so the advice can state it beside "no host memory to compare
                against" — the terms are true even when the denominator is not collected. */
@@ -489,15 +514,17 @@ ORDER BY w.collection_time";
         pressure.Metadata[PgTargetScorer.HostMemoryMinReclaimableShareKey] = host.MinReclaimableShare ?? 0;
         pressure.Metadata[PgTargetScorer.HostMemoryMeanReclaimableShareKey] = host.MeanReclaimableShare ?? 0;
         pressure.Metadata[PgTargetScorer.HostMemorySustainSamplesKey] = PgTargetScorer.HostMemoryPressureSustainSamples;
-        /* #12299: a percent-only window (Azure Monitor) has no byte total, and none is made from the percent. */
+        /* #12299: a window from Azure Monitor has a percent and no byte total, and none is made from the percent. */
         if (host.TotalMinBytes is { } totalMinBytes)
         {
             pressure.Metadata[PgTargetScorer.MemoryTotalMinBytesKey] = totalMinBytes;
             pressure.Metadata[PgTargetScorer.MemoryTotalMaxBytesKey] = host.TotalMaxBytes ?? totalMinBytes;
         }
-        else
+
+        if (host.SamplesWithPercent > 0)
         {
             pressure.Metadata[PgTargetScorer.HostMemoryPercentSourceKey] = 1;
+            if (isGoogle) pressure.Metadata[PgTargetScorer.IsGoogleKey] = 1;
         }
 
         if (host.SustainedMinReclaimableShare is { } sustained) pressure.Metadata[PgTargetScorer.HostMemorySustainedMinReclaimableShareKey] = sustained;

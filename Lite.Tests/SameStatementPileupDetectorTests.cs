@@ -566,6 +566,24 @@ public class SameStatementPileupDetectorTests
 
     /* ─────────────────────────── database scoping (#3474) ─────────────────────────── */
 
+    /// <summary>One statement that piles up in two databases at once has two findings, each with the details of its own database (#13707).</summary>
+    [Fact]
+    public void OneStatementPilingUpInTwoDatabases_GivesEachFindingItsOwnDetails()
+    {
+        var window = MeasuredIncidentWindow();
+        window.AddRange(MeasuredIncidentWindow().Select(r => r with { DatabaseName = "tenant_other", SessionId = r.SessionId + 1_000 }));
+        var detections = SameStatementPileupDetector.Evaluate(IncidentServer, window, JustAfterPileup);
+        Assert.Equal(2, detections.Count);
+        var findings = detections
+            .Select(d => new AnalysisFinding { DatabaseName = d.Story.DatabaseName, StoryPathHash = d.Story.StoryPathHash, IncidentId = d.Story.IncidentId })
+            .Reverse()
+            .ToList();
+
+        SameStatementPileupDetector.AttachDrillDowns(findings, detections);
+
+        Assert.All(findings, f => Assert.Same(detections.Single(d => d.Story.DatabaseName == f.DatabaseName).DrillDown, f.DrillDown));
+    }
+
     /// <summary>
     /// The conflation kill-shot (#3469's review, then measured on the evidence day: within the same
     /// hour as the incident, the same statement text ran 9.7 s in a DIFFERENT tenant database on the
@@ -958,6 +976,30 @@ public class SameStatementPileupDetectorTests
         ];
 
         Assert.Empty(SameStatementPileupDetector.Evaluate(IncidentServer, window, JustAfterPileup));
+    }
+
+    /// <summary>#13698: the newest instant holds another database alone, because its run did not read the incident's. That one is judged at its
+    /// own last capture, against its own baseline, once, and only while the capture is recent and not followed by a quiet one.</summary>
+    [Fact]
+    public void ADatabaseTheNewestRunDidNotRead_IsJudgedOnceAtItsOwnLastCapture()
+    {
+        var newest = PileupAt.AddMinutes(1);
+        List<SameStatementPileupDetector.SnapshotRow> window = [Row(newest, 77, 20, db: "tenant_other"), .. MeasuredIncidentWindow()];
+        var record = new Dictionary<string, DateTime> { [IncidentDb] = PileupAt, ["tenant_other"] = newest };
+
+        var detection = Assert.Single(SameStatementPileupDetector.Evaluate(IncidentServer, window, newest.AddSeconds(9), record, BaselineAt));
+        Assert.Equal(IncidentDb, detection.Story.DatabaseName);
+        Assert.Equal(1.0, detection.Story.RootFactMetadata!["baseline_observations"], precision: 4);
+
+        Assert.Empty(SameStatementPileupDetector.Evaluate(IncidentServer, window, newest.AddSeconds(9), record, judgedThrough: PileupAt));
+        Assert.Empty(SameStatementPileupDetector.Evaluate(IncidentServer, window, newest.AddSeconds(9)));
+
+        record[IncidentDb] = PileupAt.AddSeconds(30);
+        Assert.Empty(SameStatementPileupDetector.Evaluate(IncidentServer, window, newest.AddSeconds(9), record, BaselineAt));
+
+        record[IncidentDb] = PileupAt;
+        window.Add(Row(PileupAt.AddMinutes(10), 77, 20, db: "tenant_other"));
+        Assert.Empty(SameStatementPileupDetector.Evaluate(IncidentServer, window, PileupAt.AddMinutes(10).AddSeconds(9), record, BaselineAt));
     }
 
     /// <summary>Empty and null inputs are non-events, not exceptions — the sweep calls this every

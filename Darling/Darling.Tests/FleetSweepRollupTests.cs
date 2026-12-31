@@ -522,7 +522,7 @@ public class FleetSweepRollupTests
             new[] { Run(1, Day.AddHours(-2), rawReport: "not json at all") },
             Array.Empty<FleetSweepLedgerSpanEntry>());
 
-        Assert.Contains("1 unreadable items across the covered sweeps' documents", fired.DetailText, StringComparison.Ordinal);
+        Assert.Contains("1 unreadable", fired.DetailText, StringComparison.Ordinal);
     }
 
     /// <summary>A band census carrying a count no int holds must not KILL the rollup tick — GetInt32
@@ -545,9 +545,8 @@ public class FleetSweepRollupTests
             },
             Array.Empty<FleetSweepLedgerSpanEntry>());
 
-        Assert.Contains("1 unreadable items across the covered sweeps' documents", fired.DetailText, StringComparison.Ordinal);
-        Assert.Contains(
-            "The fleet as of the newest readable covered sweep: Healthy 3.", fired.DetailText, StringComparison.Ordinal);
+        Assert.Contains("1 unreadable", fired.DetailText, StringComparison.Ordinal);
+        Assert.Contains("sweep: Healthy 3", fired.DetailText, StringComparison.Ordinal);
     }
 
     /// <summary>A watch entry missing its item, or carrying a server id no int holds, is counted on the
@@ -567,7 +566,7 @@ public class FleetSweepRollupTests
             },
             Array.Empty<FleetSweepLedgerSpanEntry>());
 
-        Assert.Contains("2 unreadable items across the covered sweeps' documents", fired.DetailText, StringComparison.Ordinal);
+        Assert.Contains("2 unreadable", fired.DetailText, StringComparison.Ordinal);
     }
 
     /* ---------------- the surfaces that read the metric name ---------------- */

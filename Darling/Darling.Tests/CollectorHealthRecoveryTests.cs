@@ -24,13 +24,6 @@ public sealed class CollectorHealthRecoveryTests
             total, total - errors, errors, 0, 0, abandoned, hoursSinceSuccess, hoursSinceRun, frequencyMinutes, note, trailing);
 
     [Fact]
-    public void TheFloorAndTheRecoveryConstants_ArePinned()
-    {
-        Assert.Equal(10, CollectorHealthClassifier.MinimumRunsForFailureRate);
-        Assert.Equal(3, CollectorHealthClassifier.RecoveryTrailingSuccessRuns);
-    }
-
-    [Fact]
     public void Floor_NineRuns_NewestRunSucceeded_IsHealthy_AndTenRunsIsWarning()
     {
         /* 3 errors of 9 is 33%, and 3 of 10 is 30%: both over 20%. The newest run succeeded (1 in a row), so

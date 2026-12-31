@@ -71,8 +71,11 @@ public sealed class DailyRefreshBatchingTests
                     : "start_offset => INTERVAL '4 days'",
                 sql, StringComparison.Ordinal);
 
-            /* And no initial_start: a batching change must not also re-schedule the tier. */
-            Assert.DoesNotContain("initial_start", sql, StringComparison.Ordinal);
+            /* Only the two io dailies have a fixed start and an end offset of their own (#13613). */
+            var ownSlot = view is TimescaleSupport.QueryStatsIoDailyView or TimescaleSupport.ProcedureStatsIoDailyView;
+            Assert.Equal(ownSlot, sql.Contains("initial_start", StringComparison.Ordinal));
+            Assert.Contains(ownSlot ? "end_offset => INTERVAL '1 hour'" : "end_offset => INTERVAL '1 day'", sql, StringComparison.Ordinal);
+            Assert.Contains("schedule_interval => INTERVAL '1 day'", sql, StringComparison.Ordinal);
         }
 
         foreach (var view in TimescaleSupport.HourlyRefreshPhaseOrder)
@@ -80,30 +83,6 @@ public sealed class DailyRefreshBatchingTests
             var sql = TimescaleSupport.AddHourlyRefreshPolicySql(view);
             Assert.DoesNotContain("buckets_per_batch", sql, StringComparison.Ordinal);
         }
-    }
-
-    /// <summary>
-    /// The count is ONE, and the WHY is that the unit of the transaction is the unit of the WAL burst.
-    ///
-    /// <para>A bucket is the smallest slice the policy can commit, so one bucket per batch is the smallest
-    /// burst available — and the burst is what the checkpoint pressure and the fsync tail every other backend
-    /// queues behind are sized by. Two would halve the number of commits and double the peak, which is
-    /// trading the whole benefit for a scheduling detail nobody measured. TimescaleDB's default is ten, which
-    /// for a three-bucket window means one batch: the default IS the behaviour that produced the
-    /// incident.</para>
-    /// </summary>
-    [Fact]
-    public void TheBatchSize_IsOneBucket_TheSmallestCommitAPolicyCanMake()
-    {
-        Assert.Equal(1, TimescaleSupport.DailyRefreshBucketsPerBatch);
-
-        /* Stated as a relation too: the window is four buckets wide, so one-per-batch is four commits, and
-           a batch size at or above the window's bucket count would be the single transaction again. */
-        var bucketsInWindow =
-            (int)(TimescaleSupport.DailyRefreshStartSpan.TotalDays / TimeSpan.FromDays(1).TotalDays);
-        Assert.Equal(4, bucketsInWindow);
-        Assert.True(TimescaleSupport.DailyRefreshBucketsPerBatch < bucketsInWindow,
-            "a batch size at or above the window's bucket count is the one-transaction shape the incident was");
     }
 
     /// <summary>

@@ -127,6 +127,9 @@ FROM generate_series(1, " + Samples + ") AS s(g)",
         Assert.Equal(MediumOrWorse(g => g % 2 == 0), byNotification["RESOURCE_MEMPHYSICAL_LOW"].GetProperty("medium_or_worse_events").GetInt64());
         Assert.Equal(MediumOrWorse(g => g % 2 != 0), byNotification["RESOURCE_MEM_STEADY"].GetProperty("medium_or_worse_events").GetInt64());
 
+        /* #13742: the even rows are LOW, most with both indicators normal. */
+        Assert.Contains("do not cover", root.GetProperty("indicator_note").GetString(), StringComparison.Ordinal);
+
         var small = JsonDocument.Parse(await CallAsync(3)).RootElement;
         Assert.Equal(3, small.GetProperty("events").GetArrayLength());
         Assert.True(small.GetProperty("truncated").GetBoolean());

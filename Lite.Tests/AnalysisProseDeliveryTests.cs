@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -39,7 +40,7 @@ namespace PerformanceMonitorLite.Tests;
 /// <c>AlertMuteContext.PopulateFromDetailText</c> for the mute pre-fill. Both halves are asserted here:
 /// what the channels render, and what the row keeps.</para>
 /// </summary>
-public class AnalysisProseDeliveryTests
+public class AnalysisProseDeliveryTests(SharedDuckDbFixture fixture) : IClassFixture<SharedDuckDbFixture>
 {
     /// <summary>
     /// The counting marker. It appears exactly ONCE per rendering of the Diagnosis facts — as the
@@ -327,6 +328,123 @@ public class AnalysisProseDeliveryTests
         Assert.DoesNotContain("runaway parallel query", endpoint.Bodies[1], StringComparison.Ordinal);
         Assert.Equal(2, store.Records.Count);
         Assert.All(store.Records, r => Assert.Equal(Prose, r.DetailText));
+    }
+
+    /* ─────────────── one statement, two databases ─────────────── */
+
+    private static AnalysisFinding Pileup(string database, string incidentId) => new()
+    {
+        ServerId = 1,
+        ServerName = "TestServer",
+        Category = "queries",
+        StoryPath = "SAME_STATEMENT_PILEUP → aaaaaaaaaaaaaaaa",
+        StoryPathHash = "pile000000000001",
+        IncidentId = incidentId,
+        Severity = 1.8,
+        Confidence = 1.0,
+        FactCount = 1,
+        RootFactKey = "SAME_STATEMENT_PILEUP",
+        RootFactValue = 5,
+        DatabaseName = database
+    };
+
+    /// <summary>The channels keep their own cooldown after the page queue, so both pages go through Lite's real shell (#13707).</summary>
+    [Fact]
+    public async Task APileupInTwoDatabases_ReachesTheChannelForEach()
+    {
+        using var endpoint = new CapturingWebhookEndpoint();
+        var settings = new FixedThresholdSettings(genericWebhookUrl: endpoint.Url);
+        var email = new EmailAlertService(
+            settings, new CapturingHistoryStore(),
+            new WebhookAlertService(settings, EmailAlertService.Branding, new AppLoggerAdapter<WebhookAlertService>()),
+            new AppLoggerAdapter<EmailAlertService>());
+        var notifier = new AnalysisNotificationService(
+            email, settings, f => f.ServerId.ToString(), new AppLoggerAdapter<AnalysisNotificationService>());
+
+        await notifier.NotifyAsync(new[] { Pileup("Sales", "incidentsales001"), Pileup("Stock", "incidentstock001") });
+        await notifier.FlushPendingAsync();
+
+        Assert.Equal(2, endpoint.Bodies.Count);
+        Assert.Single(endpoint.Bodies, b => b.Contains("Sales", StringComparison.Ordinal));
+        Assert.Single(endpoint.Bodies, b => b.Contains("Stock", StringComparison.Ordinal));
+    }
+
+    /// <summary>#13710, through Lite's real sender and store. A row that carries no incident holds every database.</summary>
+    [Fact]
+    public async Task APileupInASecondDatabase_PagesLater_AndARestartRepeatsNeither()
+    {
+        fixture.ResetData();
+        using var endpoint = new CapturingWebhookEndpoint();
+        var settings = new FixedThresholdSettings(genericWebhookUrl: endpoint.Url);
+        var store = new DuckDbAlertHistoryStore(fixture.DuckDb);
+        async Task PassAfterRestart(params AnalysisFinding[] findings)
+        {
+            var email = new EmailAlertService(
+                settings, store,
+                new WebhookAlertService(settings, EmailAlertService.Branding, new AppLoggerAdapter<WebhookAlertService>()),
+                new AppLoggerAdapter<EmailAlertService>());
+            using var notifier = new AnalysisNotificationService(
+                email, settings, f => f.ServerId.ToString(), new AppLoggerAdapter<AnalysisNotificationService>());
+            await notifier.NotifyAsync(findings);
+            await notifier.FlushPendingAsync();
+        }
+
+        var sales = Pileup("Sales", "incidentsales001");
+        var stock = Pileup("Stock", "incidentstock001");
+        await PassAfterRestart(sales);
+        Assert.Single(endpoint.Bodies);
+        await PassAfterRestart(sales);
+        Assert.Single(endpoint.Bodies);
+        await PassAfterRestart(stock);
+        Assert.Equal(2, endpoint.Bodies.Count);
+        await PassAfterRestart(sales, stock);
+        Assert.Equal(2, endpoint.Bodies.Count);
+
+        var old = Pileup("Old", "incidentold00001");
+        old.StoryPathHash = "pileold000000001";
+        await store.RecordAlertAsync(new AlertHistoryRecord(
+            "1", old.ServerName, FindingMessageFormatter.MetricName(old), "1.8", "1.5", 1.8, 1.5,
+            Delivery: AlertDelivery.FromFanout(
+                new EmailFanoutResult(AlertChannelOutcome.NotAttempted, null, AlertChannelOutcome.Delivered, null, AnyChannelConfigured: true),
+                muted: false, trayChannelPresent: false),
+            Muted: false, DetailText: null, ContextJson: "{}"));
+        await PassAfterRestart(old);
+        Assert.Equal(2, endpoint.Bodies.Count);
+    }
+
+    /// <summary>#13710: the summary keys two databases apart, and every other finding keeps the key it had.</summary>
+    [Fact]
+    public async Task TheSummaryOfManyPages_KeysTwoDatabasesApart_AndKeepsAnOrdinaryKey()
+    {
+        var sender = new CapturingSender();
+        using var notifier = new AnalysisNotificationService(
+            sender, new FixedThresholdSettings(), f => f.ServerId.ToString(), new AppLoggerAdapter<AnalysisNotificationService>());
+        var ordinary = Pileup("", "incidentcpu00001");
+        ordinary.RootFactKey = "CPU_SPIKE";
+        ordinary.StoryPathHash = "cpu0000000000001";
+        await notifier.NotifyAsync(new[] { Pileup("Sales", "incidentsales001"), Pileup("Stock", "incidentstock001"), ordinary });
+        await notifier.FlushPendingAsync();
+
+        var keys = FindingSummary.Compose(sender.Sent).Context.Incidents!.Select(i => i.DedupKey).ToList();
+
+        Assert.Equal(3, keys.Distinct().Count());
+        var ordinaryKey = AlertFingerprint.ForKey("TestServer", "analysis", $"1:{FindingMessageFormatter.MetricName(ordinary)}")!.DedupKey;
+        Assert.Contains(ordinaryKey, keys);
+    }
+
+    [Fact]
+    public async Task TheSummaryOfManyPages_NamesTheDatabaseOfEach()
+    {
+        var sender = new CapturingSender();
+        var notifier = new AnalysisNotificationService(
+            sender, new FixedThresholdSettings(), f => f.ServerId.ToString(), new AppLoggerAdapter<AnalysisNotificationService>());
+        await notifier.NotifyAsync(new[] { Pileup("Sales", "incidentsales001"), Pileup("Stock", "incidentstock001") });
+        await notifier.FlushPendingAsync();
+
+        var (_, _, context) = FindingSummary.Compose(sender.Sent);
+
+        var databases = context.Details.SelectMany(d => d.Fields).Where(f => f.Label == "Database").Select(f => f.Value);
+        Assert.Equal(new[] { "Sales", "Stock" }, databases.Order(StringComparer.Ordinal));
     }
 
     /* ─────────────── helpers ─────────────── */

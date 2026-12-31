@@ -24,7 +24,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WaitingTasksBarsBehaviourTests
 {
-    private static JsonElement Run(string scenario)
+    private static readonly ScenarioRuns Harness = new(RunHarness);
+
+    private static JsonElement Run(string scenario) => Harness.Get(scenario);
+
+    private static JsonElement RunHarness(string scenario)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "waiting-tasks-bars-harness.mjs"));
@@ -90,6 +94,17 @@ public sealed class WaitingTasksBarsBehaviourTests
     }
 
     [Fact]
+    public void BothCharts_SayInTheirHeadingThatABarIsAnAverage()
+    {
+        /* #13875: the grouped legend lists wait types and databases, so the series label that says average is not drawn. */
+        var run = Run("default");
+        foreach (var chart in new[] { "waiting", "blocked" })
+        {
+            Assert.Contains("average per collection", run.GetProperty(chart).GetProperty("heading").GetString()!, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
     public void ABarIsWideEnoughToSee_AndNeverASlab()
     {
         var run = Run("default");
@@ -121,6 +136,84 @@ public sealed class WaitingTasksBarsBehaviourTests
         /* #7684 item 10: one sample on a day axis is one collection wide, which is the 8 px floor, not the 64 px a bar takes when it has no
         neighbour to measure (about an hour and a half of the axis for one 2 ms wait). */
         Assert.All(Ints(waiting, "widths"), w => Assert.True(w >= 8 && w <= 12, "a lone bar was " + w + " px wide, not the 8 px floor"));
+    }
+
+    /// <summary>#13897: a few far-apart buckets with data draw bars one bucket wide, the same as one bucket alone, not 64 px slabs.</summary>
+    [Fact]
+    public void FarApartBuckets_DrawBarsOneBucketWide_NotTheWidestBar()
+    {
+        foreach (var chart in new[] { "waiting", "blocked" })
+        {
+            var two = Ints(Run("sparse").GetProperty(chart), "widths");
+            // 15 minutes of a 24 hour axis: one width for both bars, the same as a single bar's.
+            Assert.Equal(Ints(Run("sparseOne").GetProperty(chart), "widths"), two);
+            Assert.InRange(Assert.Single(two), 8, 12);
+            // An hour of the same axis is about four times as wide, and still not the 64 px the gap between the two would allow.
+            Assert.InRange(Assert.Single(Ints(Run("sparseHour").GetProperty(chart), "widths")), 25, 45);
+        }
+    }
+
+    [Fact]
+    public void ABucketInEveryStep_DrawsTheSameBars_WhetherOrNotTheReplyStatesTheWidth()
+    {
+        foreach (var chart in new[] { "waiting", "blocked" })
+        {
+            Assert.Equal(Ints(Run("denseUnstated").GetProperty(chart), "widths"), Ints(Run("dense").GetProperty(chart), "widths"));
+        }
+    }
+
+    [Fact]
+    public void ACustomViewStackedBar_IsSizedByTheBucketItsReplyStates()
+    {
+        var bars = Run("composed").GetProperty("bars").EnumerateArray().ToArray();
+
+        // One hour of a 72 hour axis is about the 8 px floor to 14 px, and the gap between the two would allow 64 px.
+        Assert.Equal(2, bars.Length);
+        Assert.All(bars, b => Assert.InRange(b.GetProperty("width").GetDouble(), 8, 16));
+    }
+
+    [Fact]
+    public void AZoomedBarChart_DrawsNoRowOutsideTheRange_ButKeepsABucketThatReachesIn_AndALineKeepsItsNeighbours()
+    {
+        // A row 9 hours before and one 8 hours after a two hour zoom: only the row inside is a bar.
+        var zoom = Run("zoom");
+        Assert.Single(zoom.GetProperty("bars").EnumerateArray());
+        Assert.Equal(new[] { 3 }, Ints(zoom, "linePoints"));
+
+        // The hour bucket that starts half an hour before the zoom is drawn at its start, beside the row inside. The one 11 hours before is not.
+        var bars = Run("zoomReach").GetProperty("bars").EnumerateArray().ToArray();
+        Assert.Equal(2, bars.Length);
+        Assert.True(bars[0].GetProperty("x").GetDouble() < bars[1].GetProperty("x").GetDouble() - 100);
+    }
+
+    /// <summary>#13897: the last bar is moved back into the plot, and does not cover the bar before it.</summary>
+    [Fact]
+    public void AZoomThatEndsEarlyInAnHour_DrawsThatHoursBarBesideTheOneBefore()
+    {
+        var bars = Run("zoomEnd").GetProperty("bars").EnumerateArray().Select(b => (X: b.GetProperty("x").GetDouble(), Width: b.GetProperty("width").GetDouble())).ToArray();
+
+        Assert.Equal(4, bars.Length);
+        Assert.All(bars, b => Assert.InRange(b.Width, 30, 64));
+        Assert.All(bars.Zip(bars.Skip(1)), pair => Assert.True(pair.First.X + pair.First.Width <= pair.Second.X + 0.01, "a bar covers the one before it"));
+
+        // A last hour of zero has no bar, so the one before it keeps its width.
+        var quiet = Run("zoomEndZero").GetProperty("bars").EnumerateArray().Select(b => b.GetProperty("width").GetDouble()).ToArray();
+        Assert.Equal(3, quiet.Length);
+        Assert.Equal(bars[0].Width, quiet[2], 2);
+    }
+
+    /// <summary>#13998: a row of zero draws no bar, so the bars beside it at the axis start and end keep their whole width.</summary>
+    [Theory]
+    [InlineData("zeroStart")]
+    [InlineData("zeroAfterStart")]
+    [InlineData("zeroBeforeLast")]
+    public void ARowOfZeroAtAnEdge_TakesNoRoomFromItsNeighbour(string scenario)
+    {
+        var bars = Run(scenario).GetProperty("bars").EnumerateArray().Select(b => (X: b.GetProperty("x").GetDouble(), Width: b.GetProperty("width").GetDouble())).ToArray();
+
+        Assert.Equal(5, bars.Length);
+        Assert.All(bars, b => Assert.Equal(bars[2].Width, b.Width, 2));
+        Assert.All(bars.Zip(bars.Skip(1)), pair => Assert.True(pair.First.X + pair.First.Width <= pair.Second.X + 0.01, "a bar covers the one before it"));
     }
 
     [Fact]

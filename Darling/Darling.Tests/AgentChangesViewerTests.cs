@@ -65,11 +65,35 @@ public sealed class AgentChangesViewerTests
     public void TheConfirmStep_ShowsTheMessage_TheStateRead_AndTheExactStatement()
     {
         var state = System.Text.Json.Nodes.JsonNode.Parse("{\"forced_plan\":{\"plan_id\":42,\"forcing_type\":\"MANUAL\"}}");
-        var text = AgentChangesTab.ConfirmText(new PlanUndoAnswer(PlanUndoAnswer.Confirm, null, "Undo would unforce plan 42.", "EXEC [d].sys.sp_query_store_unforce_plan @query_id = 1, @plan_id = 42;", state));
+        var text = AgentChangesTab.ConfirmText(new PlanUndoAnswer(PlanUndoAnswer.Confirm, null, "Undo would unforce plan 42.", "EXEC [d].sys.sp_query_store_unforce_plan @query_id = 1, @plan_id = 42;", state), "Sales Reporting (sql-a.example.com)");
+        Assert.Contains("Sales Reporting (sql-a.example.com)", text, StringComparison.Ordinal);
         Assert.Contains("Undo would unforce plan 42.", text, StringComparison.Ordinal);
         Assert.Contains("plan 42 is forced (MANUAL)", text, StringComparison.Ordinal);
         Assert.Contains("EXEC [d].sys.sp_query_store_unforce_plan @query_id = 1, @plan_id = 42;", text, StringComparison.Ordinal);
         Assert.Contains("no plan of the query is forced", AgentChangesTab.StateText(System.Text.Json.Nodes.JsonNode.Parse("{\"forced_plan\":null}")), StringComparison.Ordinal);
+    }
+
+    /// <summary>#12805: the approval question shows what the agent saw and the request, and says so when one is missing.</summary>
+    [Fact]
+    public void TheApproveQuestion_ShowsTheBindingAndTheRequest_OrSaysNotRecorded()
+    {
+        var rows = ProposalViewRow.ReadList("{\"proposals\":[" +
+            "{\"proposal_id\":\"11111111-1111-1111-1111-111111111111\",\"tool\":\"kill_session\",\"state\":\"pending\",\"request_id\":\"req-9\",\"binding\":{\"login_name\":\"app\",\"program_name\":null}}," +
+            "{\"proposal_id\":\"22222222-2222-2222-2222-222222222222\",\"tool\":\"new_tool\",\"kind\":\"do a thing\",\"state\":\"odd\"}]}");
+        var press = new ProposalPressAnswer("first_pressed", null, "Facts read.", null, []);
+
+        var full = AgentChangesTab.ApproveConfirmText(rows[0], press);
+        Assert.Contains("Kill a session", full, StringComparison.Ordinal);
+        Assert.Contains("login_name: app", full, StringComparison.Ordinal);
+        Assert.Contains("program_name: not recorded", full, StringComparison.Ordinal);
+        Assert.Contains("Investigation request: req-9", full, StringComparison.Ordinal);
+        Assert.Equal("Waiting for a person", rows[0].StateDisplay);
+
+        var bare = AgentChangesTab.ApproveConfirmText(rows[1], press);
+        Assert.Contains("Investigation request: not recorded", bare, StringComparison.Ordinal);
+        Assert.Contains("when it proposed:" + Environment.NewLine + "not recorded", bare, StringComparison.Ordinal);
+        Assert.Equal("do a thing", rows[1].Kind);
+        Assert.Equal("odd", rows[1].StateDisplay);
     }
 
     [Fact]

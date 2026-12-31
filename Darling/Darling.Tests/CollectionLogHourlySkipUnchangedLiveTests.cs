@@ -350,7 +350,7 @@ SET {string.Join(", ", CollectionLogHourly.ValueColumns.Split(',').Select(c => c
 
         public static async Task<Store> CreateAsync(string connectionString, CancellationToken ct)
         {
-            var scratch = await ScratchPostgres.CreateAsync(connectionString, ct, emptyStore: true);
+            var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
             var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
             await PgMigrations.MigrateAsync(connection, ct);

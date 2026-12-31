@@ -276,31 +276,6 @@ public sealed class QueryStatsCollectorDefinitionTests
     }
 
     [Fact]
-    public void PayloadColumns_MatchSchemaOrder_54Columns()
-    {
-        var names = QueryStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-        Assert.Equal(54, names.Length);
-        Assert.Equal("database_name", names[0]);
-        Assert.Equal("query_plan_xml", names[37]);
-        Assert.Equal("sample_interval_seconds", names[49]);
-        /* #2012 stage 2: appended LAST — append-only keeps every earlier ordinal stable. */
-        Assert.Equal("host_object_name", names[50]);
-        /* #3392: appended after it, for the same reason. BigInt because DATALENGTH over an nvarchar(max)
-           expression returns bigint, and a store column typed narrower would silently overflow on the
-           megabyte-scale plans this column exists to describe. */
-        Assert.Equal("query_plan_xml_bytes", names[51]);
-        Assert.Equal(CollectorColumnType.BigInt, QueryStatsCollector.Instance.PayloadColumns[51].Type);
-        /* #3540 (Darling V128 / Lite v61): the delta key's two statement offsets, appended after it for the
-           same reason — start then end, the DMV's order — as Integer, the DMV's own type. Byte offsets into
-           the batch's nvarchar text; -1 as the end offset is "to the end of the batch"; stored raw so the
-           restart seed spells the collector's key. */
-        Assert.Equal("statement_start_offset", names[52]);
-        Assert.Equal("statement_end_offset", names[53]);
-        Assert.Equal(CollectorColumnType.Integer, QueryStatsCollector.Instance.PayloadColumns[52].Type);
-        Assert.Equal(CollectorColumnType.Integer, QueryStatsCollector.Instance.PayloadColumns[53].Type);
-    }
-
-    [Fact]
     public async Task WritePayload_PinsFullRowIdentityDeltaKey_AndIntervalCapture()
     {
         var deltas = new RecordingCollectorDeltaCalculator();

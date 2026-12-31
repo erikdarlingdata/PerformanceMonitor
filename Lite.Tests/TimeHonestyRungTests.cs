@@ -351,20 +351,14 @@ public sealed class TimeHonestyRungReadTests : IClassFixture<SharedDuckDbFixture
             var oldLocalStart = now.AddHours(-1).AddMinutes(collectedOffset);
             Assert.True(rows[0].SampleTime < oldLocalStart, "the fixture must place B's local stamp where the offset-shifted window could not see it");
 
-            /* The MCP tool comes through its own bucketed read (#7908): each bucket is cut on the sample's instant, a
-               UTC-cut bucket ahead of a server-local one at the same instant, and every point is stamped in the server's
-               clock. A and B are the same instant, so B (placed by its twin) comes first. */
+            /* The MCP tool buckets each sample on the time it was measured (#13535). A and B are the same instant, so they are one
+               point, stamped on the server's wall clock at that instant. */
             var json = await McpCpuTools.GetCpuUtilization(_dataService, _serverManager, "TimeHonestySrv", hours_back: 1, as_of: now.ToString("o"));
             using var doc = JsonDocument.Parse(json);
-            var samples = doc.RootElement.GetProperty("samples").EnumerateArray().ToList();
-            Assert.Equal(new[] { 22, 11 }, samples.Select(s => s.GetProperty("sql_server_cpu").GetInt32()).ToArray());
-            /* B's point is a one-minute UTC-cut bucket stamped at the wall-clock time the server's zone showed at its
-               instant (the stored offset's frame), not the hour-behind stamp its row carries; A's is its own local stamp,
-               the same minute. */
-            var wallAtB = utcB.AddMinutes(collectedOffset);
-            Assert.All(samples, s => Assert.Equal(
-                new DateTime(wallAtB.Year, wallAtB.Month, wallAtB.Day, wallAtB.Hour, wallAtB.Minute, 0),
-                DateTime.Parse(s.GetProperty("sample_time").GetString()!, null, System.Globalization.DateTimeStyles.RoundtripKind)));
+            var point = Assert.Single(doc.RootElement.GetProperty("samples").EnumerateArray());
+            Assert.Equal(2, point.GetProperty("samples_in_bucket").GetInt32());
+            Assert.Equal(22, point.GetProperty("peak_sql_server_cpu").GetInt32());
+            Assert.Equal(utcB.AddMinutes(collectedOffset), DateTime.Parse(point.GetProperty("sample_time").GetString()!, null, System.Globalization.DateTimeStyles.RoundtripKind));
         }
         finally
         {
@@ -385,7 +379,7 @@ public sealed class TimeHonestyRungReadTests : IClassFixture<SharedDuckDbFixture
 
         /* Newest row pre-rung: local stamp only. */
         var utcPre = now.AddMinutes(-2);
-        await SeedCpuAsync(_serverId, "TimeHonestySrv", utcPre.AddMinutes(CollectedOffset), null, 41);
+        await SeedCpuAsync(_serverId, "TimeHonestySrv", utcPre.AddMinutes(CollectedOffset), null, 41, collectedUtc: DateTime.UtcNow);
 
         var summary = await _dataService.GetServerSummaryAsync(_serverId, "TimeHonestySrv", registeredAtUtc: null);
         Assert.NotNull(summary);
@@ -395,7 +389,7 @@ public sealed class TimeHonestyRungReadTests : IClassFixture<SharedDuckDbFixture
 
         /* A newer post-rung row: both stamps, and the twin is the honest instant. */
         var utcPost = now.AddMinutes(-1);
-        await SeedCpuAsync(_serverId, "TimeHonestySrv", utcPost.AddMinutes(CollectedOffset), utcPost, 42);
+        await SeedCpuAsync(_serverId, "TimeHonestySrv", utcPost.AddMinutes(CollectedOffset), utcPost, 42, collectedUtc: DateTime.UtcNow);
 
         summary = await _dataService.GetServerSummaryAsync(_serverId, "TimeHonestySrv", registeredAtUtc: null);
         Assert.NotNull(summary);
@@ -668,6 +662,94 @@ public sealed class TimeHonestyRungReadTests : IClassFixture<SharedDuckDbFixture
         Assert.Equal(new[] { 20, 60 }, samples.Select(s => s.GetProperty("peak_sql_server_cpu").GetInt32()).ToArray());
     }
 
+    /// <summary>
+    /// #13535: after a three hour outage the first collection stores older samples under its own collection time. The chart and the MCP
+    /// tool's read count each in the range it was measured in, whatever the server's clock shows (right, two hours ahead, seven minutes
+    /// ahead) and with or without a UTC stamp on the row.
+    /// </summary>
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(120, true)]
+    [InlineData(7, true)]
+    [InlineData(120, false)]
+    public async Task TheCpuReads_CountTheSamplesOfALateCollection_InTheRangeTheyWereMeasuredIn(int clockAheadMinutes, bool hasUtcStamp)
+    {
+        var clock = ServerClock.Resolve(EasternZone, -300);
+        var lastBefore = new DateTime(2026, 3, 10, 9, 0, 0);
+        var firstAfter = lastBefore.AddHours(3);
+        foreach (var (collected, measured, cpu) in new[]
+        {
+            (lastBefore, lastBefore.AddSeconds(-30), 10),
+            (firstAfter, firstAfter.AddMinutes(-59), 90),
+            (firstAfter, firstAfter.AddMinutes(-30), 80),
+            (firstAfter, firstAfter.AddSeconds(-30), 20),
+            (firstAfter.AddMinutes(30), firstAfter.AddMinutes(29.5), 30),
+        })
+        {
+            var shown = measured.AddMinutes(clockAheadMinutes);
+            await SeedCpuAsync(_serverId, "TimeHonestySrv", clock.ToServerLocal(shown), hasUtcStamp ? shown : null, cpu, collected);
+        }
+
+        async Task AssertHourAsync(DateTime end, params int[] expected)
+        {
+            var chart = await _dataService.GetCpuUtilizationAsync(_serverId, hoursBack: 1, asOfUtc: end, serverClock: clock, frame: CpuTimeFrame.Utc);
+            Assert.Equal(expected, chart.Select(r => r.SqlServerCpu).ToArray());
+            Assert.All(chart, r => Assert.InRange(r.SampleTimeUtc, end.AddHours(-1), end));
+
+            var buckets = await _dataService.GetCpuBucketsAsync(_serverId, hoursBack: 1, asOfUtc: end, clock, bucketMinutes: 5);
+            Assert.Equal(expected, buckets.Select(b => b.PeakSqlServerCpu).ToArray());
+            Assert.Equal(expected.Length, buckets.Sum(b => b.Samples));
+        }
+
+        await AssertHourAsync(lastBefore.AddMinutes(5), 10);
+        await AssertHourAsync(firstAfter.AddMinutes(-15), 90, 80);
+        await AssertHourAsync(firstAfter.AddMinutes(55), 20, 30);
+    }
+
+    /// <summary>#13535: on a server whose clock is ahead by less than the tolerance, a sample is stamped after its own collection. Two
+    /// neighbouring ranges still return every sample once.</summary>
+    [Fact]
+    public async Task TheCpuReads_AClockSlightlyAhead_LoseNoSampleBetweenNeighbouringRanges()
+    {
+        var first = new DateTime(2026, 3, 10, 8, 57, 5);
+        for (var i = 0; i < 6; i++)
+        {
+            var stamp = first.AddMinutes(i).AddSeconds(90);
+            await SeedCpuAsync(_serverId, "TimeHonestySrv", stamp, stamp, 10 + i, first.AddMinutes(i));
+        }
+
+        foreach (var (hour, expected) in new[] { (9, new[] { 10, 11 }), (10, new[] { 12, 13, 14, 15 }) })
+        {
+            var end = new DateTime(2026, 3, 10, hour, 0, 0);
+            var chart = await _dataService.GetCpuUtilizationAsync(_serverId, hoursBack: 1, asOfUtc: end, serverClock: ServerClock.Utc, frame: CpuTimeFrame.Utc);
+            Assert.Equal(expected, chart.Select(r => r.SqlServerCpu).ToArray());
+
+            var buckets = await _dataService.GetCpuBucketsAsync(_serverId, hoursBack: 1, asOfUtc: end, ServerClock.Utc, bucketMinutes: 1);
+            Assert.Equal(expected, buckets.Select(b => b.PeakSqlServerCpu).ToArray());
+        }
+    }
+
+    /// <summary>#13535: an Azure SQL Database's stamps are the platform's own UTC, so they stand even when the newest row of a collection is
+    /// already 40 minutes old.</summary>
+    [Fact]
+    public async Task TheCpuReads_KeepAnAzureSqlDatabasesOwnTime_WhenItsNewestRowIsLate()
+    {
+        await SeedServerPropertiesAsync(_serverId, "TimeHonestySrv", 0, null);
+        using (_duckDb.AcquireReadLock())
+        {
+            await ExecAsync(await SeedConnectionAsync(), $"UPDATE server_properties SET engine_edition = 5 WHERE server_id = {_serverId}");
+        }
+
+        var collected = new DateTime(2026, 3, 10, 12, 0, 0);
+        foreach (var (minutes, cpu) in new[] { (55, 60), (40, 70) })
+        {
+            await SeedCpuAsync(_serverId, "TimeHonestySrv", collected.AddMinutes(-minutes), collected.AddMinutes(-minutes), cpu, collected);
+        }
+
+        var rows = await _dataService.GetCpuUtilizationAsync(_serverId, hoursBack: 1, asOfUtc: collected.AddMinutes(-30), serverClock: ServerClock.Utc, frame: CpuTimeFrame.Utc);
+        Assert.Equal(new[] { (collected.AddMinutes(-55), 60), (collected.AddMinutes(-40), 70) }, rows.Select(r => (r.SampleTimeUtc, r.SqlServerCpu)).ToArray());
+    }
+
     /// <summary>The properties read carries the pair, NULL zone included, and <c>get_server_properties</c>
     /// publishes both with a note that says what a NULL zone means — on a 2022+ engine and on an older one.</summary>
     [Fact]
@@ -847,8 +929,11 @@ public sealed class TimeHonestyRungReadTests : IClassFixture<SharedDuckDbFixture
         await cmd.ExecuteNonQueryAsync();
     }
 
-    private async Task SeedCpuAsync(int serverId, string serverName, DateTime sampleTimeServerLocal, DateTime? sampleTimeUtc, int sqlCpu)
+    private async Task SeedCpuAsync(
+        int serverId, string serverName, DateTime sampleTimeServerLocal, DateTime? sampleTimeUtc, int sqlCpu, DateTime? collectedUtc = null)
     {
+        /* Collected half a minute after it was measured, unless the test says when. */
+        var collected = collectedUtc ?? (sampleTimeUtc ?? ServerClock.Resolve(EasternZone, null).ToUtc(sampleTimeServerLocal)).AddSeconds(30);
         using var readLock = _duckDb.AcquireReadLock();
         var conn = await SeedConnectionAsync();
         using var cmd = conn.CreateCommand();
@@ -856,7 +941,7 @@ public sealed class TimeHonestyRungReadTests : IClassFixture<SharedDuckDbFixture
             (collection_id, collection_time, server_id, server_name, sample_time,
              sqlserver_cpu_utilization, other_process_cpu_utilization, sample_time_utc)
             VALUES ($1, $2, $3, $4, $5, $6, 0, $7)";
-        foreach (var v in new object[] { _nextId--, DateTime.UtcNow, serverId, serverName, sampleTimeServerLocal, sqlCpu, (object?)sampleTimeUtc ?? DBNull.Value })
+        foreach (var v in new object[] { _nextId--, collected, serverId, serverName, sampleTimeServerLocal, sqlCpu, (object?)sampleTimeUtc ?? DBNull.Value })
         {
             cmd.Parameters.Add(new DuckDBParameter { Value = v });
         }

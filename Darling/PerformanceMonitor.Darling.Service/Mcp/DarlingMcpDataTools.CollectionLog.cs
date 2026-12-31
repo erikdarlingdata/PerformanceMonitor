@@ -292,9 +292,9 @@ public sealed partial class DarlingMcpDataTools
 
                 if (!everCollected)
                 {
-                    return McpHelpers.Status(
+                    return await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, start, end, McpHelpers.Status(
                         "unavailable",
-                        $"No collector runs have EVER been recorded for {resolved.DisplayName}. This is not an empty window: collection has not run at all for this server. Check that the service is running and that the server is enabled for collection; get_collection_health will be equally empty until it does.");
+                        $"No collector runs have EVER been recorded for {resolved.DisplayName}. This is not an empty window: collection has not run at all for this server. Check that the service is running and that the server is enabled for collection; get_collection_health will be equally empty until it does."), cancellationToken);
                 }
 
                 /* #12948: a window with no logged run of any collector was not watched, whatever the filters were. */
@@ -310,12 +310,12 @@ public sealed partial class DarlingMcpDataTools
                 }
 
                 var emptyNotice = DarlingMcpWindowNotice.Build(null, start, "collection_log", emptyAnswer: true) with { WindowState = "not_held" };
-                return McpHelpers.WatchedStatus(McpHelpers.Status(
+                return await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, start, end, McpHelpers.WatchedStatus(McpHelpers.Status(
                     "empty",
                     emptyNotice.QuietUnlessCut(
                         factual: $"No collector runs recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                         coveredClaim: "."),
-                    emptyNotice.AsHints()));
+                    emptyNotice.AsHints())), cancellationToken);
             }
 
             var result = rows.Select(r => new
@@ -488,8 +488,8 @@ public sealed partial class DarlingMcpDataTools
                     Under the DEFAULT ordering the page is a contiguous slice of the window's tail, so its
                     oldest row IS how far back the read reached -- the #3287 figure. Under a duration floor
                     it is a cost-RANKED sample drawn from the whole window, so its oldest row says how old
-                    the slowest runs happen to be and says NOTHING about reach. QueryStoreTopWindowTests
-                    states the general form of that trap for get_query_store_top, where the rows are ALWAYS
+                    the slowest runs happen to be and says NOTHING about reach. The same trap
+                    holds for get_query_store_top, where the rows are ALWAYS
                     cost-ranked and the window therefore has to come from a bounded probe; here the rows are
                     reach under one ordering and a sample under the other, so the field NAMES what it is and
                     the tool description says which case is which, rather than one number quietly meaning
@@ -534,12 +534,21 @@ public sealed partial class DarlingMcpDataTools
                 runs_returned = pageCount,
                 runs_total = matchingRuns,
                 size_note = cut
-                    ? $"{rows.Count - pageCount} of the {CountText.Plural(rows.Count, "run")} this read selected {(rows.Count - pageCount == 1 ? "was" : "were")} left off the end to keep this answer within about 32 KB. Ask for fewer rows (limit), a narrower window (hours_back or as_of), or one collector_name / status to read the rest in full."
+                    ? $"{rows.Count - pageCount} of the {CountText.Plural(rows.Count, "run")} this read selected {(rows.Count - pageCount == 1 ? "was" : "were")} left off the end to keep this answer within about 32 KB. {RestOfTheRuns(pageCount)}"
                     : null,
                 runs = runRows.Take(pageCount),
             };
             var json = WithReadSource(JsonSerializer.Serialize(payload, McpHelpers.JsonOptions), pageRows.Select(r => r.ReadSource));
             return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            }
+
+            /* A page with a duration floor is ranked slowest first, so moving as_of to its oldest run would skip runs. */
+            string RestOfTheRuns(int kept)
+            {
+                McpResponseBudget.ReadOnFilter[] filters = [new("collector_name", i => rows[i].CollectorName), new("status", i => rows[i].Status)];
+                return min_duration_ms is null
+                    ? McpResponseBudget.ReadOnRemedy(rows.Select(r => (DateTime?)r.CollectionTime).ToList(), kept, "oldest_returned_collection_time", "runs", null, filters)
+                    : McpResponseBudget.RestRemedy(kept, rows.Count, McpResponseBudget.ShorterWindows, filters);
             }
 
             return responseByteBudget is int budget ? McpResponseBudget.FitPrefix(rows.Count, LogReply, budget).Json : LogReply(rows.Count);
@@ -715,10 +724,19 @@ public sealed partial class DarlingMcpDataTools
                 runs_returned = pageCount,
                 runs_total = matchingRuns,
                 size_note = cut
-                    ? $"{rows.Count - pageCount} of the {CountText.Plural(rows.Count, "run")} this read selected {(rows.Count - pageCount == 1 ? "was" : "were")} left off the end to keep this answer within about 32 KB. Ask for fewer rows (limit), a narrower window (hours_back or as_of), or one server_name / collector_name / status to read the rest in full."
+                    ? $"{rows.Count - pageCount} of the {CountText.Plural(rows.Count, "run")} this read selected {(rows.Count - pageCount == 1 ? "was" : "were")} left off the end to keep this answer within about 32 KB. {RestOfTheRuns(pageCount)}"
                     : null,
                 runs = result.Take(pageCount),
             }, McpHelpers.JsonOptions), pageRows.Select(r => r.Entry.ReadSource));
+            }
+
+            /* A page with a duration floor is ranked slowest first, so moving as_of to its oldest run would skip runs. */
+            string RestOfTheRuns(int kept)
+            {
+                McpResponseBudget.ReadOnFilter[] filters = [new("server_name", i => rows[i].ServerName), new("collector_name", i => rows[i].Entry.CollectorName), new("status", i => rows[i].Entry.Status)];
+                return min_duration_ms is null
+                    ? McpResponseBudget.ReadOnRemedy(rows.Select(r => (DateTime?)r.Entry.CollectionTime).ToList(), kept, "oldest_returned_collection_time", "runs", null, filters)
+                    : McpResponseBudget.RestRemedy(kept, rows.Count, McpResponseBudget.ShorterWindows, filters);
             }
 
             return responseByteBudget is int budget ? McpResponseBudget.FitPrefix(rows.Count, FleetReply, budget).Json : FleetReply(rows.Count);

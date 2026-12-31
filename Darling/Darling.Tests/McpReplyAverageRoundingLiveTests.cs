@@ -11,12 +11,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
-using Microsoft.AspNetCore.Http;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
-using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -51,32 +49,43 @@ public sealed class McpReplyAverageRoundingLiveTests
         var at = DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-10));
         var text = "SELECT Averages FROM Numbers";
         var digest = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text));
-        await DarlingMcpTestData.ExecAsync(connection, ct,
-            @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name,
-                                       query_hash, query_plan_hash, sql_handle, plan_handle, query_text,
-                                       query_text_digest, delta_execution_count, delta_worker_time,
-                                       delta_elapsed_time, delta_logical_reads, min_dop, max_dop)
-              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
-            CollectionIdGenerator.Next(), at, ServerId, ServerName, "appdb",
-            "0xAVG", "0xPLANHASH", "0xSQLH", "0xPLANH", text, digest, 3L, 1_000_007L, 2_000_011L, 100L, 1, 1);
-        await DarlingMcpTestData.ExecAsync(connection, ct,
-            @"INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name,
-                                           schema_name, object_name, object_type, delta_execution_count,
-                                           delta_worker_time, delta_elapsed_time, delta_logical_reads)
-              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
-            CollectionIdGenerator.Next(), at, ServerId, ServerName, "appdb", "dbo", "usp_Averages", "P", 3L, 1_000_007L, 2_000_011L, 100L);
-
-        foreach (var read in new[] { "get_top_queries_by_cpu", "get_top_procedures_by_cpu" })
+        /* #13324: the second statement and procedure average one read in 300 executions, which two places would write as 0. */
+        foreach (var (hash, name, executions, cpuUs, elapsedUs, reads) in new[]
         {
-            var context = new DefaultHttpContext();
-            context.Request.QueryString = QueryString.Create("server_name", ServerName);
-            var reply = await DarlingWebEndpoints.BuildReadDispatch()[read](context, postgres, null!);
+            ("0xAVG", "usp_Averages", 3L, 1_000_007L, 2_000_011L, 100L),
+            ("0xRARE", "usp_Rare", 300L, 3_000L, 3_000L, 1L),
+        })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name,
+                                           query_hash, query_plan_hash, sql_handle, plan_handle, query_text,
+                                           query_text_digest, delta_execution_count, delta_worker_time,
+                                           delta_elapsed_time, delta_logical_reads, min_dop, max_dop)
+                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
+                CollectionIdGenerator.Next(), at, ServerId, ServerName, "appdb",
+                hash, "0xPLANHASH", hash, "0xPLANH", text, digest, executions, cpuUs, elapsedUs, reads, 1, 1);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name,
+                                               schema_name, object_name, object_type, delta_execution_count,
+                                               delta_worker_time, delta_elapsed_time, delta_logical_reads)
+                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+                CollectionIdGenerator.Next(), at, ServerId, ServerName, "appdb", "dbo", name, "P", executions, cpuUs, elapsedUs, reads);
+        }
+
+        /* The web read keeps full averages (#13457), so this asks the MCP tools. */
+        foreach (var (read, reply) in new[]
+        {
+            ("get_top_queries_by_cpu", await DarlingMcpDataTools.GetTopQueriesByCpu(postgres, ServerName, cancellationToken: ct)),
+            ("get_top_procedures_by_cpu", await DarlingMcpDataTools.GetTopProceduresByCpu(postgres, ServerName, cancellationToken: ct)),
+        })
+        {
             using var doc = JsonDocument.Parse(reply);
             var row = FirstObjectWith(doc.RootElement, "avg_cpu_ms");
             Assert.True(row is not null, read + " answered no row: " + reply);
             Assert.Equal("333.34", row.Value.GetProperty("avg_cpu_ms").GetRawText());
             Assert.Equal("666.67", row.Value.GetProperty("avg_elapsed_ms").GetRawText());
             Assert.Equal("33.33", row.Value.GetProperty("avg_reads").GetRawText());
+            Assert.Contains("\"avg_reads\":0.0033", reply.Replace(" ", "", StringComparison.Ordinal), StringComparison.Ordinal);
         }
     }
 

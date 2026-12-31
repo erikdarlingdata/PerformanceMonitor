@@ -56,15 +56,15 @@ public sealed class DarlingMcpStoreQueryStatsTools
             ["shared_blks_read"] = "shared_blks_read",
         };
 
-    /// <summary>The <c>role</c> values, and who connects as each on a managed or compose store. The viewer login is not
-    /// only the web viewer: remote Darling Viewer seats default to it, and the service runs every custom-alert
-    /// rule's metric on a viewer-role pool.</summary>
+    /// <summary>The <c>role</c> values, and who connects as each on a managed or compose store. The web dashboard has its
+    /// own <c>web</c> login; its composed panels and the metrics port only read and run as <c>viewer</c> (#13741).</summary>
     internal static readonly IReadOnlyDictionary<string, string> RoleIdentities =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["owner"] = "the service: collection, maintenance and alerting (and a bring-your-own store's web viewer or MCP tools when they have no login of their own)",
-            [DarlingManagedPostgres.AdminRoleName] = "the Darling Viewer on the service's machine and its Settings window, and any remote seat given the admin role",
-            [DarlingManagedPostgres.ViewerRoleName] = "the web viewer, remote read-only Darling Viewer seats, and the service's custom-alert rule evaluation",
+            [DarlingManagedPostgres.AdminRoleName] = "the Darling Viewer on the service's machine and its Settings window, any remote seat given the admin role, and a signed-in web admin's Admin page requests on a managed store",
+            [DarlingManagedPostgres.ViewerRoleName] = "remote read-only Darling Viewer seats, the web dashboard's composed panels, the metrics port, and the whole web dashboard while its web login is missing",
+            [DarlingManagedPostgres.WebRoleName] = "the web dashboard's other reads and its other writes, and the service's custom-alert rule evaluation",
             [DarlingManagedPostgres.McpRoleName] = "MCP tools",
         };
 
@@ -207,15 +207,15 @@ FROM {PgSchemaGenerator.ConfigSchema}.{StoreStatementStats.TextFunctionName}($1)
     [McpServerTool(Name = "get_store_query_stats"), Description(
         "Ranks the STORE's own SQL statements by server-side cost (pg_stat_statements), not a monitored " +
         "server's queries. No server_name: the store is the subject. Each " +
-        "statement carries its role (owner, admin, viewer, mcp); by_role is each role's TIME SHARE, " +
+        "statement carries its role (owner, admin, viewer, web, mcp); by_role is each role's TIME SHARE, " +
         "not how slow it felt. Figures are cumulative since stats_since, server-side only: ms, rows, block " +
         "counts. Zero matches: a normal payload with empty arrays, not status empty. Gated: status " +
         "precondition, with the remedy, when pg_stat_statements is missing, not loaded or too old, its reader " +
         "isn't built yet, or this role has no grant. " +
-        "<<GUIDE>> Ranks the monitoring STORE's own SQL statements by server-side cost, from pg_stat_statements, not a monitored server's queries. Answers 'the web viewer / MCP tools are slow: which query?'. Each statement is attributed to the role that ran it; on a managed or compose store viewer = the web viewer, remote read-only Viewer seats and custom-alert rule evaluation, mcp = MCP tools, admin = the local Darling Viewer, owner = the service (and a bring-your-own store's web viewer and MCP tools without logins of their own). by_role gives each role's share of the recorded time; statements lists the top statements with calls, total/mean/max ms, rows and block I/O, the text normalized ($1, $2) and cut to a preview unless full_text. Figures are cumulative since stats_since and server-side only; the note says what they leave out. Answers status precondition, with the remedy, when pg_stat_statements is missing, not loaded, too old or not granted. No server_name: the store is the subject.")]
+        "<<GUIDE>> Ranks the monitoring STORE's own SQL statements by server-side cost, from pg_stat_statements, not a monitored server's queries. Answers 'the web viewer / MCP tools are slow: which query?'. Each statement is attributed to the role that ran it; on a managed or compose store web = the web dashboard and custom-alert rule evaluation, viewer = remote read-only Viewer seats, the web dashboard's composed panels and the metrics port, mcp = MCP tools, admin = the local Darling Viewer, owner = the service (and a bring-your-own store's web viewer and MCP tools without logins of their own). by_role gives each role's share of the recorded time; statements lists the top statements with calls, total/mean/max ms, rows and block I/O, the text normalized ($1, $2) and cut to a preview unless full_text. Figures are cumulative since stats_since and server-side only; the note says what they leave out. Answers status precondition, with the remedy, when pg_stat_statements is missing, not loaded, too old or not granted. No server_name: the store is the subject.")]
     public static async Task<string> GetStoreQueryStats(
         NpgsqlDataSource postgres,
-        [Description("Only statements run by this role: owner, admin, viewer or mcp. Omit for every role.")] string? role = null,
+        [Description("Only statements run by this role: owner, admin, viewer, web or mcp. Omit for every role.")] string? role = null,
         [Description("Rank by total_time (default: where the store's time went), mean_time (slowest per call), max_time (worst single call), calls, rows, or shared_blks_read (disk reads).")] string order_by = "total_time",
         [Description("How many statements. Default 20, max 1000.")] int top = DefaultTop,
         [Description("Return each statement's full normalized text instead of a 240-character preview. Default false.")] bool full_text = false,
@@ -460,7 +460,7 @@ FROM {PgSchemaGenerator.ConfigSchema}.{StoreStatementStats.TextFunctionName}($1)
 
         if (!state.MayRead)
         {
-            return "This role may not read the store's statement statistics. The service grants them to the admin, viewer and mcp roles when it builds them; any other role has no grant by design. " + Cadence;
+            return "This role may not read the store's statement statistics. The service grants them to the admin, viewer, web and mcp roles when it builds them; any other role has no grant by design. " + Cadence;
         }
 
         if (!state.Loaded)

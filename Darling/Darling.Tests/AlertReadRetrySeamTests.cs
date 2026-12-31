@@ -520,8 +520,7 @@ public sealed class AlertReadRetrySeamTests
     /// <summary>
     /// The retry pause and the deadline it rides on are both inside the band the pass's arithmetic assumes.
     ///
-    /// <para>The sibling of <c>AlertPassCommandTimeoutTests.TheAlertPassDeadline_StaysInsideItsJustifiedBand</c>,
-    /// for the number that change introduced. Bounded BELOW because a zero-or-near-zero pause is not a
+    /// <para>Bounded BELOW because a zero-or-near-zero pause is not a
     /// retry — it re-asks while the write band is still on, spends a second deadline and buys the same
     /// answer, turning one blind condition into a 20-second permit hold. Bounded ABOVE by the arithmetic
     /// that justifies the whole design: two attempts plus the pause must still fit inside the 30 s

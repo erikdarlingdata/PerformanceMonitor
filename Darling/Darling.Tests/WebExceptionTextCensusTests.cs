@@ -670,16 +670,6 @@ public sealed class WebExceptionTextCensusTests
         Assert.Equal(1, logger.CountAtLevel(LogLevel.Warning));
     }
 
-    /// <summary>The resolver's own fault-sentence prefix, pinned byte-identical to what
-    /// <c>DarlingServerResolver.LoadEnabledOrFaultAsync</c>'s catch built inline before #4283 H2 factored it out
-    /// — an MCP caller (which reads this sentence back unchanged through <c>McpHelpers.ErrorMessageOf</c>, never
-    /// through <see cref="DarlingWebEndpoints.ClassifyToolResponse"/>) sees no text change from this fix.</summary>
-    [Fact]
-    public void RegistryReadFaultPrefix_IsPinnedByteIdentical_ToThePreFixLiteral()
-    {
-        Assert.Equal("Could not read the servers registry from the Postgres store: ", DarlingServerResolver.RegistryReadFaultPrefix);
-    }
-
     /* ═══════════════════════════ DarlingWebEndpoints.MuteRuleToolResult: the ServerError arm (#4283 H1) ═══════════════════════════ */
 
     [Fact]

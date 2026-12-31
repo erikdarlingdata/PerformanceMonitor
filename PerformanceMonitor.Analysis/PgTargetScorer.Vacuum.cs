@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis;
 
@@ -482,10 +483,11 @@ public static partial class PgTargetScorer
     public const string LongRunPidKey = "pid";
     public const string LongRunAnalyzeKey = "is_analyze";
 
-    /// <summary>The phases <c>pg_stat_progress_vacuum.phase</c> reports, in the order a vacuum walks them; the index + 1 is the code a fact carries (0 is none or unknown).</summary>
+    /// <summary>The phases <c>pg_stat_progress_vacuum.phase</c> reports, in the order a vacuum walks them, then the BRIN summarize work item; the index + 1 is the code a fact carries (0 is none or unknown).</summary>
     private static readonly string[] s_vacuumPhases =
     [
         "initializing", "scanning heap", "vacuuming indexes", "vacuuming heap", "cleaning up indexes", "truncating heap", "performing final cleanup",
+        PgAutovacuumPhase.BrinSummarize,
     ];
 
     public static double PhaseCode(string? phase)

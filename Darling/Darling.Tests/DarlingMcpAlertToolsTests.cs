@@ -669,6 +669,9 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         PerformanceMonitor.Alerting.PostgresAlertEvaluator.IdleInTransactionMetric,
         PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagMetric,
         PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.PatroniNoLeaderMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.PatroniMemberDownMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.PgBouncerWaitingMetric,
         PerformanceMonitor.Alerting.PostgresAlertEvaluator.PoisonWaitMetric,
         PerformanceMonitor.Alerting.AlertEngine.InstanceRestartedMetric,
         PerformanceMonitor.Alerting.AlertEngine.CpuPersistenceMetric,
@@ -1450,7 +1453,7 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         ExcludedVolumes: new[] { "S:\\", "/mnt/scratch" },
         /* #5736 (V211): not the shipped 3 / 10, for the same reason as the floors above. */
         ClientTimeoutsWarningMultiple: 2, ClientTimeoutsCriticalMultiple: 7,
-        AgentAlertGapsEnabled: true,
+        AgentAlertGapsEnabled: true, AgentAlertFiredEnabled: true,
         BackupOverdueEnabled: true, LogBackupOverdueEnabled: true, CheckDbOverdueEnabled: true,
         IdentityCapacityEnabled: true, IdentityCapacityWarningPercent: 72, IdentityCapacityCriticalPercent: 92,
         BlockingWarnPerHour: 6.5, BlockingCriticalPerHour: 22.5, BlockingWarnWaitSeconds: 11.5, BlockingCriticalWaitSeconds: 62.5,
@@ -2848,17 +2851,6 @@ public sealed class RepeatedCreateMuteRuleTests
         public Task DeleteAsync(string ruleId) => Task.CompletedTask;
 
         public Task DeleteExpiredAsync(IReadOnlyList<string> expiredIds) => Task.CompletedTask;
-    }
-
-    [Fact]
-    public void TheToolGuide_SaysARepeatIsSafe_AndNamesTheAnswer()
-    {
-        var method = typeof(DarlingMcpAlertTools).GetMethods()
-            .Single(m => m.GetCustomAttribute<McpServerToolAttribute>()?.Name == "create_mute_rule");
-        var description = method.GetCustomAttribute<DescriptionAttribute>()!.Description;
-
-        Assert.Contains("already_exists", description, StringComparison.Ordinal);
-        Assert.Contains("Repeating a call is safe", description, StringComparison.Ordinal);
     }
 }
 

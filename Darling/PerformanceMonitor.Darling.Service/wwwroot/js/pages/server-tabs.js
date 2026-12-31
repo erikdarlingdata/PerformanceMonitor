@@ -31,21 +31,22 @@
  *      instead; emptyText only covers the data-arrived-but-zero-rows case, which would otherwise read as a
  *      blank rectangle.
  *   2. A tab whose desktop twin does something the browser genuinely cannot do carries a `note` naming it and
- *      pointing at the desktop viewer. A reader told "open the desktop viewer for plan analysis" is better
- *      served than one given a web page that looks like plan analysis and is not.
+ *      pointing at the desktop viewer. A reader told "open the desktop viewer for that plan" is better
+ *      served than one given a web page that looks like it can fetch it and cannot.
  *
  * R4 (XSS): every value reaches the DOM through renderPanel/util.el's text path. The custom cell renderers here
  * (query text, XML) build a <pre> through el(), the sentinel renderers build a text node, and none of them
  * touches innerHTML.
  */
 
-import { el, makeActivatable, captionStrip, daysText, activeRangeEnd } from "../util.js";
+import { el, makeActivatable, captionStrip, daysText, activeRangeEnd, parseUtc, fmtInt } from "../util.js";
 import { worstFirst, emptyShare, VIZ } from "../panels.js";
 import { PG_INDEX_CANDIDATE_COLUMNS, candidateRows, sourceNotesText, noCandidateText, indexCandidatesRender } from "./pg-index-candidates.js";
 import { lazyPanel, lazyPanels } from "../lazy-panels.js";
 import { memoryGrantChartPanels } from "./memory-grant-charts.js";
 import { statsHistoryColumn } from "./stats-history.js";
 import { pgPlanColumn } from "./pg-plan-viewer.js";
+import { pgXminClearedText, pgXminLetGoNote, pgXminNoRowsText } from "./pg-xmin-text.js";
 import { analysisFindingsTab } from "./analysis-findings.js";
 import { collectorRunBar, runNowColumns } from "./collector-run.js";
 import { windowParams } from "../time-slicer.js";
@@ -55,21 +56,24 @@ import { queryStoreHistoryColumn } from "./query-store-history.js";
 import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
-import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgSessionEndingNote, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgSessionEndingNote, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, eventsEmptyText, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, pgClusterMembersNoteShort, pgPendingMaintenanceNoteShort, cloudEventsNote, pgEventsNoteShort, cloudEventsNoteShort, cloudMetricsNoteShort, cloudInstancesNoteShort, cloudMaintenanceNoteShort, cloudMetricsNoteQuiet, cloudInstancesNoteQuiet, cloudMaintenanceNoteQuiet, pgAutovacuumOffText, pgAutovacuumRanEarlierText, pgSequencesNotReadableText, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS, pgClusterNote } from "./server-tabs/pg-activity.js";
 import { PG_AUTOVACUUM_WORKER_COLUMNS, PG_PROGRESS_COLUMNS } from "./server-tabs/pg-activity.js";
+import { pgOnlyCyclesText } from "../pg-grid-text.js";
 import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
-import { PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_AUDIT_COLUMNS } from "./server-tabs/pg-config.js";
-import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
+import { pgSecurityNotReadShort, PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_SCHEMA_CHANGE_COLUMNS, PG_AUDIT_COLUMNS, PG_SECURITY_COLUMNS } from "./server-tabs/pg-config.js";
+import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_SLRU_PANEL, pgBufferScanSkippedText, pgIoTimingNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
 import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS, PG_HOST_SERIES, PG_HOST_STATS } from "./server-tabs/pg-overview.js";
-import { PG_REPLICATION_STATS_COLUMNS, PG_SLOT_COLUMNS, PG_SUBSCRIPTION_COLUMNS } from "./server-tabs/pg-replication.js";
+import { PG_REPLICATION_STATS_COLUMNS, PG_SLOT_COLUMNS, PG_PATRONI_PANELS, PG_SUBSCRIPTION_COLUMNS } from "./server-tabs/pg-replication.js";
+import { pgBouncerSpecs, pgBouncerIntro } from "./server-tabs/pg-bouncer.js";
 import { PG_BLOAT_STATS, PG_INDEX_USAGE_STATS, PG_INDEX_BLOAT_COLUMNS, PG_BLOAT_COLUMNS, PG_BLOAT_ROWS, PG_INDEX_USAGE_COLUMNS, PG_INDEX_USAGE_ROWS, PG_INDEX_GAPS_COLUMNS } from "./server-tabs/pg-storage.js";
 import { PG_WRAPAROUND_THRESHOLD_STATS, PG_SESSION_STATE_STATS, PG_AUTOVACUUM_COLUMNS, PG_VACUUM_ADVICE_COLUMNS, pgVacuumAdviceBelow, pgVacuumAdviceBasis, PG_WRAPAROUND_COLUMNS, PG_WRAPAROUND_TABLE_COLUMNS, PG_XMIN_COLUMNS, PG_SESSION_STATE_COLUMNS } from "./server-tabs/pg-vacuum.js";
 import { pgWaitTrendSpecs, pgWaitLoadTrendSpecs, pgWaitSamplingBackendsNote, pgWaitSamplingColumnsFor, PG_WAIT_SAMPLING_COLUMNS, PG_KERNEL_COLUMNS, PG_WAIT_COLUMNS } from "./server-tabs/pg-waits.js";
-import { withPgQueryLinks, fanout, pickerControl, topRankingLabel, rankedParams, withTagPick, rankedCard, tablePanel, tablePanelPlain, stat, linePanel, SNAPSHOT, PROPERTY_STATS, ALERT_READ_PANEL, COLLECTION_CAVEATS_PANEL, SWEEP_STATS, SKIPPED_CYCLES_PANEL, SERVER_CONNECTION_PANEL, withWaitLink, TOP_QUERY_COLUMNS, TOP_QUERY_GROUPS, TOP_PROC_COLUMNS, TOP_PROC_GROUPS, serverTrendPanel, seriesTrendPanel, findingsPanel, COLLECTION_LOG_COLUMNS, selectionInside, COLLECTOR_COLUMNS, HEAVIEST_COLUMNS, PG_WRAPAROUND_STATS, PG_XMIN_STATS, PG_SLOT_STATS, PG_STANDBY_STATS, PG_AUTOVACUUM_STATS } from "./server-tabs/shared.js";
+import { narrowedLabel, withPgQueryLinks, fanout, pickerControl, topRankingLabel, rankedParams, withTagPick, rankedCard, tablePanel, tablePanelPlain, stat, linePanel, SNAPSHOT, PROPERTY_STATS, ALERT_READ_PANEL, COLLECTION_CAVEATS_PANEL, SWEEP_STATS, SKIPPED_CYCLES_PANEL, SERVER_CONNECTION_PANEL, withWaitLink, TOP_QUERY_COLUMNS, TOP_QUERY_GROUPS, TOP_PROC_COLUMNS, TOP_PROC_GROUPS, serverTrendPanel, seriesTrendPanel, findingsPanel, COLLECTION_LOG_COLUMNS, selectionInside, COLLECTOR_COLUMNS, collectorsUnreadNote, HEAVIEST_COLUMNS, PG_WRAPAROUND_STATS, PG_XMIN_STATS, PG_SLOT_STATS, PG_STANDBY_STATS, PG_AUTOVACUUM_STATS } from "./server-tabs/shared.js";
 import { perfmonPanel, SESSION_STATS, sessionStatsTrendPanel, APPLICATION_COLUMNS, JOB_COLUMNS, JOB_HISTORY_COLUMNS, INDEX_COLUMNS } from "./server-tabs/sql-activity.js";
 import { slicedPanel, DEADLOCKS_EMPTY_TEXT, COUNT_SERIES, BLOCKING_REPORT_SERIES, BLOCKING_BY_SOURCE, LOCK_WAIT_SERIES, WAITING_TASK_SERIES, BLOCKED_SESSION_SERIES, BLOCKING_SEVERITY_SERIES, DEADLOCK_SEVERITY_SERIES, BLOCKING_GROUPS, BLOCKING_COLUMNS, DEADLOCK_COLUMNS, deadlockGraphsPanel, BPR_COLUMNS, OBJECT_LOCK_COLUMNS } from "./server-tabs/sql-blocking.js";
+import { withPgLogsLink } from "./pg-logs-link.js";
 import { SERVER_CHANGE_COLUMNS, DB_CHANGE_COLUMNS, TRACE_FLAG_CHANGE_COLUMNS } from "./server-tabs/sql-changes.js";
-import { SERVER_CONFIG_COLUMNS, DB_CONFIG_COLUMNS, scopedConfigPanel, QS_HEALTH_COLUMNS, TRACE_FLAG_COLUMNS, AUDIT_COLUMNS, identityCapacityPanels, AGENT_ALERT_SPECS, DATABASE_PROTECTION_SPECS } from "./server-tabs/sql-config.js";
+import { SERVER_CONFIG_COLUMNS, settingsCopySubtitle, DB_CONFIG_COLUMNS, scopedConfigPanel, QS_HEALTH_COLUMNS, TRACE_FLAG_COLUMNS, AUDIT_COLUMNS, identityCapacityPanels, AGENT_ALERT_SPECS, DATABASE_PROTECTION_SPECS } from "./server-tabs/sql-config.js";
 import { SCHEDULER_STATS, CPU_SERIES } from "./server-tabs/sql-cpu.js";
 import { HEALTH_CPU_SERIES, HEALTH_ENTRY_COLUMNS, SEVERE_ERROR_COLUMNS, SCHEDULER_ISSUE_COLUMNS, IO_ISSUE_COLUMNS, CPU_TASK_COLUMNS, MEMORY_CONDITION_COLUMNS, MEMORY_CONDITION_GROUPS, MEMORY_BROKER_COLUMNS, SIGNIFICANT_WAIT_COLUMNS, MEMORY_OOM_COLUMNS, MEMORY_OOM_GROUPS, DEFAULT_TRACE_COLUMNS, defaultTraceByEventNote } from "./server-tabs/sql-events.js";
 import { pickCollector, collectionLogPanel } from "./server-tabs/sql-health.js";
@@ -98,6 +102,8 @@ let longQueriesIncludeMonitor = false;
 /* #11930: the "what a point covers" note under the Queries tab's trend charts. The lazy placeholder of each trend and the panel it becomes
    both take it from here, so the box that holds the place is as tall as the one that replaces it. */
 const QUERIES_TREND_NOTE = "summed";
+/* The short system_cpu_note of the system_health CPU chart and its grid. */
+const SYSTEM_CPU_NOT_SHOWN_TEXT = "System CPU is not shown for this server: SQL Server on Linux does not report it reliably. SQL CPU is unaffected.";
 /* #11930: "grid" is a loading height kind (panels.js LOADING_CLASS, the ranked grid's scroll area), not a viz a descriptor or a stored view can name,
    so it is not in the shipped vocabulary. Top Queries' placeholder and the card it becomes (sql-queries.js topQueriesCard) both hold it.
    #11981: so do the Query Store clutter, Long Query Completions and Plan Corrections tables, which fill the same scroll area on a busy server,
@@ -154,7 +160,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, top: 10 },
         "latches",
         LATCH_COLUMNS,
-        ctx.label,
+        "",
         "No latch classes accumulated waits in this window."
       ),
       namedTrendPanel(server, ctx, "latch"),
@@ -164,7 +170,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, top: 10 },
         "spinlocks",
         SPINLOCK_COLUMNS,
-        ctx.label,
+        "",
         "No spinlocks recorded collisions in this window."
       ),
       namedTrendPanel(server, ctx, "spinlock"),
@@ -176,7 +182,6 @@ export const SERVER_TABS = [
     label: "CPU",
     build: (server, ctx) => [
       linePanel("CPU Utilization", "get_cpu_utilization", { server, hours: ctx.hours }, "samples", "sample_time", CPU_SERIES, {
-        subtitle: ctx.label,
         format: "pct",
         unit: "%",
         span: 2,
@@ -196,7 +201,7 @@ export const SERVER_TABS = [
           rankedParams(windowParams({ server, hours: w.hours, top: 20, detail: "full" }, w), ranking, "queries"),
           "queries",
           [...TOP_QUERY_COLUMNS, planColumn(server), statsHistoryColumn("queries", server, w)],
-          w.label,
+          narrowedLabel(w),
           "No query stats in this window. Delta-based collection needs at least two cycles (~30 minutes) before it reports non-zero values.",
           2,
           "truncation_note",
@@ -217,7 +222,7 @@ export const SERVER_TABS = [
           rankedParams(windowParams({ server, hours: w.hours, top: 20, detail: "full" }, w), ranking, "procedures"),
           "procedures",
           [...TOP_PROC_COLUMNS, procedurePlanColumn(server), statsHistoryColumn("procedures", server, w)],
-          w.label,
+          narrowedLabel(w),
           "No procedure stats in this window. Delta-based collection needs at least two cycles (~30 minutes).",
           2,
           "truncation_note",
@@ -240,7 +245,6 @@ export const SERVER_TABS = [
     build: (server, ctx) => [
       stat("Memory", "get_memory_stats", { server }, MEMORY_STATS, SNAPSHOT, 2),
       linePanel("Memory Trend", "get_memory_trend", { server, hours: ctx.hours }, "trend", "time", MEMORY_SERIES, {
-        subtitle: ctx.label,
         format: "mb",
         span: 2,
         emptyText: "No memory samples in this window.",
@@ -283,7 +287,7 @@ export const SERVER_TABS = [
       ...fanout("get_memory_grants", { server, hours: ctx.hours }, [
         {
           title: "Memory Grant Pressure",
-          subtitle: ctx.label + ", every snapshot in the window, per resource pool",
+          subtitle: "per resource pool",
           viz: "table",
           rowsKey: "window",
           columns: GRANT_WINDOW_COLUMNS,
@@ -291,7 +295,7 @@ export const SERVER_TABS = [
         },
         {
           title: "Memory Grants",
-          subtitle: "newest snapshot in " + ctx.label + ", per resource pool - a moment, not the window",
+          subtitle: "latest snapshot, per resource pool",
           viz: "table",
           windowNote: false,
           rowsKey: "grants",
@@ -302,7 +306,7 @@ export const SERVER_TABS = [
       ...fanout("get_resource_semaphore", { server, hours: ctx.hours }, [
         {
           title: "Resource Semaphore Pressure",
-          subtitle: ctx.label + ", every snapshot in the window, per semaphore and pool",
+          subtitle: "per semaphore and pool",
           viz: "table",
           rowsKey: "window",
           columns: SEMAPHORE_WINDOW_COLUMNS,
@@ -310,7 +314,7 @@ export const SERVER_TABS = [
         },
         {
           title: "Resource Semaphore",
-          subtitle: "newest snapshot in " + ctx.label + ", per semaphore and pool - a moment, not the window",
+          subtitle: "latest snapshot, per semaphore and pool",
           viz: "table",
           windowNote: false,
           rowsKey: "grants",
@@ -321,13 +325,13 @@ export const SERVER_TABS = [
       ...fanout("get_plan_cache_bloat", { server, hours: ctx.hours }, [
         {
           title: "Plan Cache",
-          subtitle: "newest snapshot in " + ctx.label + " - a moment, not the window",
+          subtitle: "latest snapshot",
           viz: "stat",
           stats: PLAN_CACHE_STATS,
         },
         {
           title: "Plan Cache by Type",
-          subtitle: "newest snapshot in " + ctx.label + " - a moment, not the window",
+          subtitle: "latest snapshot",
           windowNote: false,
           viz: "table",
           rowsKey: "cache_types",
@@ -344,27 +348,26 @@ export const SERVER_TABS = [
     /* get_blocking_stats, which draws Blocking Severity and Deadlock Severity, takes any window, and its tables keep
        more than this page's widest Range. The note names that Range from the presets (tabNote), so narrowing them
        cannot leave it wrong. */
-    note: (widestHours) =>
-      "Blocked-process reports are shown here as their captured XML. A Blocking row's Block chain button shows its lead-blocker tree, " +
-      "as the desktop viewer does. A deadlock graph can be drawn from its row. This page shows at most " +
-      daysText(widestHours) +
-      ". A Custom View can show more blocking and deadlock history.",
+    note: (widestHours) => "This page shows at most " + daysText(widestHours) + ". A Custom View can show more blocking and deadlock history.",
+    noteInfo:
+      "Blocked-process reports are shown as their captured XML. A Blocking row's Block chain button shows its lead-blocker tree, " +
+      "as the desktop viewer does. A deadlock graph can be drawn from its row.",
     build: (server, ctx) => [
-      linePanel("Blocked process report trend", "get_blocking_trend", { server, hours: ctx.hours }, "trend", "time", BLOCKING_REPORT_SERIES, {
-        subtitle: ctx.label,
+      linePanel("Blocked Process Report Trend", "get_blocking_trend", { server, hours: ctx.hours }, "trend", "time", BLOCKING_REPORT_SERIES, {
         format: "int",
         unit: "reports",
         atTimeItem: "blocking",
-        zeroFill: true,
         sourceKey: "source",
         bySource: BLOCKING_BY_SOURCE,
+        noteKey: "separately_monitored_note",
         emptyText: "No blocked process reports in this window: an empty trend here means none were captured, not that nothing was collected.",
+        /* #13750: with the blocked process threshold at 0 only the snapshots looked. The report panel below says why. */
+        emptyTextFrom: (data) => (data && data.hints && data.hints.blocked_process_threshold_note ? "No blocking in the DMV snapshots of this window." : null),
       }),
-      linePanel("Deadlock trend", "get_deadlock_trend", { server, hours: ctx.hours }, "trend", "time", COUNT_SERIES, {
-        subtitle: ctx.label,
+      linePanel("Deadlock Trend", "get_deadlock_trend", { server, hours: ctx.hours }, "trend", "time", COUNT_SERIES, {
         format: "int",
         atTimeItem: "deadlocks",
-        zeroFill: true,
+        noteKey: "separately_monitored_note",
         emptyText: DEADLOCKS_EMPTY_TEXT,
         emptyWins: true,
       }),
@@ -377,7 +380,7 @@ export const SERVER_TABS = [
           windowParams({ server, hours: w.hours, limit: 30 }, w, true),
           "events",
           [...BLOCKING_COLUMNS, ...blockingPlanColumns(server), blockChainColumn(server)],
-          w.label,
+          narrowedLabel(w),
           "No blocking events in this window.",
           2,
           "separately_monitored_note",
@@ -392,7 +395,7 @@ export const SERVER_TABS = [
           windowParams({ server, hours: w.hours, limit: 20 }, w, true),
           "deadlocks",
           [...DEADLOCK_COLUMNS, deadlockPlanColumn(server)],
-          w.label,
+          narrowedLabel(w),
           DEADLOCKS_EMPTY_TEXT,
           2,
           "separately_monitored_note",
@@ -412,15 +415,16 @@ export const SERVER_TABS = [
       ...fanout("get_current_waits_trend", { server, hours: ctx.hours }, [
         {
           title: "Waiting Tasks",
-          subtitle: ctx.label,
           dbScope: "server",
           viz: "line",
           /* #7571: one row per (time, wait type), so one bar per time with a segment per wait type, not a line through every row. */
           mode: "stacked-bar",
           groupKey: "wait_type",
+          subtitle: "Average per collection. A gap means that no task was waiting, or that nothing was collected.",
           rowsKey: "waiting_tasks",
           xKey: "collection_time",
           series: WAITING_TASK_SERIES,
+          bucketKey: "bucket_minutes",
           /* #7655: the series is milliseconds of wait, and the legend lists wait types, so the axis is the one place the unit can be. The
              ticks print it in the unit of the largest tick (46,800 ms reads 47 s), as the other duration axes do. */
           format: "ms",
@@ -429,7 +433,7 @@ export const SERVER_TABS = [
         },
         {
           title: "Blocked Sessions",
-          subtitle: ctx.label,
+          subtitle: "Average per collection.",
           viz: "line",
           /* #7571: one row per (time, database): a bar per time, a segment per database. */
           mode: "stacked-bar",
@@ -437,6 +441,7 @@ export const SERVER_TABS = [
           rowsKey: "blocked_sessions",
           xKey: "collection_time",
           series: BLOCKED_SESSION_SERIES,
+          bucketKey: "bucket_minutes",
           /* #7877: each point is the MEAN of the collections in its bucket (0.4 sessions is real), so a fractional format, and not "int", which
              would print 0.4 as 0 and also declare a count axis (whole-number ticks) for a series that is no longer whole. #7974: the mean is over
              every collection that ran, so a database blocked in 1 of 60 is 0.017 and "num1" printed that as 0.0 though blocking happened. "rate"
@@ -450,10 +455,9 @@ export const SERVER_TABS = [
          legend names the types that waited), where it used to return a row per (collection, wait type) that
          this chart drew as one jagged line. get_wait_trend can chart one LCK type; this is the whole family. */
       linePanel("Lock Waits", "get_lock_wait_trend", { server, hours: ctx.hours }, "trend", "collection_time", LOCK_WAIT_SERIES, {
-        subtitle: ctx.label,
         /* #7655: milliseconds of lock wait per second of wall time. The caption names the unit; the ticks are the chart's own whole-number
            axis, grouped in thousands (3,000) and carrying the decimals a small step needs (#6158), as the Memory Clerks axis does. */
-        unit: "ms/s",
+        unit: "ms/sec",
         atTimeItem: "blocking",
         emptyText:
           "No lock waits in this window.",
@@ -463,7 +467,6 @@ export const SERVER_TABS = [
       ...fanout("get_blocking_stats", { server, hours: ctx.hours }, [
         {
           title: "Blocking Severity",
-          subtitle: ctx.label,
           viz: "line",
           atTimeItem: "blocking",
           sourceKey: "source",
@@ -471,12 +474,13 @@ export const SERVER_TABS = [
           windowKey: "windows.blocking",
           xKey: "time",
           series: BLOCKING_SEVERITY_SERIES,
+          /* DMV snapshots hold no event of a separately monitored database, and a picked database shows its own events alone. */
+          noteFrom: (data) => (data.source === "DMV snapshot" || data.database_name ? null : data.separately_monitored_note),
           emptyText:
             "No blocking in this window.",
         },
         {
           title: "Deadlock Severity",
-          subtitle: ctx.label,
           dbScope: "unfiltered",
           viz: "line",
           atTimeItem: "deadlocks",
@@ -484,7 +488,9 @@ export const SERVER_TABS = [
           windowKey: "windows.deadlocks",
           xKey: "time",
           series: DEADLOCK_SEVERITY_SERIES,
-          emptyText: DEADLOCKS_EMPTY_TEXT,
+          noteKey: "separately_monitored_note",
+          /* A deadlock stored with no graph has no wait time, so this panel can be empty while the Deadlocks grid has rows. */
+          emptyText: "No deadlock wait times in this window.",
           emptyWins: true,
         },
       ]),
@@ -499,12 +505,21 @@ export const SERVER_TABS = [
             windowParams({ server, hours: w.hours, limit: 5 }, w, true),
             "reports",
             BPR_COLUMNS,
-            w.label,
+            narrowedLabel(w),
             "No blocked-process report XML in this window. The report is only written when the blocked process threshold is configured on the target.",
             2,
             null,
             /* #7545: why some rows have no XML, from the reply that folded the left-out reports into the grid. */
-            ["left_out_note"]
+            ["left_out_note"],
+            null,
+            null,
+            null,
+            null,
+            false,
+            null,
+            false,
+            /* #13750: the one place on this tab that says why there are no reports. */
+            { emptyNoteKey: "blocked_process_threshold_note" }
           ),
         false
       ),
@@ -539,7 +554,6 @@ export const SERVER_TABS = [
         "No file I/O rows in the latest snapshot."
       ),
       linePanel("tempdb", "get_tempdb_trend", { server, hours: ctx.hours }, "trend", "time", TEMPDB_SERIES, {
-        subtitle: ctx.label,
         format: "mb",
         span: 2,
         emptyText: "No tempdb samples in this window.",
@@ -576,7 +590,19 @@ export const SERVER_TABS = [
         "databases",
         PVS_COLUMNS,
         SNAPSHOT,
-        "No PVS rows. The collector reads a SQL Server 2019+ DMV, and a server with Accelerated Database Recovery off has nothing to report."
+        "No PVS rows. The collector reads a SQL Server 2019+ DMV, and a server with Accelerated Database Recovery off has nothing to report.",
+        2,
+        /* A database held only as an availability group secondary copy has no row here; the read says so, with rows and without (#13781). */
+        "secondary_replica_note",
+        null,
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        false,
+        { noteOnEmpty: true }
       ),
     ],
   },
@@ -596,7 +622,7 @@ export const SERVER_TABS = [
   {
     id: "queries",
     label: "Queries",
-    note: "Plan analysis, cached-plan retrieval and actual-plan re-execution are in the desktop viewer, not on this page.",
+    note: "Fetching a plan from the server's cache now and running a query again for its actual plan are in the desktop viewer.",
     noteInfo: "They need a plan renderer and a connection back to the monitored server. Apart from the Active Queries live read (Run live now, for accounts that can edit; otherwise use the viewer's Current Active Queries), this page only shows collected data.",
     build: (server, ctx) => [
       lazyPanel({ title: "Active Queries", viz: "table", pickerReserve: true }, () => activeQueriesPanel(server, ctx)),
@@ -607,12 +633,12 @@ export const SERVER_TABS = [
       ...lazyPanels([{ title: "Query Duration Trend", viz: "line", noteKind: QUERIES_TREND_NOTE }, { title: "Executions per Second", viz: "line", noteKind: QUERIES_TREND_NOTE }], () => fanout("get_query_duration_trend", { server, hours: ctx.hours }, [
         {
           title: "Query Duration Trend",
-          subtitle: ctx.label,
           viz: "line",
           rowsKey: "trend",
           xKey: "time",
           series: DURATION_SERIES,
-          format: "ms",
+          format: "mspersec",
+          unit: "ms/sec",
           span: 2,
           /* #7692: rows exist only where queries ran, so the gap rule needs the reply's bucket. */
           bucketKey: "bucket_minutes",
@@ -623,7 +649,6 @@ export const SERVER_TABS = [
         },
         {
           title: "Executions per Second",
-          subtitle: ctx.label,
           viz: "line",
           rowsKey: "trend",
           xKey: "time",
@@ -643,8 +668,8 @@ export const SERVER_TABS = [
         "time",
         DURATION_SERIES,
         {
-          subtitle: ctx.label,
-          format: "ms",
+          format: "mspersec",
+          unit: "ms/sec",
           span: 2,
           bucketKey: "bucket_minutes",
           noteKind: QUERIES_TREND_NOTE,
@@ -661,11 +686,14 @@ export const SERVER_TABS = [
         "time",
         DURATION_SERIES,
         {
-          subtitle: ctx.label,
-          format: "ms",
+          format: "mspersec",
+          unit: "ms/sec",
           span: 2,
           seamKey: "routing.raw_from",
           seamCaption: queryStoreSeamCaption,
+          replyCaption: queryStorePartialCaption,
+          markPoint: queryStorePartialPoint,
+          markText: "Read only in part",
           emptyText:
             "No Query Store activity in this window.",
           holdHeight: true,
@@ -683,7 +711,7 @@ export const SERVER_TABS = [
           rankedParams(windowParams({ server, hours: w.hours, top: 20, detail: "full" }, w), ranking, "procedures"),
           "procedures",
           [...TOP_PROC_COLUMNS, procedurePlanColumn(server), statsHistoryColumn("procedures", server, w)],
-          w.label,
+          narrowedLabel(w),
           "No procedure stats in this window. Delta-based collection needs at least two cycles (~30 minutes).",
           2,
           "truncation_note",
@@ -711,8 +739,8 @@ export const SERVER_TABS = [
             withTagPick(windowParams({ server, hours: w.hours, top: 20 }, w), "querystore"),
             "queries",
             [...QUERY_STORE_COLUMNS, queryStorePlanColumn(server), queryStoreHistoryColumn(server, w)],
-            w.label,
-            "No Query Store rows in this window.",
+            narrowedLabel(w),
+            "No interval in this list began in this window.",
             2,
             "truncation_note",
             /* #5094: when whole days came from the daily summary the answer says so (`approximate`), and its note is
@@ -739,7 +767,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "regressions",
         QUERY_STORE_REGRESSION_COLUMNS,
-        ctx.label,
+        "",
         "No query regressed against its baseline in this window. A server with no earlier history has nothing to compare against.",
         2,
         /* #6654, #7538, #7651: the read leaves out databases the server dropped; the strip says so and lists their names from the reply's
@@ -752,7 +780,7 @@ export const SERVER_TABS = [
         { orderRows: orderRegressionRows, loadingViz: GRID_LOADING_VIZ }
       )),
       /* #3797: the clutter view. ONE fetch, three panels — the per-database rows, the per-server QDS wait
-         block and the per-server memory clerk — because the read composes four arms over two raw hypertables
+         block and the per-server memory clerks — because the read composes four arms over two raw hypertables
          and three separate fetches of it would pay for that three times on one tab (the fanout() reason).
 
          include_fleet_median is deliberately NOT sent. It walks query_store_stats and wait_stats fleet-wide
@@ -761,14 +789,14 @@ export const SERVER_TABS = [
          not computed, which an agent calling the tool can ask for and this page does not.
 
          The last two panels are SERVER blocks beside DATABASE rows, and their titles say so: the QDS_* waits
-         and the Query Store memory clerk are instance-wide, and nothing on this page attributes them to a
+         and the Query Store memory clerks are instance-wide, and nothing on this page attributes them to a
          database. Each shows the payload's own note as its notice — the wait block because the proxy is the
          NON-sleep QDS types only and a reader who takes it for the whole of Query Store's cost is reading it
-         wrong, the clerk because its absence is a RANK (outside the collector's top 25) and not a zero. */
-      ...lazyPanels([{ title: "Query Store Clutter", viz: GRID_LOADING_VIZ }, { title: "Query Store Overhead (per server)", viz: "table" }, { title: "Query Store Memory Clerk", viz: "stat", span: 1 }], () => fanout("get_query_store_clutter", { server, hours: ctx.hours, limit: 50 }, [
+         wrong, the clerks because their absence is a RANK (outside the collector's top 25) and not a zero. */
+      ...lazyPanels([{ title: "Query Store Clutter", viz: GRID_LOADING_VIZ }, { title: "Query Store Overhead (per server)", viz: "table" }, { title: "Query Store Memory Clerks", viz: "stat", span: 1 }], () => fanout("get_query_store_clutter", { server, hours: ctx.hours, limit: 50 }, [
         {
           title: "Query Store Clutter",
-          subtitle: ctx.label + ", per database, worst first",
+          subtitle: "per database, worst first",
           viz: "table",
           loadingViz: GRID_LOADING_VIZ,
           rowsKey: "databases",
@@ -786,7 +814,6 @@ export const SERVER_TABS = [
         },
         {
           title: "Query Store Overhead (per server)",
-          subtitle: ctx.label,
           dbScope: "server",
           viz: "table",
           rowsKey: "qs_overhead.wait_stats.included",
@@ -804,7 +831,7 @@ export const SERVER_TABS = [
             "collection on purpose, so their absence here is the filter working, not a quiet server.",
         },
         {
-          title: "Query Store Memory Clerk",
+          title: "Query Store Memory Clerks",
           subtitle: SNAPSHOT,
           span: 1,
           dbScope: "server",
@@ -821,7 +848,7 @@ export const SERVER_TABS = [
       lazyPanel({ title: "Query Heatmap", viz: HEATMAP_LOADING_VIZ, pickerReserve: true }, () => queryHeatmapCard({
         server,
         hours: ctx.hours,
-        label: ctx.label,
+        label: "",
         columns: QUERY_HEATMAP_COLUMNS,
         /* #7410: a true negative says this sentence, and the tool's text (it names the database_name filter and the second cycle) is behind "More detail". */
         emptyLine: true,
@@ -849,7 +876,7 @@ export const SERVER_TABS = [
           withTagPick({ server, hours: ctx.hours, limit: 30, ...(longQueriesIncludeMonitor ? { include_monitor: true } : {}) }, "longqueries"),
           "completions",
           LONG_QUERY_COLUMNS,
-          ctx.label,
+          "",
           "No long-running completions in this window. This collector is opt-in and off by default.",
           2,
           null,
@@ -861,7 +888,7 @@ export const SERVER_TABS = [
           false,
           null,
           false,
-          { loadingViz: GRID_LOADING_VIZ }
+          { loadingViz: GRID_LOADING_VIZ, offLine: "Off: it adds load on busy servers. Turn it on in Admin, Collector Schedules." }
         );
       })),
       /* One read, two panels. get_plan_corrections returns both arrays, and automatic_tuning comes from an
@@ -870,7 +897,6 @@ export const SERVER_TABS = [
       ...lazyPanels([{ title: "Plan Corrections", viz: GRID_LOADING_VIZ }, { title: "Automatic Tuning", viz: "table", span: 1 }], () => fanout("get_plan_corrections", { server, hours: ctx.hours, limit: 50 }, [
         {
           title: "Plan Corrections",
-          subtitle: ctx.label,
           viz: "table",
           loadingViz: GRID_LOADING_VIZ,
           rowsKey: "recommendations",
@@ -907,15 +933,8 @@ export const SERVER_TABS = [
         SNAPSHOT,
         "The audit found nothing to flag."
       ),
-      tablePanelPlain(
-        "Server Configuration",
-        "get_server_config",
-        { server },
-        "settings",
-        SERVER_CONFIG_COLUMNS,
-        SNAPSHOT,
-        "No sp_configure snapshot yet."
-      ),
+      tablePanel("Server Configuration", "get_server_config", { server }, "settings", SERVER_CONFIG_COLUMNS, SNAPSHOT, "No sp_configure snapshot yet.",
+        2, null, null, null, null, null, null, false, null, false, { emptyLine: true, subtitleFrom: settingsCopySubtitle }),
       tablePanelPlain(
         "Database Configuration",
         "get_database_config",
@@ -967,7 +986,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours },
         "changes",
         SERVER_CHANGE_COLUMNS,
-        ctx.label,
+        "",
         "No server configuration changed in this window."
       ),
       tablePanel(
@@ -976,8 +995,10 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours },
         "changes",
         DB_CHANGE_COLUMNS,
-        ctx.label,
-        "No database configuration changed in this window."
+        "",
+        "No database configuration changed in this window.",
+        2, null, null, null, null, null, null, false, null, false,
+        { rowsApart: true }
       ),
       tablePanel(
         "Trace Flag Changes",
@@ -985,9 +1006,73 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours },
         "changes",
         TRACE_FLAG_CHANGE_COLUMNS,
-        ctx.label,
+        "",
         "No trace flags changed in this window."
       ),
+      /* #13241, #13242, #13243: what the cloud provider reports for a server on Cloud SQL, Amazon RDS or Azure SQL, one read for four panels. None is drawn on any other SQL Server. */
+      ...fanout("get_instance_events", { server, hours: ctx.hours, limit: 50 }, [
+        {
+          title: "Cloud Instance Events",
+          subtitle: "newest 50, from the cloud provider",
+          viz: "table",
+          rowsKey: "events",
+          columns: PG_INSTANCE_EVENT_COLUMNS,
+          emptyText: "No cloud event to show in this window.",
+          emptyTextFrom: eventsEmptyText("No cloud event to show in this window."),
+          emptyLine: true,
+          statusKey: "events_status",
+          noteKey: "events_note",
+          noteFrom: cloudEventsNote,
+          noteShort: cloudEventsNoteShort,
+          hideWhenNotCollected: true,
+        },
+        {
+          title: "Cloud Instance Metrics",
+          subtitle: "newest reading of each metric, from the cloud provider",
+          viz: "table",
+          rowsKey: "instance_signals",
+          floorKey: "panel_starts.instance_signals",
+          columns: PG_INSTANCE_SIGNAL_COLUMNS,
+          emptyText: "No cloud metric to show in this window.",
+          ownCollector: true,
+          noteKey: "signals_note",
+          noteShort: cloudMetricsNoteShort,
+          noteQuiet: cloudMetricsNoteQuiet,
+          hideWhenNotCollected: true,
+        },
+        {
+          title: "Cloud Instances",
+          subtitle: "latest snapshot, from the cloud provider",
+          viz: "table",
+          rowsKey: "cluster_members",
+          floorKey: "panel_starts.cluster_members",
+          columns: PG_INSTANCE_MEMBER_COLUMNS,
+          emptyText: "No instance snapshot to show in this window.",
+          ownCollector: true,
+          noteQuiet: cloudInstancesNoteQuiet,
+          statusKey: "cluster_status",
+          noteKey: "cluster_note",
+          noteFrom: (d) => pgClusterNote(d, cloudInstancesNoteShort),
+          noteShort: cloudInstancesNoteShort,
+          hideWhenNotCollected: true,
+        },
+        {
+          title: "Cloud Maintenance",
+          subtitle: "latest snapshot, from the cloud provider",
+          viz: "table",
+          rowsKey: "pending_maintenance",
+          floorKey: "panel_starts.pending_maintenance",
+          columns: PG_INSTANCE_MAINTENANCE_COLUMNS,
+          emptyText: "No cloud maintenance to show in this window.",
+          ownCollector: true,
+          noteQuiet: cloudMaintenanceNoteQuiet,
+          noteForEmpty: true,
+          statusKey: "cluster_status",
+          noteKey: "pending_note",
+          noteShort: cloudMaintenanceNoteShort,
+          hideWhenNotCollected: true,
+        },
+      ]),
     ],
   },
 
@@ -1001,10 +1086,10 @@ export const SERVER_TABS = [
       perfmonPanel(server, ctx),
       sessionStatsTrendPanel(server, ctx),
       ...fanout("get_session_stats", { server }, [
-        { title: "Sessions", subtitle: SNAPSHOT + ", user sessions with an application name, the monitor's own left out", viz: "stat", stats: SESSION_STATS },
+        { title: "Sessions", subtitle: SNAPSHOT + ", monitor sessions left out", viz: "stat", stats: SESSION_STATS },
         {
           title: "Sessions by Application",
-          subtitle: SNAPSHOT + ", user sessions with an application name, the monitor's own left out",
+          subtitle: SNAPSHOT + ", monitor sessions left out",
           viz: "table",
           rowsKey: "applications",
           columns: APPLICATION_COLUMNS,
@@ -1034,17 +1119,28 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, limit: 100 },
         "runs",
         JOB_HISTORY_COLUMNS,
-        ctx.label + ", newest 100 runs (steps and job outcomes)",
+        "newest 100 runs, steps and job outcomes",
         "No SQL Agent job runs were retained in this window."
       ),
-      tablePanelPlain(
+      tablePanel(
         "Index Usage",
         "get_index_usage",
         { server },
         "indexes",
         INDEX_COLUMNS,
         "daily collection",
-        "No index usage rows recorded. Index and object stats are collected daily."
+        "No index usage rows recorded. Index and object stats are collected daily.",
+        2,
+        "readable_secondary_note",
+        null,
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        false,
+        { emptyLine: true }
       ),
     ],
   },
@@ -1053,14 +1149,13 @@ export const SERVER_TABS = [
     id: "events",
     label: "System Events",
     note:
-      "These are the system_health session and default trace, parsed on read.",
+      "From the system_health session and default trace.",
     build: (server, ctx) => [
       /* The CPU chart reads the whole window as time buckets (chart: true, #6158); a limit of 50 drew only the newest
          few hours of a day. The entries table below keeps the newest-rows read. */
       ...fanout("get_health_parser_system_health", { server, hours: ctx.hours, chart: true }, [
         {
           title: "system_health CPU",
-          subtitle: ctx.label,
           viz: "line",
           rowsKey: "entries",
           xKey: "event_time",
@@ -1069,21 +1164,22 @@ export const SERVER_TABS = [
           unit: "%",
           /* #7416 item 1: on SQL Server on Linux the read leaves System CPU out and says why here. */
           noteKey: "system_cpu_note",
+          noteShort: SYSTEM_CPU_NOT_SHOWN_TEXT,
           /* #7593: the note says System CPU is not shown, so the legend does not list it either. */
           dropWhenNote: ["system_cpu_utilization"],
           emptyText: "No system_health entries in this window.",
         },
         /* The Corruption and Contention Events charts (#6295), off the same fetch. */
-        ...systemEventsChartSpecs(ctx.label),
+        ...systemEventsChartSpecs(""),
       ], { text: COUNTERS_INTRO, when: counterChartsDrawn }),
       ...fanout("get_health_parser_system_health", { server, hours: ctx.hours, limit: 50 }, [
         {
           title: "system_health Entries",
-          subtitle: ctx.label,
           viz: "table",
           rowsKey: "entries",
           columns: HEALTH_ENTRY_COLUMNS,
           noteKey: "system_cpu_note",
+          noteShort: SYSTEM_CPU_NOT_SHOWN_TEXT,
           dropWhenNote: ["system_cpu_utilization"],
           emptyText: "No system_health entries in this window.",
         },
@@ -1094,7 +1190,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "errors",
         SEVERE_ERROR_COLUMNS,
-        ctx.label,
+        "Severity 19 and higher",
         "No severe errors in this window, which is the healthy state."
       ),
       tablePanel(
@@ -1103,7 +1199,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "issues",
         SCHEDULER_ISSUE_COLUMNS,
-        ctx.label,
+        "",
         "No scheduler issues in this window, which is the healthy state.",
         2,
         /* #7688: on SQL Server on Linux the read leaves Other-Process CPU and Idle out (idle reads 0 there) and says why here. */
@@ -1115,7 +1211,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "issues",
         IO_ISSUE_COLUMNS,
-        ctx.label,
+        "Warnings with pending I/O",
         "No I/O issues in this window, which is the healthy state."
       ),
       tablePanel(
@@ -1124,7 +1220,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "events",
         CPU_TASK_COLUMNS,
-        ctx.label,
+        "",
         "No CPU task events in this window."
       ),
       tablePanel(
@@ -1133,7 +1229,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "events",
         MEMORY_CONDITION_COLUMNS,
-        ctx.label,
+        "Low physical memory",
         "No memory condition events in this window.",
         2, null, null, MEMORY_CONDITION_GROUPS
       ),
@@ -1143,7 +1239,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "events",
         MEMORY_BROKER_COLUMNS,
-        ctx.label,
+        "Target shrinks",
         "No memory broker events in this window."
       ),
       tablePanel(
@@ -1152,7 +1248,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "events",
         MEMORY_OOM_COLUMNS,
-        ctx.label,
+        "",
         "No memory node OOM events in this window, which is the healthy state.",
         2, null, null, MEMORY_OOM_GROUPS
       ),
@@ -1165,8 +1261,8 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "waits",
         withWaitLink(SIGNIFICANT_WAIT_COLUMNS, server, "event_time"),
-        ctx.label,
-        "No significant waits (500 ms+ on a non-idle wait type, from a real session or for a worker thread) in this window."
+        "Waits of 500 ms or longer",
+        "No significant waits (500 ms or longer on a non-idle wait type) in this window."
       ),
       tablePanel(
         "Default Trace",
@@ -1176,7 +1272,7 @@ export const SERVER_TABS = [
         { server, hours: ctx.hours, limit: 1000 },
         "events",
         DEFAULT_TRACE_COLUMNS,
-        ctx.label,
+        "",
         "No significant default trace events in this window.",
         2, null, null, null, null, null, null, false, null, false,
         { noteFrom: defaultTraceByEventNote, noteQuiet: true }
@@ -1212,7 +1308,9 @@ export const SERVER_TABS = [
           subtitle: "trailing 7 days",
           viz: "table",
           rowsKey: "collectors",
+          rowsWhenUnavailable: true,
           columns: [...COLLECTOR_COLUMNS, ...runNowColumns(server)],
+          noteFrom: collectorsUnreadNote,
           /* Click-through 10: worst first, not A to Z. */
           orderRows: worstFirst,
           emptyText: "No collection log rows for this server yet.",
@@ -1288,15 +1386,12 @@ export const POSTGRES_TABS = [
         "get_pg_wraparound_risk",
         { server, hours: ctx.hours },
         PG_WRAPAROUND_STATS,
-        ctx.label,
+        "",
         1,
         "No freeze-headroom samples in this window."
       ),
-      /* #2719, #12289: Aurora and plain Amazon RDS. get_pg_cpu_utilization reads AWS Performance Insights' os.cpuUtilization.total.avg
-         over the RDS/PI API, which self-hosted PostgreSQL has no route to at all — not gated by major version
-         or by an extension the way the rest of this tab's panels are, but by the target being Amazon Aurora in
-         the first place. On a stock PostgreSQL target the panel is permanently empty and says so in its own
-         words, the same treatment the Waits tab gives get_pg_wait_stats. */
+      /* #2719, #12289, #12299: Aurora and plain Amazon RDS from AWS Performance Insights, an Azure flexible server from Azure Monitor, and a Google
+         server from Google Cloud Monitoring (#13213). */
       linePanel(
         "Instance CPU",
         "get_pg_cpu_utilization",
@@ -1305,12 +1400,13 @@ export const POSTGRES_TABS = [
         "sample_time",
         PG_CPU_SERIES,
         {
-          subtitle: ctx.label + ", Amazon Aurora and RDS (AWS Performance Insights)",
+          subtitle: "from the cloud provider's own metrics",
           format: "pct",
           unit: "%",
-          emptyText: "No CPU samples in this window. This reads AWS Performance Insights, so it needs an Amazon Aurora or RDS target with Performance Insights on. On a self-hosted PostgreSQL target this panel is permanently empty.",
+          emptyText: "No CPU samples in this window. An Amazon Aurora or RDS server needs Performance Insights on. An Azure server needs its Azure resource id and the Monitoring Reader role. A Google server needs its Google resource name and the Monitoring Viewer role.",
           /* Click-through 3: on a server that is not Aurora or RDS the read answers "not collected", and the panel is not drawn. */
           hideWhenNotCollected: true,
+          hideEmptySeries: true,
           atTime: false,
         }
       ),
@@ -1320,7 +1416,7 @@ export const POSTGRES_TABS = [
       ...fanout("get_pg_host_stats", { server, hours: ctx.hours }, [
         {
           title: "Host",
-          subtitle: ctx.label + ", self-hosted PostgreSQL through the system_stats extension",
+          subtitle: "self-hosted, from the system_stats extension",
           viz: "stat",
           stats: PG_HOST_STATS,
           span: 2,
@@ -1330,7 +1426,7 @@ export const POSTGRES_TABS = [
         },
         {
           title: "Host CPU and Memory",
-          subtitle: ctx.label + ", CPU is a short sample at each collection, not an average",
+          subtitle: "CPU is a short sample at each collection",
           viz: "line",
           rowsKey: "series",
           xKey: "at",
@@ -1348,9 +1444,10 @@ export const POSTGRES_TABS = [
         "get_pg_xmin_horizon",
         { server, hours: ctx.hours },
         PG_XMIN_STATS,
-        ctx.label,
+        "",
         1,
-        "Nothing held the xmin horizon back in this window."
+        "Nothing held the xmin horizon back in this window.",
+        pgXminClearedText
       ),
       /* The counts are over the rows RETURNED, not over the database: the read ranks worst-first and caps at
          `limit`, and table_count / past_threshold_count / growing_count are all computed after that cap. So the
@@ -1361,16 +1458,16 @@ export const POSTGRES_TABS = [
         "get_pg_autovacuum_health",
         { server, hours: ctx.hours, limit: 20 },
         PG_AUTOVACUUM_STATS,
-        ctx.label + ", worst 20 tables",
+        "worst 20 tables",
         1,
-        "No table has dead tuples, pending analyze work, inserts since its last vacuum, or autovacuum disabled. The collector records only tables with pending work, so this is the healthy answer rather than missing data."
+        "No table has pending vacuum or analyze work."
       ),
       stat(
         "Replication Slots",
         "get_pg_replication_slots",
         { server, hours: ctx.hours },
         PG_SLOT_STATS,
-        ctx.label,
+        "",
         1,
         "This server has no replication slots. A slot is the thing that retains WAL indefinitely, so none is one fewer way to fill a disk."
       ),
@@ -1403,7 +1500,9 @@ export const POSTGRES_TABS = [
           subtitle: "trailing 7 days",
           viz: "table",
           rowsKey: "collectors",
+          rowsWhenUnavailable: true,
           columns: [...COLLECTOR_COLUMNS, ...runNowColumns(server)],
+          noteFrom: collectorsUnreadNote,
           /* Click-through 10: worst first, not A to Z. */
           orderRows: worstFirst,
           emptyText: "No collection log rows for this server yet.",
@@ -1441,18 +1540,18 @@ export const POSTGRES_TABS = [
       ...fanout("get_pg_extensions", { server, hours: ctx.hours, limit: 50 }, [
         {
           title: "Extensions",
-          subtitle: ctx.label + ", per database; 'available' means CREATE EXTENSION would work",
+          subtitle: "per database, 'available' means CREATE EXTENSION would work",
           viz: "table",
           rowsKey: "extensions",
           columns: PG_EXTENSION_COLUMNS,
           emptyText:
             "No extension inventory in this window. It is collected once a day, so a short window can be empty.",
-          noteKey: "note",
-          noteShort: "Each row is one extension in one database, so a server with many databases can have more rows than the limit shows. The Extension Install Census below counts every extension on the server whatever the limit.",
+          noteFrom: (d) => (d && d.truncated === true ? d.note : null),
+          noteShort: (d) => "Shows " + fmtInt(d.extension_count) + (d.census && d.census.rows_available != null ? " of " + fmtInt(d.census.rows_available) : "") + " rows. The census below counts every created extension.",
         },
         {
           title: "Extension Install Census",
-          subtitle: "One row per extension on this server",
+          subtitle: "One row per created extension on this server",
           viz: "table",
           rowsKey: "install_census",
           columns: PG_EXTENSION_CENSUS_COLUMNS,
@@ -1470,11 +1569,7 @@ export const POSTGRES_TABS = [
     /* #12278: nothing on this tab is Aurora-only. get_pg_blocking runs everywhere — including on
        standbys, where a recovery conflict is blocking that happens nowhere else — and get_pg_top_queries
        is fed by pg_statement_stats, which since #2625 reads aurora_stat_statements() on Aurora and the core
-       pg_stat_statements function elsewhere (AppliesTo is true for every target). It fills wherever the
-       extension is installed, and the panel says so when it is not. The note says it before the reader
-       clicks, because one empty grid among three could be read as a fault. */
-    note: "The blocking panels cover every PostgreSQL target. Top Query Shapes needs the pg_stat_statements extension (Amazon Aurora uses aurora_stat_statements() instead).",
-    noteInfo: "Top Query Shapes fills wherever pg_stat_statements is installed, and the panel says so when it is not. Amazon Aurora adds I/O source and peak memory columns that are blank elsewhere. The WAL columns are filled wherever pg_stat_statements is 1.8 or later (PostgreSQL 13 and later) and blank on PostgreSQL 12 and older. The blocking panels work everywhere, standbys included.",
+       pg_stat_statements function elsewhere (AppliesTo is true for every target). */
     build: (server, ctx) => [
       /* One read, three panels, and the FIRST of them is the denominator. get_pg_blocking is a periodic SAMPLE,
          not an event log: PostgreSQL records nothing unless asked, so "no chains" is ambiguous between a quiet
@@ -1483,23 +1578,23 @@ export const POSTGRES_TABS = [
       ...fanout("get_pg_blocking", { server, hours: ctx.hours, limit: 50 }, [
         {
           title: "Blocking Sampling",
-          subtitle: ctx.label + ", the denominator behind the two grids below",
+          subtitle: "",
           viz: "stat",
           stats: PG_BLOCKING_STATS,
           span: 2,
         },
         {
           title: "Blocking Chains",
-          subtitle: ctx.label + ", root blocker attributed",
+          subtitle: "by root blocker",
           viz: "table",
           rowsKey: "chains",
           columns: pgBlockingChainColumns(server, "get_pg_blocking_tree"),
-          emptyText:
-            "No blocking chain was sampled in this window. Read that against the capture count above: with captures and no chains, nobody was blocked at any moment the collector looked.",
+          noRowsFrom: (data) => pgOnlyCyclesText(data, "(see Lock Cycles)"),
+          emptyText: "No blocking chain was sampled in this window.",
         },
         {
           title: "Lock Cycles",
-          subtitle: ctx.label + ", mutual waits with no root",
+          subtitle: "mutual waits, no root blocker",
           viz: "table",
           rowsKey: "cycles",
           columns: pgBlockingCycleColumns(server),
@@ -1518,7 +1613,7 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 20 },
         "functions",
         PG_TOP_FUNCTION_COLUMNS,
-        ctx.label + ", by self time (time excluding the functions each one calls)",
+        "by self time, without called functions",
         "No function activity in this window.",
         2,
         "truncation_note"
@@ -1534,8 +1629,8 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 10 },
         "plans",
         [...withPgQueryLinks(PG_PLAN_COLUMNS, server), pgPlanColumn(server)],
-        ctx.label + ", grouped by plan shape - plans are redacted at collection",
-        "No captured plans. Usually auto_explain is not loaded, or the monitoring login cannot read the server log; on Aurora and RDS there is no log file to read at all."
+        "grouped by plan shape, plans are redacted",
+        "No captured plans in this window."
       ),
       /* #3070: directly under the plans, because it is the answer to the grid above being empty and to the
          deadlock grid further down being empty. The Windows Viewer puts this panel on its Vacuum tab, which
@@ -1548,8 +1643,8 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 25 },
         "facets",
         PG_PLAN_CAPTURE_READINESS_COLUMNS,
-        ctx.label + ", newest reading of each setting, in the order to fix them",
-        "No readiness state collected. The collector has not run for this server yet, or the window is shorter than its hourly run."
+        "newest reading, in the order to fix",
+        "No readiness check has run for this server in this range."
       ),
       /* #3607: the rest of the logging surface, directly under plan-capture readiness because it is the
          other half of the same onboarding question - is this target telling us everything it could. Judged
@@ -1579,7 +1674,7 @@ export const POSTGRES_TABS = [
         {
           title: "Database Activity",
           emptyLine: true,
-          subtitle: ctx.label + ", totals over every database that moved",
+          subtitle: "totals over active databases",
           viz: "stat",
           stats: PG_DATABASE_STATS,
           span: 2,
@@ -1587,7 +1682,7 @@ export const POSTGRES_TABS = [
         },
         {
           title: "By Database",
-          subtitle: ctx.label + ", biggest temp-file spiller first, then by blocks read",
+          subtitle: "most temp files first, then blocks read",
           viz: "table",
           rowsKey: "databases",
           columns: PG_DATABASE_COLUMNS,
@@ -1596,11 +1691,11 @@ export const POSTGRES_TABS = [
         },
         {
           title: "Session Endings by Database",
-          subtitle: ctx.label + ", the databases in By Database; PostgreSQL 14 and later count these",
+          subtitle: "PostgreSQL 14 and later",
           viz: "table",
           rowsKey: "databases",
           columns: PG_SESSION_ENDING_COLUMNS,
-          noteBelowFrom: pgSessionEndingNote,
+          noteFrom: pgSessionEndingNote,
           emptyText: "No databases to list.",
         },
       ]),
@@ -1620,7 +1715,7 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 25 },
         "locks",
         PG_LOCK_STATS_COLUMNS,
-        ctx.label + ", a sample of pg_locks rather than an event log; ungranted rows are the contended ones",
+        "sampled from pg_locks, ungranted rows are contended",
         "No lock activity sampled in this window. Locks are sampled, so one taken and released between two captures does not appear."
       ),
       /* #2629: what the queries above actually FILTER on. Placed on Activity rather than Storage because
@@ -1632,8 +1727,8 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 25 },
         "predicates",
         withPgQueryLinks(PG_PREDICATE_COLUMNS, server),
-        ctx.label + ", sampled counts - scale by 1/sample rate and treat the product as an estimate",
-        "No predicate statistics in this window. pg_qualstats samples executions and needs a restart to load, so an empty panel here usually means it is not loaded."
+        "sampled counts, multiply by 1/sample rate to estimate",
+        "No predicate statistics in this window."
       ),
       tablePanel(
         "Column Statistics",
@@ -1641,8 +1736,8 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 25 },
         "columns",
         PG_COLUMN_STATS_COLUMNS,
-        ctx.label + ", the numbers the planner turns into row estimates; n_distinct is a ratio when negative",
-        "No column statistics in this window. They are collected once a day, for tables above a size floor and only where the monitoring login can read the table."
+        "planner statistics, a negative n_distinct is a ratio",
+        "No column statistics in this window."
       ),
       tablePanel(
         "Disk Usage and WAL Archiving",
@@ -1650,13 +1745,13 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours },
         "snapshots",
         PG_DISK_USAGE_COLUMNS,
-        ctx.label + ", what PostgreSQL itself uses on disk and the WAL archiver's counters (every 5 minutes). Free space on the volume is not available from core PostgreSQL",
-        "No disk usage snapshot in this window. The collector runs every 5 minutes and does not run on Aurora. The MCP read explains each part, including the grant a missing figure needs."
+        "oldest and two newest snapshots of the range",
+        "No disk usage snapshot in this window. The collector runs every 5 minutes and does not run on Aurora."
       ),
       ...fanout("get_pg_capacity_forecast", { server, as_of: activeRangeEnd(server) }, [
         {
           title: "Capacity Forecast",
-          subtitle: "when disk, transaction IDs, MultiXacts, sequences and connections run out, computed from the stored history",
+          subtitle: "when each resource runs out, from the stored history",
           viz: "table",
           rowsKey: "capacity",
           rowsFrom: pgCapacityRows,
@@ -1681,8 +1776,10 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "sequences",
         PG_SEQUENCE_CAPACITY_COLUMNS,
-        ctx.label + ", the fullest sequences and the key columns they feed (daily capture)",
-        "No sequence is at or above 10 percent used in this window. Captures are daily, so a window under a day can be empty. A sequence the monitoring login cannot read is listed under not_readable in the MCP read."
+        "fullest first, collected daily",
+        "No sequence is at or above 10 percent used in this window. Captures are daily, so a window under a day can be empty.",
+        2, null, null, null, null, null, null, false, null, false,
+        { noRowsFrom: pgSequencesNotReadableText }
       ),
       tablePanel(
         "pg_cron Jobs",
@@ -1690,8 +1787,10 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "jobs",
         PG_CRON_JOB_COLUMNS,
-        ctx.label + ", failing jobs first, with the outcome of the runs that finished in the window (every 5 minutes)",
-        "No pg_cron job or finished run in this window. pg_cron not being installed, or the monitoring login lacking GRANT USAGE ON SCHEMA cron and SELECT on cron.job and cron.job_run_details, is explained by the MCP read."
+        "failing jobs first, collected every 5 minutes",
+        "No pg_cron job or finished run in this window.",
+        2, "jobs_hidden_note", null, null, null, null, null, false, null, false,
+        { noteShort: "Jobs of other logins may be hidden." }
       ),
       /* #2661 deadlocks, on Activity beside blocking because they are the same subject at its limit: a
          blocking chain that resolved, and one the server had to break by cancelling somebody. Below
@@ -1704,7 +1803,7 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours },
         "deadlocks",
         PG_DEADLOCK_COLUMNS,
-        ctx.label + ", newest first; Sightings counts re-reads of the same report, not repeats",
+        "newest first, Sightings counts re-reads of one report",
         "No deadlock in this window. If you expected one, Plan Capture Readiness above shows whether the server log can be read."
       ),
       /* #3601 the log, classified. Under the deadlocks because the two are the same log read two ways:
@@ -1714,18 +1813,20 @@ export const POSTGRES_TABS = [
          severity filters, and total_events on its payload is the window's count, so the panel note says
          which of the two this grid is. */
       /* #7726: the tool's empty text is written for an MCP client (setting names, locale, facet names). The page says one sentence that names the panel holding the answer, as Deadlocks above does (#7548). */
-      tablePanelPlain(
+      /* #12817: the panel links to the log page for the same server and range. */
+      withPgLogsLink(tablePanelPlain(
         "Log Events",
         "get_pg_log_events",
         { server, hours: ctx.hours, limit: 50 },
         "events",
         PG_LOG_EVENT_COLUMNS,
-        ctx.label + ", newest 50 across every family, statements never stored",
+        "newest 50, statements are not stored",
         "No log event in this window. If you expected one, Plan Capture Readiness above shows whether the server log can be read."
-      ),
+      ), server, ctx),
       /* #12056: what the AWS control plane recorded about the instance (a failover, a restart, a parameter group change,
-         maintenance, low storage), the events no database connection can see. Aurora and RDS only: a stock PostgreSQL target
+         maintenance, low storage), or the Azure Activity Log, the events no database connection can see. A stock PostgreSQL target
          has no control plane and the read says so in its own words, as Instance CPU does on the Overview tab. */
+      /* #13135: an empty panel's note says why it is empty (not watched, purged, refused, or AWS reported none), so its own line claims none of these. */
       /* One read, two panels: the events, then the CloudWatch signals the same read carries (the newest datapoint of each metric,
          with its own time and age). The signals are what shows low local storage on an instance that has had no event, so a quiet
          event list still answers with them. Only the events panel says why a stock PostgreSQL target has no control plane: the
@@ -1734,43 +1835,63 @@ export const POSTGRES_TABS = [
         {
           title: "Instance Events",
           emptyLine: true,
-          subtitle: ctx.label + ", newest 50 across every kind, from the AWS control plane",
+          subtitle: "newest 50, from AWS, Azure or Google Cloud",
           viz: "table",
           rowsKey: "events",
           columns: PG_INSTANCE_EVENT_COLUMNS,
-          emptyText: "No control-plane event in this window.",
+          emptyText: "No control-plane event to show in this window.",
+          emptyTextFrom: eventsEmptyText("No control-plane event to show in this window."),
+          noteKey: "events_note",
+          noteFrom: cloudEventsNote,
+          noteShort: pgEventsNoteShort,
+          statusKey: "events_status",
         },
         {
           title: "Instance Signals",
-          subtitle: ctx.label + ", newest CloudWatch reading of each metric",
+          subtitle: "newest reading of each metric",
           viz: "table",
           rowsKey: "instance_signals",
+          floorKey: "panel_starts.instance_signals",
           columns: PG_INSTANCE_SIGNAL_COLUMNS,
-          emptyText: "No CloudWatch signal was stored in this window.",
+          emptyText: "No instance signal to show in this window.",
+          ownCollector: true,
           noteKey: "signals_note",
           noteShort: pgInstanceSignalsNoteShort,
+          noteQuiet: "short",
           hideWhenNotCollected: true,
         },
         /* The cluster shape and the queued maintenance (their own collector, so a refusal of rds:DescribePendingMaintenanceActions reads in
            pending_note while the members still show). Not drawn on a target with no control plane, as the signals panel is not. */
         {
           title: "Cluster Members",
-          subtitle: ctx.label + ", the newest snapshot: each instance with its role and whether a parameter change waits for a reboot",
+          subtitle: "latest snapshot",
           viz: "table",
           rowsKey: "cluster_members",
+          floorKey: "panel_starts.cluster_members",
           columns: PG_INSTANCE_MEMBER_COLUMNS,
-          emptyText: "No cluster snapshot was stored in this window.",
+          emptyText: "No cluster snapshot to show in this window.",
+          ownCollector: true,
           noteKey: "cluster_note",
+          noteFrom: (d) => pgClusterNote(d, pgClusterMembersNoteShort),
+          noteShort: pgClusterMembersNoteShort,
+          noteQuiet: "short",
+          statusKey: "cluster_status",
           hideWhenNotCollected: true,
         },
         {
           title: "Pending Maintenance",
-          subtitle: ctx.label + ", the maintenance AWS has queued, in the newest snapshot",
+          subtitle: "from AWS or Google Cloud, latest snapshot",
           viz: "table",
           rowsKey: "pending_maintenance",
+          floorKey: "panel_starts.pending_maintenance",
           columns: PG_INSTANCE_MAINTENANCE_COLUMNS,
-          emptyText: "AWS reports no pending maintenance.",
+          emptyText: "No pending maintenance to show in this window.",
+          ownCollector: true,
           noteKey: "pending_note",
+          noteShort: pgPendingMaintenanceNoteShort,
+          noteForEmpty: true,
+          noteQuiet: "short",
+          statusKey: "cluster_status",
           hideWhenNotCollected: true,
         },
       ]),
@@ -1780,23 +1901,24 @@ export const POSTGRES_TABS = [
       ...fanout("get_pg_query_duration_trend", { server, hours: ctx.hours }, pgQueryDurationTrendSpecs(ctx)),
       /* The graphs themselves, under the summary - the same pairing the SQL Server Deadlocks tab makes.
          The read takes an optional hash, so this panel needs no drill-down plumbing: without one it
-         answers with the most recent graphs. */
+         answers with the newest graphs of the picked range. */
       tablePanelPlain(
         "Deadlock Graphs",
         "get_pg_deadlock_detail",
-        { server, limit: 5 },
+        { server, hours: ctx.hours, limit: 5 },
         "deadlocks",
         PG_DEADLOCK_GRAPH_COLUMNS,
-        "the whole wait graph as the server wrote it, including every participant's statement, SQL normalized",
-        "No deadlock graph stored for this server. If you expected one, Plan Capture Readiness above shows whether the server log can be read."
+        "each wait graph as the server wrote it, SQL normalized",
+        "No deadlock graph in this window. If you expected one, Plan Capture Readiness above shows whether the server log can be read."
       ),
+      ...fanout("get_pg_bouncer", { server, hours: ctx.hours, limit: 25 }, pgBouncerSpecs(ctx), pgBouncerIntro),
     ],
   },
 
   {
     id: "vacuum",
     label: "Vacuum",
-    note: "Sessions, the xmin horizon, the vacuum backlog and freeze headroom, in the order one leads to the next.",
+    note: "Each panel can cause the one after it.",
     noteInfo:
       "A session holds a transaction open, which holds the xmin horizon back, which stops vacuum reclaiming rows, which lets freezing fall " +
       "behind and ends in wraparound. Each panel looks survivable alone. The first panel names the session, which is where the fix is made, " +
@@ -1813,7 +1935,7 @@ export const POSTGRES_TABS = [
       ...fanout("get_pg_session_states", { server, hours: ctx.hours, limit: 25 }, [
         {
           title: "Sessions Holding a Transaction Open",
-          subtitle: ctx.label + ", a sample at the collection interval rather than an event log",
+          subtitle: "sampled at each collection",
           viz: "stat",
           stats: PG_SESSION_STATE_STATS,
           span: 2,
@@ -1824,7 +1946,7 @@ export const POSTGRES_TABS = [
         },
         {
           title: "By Session",
-          subtitle: ctx.label + ", horizon holders first, then the longest transaction",
+          subtitle: "horizon holders first, then longest transaction",
           viz: "table",
           rowsKey: "sessions",
           columns: PG_SESSION_STATE_COLUMNS,
@@ -1837,20 +1959,22 @@ export const POSTGRES_TABS = [
         {
           title: "What Holds the Horizon",
           emptyLine: true,
-          subtitle: ctx.label,
           viz: "stat",
           windowNote: false,
           stats: PG_XMIN_STATS,
           span: 2,
+          noRowsFrom: pgXminClearedText,
           emptyText:
             "Nothing held the xmin horizon back in this window. That is the healthy state. Vacuum can reclaim everything it finds.",
         },
         {
           title: "Horizon Holders",
-          subtitle: ctx.label + ", every cause seen, not only the current winner",
+          subtitle: "every cause seen",
           viz: "table",
           rowsKey: "holders",
           columns: PG_XMIN_COLUMNS,
+          noteFrom: pgXminLetGoNote,
+          noRowsFrom: pgXminNoRowsText,
           emptyText:
             "No holder to list: nothing held the horizon back in this window.",
         },
@@ -1859,7 +1983,7 @@ export const POSTGRES_TABS = [
         {
           title: "Autovacuum Backlog",
           emptyLine: true,
-          subtitle: ctx.label + ", worst 20 tables",
+          subtitle: "worst 20 tables",
           viz: "stat",
           stats: PG_AUTOVACUUM_STATS,
           span: 2,
@@ -1868,7 +1992,7 @@ export const POSTGRES_TABS = [
         },
         {
           title: "Tables Behind",
-          subtitle: ctx.label + ", ranked by how far past each table's own threshold",
+          subtitle: "furthest past its threshold first",
           viz: "table",
           rowsKey: "tables",
           columns: PG_AUTOVACUUM_COLUMNS,
@@ -1878,7 +2002,7 @@ export const POSTGRES_TABS = [
         {
           /* #12362 part C: the advice half of the same read. Advice only, so the heading says it. The help line says what the advice is built from. */
           title: "Recommendations",
-          subtitle: ctx.label + ", advice only: nothing here is run by the product",
+          subtitle: "advice only, nothing is run",
           viz: "table",
           /* The advice is built from the newest snapshot, not a window aggregate, so the data-start note draws only over an empty answer (#12374). */
           windowNote: false,
@@ -1896,7 +2020,6 @@ export const POSTGRES_TABS = [
       ...fanout("get_pg_wraparound_risk", { server, hours: ctx.hours }, [
         {
           title: "Freeze Headroom",
-          subtitle: ctx.label,
           viz: "stat",
           windowNote: false,
           stats: PG_WRAPAROUND_STATS,
@@ -1915,7 +2038,7 @@ export const POSTGRES_TABS = [
         },
         {
           title: "Per-Database Headroom",
-          subtitle: ctx.label + ", XID and MultiXact freeze headroom",
+          subtitle: "XID and MultiXact freeze headroom",
           viz: "table",
           rowsKey: "databases",
           columns: PG_WRAPAROUND_COLUMNS,
@@ -1930,8 +2053,8 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 20 },
         "relations",
         PG_WRAPAROUND_TABLE_COLUMNS,
-        ctx.label + ", the 20 oldest tables across all databases, oldest unfrozen id first, from the newest hourly capture",
-        "No table list in this window. The collector runs once an hour, so a window shorter than that can be empty, and a temporary or TOAST relation is named in the MCP read."
+        "20 oldest tables, newest hourly sample",
+        "No table list in this window. The collector runs once an hour, so a window shorter than that can be empty."
       ),
       /* #12219: the workers sit with the Freeze Floor tables and the Viewer's Vacuum tab, not on the Overview. */
       tablePanel(
@@ -1940,8 +2063,11 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours },
         "active",
         PG_AUTOVACUUM_WORKER_COLUMNS,
-        ctx.label + ", the workers running in the newest one-minute sample and how far each has got. A second index pass means autovacuum_work_mem is too small for the table.",
-        "No autovacuum worker is running in the newest sample. The collector runs every minute on a primary server, and the MCP read says whether the window held any run."
+        "newest one-minute sample. A second index pass means autovacuum_work_mem is too small",
+        "No autovacuum worker ran in this window.",
+        2, null, null, null, null, null, null, false, null, false,
+        /* #13186: an answer with data and no active worker is one whose window held a run, so the sentence above is not true of it. */
+        { noRowsFrom: pgAutovacuumRanEarlierText, emptyTextFrom: pgAutovacuumOffText }
       ),
       /* #12756 */
       tablePanel(
@@ -1950,7 +2076,7 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours },
         "operations",
         PG_PROGRESS_COLUMNS,
-        ctx.label + ", index builds, ANALYZE, CLUSTER, base backups and COPY, at most 50 with the running ones first. Percent is of the current phase only. Finished means only that the collector no longer sees the operation: it does not tell a finish from a failure or a cancel.",
+        "at most 50, running first. Percent is of the current phase. Finished may mean failed or cancelled",
         "No index build, ANALYZE, CLUSTER, base backup or COPY was seen in this window."
       ),
     ],
@@ -1968,8 +2094,8 @@ export const POSTGRES_TABS = [
        were. Hiding it would buy a tidier stock-PostgreSQL page at the price of a tab set that changes shape
        between two PostgreSQL servers in one fleet, and of making the one Aurora-specific capability we have
        invisible to the operator best placed to want it. */
-    note: "Wait Events needs Amazon Aurora and is left off other targets. Sampled Waits fills on every PostgreSQL target, from the pg_wait_sampling extension when it is installed and from the service's own once-a-second sampler (a floor that undercounts short waits) when it is not. On Amazon Aurora it is the only panel that names a statement, and it comes from AWS Performance Insights when that collector has rows in the window and from the sampler otherwise. Wait Trend fills everywhere: from the engine's cumulative counters on Amazon Aurora, and from the sampler elsewhere.",
-    noteInfo: "Wait Events comes from aurora_stat_system_waits(), which core PostgreSQL does not have. Sampled Waits says which instrument fed it (instrument). On Amazon Aurora Wait Events is server-level only and Sampled Waits adds the by-statement view, from AWS Performance Insights when that collector has rows in the window (its own columns, source performance_insights) and from the service sampler otherwise, a separate source whose counts are not added to Wait Events. Wait Trend is drawn there from the engine's cumulative counters.",
+    note: (_hours, aurora) => (aurora === true ? null : "Wait Events needs Amazon Aurora."),
+    noteInfo: "Wait Events needs Amazon Aurora and is left off other targets. Sampled Waits fills on every PostgreSQL target, from the pg_wait_sampling extension when it is installed and loaded, and from the service's own once-a-second sampler (a floor that undercounts short waits) when it is not. On Amazon Aurora it is the only panel that names a statement, and it comes from AWS Performance Insights when that collector has rows in the window and from the sampler otherwise. Wait Trend fills everywhere: from the engine's cumulative counters on Amazon Aurora, and from the sampler elsewhere. Wait Events comes from aurora_stat_system_waits(), which core PostgreSQL does not have. Sampled Waits says which instrument fed it (instrument). On Amazon Aurora Wait Events is server-level only and Sampled Waits adds the by-statement view, from AWS Performance Insights when that collector has rows in the window (its own columns, source performance_insights) and from the service sampler otherwise, a separate source whose counts are not added to Wait Events. Wait Trend is drawn there from the engine's cumulative counters.",
     build: (server, ctx) => [
       tablePanel(
         "Wait Events",
@@ -1977,7 +2103,7 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 20 },
         "waits",
         PG_WAIT_COLUMNS,
-        ctx.label + ", background-worker and client-idle waits already excluded by the collector",
+        "background and client-idle waits left out",
         "No wait events in this window.",
         2, null, null, null, null, null, null, false, null,
         /* #7409: Aurora only. Not drawn on a target that answers "not collected" instead of leading the tab with a panel that cannot fill. */
@@ -1989,12 +2115,12 @@ export const POSTGRES_TABS = [
          own emptiness in its own words, which is what makes a permanently-empty panel informative rather
          than a defect. */
       tablePanel(
-        "Sampled Waits (pg_wait_sampling)",
+        "Sampled Waits",
         "get_pg_wait_sampling",
         { server, hours: ctx.hours, limit: 20 },
         "waits",
         withPgQueryLinks(PG_WAIT_SAMPLING_COLUMNS, server),
-        ctx.label + ", sample counts from a periodic profiler; event type CPU means running, not waiting",
+        "profiler sample counts, event type CPU means running",
         "No sampled waits in this window.",
         2, null, null, null, null, null, null, false, null,
         /* #7409: not drawn on a target that answers "not collected" (none today: since #12055 Aurora answers from Performance Insights when that collector has rows and from the sampler otherwise). */
@@ -2012,7 +2138,7 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 20 },
         "queries",
         withPgQueryLinks(PG_KERNEL_COLUMNS, server),
-        ctx.label + ", CPU measured by the operating system; device bytes are not logical I/O",
+        "CPU and device bytes measured by the OS",
         "No per-query OS resource usage in this window.",
         2,
         null,
@@ -2034,13 +2160,13 @@ export const POSTGRES_TABS = [
   {
     id: "io",
     label: "I/O",
-    note: "PostgreSQL reports I/O by backend type, object and context, not by file.",
-    noteInfo: "On Aurora the write columns are blank rather than zero: backends there do not write data files, storage does.",
+    note: "I/O by backend type, object and context.",
+    noteInfo: "PostgreSQL does not report it by file. On Aurora the write columns are blank rather than zero: backends there do not write data files, storage does.",
     build: (server, ctx) => [
       ...fanout("get_pg_io_stats", { server, hours: ctx.hours, limit: 20 }, [
         {
           title: "I/O Summary",
-          subtitle: ctx.label + ", differenced across the window",
+          subtitle: "",
           viz: "stat",
           stats: PG_IO_SUMMARY_STATS,
           span: 2,
@@ -2048,10 +2174,13 @@ export const POSTGRES_TABS = [
         },
         {
           title: "By Backend, Object and Context",
-          subtitle: ctx.label + ", busiest by read time first",
+          subtitle: "most read time first",
           viz: "table",
           rowsKey: "combinations",
           columns: PG_IO_COLUMNS,
+          subtitleFrom: (data) => (data && data.order === "reads_desc" ? "most reads first" : null),
+          noteFrom: pgIoTimingNote,
+          noteQuiet: true,
           emptyText:
             "No I/O in this window. pg_stat_io needs PostgreSQL 16 or newer; on an older major the collector does not run at all, and the Collection Health panels on the Overview tab are where that shows.",
         },
@@ -2065,21 +2194,26 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 25 },
         "relations",
         PG_BUFFER_USAGE_COLUMNS,
-        ctx.label + ", residency is not read volume - a small hot table and a large one scanned once read alike",
-        "No buffer pool contents recorded. This needs the pg_buffercache extension in the database the collector connects to."
+        "what is cached now, read counts are not shown",
+        "No buffer pool contents recorded in this window.",
+        2, null, null, null, null, null, null, false, null, false, { noRowsFrom: pgBufferScanSkippedText }
       ),
       /* stat, not table: this read answers with ONE object describing the whole window, not a row set. */
-      stat(
-        "Checkpoints and WAL",
-        "get_pg_write_stats",
-        { server, hours: ctx.hours },
-        PG_WRITE_STATS,
-        ctx.label + ", checkpoints, buffer writes and WAL",
-        2,
-        "No checkpoint or WAL activity differenced yet. These are differenced across snapshots, so a single collection has nothing to difference against and the window fills on the second.",
-        /* #7428: says why a tile is blank, from the reply's own fields. */
-        { noteFrom: pgWriteStatsBlankNote, noteQuiet: true }
-      ),
+      ...fanout("get_pg_write_stats", { server, hours: ctx.hours }, [
+        {
+          title: "Checkpoints and WAL",
+          subtitle: "",
+          viz: "stat",
+          stats: PG_WRITE_STATS,
+          span: 2,
+          emptyText:
+            "No checkpoint or WAL activity differenced yet. These are differenced across snapshots, so a single collection has nothing to difference against and the window fills on the second.",
+          /* #7428: says why a tile is blank, from the reply's own fields. */
+          noteFrom: pgWriteStatsBlankNote,
+          noteQuiet: true,
+        },
+        PG_SLRU_PANEL,
+      ]),
       /* #2663 the I/O time series. Everything above this line describes one window; this follows one
          (backend_type, context) pair through it. The pair is the subject rather than the backend type alone
          because a hit ratio summed across contexts is meaningless - bulkread deliberately bypasses the
@@ -2094,11 +2228,11 @@ export const POSTGRES_TABS = [
     id: "replication",
     label: "Replication",
     build: (server, ctx) => [
+      ...fanout("get_pg_patroni", { server, as_of: activeRangeEnd(server) }, PG_PATRONI_PANELS),
       ...fanout("get_pg_replication_slots", { server, hours: ctx.hours }, [
         {
           title: "Slot Summary",
           emptyLine: "This server has no replication slots. Slots live on the writer, so on a replica look at the writer.",
-          subtitle: ctx.label,
           viz: "stat",
           stats: PG_SLOT_STATS,
           span: 2,
@@ -2107,7 +2241,7 @@ export const POSTGRES_TABS = [
         },
         {
           title: "Slots",
-          subtitle: ctx.label + ", most WAL retained first",
+          subtitle: "most WAL retained first",
           viz: "table",
           rowsKey: "slots",
           columns: PG_SLOT_COLUMNS,
@@ -2127,7 +2261,7 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 25 },
         "subscriptions",
         PG_SUBSCRIPTION_COLUMNS,
-        ctx.label + ", stalled first; no_worker is an enabled subscription with nothing applying",
+        "stalled first, no worker means changes are not being applied",
         "No logical replication subscription on this server. That is expected unless this server subscribes to a publisher."
       ),
       tablePanel(
@@ -2136,13 +2270,13 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 25 },
         "replicas",
         PG_REPLICATION_STATS_COLUMNS,
-        ctx.label + ", worst-in-window beside latest; lag is spiky and one sample catches one instant",
+        "worst and latest",
         ctx.aurora === true
           ? AURORA_NO_REPLICA_TEXT
           : "No replica was connected in this window. Expected on a server with no replicas - but if one is supposed to be attached, check the slots panel above: a slot with nothing connected to it retains WAL indefinitely.",
         2, null, null, null, null, null, null, false, null, false,
         /* #7410: on this tab the message would send a reader to "the Slots section of the Replication tab", so the page says the one sentence and the message is behind "More detail".
-           #9117: on an Aurora writer there is no such sentence: the read's own Aurora answer is the visible line, because the Slots advice does not apply there. */
+           #9117: on an Aurora writer there is no such sentence: the panel's Aurora text is the visible line (#12805), because the Slots advice does not apply there. */
         ctx.aurora === true ? {} : { emptyLine: "No replica was connected in this window. That is expected on a server with no replicas. If one should be attached, look at the Slots panel above, because a slot with nothing connected to it keeps WAL." }
       ),
       /* #12099: this server's own receiver and replay state, which the primary-side panels above cannot show. One object, so a stat panel, not a table. */
@@ -2151,7 +2285,7 @@ export const POSTGRES_TABS = [
         "get_pg_standby_stats",
         { server, hours: ctx.hours },
         PG_STANDBY_STATS,
-        ctx.label + ", what this standby reports about itself: a paused replay leaves the receiver streaming, so the primary's view still reads healthy",
+        "from this standby, a paused replay still looks healthy on the primary",
         2,
         "No standby sample in this window. This panel fills only on a standby (a server in recovery): the collector runs every minute there and does not run on a primary or on Aurora."
       ),
@@ -2177,7 +2311,7 @@ export const POSTGRES_TABS = [
         {
           title: "Bloat Estimates",
           emptyLine: true,
-          subtitle: ctx.label + ", estimates only - the tables are never read",
+          subtitle: "estimates, tables are not read",
           viz: "stat",
           stats: PG_BLOAT_STATS,
           span: 2,
@@ -2186,7 +2320,7 @@ export const POSTGRES_TABS = [
         },
         {
           title: "By Table",
-          subtitle: ctx.label + ", biggest estimated waste first; rows with no publishable estimate sort last",
+          subtitle: "biggest estimated waste first",
           viz: "table",
           rowsKey: "tables",
           columns: PG_BLOAT_COLUMNS,
@@ -2199,7 +2333,7 @@ export const POSTGRES_TABS = [
         {
           title: "Index Usage",
           emptyLine: true,
-          subtitle: ctx.label + ", candidates are not conclusions",
+          subtitle: "candidates to check",
           viz: "stat",
           stats: PG_INDEX_USAGE_STATS,
           span: 2,
@@ -2208,7 +2342,7 @@ export const POSTGRES_TABS = [
         },
         {
           title: "By Index",
-          subtitle: ctx.label + ", biggest unscanned first; invalid indexes on top",
+          subtitle: "invalid first, then biggest unscanned",
           viz: "table",
           rowsKey: "indexes",
           columns: PG_INDEX_USAGE_COLUMNS,
@@ -2235,8 +2369,8 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 25 },
         "indexes",
         PG_INDEX_BLOAT_COLUMNS,
-        ctx.label + ", estimated from catalog statistics, no page reads",
-        "Nothing recorded for this server yet. It is collected once a day, so a short window or a new install is empty here.",
+        "estimated from catalog statistics",
+        "Nothing recorded in this window. It is collected once a day, so a short window can be empty.",
         2,
         "note", null, null, null, null, null, false, null,
         false, { ...INDEX_BLOAT_PLAIN, emptyShare: { holder: bloatEmpty, leads: true } }
@@ -2257,12 +2391,12 @@ export const POSTGRES_TABS = [
          Not fanout(): that is several panels over ONE fetch, and these two differ in a PARAMETER, so there
          is no shared response to slice. */
       tablePanel(
-        "Index Bloat (answered ranking)",
+        "Index Bloat (only indexes with a figure)",
         "get_pg_index_bloat",
         { server, hours: ctx.hours, limit: 25, answered_only: true },
         "indexes",
         PG_INDEX_BLOAT_COLUMNS,
-        ctx.label + ", only the indexes that have an answer, biggest reclaimable bytes first",
+        "biggest reclaimable first",
         "Nothing recorded for this server in this window. It is collected once a day.",
         2,
         "note", null, null, null, null, null, false, null,
@@ -2275,8 +2409,10 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "findings",
         PG_INDEX_GAPS_COLUMNS,
-        ctx.label + ", duplicate indexes first, then overlapping indexes, then foreign keys with no supporting index (daily capture)",
-        "No duplicate index, overlapping index or foreign key without an index in the newest capture. The collector runs daily, so a new server answers the same way until its first run."
+        "duplicates, overlaps, then unindexed foreign keys, collected daily",
+        "No duplicate index, overlapping index or foreign key without an index in the newest capture. The collector runs daily, so a new server answers the same way until its first run.",
+        2,
+        "replica_note"
       ),
       /* #12277: ranked index suggestions from stored data (sampled predicates and foreign keys with no index). Read-only: the planner check runs SQL on the monitored server, so it stays in the Viewer, and the note under the grid says so. */
       tablePanel(
@@ -2285,7 +2421,7 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 50 },
         "candidates",
         PG_INDEX_CANDIDATE_COLUMNS,
-        ctx.label + ", best candidate first (sampled predicates and foreign keys with no index, none checked against the planner)",
+        "best first, from samples, not checked against the planner",
         "No index candidate in this window. The sources are the pg_qualstats predicate samples and the daily foreign key capture.",
         2,
         null, null, null, null, null, null, false, null,
@@ -2313,8 +2449,35 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours },
         "changes",
         PG_CONFIG_CHANGE_COLUMNS,
-        ctx.label + ", newest first",
+        "newest first",
         "No configuration parameter changed value in this window."
+      ),
+      tablePanel(
+        "Schema Changes",
+        "get_schema_changes",
+        { server, hours: ctx.hours, limit: 100 },
+        "changes",
+        PG_SCHEMA_CHANGE_COLUMNS,
+        "newest first",
+        "No schema change in this window.",
+        2, "not_read_note", null, null, null, null, null, false, null, false,
+        { emptyLine: true, noteShort: "Part of this server was not fully read in this window." }
+      ),
+      /* #12816: current state, not windowed. No rows answers "unavailable", so those lines are the page's own. */
+      tablePanel(
+        "Security",
+        "get_pg_security_checks",
+        { server },
+        "checks",
+        PG_SECURITY_COLUMNS,
+        SNAPSHOT,
+        "The first check runs a few minutes after monitoring starts.",
+        2, "not_read_note", null, null, null, null, null, false, null, false,
+        {
+          notYetLine: "The first check runs a few minutes after monitoring starts.",
+          lastRunFailedLine: "The last security check did not finish.",
+          noteShort: pgSecurityNotReadShort,
+        }
       ),
       tablePanel(
         "Configuration Audit",
@@ -2331,7 +2494,7 @@ export const POSTGRES_TABS = [
         { server },
         "settings",
         PG_SERVER_CONFIG_COLUMNS,
-        "settings that differ from the default first, then ones pinned in a file at the default; pending restart means the file and the running server disagree",
+        "changed settings first, then those that a file sets to the default",
         "No configuration snapshot has been collected yet. This collector runs hourly unless its schedule was changed, so a server registered within the last collection interval has not reached its first collection."
       ),
     ],
@@ -2352,6 +2515,7 @@ export const POSTGRES_TABS = [
         blocking: "get_pg_blocking",
         deadlocks: "get_pg_deadlocks",
         config: "get_pg_server_config_changes",
+        schema: "get_schema_changes",
         logs: "get_pg_log_events",
         vacuum: "get_pg_log_events",
         events: "get_pg_instance_events",
@@ -2385,11 +2549,12 @@ export function serverTabsFor(card) {
 
 /** #11930: whether every tab with this id, in the SQL Server and the PostgreSQL registries, carries a note. The server page reserves the note's line under
  *  the tab bar from this, before the card says which registry applies. An id no registry has, or one that is noteless in either, reserves nothing.
- *  #12568: `postgres` is true for a server this browser has seen as PostgreSQL, whose card will choose that registry, so it alone decides. */
-export function tabAlwaysHasNote(id, postgres = false) {
+ *  #12568: `postgres` is true for a server this browser has seen as PostgreSQL, whose card will choose that registry, so it alone decides.
+ *  A known `aurora` also asks a note that depends on it. */
+export function tabAlwaysHasNote(id, postgres = false, aurora = null) {
   const registries = postgres ? [POSTGRES_TABS] : [SERVER_TABS, POSTGRES_TABS];
   const found = registries.map((registry) => registry.find((t) => t.id === id)).filter(Boolean);
-  return found.length > 0 && found.every((t) => !!t.note);
+  return found.length > 0 && found.every((t) => (aurora !== null && typeof t.note === "function" ? !!t.note(1, aurora) : !!t.note));
 }
 
 /** True only for a POSITIVE PostgreSQL claim on the card, the same test serverTabsFor makes (#5245: the server page's database
@@ -2407,8 +2572,8 @@ export function findServerTab(id, tabs) {
 }
 
 /** #9117: the Connected Replicas panel's own text on an Aurora writer, shown when the table has no rows. Aurora readers use the shared
- *  storage volume and never appear in pg_stat_replication, so the Slots advice (a slot with nothing connected keeps WAL) does not apply. The visible line of an empty
- *  answer there is the read's own Aurora message (no `emptyLine`). */
+ *  storage volume and never appear in pg_stat_replication, so the Slots advice (a slot with nothing connected keeps WAL) does not apply. It is the visible line of an empty answer there
+ *  when the read's own message is long, which is behind "More detail". */
 const AURORA_NO_REPLICA_TEXT = "No replica was connected in this window. Aurora readers use the shared storage volume instead of streaming replication, so they never appear here. That is not a replication fault.";
 
 /** What Running Jobs says when nothing is listed. "The normal state for most servers" is a claim about a server that is
@@ -2421,22 +2586,48 @@ export function runningJobsEmptyText(ctx) {
     : "No SQL Agent jobs were running at the last collection — the normal state for most servers.";
 }
 
-/** #7699: the sentence under the Query Store Duration Trend. The line is hourly until routing.raw_from, then one point per collection (#7508),
- *  and nothing on the page said so. The instant is in the browser's zone like the chart's axis, with its day when that is not today. */
-export function queryStoreSeamCaption(seam) {
+/** #7699: the sentence under the Query Store Duration Trend. The line is hourly until routing.raw_from, then one point per Query Store interval (#7508),
+ *  or per collection where a later point states no interval_end (#13189), and an hourly point can count an interval twice (#13117). The instant is in the browser's zone like the chart's axis, with its day when that is not today. */
+export function queryStoreSeamCaption(seam, data) {
   if (!(seam instanceof Date) || isNaN(seam.getTime())) return null;
   const time = seam.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const today = new Date();
   const sameDay = seam.getFullYear() === today.getFullYear() && seam.getMonth() === today.getMonth() && seam.getDate() === today.getDate();
   const at = sameDay ? time : seam.toLocaleDateString([], { month: "short", day: "numeric" }) + ", " + time;
-  return "Hourly averages until " + at + ", then one point per collection.";
+  const points = (data && Array.isArray(data.trend) ? data.trend : []).filter((p) => p);
+  /* A range that starts at or after the seam has no hourly point to describe. */
+  if (!points.some((p) => parseUtc(p.time) < seam)) return null;
+  const later = points.filter((p) => parseUtc(p.time) >= seam);
+  const grain = later.every((p) => p.interval_end) ? "Query Store interval" : "collection";
+  return "Hourly averages until " + at + ", then one point per " + grain + ". A Query Store interval that was collected in more than one hour counts in each of them, so the hourly points can be too high.";
+}
+
+/** #13975: the test for a point of the Query Store Duration Trend that was read only in part, or null for an answer without `partial_note`. An interval
+ *  that ended after the note's `ended_by` can still be read whole, so it does not pass (QueryStorePartialPoints.Count). */
+export function queryStorePartialPoint(data) {
+  const words = data && data.partial_note;
+  if (!words) return null;
+  const endedBy = parseUtc(words.ended_by);
+  return (p) => !!p && p.partial === true && parseUtc(p.interval_end || p.time) <= endedBy;
+}
+
+/** #13950: the sentence that counts the points queryStorePartialPoint finds, or null. The words are the answer's `partial_note`. It explains the
+ *  rings only when a counted point has a value to draw. */
+export function queryStorePartialCaption(data) {
+  const isPartial = queryStorePartialPoint(data);
+  if (!isPartial) return null;
+  const found = (Array.isArray(data.trend) ? data.trend : []).filter(isPartial);
+  if (!found.length) return null;
+  const words = data.partial_note;
+  const sentence = found.length === 1 ? words.one : words.many.replace("{count}", String(found.length));
+  return found.some((p) => DURATION_SERIES.some((s) => p[s.key] != null)) ? sentence + " Rings mark the ones on the line." : sentence;
 }
 
 /** The tab's note as a rendered strip, or null. Kept here so the shell has no opinion about its wording. A note can be
  *  a function of `widestHours`, the widest window the page's Range offers, so a sentence that names it stays true
  *  when the presets change. */
-export function tabNote(tab, widestHours) {
-  const note = typeof tab.note === "function" ? tab.note(widestHours) : tab.note;
+export function tabNote(tab, widestHours, aurora) {
+  const note = typeof tab.note === "function" ? tab.note(widestHours, aurora) : tab.note;
   if (!note) return null;
   /* #7416: every tab note describes the page (what it reads, what it leaves to the desktop viewer), and warns about nothing. */
   const strip = captionStrip(note);

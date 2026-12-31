@@ -98,6 +98,22 @@ public sealed class QueryStoreHistoryBehaviourTests
     }
 
     [Fact]
+    public void TheSnapshotsButton_ReadsOnce_ARebuildKeepsTheRows_AndAFailedReadSaysSo()
+    {
+        var r = Run("snapshots");
+        var q = r.GetProperty("query");
+        Assert.Equal("snapshots", q.GetProperty("detail").GetString());
+        Assert.Equal("24", q.GetProperty("hours").GetString());
+        Assert.Equal(2, r.GetProperty("rows").GetInt32());
+        Assert.Equal(new[] { 1, 3 }, r.GetProperty("fractions").EnumerateArray().Select(e => e.GetInt32()));
+        Assert.Equal(2, r.GetProperty("fetches").GetInt32());
+        Assert.Equal(2, r.GetProperty("rebuiltTables").GetInt32());
+        Assert.Equal(1, r.GetProperty("hiddenTables").GetInt32());
+        Assert.Contains("The store read failed.", Assert.Single(r.GetProperty("errors").EnumerateArray()).GetString());
+        Assert.Equal(1, r.GetProperty("errorTables").GetInt32());
+    }
+
+    [Fact]
     public void AnOpenPanel_SurvivesARebuild_WithoutASecondRead()
     {
         var r = Run("rebuild");
@@ -136,6 +152,25 @@ public sealed class QueryStoreHistoryBehaviourTests
         Assert.Equal(1, r.GetProperty("cells").GetInt32());
     }
 
+    /// <summary>#13120: a history or plan read that answers while the refreshed grid waits off the page settles that grid, so it reaches the page.</summary>
+    [Fact]
+    public void AReadThatAnswersWhileTheRefreshedGridWaits_LetsThatGridReachThePage()
+    {
+        var r = Run("refreshWhileReading");
+        Assert.All(new[] { "history", "plan", "planBesideAnotherGrid" }, name =>
+            Assert.Equal(name + ": {\"landed\":true,\"loading\":0,\"closes\":true}", name + ": " + r.GetProperty(name).GetRawText()));
+    }
+
+    /// <summary>#13126: the history panel holds one cell for each plan button it shows, however often it draws its table again.</summary>
+    [Fact]
+    public void RedrawingTheHistoryTable_ReleasesThePlanCellsItReplaces_AndKeepsAWaitingGridsOwn()
+    {
+        var steps = Run("replacedPlanCells").EnumerateObject().Select(p => p.Name + ": " + p.Value).ToArray();
+        Assert.Equal(
+            "opened: 1,1 / afterPicks: 1,1 / afterSnapshots: 1,1,1 / afterClose:  / withOneWaiting: 2,2 / waitingAfterPick: 2,2 / waitingTables: 1",
+            string.Join(" / ", steps));
+    }
+
     [Fact]
     public void WhenTheLastCellForAKeyIsGone_TheKeyLeavesTheRedrawMap()
     {
@@ -154,8 +189,8 @@ public sealed class QueryStoreHistoryBehaviourTests
         Assert.Equal(1, shared.GetArrayLength());
         Assert.Equal(new[] { "p7", "p9" }, shared[0].EnumerateArray().Select(e => e.GetString()));
         var tip = r.GetProperty("tooltip");
-        Assert.Equal("100 ms", tip.GetProperty("Plan 7").GetString());
-        Assert.Equal("10 ms", tip.GetProperty("Plan 9").GetString());
+        Assert.Equal("40 ms", tip.GetProperty("Plan 7").GetString());
+        Assert.Equal("5 ms", tip.GetProperty("Plan 9").GetString());
     }
 
     [Fact]
@@ -174,6 +209,22 @@ public sealed class QueryStoreHistoryBehaviourTests
         Assert.Single(shown.EnumerateArray());
         Assert.Contains("Stored history starts at", shown[0].GetString());
         Assert.Equal(0, Run("notTruncated").GetProperty("notices").GetInt32());
+    }
+
+    [Fact]
+    public void ARangeThatIsNotWholeHours_StillSaysItWasWidened_AfterTheReadAnswers()
+    {
+        var r = Run("widenedAfterAnswer");
+        var widened = Assert.Single(r.GetProperty("widened").EnumerateArray());
+        Assert.Contains("wider than the range you picked", widened.GetString());
+        Assert.Empty(r.GetProperty("wholeHours").EnumerateArray());
+    }
+
+    [Fact]
+    public void TheRepliesNoteAboutTheRange_IsShown_WhenTheStartWasNotCut()
+    {
+        var shown = Assert.Single(Run("rangeNote").GetProperty("notices").EnumerateArray());
+        Assert.Equal("The reply's own note about the range.", shown.GetString());
     }
 
     [Fact]

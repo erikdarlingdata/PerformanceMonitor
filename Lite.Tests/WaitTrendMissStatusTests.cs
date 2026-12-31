@@ -78,6 +78,19 @@ public sealed class WaitTrendMissStatusTests : IClassFixture<SharedDuckDbFixture
         Assert.Contains(CollectedWait, hint.EnumerateArray().Select(e => e.GetString()));
     }
 
+    /// <summary>#13821: a wait whose only sample has nothing before it was collected, so the answer does not say that nothing waited.</summary>
+    [Fact]
+    public async Task AWaitTypeWithOnlyAFirstSample_IsNotCalledUnwaited()
+    {
+        await SeedWaitAsync(DateTime.UtcNow.AddMinutes(-30), CollectedWait);
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, "TestServer", "wait_stats", 24);
+
+        using var doc = JsonDocument.Parse(await McpWaitTools.GetWaitTrend(_dataService, _serverManager, CollectedWait, "TestServer"));
+
+        Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+        Assert.DoesNotContain("no waiting", doc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task AnIgnoredWaitType_IsNotCollected_AndSaysItIsOnTheIgnoredList()
     {

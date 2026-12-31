@@ -55,7 +55,7 @@ public sealed class AlertStateUpsertTests : IDisposable
     [Fact]
     public async Task PersistenceGateSave_InsertsANewKey_AndUpdatesAnExistingKeyInPlace()
     {
-        await _duckDb.InitializeAsync();
+        await _duckDb.InitializeFromTemplateAsync();
         var store = new DuckDbAlertHistoryStore(_duckDb);
         using var held = _duckDb.CreateConnection();
         await held.OpenAsync();
@@ -98,7 +98,7 @@ public sealed class AlertStateUpsertTests : IDisposable
     [Fact]
     public async Task IncidentOccurrencesSave_ReplacesTheSet_AndKeepsASurvivingKeyInPlace()
     {
-        await _duckDb.InitializeAsync();
+        await _duckDb.InitializeFromTemplateAsync();
         var store = new DuckDbAlertHistoryStore(_duckDb);
         using var held = _duckDb.CreateConnection();
         await held.OpenAsync();

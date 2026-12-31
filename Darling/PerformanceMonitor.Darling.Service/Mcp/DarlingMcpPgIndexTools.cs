@@ -89,7 +89,7 @@ public sealed class DarlingMcpPgIndexTools
                 if (capability != null) return capability;
 
                 var precondition = await DarlingRuntimePrecondition.StatusAsync(
-                    postgres, resolved.ServerId, resolved.DisplayName, "pg_index_bloat", cancellationToken);
+                    postgres, resolved.ServerId, resolved.DisplayName, "pg_index_bloat", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
 
                 if (precondition != null) return precondition;
 
@@ -472,7 +472,7 @@ public sealed class DarlingMcpPgIndexTools
                 if (capability != null) return capability;
 
                 var precondition = await DarlingRuntimePrecondition.StatusAsync(
-                    postgres, resolved.ServerId, resolved.DisplayName, "pg_column_stats", cancellationToken);
+                    postgres, resolved.ServerId, resolved.DisplayName, "pg_column_stats", (windowStart, windowEnd), cancellationToken);
 
                 if (precondition != null) return precondition;
 

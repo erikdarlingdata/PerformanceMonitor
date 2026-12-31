@@ -107,6 +107,30 @@ public static class DarlingPgTrendReader
         """;
 
     /// <summary>
+    /// #13292: CTEs <c>drops</c> and <c>resets</c> over a CTE <c>series</c> (<c>collection_time</c>, <c>sample_count</c>,
+    /// <c>prev_count</c>, <c>prev_at</c>). After one restart each series drops at the capture that first holds it again. A drop
+    /// counts as a new reset only when its series had a row at or after the last counted one, so each step needs the one before.
+    /// </summary>
+    private const string ResetCapturesCtes = """
+        drops AS (
+            SELECT collection_time, MAX(prev_at) AS last_base_at
+            FROM series
+            WHERE sample_count < prev_count
+            GROUP BY collection_time
+        ),
+        resets AS (
+            WITH RECURSIVE counted AS (
+                SELECT MIN(collection_time) AS collection_time FROM drops
+                UNION ALL
+                SELECT (SELECT MIN(d.collection_time) FROM drops AS d WHERE d.last_base_at >= c.collection_time)
+                FROM counted AS c
+                WHERE c.collection_time IS NOT NULL
+            )
+            SELECT collection_time FROM counted
+        )
+        """;
+
+    /// <summary>
     /// #12233: the sampler arm's CTE chain for one event (<c>$2</c>; <c>$1</c> server, <c>$3</c>/<c>$4</c> window), to follow
     /// <c>WITH</c>. Difference each series (event type, event, query id) alone, never the capture's total: the collector writes
     /// a series only when its tally moved, so a total would read a sat-out heavy series as a reset.
@@ -131,11 +155,13 @@ public static class DarlingPgTrendReader
         series AS (
             SELECT w.collection_time, w.event_type, w.event, w.query_id, w.sample_count, w.profile_period_ms, w.backend_count, w.sampled_ms,
                    {{DarlingPgWaitSamplingReader.PrevCountSql}} AS prev_count,
+                   LAG(w.collection_time) OVER (PARTITION BY w.event_type, w.event, w.query_id ORDER BY w.collection_time) AS prev_at,
                    f.first_at
             FROM per_series AS w
             CROSS JOIN first_snapshot AS f
             CROSS JOIN lookback AS l
         ),
+        {{ResetCapturesCtes}},
         event_edge AS (
             SELECT CASE WHEN bool_or(collection_time <= first_at) THEN max(first_at) ELSE min(collection_time) END AS edge_at
             FROM series
@@ -163,7 +189,7 @@ public static class DarlingPgTrendReader
                                           WHEN s.sample_count < s.prev_count THEN s.sample_count
                                           ELSE s.sample_count - s.prev_count
                                      END) AS bigint), 0) AS delta_samples,
-                   coalesce(bool_or(s.sample_count < s.prev_count), false) AS counter_reset,
+                   EXISTS (SELECT 1 FROM resets AS r WHERE r.collection_time = c.collection_time) AS counter_reset,
                    coalesce(MAX(s.profile_period_ms), c.profile_period_ms) AS profile_period_ms,
                    MAX(s.backend_count)            AS backend_count,
                    coalesce(MAX(s.sampled_ms), c.sampled_ms) AS sampled_ms
@@ -179,24 +205,50 @@ public static class DarlingPgTrendReader
         """;
 
     /// <summary>
-    /// #8074: the engine_cumulative arm of the wait trend, over <c>pg_wait_stats</c>, one point per collection from the
-    /// collector's deltas. A row with no measured interval (first sighting, reset or gap) is the series' left edge, not a point.
-    /// The divisor is the collection's cadence, the shortest interval of its rated rows: a row back after a skipped cycle
-    /// carries the longer gap, which would under-report. $1 server_id, $2 wait_event, $3/$4 window (naive UTC).
+    /// #13893: CTEs <c>per_collection</c>, <c>counted</c> and <c>event_collections</c>: one row per collection of the server for event
+    /// <c>$2</c>, 0 where it has no row, because the collector writes none for an event with no new wait. The seconds are the shortest
+    /// measured interval of all the server's rows (a row back after a skipped cycle carries a longer one). A collection where the
+    /// event has only unmeasured rows is left out, and so is a window with no row of the event at all.
     /// </summary>
-    public const string WaitTrendEngineSql = """
+    private const string EngineEventCollectionsCtes = """
+        per_collection AS (
+            SELECT
+                collection_time,
+                MIN(sample_interval_seconds) FILTER (WHERE sample_interval_seconds > 0) AS cadence_seconds,
+                coalesce(SUM(delta_waits) FILTER (WHERE wait_event = $2 AND sample_interval_seconds > 0), 0) AS delta_waits,
+                coalesce(SUM(delta_wait_time_us) FILTER (WHERE wait_event = $2 AND sample_interval_seconds > 0), 0) / 1000.0 AS wait_ms,
+                COUNT(*) FILTER (WHERE wait_event = $2) AS event_rows,
+                COUNT(*) FILTER (WHERE wait_event = $2 AND sample_interval_seconds > 0) AS measured_event_rows
+            FROM pg_wait_stats
+            WHERE server_id = $1
+            AND   collection_time > $3
+            AND   collection_time <= $4
+            GROUP BY collection_time
+        ),
+        counted AS (
+            SELECT *, SUM(event_rows) OVER () AS window_event_rows
+            FROM per_collection
+        ),
+        event_collections AS (
+            SELECT collection_time, delta_waits, wait_ms, cadence_seconds
+            FROM counted
+            WHERE cadence_seconds IS NOT NULL
+            AND   window_event_rows > 0
+            AND   (event_rows = 0 OR measured_event_rows > 0)
+        )
+        """;
+
+    /// <summary>
+    /// #8074: the engine_cumulative arm of the wait trend, over <c>pg_wait_stats</c>, one point per collection from the
+    /// collector's deltas (<see cref="EngineEventCollectionsCtes"/>). $1 server_id, $2 wait_event, $3/$4 window (naive UTC).
+    /// </summary>
+    public const string WaitTrendEngineSql = $"""
+        WITH {EngineEventCollectionsCtes}
         SELECT
             collection_time,
-            CAST(SUM(delta_waits) FILTER (WHERE sample_interval_seconds > 0) AS bigint) AS delta_waits,
-            CAST(SUM(delta_wait_time_us) FILTER (WHERE sample_interval_seconds > 0) / 1000.0
-                 / NULLIF(MIN(sample_interval_seconds) FILTER (WHERE sample_interval_seconds > 0), 0) AS double precision) AS wait_ms_per_second
-        FROM pg_wait_stats
-        WHERE server_id = $1
-        AND   wait_event = $2
-        AND   collection_time > $3
-        AND   collection_time <= $4
-        AND   sample_interval_seconds > 0
-        GROUP BY collection_time
+            CAST(delta_waits AS bigint) AS delta_waits,
+            CAST(wait_ms / NULLIF(cadence_seconds, 0) AS double precision) AS wait_ms_per_second
+        FROM event_collections
         ORDER BY collection_time
         """;
 
@@ -205,12 +257,12 @@ public static class DarlingPgTrendReader
     /// The generic <c>Extension</c>/<c>Extension</c> event is skipped (#8916): background workers sleep in it and the counters
     /// have no backend type. A caller who names it still gets it. Unnamed events are skipped. $1 server_id, $2/$3 window.
     /// </summary>
-    public const string DominantWaitEventEngineSql = """
+    public const string DominantWaitEventEngineSql = $"""
         SELECT wait_event
         FROM pg_wait_stats
         WHERE server_id = $1
         AND   wait_event IS NOT NULL
-        AND   NOT (wait_type IS NOT DISTINCT FROM 'Extension' AND wait_event IS NOT DISTINCT FROM 'Extension')
+        AND   {PgIdleWaits.EngineNotIdleSql}
         AND   collection_time > $2
         AND   collection_time <= $3
         AND   sample_interval_seconds > 0
@@ -266,32 +318,20 @@ public static class DarlingPgTrendReader
 
     /// <summary>
     /// #8319: <see cref="WaitTrendEngineSql"/>'s collections gathered into buckets of <c>$5</c> minutes. The bucket sums the waits and
-    /// wait time of its collections and rates the sum over their summed cadences (see WaitTrendEngineSql), so the rate is time-weighted,
-    /// never an average of rates. The peak is the busiest single collection. No point spans a reset, because the collector re-baselines.
+    /// wait time of its collections and rates the sum over their summed cadences (see <see cref="EngineEventCollectionsCtes"/>), so the
+    /// rate is time-weighted, never an average of rates. The peak is the busiest single collection. No point spans a reset, because
+    /// the collector re-baselines.
     /// <para>$1 server_id, $2 wait_event, $3/$4 window (naive UTC), $5 bucket width in minutes.</para>
     /// </summary>
     public const string WaitTrendEngineBucketedSql = $"""
-        WITH per_collection AS (
-            SELECT
-                collection_time,
-                SUM(delta_waits)                    AS delta_waits,
-                SUM(delta_wait_time_us) / 1000.0    AS wait_ms,
-                MIN(sample_interval_seconds)        AS cadence_seconds
-            FROM pg_wait_stats
-            WHERE server_id = $1
-            AND   wait_event = $2
-            AND   collection_time > $3
-            AND   collection_time <= $4
-            AND   sample_interval_seconds > 0
-            GROUP BY collection_time
-        )
+        WITH {EngineEventCollectionsCtes}
         SELECT
             GREATEST(date_bin(CAST($5 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}), $3) AS bucket_start,
             CAST(SUM(delta_waits) AS bigint)        AS delta_waits,
             CAST(SUM(wait_ms) / NULLIF(SUM(cadence_seconds), 0) AS double precision) AS estimated_wait_ms_per_second,
             COUNT(*)                                AS intervals,
             CAST(MAX(wait_ms / NULLIF(cadence_seconds, 0)) AS double precision) AS peak_estimated_wait_ms_per_second
-        FROM per_collection
+        FROM event_collections
         GROUP BY 1
         ORDER BY 1
         """;
@@ -355,7 +395,7 @@ public static class DarlingPgTrendReader
     /// it, not only runs with a row, because idle rows are skipped at the write.
     /// <para>The axis is SUCCESS runs in <c>collect.collection_log</c> (#5449). A run is logged after it finishes and its rows
     /// are stamped at its start, so a snapshot belongs to the nearest run logged at or after it, within ten minutes. A run with
-    /// no snapshot is a zero-call point. A gap over <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>, or all
+    /// no snapshot is a zero-call point, unless the server's rows of that time are gone (#13304). A gap over <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>, or all
     /// intervals 0, is unrated, never zero calls. A snapshot no run claims uses its stored interval, else the gap.</para>
     /// <para>The mean is summed time over summed calls, the peak the costliest run's mean. Points are stamped at the bucket
     /// start, the first at the window start. $1 server_id, $2 queryid, $3/$4 window (naive UTC), $5 bucket minutes.</para>
@@ -385,6 +425,16 @@ public static class DarlingPgTrendReader
             AND   collection_time >= $3 - INTERVAL '{CollectorDeltaCalculator.DefaultMaxGapSeconds} seconds'
             AND   collection_time <= $4 + INTERVAL '{CollectorDeltaCalculator.DefaultMaxGapSeconds} seconds'
         ),
+        /* #13304: collection_log outlives this table, so a run logged before the server's oldest stored row has lost its rows. A run is
+           logged after its rows are stamped, so the run that stored the oldest row is kept. */
+        held AS (
+            SELECT collection_time AS oldest_row
+            FROM pg_statement_stats
+            WHERE server_id = $1
+            AND   collection_time <= $4
+            ORDER BY collection_time
+            LIMIT 1
+        ),
         events AS (
             SELECT collection_time AS event_time, 0 AS is_run, calls, total_exec_ms, stored_interval,
                    CAST(NULL AS timestamp) AS logged_at
@@ -409,6 +459,7 @@ public static class DarlingPgTrendReader
         ),
         run_points AS (
             SELECT
+                r.logged_at,
                 COALESCE(o.snapshot_time, r.logged_at - r.duration_ms * INTERVAL '1 millisecond') AS point_time,
                 COALESCE(o.calls, 0)          AS calls,
                 COALESCE(o.total_exec_ms, 0)  AS total_exec_ms,
@@ -418,7 +469,7 @@ public static class DarlingPgTrendReader
             LEFT JOIN owned AS o ON o.run_logged_at = r.logged_at
         ),
         run_gaps AS (
-            SELECT point_time, calls, total_exec_ms, stored_interval, has_rows,
+            SELECT logged_at, point_time, calls, total_exec_ms, stored_interval, has_rows,
                    extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time)))) AS gap_seconds
             FROM run_points
         ),
@@ -439,6 +490,7 @@ public static class DarlingPgTrendReader
                      ELSE NULLIF(stored_interval, 0)
                 END AS interval_seconds
             FROM run_gaps
+            WHERE logged_at >= (SELECT oldest_row FROM held)
             UNION ALL
             SELECT
                 point_time,
@@ -486,7 +538,7 @@ public static class DarlingPgTrendReader
             WHERE server_id = $1
             AND   event IS NOT NULL
             AND   coalesce(event_type, '') <> 'CPU'
-            AND   NOT (event_type IS NOT DISTINCT FROM 'Extension' AND event IS NOT DISTINCT FROM 'Extension')
+            AND   {{PgIdleWaits.SampledNotIdleSql}}
             AND   {{PgWaitSamplingLookback.ScanFrom}}
             AND   collection_time <= $3
             GROUP BY event_type, event, query_id, collection_time
@@ -800,7 +852,7 @@ public static class DarlingPgTrendReader
             AND   w.collection_time <= $3
             AND   w.sample_interval_seconds > 0
             AND   w.wait_type IS NOT NULL
-            AND   NOT (w.wait_type IS NOT DISTINCT FROM 'Extension' AND w.wait_event IS NOT DISTINCT FROM 'Extension')
+            AND   {PgIdleWaits.EngineNotIdleSql}
             GROUP BY w.collection_time, w.wait_type
         ),
         by_class AS (
@@ -842,7 +894,7 @@ public static class DarlingPgTrendReader
             WHERE server_id = $1
             AND   event_type IS NOT NULL
             AND   event_type <> 'CPU'
-            AND   NOT (event_type IS NOT DISTINCT FROM 'Extension' AND event IS NOT DISTINCT FROM 'Extension')
+            AND   {{PgIdleWaits.SampledNotIdleSql}}
             AND   {{PgWaitSamplingLookback.ScanFrom}}
             AND   collection_time <= $3
             GROUP BY event_type, event, query_id, collection_time
@@ -850,11 +902,13 @@ public static class DarlingPgTrendReader
         series AS (
             SELECT w.collection_time, w.event_type, w.sample_count, w.profile_period_ms,
                    {{DarlingPgWaitSamplingReader.PrevCountSql}} AS prev_count,
+                   LAG(w.collection_time) OVER (PARTITION BY w.event_type, w.event, w.query_id ORDER BY w.collection_time) AS prev_at,
                    f.first_at
             FROM per_series AS w
             CROSS JOIN first_snapshot AS f
             CROSS JOIN lookback AS l
         ),
+        {{ResetCapturesCtes}},
         gains AS (
             SELECT collection_time, event_type,
                    /* The new value is taken WHOLE across a reset, as WaitTrendSql takes it. */
@@ -862,7 +916,6 @@ public static class DarlingPgTrendReader
                         WHEN sample_count < prev_count THEN sample_count
                         ELSE sample_count - prev_count
                    END AS delta_samples,
-                   coalesce(sample_count < prev_count, false) AS is_reset,
                    profile_period_ms
             FROM series
             WHERE collection_time > first_at
@@ -888,14 +941,12 @@ public static class DarlingPgTrendReader
                    CASE WHEN coalesce(d.sampled_ms / 1000.0, d.interval_seconds) > 0
                         THEN CAST(coalesce(d.sampled_ms / 1000.0, d.interval_seconds) AS double precision)
                    END AS watched_seconds,
-                   coalesce(r.is_reset, false) AS is_reset
+                   EXISTS (SELECT 1 FROM resets AS r WHERE r.collection_time = d.collection_time) AS is_reset
             FROM (
                 SELECT collection_time, sampled_ms,
                        extract(epoch FROM (collection_time - LAG(collection_time) OVER (ORDER BY collection_time))) AS interval_seconds
                 FROM captures
             ) AS d
-            LEFT JOIN (SELECT collection_time, bool_or(is_reset) AS is_reset FROM gains GROUP BY collection_time) AS r
-                   ON r.collection_time = d.collection_time
             WHERE d.collection_time > (SELECT first_at FROM first_snapshot)
         ),
         bucketed AS (
@@ -1140,11 +1191,14 @@ public static class DarlingPgTrendReader
     }
 
     /// <param name="IntervalSeconds">The interval this point covers, not uniform, so the rates need it.</param>
-    /// <param name="AvgReadMs">Null when nothing was read, and nulled by the tool when <c>track_io_timing</c> is off.</param>
+    /// <param name="AvgReadMs">Over the reads that the server timed, and null without one (#13450).</param>
     /// <param name="WriteCountersTracked">False on Amazon Aurora, whose backends do not write data files, so the write zeros
     /// mean unmeasured (#8092: gated on the engine kind as well as the column).</param>
-    /// <param name="BytesMeasured">PostgreSQL 18's measured byte totals are present. <paramref name="BytesEstimable"/> is the
-    /// pre-18 estimate, <c>op_bytes</c> times operations, which undercounts on 18. Exactly one is true.</param>
+    /// <param name="BytesMeasured">PostgreSQL 18's measured read bytes are present. <paramref name="BytesEstimable"/> is the
+    /// pre-18 estimate, <c>op_bytes</c> times operations, which undercounts on 18.</param>
+    /// <param name="WriteBytesMeasured">The same for the write bytes, which the checkpointer has without read bytes (#13527).</param>
+    /// <param name="CoveredFromUtc">The snapshot the point's first interval starts at. Its last one ends at <paramref name="CoveredToUtc"/>.</param>
+    /// <param name="DataFilesTimed">A time was recorded for something other than WAL, so <c>track_io_timing</c> was on for a part.</param>
     /// <param name="CounterResets">How many of the point's intervals spanned a reset (#3897).</param>
     /// <param name="Intervals">How many differenced intervals the point summarizes (#3897).</param>
     /// <param name="PeakReadsPerSecond">The busiest single interval's read rate (#3897).</param>
@@ -1180,7 +1234,11 @@ public static class DarlingPgTrendReader
         long CounterResets = 0,
         long Intervals = 1,
         double? PeakReadsPerSecond = null,
-        double? PeakReadMs = null);
+        double? PeakReadMs = null,
+        bool WriteBytesMeasured = false,
+        DateTime? CoveredFromUtc = null,
+        DateTime? CoveredToUtc = null,
+        bool DataFilesTimed = false);
 
     /// <param name="RollbackPct">Null, not zero, for an interval with no completed transactions.</param>
     /// <param name="CacheHitPct">This interval's hit ratio, not the cumulative lifetime ratio of <c>pg_stat_database</c>.</param>
@@ -1235,15 +1293,26 @@ public static class DarlingPgTrendReader
         + "ELSE stats_reset > LAG(collection_time) OVER series END, false)";
 
     /// <summary>
+    /// Whether two rows carry the same <c>stats_reset</c>, so nothing was reset between them. A counter that fell all the same came back
+    /// from an older saved copy, as AlloyDB's do at a restart (#13294), so its value is history and the interval counts no growth for it.
+    /// </summary>
+    public const string StampHeldSql = "coalesce(stats_reset = LAG(stats_reset) OVER series, false)";
+
+    /// <summary>Whether the row came from another node than the row before it (<see cref="PostmasterRestart.OtherNodeByStampSql"/>).</summary>
+    private static readonly string OtherNodeSql = PostmasterRestart.OtherNodeByStampSql("stats_reset");
+
+    /// <summary>
     /// One (backend_type, context) pair of <c>pg_io_stats</c> over time, summed across object types. A hit ratio summed across
     /// contexts means nothing (<c>bulkread</c> uses a small ring buffer).
     /// <para>Differenced with <c>LAG</c> because the collector writes no <c>delta_*</c> columns for this table. A counter going
     /// backwards (crash restart, where <c>stats_reset</c> can stay NULL) or a moved <c>stats_reset</c>
-    /// (<see cref="StatsResetHereSql"/>) is a reset and the interval takes the new value whole, never clamped to zero.</para>
+    /// (<see cref="StatsResetHereSql"/>) is a reset and the interval takes the new value whole, never clamped to zero, unless <see cref="StampHeldSql"/> says that nothing
+    /// was reset. A step to another node of a cluster counts nothing and still flags <c>counter_reset</c> (#13421).</para>
     /// <para>A combination first seen mid-window contributes zero to that interval, not its cumulative value.</para>
-    /// <para>Bucketed (#3897). $1 server_id, $2 backend_type, $3 context, $4/$5 window (naive UTC), $6 bucket minutes.</para>
+    /// <para>Bucketed (#3897). $1 server_id, $2 backend_type, $3 context, $4/$5 window (naive UTC), $6 bucket minutes,
+    /// $7/$8 the stretches (<see cref="DarlingPgIoTiming.TimedSpans"/>) in which a recorded time counts.</para>
     /// </summary>
-    public const string IoTrendSql = $"""
+    public static readonly string IoTrendSql = $"""
         WITH bounded AS (
             SELECT
                 collection_time,
@@ -1296,8 +1365,14 @@ public static class DarlingPgTrendReader
                    extend_bytes, so extend_bytes IS NOT NULL would answer "not measured" for a row that
                    simply does not extend. */
                 (read_bytes IS NOT NULL) AS bytes_measured,
+                /* The checkpointer writes and never reads, so its read_bytes is NULL beside a real write_bytes (#13527). */
+                (write_bytes IS NOT NULL) AS write_bytes_measured,
                 (op_bytes IS NOT NULL)   AS bytes_estimable,
-                {StatsResetHereSql} AS reset_here
+                object_type,
+                LAG(collection_time) OVER series AS previous_time,
+                {StatsResetHereSql} AS reset_here,
+                {StampHeldSql} AS stamp_held,
+                {OtherNodeSql} AS other_node
             FROM bounded
             WINDOW series AS (
                 PARTITION BY object_type
@@ -1309,35 +1384,43 @@ public static class DarlingPgTrendReader
                 collection_time,
                 /* The reset rule, per counter: after a reset, or below its predecessor, a value is everything
                    SINCE the reset, so it is taken whole. Clamping to zero here would report an idle interval across a
-                   restart. A NULL LAG - the first sample of a series - yields NULL and is coalesced to 0
+                   restart. StampHeldSql is the exception. A NULL LAG - the first sample of a series - yields NULL and is coalesced to 0
                    below, which is right: its cumulative value is history, not this interval's work. */
-                CASE WHEN reset_here OR raw_reads         < 0 THEN reads         ELSE raw_reads         END AS d_reads,
-                CASE WHEN reset_here OR raw_read_time_ms  < 0 THEN read_time_ms  ELSE raw_read_time_ms  END AS d_read_time_ms,
-                CASE WHEN reset_here OR raw_writes        < 0 THEN writes        ELSE raw_writes        END AS d_writes,
-                CASE WHEN reset_here OR raw_write_time_ms < 0 THEN write_time_ms ELSE raw_write_time_ms END AS d_write_time_ms,
-                CASE WHEN reset_here OR raw_extends       < 0 THEN extends       ELSE raw_extends       END AS d_extends,
-                CASE WHEN reset_here OR raw_hits          < 0 THEN hits          ELSE raw_hits          END AS d_hits,
-                CASE WHEN reset_here OR raw_evictions     < 0 THEN evictions     ELSE raw_evictions     END AS d_evictions,
+                CASE WHEN other_node THEN 0 WHEN reset_here OR (raw_reads < 0 AND NOT stamp_held) THEN reads WHEN raw_reads < 0 THEN 0 ELSE raw_reads END AS d_reads,
+                CASE WHEN other_node THEN 0 WHEN reset_here OR (raw_read_time_ms < 0 AND NOT stamp_held) THEN read_time_ms WHEN raw_read_time_ms < 0 THEN 0 ELSE raw_read_time_ms END AS d_read_time_ms,
+                CASE WHEN other_node THEN 0 WHEN reset_here OR (raw_writes < 0 AND NOT stamp_held) THEN writes WHEN raw_writes < 0 THEN 0 ELSE raw_writes END AS d_writes,
+                CASE WHEN other_node THEN 0 WHEN reset_here OR (raw_write_time_ms < 0 AND NOT stamp_held) THEN write_time_ms WHEN raw_write_time_ms < 0 THEN 0 ELSE raw_write_time_ms END AS d_write_time_ms,
+                CASE WHEN other_node THEN 0 WHEN reset_here OR (raw_extends < 0 AND NOT stamp_held) THEN extends WHEN raw_extends < 0 THEN 0 ELSE raw_extends END AS d_extends,
+                CASE WHEN other_node THEN 0 WHEN reset_here OR (raw_hits < 0 AND NOT stamp_held) THEN hits WHEN raw_hits < 0 THEN 0 ELSE raw_hits END AS d_hits,
+                CASE WHEN other_node THEN 0 WHEN reset_here OR (raw_evictions < 0 AND NOT stamp_held) THEN evictions WHEN raw_evictions < 0 THEN 0 ELSE raw_evictions END AS d_evictions,
                 /* One byte answer per row, measured where the server measures it and derived from the block
                    size where it does not. Never both and never silently swapped - bytes_measured says which,
                    and on 18 the derivation would UNDERCOUNT because a vectored read covers several blocks. */
                 CASE
                     WHEN read_bytes IS NOT NULL
-                    THEN CASE WHEN reset_here OR raw_read_bytes < 0 THEN read_bytes ELSE raw_read_bytes END
+                    THEN CASE WHEN other_node THEN 0 WHEN reset_here OR (raw_read_bytes < 0 AND NOT stamp_held) THEN read_bytes WHEN raw_read_bytes < 0 THEN 0 ELSE raw_read_bytes END
                     WHEN op_bytes IS NOT NULL
-                    THEN (CASE WHEN reset_here OR raw_reads < 0 THEN reads ELSE raw_reads END)::numeric * op_bytes
+                    THEN (CASE WHEN other_node THEN 0 WHEN reset_here OR (raw_reads < 0 AND NOT stamp_held) THEN reads WHEN raw_reads < 0 THEN 0 ELSE raw_reads END)::numeric * op_bytes
                     ELSE NULL
                 END AS d_read_bytes,
                 CASE
                     WHEN write_bytes IS NOT NULL
-                    THEN CASE WHEN reset_here OR raw_write_bytes < 0 THEN write_bytes ELSE raw_write_bytes END
+                    THEN CASE WHEN other_node THEN 0 WHEN reset_here OR (raw_write_bytes < 0 AND NOT stamp_held) THEN write_bytes WHEN raw_write_bytes < 0 THEN 0 ELSE raw_write_bytes END
                     WHEN op_bytes IS NOT NULL
-                    THEN (CASE WHEN reset_here OR raw_writes < 0 THEN writes ELSE raw_writes END)::numeric * op_bytes
+                    THEN (CASE WHEN other_node THEN 0 WHEN reset_here OR (raw_writes < 0 AND NOT stamp_held) THEN writes WHEN raw_writes < 0 THEN 0 ELSE raw_writes END)::numeric * op_bytes
                     ELSE NULL
                 END AS d_write_bytes,
                 writes_tracked,
                 bytes_measured,
+                write_bytes_measured,
                 bytes_estimable,
+                object_type = 'wal' AS is_wal,
+                /* #13450: whether a time recorded over this step counts. WAL has a setting of its own (track_wal_io_timing), so only
+                   its time can say. The others also need the whole step inside a stretch, else a change could lie in it. */
+                (object_type = 'wal' OR EXISTS (
+                    SELECT 1
+                    FROM unnest($7::timestamp[], $8::timestamp[]) AS span(from_time, to_time)
+                    WHERE {DarlingPgIoTiming.StepInSpanSql})) AS time_counts,
                 /* LEAST ignores NULLs, so an Aurora target's absent write side does not mask a rewind on the
                    read side, and the first sample of a series - every raw NULL - yields NULL rather than
                    false, which the coalesce below turns into "no reset seen". */
@@ -1364,6 +1447,12 @@ public static class DarlingPgTrendReader
                 coalesce(SUM(d.d_read_time_ms), 0)              AS read_time_ms,
                 CAST(coalesce(SUM(d.d_writes), 0) AS bigint)    AS writes,
                 coalesce(SUM(d.d_write_time_ms), 0)             AS write_time_ms,
+                /* The latency's own sums: operations without a time were not timed, and would only water it down. */
+                SUM(d.d_reads)         FILTER (WHERE d.time_counts AND d.d_read_time_ms > 0)  AS timed_reads,
+                SUM(d.d_read_time_ms)  FILTER (WHERE d.time_counts AND d.d_read_time_ms > 0)  AS timed_read_time_ms,
+                SUM(d.d_writes)        FILTER (WHERE d.time_counts AND d.d_write_time_ms > 0) AS timed_writes,
+                SUM(d.d_write_time_ms) FILTER (WHERE d.time_counts AND d.d_write_time_ms > 0) AS timed_write_time_ms,
+                coalesce(bool_or(d.time_counts AND NOT d.is_wal AND (d.d_read_time_ms > 0 OR d.d_write_time_ms > 0)), false) AS data_files_timed,
                 CAST(coalesce(SUM(d.d_extends), 0) AS bigint)   AS extends,
                 CAST(coalesce(SUM(d.d_hits), 0) AS bigint)      AS hits,
                 CAST(coalesce(SUM(d.d_evictions), 0) AS bigint) AS evictions,
@@ -1371,6 +1460,7 @@ public static class DarlingPgTrendReader
                 coalesce(SUM(d.d_write_bytes), 0)               AS write_bytes,
                 bool_or(d.writes_tracked)                       AS write_counters_tracked,
                 bool_or(d.bytes_measured)                       AS bytes_measured,
+                bool_or(d.write_bytes_measured)                 AS write_bytes_measured,
                 bool_or(d.bytes_estimable)                      AS bytes_estimable,
                 coalesce(bool_or(d.counter_reset), false)       AS counter_reset
             FROM differenced AS d
@@ -1381,6 +1471,7 @@ public static class DarlingPgTrendReader
             FROM (
                 SELECT
                     snapshot_sums.*,
+                    LAG(collection_time) OVER (ORDER BY collection_time) AS previous_time,
                     CAST(extract(epoch FROM (collection_time - LAG(collection_time) OVER (ORDER BY collection_time)))
                          AS double precision) AS interval_seconds
                 FROM snapshot_sums
@@ -1425,8 +1516,12 @@ public static class DarlingPgTrendReader
             CASE WHEN interval_seconds > 0 THEN hits::double precision / interval_seconds END        AS hits_per_second,
             CASE WHEN interval_seconds > 0 THEN read_bytes::double precision / interval_seconds END  AS read_bytes_per_second,
             CASE WHEN interval_seconds > 0 THEN write_bytes::double precision / interval_seconds END AS write_bytes_per_second,
-            CASE WHEN reads  > 0 THEN read_time_ms / reads   ELSE NULL END AS avg_read_ms,
-            CASE WHEN writes > 0 THEN write_time_ms / writes ELSE NULL END AS avg_write_ms,
+            timed_reads,
+            timed_read_time_ms,
+            timed_writes,
+            timed_write_time_ms,
+            data_files_timed,
+            timed_read_time_ms / NULLIF(timed_reads, 0)::double precision AS avg_read_ms,
             /* Scoped to this (backend_type, context) pair, which is the only scope where it means anything.
                Null, not zero, when nothing was accessed at all. */
             CASE WHEN hits + reads > 0
@@ -1435,8 +1530,10 @@ public static class DarlingPgTrendReader
             END AS cache_hit_pct,
             write_counters_tracked,
             bytes_measured,
+            write_bytes_measured,
             bytes_estimable,
-            counter_reset
+            counter_reset,
+            previous_time
         FROM per_snapshot
         )
         /* #3897: the intervals above, gathered into buckets of $6 minutes. Every count is summed; every rate is
@@ -1464,8 +1561,8 @@ public static class DarlingPgTrendReader
             CASE WHEN SUM(interval_seconds) > 0 THEN SUM(hits)::double precision / SUM(interval_seconds) END AS hits_per_second,
             CASE WHEN SUM(interval_seconds) > 0 THEN SUM(read_bytes)::double precision / SUM(interval_seconds) END AS read_bytes_per_second,
             CASE WHEN SUM(interval_seconds) > 0 THEN SUM(write_bytes)::double precision / SUM(interval_seconds) END AS write_bytes_per_second,
-            CASE WHEN SUM(reads) > 0 THEN SUM(read_time_ms) / SUM(reads) ELSE NULL END AS avg_read_ms,
-            CASE WHEN SUM(writes) > 0 THEN SUM(write_time_ms) / SUM(writes) ELSE NULL END AS avg_write_ms,
+            SUM(timed_read_time_ms) / NULLIF(SUM(timed_reads), 0)::double precision AS avg_read_ms,
+            SUM(timed_write_time_ms) / NULLIF(SUM(timed_writes), 0)::double precision AS avg_write_ms,
             CASE WHEN SUM(hits) + SUM(reads) > 0
                  THEN SUM(hits)::double precision / (SUM(hits) + SUM(reads)) * 100
                  ELSE NULL
@@ -1477,7 +1574,11 @@ public static class DarlingPgTrendReader
             COUNT(*) FILTER (WHERE counter_reset) AS counter_resets,
             COUNT(*) AS intervals,
             MAX(reads_per_second) AS peak_reads_per_second,
-            MAX(avg_read_ms) AS peak_read_ms
+            MAX(avg_read_ms) AS peak_read_ms,
+            bool_or(write_bytes_measured) AS write_bytes_measured,
+            MIN(previous_time) AS covered_from,
+            MAX(collection_time) AS covered_to,
+            bool_or(data_files_timed) AS data_files_timed
         FROM per_interval
         GROUP BY 1
         ORDER BY 1
@@ -1486,11 +1587,12 @@ public static class DarlingPgTrendReader
     /// <summary>
     /// One database's <c>pg_stat_database</c> counters over time, bucketed (#3897).
     /// <para>Only a fallen counter takes new values whole. A moved <c>stats_reset</c> alone just sets <c>counter_reset</c>,
-    /// because <c>pg_stat_reset_single_table_counters()</c> moves the stamp while these counters keep running (#12707).</para>
+    /// because <c>pg_stat_reset_single_table_counters()</c> moves the stamp while these counters keep running (#12707). A counter that
+    /// fell under an unmoved stamp counts nothing (<see cref="StampHeldSql"/>), and so does a step to another node (#13421).</para>
     /// <para><c>database_name IS NOT DISTINCT FROM $2</c>: shared-relation activity has a NULL <c>datname</c>.</para>
     /// <para>$1 server_id, $2 database_name (NULL = shared relations), $3/$4 window (naive UTC), $5 bucket minutes.</para>
     /// </summary>
-    public const string DatabaseTrendSql = $"""
+    public static readonly string DatabaseTrendSql = $"""
         WITH grouped AS (
             /* #12053: the session counters (V367) are filled on one capture in fifteen minutes and NULL on the rest, and a row
            stored before V367 has none. They are differenced between FILLED rows only, in this one pass - no second scan joined
@@ -1560,6 +1662,8 @@ public static class DarlingPgTrendReader
                 temp_bytes    - LAG(temp_bytes)    OVER series AS raw_temp_bytes,
                 deadlocks     - LAG(deadlocks)     OVER series AS raw_deadlocks,
                 {StatsResetHereSql} AS stamp_moved,
+                {StampHeldSql} AS stamp_held,
+                {OtherNodeSql} AS other_node,
                 /* The rows after one filled row up to and including the next: a session step spans all of them. */
                 fill_group - CASE WHEN tup_returned IS NULL THEN 0 ELSE 1 END AS session_segment,
                 session_time,
@@ -1585,29 +1689,30 @@ public static class DarlingPgTrendReader
             SELECT
                 collection_time,
                 interval_seconds,
-                CASE WHEN rewound THEN xact_commit   ELSE raw_xact_commit   END AS d_xact_commit,
-                CASE WHEN rewound THEN xact_rollback ELSE raw_xact_rollback END AS d_xact_rollback,
-                CASE WHEN rewound THEN blks_read     ELSE raw_blks_read     END AS d_blks_read,
-                CASE WHEN rewound THEN blks_hit      ELSE raw_blks_hit      END AS d_blks_hit,
-                CASE WHEN rewound THEN temp_files    ELSE raw_temp_files    END AS d_temp_files,
-                CASE WHEN rewound THEN temp_bytes    ELSE raw_temp_bytes    END AS d_temp_bytes,
-                CASE WHEN rewound THEN deadlocks     ELSE raw_deadlocks     END AS d_deadlocks,
+                CASE WHEN other_node THEN 0 WHEN rewound THEN xact_commit   WHEN raw_xact_commit < 0 THEN 0 ELSE raw_xact_commit END AS d_xact_commit,
+                CASE WHEN other_node THEN 0 WHEN rewound THEN xact_rollback WHEN raw_xact_rollback < 0 THEN 0 ELSE raw_xact_rollback END AS d_xact_rollback,
+                CASE WHEN other_node THEN 0 WHEN rewound THEN blks_read     WHEN raw_blks_read < 0 THEN 0 ELSE raw_blks_read END AS d_blks_read,
+                CASE WHEN other_node THEN 0 WHEN rewound THEN blks_hit      WHEN raw_blks_hit < 0 THEN 0 ELSE raw_blks_hit END AS d_blks_hit,
+                CASE WHEN other_node THEN 0 WHEN rewound THEN temp_files    WHEN raw_temp_files < 0 THEN 0 ELSE raw_temp_files END AS d_temp_files,
+                CASE WHEN other_node THEN 0 WHEN rewound THEN temp_bytes    WHEN raw_temp_bytes < 0 THEN 0 ELSE raw_temp_bytes END AS d_temp_bytes,
+                CASE WHEN other_node THEN 0 WHEN rewound THEN deadlocks     WHEN raw_deadlocks < 0 THEN 0 ELSE raw_deadlocks END AS d_deadlocks,
                 /* #12053: the same take-it-whole rule per column as the base counters, with a restart on any row since the last
                    filled one. A NULL raw (a server below 14, an unfilled row, a series' first filled row) stays NULL, so a
                    reset invents no value. They are kept OUT of the LEAST below, so a column that never existed cannot flag one. */
-                CASE WHEN raw_session_time IS NOT NULL AND (bool_or(rewound) OVER segment OR raw_session_time       < 0) THEN session_time       ELSE raw_session_time       END AS d_session_time,
-                CASE WHEN raw_active_time IS NOT NULL AND (bool_or(rewound) OVER segment OR raw_active_time        < 0) THEN active_time        ELSE raw_active_time        END AS d_active_time,
-                CASE WHEN raw_idle_in_transaction_time IS NOT NULL AND (bool_or(rewound) OVER segment OR raw_idle_in_transaction_time < 0) THEN idle_in_transaction_time ELSE raw_idle_in_transaction_time END AS d_idle_in_transaction_time,
-                CASE WHEN raw_sessions IS NOT NULL AND (bool_or(rewound) OVER segment OR raw_sessions           < 0) THEN sessions           ELSE raw_sessions           END AS d_sessions,
-                CASE WHEN raw_sessions_abandoned IS NOT NULL AND (bool_or(rewound) OVER segment OR raw_sessions_abandoned < 0) THEN sessions_abandoned ELSE raw_sessions_abandoned END AS d_sessions_abandoned,
-                CASE WHEN raw_sessions_fatal IS NOT NULL AND (bool_or(rewound) OVER segment OR raw_sessions_fatal     < 0) THEN sessions_fatal     ELSE raw_sessions_fatal     END AS d_sessions_fatal,
-                CASE WHEN raw_sessions_killed IS NOT NULL AND (bool_or(rewound) OVER segment OR raw_sessions_killed    < 0) THEN sessions_killed    ELSE raw_sessions_killed    END AS d_sessions_killed,
-                (stamp_moved OR rewound) AS counter_reset
+                CASE WHEN raw_session_time IS NULL THEN NULL WHEN bool_or(other_node) OVER segment THEN 0 WHEN bool_or(rewound) OVER segment OR (raw_session_time < 0 AND NOT bool_and(stamp_held) OVER segment) THEN session_time WHEN raw_session_time < 0 THEN 0 ELSE raw_session_time END AS d_session_time,
+                CASE WHEN raw_active_time IS NULL THEN NULL WHEN bool_or(other_node) OVER segment THEN 0 WHEN bool_or(rewound) OVER segment OR (raw_active_time < 0 AND NOT bool_and(stamp_held) OVER segment) THEN active_time WHEN raw_active_time < 0 THEN 0 ELSE raw_active_time END AS d_active_time,
+                CASE WHEN raw_idle_in_transaction_time IS NULL THEN NULL WHEN bool_or(other_node) OVER segment THEN 0 WHEN bool_or(rewound) OVER segment OR (raw_idle_in_transaction_time < 0 AND NOT bool_and(stamp_held) OVER segment) THEN idle_in_transaction_time WHEN raw_idle_in_transaction_time < 0 THEN 0 ELSE raw_idle_in_transaction_time END AS d_idle_in_transaction_time,
+                CASE WHEN raw_sessions IS NULL THEN NULL WHEN bool_or(other_node) OVER segment THEN 0 WHEN bool_or(rewound) OVER segment OR (raw_sessions < 0 AND NOT bool_and(stamp_held) OVER segment) THEN sessions WHEN raw_sessions < 0 THEN 0 ELSE raw_sessions END AS d_sessions,
+                CASE WHEN raw_sessions_abandoned IS NULL THEN NULL WHEN bool_or(other_node) OVER segment THEN 0 WHEN bool_or(rewound) OVER segment OR (raw_sessions_abandoned < 0 AND NOT bool_and(stamp_held) OVER segment) THEN sessions_abandoned WHEN raw_sessions_abandoned < 0 THEN 0 ELSE raw_sessions_abandoned END AS d_sessions_abandoned,
+                CASE WHEN raw_sessions_fatal IS NULL THEN NULL WHEN bool_or(other_node) OVER segment THEN 0 WHEN bool_or(rewound) OVER segment OR (raw_sessions_fatal < 0 AND NOT bool_and(stamp_held) OVER segment) THEN sessions_fatal WHEN raw_sessions_fatal < 0 THEN 0 ELSE raw_sessions_fatal END AS d_sessions_fatal,
+                CASE WHEN raw_sessions_killed IS NULL THEN NULL WHEN bool_or(other_node) OVER segment THEN 0 WHEN bool_or(rewound) OVER segment OR (raw_sessions_killed < 0 AND NOT bool_and(stamp_held) OVER segment) THEN sessions_killed WHEN raw_sessions_killed < 0 THEN 0 ELSE raw_sessions_killed END AS d_sessions_killed,
+                (stamp_moved OR fell) AS counter_reset
             FROM sampled
             CROSS JOIN LATERAL (
                 SELECT coalesce(LEAST(raw_xact_commit, raw_xact_rollback, raw_blks_read, raw_blks_hit,
-                                      raw_temp_files, raw_temp_bytes, raw_deadlocks) < 0, false) AS rewound
-            ) AS step
+                                      raw_temp_files, raw_temp_bytes, raw_deadlocks) < 0, false) AS fell
+            ) AS counters
+            CROSS JOIN LATERAL (SELECT fell AND NOT stamp_held AS rewound) AS step
             WHERE interval_seconds IS NOT NULL
             WINDOW segment AS (PARTITION BY session_segment)
         ),
@@ -1741,7 +1846,9 @@ public static class DarlingPgTrendReader
                 blks_hit      - LAG(blks_hit)      OVER series AS raw_blks_hit,
                 temp_files    - LAG(temp_files)    OVER series AS raw_temp_files,
                 deadlocks     - LAG(deadlocks)     OVER series AS raw_deadlocks,
-                {StatsResetHereSql} AS stamp_moved
+                {StatsResetHereSql} AS stamp_moved,
+                {StampHeldSql} AS stamp_held,
+                {OtherNodeSql} AS other_node
             FROM pg_database_stats
             WHERE server_id = $1
             AND   collection_time >= $2
@@ -1752,15 +1859,16 @@ public static class DarlingPgTrendReader
             SELECT
                 collection_time,
                 MIN(interval_seconds) AS interval_seconds,
-                SUM(CASE WHEN rewound THEN xact_commit   ELSE raw_xact_commit   END) AS xact_commit,
-                SUM(CASE WHEN rewound THEN xact_rollback ELSE raw_xact_rollback END) AS xact_rollback,
-                SUM(CASE WHEN rewound THEN temp_bytes    ELSE raw_temp_bytes    END) AS temp_bytes,
-                bool_or(stamp_moved OR rewound) AS counter_reset
+                SUM(CASE WHEN other_node THEN 0 WHEN rewound THEN xact_commit   WHEN raw_xact_commit < 0 THEN 0 ELSE raw_xact_commit END) AS xact_commit,
+                SUM(CASE WHEN other_node THEN 0 WHEN rewound THEN xact_rollback WHEN raw_xact_rollback < 0 THEN 0 ELSE raw_xact_rollback END) AS xact_rollback,
+                SUM(CASE WHEN other_node THEN 0 WHEN rewound THEN temp_bytes    WHEN raw_temp_bytes < 0 THEN 0 ELSE raw_temp_bytes END) AS temp_bytes,
+                bool_or(stamp_moved OR fell) AS counter_reset
             FROM sampled
             CROSS JOIN LATERAL (
                 SELECT coalesce(LEAST(raw_xact_commit, raw_xact_rollback, raw_blks_read, raw_blks_hit,
-                                      raw_temp_files, raw_temp_bytes, raw_deadlocks) < 0, false) AS rewound
-            ) AS step
+                                      raw_temp_files, raw_temp_bytes, raw_deadlocks) < 0, false) AS fell
+            ) AS counters
+            CROSS JOIN LATERAL (SELECT fell AND NOT stamp_held AS rewound) AS step
             WHERE interval_seconds IS NOT NULL
             GROUP BY collection_time
         )
@@ -1823,15 +1931,15 @@ public static class DarlingPgTrendReader
     /// matches with <c>=</c>. $4/$5 constrain either half (NULL = free), cast explicitly so a prepared statement infers
     /// their type, and spelled inline because the parse-analysis pin needs the text to stay valid alone.</para>
     /// </summary>
-    public const string DominantIoSubjectSql = """
+    public const string DominantIoSubjectSql = $"""
         WITH sampled AS (
             SELECT
                 backend_type,
                 context,
-                GREATEST(reads   - LAG(reads)   OVER series, 0) AS d_reads,
-                GREATEST(writes  - LAG(writes)  OVER series, 0) AS d_writes,
-                GREATEST(extends - LAG(extends) OVER series, 0) AS d_extends,
-                GREATEST(hits    - LAG(hits)    OVER series, 0) AS d_hits
+                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(reads   - LAG(reads)   OVER series, 0) END AS d_reads,
+                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(writes  - LAG(writes)  OVER series, 0) END AS d_writes,
+                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(extends - LAG(extends) OVER series, 0) END AS d_extends,
+                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(hits    - LAG(hits)    OVER series, 0) END AS d_hits
             FROM pg_io_stats
             WHERE server_id = $1
             AND   backend_type IS NOT NULL
@@ -1950,13 +2058,13 @@ public static class DarlingPgTrendReader
     /// <para>The NULL-<c>datname</c> shared-relations row is excluded from the CHOICE only: it never spills and is never the answer to
     /// "which database is in trouble", but it stays followable by name.</para>
     /// </summary>
-    public const string TopDatabaseSql = """
+    public const string TopDatabaseSql = $"""
         WITH sampled AS (
             SELECT
                 database_name,
-                GREATEST(temp_bytes - LAG(temp_bytes) OVER series, 0) AS d_temp_bytes,
-                GREATEST(blks_read  - LAG(blks_read)  OVER series, 0) AS d_blks_read,
-                GREATEST(blks_hit   - LAG(blks_hit)   OVER series, 0) AS d_blks_hit
+                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(temp_bytes - LAG(temp_bytes) OVER series, 0) END AS d_temp_bytes,
+                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(blks_read  - LAG(blks_read)  OVER series, 0) END AS d_blks_read,
+                CASE WHEN {PostmasterRestart.OtherNodeByStatsResetSql} THEN 0 ELSE GREATEST(blks_hit   - LAG(blks_hit)   OVER series, 0) END AS d_blks_hit
             FROM pg_database_stats
             WHERE server_id = $1
             AND   database_name IS NOT NULL
@@ -1976,30 +2084,6 @@ public static class DarlingPgTrendReader
             coalesce(SUM(d_blks_read), 0) DESC,
             coalesce(SUM(d_blks_hit), 0) DESC,
             database_name
-        LIMIT 1
-        """;
-
-    /// <summary>
-    /// Whether the target measures I/O time at all (<c>track_io_timing</c> is off by default, so zero read time would read as
-    /// sub-microsecond I/O). Bounded by the window end so an <c>as_of</c> read sees the setting then. Null when not collected,
-    /// which the caller reports as unknown, not off. $1 server_id, $2 window end (naive UTC).
-    /// </summary>
-    public const string IoTimingSettingSql = """
-        SELECT setting
-        FROM pg_server_config
-        WHERE server_id = $1
-        AND   name = 'track_io_timing'
-        AND   collection_time <= $2
-        /* V138 (#3691): the SERVER's track_io_timing, not one database's or one role's override of it.
-           pg_server_config also holds pg_db_role_setting's rows now, and this read takes ONE row by
-           ORDER BY collection_time DESC LIMIT 1 - with two rows sharing the newest collection_time the
-           choice between them is arbitrary, so an override could decide whether the whole trend read
-           publishes I/O times or suppresses them. track_io_timing is overridable per database (it is
-           superuser-context, not postmaster), which makes this a real collision. This read has no inner
-           MAX(collection_time) subquery to consider - the ORDER BY is its anchor. */
-        AND   database_name IS NULL
-        AND   role_name IS NULL
-        ORDER BY collection_time DESC
         LIMIT 1
         """;
 
@@ -2095,29 +2179,18 @@ public static class DarlingPgTrendReader
         return value as string;
     }
 
-    /// <summary>
-    /// True / false from the target's own <c>track_io_timing</c>, or null when the configuration has not been collected. Null is NOT
-    /// folded into false: "unknown" and "the server does not measure it" license different readings of a zero latency.
-    /// </summary>
-    public static async Task<bool?> GetIoTimingTrackedAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime endUtc,
-        CancellationToken cancellationToken = default)
-    {
-        await using var command = postgres.CreateCommand(IoTimingSettingSql);
-        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-        command.Parameters.AddWithValue(serverId);
-        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
-        var value = await command.ExecuteScalarAsync(cancellationToken);
-
-        return value is string setting
-            ? string.Equals(setting, "on", StringComparison.OrdinalIgnoreCase)
-            : null;
-    }
+    /// <summary>The trend with a settings read of its own. A caller that also states the setting passes its <see cref="DarlingPgIoTiming"/>.</summary>
+    public static async Task<List<PgIoTrendPoint>> GetIoTrendAsync(
+        NpgsqlDataSource postgres, int serverId, string backendType, string context,
+        DateTime startUtc, DateTime endUtc, int bucketMinutes, CancellationToken cancellationToken = default) =>
+        await GetIoTrendAsync(postgres, serverId, backendType, context, startUtc, endUtc, bucketMinutes,
+            await DarlingPgIoTiming.ReadAsync(postgres, serverId, startUtc, endUtc, cancellationToken), cancellationToken);
 
     public static async Task<List<PgIoTrendPoint>> GetIoTrendAsync(
         NpgsqlDataSource postgres, int serverId, string backendType, string context,
-        DateTime startUtc, DateTime endUtc, int bucketMinutes, CancellationToken cancellationToken = default)
+        DateTime startUtc, DateTime endUtc, int bucketMinutes, DarlingPgIoTiming timing, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(timing);
         var points = new List<PgIoTrendPoint>();
         await using var command = postgres.CreateCommand(IoTrendSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
@@ -2130,6 +2203,7 @@ public static class DarlingPgTrendReader
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(bucketMinutes);
+        timing.AddTimedSpans(command.Parameters);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -2168,7 +2242,11 @@ public static class DarlingPgTrendReader
                 reader.IsDBNull(24) ? 0 : reader.GetInt64(24),
                 reader.IsDBNull(25) ? 0 : reader.GetInt64(25),
                 reader.IsDBNull(26) ? (double?)null : reader.GetDouble(26),
-                reader.IsDBNull(27) ? (double?)null : reader.GetDouble(27)));
+                reader.IsDBNull(27) ? (double?)null : reader.GetDouble(27),
+                !reader.IsDBNull(28) && reader.GetBoolean(28),
+                reader.IsDBNull(29) ? null : reader.GetDateTime(29),
+                reader.IsDBNull(30) ? null : reader.GetDateTime(30),
+                !reader.IsDBNull(31) && reader.GetBoolean(31)));
         }
 
         /* #8092: on an Aurora target the write side is unmeasured whatever the engine wrote into the counter, the

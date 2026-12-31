@@ -51,14 +51,67 @@ public static class DarlingPgIoReader
         long OpBytes,
         bool WriteCountersTracked,
         DateTime? StatsReset,
-        /* PG18's measured byte totals (#2655), summed over the window like every other counter here.
-           ByteCountersTracked is to these what WriteCountersTracked is to the write side: below 18 the
-           columns are NULL and GREATEST(NULL, 0) flattens them to 0, so the zero alone cannot say whether
-           nothing was read or bytes are simply not measured on this version. */
+        /* PG18's measured byte totals (#2655), summed over the window like every other counter here. A NULL
+           column (below 18, or an operation the row never does) sums to 0, so each total has a flag of its
+           own: ByteCountersTracked for the read bytes, then the write and the extend bytes. */
         decimal ReadBytes,
         decimal WriteBytes,
         decimal ExtendBytes,
-        bool ByteCountersTracked);
+        bool ByteCountersTracked,
+        bool WriteBytesTracked = false,
+        bool ExtendBytesTracked = false,
+        /* The reads with a recorded time. Null counts all of them. */
+        long? TimedReads = null)
+    {
+        /// <summary>The row holds measured bytes for at least one operation, so nothing in it is an estimate from the block size.</summary>
+        public bool AnyBytesTracked => ByteCountersTracked || WriteBytesTracked || ExtendBytesTracked;
+
+        /// <summary>The bytes read, measured or from the block size. Null when the server reports neither.</summary>
+        public decimal? ReadVolume => ByteCountersTracked ? ReadBytes : Estimated(Reads);
+
+        /// <summary>The bytes written, and null too where the engine has no write counters.</summary>
+        public decimal? WriteVolume => !WriteCountersTracked ? null : WriteBytesTracked ? WriteBytes : Estimated(Writes);
+
+        /// <summary>The bytes extended, measured or from the block size like the reads. Null when the server reports neither.</summary>
+        public decimal? ExtendVolume => ExtendBytesTracked ? ExtendBytes : Estimated(Extends);
+
+        /// <summary>WAL I/O, which <c>track_wal_io_timing</c> times and not <c>track_io_timing</c>.</summary>
+        public bool IsWal => ObjectType == "wal";
+
+        private decimal? Estimated(long operations) => !AnyBytesTracked && OpBytes > 0 ? (decimal)operations * OpBytes : null;
+    }
+
+    /// <summary>
+    /// Which times of a page are measured, one rule for <c>get_pg_io_stats</c> and the Viewer's grid (#13450, #13527). A row sums the whole
+    /// window, so <c>track_io_timing</c> has to hold for all of it. Operations with a zero time were not timed.
+    /// </summary>
+    /// <param name="Timed">The times of everything but WAL count.</param>
+    /// <param name="PartOnly">They do not, because the server took them for a part of the window only.</param>
+    public sealed record PgIoTimes(bool Timed, bool PartOnly)
+    {
+        public static PgIoTimes Of(IReadOnlyList<PgIoRow> rows, bool? setting, DarlingPgIoTiming.Summary? timing)
+        {
+            var recorded = rows.Any(r => !r.IsWal && (r.ReadTimeMs > 0 || r.WriteTimeMs > 0 || r.ExtendTimeMs > 0));
+            return new(
+                setting ?? recorded,
+                timing is { Changes.Count: > 0 } || (setting == false && recorded && timing is { HasUnknownPart: true }));
+        }
+
+        public double? ReadMs(PgIoRow row) => Measured(row, row.ReadTimeMs, row.Reads);
+
+        /// <summary>The average over the reads that recorded a time, null without one.</summary>
+        public double? AvgReadMs(PgIoRow row) => (row.TimedReads ?? row.Reads) is > 0 and var reads ? ReadMs(row) / reads : null;
+
+        /// <summary>A shown read time covers only some of the row's reads.</summary>
+        public bool ReadsPartlyTimed(PgIoRow row) => ReadMs(row) > 0 && row.TimedReads < row.Reads;
+
+        public double? WriteMs(PgIoRow row) => Measured(row, row.WriteTimeMs, row.Writes);
+
+        public double? ExtendMs(PgIoRow row) => Measured(row, row.ExtendTimeMs, row.Extends);
+
+        private double? Measured(PgIoRow row, double timeMs, long operations) =>
+            timeMs > 0 ? (Timed || row.IsWal ? timeMs : null) : Timed && !row.IsWal && operations == 0 ? 0 : null;
+    }
 
     /// <summary>
     /// One page of I/O combinations plus the denominators for their shares (#3541 A7).
@@ -71,7 +124,7 @@ public static class DarlingPgIoReader
 
     /// <summary>
     /// Sums positive differences per interval: the counters are cumulative, so last-minus-first goes negative after
-    /// <c>pg_stat_reset_shared('io')</c> or a restart.
+    /// <c>pg_stat_reset_shared('io')</c> or a restart. A step onto another node counts 0 (<see cref="PostmasterRestart.OtherNodeByStatsResetSql"/>).
     /// <para>Untracked counters return 0, so a caller MUST read <c>write_counters_tracked</c> to tell "no writes" from "not measured".
     /// PostgreSQL uses NULL there, but <c>GREATEST(NULL, 0)</c> returns 0 and the outer <c>coalesce</c> flattens it.</para>
     /// <para>Aurora PostgreSQL 16 reports <c>writes = 0</c>, which reads as tracked (#8092), so <see cref="GetPgIoPageAsync"/> gates the
@@ -81,34 +134,45 @@ public static class DarlingPgIoReader
     /// whole window (#3541 A7). They are appended LAST so the positional reader's ordinals stand.</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap.</para>
     /// </summary>
-    public const string PgIoSql = """
-        WITH differenced AS (
+    public const string PgIoSql = PgIoBodySql + ByReadTimeSql;
+
+    /// <summary><see cref="PgIoSql"/> with the most reads first, for a window whose read times do not count.</summary>
+    public const string PgIoByReadsSql = PgIoBodySql + ByReadsSql;
+
+    internal const string ByReadTimeSql = "\nORDER BY coalesce(SUM(d_read_time_ms), 0) DESC, coalesce(SUM(d_reads), 0) DESC\nLIMIT $4";
+
+    internal const string ByReadsSql = "\nORDER BY coalesce(SUM(d_reads), 0) DESC, coalesce(SUM(d_hits), 0) DESC\nLIMIT $4";
+
+    private const string PgIoBodySql = $"""
+        WITH steps AS (
             SELECT
                 backend_type,
                 object_type,
                 context,
                 stats_reset,
-                GREATEST(reads      - LAG(reads)      OVER series, 0) AS d_reads,
-                GREATEST(read_time_ms   - LAG(read_time_ms)   OVER series, 0) AS d_read_time_ms,
-                GREATEST(hits       - LAG(hits)       OVER series, 0) AS d_hits,
-                GREATEST(extends    - LAG(extends)    OVER series, 0) AS d_extends,
-                GREATEST(extend_time_ms - LAG(extend_time_ms) OVER series, 0) AS d_extend_time_ms,
-                GREATEST(evictions  - LAG(evictions)  OVER series, 0) AS d_evictions,
-                GREATEST(reuses     - LAG(reuses)     OVER series, 0) AS d_reuses,
-                GREATEST(writes     - LAG(writes)     OVER series, 0) AS d_writes,
-                GREATEST(write_time_ms  - LAG(write_time_ms)  OVER series, 0) AS d_write_time_ms,
+                {PostmasterRestart.OtherNodeByStatsResetSql} AS other_node,
+                reads - LAG(reads) OVER series AS d_reads,
+                read_time_ms - LAG(read_time_ms) OVER series AS d_read_time_ms,
+                hits - LAG(hits) OVER series AS d_hits,
+                extends - LAG(extends) OVER series AS d_extends,
+                extend_time_ms - LAG(extend_time_ms) OVER series AS d_extend_time_ms,
+                evictions - LAG(evictions) OVER series AS d_evictions,
+                reuses - LAG(reuses) OVER series AS d_reuses,
+                writes - LAG(writes) OVER series AS d_writes,
+                write_time_ms - LAG(write_time_ms) OVER series AS d_write_time_ms,
                 op_bytes,
-                GREATEST(read_bytes   - LAG(read_bytes)   OVER series, 0) AS d_read_bytes,
-                GREATEST(write_bytes  - LAG(write_bytes)  OVER series, 0) AS d_write_bytes,
-                GREATEST(extend_bytes - LAG(extend_bytes) OVER series, 0) AS d_extend_bytes,
+                read_bytes - LAG(read_bytes) OVER series AS d_read_bytes,
+                write_bytes - LAG(write_bytes) OVER series AS d_write_bytes,
+                extend_bytes - LAG(extend_bytes) OVER series AS d_extend_bytes,
                 /* Whether this combination tracks writes AT ALL, as opposed to having written nothing.
                    Aurora reports NULL or 0 here across the board, so the C# gate on the registry's engine
                    kind settles it there; a self-managed target reports numbers. */
                 (writes IS NOT NULL) AS writes_tracked,
-                /* Whether the server measures bytes at all — PG18 and above. read_bytes is the probe for
-                   all three: WAL rows legitimately report no extend_bytes, so extend_bytes IS NOT NULL
-                   would answer "not measured" for a row that simply does not extend. */
-                (read_bytes IS NOT NULL) AS byte_counters_tracked
+                /* Measured bytes, PG18 and above. Each volume has its own flag, because a row reports only the
+                   operations its backend does: the checkpointer writes and never reads (#13527). */
+                (read_bytes IS NOT NULL) AS byte_counters_tracked,
+                (write_bytes IS NOT NULL) AS write_bytes_tracked,
+                (extend_bytes IS NOT NULL) AS extend_bytes_tracked
             FROM pg_io_stats
             WHERE server_id = $1
             AND   collection_time >= $2
@@ -117,6 +181,25 @@ public static class DarlingPgIoReader
                 PARTITION BY backend_type, object_type, context
                 ORDER BY collection_time
             )
+        ),
+        /* The step onto another node compares two servers' counters, so it counts nothing. */
+        differenced AS (
+            SELECT
+                backend_type, object_type, context, stats_reset, op_bytes,
+                writes_tracked, byte_counters_tracked, write_bytes_tracked, extend_bytes_tracked,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_reads, 0) END AS d_reads,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_read_time_ms, 0) END AS d_read_time_ms,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_hits, 0) END AS d_hits,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_extends, 0) END AS d_extends,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_extend_time_ms, 0) END AS d_extend_time_ms,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_evictions, 0) END AS d_evictions,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_reuses, 0) END AS d_reuses,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_writes, 0) END AS d_writes,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_write_time_ms, 0) END AS d_write_time_ms,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_read_bytes, 0) END AS d_read_bytes,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_write_bytes, 0) END AS d_write_bytes,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(d_extend_bytes, 0) END AS d_extend_bytes
+            FROM steps
         )
         SELECT
             backend_type,
@@ -140,7 +223,11 @@ public static class DarlingPgIoReader
             bool_or(byte_counters_tracked)                 AS byte_counters_tracked,
             /* #3541 A7: the WINDOW's totals, not the page's - see the remarks. Same on every row. */
             CAST(SUM(coalesce(SUM(d_reads), 0)) OVER () AS bigint) AS window_total_reads,
-            SUM(coalesce(SUM(d_read_time_ms), 0)) OVER ()          AS window_total_read_time_ms
+            SUM(coalesce(SUM(d_read_time_ms), 0)) OVER ()          AS window_total_read_time_ms,
+            bool_or(write_bytes_tracked)                   AS write_bytes_tracked,
+            bool_or(extend_bytes_tracked)                  AS extend_bytes_tracked,
+            /* The divisor of an average read time: the reads of the steps that recorded one, as in the trend. */
+            CAST(coalesce(SUM(d_reads) FILTER (WHERE d_read_time_ms > 0), 0) AS bigint) AS timed_reads
         FROM differenced
         GROUP BY backend_type, object_type, context
         /* Anything that moved, ordered by the work that actually costs time. A combination with no
@@ -150,8 +237,6 @@ public static class DarlingPgIoReader
            (#3536), and dropping the second key would make the untracked case effectively unordered. */
         HAVING coalesce(SUM(d_reads), 0) + coalesce(SUM(d_writes), 0)
              + coalesce(SUM(d_extends), 0) + coalesce(SUM(d_hits), 0) > 0
-        ORDER BY coalesce(SUM(d_read_time_ms), 0) DESC, coalesce(SUM(d_reads), 0) DESC
-        LIMIT $4
         """;
 
     /// <summary>The rows alone — the WPF Viewer's grid, which has no column for the window totals.</summary>
@@ -160,13 +245,19 @@ public static class DarlingPgIoReader
         CancellationToken cancellationToken = default) =>
         (await GetPgIoPageAsync(postgres, serverId, startUtc, endUtc, limit, cancellationToken)).Rows;
 
+    /// <summary>The page with the most read time first.</summary>
+    public static Task<PgIoPage> GetPgIoPageAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        CancellationToken cancellationToken = default) =>
+        GetPgIoPageAsync(postgres, serverId, startUtc, endUtc, limit, byReads: false, cancellationToken);
+
     /// <summary>
-    /// The paged read: <paramref name="limit"/> rows, busiest first, and the whole window's reads and read
+    /// The paged read: <paramref name="limit"/> rows, busiest first (by read time, or by reads with <paramref name="byReads"/>), and the whole window's reads and read
     /// time beside them. The MCP tool asks for <c>limit + 1</c> so it can OBSERVE truncation rather than infer it.
     /// </summary>
     public static async Task<PgIoPage> GetPgIoPageAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
-        CancellationToken cancellationToken = default)
+        bool byReads, CancellationToken cancellationToken = default)
     {
         /* #5495: a long window reads whole hours from collect.pg_io_stats_hourly and only its two edges from raw rows. One
            REPEATABLE READ transaction holds the count guard and the stitched read on one snapshot. Any other outcome (a store below V170, a
@@ -177,7 +268,7 @@ public static class DarlingPgIoReader
         PgIoPage? fromRollup = null;
         try
         {
-            fromRollup = await TryReadFromRollupAsync(connection, serverId, start, end, limit, cancellationToken);
+            fromRollup = await TryReadFromRollupAsync(connection, serverId, start, end, limit, byReads, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -193,7 +284,7 @@ public static class DarlingPgIoReader
 
         async Task<PgIoPage> ReadRawAsync()
         {
-            await using var command = new NpgsqlCommand(PgIoSql, connection) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds };
+            await using var command = new NpgsqlCommand(byReads ? PgIoByReadsSql : PgIoSql, connection) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds };
             command.Parameters.AddWithValue(serverId);
             /* Kind-Unspecified at the BIND, per the store's naive-UTC discipline: a Kind=Utc DateTime makes
                Npgsql infer timestamptz, and PostgreSQL then resolves the comparison against these naive
@@ -235,7 +326,7 @@ public static class DarlingPgIoReader
     /// other fault throws, and the caller reads raw.
     /// </summary>
     private static async Task<PgIoPage?> TryReadFromRollupAsync(
-        NpgsqlConnection connection, int serverId, DateTime start, DateTime end, int limit, CancellationToken cancellationToken)
+        NpgsqlConnection connection, int serverId, DateTime start, DateTime end, int limit, bool byReads, CancellationToken cancellationToken)
     {
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         DateTime h1, h2;
@@ -254,7 +345,7 @@ public static class DarlingPgIoReader
             h2 = span.GetDateTime(1);
         }
 
-        await using var stitched = new NpgsqlCommand(PgIoStatsHourly.StitchedReadSql, connection, transaction) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds };
+        await using var stitched = new NpgsqlCommand(byReads ? PgIoStatsHourly.StitchedByReadsSql : PgIoStatsHourly.StitchedReadSql, connection, transaction) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds };
         stitched.Parameters.AddWithValue(serverId);
         stitched.Parameters.AddWithValue(start);
         stitched.Parameters.AddWithValue(end);
@@ -294,7 +385,10 @@ public static class DarlingPgIoReader
                 reader.GetDecimal(15),
                 reader.GetDecimal(16),
                 reader.GetDecimal(17),
-                !reader.IsDBNull(18) && reader.GetBoolean(18)));
+                !reader.IsDBNull(18) && reader.GetBoolean(18),
+                !reader.IsDBNull(21) && reader.GetBoolean(21),
+                !reader.IsDBNull(22) && reader.GetBoolean(22),
+                reader.GetInt64(23)));
         }
 
         return new PgIoPage(rows, windowTotalReads, windowTotalReadTimeMs);

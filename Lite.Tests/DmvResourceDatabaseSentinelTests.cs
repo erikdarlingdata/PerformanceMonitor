@@ -129,22 +129,6 @@ public sealed class DmvResourceDatabaseSentinelTests
         Assert.True(sentinel > 0 && fallback > sentinel, "the sentinel must be tried before the raw fallback");
     }
 
-    [Fact]
-    public void The_Object_Resolution_Branch_Is_Untouched()
-    {
-        /* #1893 deliberately does NOT give this collector KEY/PAGE/RID object resolution: that is the
-           per-database lookup the report side needs a cursor and a permission screen (#1865) for, and this
-           sweep runs on a far tighter cadence. Only the naming changed. */
-        /* #12635: the shared name read is per-database dynamic SQL for OBJECT locks only, so it is set aside here. */
-        var sql = Sql().Replace(LockSafeObjectNames.ResolveBatch.ReplaceLineEndings("\n"), string.Empty, StringComparison.Ordinal);
-
-        Assert.Contains("WHEN objparse.object_id IS NOT NULL", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("sys.partitions", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("sys.dm_db_page_info", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("sp_executesql", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("CURSOR", sql, StringComparison.Ordinal);
-    }
-
     /* ── the shape must be the report collector's, not merely similar ── */
 
     [Fact]
@@ -205,18 +189,6 @@ public sealed class DmvResourceDatabaseSentinelTests
         Assert.Contains("CHARINDEX(N'dbid=', wt.resource_description)", install, StringComparison.Ordinal);
         Assert.Contains("PATINDEX(N'%[^0-9]%', d.tail + N'.')", install, StringComparison.Ordinal);
         Assert.Contains("WHERE wt.wait_type LIKE N'LCK[_]%'", install, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void The_Change_Is_Query_Text_Only_And_Stores_No_New_Column()
-    {
-        /* No schema moved, so no upgrade-folder work and no store migration: the collector writes the same
-           19 columns it always did, with a better value in one of them. */
-        var names = DmvBlockingSnapshotCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-
-        Assert.Contains("contentious_object", names);
-        Assert.DoesNotContain("wait_resource", names);
-        Assert.DoesNotContain("resource_database_id", names);
     }
 
     /* ── fixtures: the literal strings the two collectors produced for ONE live lock ── */

@@ -67,7 +67,7 @@ public sealed class DarlingMcpPgXminTools
         detail is not null && detail.Contains("state=idle in transaction", StringComparison.Ordinal);
 
     /// <summary>
-    /// The remedy for a source whose window peak is material, else a sentence (#8322): below
+    /// The remedy for a holder whose own window peak is material, else a sentence (#8322): below
     /// <see cref="DarlingPgSessionStatesReader.MinSustainedHolderHorizonAge"/> (the floor <c>get_pg_session_states</c> grades by,
     /// #8092) every live transaction on a busy server qualifies, so the remedy would blame an innocent client.
     /// <para>The floor settles only what VACUUM lost: an idle-in-transaction session can still hold locks, so that shape points at
@@ -94,6 +94,20 @@ public sealed class DarlingMcpPgXminTools
         }
 
         return underFloor;
+    }
+
+    /// <summary>
+    /// The advice for the holder the row names, graded on that holder's own peak (#13453). A window peak that another holder set is
+    /// pointed out after it, so nobody acts on the current holder for it. No holder's name is in the text: it can be a client address,
+    /// which the masked fields hide.
+    /// </summary>
+    internal static string RemedyFor(DarlingPgXminReader.PgXminRow row)
+    {
+        var remedy = RemedyFor(row.Source, row.HolderPeakXminAge ?? row.PeakXminAge, row.Detail);
+        return row.PeakIsAnotherHolders
+            ? remedy + $" The window's peak xmin age of {CountText.Plural(row.PeakXminAge, "transaction")} was set by another holder "
+                + $"at {McpHelpers.FormatUtcInstant(row.PeakMeasuredAt)}, not by the current one."
+            : remedy;
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
@@ -133,6 +147,7 @@ public sealed class DarlingMcpPgXminTools
                 last_detail = r.Detail,
                 last_measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
                 peak_xmin_age = r.PeakXminAge,
+                peak_holder = r.PeakHolder,
             }).ToList();
             var capturesInWindow = await DarlingPgXminReader.GetXminCapturesInWindowAsync(
                 postgres, resolved.ServerId, now.AddHours(-hours_back), now, cancellationToken);
@@ -201,7 +216,12 @@ public sealed class DarlingMcpPgXminTools
                     }, McpHelpers.JsonOptions), postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
                 }
 
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, DarlingMcpWindowNotice.FinishEmpty(JsonSerializer.Serialize(new
+                if (clearedHolders.Count > 0)
+                {
+                    emptyNotice = await emptyNotice.OverClearedAsync(postgres, resolved.ServerId, resolved.DisplayName, now.AddHours(-hours_back), now, cancellationToken);
+                }
+
+                var answer = DarlingMcpWindowNotice.FinishEmpty(JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
                     hours_back,
@@ -211,8 +231,9 @@ public sealed class DarlingMcpPgXminTools
                     cleared_holders = clearedHolders,
                     finding = emptyNotice.QuietUnlessCut(
                         factual: clearedHolders.Count > 0
-                            ? "Nothing is holding back the xmin horizon now: the collector's newest capture found no holder, and "
-                                + "the sources in cleared_holders held it earlier in the window and have cleared since"
+                            ? "The collector's newest capture in this window found nothing holding back the xmin horizon, and "
+                                + $"{CountText.Names(clearedHolders.Select(h => h.source.Replace('_', ' ')).ToList())} held it earlier in the window and "
+                                + $"{(clearedHolders.Count == 1 ? "has" : "have")} cleared since"
                             : (emptyNotice.WindowTruncated
                                 ? "Nothing is holding back the xmin horizon in the captures the store holds"
                                 : "Nothing is holding back the xmin horizon in this window")
@@ -221,7 +242,10 @@ public sealed class DarlingMcpPgXminTools
                             + "reclaim dead rows, so bloat growth has a different cause: look at whether "
                             + "autovacuum is being triggered at all (per-table thresholds and dead-tuple "
                             + "counts) rather than at whether it is being blocked."),
-                }, McpHelpers.JsonOptions), emptyNotice), cancellationToken, now.AddHours(-hours_back));
+                }, McpHelpers.JsonOptions), emptyNotice);
+                return clearedHolders.Count > 0
+                    ? McpHelpers.WatchedStatus(answer)
+                    : await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, answer, cancellationToken, now.AddHours(-hours_back));
             }
 
             /* #4966: the latest holder per source and the window's peak and persistence figures are both read over the window, so the
@@ -244,7 +268,11 @@ public sealed class DarlingMcpPgXminTools
                 holder = r.Holder,
                 detail = r.Detail,
                 measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
+                /* Over every holder of the source in the window; peak_holder says whose it was, holder_peak_xmin_age is the named holder's. */
                 peak_xmin_age = r.PeakXminAge,
+                peak_holder = r.PeakHolder,
+                peak_measured_at = McpHelpers.FormatUtcInstant(r.PeakMeasuredAt),
+                holder_peak_xmin_age = r.HolderPeakXminAge,
                 /* Persistence, not just presence. A source that won nearly every sample is a standing
                    problem someone must own; one that won twice was a query that ran long and finished. */
                 samples_as_winner = r.SamplesAsWinner,
@@ -260,9 +288,9 @@ public sealed class DarlingMcpPgXminTools
                 pct_of_window_winning = capturesInWindow > 0
                     ? Math.Round((double)r.SamplesAsWinner / capturesInWindow * 100, 1)
                     : (double?)null,
-                /* #8322: the remedy only once the source's window peak clears the age floor; under it, the sentence
+                /* #8322: the remedy only once the named holder's own peak clears the age floor; under it, the sentence
                    says the holder was seen and its age never became material. */
-                remedy = RemedyFor(r.Source, r.PeakXminAge, r.Detail),
+                remedy = RemedyFor(r),
             }).ToList();
 
             var winner = holders.FirstOrDefault(h => h.is_currently_winning) ?? holders[0];

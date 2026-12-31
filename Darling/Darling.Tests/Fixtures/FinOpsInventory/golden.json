@@ -97,7 +97,7 @@
       "IdleDbCount": null,
       "ProvisioningStatus": null,
       "HardwareUnavailableReason": "Hardware inventory (CPU, memory, sockets) unavailable - the monitoring login likely lacks VIEW SERVER STATE (VIEW DATABASE STATE on Azure SQL DB) on this server.",
-      "MonthlyCost": 0,
+      "MonthlyCost": null,
       "HealthScore": null
     },
     {
@@ -126,7 +126,7 @@
       "IdleDbCount": null,
       "ProvisioningStatus": null,
       "HardwareUnavailableReason": null,
-      "MonthlyCost": 0,
+      "MonthlyCost": null,
       "HealthScore": null
     },
     {
@@ -155,7 +155,7 @@
       "IdleDbCount": null,
       "ProvisioningStatus": null,
       "HardwareUnavailableReason": "Azure SQL Database: memory, sockets, cores per socket and hyperthread ratio are the host\u0027s, not this database\u0027s. Logical CPUs is the database\u0027s own scheduler count; see its service objective for its vCores.",
-      "MonthlyCost": 0,
+      "MonthlyCost": null,
       "HealthScore": null
     }
   ]

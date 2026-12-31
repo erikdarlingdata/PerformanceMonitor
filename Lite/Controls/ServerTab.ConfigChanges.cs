@@ -33,11 +33,12 @@ public partial class ServerTab : UserControl
     /// Tab 19 — Configuration Changes. Loads the ACTIVE sub-tab only (Server Config / Database Config / Trace
     /// Flag changes), mirroring the System Events tab's visible-only load.
     /// </summary>
-    private async System.Threading.Tasks.Task RefreshConfigChangesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async System.Threading.Tasks.Task<string?> RefreshConfigChangesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
+        var subTab = ConfigChangesSubTabControl.SelectedIndex;
         try
         {
-            switch (ConfigChangesSubTabControl.SelectedIndex)
+            switch (subTab)
             {
                 case ConfigChangesDatabaseSubTabIndex:
                     await LoadDatabaseConfigChangesAsync(hoursBack, fromDate, toDate);
@@ -50,10 +51,12 @@ public partial class ServerTab : UserControl
                     await LoadServerConfigChangesAsync(hoursBack, fromDate, toDate);
                     break;
             }
+
+            return null;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshConfigChangesAsync failed: {ex.Message}");
+            return FailConfigChanges(subTab, ex);
         }
     }
 
@@ -63,7 +66,7 @@ public partial class ServerTab : UserControl
         _serverConfigChangesFilterMgr!.UpdateData(data);
         ShowEngineGap(ServerConfigChangesNoDataMessage, "server_config", data.Count, keepsOwnEmptyText: true);
         ServerConfigChangesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "change") : "";
-        await ShowEmptyPanelWatchedAsync(ServerConfigChangesNoDataMessage, ServerConfigChangesWindowTruncatedBanner,
+        await ShowPanelNoteAsync(ServerConfigChangesNoDataMessage, ServerConfigChangesWindowTruncatedBanner,
             () => RefreshStoredWindowBannerAsync(QueryWindowRelation.ServerConfig, ServerConfigChangesWindowTruncatedBanner, hoursBack, fromDate, toDate, data.Count));
     }
 
@@ -71,10 +74,9 @@ public partial class ServerTab : UserControl
     {
         var data = await Task.Run(() => _dataService.GetDatabaseConfigChangesAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
         _databaseConfigChangesFilterMgr!.UpdateData(data);
-        SetSkipNote(DatabaseConfigChangesNoDataMessage, skip: null);
-        DatabaseConfigChangesNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShowEngineGap(DatabaseConfigChangesNoDataMessage, "database_config", data.Count, keepsOwnEmptyText: true);
         DatabaseConfigChangesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "change") : "";
-        await ShowEmptyPanelWatchedAsync(DatabaseConfigChangesNoDataMessage, DatabaseConfigChangesWindowTruncatedBanner,
+        await ShowPanelNoteAsync(DatabaseConfigChangesNoDataMessage, DatabaseConfigChangesWindowTruncatedBanner,
             () => RefreshStoredWindowBannerAsync(QueryWindowRelation.DatabaseConfig, DatabaseConfigChangesWindowTruncatedBanner, hoursBack, fromDate, toDate, data.Count));
     }
 
@@ -84,19 +86,11 @@ public partial class ServerTab : UserControl
         _traceFlagChangesFilterMgr!.UpdateData(data);
         ShowEngineGap(TraceFlagChangesNoDataMessage, "trace_flags", data.Count, keepsOwnEmptyText: true);
         TraceFlagChangesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "change") : "";
-        await ShowEmptyPanelWatchedAsync(TraceFlagChangesNoDataMessage, TraceFlagChangesWindowTruncatedBanner,
+        await ShowPanelNoteAsync(TraceFlagChangesNoDataMessage, TraceFlagChangesWindowTruncatedBanner,
             () => RefreshStoredWindowBannerAsync(QueryWindowRelation.TraceFlags, TraceFlagChangesWindowTruncatedBanner, hoursBack, fromDate, toDate, data.Count));
     }
 
     /// <summary>The per-sub-tab Refresh button reloads the active Configuration Changes sub-tab over the
-    /// toolbar's current window (mirrors the other tabs' toolbar-driven refresh). It skips RefreshVisibleTabAsync, so it
-    /// learns the engine edition and the collector history itself before the loader words its empty state.</summary>
-    private async void ConfigChangesRefresh_Click(object sender, RoutedEventArgs e)
-    {
-        var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
-
-        await RefreshEngineEditionAsync();
-        await RefreshCollectorRunsAsync();
-        await RefreshConfigChangesAsync(hoursBack, fromDate, toDate);
-    }
+    /// toolbar's current window, through the refresh coordinator like <see cref="SystemEventsRefresh_Click"/> (#13502).</summary>
+    private async void ConfigChangesRefresh_Click(object sender, RoutedEventArgs e) => await RefreshVisibleTabOnlyAsync();
 }

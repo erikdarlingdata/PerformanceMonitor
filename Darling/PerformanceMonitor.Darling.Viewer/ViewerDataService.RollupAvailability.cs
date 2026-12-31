@@ -73,8 +73,11 @@ public sealed partial class ViewerDataService
         {
             rollups = await TimescaleSupport.DetectRollupsAsync(_dataSource, cancellationToken);
             coverage = await TimescaleSupport.DetectRollupCoverageAsync(_dataSource, rollups, inlineViews, cancellationToken);
+            /* A part of the probe that fails is left out of its answer, and a cancel can be that failure. */
+            cancellationToken.ThrowIfCancellationRequested();
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        /* The driver can report a cancel as a failure of its own, which says nothing about the store and must not be kept as the answer. */
+        catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             /* A store hiccup mid-probe must not take the tab down — raw is the safe answer, and the
                re-probe interval retries soon. */
@@ -131,15 +134,44 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// #5329: the window's real edges for an hourly-routed grid, in the MCP tools' words (<see cref="HourlyWindowEdges.Note"/>, the text
-    /// <c>get_top_queries_by_cpu</c> and <c>get_top_procedures_by_cpu</c> put in their precision note).
+    /// #5329: the window's real edges for an hourly-routed grid, null when no edge moved. The banner words them when it is drawn,
+    /// in the display clock of that moment (<see cref="QueryTagUsageNotes.Hourly"/>).
     /// <paramref name="firstBucket"/> is the first rollup bucket this server holds inside the window (<see cref="RollupCoverage.GetHourlyFirstBucketAsync"/>),
     /// so a server added after the store's oldest names its own start. Null when the server holds no bucket in the window.
     /// </summary>
-    internal static string? HourlyEdgesNote(DateTime startUtc, DateTime endUtc, DateTime? firstBucket, DateTime? ceiling)
+    internal static HourlyWindowEdges.Edges? HourlyEdges(DateTime startUtc, DateTime endUtc, DateTime? firstBucket, DateTime? ceiling)
     {
-        var note = HourlyWindowEdges.Note(startUtc, firstBucket, endUtc, ceiling);
-        return string.IsNullOrEmpty(note) ? null : note;
+        var edges = HourlyWindowEdges.Describe(startUtc, firstBucket, endUtc, ceiling);
+        return edges is { ServedEnd: not null, StartDroppedFrom: null, MaterializedTo: null, EndCountedWhole: false } ? null : edges;
+    }
+
+    /// <summary>
+    /// #13851: whether the rollup holds a bucket of this server in the week before <paramref name="startUtc"/>. <see cref="RollupCoverage.GetHourlyFirstBucketAsync"/>
+    /// looks inside the range only, and an idle server has no bucket there. Asked only when the first bucket is late enough to matter.
+    /// A failed read answers null: the strip then keeps its zeros, and the banner keeps "Showing since" (#13865).
+    /// </summary>
+    internal async Task<bool?> RollupReachesBackAsync(
+        RollupCoverage coverage, string hourlyView, int serverId, DateTime startUtc, DateTime? firstBucket, CancellationToken cancellationToken)
+    {
+        if (!RawWindowFloor.IsTruncated(firstBucket, startUtc))
+        {
+            return false;
+        }
+
+        try
+        {
+            return await coverage.HourlyReachesBackAsync(
+                _dataSource, hourlyView, serverId, startUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+        }
+        catch (Exception ex)
+        {
+            if (ex is not OperationCanceledException)
+            {
+                ViewerLogger.Warn("ViewerDataService", $"The {hourlyView} buckets before the range could not be read | {ex.GetType().Name}: {ex.Message}");
+            }
+
+            return null;
+        }
     }
 
     /// <summary>#5329: awaits a probe task whose answer is no longer wanted (the grid read beside it threw) so its fault is
@@ -163,14 +195,28 @@ public sealed partial class ViewerDataService
 
 /// <summary>
 /// #5329: a routed Top Queries / Top Procedures read: the rows, the tier that answered ("raw" or "hourly"), and for an hourly read only the window's real edges
-/// (<c>ViewerDataService.HourlyEdgesNote</c>, null when no edge moved), whether the rows came from the io rollup (which keeps reads and writes, so the banner
+/// (<c>ViewerDataService.HourlyEdges</c>, null when no edge moved), whether the rows came from the io rollup (which keeps reads and writes, so the banner
 /// must not call them blank), and the first bucket this server holds in the window.
 /// </summary>
 public sealed record ViewerRoutedRead<TRow>(
-    List<TRow> Rows, string Tier, string? HourlyEdgesNote, bool IoRoute = false, DateTime? HourlyFirstBucket = null,
+    List<TRow> Rows, string Tier, HourlyWindowEdges.Edges? HourlyEdges, bool IoRoute = false, DateTime? HourlyFirstBucket = null,
     IReadOnlyList<string>? LeftOutDatabases = null)
 {
     /// <summary>#11807: true when the hourly Top Procedures page took the whole days of its window from the io daily rollup. Internal: a test
     /// reads it, and no grid or banner carries it.</summary>
     internal bool ServedByDailyMid { get; init; }
+
+    /// <summary>#13851: whether the rollup holds this server's buckets from before the range too, so a late <see cref="HourlyFirstBucket"/> is a quiet
+    /// start and not a cut one. Null when the read failed. It never throws. Each call reads the store, so a load calls it once.</summary>
+    internal Func<Task<bool?>> RollupReachesBack { get; init; } = () => Task.FromResult<bool?>(false);
+
+    /// <summary>#13865: the range's first hour edge, and the edges of a read that starts there.</summary>
+    internal DateTime? RangeStartBucket { get; init; }
+
+    /// <inheritdoc cref="RangeStartBucket"/>
+    internal HourlyWindowEdges.Edges? QuietStartEdges { get; init; }
+
+    /// <summary>#13865: what the banner is told when the rollup reaches back past the range: nothing is missing before the first
+    /// bucket, so the grid starts where the range does.</summary>
+    internal ViewerRoutedRead<TRow> AsQuietStart() => this with { HourlyFirstBucket = RangeStartBucket, HourlyEdges = QuietStartEdges };
 }

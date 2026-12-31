@@ -204,7 +204,7 @@ AND   NOT (c.bt = 'startup' AND t < '{Ts(Late)}')";
         var ct = TestContext.Current.CancellationToken;
 
         // #1776 own-store: a scratch database of its own, so no other class's migrations race it.
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
@@ -483,6 +483,137 @@ AND   NOT (c.bt = 'startup' AND t < '{Ts(Late)}')";
             Assert.Contains(raw, r => r.StartsWith("bgwriter|", StringComparison.Ordinal));
             Assert.Equal(raw, stitched);
         });
+    }
+
+    /// <summary>#13527: a volume that an operation does not count is NULL in the raw row and in the rollup hour, and both reads flag it by its own column.</summary>
+    [Fact]
+    public async Task ARowWithoutReadOrExtendBytes_KeepsAFlagForEachVolume_OnTheRollupRoute()
+    {
+        await RunLiveAsync(async (scratch, connection, dataSource, ct) =>
+        {
+            await ExecAsync(connection,
+                "INSERT INTO collect.pg_io_stats (collection_id, collection_time, server_id, server_name, backend_type, object_type, context, reads, read_time_ms, writes, write_time_ms, write_bytes) "
+                + "SELECT 999990000 + n, '2026-03-18 02:00:00'::timestamp + n * interval '10 minutes', 1, 'srv1', 'walwriter', 'wal', 'normal', 0, 0, n * 3, n * 6, n * 24576 "
+                + "FROM generate_series(0, 200) AS n", ct);
+            await ExecAsync(connection, "TRUNCATE collect.pg_io_stats_hourly, collect.pg_io_stats_hourly_state", ct);
+            await PgIoStatsHourlyBuilder.RunTickAsync(dataSource, Now, NullLogger.Instance, ct);
+
+            var start = Now.AddHours(-48);
+            var parts = Assert.Single(await RowsAsync(connection, Fix(PgIoStatsHourly.GuardSql), 1, Unspec(start), Unspec(Now))).Split('|');
+            foreach (var (rawSql, stitchedSql) in new[]
+            {
+                (DarlingPgIoReader.PgIoSql, PgIoStatsHourly.StitchedReadSql), (DarlingPgIoReader.PgIoByReadsSql, PgIoStatsHourly.StitchedByReadsSql),
+            })
+            {
+                var stitched = await RowsAsync(connection, Fix(stitchedSql), 1, Unspec(start), Unspec(Now), 1000,
+                    DateTime.Parse(parts[0], CultureInfo.InvariantCulture), DateTime.Parse(parts[1], CultureInfo.InvariantCulture));
+                Assert.Equal(await RowsAsync(connection, rawSql, 1, Unspec(start), Unspec(Now), 1000), stitched);
+                Assert.EndsWith("|True|False|0", Assert.Single(stitched, r => r.StartsWith("walwriter|", StringComparison.Ordinal)), StringComparison.Ordinal);
+                Assert.Contains("|True|True|", Assert.Single(stitched, r => r.StartsWith("client backend|", StringComparison.Ordinal)), StringComparison.Ordinal);
+            }
+
+            var wal = Assert.Single((await DarlingPgIoReader.GetPgIoPageAsync(dataSource, 1, start, Now, 1000, ct)).Rows, r => r.IsWal);
+            Assert.Null(wal.ReadVolume);
+            // 140 of the 200 steps lie inside the 48 hours.
+            Assert.Equal(140 * 24_576m, wal.WriteVolume);
+        });
+    }
+
+    /// <summary>#13450: WAL timing switched on inside the range. The average is over the timed reads on both routes, and a switch inside an hour
+    /// moves the rollup route's divisor by less than that hour's reads.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(30)]
+    public async Task ASwitchInsideTheRange_DividesByTheTimedReads_OnBothRoutes(int minutesPastTheHour)
+    {
+        await RunLiveAsync(async (scratch, connection, dataSource, ct) =>
+        {
+            /* 10 reads a step, 2 ms each from the switch on. */
+            var on = new DateTime(2026, 3, 19, 12, minutesPastTheHour, 0, DateTimeKind.Unspecified);
+            await ExecAsync(connection,
+                "INSERT INTO collect.pg_io_stats (collection_id, collection_time, server_id, server_name, backend_type, object_type, context, reads, read_time_ms) "
+                + "SELECT 999980000 + n, t, 1, 'srv1', 'walsender', 'wal', 'normal', n * 10, "
+                + $"GREATEST(extract(epoch FROM t - '{Ts(on)}'::timestamp) / 600, 0)::float8 * 20 "
+                + "FROM generate_series(0, 330) AS n CROSS JOIN LATERAL (SELECT '2026-03-18 02:00:00'::timestamp + n * interval '10 minutes' AS t) AS s", ct);
+            await ExecAsync(connection, "TRUNCATE collect.pg_io_stats_hourly, collect.pg_io_stats_hourly_state", ct);
+            await PgIoStatsHourlyBuilder.RunTickAsync(dataSource, Now, NullLogger.Instance, ct);
+
+            var start = Now.AddHours(-48);
+            var parts = Assert.Single(await RowsAsync(connection, Fix(PgIoStatsHourly.GuardSql), 1, Unspec(start), Unspec(Now))).Split('|');
+            var raw = await RowsAsync(connection, DarlingPgIoReader.PgIoSql, 1, Unspec(start), Unspec(Now), 1000);
+            var stitched = await RowsAsync(connection, Fix(PgIoStatsHourly.StitchedReadSql), 1, Unspec(start), Unspec(Now), 1000,
+                DateTime.Parse(parts[0], CultureInfo.InvariantCulture), DateTime.Parse(parts[1], CultureInfo.InvariantCulture));
+            string[] Wal(List<string> rows) => Assert.Single(rows, r => r.StartsWith("walsender|", StringComparison.Ordinal)).Split('|');
+            var (rawWal, stitchedWal) = (Wal(raw), Wal(stitched));
+            var (reads, timeMs, timed) = (long.Parse(rawWal[3], CultureInfo.InvariantCulture), double.Parse(rawWal[4], CultureInfo.InvariantCulture), long.Parse(rawWal[^1], CultureInfo.InvariantCulture));
+
+            Assert.Equal(2.0, timeMs / timed, 6);
+            Assert.True(timed < reads);
+            Assert.Equal(rawWal[..^1], stitchedWal[..^1]);
+            var rolledTimed = long.Parse(stitchedWal[^1], CultureInfo.InvariantCulture);
+            Assert.InRange(rolledTimed - timed, minutesPastTheHour == 0 ? 0 : 1, minutesPastTheHour == 0 ? 0 : 59);
+
+            var row = Assert.Single((await DarlingPgIoReader.GetPgIoPageAsync(dataSource, 1, start, Now, 1000, ct)).Rows, r => r.BackendType == "walsender");
+            Assert.Equal(timeMs / rolledTimed, DarlingPgIoReader.PgIoTimes.Of([row], true, null).AvgReadMs(row)!.Value, 6);
+        });
+    }
+
+    /// <summary>#14103: two series that fail over to a node with higher counters and an older reset stamp, one inside an hour (18:30) and one on
+    /// the hour (19:00). Every counter goes 1000, 1100 on node 1 and 900000, 900050 on node 2, so 150 of each happened.</summary>
+    private static async Task SeedFailoversAsync(NpgsqlConnection connection, CancellationToken ct) =>
+        await ExecAsync(connection,
+            "INSERT INTO collect.pg_io_stats (collection_id, collection_time, server_id, server_name, backend_type, object_type, context, stats_reset, op_bytes, "
+            + "reads, read_time_ms, hits, extends, extend_time_ms, evictions, reuses, writes, write_time_ms, read_bytes, write_bytes, extend_bytes) "
+            + "SELECT 999970000 + row_number() OVER (), t, 1, 'srv1', 'walsender', 'relation', f.cx, "
+            + "CASE WHEN t < f.at THEN '2026-03-10'::timestamp ELSE '2026-03-01'::timestamp END, 8192, v, v, v, v, v, v, v, v, v, v, v, v "
+            + "FROM (VALUES ('inside', '2026-03-19 18:30:00'::timestamp), ('boundary', '2026-03-19 19:00:00'::timestamp)) AS f(cx, at) "
+            + "CROSS JOIN generate_series('2026-03-18 14:00:00'::timestamp, '2026-03-20 11:50:00'::timestamp, interval '10 minutes') AS t "
+            + "CROSS JOIN LATERAL (SELECT CASE WHEN t = '2026-03-18 14:00:00' THEN 1000 WHEN t < f.at THEN 1100 "
+            + "WHEN t < f.at + interval '30 minutes' THEN 900000 ELSE 900050 END AS v) AS c", ct);
+
+    /// <summary>The 12 counter sums and the timed reads of both failover series are 150.</summary>
+    private static void AssertFailoverSums(List<string> rows)
+    {
+        var series = rows.Where(r => r.StartsWith("walsender|", StringComparison.Ordinal)).Select(r => r.Split('|')).ToList();
+        Assert.Equal("boundary,inside", string.Join(',', series.Select(r => r[2]).Order(StringComparer.Ordinal)));
+        foreach (var r in series)
+        {
+            string[] sums = [.. r[3..12], .. r[15..18], r[^1]];
+            Assert.All(sums, v => Assert.Equal(150m, decimal.Parse(v, CultureInfo.InvariantCulture)));
+        }
+    }
+
+    [Fact]
+    public async Task AFailoverToANodeWithHigherCounters_CountsNothing_InTheRawRead()
+    {
+        await RunLiveAsync(async (scratch, connection, dataSource, ct) =>
+        {
+            await SeedFailoversAsync(connection, ct);
+            AssertFailoverSums(await RowsAsync(connection, DarlingPgIoReader.PgIoSql, 1, Unspec(Now.AddHours(-48)), Unspec(Now), 1000));
+        }, build: false);
+    }
+
+    /// <summary>With the end at 12:00 both failovers lie in summary hours. With the end at 19:40 the last summary hour is 18:00, so one failover is
+    /// the step from it to the raw rows, and the other lies in it with real reads in that step.</summary>
+    [Fact]
+    public async Task AFailoverToANodeWithHigherCounters_CountsNothing_InTheStitchedRead()
+    {
+        await RunLiveAsync(async (scratch, connection, dataSource, ct) =>
+        {
+            await SeedFailoversAsync(connection, ct);
+            Assert.Equal(0, (await PgIoStatsHourlyBuilder.RunTickAsync(dataSource, Now, NullLogger.Instance, ct)).Failed);
+
+            var start = Now.AddHours(-48);
+            foreach (var end in new[] { Now, new DateTime(2026, 3, 19, 19, 40, 0, DateTimeKind.Unspecified) })
+            {
+                var parts = Assert.Single(await RowsAsync(connection, Fix(PgIoStatsHourly.GuardSql), 1, Unspec(start), Unspec(end))).Split('|');
+                var stitched = await RowsAsync(connection, Fix(PgIoStatsHourly.StitchedReadSql), 1, Unspec(start), Unspec(end), 1000,
+                    DateTime.Parse(parts[0], CultureInfo.InvariantCulture), DateTime.Parse(parts[1], CultureInfo.InvariantCulture));
+                AssertFailoverSums(stitched);
+                var raw = await RowsAsync(connection, DarlingPgIoReader.PgIoSql, 1, Unspec(start), Unspec(end), 1000);
+                Assert.Equal(raw.Order(StringComparer.Ordinal), stitched.Order(StringComparer.Ordinal));
+            }
+        }, build: false);
     }
 
     [Fact]

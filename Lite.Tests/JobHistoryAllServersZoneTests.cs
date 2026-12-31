@@ -88,4 +88,18 @@ public sealed class JobHistoryAllServersZoneTests : IDisposable
         Assert.Same(TimeZoneInfo.Local, JobHistoryTab.JobHistoryZone(7, TimeDisplayMode.ServerTime, null, null));
         Assert.Same(TimeZoneInfo.Utc, JobHistoryTab.JobHistoryZone(7, TimeDisplayMode.UTC, null, null));
     }
+
+    /// <summary>#13646: All Servers with the runs of one server words its notes in that server's zone, as its rows are, and says so.</summary>
+    [Fact]
+    public void TheNotes_ReadInTheZoneOfTheRows()
+    {
+        var one = new[] { new JobHistoryRow { ServerId = 7 }, new JobHistoryRow { ServerId = 7 } };
+        var two = new[] { new JobHistoryRow { ServerId = 7 }, new JobHistoryRow { ServerId = 8 } };
+
+        Assert.Equal((Eastern.AsTimeZone(), "server"), JobHistoryTab.NoteZone(null, TimeDisplayMode.ServerTime, one, Clocks()));
+        Assert.Equal((Eastern.AsTimeZone(), (string?)null), JobHistoryTab.NoteZone(7, TimeDisplayMode.ServerTime, one, Clocks()));
+        Assert.Equal((TimeZoneInfo.Local, "local"), JobHistoryTab.NoteZone(null, TimeDisplayMode.ServerTime, two, Clocks()));
+        Assert.Equal((TimeZoneInfo.Local, "local"), JobHistoryTab.NoteZone(null, TimeDisplayMode.ServerTime, [], Clocks()));
+        Assert.Equal((TimeZoneInfo.Utc, "UTC"), JobHistoryTab.NoteZone(null, TimeDisplayMode.UTC, one, Clocks()));
+    }
 }

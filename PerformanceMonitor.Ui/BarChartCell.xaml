@@ -18,7 +18,12 @@
         <TextBlock Grid.Row="0"
                    Text="{Binding Text, ElementName=Root}"
                    HorizontalAlignment="Right"
-                   VerticalAlignment="Center"/>
+                   VerticalAlignment="Center">
+            <TextBlock.Style>
+                <!-- #13319: no color of its own, so the value takes the cell's, readable on a selected row. -->
+                <Style TargetType="TextBlock"/>
+            </TextBlock.Style>
+        </TextBlock>
 
         <Border Grid.Row="1"
                 Background="{Binding TrackBrush, ElementName=Root}"

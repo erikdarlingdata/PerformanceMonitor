@@ -71,7 +71,8 @@ public sealed class AlertActionFailureTests : IDisposable
 
     private sealed class RefusingStore : IMuteRuleStore
     {
-        public Task<IReadOnlyList<MuteRule>> LoadAllAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<MuteRule>>([]);
+        public List<MuteRule> Rules { get; } = [];
+        public Task<IReadOnlyList<MuteRule>> LoadAllAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<MuteRule>>(Rules);
         public Task InsertAsync(MuteRule rule) => throw new InvalidOperationException("driver boom insert");
         public Task UpdateAsync(MuteRule rule) => Task.CompletedTask;
         public Task SetEnabledAsync(string ruleId, bool enabled) => throw new InvalidOperationException("driver boom enable");
@@ -258,28 +259,29 @@ public sealed class AlertActionFailureTests : IDisposable
     }
 
     [Fact]
-    public void ARefusedRuleToggle_PutsTheRuleAndTheBoxBack_AndSaysSo()
+    public void ARefusedPause_LeavesTheRuleOn_AndSaysSo()
     {
         var shown = new List<string>();
         var previous = PendingRestoreNotice.Show;
         PendingRestoreNotice.Show = (_, message, _) => shown.Add(message);
         try
         {
-            var (ruleEnabled, boxChecked) = StaTestThread.Run(() => PerformanceMonitorLite.Tests.DialogWalkTestHost.WithTheme(() =>
+            var (ruleEnabled, verb) = StaTestThread.Run(() => PerformanceMonitorLite.Tests.DialogWalkTestHost.WithTheme(() =>
             {
-                var window = new PerformanceMonitorLite.Windows.ManageMuteRulesWindow(
-                    new MuteRuleService(new RefusingStore(), new AppLoggerAdapter<MuteRuleService>()));
-                /* The two-way binding has already flipped the rule and the box when the click handler runs. */
-                var rule = new MuteRule { Enabled = false };
-                var box = new System.Windows.Controls.CheckBox { DataContext = rule, IsChecked = false };
-                window.GetType().GetMethod("EnabledCheckBox_Click", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
-                    .Invoke(window, [box, new System.Windows.RoutedEventArgs()]);
+                var rule = new MuteRule { Id = "r1", Enabled = true, CreatedAtUtc = DateTime.UtcNow, MetricName = "CPU" };
+                var service = new MuteRuleService(new RefusingStore { Rules = { rule } }, new AppLoggerAdapter<MuteRuleService>());
+                service.LoadAsync().GetAwaiter().GetResult();
+                var window = new PerformanceMonitorLite.Windows.ManageMuteRulesWindow(service);
+                ((System.Windows.Controls.DataGrid)window.FindName("RulesGrid")).SelectedIndex = 0;
+                var button = (System.Windows.Controls.Button)window.FindName("ToggleButton");
+                button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                var shownVerb = (string)button.Content;
                 window.Close();
-                return (rule.Enabled, box.IsChecked);
+                return (rule.Enabled, shownVerb);
             }));
 
             Assert.True(ruleEnabled);
-            Assert.True(boxChecked);
+            Assert.Equal("Pa_use", verb);
             Assert.Contains("couldn't be saved", Assert.Single(shown));
         }
         finally

@@ -97,7 +97,8 @@ public static class DarlingServerConnector
        depend on it (#1535). sqlserver_start_time - the one column that needs the DMV - is not read
        here (the service never surfaces a start time), so unlike Lite/Dashboard no best-effort
        start-time read is needed. Columns: 0 sql_version, 1 major_version, 2 utc_offset,
-       3 engine_edition, 4 is_aws_rds, 5 has_msdb_access, 6 connected_database (#2228), 7 server_name (#6285), 8 edition_name (#6893).
+       3 engine_edition, 4 is_aws_rds, 5 has_msdb_access, 6 connected_database (#2228), 7 server_name (#6285), 8 edition_name (#6893),
+       9 is_cloud_sql (#13192).
 
        #2228 — connected_database is DB_NAME(): the database this connection ACTUALLY reached, which is not
        necessarily the one the registration names. An Initial Catalog that is absent, misspelled or overridden
@@ -121,7 +122,9 @@ SELECT /* PerformanceMonitorLite */
     /* #6285: the machine and instance the server calls itself, appended like the column above. */
     CONVERT(nvarchar(128), SERVERPROPERTY('ServerName')) AS server_name,
     /* #6893: Web and Standard share EngineEdition 2, so RDS Web and Express is told apart by the edition name. */
-    CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) AS edition_name";
+    CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) AS edition_name,
+    /* #13192: Google Cloud SQL for SQL Server. */
+    CASE WHEN DB_ID('" + PerformanceMonitor.Common.VendorControlledDatabase.CloudSqlAdmin + @"') IS NOT NULL THEN 1 ELSE 0 END AS is_cloud_sql";
 
     /// <summary>
     /// The message to raise when a registration is connected to a database it does not name, or null (#2228). Silent unless
@@ -429,6 +432,34 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
     }
 
     /// <summary>
+    /// #13195: whether the server defines the setting that only Google Cloud SQL, or only Google AlloyDB, defines. <c>version()</c>
+    /// names neither. An unknown name answers NULL, as in <see cref="PostgresAzureProbeQueryText"/>.
+    /// </summary>
+    internal const string PostgresGoogleProbeQueryText =
+        "SELECT pg_catalog.current_setting('cloudsql.supported_extensions', true) IS NOT NULL, "
+        + "pg_catalog.current_setting('alloydb.supported_extensions', true) IS NOT NULL";
+
+    /// <summary>
+    /// Runs <see cref="PostgresGoogleProbeQueryText"/>. Fails closed to neither on any error but cancellation, as
+    /// <see cref="ProbeAzurePostgresAsync"/> does.
+    /// </summary>
+    internal static async Task<(bool IsCloudSqlPostgres, bool IsAlloyDb)> ProbeGooglePostgresAsync(
+        NpgsqlConnection connection, CancellationToken cancellationToken, ILogger? logger = null)
+    {
+        try
+        {
+            using var command = new NpgsqlCommand(PerformanceMonitor.Collectors.PgOwnStatement.Mark(PostgresGoogleProbeQueryText), connection) { CommandTimeout = 15 };
+            using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            return await reader.ReadAsync(cancellationToken) ? (reader.GetBoolean(0), reader.GetBoolean(1)) : (false, false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogDebug(ex, "Google PostgreSQL probe did not succeed; treating the target as neither Cloud SQL nor AlloyDB (#13195)");
+            return (false, false);
+        }
+    }
+
+    /// <summary>
     /// #6143: the quoted schema to call an Aurora built-in by, from <see cref="DarlingCollectorRunner.PgExtensionSchemasSql"/> and
     /// <see cref="CollectorContext.ChoosePgFunctionSchemas"/>: pg_catalog, or for the function the pg_stat_statements extension ships
     /// and only as a member of it, the extension's schema. Never any other schema.
@@ -463,20 +494,22 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
     }
 
     /// <summary>
-    /// Whether the <c>pg_wait_sampling</c> extension is created in the database this connection landed in (#3604). It picks
+    /// Whether <c>pg_wait_sampling</c> is created in the database this connection landed in and its library is loaded at server
+    /// start (#3604, #13230): <c>pg_settings</c> lists <c>profile_period</c> only then, and without it the profile raises. It picks
     /// <c>PgWaitSamplingCollector</c>'s arm on a stock target: the extension's own profile, else the service-side
     /// <c>pg_stat_activity</c> sampler. <c>pg_extension</c> is per database, and the collector reads the profile from exactly this
     /// one (<c>pg_available_extensions</c> would only say "installable").
     /// </summary>
     public const string PostgresWaitSamplingProbeQueryText =
-        @"SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_wait_sampling')";
+        @"SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'pg_wait_sampling')
+   AND EXISTS (SELECT 1 FROM pg_catalog.pg_settings WHERE name = 'pg_wait_sampling.profile_period')";
 
     /// <summary>
     /// Runs <see cref="PostgresWaitSamplingProbeQueryText"/>. Fails closed to false on any error but cancellation, as
-    /// <see cref="ProbeAuroraAsync"/> does. False routes to the sampler arm, which reads only <c>pg_stat_activity</c>: a coarser wait
-    /// history, not none.
+    /// <see cref="ProbeAuroraAsync"/> does. False (not created, or created and not loaded) routes to the sampler arm, which reads only
+    /// <c>pg_stat_activity</c>: a coarser wait history, not none.
     /// </summary>
-    private static async Task<bool> ProbeWaitSamplingExtensionAsync(
+    internal static async Task<bool> ProbeWaitSamplingExtensionAsync(
         NpgsqlConnection connection, CancellationToken cancellationToken, ILogger? logger = null)
     {
         try
@@ -487,7 +520,7 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger?.LogDebug(ex, "pg_wait_sampling extension probe did not succeed; treating the extension as absent (#3604)");
+            logger?.LogDebug(ex, "pg_wait_sampling extension probe did not succeed; using the service sampler (#3604)");
             return false;
         }
     }
@@ -511,7 +544,7 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
         int majorVersion = 0, engineEdition = 0;
-        bool isAwsRds = false, hasMsdbAccess = true;
+        bool isAwsRds = false, isCloudSql = false, hasMsdbAccess = true;
         string? connectedDatabase = null, machineIdentity = null, editionName = null;
         if (await reader.ReadAsync(cancellationToken))
         {
@@ -526,6 +559,7 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
                machine of its own to name, so it reports none. */
             machineIdentity = reader.IsDBNull(7) || engineEdition == 5 ? null : reader.GetString(7);
             editionName = reader.IsDBNull(8) ? null : reader.GetString(8);   /* #6893 */
+            isCloudSql = !reader.IsDBNull(9) && reader.GetInt32(9) == 1;
         }
 
         /* #6893: Amazon RDS refuses every Extended Events session create on the Web and Express editions. */
@@ -542,6 +576,9 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
                 IsAzureManagedInstance = engineEdition == 8,
                 IsAwsRds = isAwsRds,
                 IsAwsRdsWebOrExpress = isAwsRdsWebOrExpress,
+                IsCloudSql = isCloudSql,
+                AzureResourceId = AzureResourceSettings.Normalize(config.AzureResourceId),
+                GoogleResourceName = GoogleResourceSettings.Normalize(config.GoogleResourceName),
                 SqlMajorVersion = majorVersion,
                 /* Already probed above via HAS_DBACCESS(N'msdb'); wiring it into the gate is the fix —
                    before this it rode only on ServerRuntime and never reached the collectors' AppliesTo,
@@ -643,6 +680,9 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
 
         var isAurora = await ProbeAuroraAsync(connection, cancellationToken, logger);
         var isAzurePostgres = await ProbeAzurePostgresAsync(connection, cancellationToken, logger);
+        var (isCloudSqlPostgres, isAlloyDb) = isAurora || isAzurePostgres
+            ? (false, false)
+            : await ProbeGooglePostgresAsync(connection, cancellationToken, logger);
 
         /* #6339: which cluster this is, for the add and edit tools' same-machine check. After the facts the collectors depend on,
            and on its own statement, so a role that may not read it costs nothing but the identity. */
@@ -654,9 +694,9 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
         var hasWaitSampling = await ProbeWaitSamplingExtensionAsync(connection, cancellationToken, logger);
 
         logger?.LogInformation(
-            "Connected to PostgreSQL target '{Server}': major {Major} (server_version_num {Num}), {Role}, Aurora: {Aurora}, Azure: {Azure}, pg_wait_sampling: {WaitSampling}, pg_stat_statements: {StatementsExtension} — {VersionText}",
-            config.DisplayName, majorVersion, versionNum, isInRecovery ? "reader (in recovery)" : "writer", isAurora, isAzurePostgres,
-            hasWaitSampling ? "present (extension_sampled tier)" : isAurora ? "n/a (engine_cumulative tier, service_sampled by statement)" : "absent (service_sampled tier)",
+            "Connected to PostgreSQL target '{Server}': major {Major} (server_version_num {Num}), {Role}, Aurora: {Aurora}, Azure: {Azure}, Cloud SQL: {CloudSql}, AlloyDB: {AlloyDb}, pg_wait_sampling: {WaitSampling}, pg_stat_statements: {StatementsExtension} — {VersionText}",
+            config.DisplayName, majorVersion, versionNum, isInRecovery ? "reader (in recovery)" : "writer", isAurora, isAzurePostgres, isCloudSqlPostgres, isAlloyDb,
+            hasWaitSampling ? "present (extension_sampled tier)" : isAurora ? "n/a (engine_cumulative tier, service_sampled by statement)" : "absent or not loaded (service_sampled tier)",
             statementsExtension.ExtensionVersion is { } extversion
                 ? "extension " + extversion
                 : "no pg_extension row in this database",
@@ -677,8 +717,13 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
                 PostgresVersionNum = versionNum,
                 IsAurora = isAurora,
                 IsAzurePostgres = isAzurePostgres,
+                IsCloudSqlPostgres = isCloudSqlPostgres,
+                IsAlloyDb = isAlloyDb,
                 /* V390 (#12299): the stored resource id, which turns the Azure Monitor read on for this server. */
                 AzureResourceId = AzureResourceSettings.Normalize(config.AzureResourceId),
+                GoogleResourceName = GoogleResourceSettings.Normalize(config.GoogleResourceName),
+                PgBouncerAddresses = Targets.PgBouncerSettings.Normalize(config.PgBouncer),
+                PatroniUrls = PatroniUrlsSetting.Normalize(config.PatroniUrls),
                 /* #2633: derived from the ENDPOINT, because nothing else here can see it. IsAwsRds is
                    probed with a T-SQL detection query on the SQL Server path, so before this it was
                    silently false for every PostgreSQL target — which made the second half of
@@ -802,7 +847,7 @@ FROM pg_catalog.pg_control_system() AS s";
             var checksTheWrongPrincipal = runsAsConsoleUser && !config.UsesSqlAuth && !config.UsesEntra;
             var missingGrants = isPostgres || checksTheWrongPrincipal
                 ? null
-                : await ProbeMissingGrantsAsync(runtime.ConnectionString, runtime.Target.IsAzureSqlDb, logger, cancellationToken, isAwsRds: runtime.Target.IsAwsRds, columnStatsDatabases: columnStatsDatabases);
+                : await ProbeMissingGrantsAsync(runtime.ConnectionString, runtime.Target.IsAzureSqlDb, logger, cancellationToken, isAwsRds: runtime.Target.IsAwsRds, columnStatsDatabases: columnStatsDatabases, isCloudSql: runtime.Target.IsCloudSql);
 
             return new ConnectionProbeResult(
                 Success: true,
@@ -824,13 +869,18 @@ FROM pg_catalog.pg_control_system() AS s";
                 PostgresVersionNum: runtime.Target.PostgresVersionNum,
                 IsAurora: runtime.Target.IsAurora,
                 IsAzurePostgres: runtime.Target.IsAzurePostgres,
+                IsCloudSqlPostgres: runtime.Target.IsCloudSqlPostgres,
+                IsAlloyDb: runtime.Target.IsAlloyDb,
                 IsInRecovery: runtime.Target.IsInRecovery,
                 HasPgWaitSamplingExtension: runtime.Target.HasPgWaitSamplingExtension,
                 QueryStoreReplica: replicaHost,
                 QueryStoreReplicaError: replicaError,
                 QueryStoreReplicaErrorKind: replicaErrorKind,
                 QueryStoreReplicaIgnoredOnAzureSqlDb: replicaIgnored,
-                MissingGrantsNote: missingGrants);
+                MissingGrantsNote: missingGrants,
+                GateTarget: runtime.Target,
+                IsCloudSql: runtime.Target.IsCloudSql,
+                IsHorizonDb: runtime.Target.IsAzurePostgres && AzureResourceSettings.IsHorizonDbHost(config.Host));
         }
         catch (OperationCanceledException)
         {
@@ -907,7 +957,8 @@ FROM pg_catalog.pg_control_system() AS s";
     /// #6472: checks the required base grants of <see cref="PerformanceMonitor.Darling.Storage.MonitoringGrantScript"/> on the
     /// tested login. Returns the sentence naming each missing grant and its statement, or null. Never throws except for
     /// cancellation. An unreadable answer (NULL on an old version) says nothing.
-    /// <paramref name="createConnection"/> is a test seam. <paramref name="isAwsRds"/> leaves out grants RDS refuses (#6889).
+    /// <paramref name="createConnection"/> is a test seam. <paramref name="isAwsRds"/> leaves out grants RDS refuses (#6889),
+    /// <paramref name="isCloudSql"/> the ones Google Cloud SQL refuses (#13192).
     /// <paramref name="columnStatsDatabases"/> (#8798) are checked for database-level SELECT, only when column_stats is
     /// enabled. Null or empty checks nothing, since an empty scope means "every database".
     /// </summary>
@@ -915,14 +966,21 @@ FROM pg_catalog.pg_control_system() AS s";
         string connectionString, bool isAzureSqlDatabase, ILogger? logger, CancellationToken cancellationToken,
         Func<string, System.Data.Common.DbConnection>? createConnection = null,
         bool isAwsRds = false,
-        IReadOnlyList<string>? columnStatsDatabases = null)
+        IReadOnlyList<string>? columnStatsDatabases = null,
+        bool isCloudSql = false)
     {
-        /* #6889: Amazon RDS refuses CONNECT ANY DATABASE to its master user, so asking for it there names a statement that cannot succeed. */
+        /* #6889, #13192: Amazon RDS and Cloud SQL refuse CONNECT ANY DATABASE, so asking for it there names a statement that cannot succeed. */
+        var platform = isCloudSql ? PerformanceMonitor.Darling.Storage.GrantPlatform.CloudSql
+            : isAwsRds ? PerformanceMonitor.Darling.Storage.GrantPlatform.AwsRds
+            : PerformanceMonitor.Darling.Storage.GrantPlatform.SqlServer;
         var entries = isAzureSqlDatabase
             ? PerformanceMonitor.Darling.Storage.MonitoringGrantScript.RequiredAzureGrants
-            : isAwsRds
-                ? PerformanceMonitor.Darling.Storage.MonitoringGrantScript.RequiredRdsServerGrants
-                : PerformanceMonitor.Darling.Storage.MonitoringGrantScript.RequiredServerGrants;
+            : platform switch
+            {
+                PerformanceMonitor.Darling.Storage.GrantPlatform.CloudSql => PerformanceMonitor.Darling.Storage.MonitoringGrantScript.RequiredCloudSqlServerGrants,
+                PerformanceMonitor.Darling.Storage.GrantPlatform.AwsRds => PerformanceMonitor.Darling.Storage.MonitoringGrantScript.RequiredRdsServerGrants,
+                _ => PerformanceMonitor.Darling.Storage.MonitoringGrantScript.RequiredServerGrants,
+            };
         try
         {
             await using var connection = createConnection is null ? new SqlConnection(connectionString) : createConnection(connectionString);
@@ -947,16 +1005,20 @@ FROM pg_catalog.pg_control_system() AS s";
                 }
 
                 who = reader.IsDBNull(entries.Count) ? PerformanceMonitor.Darling.Storage.MonitoringGrantScript.PlaceholderLogin : reader.GetString(entries.Count);
-                missingText = PerformanceMonitor.Darling.Storage.MonitoringGrantScript.DescribeMissingGrants(PerformanceMonitor.Darling.Storage.MonitoringGrantScript.MissingGrants(entries, held, who));
+                /* The column after the login name: the database checked for Azure SQL Database (#13060), else a count (#6889). */
+                var hasLast = reader.FieldCount > entries.Count + 1 && !reader.IsDBNull(entries.Count + 1);
+                missingText = PerformanceMonitor.Darling.Storage.MonitoringGrantScript.DescribeMissingGrants(
+                    PerformanceMonitor.Darling.Storage.MonitoringGrantScript.MissingGrants(entries, held, who, platform),
+                    isAzureSqlDatabase && hasLast ? reader.GetString(entries.Count + 1) : null);
 
-                /* #6889: the count of online user databases the login cannot enter rides after the login name (server scope only). */
+                /* #6889: the online user databases the login cannot enter (server scope only). */
                 long noUserDatabases = 0;
-                if (reader.FieldCount > entries.Count + 1 && !reader.IsDBNull(entries.Count + 1))
+                if (!isAzureSqlDatabase && hasLast)
                 {
                     noUserDatabases = Convert.ToInt64(reader.GetValue(entries.Count + 1), System.Globalization.CultureInfo.InvariantCulture);
                 }
 
-                noUserText = PerformanceMonitor.Darling.Storage.MonitoringGrantScript.DescribeNoUserDatabases(noUserDatabases, who, isAwsRds);
+                noUserText = PerformanceMonitor.Darling.Storage.MonitoringGrantScript.DescribeNoUserDatabases(noUserDatabases, who, platform);
             }
 
             var columnStatsText = columnStatsDatabases is { Count: > 0 } && !isAzureSqlDatabase
@@ -1173,13 +1235,13 @@ FROM pg_catalog.pg_control_system() AS s";
     /// (<see cref="DescribeEditionForProbe"/>). A PostgreSQL target gives its major version and
     /// <see cref="MonitoredEngineKind.DescribeEngineKind"/>'s words.
     /// </summary>
-    public static string DescribeConnectedFacts(CollectorTargetInfo target, int engineEdition, string? editionName)
+    public static string DescribeConnectedFacts(CollectorTargetInfo target, int engineEdition, string? editionName, bool isHorizonDb = false)
     {
         ArgumentNullException.ThrowIfNull(target);
 
         if (target.Engine == CollectorTargetEngine.PostgreSql)
         {
-            return $"major {target.PostgresMajorVersion}, engine {MonitoredEngineKind.DescribeEngineKind(MonitoredEngineKind.For(target))}";
+            return $"major {target.PostgresMajorVersion}, engine {MonitoredEngineKind.DescribeEngineKind(MonitoredEngineKind.For(target), isHorizonDb)}";
         }
 
         var engineType = target.IsAzureSqlDb ? "AzureSqlDb" : target.IsAzureManagedInstance ? "ManagedInstance" : "Box";
@@ -1244,24 +1306,37 @@ public sealed record ConnectionProbeResult(
     string? ErrorKind = null,
     string? QueryStoreReplicaErrorKind = null,
     /* #12297: Azure Database for PostgreSQL, probed at connect, so test_connect and the registry stamp the same engine kind. Trailing and defaulted, like the fields above. */
-    bool IsAzurePostgres = false)
+    bool IsAzurePostgres = false,
+    /* #13195: Google Cloud SQL and AlloyDB for PostgreSQL, for the same reason. */
+    bool IsCloudSqlPostgres = false,
+    bool IsAlloyDb = false,
+    /* The target the connect built. It holds the settings some collectors need besides the engine (an Azure resource id, PgBouncer and Patroni
+       addresses, an RDS endpoint). Null for a failure and for a result built without one. Never write it to an answer: it names addresses. */
+    CollectorTargetInfo? GateTarget = null,
+    /* #13192: Google Cloud SQL for SQL Server, probed at connect. */
+    bool IsCloudSql = false,
+    /* #13196: an Azure PostgreSQL target whose host is an Azure HorizonDB cluster. */
+    bool IsHorizonDb = false)
 {
     /// <summary>
-    /// Rebuilds the gate's view of this target from the fields <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>
-    /// reads, so a count derived from it is exact.
+    /// The gate's view of this target, so a count derived from <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>
+    /// is exact. A result with no <see cref="GateTarget"/> is rebuilt from its own fields.
     /// </summary>
-    public CollectorTargetInfo ToTargetInfo() => new()
+    public CollectorTargetInfo ToTargetInfo() => GateTarget ?? new()
     {
         Engine = Engine,
         IsAzureSqlDb = IsAzureSqlDb,
         IsAzureManagedInstance = IsAzureManagedInstance,
         IsAwsRds = IsAwsRds,
+        IsCloudSql = IsCloudSql,
         SqlMajorVersion = MajorVersion,
         HasMsdbAccess = HasMsdbAccess,
         PostgresMajorVersion = PostgresMajorVersion,
         PostgresVersionNum = PostgresVersionNum,
         IsAurora = IsAurora,
         IsAzurePostgres = IsAzurePostgres,
+        IsCloudSqlPostgres = IsCloudSqlPostgres,
+        IsAlloyDb = IsAlloyDb,
         IsInRecovery = IsInRecovery,
         HasPgWaitSamplingExtension = HasPgWaitSamplingExtension,
     };

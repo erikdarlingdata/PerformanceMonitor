@@ -49,6 +49,9 @@ internal static class PerfmonRegroupLiveSupport
         return connectionString!;
     }
 
+    /// <summary>The store of <see cref="BuildOldStoreAsync"/>, built once and cloned per test.</summary>
+    internal static readonly PreparedStore OldStore = new(parent: null, BuildOldStoreAsync);
+
     /// <summary>
     /// perfmon_stats as every build before #5574 left it: a hypertable compressed by <c>server_id</c> alone, five daily
     /// chunks inside the reach (yesterday back to five days ago) and one 45 days back, all compressed. Skips on a TimescaleDB
@@ -58,7 +61,7 @@ internal static class PerfmonRegroupLiveSupport
     {
         await PgMigrations.MigrateAsync(connection, ct);
         Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(connectionString, ct), "TimescaleDB is not available on this cluster.");
-        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         Assert.SkipUnless(
             await ScalarAsync<bool>(connection, "SELECT to_regclass('timescaledb_information.chunk_compression_settings') IS NOT NULL", ct),
             "this TimescaleDB has no timescaledb_information.chunk_compression_settings (before 2.14.1).");

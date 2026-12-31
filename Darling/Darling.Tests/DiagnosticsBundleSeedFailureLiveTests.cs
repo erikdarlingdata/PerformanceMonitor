@@ -79,6 +79,8 @@ public sealed class DiagnosticsBundleSeedFailureLiveTests
         { "pg_database", "databases" },
         { "collect.database_states", "inventory" },
         { "collect.pg_database_stats", "pgInventory" },
+        { "collect.pg_instance_cluster", "cloudInstances" },
+        { "collect.instance_cloud_state", "cloudState" },
     };
 
     [Theory]
@@ -109,6 +111,8 @@ public sealed class DiagnosticsBundleSeedFailureLiveTests
                 "roles" => new DiagnosticsBundleRunner.NameSourceSql(Roles: broken),
                 "databases" => new DiagnosticsBundleRunner.NameSourceSql(Databases: broken),
                 "inventory" => new DiagnosticsBundleRunner.NameSourceSql(Inventory: broken),
+                "cloudInstances" => new DiagnosticsBundleRunner.NameSourceSql(CloudInstances: "SELECT 1 / 0"),
+                "cloudState" => new DiagnosticsBundleRunner.NameSourceSql(CloudState: "SELECT 1 / 0"),
                 _ => new DiagnosticsBundleRunner.NameSourceSql(PgInventory: broken),
             };
 
@@ -194,6 +198,44 @@ public sealed class DiagnosticsBundleSeedFailureLiveTests
             Assert.DoesNotContain(StoredExternalId, text, StringComparison.Ordinal);
             Assert.DoesNotContain("123456789012", text, StringComparison.Ordinal);
             Assert.DoesNotContain("darling-monitor", text, StringComparison.Ordinal);
+            ok = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, ok, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
+    /* A cluster's members and an Azure SQL server's databases come from the provider's answer, not from a setting. */
+    [Fact]
+    public async Task TheMembersACloudProviderListed_AreAliased()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the live seed-failure test.");
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        var ok = false;
+        try
+        {
+            await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+            {
+                await connection.OpenAsync(ct);
+                await PgMigrations.MigrateAsync(connection, ct);
+                foreach (var (table, item) in new[] { ("pg_instance_cluster", "ledger-writer-2"), ("instance_cloud_state", "ledger-archive") })
+                {
+                    await ExecAsync(connection,
+                        $"INSERT INTO collect.{table} (collection_id, collection_time, server_id, server_name, row_kind, item_id) "
+                        + $"VALUES (1, now() AT TIME ZONE 'UTC', 9103, 'cloud-owner', 'member', '{item}')", ct);
+                }
+            }
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var aliaser = new BundleAliaser();
+            var result = await DiagnosticsBundleRunner.SeedFromStoreAsync(aliaser, source, ct);
+            Assert.Null(result.FailedNameSource);
+
+            var text = aliaser.Alias("RDS/Aurora instance 'ledger-writer-2' was not found, and ledger-archive could not be read.");
+            Assert.DoesNotContain("ledger-", text, StringComparison.Ordinal);
             ok = true;
         }
         finally

@@ -40,7 +40,7 @@ public partial class QueryStatsHistoryWindow : Window
     private readonly DataGridFilterManager<ViewerQueryStatsHistoryRow> _filterManager;
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
-    private System.Threading.CancellationTokenSource? _actualPlanCts;
+    private BackgroundCancelSource? _actualPlanCts;
 
     public QueryStatsHistoryWindow(
         ViewerDataService dataService, int serverId, string serverName, string databaseName, string queryHash,
@@ -84,14 +84,14 @@ public partial class QueryStatsHistoryWindow : Window
                 var totalCpu = _historyData.Sum(r => r.DeltaCpuMs);
                 var first = ViewerTimeHelper.FormatForDisplay(_historyData.First().CollectionTime, "MM/dd HH:mm");
                 var last = ViewerTimeHelper.FormatForDisplay(_historyData.Last().CollectionTime, "MM/dd HH:mm");
-                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)} | " +
-                                   $"Total Executions: {totalExec:N0} | Total CPU: {totalCpu:N1} ms";
+                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)}, " +
+                                   $"Total Executions: {totalExec:N0}, Total CPU: {totalCpu:N1} ms";
             }
             else
             {
                 /* #13021: a range the collector did not watch says so. */
-                SummaryText.Text = await _dataService.EmptyRangeClaimAsync(_serverId, "query_stats", _startUtc, _endUtc, readRaw: true)
-                    ?? "No history data found for this query in the selected time range.";
+                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await _dataService.EmptyRangeClaimAsync(_serverId, "query_stats", _startUtc, _endUtc, readRaw: true)
+                    ?? "No history data found for this query in this window.");
             }
 
             UpdateChart();
@@ -179,25 +179,38 @@ public partial class QueryStatsHistoryWindow : Window
 
     // ── Stored plan surface (viewer has no live server — Lite's live fetch becomes a stored read) ──
 
+    /// <summary>#13865: a zero or missing hash is shared by several statements, so a plan stored under it can be another statement's.</summary>
+    private Task<StoredPlanRead?> ReadStoredPlanAsync(ViewerQueryStatsHistoryRow? row) =>
+        QueryHashIdentity.IsUnknown(_queryHash)
+            ? Task.FromResult<StoredPlanRead?>(null)
+            : _dataService.GetQueryStatsPlanAsync(_serverId, _databaseName, _queryHash, row?.QueryPlanHash, row?.PlanHandle);
+
+    private string NoPlanText => QueryHashIdentity.IsUnknown(_queryHash)
+        ? QueryHashIdentity.SharedNoPlanText
+        : "No plan stored for this query.";
+
     private async void DownloadPlan_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button btn) return;
         if (string.IsNullOrEmpty(_queryHash)) return;
 
         /* #7175: the clicked row's own plan, not the newest plan for the query hash. */
-        var requestedHash = HistoryRowPlanTarget.Resolve<ViewerQueryStatsHistoryRow>(sender, HistoryDataGrid)?.QueryPlanHash;
+        var row = HistoryRowPlanTarget.Resolve<ViewerQueryStatsHistoryRow>(sender, HistoryDataGrid);
 
         btn.IsEnabled = false;
         btn.Content = "...";
         try
         {
-            var read = await _dataService.GetQueryStatsPlanAsync(_serverId, _databaseName, _queryHash, requestedHash);
+            var read = await ReadStoredPlanAsync(row);
+            /* A closed window shows no dialog (#13503, #13834). */
+            if (this.IsGone()) return;
+
             var plan = read?.PlanXml;
             /* The file is named for the plan inside it, which on a fallback is not the clicked row's plan. */
             var planHash = read?.PlanId;
             if (string.IsNullOrEmpty(plan))
             {
-                MessageBox.Show(this, "No query plan was captured in the collected data for this query hash.",
+                MessageBox.Show(this, NoPlanText,
                     "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
@@ -207,7 +220,7 @@ public partial class QueryStatsHistoryWindow : Window
 
             if (read!.IsFallback)
             {
-                MessageBox.Show(this, StoredPlanNotice.Text, "Showing The Newest Plan", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(this, StoredPlanNotice.Text, "Showing Another Plan", MessageBoxButton.OK, MessageBoxImage.Information);
             }
 
             var saveName = string.IsNullOrEmpty(planHash) ? $"query_plan_{_queryHash}" : $"query_plan_{_queryHash}_{planHash}";
@@ -216,6 +229,8 @@ public partial class QueryStatsHistoryWindow : Window
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show(this, $"Could not read the plan for this query from the store: {ex.Message}. If this repeats, check the Viewer log (sidebar: View Log).", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -231,27 +246,34 @@ public partial class QueryStatsHistoryWindow : Window
     private async void ViewPlan_Click(object sender, RoutedEventArgs e)
     {
         string? planXml;
-        var requestedHash = HistoryRowPlanTarget.Resolve<ViewerQueryStatsHistoryRow>(sender, HistoryDataGrid)?.QueryPlanHash;
+        var row = HistoryRowPlanTarget.Resolve<ViewerQueryStatsHistoryRow>(sender, HistoryDataGrid);
         StoredPlanRead? read;
         try
         {
-            read = await _dataService.GetQueryStatsPlanAsync(_serverId, _databaseName, _queryHash, requestedHash);
+            read = await ReadStoredPlanAsync(row);
             planXml = read?.PlanXml;
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show(this, $"Could not read the plan for this query from the store: {ex.Message}. If this repeats, check the Viewer log (sidebar: View Log).", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        if (this.IsGone())
+        {
             return;
         }
 
         if (string.IsNullOrEmpty(planXml))
         {
             InAppMessage.Show(this, "No Plan Available",
-                "No query plan was captured in the collected data for this query hash.");
+                NoPlanText);
             return;
         }
 
-        /* #7175: name the plan that was read. On a fallback, say the clicked row's plan was not stored. */
+        /* #7175: name the plan that was read. On a fallback, say the clicked row's plan is not stored. */
         var planHash = read!.PlanId;
         var label = string.IsNullOrEmpty(planHash) ? $"Est Plan - {_queryHash}" : $"Est Plan - {_queryHash} ({planHash})";
         if (read.IsFallback) label += " - " + StoredPlanNotice.Text;
@@ -265,12 +287,18 @@ public partial class QueryStatsHistoryWindow : Window
         catch (Exception ex)
         {
             viewer.Cleanup();
+            if (this.IsGone()) return;
             MessageBox.Show(this, $"Failed to load the execution plan:\n\n{ex.Message}",
                 "Plan Load Error", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
-        var window = GraphViewerWindow.ShowGraph(this, viewer, label);
+        if (GraphViewerWindow.ShowGraph(this, viewer, label) is not { } window)
+        {
+            viewer.Cleanup();
+            return;
+        }
+
         window.Closed += (_, _) => viewer.Cleanup();
     }
 
@@ -292,7 +320,7 @@ public partial class QueryStatsHistoryWindow : Window
         var label = $"Actual Plan - {_queryHash}";
 
         _actualPlanCts?.Dispose();
-        _actualPlanCts = new System.Threading.CancellationTokenSource();
+        _actualPlanCts = new BackgroundCancelSource();
 
         var capture = await ViewerActualPlanFlow.RequestActualPlanAsync(
             this, _dataService, _serverId, _serverName, _databaseName,
@@ -335,6 +363,8 @@ public partial class QueryStatsHistoryWindow : Window
         }
         catch (ViewerReadOnlyException)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show(this, "This viewer is connected with a read-only store login, so it cannot ask the service to fetch a live plan. " +
                 ViewerReadOnlyException.HowToConnectAsAdmin,
                 "Read-Only", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -342,8 +372,15 @@ public partial class QueryStatsHistoryWindow : Window
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show(this, $"The service could not fetch the live plan for server {_serverName}: {ex.Message}", "Cached Plan Error",
                 MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        if (this.IsGone())
+        {
             return;
         }
 
@@ -364,12 +401,18 @@ public partial class QueryStatsHistoryWindow : Window
         catch (Exception ex)
         {
             viewer.Cleanup();
+            if (this.IsGone()) return;
             MessageBox.Show(this, $"Failed to load the execution plan:\n\n{ex.Message}",
                 "Plan Load Error", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
-        var window = GraphViewerWindow.ShowGraph(this, viewer, label);
+        if (GraphViewerWindow.ShowGraph(this, viewer, label) is not { } window)
+        {
+            viewer.Cleanup();
+            return;
+        }
+
         window.Closed += (_, _) => viewer.Cleanup();
     }
 

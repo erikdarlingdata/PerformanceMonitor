@@ -11,6 +11,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -153,6 +154,31 @@ public sealed class WaitPileupAlertReadTests : IClassFixture<SharedDuckDbFixture
         Assert.Equal(12, WaitPileupEvaluator.BuildDetail("PAGEIOLATCH_SH", requests, null)?.Requests);
     }
 
+    /// <summary>#13775: an older capture gives the card only the counted wait type and database pairs, ahead of the cap.</summary>
+    [Fact]
+    public async Task TheCaptureRead_TakesOnlyItsPairs_WhenAnotherDatabaseFillsTheCap()
+    {
+        var service = new LocalDataService(_duckDb);
+        var collected = DateTime.SpecifyKind(DateTime.UtcNow.AddSeconds(-30), DateTimeKind.Unspecified);
+        collected = new DateTime(collected.Ticks - collected.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Unspecified);
+        for (var s = 0; s < 5; s++)
+        {
+            await SnapshotAsync(ServerId, collected, 1000 + s, Clr, "Crm", "BillingService", 2_000_000L + s);
+            await SnapshotAsync(ServerId, collected, 200 + s, "PAGEIOLATCH_SH", "Billing", "BillingService", 1_000);
+        }
+
+        for (var s = 0; s < 3; s++)
+        {
+            await SnapshotAsync(ServerId, collected, 100 + s, Clr, "Billing", "BillingService", 60_000);
+        }
+
+        var requests = await service.GetWaitPileupCaptureRequestsAsync(
+            ServerId, collected, [new WaitPileupPair(Clr, "Billing"), new WaitPileupPair("PAGEIOLATCH_SH", "Crm")], maxRows: 4);
+
+        Assert.Equal(3, requests.Count);
+        Assert.All(requests, r => Assert.Equal((Clr, "Billing"), (r.WaitType, r.DatabaseName)));
+    }
+
     [Fact]
     public async Task TheCountsRead_TakesOnlyTheCollectionsTheWindowJudges()
     {
@@ -186,6 +212,89 @@ public sealed class WaitPileupAlertReadTests : IClassFixture<SharedDuckDbFixture
         var hour = await service.GetWaitPileupWindowAsync(ServerId, WaitPileupEvaluator.ReadLookbackMinutes, now, 60);
         Assert.Equal(60, hour.Counts.Select(c => c.CollectionTime).Distinct().Count());
         Assert.Equal(12, Assert.Single(WaitPileupEvaluator.Evaluate(WaitPileupEvaluator.Read(hour, Naive(now), 60, null), 10, 20)).FewestRequests);
+    }
+
+    /// <summary>#13698: the newest run and one before it did not read the busy database of an Azure SQL Database server. The read hands the
+    /// evaluator that record and the older capture it needs.</summary>
+    [Fact]
+    public async Task ARunThatDidNotReadTheBusyDatabase_KeepsItsPileup()
+    {
+        const int partialServer = 13698001;
+        var service = new LocalDataService(_duckDb);
+        var now = DateTime.UtcNow;
+        now = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+
+        for (var i = 5; i >= 0; i--)
+        {
+            var run = now.AddSeconds(-40).AddMinutes(-i);
+            /* Finer than the store keeps, as a collector's clock is. */
+            var collected = run.AddSeconds(1).AddTicks(7);
+            var missed = i is 0 or 2;
+            for (var s = 0; s < 12 && !missed; s++)
+            {
+                await SnapshotAsync(partialServer, collected, 100 + s, Clr, "Billing", "BillingService", 60_000);
+            }
+
+            SnapshotPassReach.Shared.PassEnded(partialServer, ["Billing", "Crm"], missed ? ["Crm"] : ["Billing", "Crm"], collected, storedRows: !missed);
+            await LogAsync(partialServer, "query_snapshots", run, "SUCCESS");
+        }
+
+        /* The window judges three runs, and two of them did not read Billing. */
+        var window = await service.GetWaitPileupWindowAsync(partialServer, WaitPileupEvaluator.ReadLookbackMinutes, now, 3);
+        var finding = Assert.Single(WaitPileupEvaluator.Evaluate(WaitPileupEvaluator.Read(window, Naive(now), 3, null), 10, 20));
+        Assert.Equal(12, finding.FewestRequests);
+    }
+
+    /// <summary>
+    /// #13779: the read behind an open alert gives a query its database's last capture however old, once a run missed that database, and the
+    /// server's newest capture when no run did. A capture from before the alert, an excluded database and a raised threshold give nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheLastCaptures_OfAnOpenAlert_ReachPastTheFreshnessLimit(bool runsMissBilling)
+    {
+        var serverId = runsMissBilling ? 13779001 : 13779002;
+        var now = DateTime.UtcNow;
+        now = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+        var service = new LocalDataService(_duckDb);
+
+        /* Finer than the store keeps, as a collector's clock is. */
+        var capture = now.AddMinutes(-20).AddTicks(7);
+        await SnapshotAsync(serverId, capture, 71, Clr, "Billing", "BillingService", 3_600_000);
+        await LogAsync(serverId, "query_snapshots", capture.AddMilliseconds(-1), "SUCCESS");
+        await LogAsync(serverId, "query_snapshots", now.AddMinutes(-3), "ERROR");
+        if (runsMissBilling)
+        {
+            SnapshotPassReach.Shared.PassEnded(serverId, ["Billing", "Crm"], ["Billing", "Crm"], capture, storedRows: true);
+            await SnapshotAsync(serverId, now.AddMinutes(-1), 72, Clr, "Crm", "CrmService", 1_000);
+            SnapshotPassReach.Shared.PassEnded(serverId, ["Billing", "Crm"], ["Crm"], now.AddMinutes(-1), storedRows: true);
+            await LogAsync(serverId, "query_snapshots", now.AddMinutes(-1), "SUCCESS");
+        }
+
+        Task<LongRunningQueryLastCaptures> ReadAsync(int openMinutes = 40, int threshold = 30, params string[] excluded) =>
+            service.GetLongRunningQueryLastCapturesAsync(serverId, now.AddMinutes(-openMinutes), now, threshold, true, true, true, true, true,
+                LongRunningQueryExclusions.Defaults, excluded);
+
+        Assert.Empty((await service.GetLongRunningQueriesAsync(serverId, 30)).Sessions);
+
+        var last = await ReadAsync();
+        Assert.Equal("Billing", Assert.Single(last.Sessions).DatabaseName);
+        Assert.Equal(runsMissBilling ? 2 : 1, last.RunEnds.Count);
+        Assert.True(LongRunningQueryStanding.Judge(last, now).StaysOpen);
+        Assert.NotNull(LongRunningQueryStanding.Judge(last, now.AddMinutes(10)).Reason);
+        Assert.All(last.RunEnds, end => Assert.True(end.Ticks > capture.Ticks));
+
+        Assert.Empty((await ReadAsync(openMinutes: 15)).Sessions);
+        Assert.Empty((await ReadAsync(threshold: 90)).Sessions);
+        Assert.Empty((await ReadAsync(excluded: "billing")).Sessions);
+
+        if (!runsMissBilling)
+        {
+            /* A later run that found no request stores no row and reads past the capture. */
+            await LogAsync(serverId, "query_snapshots", now.AddMinutes(-2), "SUCCESS");
+            Assert.Equal(new LongRunningQueryStanding.Verdict(false, null), LongRunningQueryStanding.Judge(await ReadAsync(), now));
+        }
     }
 
     private static DateTime Naive(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);

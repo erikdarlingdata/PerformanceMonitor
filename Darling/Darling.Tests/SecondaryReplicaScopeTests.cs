@@ -136,11 +136,11 @@ public sealed class PgSecondaryReplicaScopeTests
     [Fact]
     public async Task ReadAsync_FailsOpen_WhenTheStoreCannotBeReached()
     {
-        /* A port nothing listens on: the connection fails at once, and the answer is the empty set, not a throw. */
+        /* A store that closes every connection: the open fails at once, and the answer is the empty set, not a throw. */
         await using var unreachable = NpgsqlDataSource.Create(
-            "Host=127.0.0.1;Port=1;Username=x;Database=x;Timeout=2;Pooling=false");
+            FastFailingStore.Endpoint + ";Username=x;Database=x;Timeout=2;Pooling=false");
 
-        var set = await PgSecondaryReplicaScope.ReadAsync(unreachable, 1, DateTime.UtcNow, logger: null, CancellationToken.None);
+        var set = await PgSecondaryReplicaScope.ReadAsync(unreachable, 1, DateTime.UtcNow, withForwarders: false, logger: null, CancellationToken.None);
         Assert.Empty(set);
 
         Assert.Null(await PgSecondaryReplicaScope.NoteAsync(unreachable, 1, logger: null, CancellationToken.None));
@@ -150,7 +150,7 @@ public sealed class PgSecondaryReplicaScopeTests
     public async Task EnsureAsync_FillsTheSetOnce_AndLeavesAnAlreadyResolvedSetAlone()
     {
         await using var unreachable = NpgsqlDataSource.Create(
-            "Host=127.0.0.1;Port=1;Username=x;Database=x;Timeout=2;Pooling=false");
+            FastFailingStore.Endpoint + ";Username=x;Database=x;Timeout=2;Pooling=false");
 
         var context = new AnalysisContext { ServerId = 1, TimeRangeEnd = DateTime.UtcNow };
         await PgSecondaryReplicaScope.EnsureAsync(unreachable, context, logger: null);

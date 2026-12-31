@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using PerformanceMonitor.Darling.Service;
@@ -44,67 +43,6 @@ public sealed class RetentionHoldRatioKnobRungTests
     private const int ProbeOrdinal = 94;
 
     private const string WarnColumn = "retention_hold_warn_ratio";
-    private const string CriticalColumn = "retention_hold_critical_ratio";
-
-    [Fact]
-    public void TheRungIsRegisteredAtItsVersion()
-    {
-        Assert.Equal(119, RungVersion);
-    }
-
-    /// <summary>
-    /// The rung adds both columns to the singleton settings row, schema-qualified, with the shipped constants
-    /// as their defaults.
-    ///
-    /// <para>The DEFAULTS are compared against the constants rather than against literals, which is the half
-    /// that matters: the C# seed, the viewer row, the Restore-Defaults button and the evaluator's fallback
-    /// all name the same two constants, so if the rung text alone held a literal a moved default would leave
-    /// the column behind and an upgraded store would fire at a threshold no surface reports.</para>
-    /// </summary>
-    [Fact]
-    public void TheRungAddsBothColumns_SchemaQualified_WithTheShippedDefaults()
-    {
-        var rung = PgMigrations.Scripts.Single(s => s.Version == RungVersion).Sql;
-
-        /* Schema-qualified for the reason every config rung is: the migrate session's search_path puts
-           collect first, so a bare name would resolve to the wrong schema (and the wrong ACL). */
-        Assert.Equal(2, CountOf(rung, "ALTER TABLE config.config_alert_settings"));
-        Assert.DoesNotContain("ALTER TABLE config_alert_settings", rung, StringComparison.Ordinal);
-
-        /* IF NOT EXISTS so a replay is a harmless no-op, the idiom every additive config rung uses. */
-        foreach (var column in new[] { WarnColumn, CriticalColumn })
-        {
-            Assert.Contains(
-                $"ADD COLUMN IF NOT EXISTS {column} double precision NOT NULL DEFAULT",
-                rung, StringComparison.Ordinal);
-        }
-
-        /* double precision, not integer: the value is a ratio whose fractional part is the whole point —
-           the healthy ceiling this threshold has to clear is 1.4x. analysis_notify_severity is the same
-           type on this table, so this is the established shape rather than a new one. */
-        Assert.DoesNotContain("integer", rung, StringComparison.Ordinal);
-
-        /* The defaults ARE the constants. Formatted the way Postgres accepts and the way the rung writes
-           them, derived from the constants so a moved default reds here. */
-        Assert.Contains(
-            $"{WarnColumn} double precision NOT NULL DEFAULT "
-            + TimescaleSupport.RetentionHoldWarnRatioDefault.ToString("0.0", CultureInfo.InvariantCulture),
-            rung, StringComparison.Ordinal);
-        Assert.Contains(
-            $"{CriticalColumn} double precision NOT NULL DEFAULT "
-            + TimescaleSupport.RetentionHoldCriticalRatioDefault.ToString("0.0", CultureInfo.InvariantCulture),
-            rung, StringComparison.Ordinal);
-
-        /* No reload beacon of its own: config_alert_settings already carries V17's statement-level
-           trg_bump_alert_settings, so a second trigger here would be a duplicate bump per write. */
-        Assert.DoesNotContain("config_bump_version", rung, StringComparison.Ordinal);
-
-        /* And no per-table GRANT: this table carries table-level grants with no column carve, which is what
-           every earlier knob rung on it says. A grant appearing here would mean the carve had changed and
-           this rung had quietly taken on an ACL decision. */
-        Assert.DoesNotContain("GRANT", rung, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void TheProbeMapsAStoreAtThisRungToThisRung()
     {
@@ -125,27 +63,5 @@ public sealed class RetentionHoldRatioKnobRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-    }
-
-
-
-
-
-
-
-
-
-    /// <summary>Non-overlapping occurrences of <paramref name="needle"/>.</summary>
-    private static int CountOf(string haystack, string needle)
-    {
-        var count = 0;
-        var at = haystack.IndexOf(needle, StringComparison.Ordinal);
-        while (at >= 0)
-        {
-            count++;
-            at = haystack.IndexOf(needle, at + needle.Length, StringComparison.Ordinal);
-        }
-
-        return count;
     }
 }

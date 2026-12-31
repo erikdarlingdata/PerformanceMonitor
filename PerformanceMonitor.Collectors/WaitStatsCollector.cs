@@ -70,7 +70,7 @@ FROM sys.dm_os_sys_info AS dosi;";
 
     /// <summary>
     /// The identity pair this collector persists per server (#3653), under its own collector name: the same two keys
-    /// <see cref="CpuUtilizationCollector"/> declares, each carrier with its own prior (#1962, CollectorStateContractTests).
+    /// <see cref="CpuUtilizationCollector"/> declares, each carrier with its own prior (#1962).
     /// </summary>
     public override IReadOnlyList<string> StateKeys { get; } = new[]
     {

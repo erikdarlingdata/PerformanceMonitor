@@ -34,8 +34,8 @@ public sealed class ViewerFleetTabOwnLineTests
 {
     private const string ThemeUri = "pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml";
 
-    /// <summary>A store nothing listens on: every read fails after its connection attempt, asynchronously.</summary>
-    private const string ClosedStore = "Host=127.0.0.1;Port=1;Database=darling;Username=darling;Timeout=5";
+    /// <summary>A store that closes every connection: every read fails after its connection attempt, asynchronously.</summary>
+    private static readonly string ClosedStore = FastFailingStore.Endpoint + ";Database=darling;Username=darling;Timeout=5";
 
     private static readonly BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
@@ -67,6 +67,9 @@ public sealed class ViewerFleetTabOwnLineTests
             {
                 var box = (CheckBox)tab.FindName("ShowClosedCheckBox");
                 var grid = (DataGrid)tab.FindName("WatchItemsDataGrid");
+
+                /* No service runs here to answer the store host command, so the first refresh would wait out its 45 s. */
+                typeof(FleetSweepsTab).GetField("_storeHostAsked", Instance)!.SetValue(tab, true);
 
                 /* The timer's refresh against a store that answers: an empty store has no sweeps, every read finishes, and the tab stamps. */
                 tab.Initialize(new ViewerDataService(live));

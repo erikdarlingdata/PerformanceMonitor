@@ -158,6 +158,24 @@ public class AnomalyDetectorTileBehaviourTests : IClassFixture<SharedDuckDbFixtu
         Assert.Equal(AnomalyThresholds.HeavyTailModifiedZThreshold, fact.Metadata["fire_threshold"], precision: 6);
     }
 
+    /// <summary>#13567: SOS_SCHEDULER_YIELD waits about 300 ms/sec in all four hours, WRITELOG waits 500 in the last one
+    /// only. Over the window the first adds up to more, in the hour that fired the second does, so it is named first.</summary>
+    [Fact]
+    public async Task WaitProfile_TheLeadingContributorIsThatOfTheHourThatFired()
+    {
+        await SeedWaitBaseline21Days(_windowStart, hours: 4, WaitMu, WaitSigma);
+        await SeedWaitWindow(_windowStart, hours: 4, shiftFromHour: 99, WaitMu, WaitSigma, WaitShift);
+        await SeedWaitWindow(_windowStart.AddHours(3), hours: 1, shiftFromHour: 0, WaitMu, WaitSigma, shift: 500, waitType: "WRITELOG");
+
+        var anomalies = await _detector.DetectAnomaliesAsync(CreateContext(_windowStart, _windowStart.AddHours(4)));
+        var fact = Assert.Single(anomalies, f => f.Key == "ANOMALY_WAIT_PROFILE");
+
+        Assert.Equal(_windowStart.AddHours(3).Hour, fact.Metadata["tile_local_hour"]);
+        var leading = fact.Metadata.Where(m => m.Key.StartsWith("contrib_", StringComparison.Ordinal)).MaxBy(m => m.Value);
+        Assert.Equal("contrib_WRITELOG", leading.Key);
+        Assert.Equal(12 * 500.0 * 900, leading.Value);
+    }
+
     // ── I/O (read latency): scenario 1 only ──
 
     // ── Helpers: 21-day baselines and shifted windows, set-based per family ──
@@ -230,7 +248,7 @@ CROSS JOIN generate_series(0, 11) AS t3(i)");
         _nextId -= 21L * hours * 12 + 1000;
     }
 
-    private async Task SeedWaitWindow(DateTime windowStart, int hours, int shiftFromHour, double mu, double sigma, double shift)
+    private async Task SeedWaitWindow(DateTime windowStart, int hours, int shiftFromHour, double mu, double sigma, double shift, string waitType = "SOS_SCHEDULER_YIELD")
     {
         await ExecuteSeedAsync("BEGIN TRANSACTION");
         await ExecuteSeedAsync($@"
@@ -240,7 +258,7 @@ INSERT INTO wait_stats
      delta_waiting_tasks, delta_wait_time_ms, delta_signal_wait_time_ms, sample_interval_seconds)
 SELECT {_nextId} - (h * 100 + i),
        TIMESTAMP '{windowStart:yyyy-MM-dd HH:mm:ss}' + (h * INTERVAL 1 HOUR) + (i * INTERVAL 5 MINUTE),
-       {ServerId}, '{ServerName}', 'SOS_SCHEDULER_YIELD',
+       {ServerId}, '{ServerName}', '{waitType}',
        0, 0, 0, 0,
        ROUND((CASE WHEN h >= {shiftFromHour} THEN {shift} ELSE {mu} + {sigma} * sin(h * 12 + i) END) * 900),
        0, 900

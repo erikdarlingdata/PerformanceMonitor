@@ -264,6 +264,7 @@ public sealed class CollectorRuntimeStateTests
     [InlineData(CollectorRuntimeState.CollectorPhase.Retrying, CollectorRuntimeState.StartupStep.Configuration, "configuration")]
     [InlineData(CollectorRuntimeState.CollectorPhase.Retrying, CollectorRuntimeState.StartupStep.ManagedStore, "managed_store")]
     [InlineData(CollectorRuntimeState.CollectorPhase.Retrying, CollectorRuntimeState.StartupStep.Store, "store")]
+    [InlineData(CollectorRuntimeState.CollectorPhase.Retrying, CollectorRuntimeState.StartupStep.Settings, "settings")]
     [InlineData(CollectorRuntimeState.CollectorPhase.Stopped, CollectorRuntimeState.StartupStep.Configuration, "configuration")]
     [InlineData(CollectorRuntimeState.CollectorPhase.Stopped, CollectorRuntimeState.StartupStep.ManagedStore, "managed_store")]
     [InlineData(CollectorRuntimeState.CollectorPhase.Stopped, CollectorRuntimeState.StartupStep.Store, "store")]

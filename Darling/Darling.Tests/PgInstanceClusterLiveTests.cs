@@ -278,6 +278,60 @@ public sealed class PgInstanceClusterLiveTests
         });
     }
 
+    /// <summary>#13303: the web reply. The run that AWS refused the maintenance list stored the member, so the instances start there.</summary>
+    [Fact]
+    public async Task ARunThatStoredTheMembers_StartsTheInstancesPanel_AndTheMaintenanceListStartsWhenAwsGivesIt()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live cluster shape test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres', created_date = $2 WHERE server_id = $1",
+                ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(-10)));
+            var rds = new FakeRds
+            {
+                ClusterEndpoint = WriterHost,
+                Members = [new DBClusterMember { DBInstanceIdentifier = "shared-a", IsClusterWriter = true, DBClusterParameterGroupStatus = "in-sync" }],
+                PendingThrow = new Amazon.Runtime.AmazonServiceException(
+                    "User is not authorized to perform: rds:DescribePendingMaintenanceActions", (Exception?)null, Amazon.Runtime.ErrorType.Sender,
+                    "AccessDenied", "req-1", System.Net.HttpStatusCode.Forbidden),
+            };
+            var runner = NewRunner(postgres, rds);
+            var runtime = Runtime(WriterHost);
+            var worker = NewWorker(postgres);
+
+            async Task<JsonElement> PanelStartsAsync()
+            {
+                var tool = await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct);
+                using var web = JsonDocument.Parse(await WebDataStartNote.AddAsync(postgres, "get_pg_instance_events", ServerName, 24, null, tool, null, ct));
+                Assert.Single(web.RootElement.GetProperty("cluster_members").EnumerateArray());
+                return web.RootElement.TryGetProperty("panel_starts", out var starts) ? starts.Clone() : default;
+            }
+
+            void AssertStart(JsonElement starts, string panel, int hoursAgo)
+            {
+                Assert.True(starts.ValueKind == JsonValueKind.Object && starts.TryGetProperty(panel, out _), $"{panel} has no start");
+                var expected = DateTime.UtcNow.AddHours(-hoursAgo);
+                Assert.InRange(starts.GetProperty(panel).GetProperty("data_start_utc").GetDateTime().ToUniversalTime(), expected.AddMinutes(-6), expected.AddMinutes(6));
+            }
+
+            await RunAsync(worker, runtime, runner, ct);
+            Assert.Equal(CollectorRuntimePrecondition.DegradedStatus, (await ReadRunAsync(connection, ct)).Status);
+            await CopyRunBackAsync(connection, hours: 10, ct);
+            var refused = await PanelStartsAsync();
+            AssertStart(refused, "cluster_members", hoursAgo: 10);
+            Assert.False(refused.TryGetProperty("pending_maintenance", out _));
+
+            rds.PendingThrow = null;
+            await RunAsync(worker, runtime, runner, ct);
+            Assert.Equal("SUCCESS", (await ReadRunAsync(connection, ct)).Status);
+            var given = await PanelStartsAsync();
+            AssertStart(given, "cluster_members", hoursAgo: 10);
+            AssertStart(given, "pending_maintenance", hoursAgo: 0);
+        });
+    }
+
     [Fact]
     public async Task ARefusedPendingMaintenanceCall_IsStoredAsPermissionsNamingTheAction_TheOtherCollectorsRun_AndTheMembersAreStillStored()
     {
@@ -328,6 +382,134 @@ public sealed class PgInstanceClusterLiveTests
             Assert.Contains(RdsPendingMaintenanceReader.DescribePendingMaintenanceActionsAction, note, StringComparison.Ordinal);
         });
     }
+
+    /// <summary>#13143: the note beside a past snapshot goes by the run that stored it, whatever the newer run did.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ThePendingNoteOfAPastSnapshot_GoesByTheRunThatStoredIt_NotByTheNewestRun(bool pastRunRefused)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live cluster shape test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await RunOnceAsync(postgres, connection, pastRunRefused ? Refusal() : null, ct);
+            await MoveBackAsync(connection, TimeSpan.FromHours(2), ct);
+            await RunOnceAsync(postgres, connection, pastRunRefused ? null : Refusal(), ct);
+
+            var pastAnswer = await AnswerAsync(postgres, DateTime.UtcNow.AddHours(-1), ct);
+            var newestAnswer = await AnswerAsync(postgres, null, ct);
+            var past = pastAnswer.GetProperty("pending_note").GetString()!;
+            var newest = newestAnswer.GetProperty("pending_note").GetString()!;
+
+            /* #13208: only the snapshot whose run read the list has a read time, and it is that snapshot's own. */
+            var (read, unread) = pastRunRefused ? (newestAnswer, pastAnswer) : (pastAnswer, newestAnswer);
+            Assert.Equal(JsonValueKind.Null, unread.GetProperty("pending_maintenance_read_at").ValueKind);
+            using var stored = new NpgsqlCommand(
+                $"SELECT {(pastRunRefused ? "max" : "min")}(collection_time) FROM collect.pg_instance_cluster WHERE server_id = $1", connection);
+            stored.Parameters.AddWithValue(ServerId);
+            var snapshot = DateTime.SpecifyKind((DateTime)(await stored.ExecuteScalarAsync(ct))!, DateTimeKind.Utc);
+            Assert.Equal(McpHelpers.FormatUtcInstant(snapshot), read.GetProperty("pending_maintenance_read_at").GetString());
+
+            Assert.Equal(pastRunRefused, past.Contains(RdsPendingMaintenanceReader.DescribePendingMaintenanceActionsAction, StringComparison.Ordinal));
+            Assert.Equal(!pastRunRefused, newest.Contains(RdsPendingMaintenanceReader.DescribePendingMaintenanceActionsAction, StringComparison.Ordinal));
+        });
+    }
+
+    /// <summary>#13143: a throttled maintenance call ends the run in ERROR after the members are stored, and the note names the failure.</summary>
+    [Fact]
+    public async Task ASnapshotFromARunWhoseMaintenanceCallWasThrottled_NamesTheErrorClass()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live cluster shape test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await RunOnceAsync(postgres, connection, new Amazon.Runtime.AmazonServiceException(
+                "Rate exceeded", (Exception?)null, Amazon.Runtime.ErrorType.Sender, "Throttling", "req-1", System.Net.HttpStatusCode.BadRequest), ct);
+
+            Assert.Equal("ERROR", (await ReadRunAsync(connection, ct)).Status);
+            Assert.Equal(["member:shared-a:writer:in-sync"], await StoredAsync(connection, ct));
+
+            var note = await PendingNoteAsync(postgres, null, ct);
+            Assert.Contains("ERROR", note, StringComparison.Ordinal);
+            Assert.Contains("Throttling", note, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13143: a refused run logs the members it stored, so once they are purged the range reads as no longer held, not as refused.</summary>
+    [Fact]
+    public async Task ARefusedRunLogsItsStoredRows_SoPurgedMembersReadAsNoLongerHeld()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live cluster shape test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1",
+                ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-45)));
+            await RunOnceAsync(postgres, connection, Refusal(), ct);
+
+            using (var rows = new NpgsqlCommand("SELECT rows_collected FROM collection_log WHERE server_id = $1 AND collector_name = $2 AND status = 'PERMISSIONS'", connection))
+            {
+                rows.Parameters.AddWithValue(ServerId);
+                rows.Parameters.AddWithValue(Collector);
+                Assert.Equal(1L, Convert.ToInt64(await rows.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture));
+            }
+
+            /* The control: while the members are held, the refusal is the range's answer. */
+            var now = DateTime.UtcNow;
+            var held = await CollectorWatchReader.JudgeAsync(postgres, ServerId, null, Collector, now.AddHours(-1), now, cancellationToken: ct);
+            Assert.Equal(PerformanceMonitor.Common.WatchKind.EveryRunFailed, held.Kind);
+
+            await MoveBackAsync(connection, TimeSpan.FromDays(40), ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.pg_instance_cluster WHERE server_id = $1", ServerId);
+            var end = now.AddDays(-40).AddHours(1);
+            var purged = await CollectorWatchReader.JudgeAsync(postgres, ServerId, null, Collector, end.AddHours(-24), end, cancellationToken: ct);
+            Assert.Equal(PerformanceMonitor.Common.WatchKind.NotHeld, purged.Kind);
+
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collect.pg_instance_events
+                      (collection_id, collection_time, server_id, server_name, event_time, source_type, source_id, event_kind, categories, message)
+                  VALUES (1, $1, $2, $3, $1, 'db-instance', 'shared-a', 'failover', 'test', 'A failover completed')",
+                DarlingMcpTestData.Naive(end.AddHours(-2)), ServerId, ServerName);
+            var answer = await AnswerAsync(postgres, end, ct);
+            Assert.DoesNotContain(RdsPendingMaintenanceReader.DescribePendingMaintenanceActionsAction, answer.GetProperty("cluster_note").GetString()!, StringComparison.Ordinal);
+            Assert.Equal(purged.Sentence, answer.GetProperty("cluster_note").GetString());
+        });
+    }
+
+    private static Amazon.Runtime.AmazonServiceException Refusal() => new(
+        "User is not authorized to perform: rds:DescribePendingMaintenanceActions", (Exception?)null, Amazon.Runtime.ErrorType.Sender,
+        "AccessDenied", "req-1", System.Net.HttpStatusCode.Forbidden);
+
+    /// <summary>One run against a one-member cluster whose maintenance call answers an empty list, or fails with <paramref name="failure"/>.</summary>
+    private static async Task RunOnceAsync(NpgsqlDataSource postgres, NpgsqlConnection connection, Exception? failure, CancellationToken ct)
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", ServerId);
+        var rds = new FakeRds
+        {
+            ClusterEndpoint = WriterHost,
+            Members = [new DBClusterMember { DBInstanceIdentifier = "shared-a", IsClusterWriter = true, DBClusterParameterGroupStatus = "in-sync" }],
+            PendingThrow = failure,
+        };
+        await RunAsync(NewWorker(postgres), Runtime(WriterHost), NewRunner(postgres, rds), ct);
+    }
+
+    /// <summary>Moves every stored snapshot and its logged run into the past by the same time.</summary>
+    private static async Task MoveBackAsync(NpgsqlConnection connection, TimeSpan by, CancellationToken ct)
+    {
+        await DarlingMcpTestData.AgeRowsAsync(connection, ct, "collect.pg_instance_cluster", (int)by.TotalMinutes, $"server_id = {ServerId}");
+        await DarlingMcpTestData.AgeRowsAsync(connection, ct, "collect.collection_log", (int)by.TotalMinutes, $"server_id = {ServerId}");
+    }
+
+    private static async Task<JsonElement> AnswerAsync(NpgsqlDataSource postgres, DateTime? asOf, CancellationToken ct) =>
+        JsonDocument.Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(
+            postgres, ServerName, as_of: asOf?.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture), cancellationToken: ct)).RootElement;
+
+    private static async Task<string> PendingNoteAsync(NpgsqlDataSource postgres, DateTime? asOf, CancellationToken ct) =>
+        (await AnswerAsync(postgres, asOf, ct)).GetProperty("pending_note").GetString()!;
 
     [Fact]
     public async Task AnInstancesParameterGroupStatus_AndReplicaRole_AreKept_AndAMismatchKeepsNoShape()
@@ -381,6 +563,14 @@ public sealed class PgInstanceClusterLiveTests
             await LiveStoreCleanup.RunAsync(cs, bodySucceeded, DeleteRowsAsync);
         }
     }
+
+    /// <summary>Puts a copy of the collector's last logged run <paramref name="hours"/> before it.</summary>
+    private static Task CopyRunBackAsync(NpgsqlConnection connection, int hours, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, """
+            INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, duration_ms, rows_collected, error_message)
+            SELECT $1, server_id, server_name, collector_name, collection_time - make_interval(hours => $4), status, duration_ms, rows_collected, error_message
+            FROM collect.collection_log WHERE server_id = $2 AND collector_name = $3 ORDER BY collection_time DESC LIMIT 1
+            """, CollectionIdGenerator.Next(), ServerId, Collector, hours);
 
     private static async Task<(string Status, string Message)> ReadRunAsync(NpgsqlConnection connection, CancellationToken ct)
     {
@@ -436,7 +626,7 @@ public sealed class PgInstanceClusterLiveTests
 
         public List<PendingMaintenanceAction> PendingActions { get; set; } = [];
 
-        public Exception? PendingThrow { get; init; }
+        public Exception? PendingThrow { get; set; }
 
         public List<DescribePendingMaintenanceActionsRequest> PendingRequests { get; } = [];
 

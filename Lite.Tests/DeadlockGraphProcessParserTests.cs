@@ -56,6 +56,23 @@ public class DeadlockGraphProcessParserTests
         </deadlock>
         """;
 
+    /// <summary>#13652: on an Azure SQL Database a process without a database in the graph reads its plan in the one the collector stored.</summary>
+    [Theory]
+    [InlineData("AppDb", 5, "AppDb")]
+    [InlineData("", 5, "StoredDb")]
+    [InlineData("", 3, "")]
+    [InlineData("", 0, "")]
+    public void ADeadlockPlan_IsReadInTheStoredDatabase_WhenTheGraphNamesNone(string graphDatabase, int engineEdition, string expected)
+    {
+        var graph = TwoProcessDeadlockXml.Replace("AppDb\" waitresource", graphDatabase + "\" waitresource", StringComparison.Ordinal);
+        var rows = PerformanceMonitorLite.Services.DeadlockProcessDetail.ParseFromRows(
+            [new PerformanceMonitorLite.Services.DeadlockRow { DeadlockGraphXml = graph, DatabaseName = "StoredDb" }]);
+
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, row => Assert.Equal(expected, row.PlanDatabaseName(row.DatabaseName, engineEdition)));
+        Assert.All(rows, row => Assert.Equal(graphDatabase, row.DatabaseName));
+    }
+
     /// <summary>A minimal parallel graph: the resource-list carries an exchangeEvent, so it must classify Parallel.</summary>
     private const string ParallelDeadlockXml = """
         <deadlock>

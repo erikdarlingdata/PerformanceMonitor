@@ -116,6 +116,20 @@ VALUES
     private sealed class RecordingPlanFetcher : IPlanFetcher
     {
         public List<string> Handles { get; } = [];
+        public List<string?> Databases { get; } = [];
+
+        public Task<string?> FetchPlanXmlAsync(int serverId, string? databaseName, string planHandle, CancellationToken cancellationToken)
+        {
+            Databases.Add(databaseName);
+            return FetchPlanXmlAsync(serverId, planHandle, cancellationToken);
+        }
+
+        public Task<string?> FetchStatementPlanXmlAsync(
+            int serverId, string? databaseName, string planHandle, int statementStartOffset, int statementEndOffset, CancellationToken cancellationToken)
+        {
+            Databases.Add(databaseName);
+            return FetchStatementPlanXmlAsync(serverId, planHandle, statementStartOffset, statementEndOffset, cancellationToken);
+        }
 
         public Task<string?> FetchPlanXmlAsync(int serverId, string planHandle, CancellationToken cancellationToken)
         {
@@ -250,10 +264,12 @@ VALUES
         var expensive = new RecordingPlanFetcher();
         await new PgDrillDownCollector(postgres, planFetcher: expensive).EnrichFindingsAsync([NewFinding(ExpensiveDb)], context);
         Assert.Equal(new[] { ExpensivePlan + "H" }, expensive.Handles);
+        Assert.Equal(new[] { ExpensiveDb }, expensive.Databases);
 
         var cheap = new RecordingPlanFetcher();
         await new PgDrillDownCollector(postgres, planFetcher: cheap).EnrichFindingsAsync([NewFinding(CheapDb)], context);
         Assert.Equal(new[] { CheapSerialPlan + "H" }, cheap.Handles);
+        Assert.Equal(new[] { CheapDb }, cheap.Databases);
     });
 
     [Fact]

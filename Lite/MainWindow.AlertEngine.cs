@@ -41,6 +41,11 @@ public partial class MainWindow : Window
     private readonly FailureStreakLog<int> _sweepFailures = new();
     private readonly FailureStreakLog<int> _agSweepFailures = new();
 
+    /// <summary>The registered servers under the name the calling tab's rows carry: a job run's has the "(Read-Only)" ending, an alert's has not.</summary>
+    private Dictionary<int, (string Name, string Address)> RegisteredServers(Func<ServerConnection, string> nameInRows) => _serverManager.GetAllServers()
+        .GroupBy(RemoteCollectorService.GetServerId)
+        .ToDictionary(g => g.Key, g => (nameInRows(g.First()), RemoteCollectorService.GetServerNameForStorage(g.First())));
+
     /// <summary>
     /// Seeds <see cref="_engineEditions"/> with every server's stored edition. MainWindow_Loaded awaits it after the
     /// database is initialized and before it starts anything that reads the scope, so no sweep runs before the seed.
@@ -52,6 +57,8 @@ public partial class MainWindow : Window
         /* #5703: the Job History tab's Server drop-down offers exactly the servers the job history collector runs on (not a disabled
            server or an Azure SQL Database), with the edition resolved here the way the alert sweep's is. The tab reads it on each
            load, so wiring it before the seed lands is safe: an unseeded server has only its live edition, as everywhere else. */
+        JobHistoryContent.RegisteredServers = () => RegisteredServers(s => s.DisplayNameWithIntent);
+        AlertsHistoryContent.RegisteredServers = () => RegisteredServers(ServerManager.NameForMessage);
         JobHistoryContent.OfferedServers = () => LocalDataService.BuildJobHistoryChoiceMap(
             _serverManager.GetAllServers(),
             s => _engineEditions.Resolve(KnownEngineEditions.StorageId(s), _serverManager.GetConnectionStatus(s.Id).SqlEngineEdition));
@@ -109,6 +116,12 @@ public partial class MainWindow : Window
         if (App.NotifyAgHealth && badgeServer != null)
         {
             _ = EvaluateAvailabilityGroupAlertsAsync(summary.ServerId, summary.DisplayName, suppressPopups);
+        }
+
+        /* #14085: off the dispatcher, because the pass reads the store. A silenced server keeps its news until the silence ends. */
+        if (badgeServer != null && !suppressPopups && _agentIdentityAlerts is { } agentAlerts)
+        {
+            _ = Task.Run(() => agentAlerts.RunAsync(summary.ServerId, summary.DisplayName));
         }
 
         /* The failed-jobs check needs the live connection status (online + engine edition); the
@@ -170,7 +183,7 @@ public partial class MainWindow : Window
         /* #4752: the app-lifetime token (_backgroundCts, cancelled once in MainWindow_Closing), so closing the app
            ends an alert post still in flight instead of leaving it to run out its timeout against an endpoint that
            never answers. Read into a local so the catch below judges the same token the engine was given. */
-        var stopping = _backgroundCts?.Token ?? CancellationToken.None;
+        var stopping = _backgroundCts.Token;
 
         AlertSweepResult sweep;
         try
@@ -416,8 +429,8 @@ public partial class MainWindow : Window
     /// <summary>
     /// The tray half of the engine's resolution callback (wired through <see cref="LiteAlertResolutionRecorder.Callback"/>,
     /// which writes the resolution history row first, #6010 part 2). The engine supplies the pre-forwarding loop's exact title/message strings and already applied the
-    /// old gates (only on an active→inactive transition, never suppressed/disabled); every
-    /// resolution toast was Success severity.
+    /// old gates (only on an active→inactive transition, never suppressed/disabled). An alert that
+    /// ended without a re-check is an Info toast, every other resolution a Success toast (#13826).
     /// </summary>
     private Task ShowAlertResolutionToastAsync(AlertResolution resolution, CancellationToken cancellationToken)
     {
@@ -430,13 +443,14 @@ public partial class MainWindow : Window
         var tray = _trayService;
         if (tray != null)
         {
+            var severity = resolution.NotRechecked ? ToastSeverity.Info : ToastSeverity.Success;
             if (Dispatcher.CheckAccess())
             {
-                tray.ShowStyledNotification(resolution.Title, resolution.Message, ToastSeverity.Success);
+                tray.ShowStyledNotification(resolution.Headline, resolution.Message, severity);
             }
             else
             {
-                Dispatcher.Invoke(() => tray.ShowStyledNotification(resolution.Title, resolution.Message, ToastSeverity.Success));
+                Dispatcher.Invoke(() => tray.ShowStyledNotification(resolution.Headline, resolution.Message, severity));
             }
         }
         return Task.CompletedTask;
@@ -520,7 +534,8 @@ public partial class MainWindow : Window
                     links,
                     App.AgDisconnectRefireMinutes > 0 ? TimeSpan.FromMinutes(App.AgDisconnectRefireMinutes) : null,
                     TimeSpan.FromMinutes(App.ConnectionRefireMinutes),
-                    linkTimeUtc));
+                    linkTimeUtc,
+                    serverName));
             }
 
             var (dagDatabaseTimeUtc, dagDatabases) = await data.GetLatestDagDatabaseStatesAsync(serverId);
@@ -531,7 +546,8 @@ public partial class MainWindow : Window
                     dagDatabases,
                     App.AgLagAlertSeconds,
                     TimeSpan.FromMinutes(App.ConnectionRefireMinutes),
-                    dagDatabaseTimeUtc));
+                    dagDatabaseTimeUtc,
+                    serverName));
             }
 
             if (suppressed)
@@ -552,7 +568,7 @@ public partial class MainWindow : Window
                 {
                     if (alert.IsResolution)
                     {
-                        await SendAgAlert(serverId, serverName, alert, silenced: true);
+                        await SendAgAlert(alert.ServerId, alert.ServerName, alert, silenced: IsSilenced(alert.ServerId));
                     }
 
                     _dagAlertEvaluator.NoteSuppressed(alert);
@@ -566,7 +582,7 @@ public partial class MainWindow : Window
             {
                 /* #12342: NoteSent opens the re-fire window on delivery, so a link alert the suppressed branch above skipped
                    is decided again once the silence ends. */
-                var delivery = await SendAgAlert(serverId, serverName, alert);
+                var delivery = await SendAgAlert(alert.ServerId, alert.ServerName, alert, silenced: IsSilenced(alert.ServerId));
                 _dagAlertEvaluator.NoteSent(alert, delivery, TimeSpan.FromMinutes(App.AlertCooldownMinutes));
             }
 
@@ -580,6 +596,12 @@ public partial class MainWindow : Window
             }
 
             _agSweepFailures.Succeeded(serverId);
+
+            /* #14114: a recovery can belong to another server than the one swept here, and that server's silence decides. */
+            bool IsSilenced(int alertServerId) => alertServerId == serverId
+                ? suppressed
+                : _alertStateService.IsDeliverySilenced(
+                    _serverManager.GetAllServers().FirstOrDefault(s => RemoteCollectorService.GetServerId(s) == alertServerId));
 
             bool IsFresh(DateTime? snapshotUtc) =>
                 snapshotUtc.HasValue && now - snapshotUtc.Value < DagAlertEvaluator.SnapshotFreshness;

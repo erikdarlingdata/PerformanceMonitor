@@ -16,6 +16,7 @@ using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
+using PerformanceMonitorLite.Tests;
 using Xunit;
 
 namespace Lite.Tests;
@@ -60,7 +61,7 @@ public sealed class QueryStoreIntervalNewestTests : IDisposable
     {
         var store = new DuckDbInitializer(Path.Combine(_tempDir, name + ".duckdb"));
         _stores.Add(store);
-        await store.InitializeAsync();
+        await store.InitializeFromTemplateAsync();
         return store;
     }
 

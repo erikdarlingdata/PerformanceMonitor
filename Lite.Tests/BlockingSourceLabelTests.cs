@@ -38,7 +38,7 @@ public sealed class BlockingSourceLabelTests
     public void TrendChart_XeOnly_NamesTheReports()
     {
         var label = BlockingSourceLabel.For("Blocking Incidents", Trend("blocked-process-report").Select(d => d.Source));
-        Assert.Equal("Blocking Incidents (blocked-process-report)", label);
+        Assert.Equal("Blocking Incidents (blocked process report)", label);
     }
 
     [Fact]
@@ -54,7 +54,7 @@ public sealed class BlockingSourceLabelTests
     public void TrendChart_LabelSaysReportsPerMinute_AndSoDoesTheToolText()
     {
         var axis = BlockingSourceLabel.For(BlockingTrendLabels.PerMinute, Trend("blocked-process-report").Select(d => d.Source));
-        Assert.Equal("Blocked-process reports per minute (blocked-process-report)", axis);
+        Assert.Equal("Blocked-process reports per minute (blocked process report)", axis);
         Assert.Equal("Blocked-process reports per minute", BlockingSourceLabel.For(BlockingTrendLabels.PerMinute, new List<TrendPoint>().Select(d => d.Source)));
         Assert.Equal("Blocked-process reports", BlockingTrendLabels.Reports);
 
@@ -75,7 +75,7 @@ public sealed class BlockingSourceLabelTests
     [Fact]
     public void StatsCharts_NameTheArm_AndTheEmptyChartDoesNot()
     {
-        Assert.Equal("Block Duration (ms) (blocked-process-report)", BlockingSourceLabel.For("Block Duration (ms)", Stats("blocked-process-report").Select(d => d.Source)));
+        Assert.Equal("Block Duration (ms) (blocked process report)", BlockingSourceLabel.For("Block Duration (ms)", Stats("blocked-process-report").Select(d => d.Source)));
         Assert.Equal("Total Block Duration (ms) (DMV snapshot)", BlockingSourceLabel.For("Total Block Duration (ms)", Stats("DMV snapshot").Select(d => d.Source)));
         Assert.Equal("Total Block Duration (ms)", BlockingSourceLabel.For("Total Block Duration (ms)", Stats(null).Take(0).Select(d => d.Source)));
     }

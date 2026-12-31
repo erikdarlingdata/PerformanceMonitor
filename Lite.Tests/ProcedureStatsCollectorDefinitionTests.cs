@@ -116,30 +116,6 @@ public sealed class ProcedureStatsCollectorDefinitionTests
     }
 
     [Fact]
-    public void PayloadColumns_MatchSchema_37Columns()
-    {
-        var names = ProcedureStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-        Assert.Equal(37, names.Length);
-        Assert.Equal("database_name", names[0]);
-        Assert.Equal("plan_handle", names[26]);
-        Assert.Equal("delta_spills", names[33]);
-        Assert.Equal("query_plan_xml", names[34]);   /* trailing plan column (#1262) */
-        /* #3392: appended after it, so every earlier ordinal is stable. BigInt because DATALENGTH over an
-           nvarchar(max) expression returns bigint, and a module-grain plan is measured in megabytes. */
-        Assert.Equal("query_plan_xml_bytes", names[35]);
-        Assert.Equal(CollectorColumnType.BigInt, ProcedureStatsCollector.Instance.PayloadColumns[35].Type);
-        /* #3540 (Darling V128 / Lite v61): the interval is the TRAILING column, in the same INTEGER type
-           perfmon_stats and query_stats have always used, so the two stores' positional writers land it
-           after every pre-existing column and one NULLIF idiom reads every family. */
-        var interval = ProcedureStatsCollector.Instance.PayloadColumns[^1];
-        Assert.Equal("sample_interval_seconds", interval.Name);
-        Assert.Equal(CollectorColumnType.Integer, interval.Type);
-        Assert.Equal(
-            PerfmonStatsCollector.Instance.PayloadColumns.Single(c => c.Name == "sample_interval_seconds").Type,
-            interval.Type);
-    }
-
-    [Fact]
     public void BuildQuery_PlanCaptureOffByDefault_NoPlanClauses_LiteParity()
     {
         /* Lite never sets CapturePlanXml: the flag defaults false, so no branch gains the plan SELECT
@@ -316,7 +292,28 @@ public sealed class ProcedureStatsCollectorDefinitionTests
         Assert.Equal(7, deltas.Calls.Count);
     }
 
-    private static object[] MakeSqlRow(string? planHandle) => new object[]
+    /// <summary>#13832: Lite's own calculator stores the work of a plan cached since the last run in full, over the real interval.</summary>
+    [Fact]
+    public async Task APlanCachedSinceTheLastRun_IsStoredWithItsWholeCounters()
+    {
+        var deltas = new DeltaCalculator();
+        var t0 = new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc);
+        List<object?>? stored = null;
+        foreach (var (at, handle, age) in new[] { (t0, "0x0600", 14_400), (t0.AddSeconds(60), "0x0700", 30) })
+        {
+            var context = new CollectorContext { ServerId = 42, ServerName = "test-server", CollectionTime = at, Deltas = deltas };
+            using var reader = new FakeCollectorDataReader(MakeSqlRow(handle, age));
+            var rows = await ProcedureStatsCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+            var writer = new RecordingCollectorRowWriter();
+            ProcedureStatsCollector.Instance.WritePayload(Assert.Single(rows), writer, context);
+            stored = writer.Values.ToList();
+        }
+
+        Assert.Equal(new object?[] { 100L, 5000L, 8000L, 900L, 5L, 10L, 11L }, stored!.Skip(27).Take(7));
+        Assert.Equal(60, stored![36]);
+    }
+
+    private static object[] MakeSqlRow(string? planHandle, int cacheAgeSeconds = 14_400) => new object[]
     {
         "SO", "dbo", "usp_GetUser", "PROCEDURE",
         new DateTime(2026, 7, 1, 8, 0, 0, DateTimeKind.Utc), new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc),
@@ -324,5 +321,6 @@ public sealed class ProcedureStatsCollectorDefinitionTests
         1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L,
         11L, 0L, 4L,
         "0x0200", planHandle is null ? DBNull.Value : planHandle,
+        cacheAgeSeconds,
     };
 }

@@ -8,6 +8,7 @@ using PerformanceMonitor.Analysis;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
+using PerformanceMonitorLite.Tests;
 using Xunit;
 
 namespace Lite.Tests;
@@ -59,7 +60,7 @@ public sealed partial class PlanRegressionReducedSourceTests : IDisposable
     {
         var store = new DuckDbInitializer(Path.Combine(_tempDir, "store.duckdb"));
         _stores.Add(store);
-        await store.InitializeAsync();
+        await store.InitializeFromTemplateAsync();
         return store;
     }
 

@@ -23,6 +23,16 @@ public static class PgWriteStatsText
         "On Aurora the checkpointer counters tick about once a minute whatever the load and carry no buffers, so no checkpoint figure in this reply "
         + "(the timed and requested counts, the requested share, the checkpoint buffers and the two checkpoint times) says anything about write pressure.";
 
+    /// <summary><see cref="AuroraCheckpointNote"/> for the checkpoint trend, which has only the two counts and the write time (#13734).</summary>
+    public const string AuroraCheckpointTrendNote =
+        "On Aurora the checkpointer counters tick about once a minute whatever the load, so none of checkpoints_timed, checkpoints_requested and write_ms "
+        + "says anything about write pressure.";
+
+    /// <summary>What an Aurora target has in place of WAL per statement, which it does not count either (#13734). The MCP reply and the analysis advice both say it.</summary>
+    public const string AuroraStatementWalNote =
+        "Aurora does not count WAL per statement either, so get_pg_top_queries has no WAL figure. Its calls and rows show which write statements run most, "
+        + "and the cluster's volume write metrics in CloudWatch show the total.";
+
     /// <summary>The major that added <c>pg_stat_wal</c>; a server below it has no WAL view, so every <c>wal_*</c> column is NULL (#12416).</summary>
     public const int WalViewFirstMajor = 14;
 

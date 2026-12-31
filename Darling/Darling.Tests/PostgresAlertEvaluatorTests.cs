@@ -389,7 +389,7 @@ public class PostgresAlertEvaluatorTests
     }
 
     /// <summary>
-    /// lost and unreserved are failures that have already happened, so they fire at ANY size — a byte
+    /// lost is a failure that has happened and unreserved one that is due, so they fire at ANY size — a byte
     /// threshold would let a small-but-broken slot pass silently.
     /// </summary>
     [Theory]

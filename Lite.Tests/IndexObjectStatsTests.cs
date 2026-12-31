@@ -128,12 +128,54 @@ public class IndexObjectStatsTests : IClassFixture<SharedDuckDbFixture>, IDispos
 
         var big = Assert.Single(objects, o => o.TableName == "BigTable");
         Assert.Equal(400m, big.Growth30dMb!.Value);
-        Assert.Equal(400m / 30m, big.DailyGrowthRateMb!.Value, 4);
+        Assert.Equal(400m, big.DailyGrowthRateMb!.Value, 4); // one day between the two snapshots
         var added = Assert.Single(objects, o => o.TableName == "NewTable");
         Assert.Equal(30m, added.Growth30dMb!.Value);
-        Assert.Equal(30m / 30m, added.DailyGrowthRateMb!.Value, 4);
+        Assert.Equal(30m, added.DailyGrowthRateMb!.Value, 4);
         Assert.Null(added.GrowthPct30d);
         Assert.Equal("BigTable", objects[0].TableName);
+    }
+
+    /// <summary>#13906: the drill measures from the snapshot the table sizes read uses, also when it lies before the window's first day or the
+    /// collection stopped inside the window. The daily sizes stay those of the window.</summary>
+    [Fact]
+    public async Task ObjectGrowthDrill_ThirtyDayGrowthIsTheTableSizesFigure_FromTheSnapshotNearestTheMark()
+    {
+        var latest = _latest.AddTicks(-(_latest.Ticks % TimeSpan.TicksPerSecond)); // the store keeps microseconds
+        foreach (var (database, newest) in new[] { ("AppDb", latest), ("StoppedDb", latest.AddDays(-20)) })
+        {
+            foreach (var (at, size) in new[] { (newest.AddDays(-30).AddHours(-3), 100m), (newest.AddDays(-30).AddHours(10), 110m), (newest, 200m) })
+                await InsertObjectStat(at, database, 100, 1, "dbo", "Orders", "PK_Orders", size, 1_000, 0, 0, 0, 0, 0, 0);
+        }
+
+        var sizes = Assert.Single(await _dataService.GetObjectSizeGrowthAsync(ServerId), r => r.DatabaseName == "AppDb");
+        Assert.Equal(100m, sizes.Growth30dMb);
+
+        foreach (var (database, newest, shown) in new[] { ("AppDb", latest, new[] { 110d, 200d }), ("StoppedDb", latest.AddDays(-20), [200d]) })
+        {
+            var drill = await _dataService.GetObjectGrowthHeatmapDataAsync(ServerId, database);
+            Assert.Equal(sizes.Growth30dMb, Assert.Single(drill.Objects).Growth30dMb);
+            Assert.Equal((newest.AddDays(-30).AddHours(-3), newest), (drill.GrowthFrom, drill.GrowthTo));
+            Assert.Equal(shown, drill.Samples.OrderBy(s => s.Day).Select(s => s.ReservedMb).ToArray());
+        }
+    }
+
+    /// <summary>#13890: the daily rate is over the time between the two snapshots compared, whatever window was asked for.</summary>
+    [Fact]
+    public async Task ObjectGrowthDrill_TheDailyRateIsOverTheTimeBetweenTheSnapshotsCompared()
+    {
+        for (var day = 0; day <= 6; day++)
+            await InsertObjectStat(_latest.AddDays(-day), "DailyDb", 100, 1, "dbo", "Orders", "PK_Orders", 100m - day, 1_000, 0, 0, 0, 0, 0, 0);
+        await InsertObjectStat(_latest.AddHours(-11), "CloseDb", 100, 1, "dbo", "Orders", "PK_Orders", 100m, 1_000, 0, 0, 0, 0, 0, 0);
+        await InsertObjectStat(_latest, "CloseDb", 100, 1, "dbo", "Orders", "PK_Orders", 103m, 1_000, 0, 0, 0, 0, 0, 0);
+
+        /* A full 7-day window of daily snapshots, a 30-day window over the same short history, and two snapshots under half a day apart. */
+        foreach (var (database, daysBack, growth, rate) in new (string, int, decimal, decimal?)[] { ("DailyDb", 7, 6m, 1m), ("DailyDb", 30, 6m, 1m), ("CloseDb", 7, 3m, null) })
+        {
+            var (objects, _) = await _dataService.GetObjectGrowthHeatmapDataAsync(ServerId, database, daysBack);
+            var orders = Assert.Single(objects);
+            Assert.Equal((growth, rate), (orders.Growth30dMb, orders.DailyGrowthRateMb));
+        }
     }
 
     [Fact]
@@ -202,6 +244,71 @@ public class IndexObjectStatsTests : IClassFixture<SharedDuckDbFixture>, IDispos
         Assert.Equal(2, bigSamples.Count);
         Assert.Contains(bigSamples, s => s.ReservedMb == 600);
         Assert.Contains(bigSamples, s => s.ReservedMb == 200);
+    }
+
+    [Fact]
+    public async Task ObjectGrowthHeatmap_ADayWithTwoSnapshots_ShowsTheLastOne()
+    {
+        var day2 = DateTime.UtcNow.Date.AddDays(-2);
+        var day1 = day2.AddDays(-1);
+        await InsertObjectStat(day1.AddHours(3), "AppDb", 100, 1, "dbo", "Lines", "PK_Lines", 60m, 1_000, 0, 0, 0, 0, 0, 0);
+        await InsertObjectStat(day1.AddHours(3), "AppDb", 100, 2, "dbo", "Lines", "IX_Lines", 30m, 1_000, 0, 0, 0, 0, 0, 0);
+        await InsertObjectStat(day1.AddHours(3), "AppDb", 200, 1, "dbo", "Returns", "PK_Returns", 40m, 1_000, 0, 0, 0, 0, 0, 0);
+        // Returns is missing from the last snapshot of day 1.
+        await InsertObjectStat(day1.AddHours(15), "AppDb", 100, 1, "dbo", "Lines", "PK_Lines", 70m, 1_000, 0, 0, 0, 0, 0, 0);
+        await InsertObjectStat(day1.AddHours(15), "AppDb", 100, 2, "dbo", "Lines", "IX_Lines", 30m, 1_000, 0, 0, 0, 0, 0, 0);
+        await InsertObjectStat(day2.AddHours(3), "AppDb", 100, 1, "dbo", "Lines", "PK_Lines", 120m, 1_000, 0, 0, 0, 0, 0, 0);
+        await InsertObjectStat(day2.AddHours(3), "AppDb", 200, 1, "dbo", "Returns", "PK_Returns", 45m, 1_000, 0, 0, 0, 0, 0, 0);
+
+        var (_, samples) = await _dataService.GetObjectGrowthHeatmapDataAsync(ServerId, "AppDb", daysBack: 30, topN: 20);
+
+        Assert.Equal(
+            [("dbo.Lines", day1, 100d), ("dbo.Lines", day2, 120d), ("dbo.Returns", day2, 45d)],
+            samples.Select(s => (s.ObjectKey, s.Day, s.ReservedMb)).ToArray());
+    }
+
+    /// <summary>#13831: tables of equal growth rank by current size, so a database where nothing grew lists its largest tables.</summary>
+    [Fact]
+    public async Task ObjectGrowthHeatmap_EqualGrowth_ListsTheLargestTables_AfterAnyTableThatGrew()
+    {
+        foreach (var (table, before, after) in new[] { ("AEmpty", 0m, 0m), ("BSmall", 10m, 10m), ("CMiddle", 20m, 20m), ("DLarge", 40m, 40m), ("EBig", 30m, 30m), ("Grower", 1m, 2m), ("Shrinker", 90m, 80m) })
+        {
+            await InsertObjectStat(_prior, "AppDb", 100, 1, "dbo", table, "PK", before, 1_000, 0, 0, 0, 0, 0, 0);
+            await InsertObjectStat(_latest, "AppDb", 100, 1, "dbo", table, "PK", after, 1_000, 0, 0, 0, 0, 0, 0);
+        }
+
+        var heatmap = await _dataService.GetObjectGrowthHeatmapDataAsync(ServerId, "AppDb", daysBack: 30, topN: 4);
+        var (objects, samples) = heatmap;
+
+        /* #13954: the tables ranked, not the four listed. */
+        Assert.Equal(7, heatmap.ObjectCount);
+        Assert.Equal(["Grower", "DLarge", "EBig", "CMiddle"], objects.Select(o => o.TableName).ToArray());
+        Assert.Equal(["dbo.CMiddle", "dbo.DLarge", "dbo.EBig", "dbo.Grower"], samples.Select(s => s.ObjectKey).Distinct().ToArray());
+        Assert.Equal(8, samples.Count);
+    }
+
+    /// <summary>One snapshot, stamped after the caller's clock: no growth to rank by, so the largest come first, each with its sample.
+    /// A table dropped before the newest snapshot is not listed, and a database with no sample has no rows.</summary>
+    [Fact]
+    public async Task ObjectGrowthHeatmap_OneSnapshotNewerThanTheClock_ListsTheLargestTables_AndADroppedTableIsLeftOut()
+    {
+        var ahead = DateTime.UtcNow.AddDays(1);
+        foreach (var (table, size) in new[] { ("ASmall", 5m), ("BLarge", 50m), ("CMiddle", 20m) })
+            await InsertObjectStat(ahead, "AppDb", 100, 1, "dbo", table, "PK", size, 1_000, 0, 0, 0, 0, 0, 0);
+
+        var (objects, samples) = await _dataService.GetObjectGrowthHeatmapDataAsync(ServerId, "AppDb", daysBack: 30, topN: 2);
+
+        Assert.Equal([("BLarge", (decimal?)null), ("CMiddle", null)], objects.Select(o => (o.TableName, o.Growth30dMb)).ToArray());
+        Assert.Equal([("dbo.BLarge", ahead.Date, 50d), ("dbo.CMiddle", ahead.Date, 20d)], samples.Select(s => (s.ObjectKey, s.Day, s.ReservedMb)).ToArray());
+
+        await InsertObjectStat(_prior, "AppDb", 100, 1, "dbo", "Dropped", "PK", 500m, 1_000, 0, 0, 0, 0, 0, 0);
+        (objects, samples) = await _dataService.GetObjectGrowthHeatmapDataAsync(ServerId, "AppDb", daysBack: 30, topN: 20);
+        Assert.Equal(["BLarge", "CMiddle", "ASmall"], objects.Select(o => o.TableName).ToArray());
+        Assert.DoesNotContain(samples, s => s.ObjectKey == "dbo.Dropped");
+
+        (objects, samples) = await _dataService.GetObjectGrowthHeatmapDataAsync(ServerId, "NoSuchDb");
+        Assert.Empty(objects);
+        Assert.Empty(samples);
     }
 
     [Fact]

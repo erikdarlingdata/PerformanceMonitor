@@ -12,28 +12,28 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The Session Stats summary-strip projection shared by Lite and the Darling viewer. Top Application and
-/// Top Host render as "<c>name (count)</c>" when the snapshot names one and "N/A" otherwise. A null point
-/// yields "N/A" for all three fields. WPF-free so it is unit-testable.
+/// Top Host render as "<c>name (count)</c>" when the snapshot names one and "--" otherwise. A null point
+/// yields "--" for all three fields. WPF-free so it is unit-testable.
 /// </summary>
 public static class SessionStatsSummary
 {
     /// <summary>
     /// Shapes the summary strip's Top Application / Top Host / Databases strings from the latest snapshot
-    /// (or all "N/A" when <paramref name="data"/> is null).
+    /// (or all "--" when <paramref name="data"/> is null).
     /// </summary>
     public static (string TopApplication, string TopHost, string Databases) Format(ISessionStatsPoint? data)
     {
         if (data is null)
         {
-            return ("N/A", "N/A", "N/A");
+            return ("--", "--", "--");
         }
 
         var topApp = !string.IsNullOrEmpty(data.TopApplicationName)
             ? $"{data.TopApplicationName} ({data.TopApplicationConnections ?? 0})"
-            : "N/A";
+            : "--";
         var topHost = !string.IsNullOrEmpty(data.TopHostName)
             ? $"{data.TopHostName} ({data.TopHostConnections ?? 0})"
-            : "N/A";
+            : "--";
         var databases = data.DatabasesWithConnections.ToString(CultureInfo.CurrentCulture);
 
         return (topApp, topHost, databases);

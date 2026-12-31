@@ -278,13 +278,74 @@ Without a user in the catalog database, the collection run notes that the login 
 
 The view holds the report path, the user name and, for a failed execution, the report's parameters. Darling stores `parameters` and `additional_info` only for executions whose status is not `rsSuccess`, and judges each `name=value` pair of the parameters with the same filter that withholds sensitive statement text: a pair it names keeps its name and its value becomes `(withheld)`. A parameter whose name contains `pass`, `pwd`, `secret`, `token`, `credential`, `connectionstring`, `connstr`, `apikey`, `accesskey`, `privatekey`, `signingkey` or `encryptionkey`, or whose whole name is `key` (case and the separators `_`, `-`, `.` and space ignored, so `ProductKey` and `KeyDate` stay visible), has its value withheld whatever the value is, because that filter reads SQL text and does not recognise a bare secret. The same filter judges `additional_info` (the execution's `AdditionalInfo` XML, which can carry a data source's connection details) whole: a document it names is stored as `(withheld)`.
 
+### Agent alert for error 825 (optional)
+
+Darling only. Applies to SQL Server with SQL Server Agent. Optional, for the [Agent Alert Fired](alerts.md) alert, which is off by default.
+
+Error 825 means that a read succeeded only after a retry, an early sign of a storage problem. SQL Server does not write it to system_health or to the default trace, so the Severe Error alert cannot see it. Its severity is 10, so an Agent alert for severities 19 to 25 does not catch it either. An Agent alert for the error number counts it, and Darling reads the count.
+
+Turn on Agent Alert Fired first. The script creates the alert without an operator, and without Agent Alert Fired that is a gap of its own (an alert that tells no operator).
+
+An administrator runs the script once on the monitored server, as a member of `sysadmin`. Darling never runs it, and the monitoring login needs no new permission. A second run changes nothing.
+
+```sql
+/* Any alert for error 825 is enough, whatever its name. */
+IF EXISTS
+(
+    SELECT
+        1/0
+    FROM msdb.dbo.sysalerts AS a
+    WHERE a.message_id = 825
+)
+BEGIN
+    PRINT N'An alert for error 825 already exists. Nothing was changed. Check that it is enabled and not limited to one database.';
+END
+ELSE IF EXISTS
+(
+    SELECT
+        1/0
+    FROM msdb.dbo.sysalerts AS a
+    WHERE a.name = N'Error 825 - Read retry'
+)
+BEGIN
+    PRINT N'Another alert already has the name Error 825 - Read retry. Nothing was changed. Use another name in this script.';
+END
+ELSE
+BEGIN
+    EXECUTE msdb.dbo.sp_add_alert
+        @name = N'Error 825 - Read retry',
+        @message_id = 825,
+        @severity = 0,
+        @enabled = 1,
+        @delay_between_responses = 0,
+        @include_event_description_in = 0;
+END;
+```
+
+To remove it:
+
+```sql
+IF EXISTS
+(
+    SELECT
+        1/0
+    FROM msdb.dbo.sysalerts AS a
+    WHERE a.name = N'Error 825 - Read retry'
+    AND   a.message_id = 825
+)
+BEGIN
+    EXECUTE msdb.dbo.sp_delete_alert
+        @name = N'Error 825 - Read retry';
+END;
+```
+
 ### Error log read (CHECKDB)
 
 The CHECKDB part of the protection collector reads the SQL Server error log with `sp_readerrorlog` and `sp_enumerrorlogs`. Both run under `VIEW SERVER STATE`, which the grants above already include, so there is no new grant. A login without `VIEW SERVER STATE` cannot run the protection collector's main query at all. On SQL Server 2022, a login that has only `VIEW SERVER PERFORMANCE STATE` reads the backups but gets the error log read refused (error 27219). The database protection row then shows a `precondition` that names `VIEW SERVER STATE`. See [CHECKDB Overdue and Availability Groups](darling/alerts-and-notifications.md#checkdb-overdue-and-availability-groups).
 
 ### Azure SQL Database (Lite / Darling)
 
-Azure SQL Database doesn't support server-level logins. Create a **contained database user** directly on the target database:
+To monitor one database, create a **contained database user** directly on it. A server login that has a user in the database also works. The statements for a contained user:
 
 ```sql
 -- Connect to your target database (not master)
@@ -295,6 +356,8 @@ GRANT ALTER ANY DATABASE EVENT SESSION TO [YourLogin];
 ```
 
 The third grant, `ALTER ANY DATABASE EVENT SESSION`, lets the monitor create its Extended Events sessions in the database. Without it, the Extended Events collectors have no session to read.
+
+Azure restricts one view on the Basic, S0 and S1 service objectives and in elastic pools. There only an administrator or a member of the `##MS_ServerStateReader##` server role can read [`sys.dm_os_waiting_tasks`](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-objects/sys-dm-os-waiting-tasks-transact-sql). On these databases the `waiting_tasks` and `dmv_blocking_snapshot` collectors need a server login in that role. The steps below create one.
 
 The contained user cannot read the tempdb space DMVs, and no grant changes that. The `tempdb_stats` collector is refused on every run, and Collection Health shows `NO_PERMISSIONS` for it. A contained user also cannot be put in the server role that can read them, `##MS_ServerStateReader##`. To collect tempdb data, use a server login instead:
 
@@ -352,6 +415,32 @@ PerformanceMonitor.Darling.Service.exe --grant-script --host sql.example.com --r
 
 The connection test on an RDS target does not report `CONNECT ANY DATABASE` as missing. It does count the online user databases the login cannot enter and names the `CREATE USER` statement that fixes them, so after you create a database, re-run the connection test (or the script) rather than waiting for an empty Query Store read.
 
+### Google Cloud SQL for SQL Server
+
+Google gives you the `sqlserver` login. It can grant some server permissions, but only with `AS CustomerDbRootRole` at the end of the statement. These are the results on a Cloud SQL instance with SQL Server 2022 Standard, run as `sqlserver`:
+
+| Statement | On Cloud SQL |
+|---|---|
+| `CREATE LOGIN`, and `CREATE USER` in a user database | Works |
+| `GRANT VIEW SERVER STATE`, `VIEW ANY DEFINITION`, `ALTER ANY EVENT SESSION`, `ALTER TRACE` | Works with `AS CustomerDbRootRole`. Without it: "Grantor does not have GRANT permission." |
+| `GRANT CONNECT ANY DATABASE`, `GRANT ALTER SETTINGS` | Refused |
+| `CREATE USER` in msdb | Refused |
+
+The Cloud SQL form of the script has the four grants that work. It also creates a user for the login in each current user database, and it skips `gcloud_cloudsqladmin`. Run the script again after you create a database, because the login has no user in the new one.
+
+Run the script as the `sqlserver` login. `--grant-script` prints this form for a `*.sql.goog` host, and for a registered server that the service already found to be Cloud SQL. If you add the server by IP address, use `--cloudsql`:
+
+```
+PerformanceMonitor.Darling.Service.exe --grant-script --host 203.0.113.10 --cloudsql --auth sql --username pm_monitor
+```
+
+In the Add Server dialog, select **Cloud SQL** next to **Copy grant script**. The dialog selects it for you when the host ends in `.sql.goog` or when the connection test finds Cloud SQL.
+
+These do not work on Cloud SQL:
+
+- **Blocked process reports.** They need `blocked process threshold (s)`, which is 0 there, and Google has no database flag for it. The `dmv_blocking_snapshot` collector still collects blocking.
+- **SQL Agent status, running jobs, job history and Agent alerts.** Cloud SQL refuses the msdb user and grants that they need.
+
 ### PostgreSQL targets (Darling)
 
 Only Darling monitors PostgreSQL servers. Lite does not. The SQL Server grants above do not apply to a PostgreSQL target. A PostgreSQL target needs these:
@@ -360,13 +449,18 @@ Only Darling monitors PostgreSQL servers. Lite does not. The SQL Server grants a
 - `pg_read_all_data` on PostgreSQL 14 and later.
 - `EXECUTE` on `pg_read_file(text, bigint, bigint)` and on `pg_read_binary_file(text, bigint, bigint)`, on self-hosted targets only. Three collectors read the server log with them. With the binary form granted, they switch to it on their own, and one byte in the log tail that is not valid UTF-8 no longer fails the whole read. `pg_read_server_files` is not needed, because `EXECUTE` reads any file under the data directory or under an absolute `log_directory`. The one exception is a relative `log_directory` that leads out of the data directory, such as `../pglog`. PostgreSQL refuses a read there with `path must be in or below the data directory` (`the current directory` on PostgreSQL 13) to any login without the role, so give such a server an absolute `log_directory`.
 - The `pg_stat_statements` extension, for the `pg_statement_stats` collector.
+- `EXECUTE` on `pg_catalog.pg_hba_file_rules()` in one monitored database, optional. The security checks of `pg_hba.conf` need it. Without it, those checks are reported as not visible.
+- For PgBouncer, a console login that is listed in `stats_users` in the PgBouncer configuration. See `pgBouncerUsername` in the [configuration reference](darling/configuration.md).
 
 The exact statements are in the Darling operator guide, in [Permissions on a PostgreSQL target](darling/postgresql-targets.md#permissions-on-a-postgresql-target).
 
-Two managed services need a cloud permission as well, for the identity that Darling uses there:
+Some managed services need a cloud permission as well, for the identity that Darling uses there:
 
-- Amazon RDS and Aurora: the IAM actions in the [first-target runbook](postgres-first-target-runbook.md#iam-for-the-collectors-that-call-aws-server-log-cpu-and-host-memory). Instance events need `rds:DescribeEvents`, and CloudWatch signals need `cloudwatch:GetMetricData`.
-- Azure Database for PostgreSQL flexible server: the **Monitoring Reader** role, for CPU and memory from Azure Monitor. See [azureMonitor](darling/configuration.md#azuremonitor-object-optional).
+- Amazon RDS and Aurora: the IAM actions in the [first-target runbook](postgres-first-target-runbook.md#iam-for-the-collectors-that-call-aws-server-log-cpu-and-host-memory). Instance events need `rds:DescribeEvents`, and CloudWatch signals need `cloudwatch:GetMetricData`. A SQL Server on RDS needs only `rds:DescribeDBInstances`, `rds:DescribeEvents`, `rds:DescribePendingMaintenanceActions` and `cloudwatch:GetMetricData`, and it is optional there.
+- Azure Database for PostgreSQL flexible server: the **Monitoring Reader** role, for CPU and memory from Azure Monitor and for the server log files. See [azureMonitor](darling/configuration.md#azuremonitor-object-optional).
+- Google Cloud SQL (PostgreSQL and SQL Server) and AlloyDB: `roles/monitoring.viewer` on the project, and `roles/cloudsql.viewer` or `roles/alloydb.viewer` for the events, instances and maintenance. The AlloyDB API needs the access scope `https://www.googleapis.com/auth/cloud-platform`. The PostgreSQL server log needs `roles/logging.viewer`, with the access scope `https://www.googleapis.com/auth/logging.read`. See [googleCloud](darling/configuration.md#googlecloud-object-optional).
+- Azure SQL Database and Azure SQL Managed Instance: the **Monitoring Reader** role on the logical server, the managed instance or its resource group. Darling uses it for metrics, events and state from Azure. See [azureMonitor](darling/configuration.md#azuremonitor-object-optional).
+- Azure HorizonDB: the **Monitoring Reader** role on the resource group, because the restart events are read from the group. See [Azure HorizonDB](darling/postgresql-targets.md#azure-horizondb).
 
 ### Optional Darling logins
 

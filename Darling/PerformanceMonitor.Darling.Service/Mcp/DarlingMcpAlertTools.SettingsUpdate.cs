@@ -83,7 +83,7 @@ public sealed partial class DarlingMcpAlertTools
         "These tiers decide the colour of the fleet cards, the Overview tab, the Daily Health Calendar and get_fleet_overview, so set them to match the blocking alerts' own " +
         "thresholds (blocking.count_threshold and blocking.wait_threshold_seconds). get_alert_settings reports blocking_band_unit: waits_per_hour (SQL Server) and blocking_band_unit_postgres: captures_per_hour_at_1_minute_cadence (PostgreSQL), read-only labels that update_alert_settings accepts and ignores. " +
         "Unlike the deadlock tiers, each blocking pair must keep critical at or above warn (the snapshot pair only when both are above 0), and a write that would leave it below is refused. " +
-        "file_growth.rise_mb is megabytes per HOUR averaged over file_growth.lookback_minutes (a rate, the same 10240 is 10 GB/hr on any lookback; the engine scales it to the window), so shortening the lookback does not tighten the rise gate and lengthening it does not loosen it; only the rate does. " +
+        "file_growth.rise_mb is megabytes per HOUR averaged over file_growth.lookback_minutes (a rate, the same 10240 is 10 GB/hr on any lookback; the engine scales it to the window, or to the time between the two sizes when longer), so shortening the lookback does not tighten the rise gate and lengthening it does not loosen it; only the rate does. " +
         "Two keys govern the PostgreSQL versions of the two count alerts and are NOT the same numbers as their SQL Server neighbours: deadlocks.pg_count_threshold and blocking.pg_count_threshold, both accepting 1 upward. They sit inside those groups rather than a section of their own so both engines' figures are visible together, but tuning deadlocks.count_threshold does NOT move the PostgreSQL gate and tuning deadlocks.pg_count_threshold does NOT move the SQL Server one. The enabled switch in each group DOES govern both engines. They are separate because the two engines count with different instruments - SQL Server's figure is captured deadlock graphs, the PostgreSQL one is deadlocks parsed from the server log (get_pg_deadlocks) - and an operator tuning one should not silently move the other. Both engines' fleet cards now band deadlocks through the SAME health_bands.deadlock_warn_per_hour tiers (the PostgreSQL card differences the server's own pg_stat_database.deadlocks counter over the window), so the move - raising a fire gate to meet the band's Warning bar so a page and an amber dot describe the same server - is available on either knob. On the blocking side the SQL Server count is engine-recorded blocked-process reports and the PostgreSQL one is distinct root blockers in a periodic SAMPLE of pg_stat_activity. Both PostgreSQL keys are ignored on a store with no PostgreSQL targets. " +
         "The fleet_sweep group is NOT an alert family and the alerts_enabled master switch does not govern it: " +
         "fleet_sweep.enabled turns the scheduled whole-fleet sweep report on or off, and " +
@@ -115,6 +115,7 @@ public sealed partial class DarlingMcpAlertTools
         "waiting on one wait type in EVERY query_snapshots collection of the last wait_pileup.window_minutes (3 to 60, default 5); Critical may never sit below Warning, the same two-bars rule as runnable_queue. " +
         "report_failure.enabled switches the Report Failure alert (OFF by default), a report server (SSRS / Power BI Report Server) execution whose status is not rsSuccess, read from the ssrs_execution_log collector (also off by default); " +
         "report_failure.lookback_minutes (1 to 1440, default 60) leaves out a failure that ended longer ago than that when it was collected, so keep it above the collector's interval. " +
+        "agent_alert_fired.enabled switches the Agent Alert Fired alert (OFF by default), an enabled SQL Server Agent alert whose occurrence count rose since the last agent_alerts capture, with or without an operator. " +
         "daily_report is the scheduled Daily Health Report (off by default): enabled, send_at (a local time of day written HH:mm, default 07:00), time_zone (an IANA id the service host knows, for example America/New_York; null is the host's own zone) " +
         "and title (up to 100 characters; null is \"Daily Health Report\"). A bad time, an unknown zone or a blank title is refused and nothing is written. " +
         "analysis.uncorroborated_route is WRITABLE: 'digest' or 'page' (case-insensitive; stored lower-case) writes " +
@@ -357,6 +358,7 @@ public sealed partial class DarlingMcpAlertTools
             }
 
             await transaction.CommitAsync();
+            await connection.CloseAsync(); // #13139: the re-read takes its own connection
 
             /* Re-read so the caller sees the authoritative merged state — the write fired the config-table trigger
                that self-bumps config_version, so the running service reloads this within one sweep. ONE snapshot
@@ -1030,8 +1032,8 @@ public sealed partial class DarlingMcpAlertTools
                                case-insensitive dedupe) -- the same treatment the Viewer's Settings
                                window and the service's seed give the lists, so what the store holds is what the
                                engine applies and what the next get_alert_settings reports. */
-                            case "excluded_program_name_prefixes": AddStringArray("long_running_query_excluded_program_name_prefixes", n, "long_running_query.excluded_program_name_prefixes", LongRunningQueryExclusions.Normalize); break;
-                            case "excluded_logins": AddStringArray("long_running_query_excluded_logins", n, "long_running_query.excluded_logins", LongRunningQueryExclusions.Normalize); break;
+                            case "excluded_program_name_prefixes": AddStringArray("long_running_query_excluded_program_name_prefixes", n, "long_running_query.excluded_program_name_prefixes", LongRunningQueryExclusions.Normalize, r => LongRunningQueryExclusions.Refusal(r, "long_running_query.excluded_program_name_prefixes")); break;
+                            case "excluded_logins": AddStringArray("long_running_query_excluded_logins", n, "long_running_query.excluded_logins", LongRunningQueryExclusions.Normalize, r => LongRunningQueryExclusions.Refusal(r, "long_running_query.excluded_logins")); break;
                             default: error = $"Unknown field 'long_running_query.{k}'."; break;
                         }
                     });
@@ -1303,6 +1305,17 @@ public sealed partial class DarlingMcpAlertTools
                         {
                             case "enabled": AddBool("agent_alert_gaps_enabled", n, "agent_alert_gaps.enabled"); break;
                             default: error = $"Unknown field 'agent_alert_gaps.{k}'."; break;
+                        }
+                    });
+                    break;
+
+                case "agent_alert_fired":
+                    Group(prop.Value, "agent_alert_fired", (k, n) =>
+                    {
+                        switch (k)
+                        {
+                            case "enabled": AddBool("agent_alert_fired_enabled", n, "agent_alert_fired.enabled"); break;
+                            default: error = $"Unknown field 'agent_alert_fired.{k}'."; break;
                         }
                     });
                     break;

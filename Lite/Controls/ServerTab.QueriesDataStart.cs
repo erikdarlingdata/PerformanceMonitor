@@ -41,12 +41,16 @@ public partial class ServerTab
     /// Plan Corrections (<c>v_plan_correction</c>). Coverage comes from the collector's runs, because the table holds a row only
     /// while the engine has a recommendation. The window is <see cref="LocalDataService.GetQueriesTabWindowUtc"/>, as
     /// <see cref="LocalDataService.GetPlanCorrectionsAsync"/> reads. The grid is capped at
-    /// <see cref="LocalDataService.PlanCorrectionGridCap"/> rows, so a read that hit the cap is worded from its oldest row.
+    /// <see cref="LocalDataService.PlanCorrectionGridCap"/> recommendations. A full grid left out recommendations and not hours, so
+    /// it names that limit beside the start of the data (#13802).
     /// </summary>
-    private System.Threading.Tasks.Task<PerformanceMonitor.Common.WatchVerdict?> RefreshPlanCorrectionsBannerAsync(IReadOnlyCollection<PlanCorrectionRow> planCorrections, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async System.Threading.Tasks.Task<PerformanceMonitor.Common.WatchVerdict?> RefreshPlanCorrectionsBannerAsync(List<PlanCorrectionRow> planCorrections, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-        return RefreshCappedGridBannerAsync(QueryWindowRelation.PlanCorrection, PlanCorrectionsWindowTruncatedBanner, windowStart, windowEnd, planCorrections, LocalDataService.PlanCorrectionGridCap, row => row.CollectionTime);
+        var watched = await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.PlanCorrection, PlanCorrectionsWindowTruncatedBanner, windowStart, windowEnd,
+            EarliestRowShown(planCorrections, row => row.CollectionTime), overRows: planCorrections.Count > 0);
+        PerformanceMonitor.Ui.PlanCorrectionGridLimit.Show(PlanCorrectionsWindowTruncatedBanner, planCorrections.Count, LocalDataService.PlanCorrectionGridCap);
+        return watched;
     }
 
     /// <summary>
@@ -57,10 +61,10 @@ public partial class ServerTab
     /// <para>#4966: it names the START of the first column drawn (<see cref="FirstColumnDrawn"/>) or the coverage start,
     /// whichever is earlier (<see cref="EarlierOfFloorAndRowShown"/>), as the viewer's heatmap does.</para>
     /// </summary>
-    private System.Threading.Tasks.Task<PerformanceMonitor.Common.WatchVerdict?> RefreshQueryHeatmapBannerAsync(HeatmapResult drawn, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private System.Threading.Tasks.Task<PerformanceMonitor.Common.WatchVerdict?> RefreshQueryHeatmapBannerAsync(HeatmapResult drawn, int hoursBack, DateTime? fromDate, DateTime? toDate, PerformanceMonitor.Ui.StripGridReads.Ticket mine)
     {
         var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-        return RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStats, QueryHeatmapWindowTruncatedBanner, windowStart, windowEnd, FirstColumnDrawn(drawn));
+        return RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStats, QueryHeatmapWindowTruncatedBanner, windowStart, windowEnd, FirstColumnDrawn(drawn), mine: mine);
     }
 
     /// <summary>

@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
-using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Threading;
@@ -76,7 +75,13 @@ internal static partial class DarlingDataReader
     /// WAITFOR shells (#5309, #5313). $1 server_id, $2/$3 window (naive UTC), $4 top, $5 database (NULL = all),
     /// $6 max_dop floor (0 = none), $7 pass 1 candidate limit, $8 databases to leave out (#7725).
     /// </summary>
-    public static readonly string TopQueriesSql = $"""
+    public static readonly string TopQueriesSql = BuildTopQueriesSql(byQuery: false);
+
+    /// <summary>#13200: <see cref="TopQueriesSql"/> with one row per database and query hash, the statements of every host object summed before
+    /// the ranking and the cut, as <see cref="TopQueriesHourlySql"/> groups. <c>host_object_name</c> is the highest name of the group.</summary>
+    public static readonly string TopQueriesByQuerySql = BuildTopQueriesSql(byQuery: true);
+
+    private static string BuildTopQueriesSql(bool byQuery) => $"""
         WITH winners AS MATERIALIZED (
             /* #5226 pass 1 of 2: rank every group of the window on NARROW columns. The wide row (forty
                aggregates and the distinct-text count) forces a sort of wide rows when it shares the
@@ -90,7 +95,7 @@ internal static partial class DarlingDataReader
             SELECT
                 database_name AS win_database_name,
                 query_hash AS win_query_hash,
-                host_object_name AS win_host_object_name,
+                {(byQuery ? "" : "host_object_name AS win_host_object_name,")}
                 $RANK$ AS rank_metric,
                 SUM(delta_worker_time) AS rank_cpu
             FROM query_stats
@@ -110,7 +115,7 @@ internal static partial class DarlingDataReader
             /* #2012 stage 2: host_object_name splits INSERT...EXEC callers that share a query_hash
                (each proc-hosted statement groups under its own host object), while ad-hoc rows carry
                NULL and keep collapsing into one group per hash exactly as before. */
-            GROUP BY database_name, query_hash, host_object_name
+            GROUP BY database_name, query_hash{(byQuery ? "" : ", host_object_name")}
             HAVING (SUM(delta_execution_count) > 0 OR SUM(delta_elapsed_time) > 0)
             /* #3541 A13: the parallelism filter is part of the QUERY, applied to the grouped population
                BEFORE the CPU ranking and the cap. It used to run in C# over the returned top-N page, so
@@ -121,7 +126,7 @@ internal static partial class DarlingDataReader
                COALESCE keeps a group whose max_dop was never captured (NULL) out of a filtered page, which is
                what the C# arm did too (null read as 0, and 0 > 1 is false). */
             AND COALESCE(MAX(max_dop), 0) >= $6
-            ORDER BY rank_metric DESC NULLS LAST, rank_cpu DESC NULLS LAST, win_database_name, win_query_hash, win_host_object_name
+            ORDER BY rank_metric DESC NULLS LAST, rank_cpu DESC NULLS LAST, win_database_name, win_query_hash{(byQuery ? "" : ", win_host_object_name")}
             /* #5313: $7 is the candidate limit, not a fixed over-fetch of five. The caller starts at top plus five and, when the
                WAITFOR trim below leaves fewer than top rows while more candidates exist, asks again with a larger
                $7 (TopFill, at most three rounds). The final LIMIT stays $4. */
@@ -142,7 +147,7 @@ internal static partial class DarlingDataReader
             SELECT
                 database_name,
                 query_hash,
-                host_object_name,
+                {(byQuery ? "MAX(host_object_name) AS host_object_name" : "host_object_name")},
                 CAST(SUM(delta_execution_count) FILTER (WHERE {TimescaleSupport.IntervalHonestSourceFilter}) AS bigint) AS total_executions,
                 CAST(SUM(delta_worker_time) FILTER (WHERE {TimescaleSupport.IntervalHonestSourceFilter}) AS bigint) AS total_cpu_us,
                 CAST(SUM(delta_elapsed_time) FILTER (WHERE {TimescaleSupport.IntervalHonestSourceFilter}) AS bigint) AS total_elapsed_us,
@@ -231,8 +236,8 @@ internal static partial class DarlingDataReader
                 ON  COALESCE(query_hash, '') = COALESCE(w.win_query_hash, '')
                 AND database_name IS NOT DISTINCT FROM w.win_database_name
                 AND query_hash IS NOT DISTINCT FROM w.win_query_hash
-                AND host_object_name IS NOT DISTINCT FROM w.win_host_object_name
-            GROUP BY database_name, query_hash, host_object_name
+                {(byQuery ? "" : "AND host_object_name IS NOT DISTINCT FROM w.win_host_object_name")}
+            GROUP BY database_name, query_hash{(byQuery ? "" : ", host_object_name")}
         ),
         latest_text AS MATERIALIZED (
             /* #5309, #8136: the representative text of EVERY ranked group, resolved for the capped rows only. Pass 2
@@ -282,10 +287,10 @@ internal static partial class DarlingDataReader
                 COALESCE(l.query_text, d.query_text) AS query_text
             FROM
             (
-                SELECT DISTINCT ON (q.database_name, q.query_hash, q.host_object_name)
+                SELECT DISTINCT ON (q.database_name, q.query_hash, o.host_object_name)
                     q.database_name,
                     q.query_hash,
-                    q.host_object_name,
+                    o.host_object_name,
                     q.query_text,
                     q.query_text_digest
                 FROM query_stats AS q
@@ -293,13 +298,13 @@ internal static partial class DarlingDataReader
                     ON  COALESCE(q.query_hash, '') = COALESCE(o.query_hash, '')
                     AND q.database_name IS NOT DISTINCT FROM o.database_name
                     AND q.query_hash IS NOT DISTINCT FROM o.query_hash
-                    AND q.host_object_name IS NOT DISTINCT FROM o.host_object_name
+                    {(byQuery ? "" : "AND q.host_object_name IS NOT DISTINCT FROM o.host_object_name")}
                 WHERE q.server_id = $1
                 AND   q.collection_time > $2
                 AND   q.collection_time <= $3
                 AND   EXISTS (SELECT 1 FROM orphans)
                 AND   (q.query_text IS NOT NULL OR EXISTS (SELECT 1 FROM query_text_dim AS d0 WHERE d0.digest = q.query_text_digest))
-                ORDER BY q.database_name, q.query_hash, q.host_object_name, q.collection_time DESC, q.collection_id DESC
+                ORDER BY q.database_name, q.query_hash, o.host_object_name, q.collection_time DESC, q.collection_id DESC
             ) AS l
             LEFT JOIN query_text_dim AS d ON d.digest = l.query_text_digest
         ),
@@ -361,7 +366,7 @@ internal static partial class DarlingDataReader
             ON  f.database_name IS NOT DISTINCT FROM r.database_name
             AND f.query_hash IS NOT DISTINCT FROM r.query_hash
             AND f.host_object_name IS NOT DISTINCT FROM r.host_object_name
-        WHERE COALESCE(t.query_text, f.query_text) IS NULL OR COALESCE(t.query_text, f.query_text) NOT LIKE 'WAITFOR%'
+        WHERE COALESCE(t.query_text, f.query_text) IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}COALESCE(t.query_text, f.query_text){PerformanceMonitor.Common.WaitForText.After}
         ORDER BY r.rank_metric DESC NULLS LAST, r.rank_cpu DESC NULLS LAST, r.database_name, r.query_hash, r.host_object_name
         LIMIT $4
         )
@@ -625,7 +630,7 @@ internal static partial class DarlingDataReader
             ON  f.database_name IS NOT DISTINCT FROM r.database_name
             AND f.host_object_name IS NOT DISTINCT FROM r.host_object_name
             AND f.group_hash IS NOT DISTINCT FROM CASE WHEN r.host_object_name IS NULL THEN r.query_hash END
-        WHERE COALESCE(t.query_text, f.query_text) IS NULL OR COALESCE(t.query_text, f.query_text) NOT LIKE 'WAITFOR%'
+        WHERE COALESCE(t.query_text, f.query_text) IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}COALESCE(t.query_text, f.query_text){PerformanceMonitor.Common.WaitForText.After}
         ORDER BY r.rank_metric DESC NULLS LAST, r.rank_cpu DESC NULLS LAST, r.database_name, r.host_object_name, r.query_hash
         LIMIT $4
         )
@@ -802,7 +807,7 @@ internal static partial class DarlingDataReader
         LEFT JOIN latest_any AS a
             ON  a.database_name IS NOT DISTINCT FROM r.database_name
             AND a.query_hash IS NOT DISTINCT FROM r.query_hash
-        WHERE COALESCE(w.query_text, a.query_text) IS NULL OR COALESCE(w.query_text, a.query_text) NOT LIKE 'WAITFOR%'
+        WHERE COALESCE(w.query_text, a.query_text) IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}COALESCE(w.query_text, a.query_text){PerformanceMonitor.Common.WaitForText.After}
         ORDER BY r.rank_metric DESC NULLS LAST, r.rank_cpu DESC NULLS LAST, r.database_name, r.query_hash
         LIMIT $4
         )
@@ -1020,127 +1025,76 @@ internal static partial class DarlingDataReader
     /// run several stores in one process, which a bare static would bleed together.</summary>
     private static readonly ConditionalWeakTable<NpgsqlDataSource, PerServerCollectionHealthMemo> s_collectionHealthMemos = new();
 
-    /// <summary>#11474: the idle waits the trend leaves out, bound as one <c>text[]</c> (upper case, as the clean wait names are stored). It is
-    /// <see cref="IgnoredWaitDefaults.All"/>, the list wait statistics ignores at collection, so a row stored before an entry was added is
-    /// still hidden, and the two reads cannot drift. The sp_server_diagnostics match is in the SQL text.</summary>
-    private static readonly string[] TrendIgnoredWaitTypes = IgnoredWaitDefaults.All.Select(w => w.ToUpperInvariant()).ToArray();
-
-    /// <summary>
-    /// Blocked-session count per database per collection. Blocked means a task with <c>blocking_session_id > 0</c> and not its
-    /// own session (parallel exchange waits, #7577). DISTINCT sessions. Bucketed, divided by EVERY collection that ran (#7974).
-    /// $1 server_id, $2/$3 window (naive UTC), $4 databases (NULL = all, #5244), $5 bucket minutes.
-    /// </summary>
-    public static readonly string BlockedSessionTrendSql = $$"""
-        WITH per_collection AS
+    /// <summary>How many databases have blocked sessions in the window under the same filter, sessions without a name as one: the blocked series' share of the series count the
+    /// bucket width is sized for (#7904). $1 server_id, $2 start, $3 end (naive UTC), $4 the databases.</summary>
+    public static readonly string BlockedSessionSeriesCountSql = $$"""
+        SELECT COUNT(*)
+        FROM
         (
-            SELECT
-                collection_time,
-                database_name,
-                COUNT(DISTINCT session_id) AS blocked_count
+            SELECT DISTINCT database_name
             FROM waiting_tasks
             WHERE server_id = $1
             AND   blocking_session_id > 0
             AND   blocking_session_id <> session_id
             AND   collection_time > $2
             AND   collection_time <= $3
-            AND   database_name IS NOT NULL
             {{DatabaseFilter.All.Clause("database_name", 4)}}
-            GROUP BY
-                collection_time,
-                database_name
-        ),
-        bucketed AS
-        (
-            SELECT
-                GREATEST(date_bin(CAST($5 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
-                database_name,
-                SUM(blocked_count) AS sum_blocked_count,
-                MAX(blocked_count) AS peak_blocked_count,
-                COUNT(*) AS present_count
-            FROM per_collection
-            GROUP BY
-                1, database_name
-        ),
-        runs AS
-        (
-            SELECT
-                GREATEST(date_bin(CAST($5 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
-                COUNT(*) AS run_count
-            FROM v_collection_log
-            WHERE server_id = $1
-            AND   collector_name = 'waiting_tasks'
-            AND   status = 'SUCCESS'
-            AND   collection_time > $2
-            AND   collection_time <= $3
-            GROUP BY
-                1
-        )
-        SELECT
-            b.bucket_start,
-            b.database_name,
-            CAST(b.sum_blocked_count AS double precision) / GREATEST(COALESCE(r.run_count, 0), b.present_count) AS avg_blocked_count,
-            b.peak_blocked_count,
-            CAST(GREATEST(COALESCE(r.run_count, 0), b.present_count) AS bigint) AS collection_count
-        FROM bucketed AS b
-        LEFT JOIN runs AS r
-            ON r.bucket_start = b.bucket_start
-        ORDER BY
-            b.bucket_start, b.database_name
-        """;
-
-    /// <summary>How many databases have blocked sessions in the window under the same filter: the blocked series' share of the series count the
-    /// bucket width is sized for (#7904). $1 server_id, $2 start, $3 end (naive UTC), $4 the databases.</summary>
-    public static readonly string BlockedSessionSeriesCountSql = $$"""
-        SELECT COUNT(DISTINCT database_name)
-        FROM waiting_tasks
-        WHERE server_id = $1
-        AND   blocking_session_id > 0
-        AND   blocking_session_id <> session_id
-        AND   collection_time > $2
-        AND   collection_time <= $3
-        AND   database_name IS NOT NULL
-        {{DatabaseFilter.All.Clause("database_name", 4)}}
+        ) AS series
         """;
 
     /// <summary>
-    /// Blocking-duration aggregate per minute. XE blocked-process reports are primary, the DMV snapshot only when XE has no
-    /// rows for the chosen databases, so one incident is not counted twice. Parallel self-waits are excluded (#6645, #6705).
+    /// Blocking-duration aggregate per minute. XE blocked-process reports are primary. DMV snapshot rows count only for a scope
+    /// (<see cref="SnapshotSessionScope"/>) with no report for the chosen databases, so one incident is not counted twice (#13667). Parallel self-waits are excluded (#6645, #6705).
     /// $1 server_id, $2/$3 window, $4 <see cref="EventWindowFloor"/> for $2 so chunks can be excluded (#4229), $5 databases.
     /// </summary>
     public static readonly string BlockingDurationStatsSql = $$"""
         WITH bpr AS (
             SELECT
                 DATE_TRUNC('minute', event_time) AS bucket,
+                {{SnapshotSessionScope.OfRowUnqualified}} AS session_scope,
                 COUNT(*) AS event_count,
                 CAST(SUM(wait_time_ms) AS bigint) AS total_duration_ms,
                 MAX(wait_time_ms) AS max_duration_ms,
-                CAST(AVG(wait_time_ms) AS double precision) AS avg_duration_ms,
-                'blocked-process-report' AS source
+                COUNT(wait_time_ms) AS timed_count,
+                '{{BlockingWaits.ReportSource}}' AS source
             FROM v_blocked_process_reports
             WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
             AND   collection_time >= $4
             {{DatabaseFilter.All.Clause("database_name", 5)}}
             AND   {{BlockingWaits.NotSelfWaitSql}}
-            GROUP BY DATE_TRUNC('minute', event_time)
+            GROUP BY 1, 2
         ),
         dmv AS (
             SELECT
                 DATE_TRUNC('minute', event_time) AS bucket,
+                {{SnapshotSessionScope.OfRowUnqualified}} AS session_scope,
                 COUNT(*) AS event_count,
                 CAST(SUM(wait_time_ms) AS bigint) AS total_duration_ms,
                 MAX(wait_time_ms) AS max_duration_ms,
-                CAST(AVG(wait_time_ms) AS double precision) AS avg_duration_ms,
-                'DMV snapshot' AS source
+                COUNT(wait_time_ms) AS timed_count,
+                '{{BlockingWaits.SnapshotSource}}' AS source
             FROM v_dmv_blocking_snapshots
             WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
             AND   collection_time >= $4
             {{DatabaseFilter.All.Clause("database_name", 5)}}
             AND   {{BlockingWaits.NotSelfWaitSql}}
-            GROUP BY DATE_TRUNC('minute', event_time)
+            AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {{SnapshotSessionScope.IsPerDatabaseServer}})
+            GROUP BY 1, 2
         )
-        SELECT bucket, event_count, total_duration_ms, max_duration_ms, avg_duration_ms, source FROM bpr
-        UNION ALL
-        SELECT bucket, event_count, total_duration_ms, max_duration_ms, avg_duration_ms, source FROM dmv WHERE NOT EXISTS (SELECT 1 FROM bpr)
+        SELECT
+            bucket,
+            CAST(SUM(event_count) AS bigint) AS event_count,
+            CAST(SUM(total_duration_ms) AS bigint) AS total_duration_ms,
+            MAX(max_duration_ms) AS max_duration_ms,
+            CAST(SUM(total_duration_ms) / NULLIF(SUM(timed_count), 0) AS double precision) AS avg_duration_ms,
+            {{BlockingWaits.CombinedSourceSql}} AS source
+        FROM (
+            SELECT bucket, event_count, total_duration_ms, max_duration_ms, timed_count, source FROM bpr
+            UNION ALL
+            SELECT bucket, event_count, total_duration_ms, max_duration_ms, timed_count, source FROM dmv
+            WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
+        ) AS arms
+        GROUP BY bucket
         ORDER BY bucket
         """;
 
@@ -1279,11 +1233,11 @@ internal sealed class CollectorHealth
 
     /// <summary>
     /// The sentence a regressed collector carries, or null when it is not one (#3819), from the shared formatter.
-    /// <see cref="RowsStored"/> is entirely pre-regression on a regressed row, because a named skip stores nothing.
+    /// A refused run can store part of its rows (#13143), and the sentence then says so.
     /// </summary>
     public string? RegressedFinding => RegressedFromProductive
         ? CollectorHealthClassifier.FormatRegressedFromProductiveFinding(
-            RowsStored, LastNonSkipTime, CurrentStatus)
+            RowsStored, LastNonSkipTime, CurrentStatus, LastProductiveTime)
         : null;
 
     /* ── Produced then stopped (#3885) ────────────────────────────────────────────────────────────
@@ -1520,6 +1474,9 @@ internal sealed class CollectorHealth
     /// builds the row, because that read is memoized and its rows are shared between callers.
     /// </summary>
     internal int? EffectiveFrequencyMinutes { get; set; }
+
+    /// <summary>#13511: the schedule has the collector switched off on this server, so the sweep figures leave it out.</summary>
+    internal bool SwitchedOff { get; set; }
 
     /// <summary>
     /// #9101: the success count the ladder reads (<see cref="CollectorHealthClassifier.SuccessCountForLadder"/>): zero when the

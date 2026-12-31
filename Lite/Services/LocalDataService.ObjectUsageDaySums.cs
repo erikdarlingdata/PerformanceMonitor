@@ -289,11 +289,11 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*//*RECENT*/";
     /// <summary>
     /// The newest stamp in the window, below <paramref name="belowUtc"/> when given. An archive file can hold a newer one than the hot table
     /// (a backfill slice after a reset, an import), so it is the later of the hot table's and the whole view's, the view's read once per
-    /// archive generation (#12496). A whole-view stamp at or above the bound answers nothing, and the view is read below the bound.
+    /// archive rows generation (#12496). A whole-view stamp at or above the bound answers nothing, and the view is read below the bound.
     /// </summary>
     private async Task<DateTime?> ReadObjectUsageNewestCollectionAsync(int serverId, DateTime windowStartUtc, DateTime? belowUtc)
     {
-        var generation = _duckDb.ArchiveViewGeneration;
+        var generation = _duckDb.ArchiveRowsGeneration("query_store_stats");
         var stored = await _duckDb.ArchiveSpans.GetOrReadAsync(
             "object_usage_newest:" + serverId.ToString(CultureInfo.InvariantCulture), generation,
             async () => await ReadObjectUsageStoredNewestAsync(serverId)) as DateTime?;
@@ -413,7 +413,8 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*//*RECENT*/";
 
     /// <summary>
     /// <see cref="ObjectUsageStatementsSql"/> with the plan's summed days read from the sums tables: the raw rows are limited to the plan's
-    /// days, the summed days' distinct texts join the window's texts, and their executions join the deduped snapshots' counts.
+    /// days, the summed days' distinct texts join the window's texts, and their executions join the deduped snapshots' counts. The sums
+    /// hold executions per text hash, which counts only for an id with several texts, as in the raw form (#14155).
     /// </summary>
     internal static string ObjectUsageStatementsSqlFor(ObjectUsageDayPlan? plan, DateTime? throughUtc = null)
     {
@@ -426,14 +427,15 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*//*RECENT*/";
         return ObjectUsageRawDaysSqlFor(ObjectUsageStatementsSql, plan, throughUtc)
             .Replace(
                 "/*SUMS_TEXTS*/",
-                " UNION ALL SELECT t.database_name, t.query_id, d.query_text"
+                " UNION ALL SELECT t.database_name, t.query_id, t.text_hash, d.query_text"
                 + " FROM (SELECT DISTINCT database_name, query_id, text_hash FROM object_usage_day_texts WHERE server_id = $1 AND day IN (" + days + ")) AS t"
                 + " LEFT JOIN object_usage_text_dim AS d ON d.text_hash = t.text_hash",
                 StringComparison.Ordinal)
             .Replace(
                 "/*SUMS_FROM*/deduped",
-                "(SELECT database_name, query_id, newest FROM deduped UNION ALL"
-                + " SELECT st.database_name, st.query_id, struct_pack(execution_count := st.executions, last_execution_time := st.last_execution_time)"
+                "(SELECT database_name, query_id, text_key, newest FROM deduped UNION ALL"
+                + " SELECT st.database_name, st.query_id, CASE WHEN w.text_count > 1 THEN st.text_hash END,"
+                + " struct_pack(execution_count := st.executions, last_execution_time := st.last_execution_time)"
                 + " FROM object_usage_day_statements AS st"
                 + " JOIN wanted AS w ON w.database_name = st.database_name AND w.query_id IS NOT DISTINCT FROM st.query_id"
                 + " WHERE st.server_id = $1 AND st.day IN (" + days + ")) AS deduped",

@@ -80,15 +80,15 @@ public static class DarlingPgBufferUsageReader
     public static string? BreakdownNote(string relationBreakdown, long poolBuffersTotal) => relationBreakdown switch
     {
         SkippedOverCap =>
-            $"The per-relation breakdown was skipped by design: the pool is {poolBuffersTotal:N0} buffers, over the "
-            + $"{PgBufferUsageCollector.PoolCapBuffers:N0}-buffer cap above which the collector does not scan pg_buffercache "
-            + "(the scan costs about 1 microsecond per buffer on the monitored server). The pool totals come from pg_buffercache_summary().",
+            $"Per-relation breakdown skipped: the pool has {poolBuffersTotal:N0} buffers, over the "
+            + $"{PgBufferUsageCollector.PoolCapBuffers:N0}-buffer limit for scanning pg_buffercache "
+            + "(about 1 microsecond per buffer on the monitored server). Pool totals come from pg_buffercache_summary().",
         Precondition =>
-            $"The per-relation breakdown was skipped by design: the pool is {poolBuffersTotal:N0} buffers, over the "
-            + $"{PgBufferUsageCollector.PoolCapBuffers:N0}-buffer cap above which the collector does not scan pg_buffercache, "
-            + "and this target has no pg_buffercache_summary() to read the pool totals from, so how much of the pool is in use is unknown. "
-            + $"The precondition is {PreconditionStatement} in the database the collector connects to (the function arrives with "
-            + "extension version 1.4, PostgreSQL 16). The collector never runs it.",
+            $"Per-relation breakdown skipped: the pool has {poolBuffersTotal:N0} buffers, over the "
+            + $"{PgBufferUsageCollector.PoolCapBuffers:N0}-buffer limit for scanning pg_buffercache. "
+            + "This target has no pg_buffercache_summary(), so pool use is unknown. "
+            + $"The fix is {PreconditionStatement} in the database the collector connects to (extension 1.4, PostgreSQL 16). "
+            + "The collector never runs it.",
         _ => null,
     };
 

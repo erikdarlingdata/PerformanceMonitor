@@ -114,7 +114,7 @@ with tempfile.TemporaryDirectory() as root:
         failures.append(f"FAIL readable sources: exit {rc}, stdout {out[-200:]!r}, stderr {err[-200:]!r}")
 
     # #10820: a class the project links in from outside its folder is one of its classes. The project file writes backslashes. A
-    # trailing comment with a `;` after the attribute (as WpfExitSwitchTests has) must not hide the attribute from its class.
+    # trailing comment with a `;` after the attribute must not hide the attribute from its class.
     link_dir = os.path.join(root, "linkcase", "Fixture.Tests")
     write(os.path.join(link_dir, "Good.cs"), GOOD)
     write(os.path.join(root, "linkcase", "Shared", "Timing.cs"), '[Collection("timing")] // a clock; it runs alone, after the parallel classes.\npublic sealed class LinkedTimingTests {}\n')

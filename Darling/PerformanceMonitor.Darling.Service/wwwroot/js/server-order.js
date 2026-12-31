@@ -56,6 +56,45 @@ export function orderServers(rows) {
 }
 
 /**
+ * The picker options in `options`, each with a label no other one has: a shared `label` carries the server's address, `address` or else
+ * `value`. The address stands alone when it starts with the label, as host:database does for an Azure SQL database with no typed name.
+ */
+export function distinctLabels(options) {
+  /* The second pass is for a typed name that equals the address the first one gave to another option. */
+  return withAddresses(withAddresses(options));
+}
+
+/**
+ * For a list that names a server per row (#14157): a function (key, name) that gives what the row shows. `rows` is every fleet card or
+ * list_servers row, `key` the row's server_id or connection key. Only a name another server has too gets the address. A row whose server is
+ * not in `rows`, or that carries another name than `rows` does, keeps its name.
+ */
+export function sharedNames(rows) {
+  const all = (rows || []).map((r) => ({ id: r.server_id, value: r.server_name, label: r.display_name || r.server_name }));
+  const known = new Map();
+  distinctLabels(all).forEach((o, i) => {
+    for (const key of [o.id, o.value]) if (key != null) known.set(key, { name: all[i].label, label: o.label });
+  });
+  const labelOf = (key, name) => {
+    const server = known.get(key);
+    return server && server.name === name ? server.label : name;
+  };
+  /* For a row that acts on a server, such as a mute rule: the label of today, also after a rename. */
+  labelOf.current = (key, savedName) => (known.has(key) ? known.get(key).label : savedName);
+  return labelOf;
+}
+
+function withAddresses(options) {
+  const count = new Map();
+  for (const o of options) count.set(o.label, (count.get(o.label) || 0) + 1);
+  return options.map((o) => {
+    const address = String(o.address ?? o.value ?? "");
+    if (count.get(o.label) < 2 || !address) return o;
+    return { ...o, label: address.startsWith(o.label) ? address : o.label + " (" + address + ")" };
+  });
+}
+
+/**
  * The name a person reads for the server whose connection key is `key` (#6157): the display name the fleet cards or
  * list_servers rows carry, or the key itself when the server is not in `rows` or has no display name.
  */

@@ -109,6 +109,8 @@ public sealed class McpSlowCallTools
                 memory_source = r.MemorySource,
             }).ToList();
 
+            var severalTools = rows.Select(r => r.Tool).Concat(recorder.Snapshot().Select(f => f.Tool)).Where(t => wanted is null || t == wanted).Distinct(StringComparer.Ordinal).Skip(1).Any();
+
             string Reply(int slowKept, int toolsKept)
             {
                 var cut = slowKept < slowRows.Count || toolsKept < perTool.Count;
@@ -118,7 +120,7 @@ public sealed class McpSlowCallTools
                     slow_threshold_ms = (long)recorder.SlowThreshold.TotalMilliseconds,
                     truncated,
                     budget_truncated = cut,
-                    budget_note = cut ? SizeCutNote(slowRows.Count - slowKept, slowRows.Count, perTool.Count - toolsKept, perTool.Count) : null,
+                    budget_note = cut ? SizeCutNote(slowRows.Count - slowKept, slowRows.Count, perTool.Count - toolsKept, perTool.Count, severalTools) : null,
                     slow_calls = slowRows.Take(slowKept),
                     per_tool = perTool.Take(toolsKept),
                 }, McpHelpers.JsonOptions);
@@ -133,8 +135,11 @@ public sealed class McpSlowCallTools
         }
     }
 
-    private static string SizeCutNote(int slowLeftOut, int slowTotal, int toolsLeftOut, int toolsTotal) =>
+    private static string SizeCutNote(int slowLeftOut, int slowTotal, int toolsLeftOut, int toolsTotal, bool severalTools) =>
         string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"TRUNCATED: the reply is kept under the {McpResponseBudget.DefaultBytes:#,0}-byte response budget. {slowLeftOut:#,0} of {slowTotal:#,0} slow_calls rows (oldest of the page) and " +
-            $"{toolsLeftOut:#,0} of {toolsTotal:#,0} per_tool entries (the tools with the lowest max_ms) were left out. Set the tool filter to read one tool's rows and entry, or lower limit to put fewer rows in slow_calls and leave room for per_tool.");
+            $"{toolsLeftOut:#,0} of {toolsTotal:#,0} per_tool entries (the tools with the lowest max_ms) were left out.")
+        + (severalTools ? " Set the tool filter to read one tool's rows and entry." : string.Empty)
+        + (toolsLeftOut > 0 && slowTotal > slowLeftOut ? " Lower limit to put fewer rows in slow_calls and leave room for per_tool." : string.Empty)
+        + (severalTools || toolsLeftOut > 0 ? string.Empty : " This read cannot list those.");
 }

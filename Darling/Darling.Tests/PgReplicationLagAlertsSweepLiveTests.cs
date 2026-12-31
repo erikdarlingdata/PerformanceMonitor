@@ -65,13 +65,13 @@ INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server
 VALUES ($1, $2, $3, $4, 'appdb', 1, 1, 0, 1, 1, 0, 0, 0, NULL)",
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName);
 
-        /// <summary>One stored sample of the standby replica1 on the primary.</summary>
-        public async Task StandbyAsync(DateTime at, long bytesBehind, double lagMs) =>
+        /// <summary>One stored sample of a standby on the primary, replica1 when no name is given.</summary>
+        public async Task StandbyAsync(DateTime at, long bytesBehind, double lagMs, string name = "replica1", string address = "10.0.0.2") =>
             await DarlingMcpTestData.ExecAsync(Connection, Ct, @"
 INSERT INTO pg_replication_stats (collection_id, collection_time, server_id, server_name, application_name, client_addr, state, sync_state, sync_priority,
                                   sent_bytes_behind, write_bytes_behind, flush_bytes_behind, replay_bytes_behind, write_lag_ms, flush_lag_ms, replay_lag_ms, backend_start)
-VALUES ($1, $2, $3, $4, 'replica1', '10.0.0.2', 'streaming', 'async', 0, $5, $5, $5, $5, $6, $6, $6, $2)",
-                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, bytesBehind, lagMs);
+VALUES ($1, $2, $3, $4, $7, $8, 'streaming', 'async', 0, $5, $5, $5, $5, $6, $6, $6, $2)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, bytesBehind, lagMs, name, address);
 
         /// <summary>One collection: the collector's clock and the standby's sample at the same instant, then one sweep.</summary>
         public async Task ObserveAsync(DateTime at, long bytesBehind, double lagMs)
@@ -275,7 +275,7 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
         {
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
             /* The standby streamed until twelve minutes ago and has no row since, while the collector kept running. */
-            await h.StandbyAsync(now.AddMinutes(-14), 0, 1_000);
+            await h.StandbyAsync(now.AddMinutes(-40), 0, 1_000);
             await h.StandbyAsync(now.AddMinutes(-13), 0, 1_000);
             await h.StandbyAsync(now.AddMinutes(-12), 0, 1_000);
             await h.ClockAsync(now.AddMinutes(-9));
@@ -291,6 +291,67 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
             await h.ObserveAsync(now.AddMinutes(-2), 0, 1_000);
             await h.ObserveAsync(now.AddMinutes(-1), 0, 1_000);
             Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagClearedTitle));
+        });
+    }
+
+    /// <summary>An AlloyDB update runs a second node for about two minutes and then removes it. Its last lag is not judged as current.</summary>
+    [Fact]
+    public async Task Lag_AStandbySeenForTwoMinutesOnly_IsNotMissedWhenItGoes()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await h.StandbyAsync(now.AddMinutes(-14), 12 * Gb, 400_000);
+            await h.StandbyAsync(now.AddMinutes(-13), 12 * Gb, 400_000);
+            await h.StandbyAsync(now.AddMinutes(-12), 12 * Gb, 400_000);
+            for (var minute = -9; minute <= -5; minute++)
+            {
+                await h.ClockAsync(now.AddMinutes(minute));
+                await h.Sweep();
+            }
+
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+        });
+    }
+
+    /// <summary>
+    /// Each standby is its name, the minute it joined and the minute it left (0 = still connected). An AlloyDB pool update starts a node
+    /// with a new name and then removes the old one, and a replica can return under its name with another address (#13234).
+    /// </summary>
+    [Theory]
+    [InlineData("c-pool-b5c974b0-v7v4 -60 -12, c-pool-5f7e3a97-7bcp -14 0", 0)]
+    [InlineData("replica1 -60 -12, replica1 -14 0", 0)]
+    [InlineData("c-pool-b5c974b0-v7v4 -60 -40, c-pool-5f7e3a97-7bcp -42 0, c-pool-b5c974b0-x2k9 -60 -26, c-pool-5f7e3a97-m4qd -28 0", 0)]
+    [InlineData("c-pool-b5c974b0-v7v4 -60 -12, c-pool-b5c974b0-x2k9 -60 -12, c-pool-5f7e3a97-7bcp -14 0", 1)]
+    [InlineData("c-pool-b5c974b0-v7v4 -60 -12, c-other-5f7e3a97-7bcp -14 0", 1)]
+    [InlineData("replica1 -60 -40, replica1 -39 -12", 1)]
+    [InlineData("c-pool-b5c974b0-v7v4 -200 -120, c-pool-5f7e3a97-7bcp -122 -60, c-pool-0a1b2c3d-m4qd -62 -12, c-pool-b5c974b0-x2k9 -90 -40", 2)]
+    [InlineData("c-one-650fcd99-zhcb-rep -20 -18, c-one-eef6cd11-20jf-rep -13 -12", 0)]
+    [InlineData("c-pool-b5c974b0-v7v4 -60 -14, c-pool-5f7e3a97-7bcp -13 -12", 1)]
+    public async Task Lag_AGoneStandby_IsMissedOnlyWithoutAReplacementOfItsInstance(string standbys, int alerts)
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            var address = 10;
+            foreach (var standby in standbys.Split(", "))
+            {
+                var parts = standby.Split(' ');
+                var (joined, left) = (int.Parse(parts[1], CultureInfo.InvariantCulture), int.Parse(parts[2], CultureInfo.InvariantCulture));
+                address++;
+                foreach (var minute in left == 0 ? new[] { joined, -9, -8, -7, -6, -5 } : new[] { joined, left })
+                {
+                    await h.StandbyAsync(now.AddMinutes(minute), 0, 1_000, parts[0], $"10.0.0.{address}");
+                }
+            }
+
+            for (var minute = -9; minute <= -5; minute++)
+            {
+                await h.ClockAsync(now.AddMinutes(minute));
+                await h.Sweep();
+            }
+
+            Assert.Equal(alerts, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
         });
     }
 
@@ -326,7 +387,7 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
         {
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
             /* The standby streamed until twelve minutes ago. The other collector ticks every minute and the replication collector has stopped: the standby is not missing, nothing was read. */
-            await h.StandbyAsync(now.AddMinutes(-14), 0, 1_000);
+            await h.StandbyAsync(now.AddMinutes(-40), 0, 1_000);
             await h.StandbyAsync(now.AddMinutes(-13), 0, 1_000);
             await h.StandbyAsync(now.AddMinutes(-12), 0, 1_000);
             for (var minute = -9; minute <= -1; minute++)
@@ -380,6 +441,53 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
                 command.Parameters.AddWithValue(edge.AddMinutes(-20));
                 Assert.Equal(1L, await command.ExecuteScalarAsync(h.Ct));
             }
+        });
+    }
+
+    /// <summary>#13387: the metric arrives every 5 minutes and pg_replication_stats runs every minute, so the runs between two datapoints count nothing, toward the page or the clear.</summary>
+    [Fact]
+    public async Task Lag_OneAuroraDatapoint_CountsOnce_TowardThePageAndTowardTheClear()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            async Task RunsAsync(params int[] minutesAgo)
+            {
+                foreach (var minutes in minutesAgo)
+                {
+                    await h.ClockAsync(now.AddMinutes(-minutes));
+                    await h.Sweep();
+                }
+            }
+
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-9.5), "reader-1", "AuroraReplicaLag", 45_000);
+            await RunsAsync(9, 8, 7);
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-6), "reader-1", "AuroraReplicaLag", 45_000);
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-5), "reader-1", "AuroraReplicaLag", 45_000);
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-4), "reader-1", "AuroraReplicaLag", 500);
+            await RunsAsync(3, 2);
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagClearedTitle));
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-1), "reader-1", "AuroraReplicaLag", 500);
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagClearedTitle));
+        });
+    }
+
+    /// <summary>#13387: a datapoint that crosses the staleness bar before the next one arrives is no standby to judge, and it keeps its own time, so the runs in the gap do not end its streak.</summary>
+    [Fact]
+    public async Task Lag_AStaleAuroraDatapoint_IsNotJudged_AndKeepsItsOwnTime()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-1), "reader-1", "AuroraReplicaLag", 45_000, TimeSpan.FromMinutes(11));
+            var read = await new DarlingPostgresAlertReadAdapter(h.Source).GetReplicationLagAsync(ServerId, 1, h.Ct);
+            Assert.Empty(read.Standbys);
+            Assert.Equal(now.AddMinutes(-1), read.NewestSampleUtc);
+            Assert.Equal(now.AddMinutes(-12), read.SampleOf("reader-1"));
         });
     }
 

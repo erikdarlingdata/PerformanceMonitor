@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const jsDir = process.argv[2];
 
@@ -93,7 +94,7 @@ const T0 = Date.UTC(2026, 0, 1, 0, 0, 0);
 const MIN = 60000;
 const lineRows = () => Array.from({ length: 5 }, (_, i) => [["AAA", 1000 + i * 100]].map(([w, v]) => ({ bucket: new Date(T0 + i * MIN).toISOString().slice(0, 19), wait: w, value: v }))).flat();
 const SOURCES = ["s1", "s2", "s3"];
-const CARDS = [{ server_name: "a", display_name: "Server A" }, { server_name: "b", display_name: "Server B" }];
+let CARDS = [{ server_name: "a", display_name: "Server A" }, { server_name: "b", display_name: "Server B" }];
 globalThis.fetch = async (url, init) => {
   const u = new URL(String(url), "http://viewer.test");
   if (u.pathname === "/api/session") return reply(200, { can_edit: true });
@@ -129,7 +130,7 @@ try {
 }
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
-const flush = async () => { for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 0)); };
+const flush = async () => { await turns(40); };
 const cls = (n) => n.attrs.class || n.className || "";
 const dashPanel = (title, source, filters) => ({ title, source, viz: "line", measure: "m", groupBy: ["wait"], ...(filters ? { filters } : {}) });
 const cell = (title, source, filters) => ({ type: "panel", ...dashPanel(title, source, filters) });
@@ -270,6 +271,11 @@ out.noPanels = await open("empty", { panels: [] });
   out.notebookFailed = await open("nbFailed", { kind: "notebook", cells: cells() }, { release: 500 });
   out.notebookLeft = await open("nbLeft", { kind: "notebook", cells: cells(), variables: serverVariable("Server B") }, { leaveBeforeRelease: true });
 }
+
+/* Two servers with one display name: a view saved for that name reads both, and panels filtered to it still name a server. */
+CARDS = [{ server_name: "a", display_name: "Twin" }, { server_name: "b", display_name: "Twin" }, { server_name: "c", display_name: "Server C" }];
+out.savedSharedName = await open("savedShared", { panels: [dashPanel("One", "s1")], variables: serverVariable("Twin") });
+out.panelSharedName = await open("panelShared", { panels: [dashPanel("One", "s1", serverEq("Twin"))] });
 
 console.log(JSON.stringify(out));
 process.exit(0);

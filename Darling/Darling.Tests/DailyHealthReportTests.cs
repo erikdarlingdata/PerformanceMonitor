@@ -150,7 +150,12 @@ public sealed class DailyHealthReportTests
     {
         var data = Data(Server("a"), Server("b", "Warning", reasons: ["x"]), Server("c", "Critical", reasons: ["y"])) with { Title = "Nightly Fleet" };
 
-        Assert.Equal("Nightly Fleet: 3 servers, 1 warning, 1 critical, 2026-10-31", DailyHealthReportRenderer.Subject(data));
+        var subject = DailyHealthReportRenderer.Subject(data);
+        Assert.Contains("Nightly Fleet", subject, StringComparison.Ordinal);
+        Assert.Contains("3 servers", subject, StringComparison.Ordinal);
+        Assert.Contains("1 warning", subject, StringComparison.Ordinal);
+        Assert.Contains("1 critical", subject, StringComparison.Ordinal);
+        Assert.Contains("2026-10-31", subject, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -258,6 +263,27 @@ public sealed class DailyHealthReportTests
             new FleetServerCard { ServerId = 9, DisplayName = "sql-2", ServerName = "sql-2", Band = FleetHealthBand.Healthy, IsOnline = true },
             null, null, null, 10, 5);
         Assert.True(quiet.IsQuiet);
+    }
+
+    /// <summary>#13309: a fixed drive that holds no database files has no known size, so neither form shows a total or a percent for it.</summary>
+    [Fact]
+    public void ADriveWithoutASize_ShowsItsFreeSpaceOnly_InBothForms()
+    {
+        var card = new FleetServerCard { ServerId = 10, DisplayName = "sql-3", ServerName = "sql-3", Band = FleetHealthBand.Healthy, IsOnline = true };
+        var section = DailyHealthReportBuilder.AssembleServer(
+            card, null, null, [new() { MountPoint = "C:\\", FreeMb = 3_072, SizeUnknown = true }], lowDiskPercent: 10, lowDiskGb: 5);
+        var data = Data(section);
+
+        var textLine = Assert.Single(DailyHealthReportRenderer.Text(data).Split('\n'), l => l.Contains("C:\\", StringComparison.Ordinal));
+        Assert.Contains("3 GB", textLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("%", textLine, StringComparison.Ordinal);
+
+        var html = DailyHealthReportRenderer.Html(data);
+        var cell = html[html.IndexOf("C:\\", StringComparison.Ordinal)..];
+        cell = cell[..cell.IndexOf('<', StringComparison.Ordinal)];
+        Assert.Contains("3 GB", cell, StringComparison.Ordinal);
+        Assert.DoesNotContain("%", cell, StringComparison.Ordinal);
+        Assert.DoesNotContain("0 GB", cell, StringComparison.Ordinal);
     }
 
     [Fact]

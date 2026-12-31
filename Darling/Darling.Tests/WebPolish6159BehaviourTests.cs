@@ -18,7 +18,11 @@ namespace Darling.Tests;
 /// <summary>#6159: the small web fixes, run as the shipped modules under Node (<c>web-polish-6159-harness.mjs</c>). Skipped when Node is not installed.</summary>
 public sealed class WebPolish6159BehaviourTests
 {
-    private static JsonElement Run()
+    private static readonly System.Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-polish-6159-harness.mjs"));

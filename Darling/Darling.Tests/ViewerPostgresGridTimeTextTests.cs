@@ -355,8 +355,8 @@ public sealed class ViewerPostgresGridTimeTextTests
             }
 
             /* #7428: text the display row derives from reader columns (the Query ID cell's words, the Statement column's
-               placeholder), so there is no reader property of the same name. */
-            if (property.Name is "QueryIdText" or "StatementText")
+               placeholder, the Counter Reset and Granted columns' Yes or No), so there is no reader property of the same name. */
+            if (property.Name is "QueryIdText" or "StatementText" or "CounterResetText" or "GrantedText")
             {
                 continue;
             }
@@ -380,9 +380,11 @@ public sealed class ViewerPostgresGridTimeTextTests
     [InlineData("PgExtensionsGrid")]
     [InlineData("PgServerConfigGrid")]
     [InlineData("PgBufferUsageGrid")]
+    [InlineData("PgSlruGrid")]
     [InlineData("PgPredicateStatsGrid")]
     [InlineData("PgWraparoundGrid")]
     [InlineData("PgPlanCaptureGrid")]
+    [InlineData("PgSchemaChangesGrid")]
     public void EveryBindingOfTheGrid_ResolvesOnItsDisplayRow(string grid)
     {
         var displayType = grid switch
@@ -390,9 +392,11 @@ public sealed class ViewerPostgresGridTimeTextTests
             "PgExtensionsGrid" => typeof(PgDisplay.ExtensionRow),
             "PgServerConfigGrid" => typeof(PgDisplay.ServerConfigRow),
             "PgBufferUsageGrid" => typeof(PgDisplay.BufferUsageRow),
+            "PgSlruGrid" => typeof(PgDisplay.SlruRow),
             "PgPredicateStatsGrid" => typeof(PgDisplay.PredicateStatRow),
             "PgWraparoundGrid" => typeof(PgDisplay.WraparoundRow),
             "PgPlanCaptureGrid" => typeof(PgDisplay.PlanCaptureRow),
+            "PgSchemaChangesGrid" => typeof(PgDisplay.SchemaChangeRow),
             _ => Pair(grid).DisplayType,
         };
         var xaml = ReadRepoFile("Darling", ViewerFolder, "ViewerServerTab.xaml");

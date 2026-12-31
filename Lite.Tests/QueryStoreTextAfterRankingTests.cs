@@ -269,7 +269,8 @@ WHERE {presence}";
         Assert.True(oracle.Count > 20);
         Assert.Contains(actual, r => r.ExecutionCount == 0 && r.BaselineExecutionCount > 0);   // baseline only
         Assert.Contains(actual, r => r.ExecutionCount > 0 && r.BaselineExecutionCount == 0);   // recent only
-        oracle = [.. oracle.OrderBy(r => (string?)r["database_name"], StringComparer.Ordinal).ThenBy(r => (string?)r["query_hash"], StringComparer.Ordinal)];
+        /* #13812: the old read kept WAITFOR shells. */
+        oracle = [.. oracle.Where(r => ((string?)r["query_text"])?.StartsWith("WAITFOR", StringComparison.Ordinal) != true).OrderBy(r => (string?)r["database_name"], StringComparer.Ordinal).ThenBy(r => (string?)r["query_hash"], StringComparer.Ordinal)];
         var sorted = actual.OrderBy(r => r.DatabaseName, StringComparer.Ordinal).ThenBy(r => r.QueryHash, StringComparer.Ordinal).ToList();
         AssertSameRows(oracle, sorted, new Dictionary<string, string>
         {
@@ -321,7 +322,8 @@ WHERE {presence}";
         var oracle = await OracleAsync(QueryStoreOldReadSql.Comparison, ServerId, cs, ce, bs, be);
         var actual = await new LocalDataService(duckDb).GetQueryStoreComparisonAsync(ServerId, cs, ce, bs, be);
 
-        oracle = [.. oracle.OrderBy(r => (string?)r["database_name"], StringComparer.Ordinal).ThenBy(r => (string?)r["query_hash"], StringComparer.Ordinal)];
+        /* #13812: the old read kept WAITFOR shells. */
+        oracle = [.. oracle.Where(r => ((string?)r["query_text"])?.StartsWith("WAITFOR", StringComparison.Ordinal) != true).OrderBy(r => (string?)r["database_name"], StringComparer.Ordinal).ThenBy(r => (string?)r["query_hash"], StringComparer.Ordinal)];
         var sorted = actual.OrderBy(r => r.DatabaseName, StringComparer.Ordinal).ThenBy(r => r.QueryHash, StringComparer.Ordinal).ToList();
         AssertSameRows(oracle, sorted, new Dictionary<string, string>
         {

@@ -40,7 +40,7 @@
  *
  * The time range is the web twin of ViewerServerTab.TimeRange.cs's preset picker: one page-level window that
  * every time-windowed panel is given. It is module state (like the fleet page's sort), so it survives the
- * refresh — but it is NOT persisted to localStorage, because a page that reopens on a 7-day window is slow for
+ * refresh, and the address carries it (?range=), so a copied link and a reload keep it. It is NOT persisted to localStorage, because a page that reopens on a 7-day window is slow for
  * a reason the reader cannot see. Panels whose read takes no window at all say "latest snapshot" in their own
  * subtitle rather than inheriting a label that would misdescribe them.
  */
@@ -48,15 +48,16 @@
 import { keepScroll, refreshGridInPlace, replaceNodes } from "../refresh-in-place.js";
 import { hasLazyPanels, refreshLazyGrid, watchLazyGrid } from "../lazy-panels.js";
 import { keepLonePanelsWide } from "../panel-layout.js";
-import { el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, clampTileDetails } from "../util.js";
+import { captionStrip, el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, routeHash, clampTileDetails } from "../util.js";
 import { forgetHeaderHeight, forgetNoteHeight, getDatabaseFilter, hasDatabaseFilter, isEngineEdition, isNoteHeight, isRememberedPostgres, isRememberedReason, rememberEngine, rememberEngineEdition, rememberHeaderHeight, rememberHeaderHeightAt, rememberNoteHeight, rememberReason, rememberedEngineEdition, rememberedHeaderHeight, rememberedHeaderHeightAt, rememberedNoteHeight, rememberedServerId, rememberServerId } from "../viewer-local.js";
 import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter, isDatabaseFilterOpen } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
+import { distinctLabels } from "../server-order.js";
 import { serverTabsFor, isPostgresTarget, findServerTab, tabNote, tabAlwaysHasNote } from "./server-tabs.js";
 import { metricBands, metricBandsPending } from "./fleet.js";
 import { timeRangePicker, DEFAULT_REACH_HOURS } from "../time-range-picker.js";
 import { serverCatalog, collectorIntervalFromCatalog, readsReachHours, offerReach } from "../page-range.js";
-import { browserZone, resolveSpec, relativeSpec, fixedSpec, specName, wholeHours, readWindow, reachText, ROLLING_PRESETS, MINIMUM_SPAN_MS } from "../time-range.js";
+import { browserZone, resolveSpec, relativeSpec, fixedSpec, specName, specId, specFromId, wholeHours, readWindow, reachText, ROLLING_PRESETS, MINIMUM_SPAN_MS } from "../time-range.js";
 
 /* How far back the tab on screen reaches (#5562 review r1 M4, ruling R2). Each tab lists the windowed reads it makes (`reachReads` in
    server-tabs.js: names, never hours), and its reach is the smallest `max_hours` the catalog gives them (tabReach below), so a tab
@@ -234,10 +235,10 @@ export function resolveCustomRange(startMs, endMs, nowMs, reach = tabReach()) {
 
 /** Hold a picked range for a server: a whole-hour preset is the page's own range (the reads take it as `hours` alone), anything
  *  else is this server's custom range. Returns the error text when the range cannot be held, else null. */
-function holdSpec(server, spec, nowMs) {
+function holdSpec(server, spec, nowMs, reach) {
   const resolved = resolveSpec(spec, nowMs, browserZone());
   if (!resolved.ok) return resolved.error.message;
-  const tooLong = tabReachRefusal(resolved.range.spanMs);
+  const tooLong = tabReachRefusal(resolved.range.spanMs, reach);
   if (tooLong) return tooLong;
   const hours = wholeHours(spec);
   if (hours != null && RANGE_OPTIONS.some((o) => o.hours === hours)) {
@@ -247,6 +248,31 @@ function holdSpec(server, spec, nowMs) {
     customRanges.set(server, { spec, live: resolved.range.live || resolved.range.endMs >= nowMs });
   }
   return null;
+}
+
+/** Holds the range the address names (?range=<specId>). No range leaves the page's own; one that cannot be read gives the default.
+ *  A range past the tab's reach is held, and read at that reach with the usual notice. */
+function takeAddressRange(server) {
+  const hash = routeHash();
+  const match = hash.startsWith("#/server/") ? /[?&]range=([^&]*)/.exec(hash) : null;
+  if (!match) return;
+  const held = customRanges.get(server);
+  /* The id rounds to whole minutes and seconds, so the range already held is kept as it is. */
+  if (match[1] === specId(held ? held.spec : relativeSpec(pageHours * HOUR_MS))) return;
+  const spec = specFromId(match[1]);
+  if (spec == null || holdSpec(server, spec, Date.now(), Infinity) != null) {
+    customRanges.delete(server);
+    pageHours = 24;
+  }
+}
+
+/** Puts the range on screen in the address, without a new history entry. The default is written too, so Back and a copied link restore it. */
+function writeAddressRange() {
+  if (typeof history === "undefined" || !history.replaceState || !routeHash().startsWith("#/server/")) return;
+  const custom = customRanges.get(current.server);
+  const base = location.hash.split("?")[0];
+  const next = base + "?range=" + specId(custom ? custom.spec : relativeSpec(pageHours * HOUR_MS));
+  if (next !== location.hash) history.replaceState(null, "", next);
 }
 
 /** Apply a custom range to a server and redraw. Returns the error text, or null when the range was taken. `redraw: false`
@@ -283,6 +309,7 @@ export function rangeContext(nowMs = Date.now()) {
          when the span is not a whole number of hours the label says where they begin. */
       const aggregateFrom = w.endMs - w.hours * HOUR_MS;
       const rounded = aggregateFrom < range.startMs ? "; totals and rankings aggregate from " + localTime(new Date(aggregateFrom).toISOString()) : "";
+      const note = aggregateFrom < range.startMs ? "Totals and rankings start at " + localTime(new Date(aggregateFrom).toISOString()) : null;
       const times = localTime(new Date(range.startMs).toISOString()) + " to " + (w.live ? "now" : localTime(new Date(w.endMs).toISOString()));
       const picked = custom.spec.kind === "relative" || custom.spec.kind === "calendar" ? specName(custom.spec).toLowerCase() : "custom";
       const named = cut ? "last " + reachText(reach) + " of " + picked : picked;
@@ -292,7 +319,7 @@ export function rangeContext(nowMs = Date.now()) {
          a tab switch would drop the narrowing (the held window is clamped to each tab's reach instead). */
       const pickedRange = resolved.range;
       const pickedKey = "custom:" + (pickedRange.live ? "live:" + (pickedRange.endMs - pickedRange.startMs) : pickedRange.startMs + "-" + pickedRange.endMs);
-      return { hours: w.hours, label: named + ": " + times + rounded, custom: true, startMs: range.startMs, endMs, rangeKey: pickedKey };
+      return { hours: w.hours, label: named + ": " + times + rounded, custom: true, startMs: range.startMs, endMs, rangeKey: pickedKey, rangeId: specId(custom.spec), note };
     }
   }
   setActiveRange(null);
@@ -303,9 +330,12 @@ export function rangeContext(nowMs = Date.now()) {
      kept, not dropped: the label says so and names the window shown instead, and the range reads again once it can (#5562 review r1 L3). */
   if (custom) {
     const unresolved = resolveSpec(custom.spec, nowMs, browserZone());
-    if (!unresolved.ok) return { hours: opt.hours, label: specName(custom.spec).toLowerCase() + " cannot be read yet (" + unresolved.error.message + "); showing " + opt.label };
+    if (!unresolved.ok) {
+      const label = specName(custom.spec).toLowerCase() + " cannot be read yet (" + unresolved.error.message + "); showing " + opt.label;
+      return { hours: opt.hours, label, note: label };
+    }
   }
-  return { hours: opt.hours, label: opt.label, startMs: nowMs - opt.hours * HOUR_MS, endMs: nowMs, rangeKey: "preset:" + held.hours };
+  return { hours: opt.hours, label: opt.label, startMs: nowMs - opt.hours * HOUR_MS, endMs: nowMs, rangeKey: "preset:" + held.hours, rangeId: specId(relativeSpec(held.hours * HOUR_MS)) };
 }
 
 /** The sentence for a range the reader picked that is longer than the tab on screen reads, or null when the tab takes all of it. The
@@ -347,6 +377,7 @@ export function renderServer(main, server, tabId, opts) {
   /* A tab click, another server or a deep link closes the Databases popover (W9); only the poll's rebuild keeps it open. */
   if (!isPoll) closeDatabaseFilter();
   const generation = ++renderGeneration;
+  takeAddressRange(server);
   const custom = customRanges.get(server);
   /* A fixed custom range cannot change under the poll, so the poll keeps the panels it already drew (same server, same
      tab) instead of reading the same hours again. The Refresh button passes `manual: true`: a click asks for a re-read, so it rebuilds even then. A live range, a preset and a tab or server click rebuild as before. */
@@ -356,6 +387,7 @@ export function renderServer(main, server, tabId, opts) {
   if (!isPoll && cancelRefresh) { cancelRefresh(); cancelRefresh = null; }
   keepGrid = false;
   current = { server, tab: null };
+  writeAddressRange();
   loadServerDataStart(server, generation);
 
   const dot = el("span", { class: "dot" });
@@ -424,7 +456,7 @@ export function renderServer(main, server, tabId, opts) {
   /* #8554: true while the panels and the tab bar on screen are the default set's, drawn before the card arrived (#11969). */
   let beforeCard = false;
   if (remembered) {
-    fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, remembered.card, remembered.reason);
+    fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, remembered.card, remembered.reason, remembered.heading);
     fillDatabaseFilter(dbSlot, server, remembered.card);
     painted = paintTabsKeeping(keep, tabsSlot, server, tabId, remembered.card, inPlace);
     paintedOffline = serverIsOffline(server);
@@ -477,7 +509,7 @@ export function renderServer(main, server, tabId, opts) {
       if (card && found && !found.canonical && found.kind !== "failed") {
         const exactName = cardRouteName(card);
         if (exactName && exactName !== server) {
-          lastCard.set(exactName, { card, reason, at: Date.now() });
+          lastCard.set(exactName, { card, reason, heading: found.heading, at: Date.now() });
           rememberEngine(exactName, isPostgresTarget(card));
           rememberReason(exactName, !!reason);
           rememberServerId(exactName, card.server_id);
@@ -513,13 +545,13 @@ export function renderServer(main, server, tabId, opts) {
       }
 
       if (card) {
-        lastCard.set(server, { card, reason, at: Date.now() });
+        lastCard.set(server, { card, reason, heading: found.heading, at: Date.now() });
         rememberEngine(server, isPostgresTarget(card));
         rememberReason(server, !!reason);
         rememberServerId(server, card.server_id);
         rememberEngineEdition(server, card.engine_edition);
       }
-      fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason);
+      fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason, found.heading);
       if (card) rememberBandHeight(whySlot, server);
       fillDatabaseFilter(dbSlot, server, card);
       if (card && !isDatabaseFilterOpen()) rememberHeaderHeightAt(headHeightKey(server), head.offsetHeight, pageWidth());
@@ -626,7 +658,7 @@ function paintTabs(tabsSlot, server, tabId, card) {
   tabNotePostgres = isPostgresTarget(card);
   settleNoteHeight(tabsSlot, tabNoteSlot, tab, tabNotePostgres);
   /* A card whose registry draws no note for a tab it does not mark as always noted gives up the room the slot held for one before the card arrived. */
-  if (card && !tabNoteSlot.firstChild && !tabAlwaysHasNote(tab.id, tabNotePostgres)) releaseNoteHeight(tabsSlot);
+  if (card && !tabNoteSlot.firstChild && !tabAlwaysHasNote(tab.id, tabNotePostgres, serverIsAurora(server))) releaseNoteHeight(tabsSlot);
   redrawPanels();
   return tabs;
 }
@@ -638,12 +670,27 @@ let tabNoteKey = null;
 
 /** Put the tab's note in `slot`, unless the note already there says the same: that node stays where it is (#11981). True when the note was drawn again. */
 function showTabNote(slot, tab, reach) {
-  const note = tabNote(tab, reach);
-  const key = note ? note.textContent + "\u0000" + (tab.noteInfo || "") : "";
+  const note = tabNote(tab, reach, serverIsAurora(current.server));
+  const master = masterFiguresNote(tab, current.server);
+  const key = (note ? note.textContent + "\u0000" + (tab.noteInfo || "") : "") + (master ? "\u0000" + master.textContent : "");
   if (key === tabNoteKey) return false;
   tabNoteKey = key;
-  mount(slot, [note]);
+  mount(slot, [note, master]);
   return true;
+}
+
+/* The tabs that show figures of the master database on an Azure SQL Database server added without a database name (#13667). Blocking holds the
+   lock waits, File I/O and I/O Trends hold tempdb, and Activity holds the performance counters. */
+const MASTER_FIGURE_TABS = new Set(["overview", "waits", "cpu", "memory", "blocking", "io", "iotrends", "activity"]);
+
+/** The strip that says so, in the card's own words, or null. */
+function masterFiguresNote(tab, server) {
+  const card = lastCard.get(server)?.card;
+  if (card?.master_figures !== true || !MASTER_FIGURE_TABS.has(tab.id)) return null;
+  const strip = captionStrip(card.master_figures_line);
+  const detail = card.master_figures_note;
+  strip.appendChild(el("span", { class: "info-tip", tabindex: "0", role: "img", title: detail, "aria-label": detail, text: " \u24d8" }));
+  return strip;
 }
 
 /* The engine of the registry that drew the tab on screen, which keys its note's remembered height. */
@@ -701,14 +748,18 @@ function applyTabReach() {
     offerReach(rangePicker);
   }
   if (tabNoteSlot && showTabNote(tabNoteSlot, tab, reach)) settleNoteHeight(tabNoteSlot.parentNode, tabNoteSlot, tab, tabNotePostgres);
-  if (reachSlot) {
-    const note = reachNoteText();
-    mount(reachSlot, note ? [noticeStrip(note)] : []);
-  }
+  showRangeNotes();
+}
+
+/* What the range picker does not say: a range cut to the tab's reach, and the last drawn range's own caveat (rangeContext). */
+let rangeNote = null;
+function showRangeNotes() {
+  if (reachSlot) mount(reachSlot, [reachNoteText(), rangeNote].filter(Boolean).map((t) => noticeStrip(t)));
 }
 
 /** (Re)fill the panel grid for the current server + tab at the current range. No refetch of anything else. */
 function redrawPanels() {
+  writeAddressRange();
   if (!gridNode || !current.tab || !current.server) return;
 
   /* Before the keepGrid return: a poll that keeps the panels still built a new picker, which needs its reach and its note. */
@@ -760,7 +811,10 @@ function redrawPanels() {
   applyDatabaseFilter();
   /* #6793: the batch's signal rides in the tab's ctx too, for the tab files that read `ctx.signal` (the memory-grant charts, the overview strips,
      the recommendations list, the clerk and named trend draws). Without it each of them read on no signal on this page. */
-  const nodes = current.tab.build(current.server, { ...rangeContext(), offline: serverIsOffline(current.server), aurora: serverIsAurora(current.server), placeholderData: serverPlaceholderData(current.server), signal: panelAbort.signal });
+  const range = rangeContext();
+  rangeNote = range.note || null;
+  showRangeNotes();
+  const nodes = current.tab.build(current.server, { ...range, offline: serverIsOffline(current.server), aurora: serverIsAurora(current.server), placeholderData: serverPlaceholderData(current.server), signal: panelAbort.signal });
   /* #11848: a tab drawn from placeholders (lazy-panels.js) starts a panel's read when the panel comes within a screen height of the viewport.
      The first draw of the grid, and a range, filter or tab change, start the ones near at once and the rest as they come near. */
   if (hasLazyPanels(nodes)) {
@@ -893,8 +947,8 @@ function loadServerCard(server, onCard) {
     /* The reason belongs to the RANKING, not to the card, so it travels as its own value rather than being
        stapled onto the card object — and a server outside the ranking has none, which stays a null here
        rather than becoming a sentence invented in the browser. */
-    const ranked = (res.data.worst_servers || []).find((w) => w.display_name === server);
-    onCard(card, ranked && ranked.reason ? ranked.reason : null, found);
+    const ranked = (res.data.worst_servers || []).find((w) => (card ? w.server_id === card.server_id : w.display_name === server));
+    onCard(card, ranked && ranked.reason ? ranked.reason : null, { ...found, heading: headingOf(res.data.cards, card) });
   })();
 }
 
@@ -924,6 +978,13 @@ export function resolveFleetCard(cards, name) {
   if (partial.length === 1) return one("partial", partial);
   if (partial.length > 1) return many(partial);
   return { kind: "none", card: null, matches: [] };
+}
+
+/** The heading of a card's page: its display name, with the address when another card has the same one. Null when there is no card or no name. */
+function headingOf(cards, card) {
+  if (!card || !card.display_name) return null;
+  const named = distinctLabels(cards.map((c) => ({ card: c, label: c.display_name, address: c.server_name })));
+  return named.find((o) => o.card === card).label;
 }
 
 /** The route name a card is opened by from the sidebar and the fleet page: its storage name, else its display name. */
@@ -960,14 +1021,14 @@ function unknownServerText(name, found) {
  * rendered by fleet.js's own metricBands so there is one implementation rather than two, the reason is the same
  * sentence the fleet page shows, and the engine is the token the store recorded. A server outside the ranking
  * gets the chips and no sentence, because inventing one here is the second derivation this comment refuses. */
-export function fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason) {
+export function fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason, heading) {
   if (!card) return;
 
-  /* The title names the server the way the sidebar, the fleet cards and every other page do: by display name.
+  /* The title names the server the way the sidebar and the pickers do: by display name, with the address when two servers share it (headingOf).
      The route, the sidebar link and every /api/read call keep the KEY (for an Azure SQL Database that is
      "host:database"), so only the words on screen change. A card with no display name leaves the key already
      in the heading. */
-  if (card.display_name) title.textContent = card.display_name;
+  if (heading) title.textContent = heading;
 
   /* #7726: the unreachable-since reason has no seconds; the card's connect_down_since has them, so the strip prints the tile's own time. */
   const sinceOpts = { minutes: true, since: card.connect_down_since || null };

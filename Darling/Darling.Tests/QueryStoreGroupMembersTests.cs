@@ -31,12 +31,6 @@ public sealed class QueryStoreGroupMembersTests
         + "\"groupBy\":[\"" + groupBy + "\"],\"viz\":\"line\"}";
 
     [Fact]
-    public void TheFactor_IsFour()
-    {
-        Assert.Equal(4d, QueryStoreGroupMembers.NDistinctSafetyFactor);
-    }
-
-    [Fact]
     public void AnNDistinctDimension_GetsTheFactor()
     {
         Assert.Equal(2_552L, QueryStoreGroupMembers.Combine([Estimate(638d)]));

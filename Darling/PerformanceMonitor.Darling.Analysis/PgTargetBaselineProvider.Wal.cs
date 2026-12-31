@@ -6,6 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using PerformanceMonitor.Darling.Storage;
+
 namespace PerformanceMonitor.Darling.Analysis;
 
 public sealed partial class PgTargetBaselineProvider
@@ -29,7 +31,7 @@ public sealed partial class PgTargetBaselineProvider
     private static partial string? WalBytesPerSecBaselineQuery() => @"
 WITH sampled AS (
     SELECT collection_time,
-           wal_bytes - LAG(wal_bytes) OVER series AS raw_wal_bytes,
+           CASE WHEN NOT " + PostmasterRestart.OtherNodeWalSql + @" THEN wal_bytes - LAG(wal_bytes) OVER series END AS raw_wal_bytes,
            extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER series))) AS interval_sec
     FROM pg_write_stats
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3

@@ -70,7 +70,7 @@ public sealed class DarlingWatermarkSeedLiveTests
             await InsertLogAsync(connection, ct, logId++, "wait_stats", waitNew, "ERROR");
             await InsertLogAsync(connection, ct, logId++, "index_object_stats", indexRun, "SUCCESS");
 
-            var watermarks = await DarlingWorker.ReadCollectorWatermarksAsync(postgres, LiveServerId, logger: null, ct);
+            var watermarks = await DarlingWorker.ReadCollectorWatermarksAsync(postgres, LiveServerId, [], logger: null, ct);
 
             Assert.True(watermarks.ContainsKey("wait_stats"), "seeded wait_stats must appear");
             Assert.True(watermarks.ContainsKey("index_object_stats"), "seeded index_object_stats must appear");

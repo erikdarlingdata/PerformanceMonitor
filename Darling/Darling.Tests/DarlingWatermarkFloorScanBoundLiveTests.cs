@@ -137,7 +137,7 @@ public sealed class DarlingWatermarkFloorScanBoundLiveTests
         await using var postgres = NpgsqlDataSource.Create(connectionString);
 
         /* THE PRODUCT'S OWN CALL PATH — no manual statement standing in for it. */
-        var watermarks = await DarlingWorker.ReadCollectorWatermarksAsync(postgres, LiveServerId, logger: null, ct);
+        var watermarks = await DarlingWorker.ReadCollectorWatermarksAsync(postgres, LiveServerId, [], logger: null, ct);
 
         Assert.Equal(expectedWait, watermarks["wait_stats"].Ticks);
         Assert.Equal(expectedIndex, watermarks["index_object_stats"].Ticks);

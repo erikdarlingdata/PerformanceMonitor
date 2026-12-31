@@ -14,6 +14,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -55,6 +56,45 @@ public sealed class AddServerDialogFooterTests
             }
             finally
             {
+                app.Resources.MergedDictionaries.Remove(theme);
+            }
+        });
+    }
+
+    /* #13192: a Cloud SQL server is usually added by IP address, so the box also follows the connection test. */
+    [Fact]
+    public void CloudSqlBox_FollowsTheHostNameAndTheConnectionTest_AndPicksTheScriptForm()
+    {
+        StaTestThread.Run(() =>
+        {
+            var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var theme = new ResourceDictionary { Source = new Uri(ThemeUri) };
+            app.Resources.MergedDictionaries.Add(theme);
+            using var dir = new ScratchDir();
+            var secrets = new NoSecrets();
+            var servers = new ViewerServerStore(Path.Combine(dir.Path, "servers.json"), secrets);
+            var dialog = new AddServerDialog(null, servers, new ViewerProfileStore(servers, Path.Combine(dir.Path, "profiles.json"), secrets));
+            try
+            {
+                dialog.ServerNameBox.Text = "a1b2.us-east1.sql.goog";
+                Assert.Equal(GrantPlatform.CloudSql, dialog.GrantScriptPlatform());
+                dialog.ServerNameBox.Text = "203.0.113.10";
+                Assert.Equal(GrantPlatform.SqlServer, dialog.GrantScriptPlatform());
+                dialog.ApplyProbedPlatform("{\"isCloudSql\":false}");
+                Assert.Equal(GrantPlatform.SqlServer, dialog.GrantScriptPlatform());
+                dialog.ApplyProbedPlatform("{\"isCloudSql\":true}");
+                Assert.Equal(GrantPlatform.CloudSql, dialog.GrantScriptPlatform());
+                dialog.ServerNameBox.Text = "sql01";
+                Assert.Equal(GrantPlatform.SqlServer, dialog.GrantScriptPlatform());
+
+                /* The user's own choice stays when the name changes. */
+                dialog.GrantScriptCloudSqlCheck.IsChecked = true;
+                dialog.ServerNameBox.Text = "203.0.113.11";
+                Assert.Equal(GrantPlatform.CloudSql, dialog.GrantScriptPlatform());
+            }
+            finally
+            {
+                dialog.Close();
                 app.Resources.MergedDictionaries.Remove(theme);
             }
         });

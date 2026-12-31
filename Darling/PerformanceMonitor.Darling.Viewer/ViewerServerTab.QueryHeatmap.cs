@@ -28,6 +28,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class ViewerServerTab
 {
     private HeatmapResult? _lastHeatmapResult;
+
+    /// <summary>The newest heatmap read that has drawn, so a failure after its draw leaves the chart.</summary>
+    private int _heatmapDrawnClaim;
     private ScottPlot.Plottables.Heatmap? _heatmapPlottable;
     private Popup? _heatmapPopup;
     private TextBlock? _heatmapPopupText;
@@ -75,7 +78,8 @@ public partial class ViewerServerTab
     /// </summary>
     private void WireHeatmapDrillDownMenu()
     {
-        var menu = BuildChartContextMenu(QueryHeatmapChart, "Query_Heatmap");
+        var menu = BuildChartContextMenu(QueryHeatmapChart, "Query_Heatmap",
+            exportRows: () => _lastHeatmapResult is { } shown ? ChartExportRows.OfHeatmap(shown.TimeBuckets, shown.BucketLabels, shown.Intensities) : []);
         var drillItem = new MenuItem { Header = "Show _Active Queries at This Time" };
         menu.Items.Insert(0, drillItem);
         menu.Items.Insert(1, new Separator());
@@ -127,6 +131,25 @@ public partial class ViewerServerTab
     /// </summary>
     private async Task ReadAndDrawQueryHeatmapAsync(HeatmapMetric metric, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
+        var gen = _loads.Claim(nameof(ReadAndDrawQueryHeatmapAsync));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            await ReadAndDrawQueryHeatmapAsync(gen, metric, startUtc, endUtc, timer);
+        }
+        catch (Exception ex) when (_loads.Superseded(nameof(ReadAndDrawQueryHeatmapAsync), gen))
+        {
+            _ = ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Query Heatmap", null, clock.ElapsedMilliseconds, ex, hasRange: true);
+        }
+        catch (Exception ex) when (_heatmapDrawnClaim != gen && !ViewerReadScope.Current.IsCancellationRequested)
+        {
+            EmptyFailedQueryHeatmap(NotLoadedText("Queries > Query Heatmap", timer?.FailedRead(ex)?.Phase, ex));
+            throw;
+        }
+    }
+
+    private async Task ReadAndDrawQueryHeatmapAsync(int gen, HeatmapMetric metric, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
         var dataStartTask = Timed(timer, "data start", QueriesReadsOverride?.HeatmapDataStart?.Invoke(startUtc, endUtc) ?? _dataService.GetQueryHeatmapDataStartAsync(_server.ServerId, startUtc, endUtc));
         var dataReadTask = Timed(timer, "heatmap read", QueriesReadsOverride?.Heatmap?.Invoke(metric, startUtc, endUtc) ?? _dataService.GetQueryHeatmapAsync(_server.ServerId, metric, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Query Heatmap");
@@ -135,9 +158,31 @@ public partial class ViewerServerTab
         var unwatched = result.TimeBuckets.Length == 0
             ? await _dataService.EmptyRangeClaimAsync(_server.ServerId, "query_stats", startUtc, endUtc, readRaw: true)
             : null;
+        if (_loads.Superseded(nameof(ReadAndDrawQueryHeatmapAsync), gen))
+        {
+            return;
+        }
+
+        _heatmapDrawnClaim = gen;
         UpdateQueryHeatmapChart(result);
         ChartPanel.ShowUnwatched(QueryHeatmapChart, unwatched);
+        await Task.WhenAny(dataStartTask);
+        if (_loads.Superseded(nameof(ReadAndDrawQueryHeatmapAsync), gen))
+        {
+            return;
+        }
+
         await ShowEventDataStartAsync(QueryHeatmapTruncationBanner, dataStartTask, "Query Heatmap", startUtc, result.TimeBuckets.Select(t => (DateTime?)t));
+    }
+
+    /// <summary>#13846: a failed read leaves no cell of the earlier range or metric, also not for the hover, the drill-down and the export.</summary>
+    private void EmptyFailedQueryHeatmap(string text)
+    {
+        _lastHeatmapResult = null;
+        _heatmapPlottable = null;
+        _heatmapPopup?.IsOpen = false;
+        MarkNotLoaded(QueryHeatmapChart, text);
+        QueryHeatmapTruncationBanner.Visibility = Visibility.Collapsed;
     }
 
     private async void HeatmapMetric_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -212,7 +257,7 @@ public partial class ViewerServerTab
         {
             var t = ViewerTimeHelper.ForDisplay(result.TimeBuckets[i]);
             return t.ToString("M/d HH:mm");
-        }, horizontal: true);
+        }, horizontal: true, timeOf: i => ViewerTimeHelper.ForDisplay(result.TimeBuckets[i]));
         QueryHeatmapChart.Plot.Axes.Bottom.TickGenerator = xTicks;
         QueryHeatmapChart.Plot.Axes.Bottom.TickLabelStyle.ForeColor = QueryHeatmapChart.Plot.Axes.Left.TickLabelStyle.ForeColor;
 

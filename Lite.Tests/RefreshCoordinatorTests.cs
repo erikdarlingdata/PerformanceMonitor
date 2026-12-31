@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Darling.Tests;
 using PerformanceMonitor.Ui;
+using PerformanceMonitorLite.Helpers;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
@@ -528,14 +529,333 @@ public sealed class RefreshCoordinatorTests
         Assert.False(h.Coordinator.IsRunning);
     }
 
-    // ---- ServerTab wiring pins: each of these fails on the source dev had before #5371. ----
+    /// <summary>
+    /// #13886: a server tab the test shows and hides. Its pass is the tab's: the sub-tab's read through the coordinator, held by a gate,
+    /// then the badges unless the pass was superseded.
+    /// </summary>
+    private sealed class HideableTab
+    {
+        internal bool Shown = true;
+        internal string Picked = "Overview";
+        internal int Badges;
+        internal readonly List<(string Tab, CancellationToken Token, TaskCompletionSource Gate)> Reads = new();
+        internal readonly List<string> LoadLines = new();
+        internal readonly List<Exception> Faults = new();
+        internal RefreshCoordinator Coordinator { get; }
 
+        internal HideableTab()
+        {
+            var firstLoad = new TabFirstLoad(LoadLines.Add, logUnpainted: true);
+            Coordinator = new RefreshCoordinator(
+                async (scope, ct) =>
+                {
+                    if (scope != RefreshScope.Surround)
+                    {
+                        await Coordinator!.ReadTabAsync(token => firstLoad.RunAsync(Picked, Picked, async () =>
+                        {
+                            var gate = new TaskCompletionSource();
+                            Reads.Add((Picked, token, gate));
+                            await gate.Task;
+                            return 0;
+                        }, () => token.IsCancellationRequested, left: () => Coordinator.TabReadStopped), ct);
+                    }
 
+                    if (scope != RefreshScope.VisibleTab && !ct.IsCancellationRequested)
+                    {
+                        Badges++;
+                    }
+                },
+                Faults.Add,
+                () => Shown);
+        }
 
+        internal void Hide()
+        {
+            Shown = false;
+            Coordinator.StopTabReadIfHidden();
+        }
 
+        /// <summary>What the tab does when it is shown: the read it owes, if it owes one.</summary>
+        internal Task Show()
+        {
+            Shown = true;
+            return Coordinator.TakeOwedTabRead() ? Coordinator.RequestAsync(RefreshScope.Full) : Task.CompletedTask;
+        }
+    }
 
+    [Theory]
+    [InlineData("cancelled")]
+    [InlineData("interrupted")]
+    [InlineData("ran to its end")]
+    public async Task HidingTheTab_StopsItsRead_AndTheBadgesStillRun(string ending)
+    {
+        var tab = new HideableTab();
+        var run = tab.Coordinator.PollAsync();
 
+        tab.Hide();
+        Assert.True(tab.Reads[0].Token.IsCancellationRequested, "the read is stopped at once");
 
+        if (ending == "cancelled") tab.Reads[0].Gate.SetCanceled(TestContext.Current.CancellationToken);
+        else if (ending == "interrupted") tab.Reads[0].Gate.SetException(new InvalidOperationException("INTERRUPT Error: Interrupted!"));
+        else tab.Reads[0].Gate.SetResult();
+        await Completes(run);
 
+        Assert.Equal(1, tab.Badges);
+        Assert.Empty(tab.Faults);
+        Assert.Empty(tab.LoadLines);
 
+        /* Shown again: the stopped load is no first load, so this one writes the line. */
+        var back = tab.Show();
+        tab.Reads[1].Gate.SetResult();
+        await Completes(back);
+        Assert.StartsWith("First load of Overview", Assert.Single(tab.LoadLines), StringComparison.Ordinal);
+        Assert.Equal(2, tab.Reads.Count);
+    }
+
+    /// <summary>#13886: the pick is made during a full pass, so its replay is split and the tab's half comes first.</summary>
+    [Fact]
+    public async Task AHiddenTab_StartsNoRead_ForAQueuedPickOrATick_AndReadsTheNewestPickOnceWhenShown()
+    {
+        var tab = new HideableTab();
+        var run = tab.Coordinator.PollAsync();
+        tab.Picked = "Waits";
+        _ = tab.Coordinator.RequestAsync(RefreshScope.VisibleTab);
+        tab.Hide();
+        tab.Reads[0].Gate.SetCanceled(TestContext.Current.CancellationToken);
+        await Completes(run);
+        Assert.Single(tab.Reads);
+        Assert.Equal(1, tab.Badges);
+
+        tab.Picked = "Memory";
+        await Completes(tab.Coordinator.RequestAsync(RefreshScope.VisibleTab));
+        await Completes(tab.Coordinator.PollAsync());
+        Assert.Single(tab.Reads);
+        Assert.Equal(2, tab.Badges);
+
+        var back = tab.Show();
+        Assert.Equal("Memory", tab.Reads[1].Tab);
+        tab.Reads[1].Gate.SetResult();
+        await Completes(back);
+        await Completes(tab.Show());
+        Assert.Equal(2, tab.Reads.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ShownAgainBeforeTheStoppedReadEnds_ReadsOnce(bool pickedAfter)
+    {
+        var tab = new HideableTab();
+        var run = tab.Coordinator.RequestAsync(RefreshScope.Full);
+        tab.Hide();
+        var back = tab.Show();
+        if (pickedAfter)
+        {
+            tab.Picked = "Waits";
+            _ = tab.Coordinator.RequestAsync(RefreshScope.VisibleTab);
+        }
+
+        Assert.Single(tab.Reads);
+        tab.Reads[0].Gate.SetCanceled(TestContext.Current.CancellationToken);
+        for (var turn = 0; tab.Reads.Count < 2 && turn < 1000; turn++) await Task.Yield();
+        Assert.Equal(pickedAfter ? "Waits" : "Overview", tab.Reads[1].Tab);
+        Assert.False(tab.Reads[1].Token.IsCancellationRequested);
+        tab.Reads[1].Gate.SetResult();
+        await Completes(back);
+        await Completes(run);
+
+        Assert.Equal(2, tab.Reads.Count);
+        Assert.Equal(1, tab.Badges);
+    }
+
+    [Fact]
+    public async Task ATabHiddenWithNoReadRunning_OrOnlyMoved_OwesNoRead()
+    {
+        var tab = new HideableTab();
+        var run = tab.Coordinator.RequestAsync(RefreshScope.Full);
+
+        /* A move to another parent: hidden and shown before the coordinator looks. */
+        tab.Shown = false;
+        await Completes(tab.Show());
+        tab.Coordinator.StopTabReadIfHidden();
+        Assert.False(tab.Reads[0].Token.IsCancellationRequested);
+        tab.Reads[0].Gate.SetResult();
+        await Completes(run);
+
+        tab.Hide();
+        await Completes(tab.Show());
+        Assert.Single(tab.Reads);
+    }
+
+    /// <summary>#13886: a strip's read, still running after the pass that started it.</summary>
+    [Fact]
+    public async Task AStripRead_OutlivesANewerRequest_AndIsStoppedByHiding_WhichOwesOneLoad()
+    {
+        var tab = new HideableTab();
+        var (gate, token) = (new TaskCompletionSource(), CancellationToken.None);
+        var strip = tab.Coordinator.ReadBesideAsync(t =>
+        {
+            token = t;
+            return gate.Task;
+        });
+        var run = tab.Coordinator.RequestAsync(RefreshScope.VisibleTab);
+        _ = tab.Coordinator.RequestAsync(RefreshScope.VisibleTab);
+        tab.Reads[0].Gate.SetCanceled(TestContext.Current.CancellationToken);
+        for (var turn = 0; tab.Reads.Count < 2 && turn < 1000; turn++) await Task.Yield();
+        tab.Reads[1].Gate.SetResult();
+        await Completes(run);
+        Assert.False(token.IsCancellationRequested, "a newer request leaves the strip's read alone");
+
+        tab.Hide();
+        Assert.True(token.IsCancellationRequested, "hiding stops it");
+        gate.SetException(new InvalidOperationException("INTERRUPT Error: Interrupted!"));
+        await Completes(strip);
+
+        var back = tab.Show();
+        tab.Reads[2].Gate.SetResult();
+        await Completes(back);
+
+        /* A drill-down starts its strip after the tab was hidden. */
+        tab.Hide();
+        var started = false;
+        await Completes(tab.Coordinator.ReadBesideAsync(_ =>
+        {
+            started = true;
+            return Task.CompletedTask;
+        }));
+        Assert.False(started);
+        back = tab.Show();
+        tab.Reads[3].Gate.SetResult();
+        await Completes(back);
+        tab.Hide();
+        await Completes(tab.Show());
+        Assert.Equal(4, tab.Reads.Count);
+    }
+
+    [Fact]
+    public async Task AStoppedCoordinator_EndsItsRead_AndStartsNothing()
+    {
+        var tab = new HideableTab();
+        var run = tab.Coordinator.PollAsync();
+        _ = tab.Coordinator.RequestAsync(RefreshScope.VisibleTab);
+        tab.Coordinator.Stop();
+        tab.Hide();
+        Assert.True(tab.Reads[0].Token.IsCancellationRequested);
+        tab.Reads[0].Gate.SetCanceled(TestContext.Current.CancellationToken);
+        await Completes(run);
+        Assert.Empty(tab.LoadLines);
+
+        await Completes(tab.Show());
+        await Completes(tab.Coordinator.RequestAsync(RefreshScope.Full));
+        await Completes(tab.Coordinator.PollAsync());
+        Assert.Single(tab.Reads);
+        Assert.Equal(0, tab.Badges);
+    }
+
+    /// <summary>#13891: a page whose panels load separately. A newer load of a panel stops the older one, and no other panel's.</summary>
+    [Fact]
+    public async Task APagesNewerRead_StopsTheOlderOfItsKey_AndOnlyThat()
+    {
+        var page = new Page();
+        var older = page.Load("a");
+        var other = page.Load("b");
+        var newer = page.Load("a");
+        Assert.Equal([true, false, false], page.Reads.Select(r => r.Token.IsCancellationRequested));
+
+        /* The stop can surface as the driver's own exception, and the older read ends after the newer one began. */
+        page.Reads[0].Gate.SetException(new InvalidOperationException("Interrupted!"));
+        await Completes(older);
+        page.Shown = false;
+        Assert.True(page.PageReads.StopIfHidden());
+        Assert.All(page.Reads, r => Assert.True(r.Token.IsCancellationRequested));
+        page.Reads[1].Gate.SetResult();
+        page.Reads[2].Gate.SetResult();
+        await Completes(Task.WhenAll(other, newer));
+    }
+
+    /// <summary>#13891: the next show runs what was stopped, came due while hidden or ended with nothing to keep, once each, and no read that ended.</summary>
+    [Fact]
+    public async Task APageShownAgain_RunsEachOwedReadOnce_AndNoReadThatEnded()
+    {
+        var page = new Page();
+        var ended = page.Load("ended");
+        page.Reads[0].Gate.SetResult();
+        await Completes(ended);
+        var empty = page.Load("empty");
+        page.PageReads.Owe("empty");
+        page.Reads[1].Gate.SetResult();
+        await Completes(empty);
+        var stopped = page.Load("stopped");
+        var answered = page.Load("answered");
+
+        page.Shown = false;
+        Assert.True(page.PageReads.StopIfHidden());
+        Assert.False(page.PageReads.StopIfHidden());
+        await Completes(page.Load("due"));
+        page.PageReads.RunOwed();
+        Assert.Equal(4, page.Reads.Count);
+
+        page.Shown = true;
+        _ = page.Load("answered");
+        page.PageReads.RunOwed();
+        page.PageReads.RunOwed();
+        Assert.Equal(["answered", "due", "empty", "stopped"], page.Reads.Skip(4).Select(r => r.Key).Order(StringComparer.Ordinal));
+        page.Reads.ForEach(r => r.Gate.TrySetResult());
+        await Completes(Task.WhenAll(stopped, answered));
+
+        /* A failure of a read that nothing stopped is the caller's. */
+        var failed = page.Load("failed");
+        page.Reads[^1].Gate.SetException(new InvalidOperationException("no such table"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => failed);
+    }
+
+    /// <summary>#13973: a page with sub-tabs. A load of a sub-tab that is not open is owed, opening one stops the reads of the one that was left, and
+    /// each owed read runs once.</summary>
+    [Fact]
+    public async Task ASubTab_ReadsWhenItIsOpened_AndStopsWhenAnotherIsOpened()
+    {
+        var page = new Page { Open = "a" };
+        void OpenSubTab(string name)
+        {
+            page.Open = name;
+            page.PageReads.StopIfHidden();
+            page.PageReads.RunOwed();
+        }
+
+        var left = page.Load("a1");
+        _ = page.Load("b1");
+        _ = page.Load("c1");
+        Assert.Equal(["a1"], page.Reads.Select(r => r.Key));
+
+        OpenSubTab("b");
+        Assert.Equal(["a1", "b1"], page.Reads.Select(r => r.Key));
+        Assert.Equal([true, false], page.Reads.Select(r => r.Token.IsCancellationRequested));
+        page.Reads.ForEach(r => r.Gate.SetResult());
+        await Completes(left);
+
+        OpenSubTab("a");
+        page.Reads[^1].Gate.SetResult();
+        OpenSubTab("b");
+        OpenSubTab("a");
+        Assert.Equal(["a1", "b1", "a1"], page.Reads.Select(r => r.Key));
+    }
+
+    private sealed class Page
+    {
+        internal bool Shown = true;
+
+        /// <summary>The first letter of the loads of the open sub-tab. Null: the page has none.</summary>
+        internal string? Open;
+        internal readonly List<(string Key, CancellationToken Token, TaskCompletionSource Gate)> Reads = [];
+        internal readonly ShownPageReads PageReads;
+
+        internal Page() => PageReads = new ShownPageReads(key => Shown && (Open is null || key.StartsWith(Open, StringComparison.Ordinal)));
+
+        internal Task Load(string key) => PageReads.ReadAsync(key, token =>
+        {
+            var gate = new TaskCompletionSource();
+            Reads.Add((key, token, gate));
+            return gate.Task;
+        }, () => Load(key));
+    }
 }

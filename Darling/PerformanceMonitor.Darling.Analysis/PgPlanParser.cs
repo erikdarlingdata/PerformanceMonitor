@@ -96,6 +96,7 @@ internal static class PgPlanParser
         }
 
         var incremental = type.GetString() == "Incremental Sort" ? IncrementalSort(element) : null;
+        var workers = WorkerSorts(element);
         var node = new PgPlanNode
         {
             Id = nextId++,
@@ -122,6 +123,10 @@ internal static class PgPlanParser
             SortMethod = Text(element, "Sort Method") ?? incremental?.Method,
             SortSpaceType = Text(element, "Sort Space Type") ?? incremental?.SpaceType,
             SortSpaceUsedKb = Number(element, "Sort Space Used") ?? incremental?.PeakKb,
+            WorkerSortMeasured = workers.Measured,
+            WorkerSortsOnDisk = workers.OnDisk,
+            WorkerSortDiskKb = workers.DiskKb,
+            WorkerSortMethod = workers.Method,
             HashBatches = Number(element, "Hash Batches"),
             OriginalHashBatches = Number(element, "Original Hash Batches"),
             PeakMemoryUsageKb = Number(element, "Peak Memory Usage"),
@@ -179,6 +184,37 @@ internal static class PgPlanParser
             return null;
         var spilled = diskPeak is > 0;
         return (methods.Count == 0 ? null : string.Join(", ", methods), spilled ? "Disk" : "Memory", spilled ? diskPeak : memoryPeak);
+    }
+
+    /* #13473: EXPLAIN writes each worker's sort in the node's Workers array and never adds it to the node's own figures.
+       A Hash node needs no such read: its Hash Batches is already the largest of the leader and the workers. */
+    private static (bool Measured, int OnDisk, double? DiskKb, string? Method) WorkerSorts(JsonElement element)
+    {
+        if (!element.TryGetProperty("Workers", out var workers) || workers.ValueKind != JsonValueKind.Array)
+            return default;
+
+        var measured = false;
+        var onDisk = 0;
+        double? diskKb = null;
+        string? method = null;
+        foreach (var worker in workers.EnumerateArray())
+        {
+            if (worker.ValueKind != JsonValueKind.Object)
+                continue;
+            var incremental = IncrementalSort(worker);
+            var spaceType = Text(worker, "Sort Space Type") ?? incremental?.SpaceType;
+            if (spaceType is null)
+                continue;
+            measured = true;
+            if (!string.Equals(spaceType, "Disk", StringComparison.OrdinalIgnoreCase))
+                continue;
+            onDisk++;
+            if ((Number(worker, "Sort Space Used") ?? incremental?.PeakKb) is { } kb)
+                diskKb = (diskKb ?? 0) + kb;
+            method ??= Text(worker, "Sort Method") ?? incremental?.Method;
+        }
+
+        return (measured, onDisk, diskKb, method);
     }
 
     private static double? GroupPeak(JsonElement block, string space) =>

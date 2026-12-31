@@ -33,7 +33,7 @@ export const READ_FIELDS = {
   get_top_queries_by_cpu: {
     table: {
       rowsKey: "queries",
-      emptyText: "No query stats in this window. Delta-based collection needs at least two cycles (~30 minutes).",
+      emptyText: "No query stats in this window. It needs two samples, about 30 minutes.",
       /* #4231: raw query_stats is dropped at 4 days once the rollups are armed; `noteKey` (#3278)
          surfaces the read's own `truncation_note` when this panel's 24-hour default (or an edited,
          wider one) outran what the raw tier still holds. */
@@ -52,7 +52,7 @@ export const READ_FIELDS = {
   get_top_procedures_by_cpu: {
     table: {
       rowsKey: "procedures",
-      emptyText: "No procedure stats in this window. Delta-based collection needs at least two cycles (~30 minutes).",
+      emptyText: "No procedure stats in this window. It needs two samples, about 30 minutes.",
       noteKey: "truncation_note",
       columns: [
         { key: "full_name", label: "Procedure" },
@@ -85,14 +85,17 @@ export const READ_FIELDS = {
       columns: [
         { key: "collector", label: "Collector" },
         { key: "status", label: "Status", statusSev: true },
+        { key: "last_error_at", label: "Last Error At", format: "time" },
         { key: "total_runs", label: "Runs", format: "int" },
+        { key: "successes", label: "Success", format: "int" },
         { key: "errors", label: "Errors", format: "int" },
-        { key: "avg_duration_ms", label: "Avg Dur", format: "ms" },
+        { key: "avg_duration_ms", label: "Avg Duration", format: "ms" },
         { key: "last_success", label: "Last Success", format: "time" },
+        { key: "last_run", label: "Last Run", format: "time" },
         { key: "note_summary", label: "Note", wrap: true, localizeText: true, plain: true },
         { key: "recovered_note", label: "Recovered", wrap: true, localizeText: true, plain: true, hideWhenEmpty: true },
         { key: "read_source", label: "Read source", wrap: true, hideWhenEmpty: true },
-        { key: "message", label: "Why not collected", wrap: true, localizeText: true, plain: true },
+        { key: "message", label: "Message", wrap: true, localizeText: true, plain: true },
       ],
     },
   },
@@ -108,7 +111,7 @@ export const READ_FIELDS = {
         { key: "database_name", label: "Database", name: true },
         { key: "status", label: "Status" },
         { key: "cpu_time_ms", label: "CPU", format: "ms" },
-        { key: "elapsed_time_formatted", label: "Elapsed" },
+        { key: "elapsed_time_formatted", label: "Elapsed", format: "elapsed", nullKey: "elapsed_time_note", nullText: "over 24 d 20:31:23" },
         { key: "wait_type", label: "Wait" },
         { key: "blocking_session_id", label: "Blocked by", format: "int" },
       ],
@@ -143,7 +146,7 @@ export const READ_FIELDS = {
   get_deadlock_detail: {
     table: {
       rowsKey: "deadlocks",
-      emptyText: "No deadlock graph XML captured in this window.",
+      emptyText: "No deadlock graph XML in this window.",
       columns: [
         { key: "deadlock_time", label: "Deadlock Time", format: "time" },
         { key: "victim_process_id", label: "Victim" },
@@ -164,7 +167,7 @@ export const READ_FIELDS = {
       rowsKey: "trend",
       xKey: "time",
       format: "int",
-      emptyText: "No deadlocks in this window: an empty trend here means none happened, not that nothing was collected.",
+      emptyText: "No deadlocks happened in this window.",
       series: [{ key: "count", label: "Deadlocks" }],
     },
   },
@@ -189,7 +192,7 @@ export const READ_FIELDS = {
   get_pg_deadlock_detail: {
     table: {
       rowsKey: "deadlocks",
-      emptyText: "No deadlock graph stored for this server.",
+      emptyText: "No deadlock graph to show.",
       columns: [
         { key: "occurred_at", label: "When", format: "time" },
         { key: "victim_pid", label: "Victim PID", format: "id" },
@@ -201,7 +204,7 @@ export const READ_FIELDS = {
   get_pg_blocking: {
     table: {
       rowsKey: "chains",
-      emptyText: "No blocking was sampled in this window. Captures are periodic, so a shorter episode leaves no trace.",
+      emptyText: "No blocking was sampled in this window. A short episode can be missed.",
       columns: [
         { key: "captured_at", label: "Captured", format: "time" },
         { key: "root_pid", label: "Root PID", format: "int" },
@@ -230,7 +233,7 @@ export const READ_FIELDS = {
   get_waiting_tasks: {
     table: {
       rowsKey: "tasks",
-      emptyText: "No waiting tasks were captured in this window.",
+      emptyText: "No waiting tasks were sampled in this window.",
       columns: [
         { key: "collection_time", label: "Time", format: "time" },
         { key: "session_id", label: "SPID", format: "int" },
@@ -274,35 +277,35 @@ export const READ_FIELDS = {
   get_pg_wait_trend: {
     table: {
       rowsKey: "points",
-      emptyText: "No samples of this wait in this window.",
+      emptyText: "No waits of this kind recorded in this window.",
       columns: [
         { key: "collection_time", label: "Time", format: "time" },
-        { key: "estimated_wait_ms_per_second", label: "Wait ms/s", format: "num1" },
+        { key: "estimated_wait_ms_per_second", label: "Wait ms/sec", format: "num1" },
       ],
     },
     line: {
       rowsKey: "points",
       xKey: "collection_time",
       format: "num1",
-      emptyText: "No samples of this wait in this window.",
-      series: [{ key: "estimated_wait_ms_per_second", label: "Wait ms/s" }],
+      emptyText: "No waits of this kind recorded in this window.",
+      series: [{ key: "estimated_wait_ms_per_second", label: "Wait ms/sec" }],
     },
   },
   get_wait_trend: {
     table: {
       rowsKey: "trend",
-      emptyText: "No samples of this wait in this window.",
+      emptyText: "No waits of this kind recorded in this window.",
       columns: [
         { key: "time", label: "Time", format: "time" },
-        { key: "wait_time_ms_per_second", label: "Wait ms/s", format: "num1" },
+        { key: "wait_time_ms_per_second", label: "Wait ms/sec", format: "num1" },
       ],
     },
     line: {
       rowsKey: "trend",
       xKey: "time",
       format: "num1",
-      emptyText: "No samples of this wait in this window.",
-      series: [{ key: "wait_time_ms_per_second", label: "Wait ms/s" }],
+      emptyText: "No waits of this kind recorded in this window.",
+      series: [{ key: "wait_time_ms_per_second", label: "Wait ms/sec" }],
     },
   },
   get_pg_top_queries: {
@@ -349,7 +352,7 @@ export const READ_FIELDS = {
       emptyText: "No freeze-headroom samples in this window.",
       columns: [
         { key: "database_name", label: "Database" },
-        { key: "severity", label: "Severity" },
+        { key: "severity", label: "Severity", format: "status" },
         { key: "frozen_xid_age", label: "Frozen XID Age", format: "int" },
         { key: "xids_remaining", label: "XIDs Left", format: "int" },
         { key: "pct_toward_wraparound", label: "% to Wraparound", format: "num2" },
@@ -381,7 +384,7 @@ export const READ_FIELDS = {
       columns: [
         { key: "database_name", label: "Database" },
         { key: "table_name", label: "Table" },
-        { key: "severity", label: "Severity" },
+        { key: "severity", label: "Severity", format: "status" },
         { key: "dead_tuples", label: "Dead Tuples", format: "int" },
         { key: "vacuum_threshold", label: "Vacuum At", format: "int" },
         { key: "threshold_ratio", label: "× Vacuum Threshold", format: "num2" },
@@ -399,6 +402,7 @@ export const READ_FIELDS = {
         { key: "xmin_age", label: "xmin Age", format: "int" },
         { key: "peak_xmin_age", label: "Peak Age", format: "int" },
         { key: "holder", label: "Holder", wrap: true },
+        { key: "peak_holder", label: "Peak Holder", wrap: true },
         { key: "detail", label: "Detail", wrap: true },
       ],
     },
@@ -441,7 +445,7 @@ export const READ_FIELDS = {
         { key: "is_active", label: "Active", format: "bool" },
         { key: "wal_status", label: "WAL Status" },
         { key: "retained_wal_gb", label: "Retained WAL GB", format: "num2" },
-        { key: "severity", label: "Severity" },
+        { key: "severity", label: "Severity", format: "status" },
       ],
     },
   },
@@ -449,6 +453,8 @@ export const READ_FIELDS = {
   get_pg_cron_jobs: {
     table: {
       rowsKey: "jobs",
+      noteKey: "jobs_hidden_note",
+      noteShort: "Jobs of other logins may be hidden.",
       emptyText: "No pg_cron job or finished run in this window.",
       columns: [
         { key: "job_name", label: "Job" },
@@ -470,9 +476,9 @@ export const READ_FIELDS = {
         { key: "operation", label: "Operation" },
         { key: "phase", label: "Phase" },
         { key: "percent_scanned", label: "% Scanned", format: "num1" },
-        { key: "index_vacuum_count", label: "Index Passes" },
-        { key: "running_seconds", label: "Running Seconds" },
-        { key: "to_prevent_wraparound", label: "Anti-Wraparound" },
+        { key: "index_vacuum_count", label: "Index Passes", format: "int" },
+        { key: "running_seconds", label: "Running Seconds", format: "int" },
+        { key: "to_prevent_wraparound", label: "Anti-Wraparound", format: "bool" },
       ],
     },
   },
@@ -505,12 +511,12 @@ export const READ_FIELDS = {
       rowsKey: "snapshots",
       emptyText: "No disk usage snapshot in this window.",
       columns: [
-        { key: "captured_at", label: "Captured" },
-        { key: "failed_count", label: "Archive Failures" },
-        { key: "archive_ready_files", label: "Files Waiting" },
-        { key: "wal_dir_bytes", label: "pg_wal Bytes" },
-        { key: "temp_dir_bytes", label: "Temp Bytes" },
-        { key: "log_dir_bytes", label: "Log Dir Bytes" },
+        { key: "captured_at", label: "Captured", format: "time" },
+        { key: "failed_count", label: "Archive Failures", format: "int" },
+        { key: "archive_ready_files", label: "Files Waiting", format: "int" },
+        { key: "wal_dir_bytes", label: "pg_wal Size", format: "bytes" },
+        { key: "temp_dir_bytes", label: "Temp Size", format: "bytes" },
+        { key: "log_dir_bytes", label: "Log Dir Size", format: "bytes" },
       ],
     },
   },
@@ -558,6 +564,40 @@ export const READ_FIELDS = {
         { key: "apply_errors_in_window", label: "Apply Errors" },
         { key: "sync_errors_in_window", label: "Sync Errors" },
         { key: "sync_seq_errors_in_window", label: "Sequence Sync Errors" },
+      ],
+    },
+  },
+  /* #12844: the pools of the PgBouncer in front of the server. */
+  get_pg_bouncer: {
+    table: {
+      rowsKey: "pools",
+      emptyText: "No PgBouncer pool is stored for this server.",
+      columns: [
+        { key: "database", label: "Database" },
+        { key: "user_name", label: "User" },
+        { key: "pool_mode", label: "Mode" },
+        { key: "clients_active", label: "Active", format: "int" },
+        { key: "clients_waiting", label: "Waiting", format: "int" },
+        { key: "max_wait_ms", label: "Longest", format: "ms" },
+        { key: "servers_active", label: "Servers", format: "int" },
+        { key: "servers_idle", label: "Idle", format: "int" },
+        { key: "pool_size", label: "Size", format: "int" },
+        { key: "backend", label: "Host" },
+      ],
+    },
+  },
+  get_pg_patroni: {
+    table: {
+      rowsKey: "members",
+      stampKey: "collected_at",
+      noteQuiet: true,
+      emptyText: "No Patroni member is stored for this server.",
+      columns: [
+        { key: "name", label: "Member" },
+        { key: "role", label: "Role" },
+        { key: "state", label: "State" },
+        { key: "lag_bytes", label: "Lag", format: "bytes" },
+        { key: "timeline", label: "Timeline" },
       ],
     },
   },
@@ -640,6 +680,7 @@ export const READ_FIELDS = {
       emptyText: "No cost samples for this collector.",
       columns: [
         { key: "day", label: "Day" },
+        { key: "partial", label: "Part Of A Day", format: "bool" },
         { key: "run_count", label: "Runs", format: "int" },
         { key: "total_sql_ms", label: "Total SQL", format: "ms" },
         { key: "avg_sql_ms", label: "Avg SQL", format: "ms" },
@@ -807,6 +848,7 @@ export const READ_FIELDS = {
         { key: "growth_mixed_forms", label: "Growth mixes forms", format: "bool", hideWhenEmpty: true },
         { key: "growth_bytes", label: "Growth (bytes)", format: "int", hideWhenEmpty: true },
         { key: "delta_since", label: "Since", hideWhenEmpty: true },
+        { key: "size_note", label: "Size note", wrap: true, hideWhenEmpty: true },
         { key: "last_run_duration_ms", label: "Last run", format: "ms", hideWhenEmpty: true },
         { key: "schedule_interval_ms", label: "Cadence", format: "ms", hideWhenEmpty: true },
         { key: "duration_vs_cadence_percent", label: "Of cadence %", format: "num1", hideWhenEmpty: true },
@@ -832,16 +874,16 @@ export const READ_FIELDS = {
   get_alert_history: {
     table: {
       rowsKey: "alerts",
-      emptyText: "No alerts in this window.",
+      emptyText: "No alerts recorded in this window",
       columns: [
         { key: "alert_time", label: "Time", format: "time" },
         { key: "server_name", label: "Server" },
-        { key: "metric_name", label: "Metric" },
+        { key: "metric_name", label: "Alert Type" },
         /* stateZeroDash: a state-only row's stored 0 (the row's state_only: a resolution, Database State, Agent Not Running) is not a
            reading and shows as the dash Alert History shows, not 0.00; a measured row keeps its number. */
         { key: "current_value", label: "Value", format: "num2", stateZeroDash: true },
         { key: "threshold_value", label: "Threshold", format: "num2", stateZeroDash: true },
-        { key: "notification_type", label: "Notification" },
+        { key: "notification_type", label: "Channel" },
         { key: "muted", label: "Muted", format: "bool" },
         { key: "detail_text", label: "Detail", wrap: true, localizeAlertDetail: true },
       ],
@@ -874,12 +916,13 @@ export const READ_FIELDS = {
   get_pg_cpu_utilization: {
     table: {
       rowsKey: "samples",
-      emptyText: "No instance CPU samples in this window. Performance Insights CPU is collected for Aurora and Amazon RDS targets.",
+      emptyText: "No instance CPU samples in this window. It is collected for Amazon Aurora, Amazon RDS, Azure and Google servers.",
       columns: [
         { key: "sample_time", label: "Time", format: "time" },
         { key: "cpu_percent", label: "CPU %", format: "num1" },
         { key: "peak_cpu_percent", label: "Peak CPU %", format: "num1" },
         { key: "acu_utilization_percent", label: "ACU %", format: "num1" },
+        { key: "memory_percent", label: "Memory %", format: "num1" },
       ],
     },
     line: {
@@ -887,10 +930,11 @@ export const READ_FIELDS = {
       xKey: "sample_time",
       format: "pct",
       unit: "%",
-      emptyText: "No instance CPU samples in this window. Performance Insights CPU is collected for Aurora and Amazon RDS targets.",
+      emptyText: "No instance CPU samples in this window. It is collected for Amazon Aurora, Amazon RDS, Azure and Google servers.",
       series: [
         { key: "cpu_percent", label: "CPU %" },
         { key: "acu_utilization_percent", label: "ACU %" },
+        { key: "memory_percent", label: "Memory %" },
       ],
     },
   },
@@ -925,8 +969,8 @@ export const READ_FIELDS = {
       emptyText: "No lock waits in this window.",
       columns: [
         { key: "collection_time", label: "Time", format: "time" },
-        { key: "wait_time_ms_per_second", label: "Lock wait ms/s", format: "num1" },
-        { key: "peak_wait_time_ms_per_second", label: "Peak ms/s", format: "num1" },
+        { key: "wait_time_ms_per_second", label: "Lock wait ms/sec", format: "num1" },
+        { key: "peak_wait_time_ms_per_second", label: "Peak ms/sec", format: "num1" },
       ],
     },
     line: {
@@ -934,7 +978,7 @@ export const READ_FIELDS = {
       xKey: "collection_time",
       format: "num1",
       emptyText: "No lock waits in this window.",
-      series: [{ key: "wait_time_ms_per_second", label: "Lock wait ms/s" }],
+      series: [{ key: "wait_time_ms_per_second", label: "Lock wait ms/sec" }],
     },
   },
   get_deadlocks: {
@@ -957,7 +1001,7 @@ export const READ_FIELDS = {
       columns: [
         { key: "database_name", label: "Database", name: true },
         { key: "query_id", label: "Query id" },
-        { key: "severity", label: "Severity" },
+        { key: "severity", label: "Severity", format: "status" },
         { key: "baseline_cpu_ms", label: "Baseline CPU", format: "ms" },
         { key: "recent_cpu_ms", label: "Recent CPU", format: "ms" },
         { key: "cpu_regression_percent", label: "CPU change %", format: "num1" },
@@ -1065,6 +1109,10 @@ export const READ_FIELDS = {
         { key: "lease_until", label: "Lease until", format: "time" },
         { key: "reported_at", label: "Reported", format: "time" },
         { key: "route_id", label: "Route", format: "int" },
+        { key: "verdict", label: "Verdict" },
+        { key: "claim_count", label: "Claims", format: "int" },
+        { key: "expires_at", label: "Expires", format: "time" },
+        { key: "practice_of", label: "Practice" },
       ],
     },
   },

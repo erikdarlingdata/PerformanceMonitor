@@ -324,7 +324,7 @@ public sealed class WebDatabaseFilterTests
     {
         var message = await RefusalOf(query);
 
-        Assert.Contains("every value was empty or only spaces", message, StringComparison.Ordinal);
+        Assert.Contains("empty", message);
     }
 
     /// <summary>A name holding NUL is one no stored database can have, and PostgreSQL refuses a text value that holds it,

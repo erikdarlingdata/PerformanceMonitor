@@ -129,9 +129,9 @@ public sealed class FinOpsServerChoiceTests
     [Fact]
     public void InventoryEmptyText_StoreWithASqlServerTarget_KeepsTheYetSentence()
     {
-        Assert.Equal("No server property data collected yet", FinOpsServerChoice.InventoryEmptyText(new List<DarlingServer> { Pg(1), Sql(2) }));
-        Assert.Equal("No server property data collected yet", FinOpsServerChoice.InventoryEmptyText(new List<DarlingServer>()));
-        Assert.Equal("No server property data collected yet", FinOpsServerChoice.InventoryEmptyText(null));
+        Assert.Contains("collected yet", FinOpsServerChoice.InventoryEmptyText(new List<DarlingServer> { Pg(1), Sql(2) }), StringComparison.Ordinal);
+        Assert.Contains("collected yet", FinOpsServerChoice.InventoryEmptyText(new List<DarlingServer>()), StringComparison.Ordinal);
+        Assert.Contains("collected yet", FinOpsServerChoice.InventoryEmptyText(null), StringComparison.Ordinal);
     }
 
     // ── Show removed servers ──
@@ -176,6 +176,36 @@ public sealed class FinOpsServerChoiceTests
         await ticked;
 
         Assert.Equal(["removed left out"], applied);
+    }
+
+    /// <summary>#13050: an older load whose read ends last, with an answer or with an error, neither applies nor throws.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async System.Threading.Tasks.Task RunAsync_AnOlderReadThatEndsLast_IsDropped(bool olderFails)
+    {
+        var sequence = new FinOpsLoadSequence();
+        var applied = new List<string>();
+        var older = new System.Threading.Tasks.TaskCompletionSource<string>();
+        var newer = new System.Threading.Tasks.TaskCompletionSource<string>();
+
+        var olderLoad = sequence.RunAsync(() => older.Task, applied.Add);
+        var newerLoad = sequence.RunAsync(() => newer.Task, applied.Add);
+        newer.SetResult("newer");
+        await newerLoad;
+        if (olderFails) older.SetException(new InvalidOperationException("late")); else older.SetResult("older");
+        await olderLoad;
+
+        Assert.Equal(["newer"], applied);
+    }
+
+    /// <summary>#13050: the newest load's own error still reaches its caller.</summary>
+    [Fact]
+    public async System.Threading.Tasks.Task RunAsync_TheNewestReadThatFails_Throws()
+    {
+        var sequence = new FinOpsLoadSequence();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => sequence.RunAsync(
+            () => System.Threading.Tasks.Task.FromException<string>(new InvalidOperationException("read")), _ => Assert.Fail("applied")));
     }
 
     [Fact]

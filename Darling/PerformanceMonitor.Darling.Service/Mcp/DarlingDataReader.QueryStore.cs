@@ -215,6 +215,77 @@ internal static partial class DarlingDataReader
 
         """;
 
+    /// <summary>#13200: <see cref="QueryStoreTopRankedHead"/> with one row per database and query hash: every plan, outcome and replica row of
+    /// the query is summed before the ranking and the cut.</summary>
+    private const string QueryStoreTopRankedByQueryHead = $$"""
+        by_query AS (
+            SELECT
+                database_name,
+                MAX(query_id) AS query_id,
+                MIN(query_id) AS lowest_query_id,
+                CAST(NULL AS bigint) AS plan_id,
+                query_hash,
+                CAST(NULL AS text) AS execution_type_desc,
+                MAX(module_name) AS module_name,
+                CAST(NULL AS text) AS replica_role,
+                CAST(SUM(execution_count) AS bigint) AS total_executions,
+                {{QueryStoreWeightedAverage.DurationUs}} / 1000.0 AS avg_duration_ms,
+                {{QueryStoreWeightedAverage.CpuTimeUs}} / 1000.0 AS avg_cpu_time_ms,
+                {{QueryStoreWeightedAverage.LogicalReads}} AS avg_logical_reads,
+                {{QueryStoreWeightedAverage.LogicalWrites}} AS avg_logical_writes,
+                {{QueryStoreWeightedAverage.PhysicalReads}} AS avg_physical_reads,
+                {{QueryStoreWeightedAverage.Rowcount}} AS avg_rowcount,
+                MAX(last_execution_time) AS last_execution_time,
+                CAST(NULL AS text) AS query_plan_hash
+            FROM deduped
+            WHERE rn = 1
+            AND   ($7::text IS NULL OR module_name = $7)
+            /*SELFKEY:deduped*/
+            /*TAG:hash:query_hash*/
+            GROUP BY database_name, query_hash
+            ORDER BY {{QueryStoreWeightedAverage.RankByDuration}} DESC, database_name, query_hash
+            LIMIT $8
+        ),
+
+        """ + QueryStoreTopByQueryTextIdSql;
+
+    /// <summary>The grouped rows with the query id whose text the tail shows: the highest, or the lowest when the text of the highest is not
+    /// stored. The collector writes a new id's runtime rows before its text.</summary>
+    private const string QueryStoreTopByQueryTextIdSql = """
+        ranked AS (
+            SELECT
+                g.database_name,
+                CASE WHEN EXISTS
+                          (
+                              SELECT 1
+                              FROM query_store_text AS x
+                              WHERE x.server_id = $1
+                              AND   x.database_name = g.database_name
+                              AND   x.query_id = g.query_id
+                              AND   x.query_sql_text IS NOT NULL
+                          )
+                     THEN g.query_id
+                     ELSE g.lowest_query_id
+                END AS query_id,
+                g.plan_id,
+                g.query_hash,
+                g.execution_type_desc,
+                g.module_name,
+                g.replica_role,
+                g.total_executions,
+                g.avg_duration_ms,
+                g.avg_cpu_time_ms,
+                g.avg_logical_reads,
+                g.avg_logical_writes,
+                g.avg_physical_reads,
+                g.avg_rowcount,
+                g.last_execution_time,
+                g.query_plan_hash
+            FROM by_query AS g
+        ),
+
+        """;
+
     /// <summary><see cref="QueryStoreTopTail"/> for the interval-start-hour read (#10929, <see cref="QueryStoreTopStartHours.BuildSql"/>), which shares it.</summary>
     internal const string QueryStoreTopTailSql = QueryStoreTopTail;
 
@@ -350,7 +421,7 @@ internal static partial class DarlingDataReader
     /// <see cref="QueryStoreTopTextLookupSql"/> is.
     /// </summary>
     private const string QueryStoreTopShowableTextSql = $$"""
-            WHERE (t.query_text IS NULL OR t.query_text NOT LIKE 'WAITFOR%')
+            WHERE (t.query_text IS NULL OR {{PerformanceMonitor.Common.WaitForText.Before}}t.query_text{{PerformanceMonitor.Common.WaitForText.After}})
             AND   {{QueryStoreSelfStatement.NotSelfOfLateralText}}
         """;
 
@@ -455,6 +526,68 @@ internal static partial class DarlingDataReader
         ),
 
         """;
+
+    /// <summary>#13200: <see cref="QueryStoreTopDailyRankedSql"/> with one row per database and query hash, as
+    /// <see cref="QueryStoreTopRankedByQueryHead"/> is for the other statements. The self-statement test is on a query id, which is no key
+    /// here, so both steps carry it.</summary>
+    private const string QueryStoreTopDailyRankedByQuerySql = """
+        top_keys AS (
+            SELECT database_name, query_hash
+            FROM parts
+            WHERE ($7::text IS NULL OR module_name = $7)
+            /*SELFKEY:parts*/
+            /*TAG:hash:query_hash*/
+            GROUP BY database_name, query_hash
+            ORDER BY CAST(SUM(duration_wsum) AS double precision) DESC, database_name, query_hash
+            LIMIT $10
+        ),
+        by_query AS (
+            SELECT
+                database_name,
+                MAX(query_id) AS query_id,
+                MIN(query_id) AS lowest_query_id,
+                CAST(NULL AS bigint) AS plan_id,
+                query_hash,
+                CAST(NULL AS text) AS execution_type_desc,
+                MAX(module_name) AS module_name,
+                CAST(NULL AS text) AS replica_role,
+                CAST(SUM(ec) AS bigint) AS total_executions,
+                CAST(SUM(duration_wsum) AS double precision) / NULLIF(SUM(ec), 0) / 1000.0 AS avg_duration_ms,
+                CAST(SUM(cpu_wsum) AS double precision) / NULLIF(SUM(ec), 0) / 1000.0 AS avg_cpu_time_ms,
+                CAST(SUM(reads_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_logical_reads,
+                CAST(SUM(writes_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_logical_writes,
+                CAST(SUM(physical_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_physical_reads,
+                CAST(SUM(rowcount_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_rowcount,
+                MAX(last_execution_time) AS last_execution_time,
+                CAST(NULL AS text) AS query_plan_hash
+            FROM parts
+            WHERE ($7::text IS NULL OR module_name = $7)
+            /*SELFKEY:parts*/
+            AND   EXISTS
+                  (
+                      SELECT 1
+                      FROM top_keys AS k
+                      WHERE COALESCE(k.query_hash, '') = COALESCE(parts.query_hash, '')
+                      AND   k.query_hash IS NOT DISTINCT FROM parts.query_hash
+                      AND   k.database_name IS NOT DISTINCT FROM parts.database_name
+                  )
+            GROUP BY database_name, query_hash
+        ),
+
+        """ + QueryStoreTopByQueryTextIdSql;
+
+    /// <summary>#13200: a finished top statement (raw, interval table, daily, hourly edges or start hours) with its rank step grouped by
+    /// database and query hash. The arms that read the rows and the tail stay as they are. Call it before the tag and self-statement edits,
+    /// which fill the slots of the rank step.</summary>
+    internal static string QueryStoreTopByQuery(string sql)
+    {
+        var grouped = sql
+            .Replace(QueryStoreTopRankedHead, QueryStoreTopRankedByQueryHead, StringComparison.Ordinal)
+            .Replace(QueryStoreTopDailyRankedSql, QueryStoreTopDailyRankedByQuerySql, StringComparison.Ordinal);
+        return grouped == sql
+            ? throw new InvalidOperationException("The Query Store top statement carries no rank step to group by query.")
+            : grouped;
+    }
 
     /// <summary>
     /// The days of <c>[$2, $3)</c> with a built summary row for server $1 built by a V240-or-newer builder (#7169,
@@ -595,11 +728,12 @@ internal static partial class DarlingDataReader
         GetQueryStoreTopWithReachAsync(postgres, serverId, startUtc, endUtc, top, DatabaseFilter.One(databaseName), executionType, moduleName, cancellationToken);
 
     /// <summary>#5245: the same read over a SET of databases. The list predicate is in the raw, interval-table and daily
-    /// statements and in each <see cref="TopFill"/> refill round.</summary>
+    /// statements and in each <see cref="TopFill"/> refill round. #13236: <paramref name="keys"/> keeps every arm that reads rows to those
+    /// pairs of database and query hash, and takes no part in the choice of the statement.</summary>
     #pragma warning disable CA1068 // #5984: tag trails the token on purpose; putting it before would shift every positional caller
     public static async Task<QueryStoreTopRead> GetQueryStoreTopWithReachAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,
-        string? executionType, string? moduleName, CancellationToken cancellationToken = default, QueryTagFilter? tags = null)
+        string? executionType, string? moduleName, CancellationToken cancellationToken = default, QueryTagFilter? tags = null, bool byQuery = false, TopKeyFilter? keys = null)
     {
     #pragma warning restore CA1068
         /* Review D4R H1: the window check first, before the gate's own round trips even open: a read over every database
@@ -609,7 +743,7 @@ internal static partial class DarlingDataReader
         if (QueryStoreTopMayReadTableFor(startUtc, endUtc, databases))
         {
             var table = await TryGetQueryStoreTopFromTableAsync(
-                postgres, serverId, startUtc, endUtc, top, databases, executionType, moduleName, tags, cancellationToken);
+                postgres, serverId, startUtc, endUtc, top, databases, executionType, moduleName, tags, byQuery, keys, cancellationToken);
             if (table is var (tableRows, tablePlan, dailyDays, dailySpan, tableSource, clockAhead))
             {
                 /* #9310: the statement that answered, so a slow read names its SQL (the hourly-edges and the whole-window
@@ -642,14 +776,16 @@ internal static partial class DarlingDataReader
             rawClockAhead = await QueryStoreClockAhead.ApplyAsync(
                 connection, transaction, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
-            var rawSql = await WithSelfKeysBeforeCandidateLimitAsync(connection, transaction, QueryTagReadJoin.Apply(QueryStoreTopSql, serverId, tags), cancellationToken);
+            var rawSql = await WithSelfKeysBeforeCandidateLimitAsync(connection, transaction, QueryTagReadJoin.Apply(byQuery ? QueryStoreTopByQuery(QueryStoreTopSql) : QueryStoreTopSql, serverId, tags), cancellationToken);
+            rawSql = databases.Apply(TopKeyFilter.Mark(rawSql, keys, TopKeyFilter.Anchor.QueryStoreRows), QueryStoreTopDatabasesParameter);
             await using var command = new NpgsqlCommand(rawSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
             AddWindow(command, serverId, startUtc, endUtc);
             AddInt(command, top);
-            AddDatabases(command, databases);
+            AddDatabasesOrExclusion(command, databases);
             AddNullableText(command, executionType);
             AddNullableText(command, moduleName);
             AddInt(command, TopFill.FinalCandidates(top));
+            keys?.Bind(command);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             (rows, _) = await TopFill.ReadPageAsync(reader, QueryStorePageOrdinal, ReadQueryStoreTopRow, cancellationToken);
         }
@@ -667,6 +803,13 @@ internal static partial class DarlingDataReader
             ? QueryStoreSelfStatement.WithRankedKeyTest(sql)
             : sql;
 
+    /// <summary>The databases' place in the top statements: $5.</summary>
+    private const int QueryStoreTopDatabasesParameter = 5;
+
+    /// <summary>#13437: the parameter of a statement that went through <see cref="DatabaseFilter.Apply"/>.</summary>
+    private static void AddDatabasesOrExclusion(NpgsqlCommand command, DatabaseFilter databases) =>
+        command.Parameters.Add(databases.ExcludedNames.Count > 0 ? databases.ExcludeParameter() : databases.Parameter());
+
     /// <summary>The transaction's read-only statement (#3953). A named constant so the construction keeps the
     /// two-argument <c>NpgsqlCommand(sqlIdentifier, connection)</c> shape that <c>McpReadCommandTimeoutTests</c> accepts.</summary>
     internal const string SetTransactionReadOnlySql = "SET TRANSACTION READ ONLY";
@@ -678,7 +821,7 @@ internal static partial class DarlingDataReader
     /// </summary>
     private static async Task<(List<QueryStoreRow> Rows, QueryStoreIntervalWide.WideReadPlan Plan, int DailyDays, (DateOnly Start, DateOnly EndExclusive)? DailySpan, (string Source, string Reason) Statement, TimeSpan? ClockAhead)?> TryGetQueryStoreTopFromTableAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,
-        string? executionType, string? moduleName, QueryTagFilter? tags, CancellationToken cancellationToken)
+        string? executionType, string? moduleName, QueryTagFilter? tags, bool byQuery, TopKeyFilter? keys, CancellationToken cancellationToken)
     {
         var gateDecided = false;
         try
@@ -701,7 +844,7 @@ internal static partial class DarlingDataReader
             {
                 if (plan.DecisionError is { } decisionError)
                 {
-                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, postgres, [serverId], endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, transaction, [serverId], endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
                     ReadScope.Note(ReadFallback.GateFailed);
                 }
 
@@ -764,6 +907,10 @@ internal static partial class DarlingDataReader
                 : dailySpan is not null ? QueryStoreTopDailyTableSql
                 : startHours is not null ? QueryStoreTopStartHours.BuildSql(startHours)
                 : splitBuilt ? QueryStoreTopTableSplitSql : QueryStoreTopTableSql;
+            if (byQuery)
+            {
+                topSql = QueryStoreTopByQuery(topSql);
+            }
 
             /* #10102: the days of the summary as one range arm per whole day, so the daily table is read by a bitmap heap scan in page order. */
             if (dailySpan is var (armStart, armEnd))
@@ -789,6 +936,8 @@ internal static partial class DarlingDataReader
                 topSql = QueryStoreTopModuleParts.Apply(topSql);
             }
 
+            topSql = databases.Apply(TopKeyFilter.Mark(topSql, keys, TopKeyFilter.Anchor.QueryStoreRows), QueryStoreTopDatabasesParameter);
+
             /* #5313: the same candidate limit as the raw read, bound LAST ($8 on the interval table read, $10 on the
                daily read, after its two dates). #5815: one run at TopFill's final limit; each fill round used to
                re-read the server's whole window from the wide table. */
@@ -799,7 +948,7 @@ internal static partial class DarlingDataReader
                 AddTimestamp(command, plan.ReadStart);
                 AddTimestamp(command, endUtc);
                 AddInt(command, top);
-                AddDatabases(command, databases);
+                AddDatabasesOrExclusion(command, databases);
                 AddNullableText(command, executionType);
                 AddNullableText(command, moduleName);
                 if (dailySpan is var (spanStart, spanEnd))
@@ -831,6 +980,8 @@ internal static partial class DarlingDataReader
                         AddTimestamp(command, bound);
                     }
                 }
+
+                keys?.Bind(command);
 
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 (rows, _) = await TopFill.ReadPageAsync(reader, QueryStorePageOrdinal, ReadQueryStoreTopRow, cancellationToken);
@@ -1129,7 +1280,7 @@ internal static partial class DarlingDataReader
             {
                 if (plan.DecisionError is { } decisionError)
                 {
-                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, postgres, [serverId], endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, transaction, [serverId], endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
                     ReadScope.Note(ReadFallback.GateFailed);
                 }
 

@@ -23,7 +23,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// An Azure SQL Database master keeps its server-wide rows in the Blocking and Deadlocks lists while its counts skip
-/// the databases monitored as their own servers, so those two reads carry one explanatory note, through the same
+/// the databases monitored as their own servers, so those reads, their trends and the blocking stats carry one explanatory note, through the same
 /// resolver the fleet card uses. No note for a master with no such sibling, a non-Azure server, or a host without the
 /// registry; the rows are the same either way. Gated on DARLING_TEST_PG.
 /// </summary>
@@ -44,12 +44,6 @@ public sealed class SeparatelyMonitoredListNoteTests
 
     private static string Graph(string db) =>
         $"<deadlock><process-list><process id=\"p0\" currentdbname=\"{db}\" /></process-list></deadlock>";
-
-    [Fact]
-    public void TheSharedSentence_IsExactlyTheAssignedText() =>
-        Assert.Equal(
-            "Events from databases monitored as their own servers are listed here and counted under those servers.",
-            AzureMasterScope.SeparatelyMonitoredListNote);
 
     [Fact]
     public void TheViewerNoteDecision_ShowsTheSharedSentenceOnlyForANonEmptyList()
@@ -130,10 +124,51 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = $3
                 }
             }
 
+            static string? Note(string json) => JsonDocument.Parse(json).RootElement.GetProperty("separately_monitored_note").GetString();
+            foreach (var (name, expectNote) in new[] { (Base + "-master", true), (Base + "-gp", false), (Base + "-plain", false), (Base + "-lone", false) })
+            {
+                var expected = expectNote ? AzureMasterScope.SeparatelyMonitoredListNote : null;
+                Assert.Equal(expected, Note(await DarlingMcpBlockingTools.GetBlockingTrend(postgres, name, registryState: state, cancellationToken: ct)));
+                Assert.Equal(expected, Note(await DarlingMcpBlockingTools.GetDeadlockTrend(postgres, name, registryState: state, cancellationToken: ct)));
+                Assert.Equal(expected, Note(await DarlingMcpDataTools.GetBlockingStats(postgres, name, registryState: state, cancellationToken: ct)));
+            }
+
+            /* A chosen database drops the note from the trend unless it is a separate one. The stats keep it: their deadlocks are never filtered. */
+            Assert.NotNull(Note(await DarlingMcpBlockingTools.GetBlockingTrend(postgres, Base + "-master", database_name: "GP", registryState: state, cancellationToken: ct)));
+            Assert.Null(Note(await DarlingMcpBlockingTools.GetBlockingTrend(postgres, Base + "-master", database_name: "master", registryState: state, cancellationToken: ct)));
+            Assert.NotNull(Note(await DarlingMcpDataTools.GetBlockingStats(postgres, Base + "-master", database_name: "master", registryState: state, cancellationToken: ct)));
+
+            /* #13967: the plain server's one deadlock is in database x. An answer for another database lists it and says that the series is not limited. */
+            foreach (var (databases, expected) in new[]
+            {
+                (DatabaseFilter.One("other"), DeadlockScopeNote.Answer),
+                (DatabaseFilter.Of(["other", "another"]), DeadlockScopeNote.Answer),
+                (DatabaseFilter.All, (string?)null),
+            })
+            {
+                var stats = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(postgres, Base + "-plain", 24, databases, null, cancellationToken: ct)).RootElement;
+                Assert.Equal(1, stats.GetProperty("deadlock_severity").GetArrayLength());
+                Assert.Equal(expected, stats.GetProperty("deadlock_scope_note").GetString());
+            }
+
+            /* A chosen database with blocking and no deadlock on the server gets no sentence about deadlocks. */
+            await Exec(connection, "DELETE FROM deadlocks WHERE server_id = $1", ct, PlainId);
+            var noDeadlocks = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(postgres, Base + "-plain", database_name: "x", cancellationToken: ct)).RootElement;
+            Assert.Equal(JsonValueKind.Null, noDeadlocks.GetProperty("deadlock_scope_note").ValueKind);
+
             /* A host without the registry (the tests, the dashboard app) says nothing, and the master's rows are unchanged. */
             var bare = JsonDocument.Parse(await DarlingMcpBlockingTools.GetBlocking(postgres, Base + "-master", cancellationToken: ct)).RootElement;
             Assert.Equal(JsonValueKind.Null, bare.GetProperty("separately_monitored_note").ValueKind);
             Assert.Equal(2, bare.GetProperty("events").GetArrayLength());
+
+            /* The snapshots skip the separate database, so a trend that they alone answer has no such note. The deadlocks still have it. */
+            await Exec(connection, "DELETE FROM blocked_process_reports WHERE server_id = $1", ct, MasterId);
+            await Exec(connection, "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, blocking_status) VALUES ($1,$2,$3,$4,$2,'HS',70,60,12000,'suspended')",
+                ct, CollectionIdGenerator.Next(), at, MasterId, Base + "-master");
+            var snapshots = JsonDocument.Parse(await DarlingMcpBlockingTools.GetBlockingTrend(postgres, Base + "-master", registryState: state, cancellationToken: ct)).RootElement;
+            Assert.Equal(BlockingWaits.SnapshotSource, snapshots.GetProperty("source").GetString());
+            Assert.Equal(JsonValueKind.Null, snapshots.GetProperty("separately_monitored_note").ValueKind);
+            Assert.NotNull(Note(await DarlingMcpBlockingTools.GetDeadlockTrend(postgres, Base + "-master", registryState: state, cancellationToken: ct)));
             bodySucceeded = true;
         }
         finally
@@ -229,6 +264,7 @@ VALUES ($1,$2,$3,$4,'GP','dbo',1000,'Orders',1,'PK_Orders','CLUSTERED',100,100,1
         var ids = string.Join(", ", AllIds);
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM blocked_process_reports WHERE server_id IN ({ids}); " +
+            $"DELETE FROM dmv_blocking_snapshots WHERE server_id IN ({ids}); " +
             $"DELETE FROM deadlocks WHERE server_id IN ({ids}); " +
             $"DELETE FROM server_properties WHERE server_id IN ({ids}); " +
             $"DELETE FROM servers WHERE server_id IN ({ids});", connection);

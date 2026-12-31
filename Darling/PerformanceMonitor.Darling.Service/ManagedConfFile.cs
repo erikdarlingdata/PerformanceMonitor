@@ -86,6 +86,8 @@ internal static class ManagedConfFile
     /// <see cref="ManagedOnlyKeys"/> key. That key is left out, or the include at the END would override the line.</para>
     /// <para><paramref name="IsWindowsHost"/> (#11520): the autovacuum throttle pair is written only on Windows, where a
     /// short cost delay sleeps a whole timer tick.</para>
+    /// <para><paramref name="PrewarmLibraryPresent"/> (#13984): whether the runtime about to start holds <c>pg_prewarm</c>. Null when no
+    /// runtime was asked, which leaves the library as the list in force has it.</para>
     /// </summary>
     internal readonly record struct RenderInputs(
         int FormulaVersion,
@@ -102,7 +104,8 @@ internal static class ManagedConfFile
         string? EffectivePreloadList,
         long? InForceMaxWalSizeMb = null,
         IReadOnlyDictionary<string, OperatorPinnedLine>? OperatorPinned = null,
-        bool IsWindowsHost = false);
+        bool IsWindowsHost = false,
+        bool? PrewarmLibraryPresent = null);
 
     /// <summary>An active operator assignment in <c>postgresql.conf</c> ABOVE the managed include: its 1-based line
     /// and its value as PostgreSQL reads it. See <see cref="FindOperatorLinesAboveInclude"/>.</summary>
@@ -222,6 +225,12 @@ internal static class ManagedConfFile
            pg_stat_statements and auto_explain, so ReduceToLastOccurrence lets it win over v13's, and a list
            that already names auto_explain renders identically on every start. */
         blocks.Append(DarlingManagedPostgres.BuildSlowPlanConfAppend(inputs.EffectivePreloadList));
+
+        /* pg_prewarm (#13984): no legacy block and no marker. Its preload line is the last one, so it wins over v18's. */
+        if (inputs.PrewarmLibraryPresent is { } prewarmLibraryPresent)
+        {
+            blocks.Append(DarlingManagedPostgres.BuildStorePrewarmConfAppend(inputs.EffectivePreloadList, prewarmLibraryPresent));
+        }
 
         /* Planner page cost: no legacy block and no marker; this file is the only place the setting is written. */
         blocks.Append(DarlingManagedPostgres.BuildPlannerPageCostConfAppend());

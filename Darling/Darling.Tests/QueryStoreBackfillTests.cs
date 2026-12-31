@@ -19,8 +19,7 @@ namespace PerformanceMonitor.Darling.Tests;
 /// Pins the #2022 backfill worker's pure contracts: the hole codec (round-trip, malformed-input
 /// conservatism, the merge-widens rule), the horizon DERIVATION (raw tier minus route margin —
 /// the #1937 no-second-hand-maintained-number rule), and the state identity that keeps the
-/// worker's collector_state rows off the query_store definition (whose "declares NO StateKeys"
-/// contract is pinned by CollectorStateContractTests and must survive this feature).
+/// worker's collector_state rows off the query_store definition (which declares no StateKeys).
 /// </summary>
 public sealed class QueryStoreBackfillTests
 {
@@ -212,9 +211,7 @@ public sealed class QueryStoreBackfillTests
     public void StateIdentity_IsTheWorkersOwn_NotTheDefinitions()
     {
         /* The worker owns its collector_state rows under its OWN name, so the query_store
-           DEFINITION keeps declaring no StateKeys (pinned by CollectorStateContractTests'
-           TheOnlyCollectorDeclaringStateIsDefaultTraceEvents — this is the seam that lets both
-           stay true). The key prefixes are part of the stored contract: rows written today must
+           DEFINITION keeps declaring no StateKeys. The key prefixes are part of the stored contract: rows written today must
            decode after an upgrade. */
         Assert.Equal("query_store_backfill", QueryStoreBackfillState.StateCollectorName);
         Assert.Equal(QueryStoreBackfillState.StateCollectorName, QueryStoreBackfill.StateCollectorName);

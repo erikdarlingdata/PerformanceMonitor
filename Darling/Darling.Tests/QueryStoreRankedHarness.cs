@@ -90,9 +90,19 @@ internal static class QueryStoreRankedHarness
         NpgsqlConnection connection, string planJson, ComposeRunContext candidateContext, Compiler candidate,
         ComposeRunContext context, Compiler oracle, double relativeTolerance, CancellationToken ct)
     {
+        var oracleRun = await RunAsync(connection, Parse(planJson), context, oracle, ct);
+        return await CompareAsync(connection, planJson, candidateContext, candidate, context, oracle, oracleRun, relativeTolerance, ct);
+    }
+
+    /// <summary>The same comparison against an oracle result already read with <see cref="RunAsync"/> from the same plan, context and
+    /// rows, so several candidates share one oracle statement.</summary>
+    internal static async Task<Comparison> CompareAsync(
+        NpgsqlConnection connection, string planJson, ComposeRunContext candidateContext, Compiler candidate,
+        ComposeRunContext context, Compiler oracle, (string Sql, List<object?[]> Rows) oracleRun, double relativeTolerance, CancellationToken ct)
+    {
         var plan = Parse(planJson);
         var (candidateSql, candidateRows) = await RunAsync(connection, plan, candidateContext, candidate, ct);
-        var (oracleSql, oracleRows) = await RunAsync(connection, plan, context, oracle, ct);
+        var (oracleSql, oracleRows) = oracleRun;
         /* The columns before the value: the groups, plus the bucket for a time series (#5582 part 3 widened this from the ranked time series only). */
         var width = plan.GroupBy.Count + 1 + (plan.Mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries ? 1 : 0);
         var candidateByKey = ByKey(candidateRows, width, out var candidateDuplicate);
@@ -197,7 +207,7 @@ internal static class QueryStoreRankedHarness
         return totals;
     }
 
-    private static async Task<(string Sql, List<object?[]> Rows)> RunAsync(
+    internal static async Task<(string Sql, List<object?[]> Rows)> RunAsync(
         NpgsqlConnection connection, PanelPlan plan, ComposeRunContext context, Compiler compiler, CancellationToken ct)
     {
         var (compiled, error) = compiler(plan, context);

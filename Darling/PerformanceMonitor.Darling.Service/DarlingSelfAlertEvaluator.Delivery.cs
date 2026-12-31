@@ -73,7 +73,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         string detail, AlertSeverityLevel? severity, string shortMessage,
         double? numericCurrentValue, double? numericThresholdValue, CancellationToken cancellationToken,
         AlertContext? context = null, bool? muted = null, bool scheduledReport = false, string? displayName = null,
-        AlertHold? hold = null)
+        AlertHold? hold = null, string? subject = null)
     {
         /* Same mute treatment as the engine: a muted self-alert is still recorded (flagged muted) but its
            channels are skipped — the deliverer honors AlertOutcome.Muted. A caller that brought its own
@@ -137,7 +137,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             Context: context, DetailText: detail,
             NumericCurrentValue: numericCurrentValue, NumericThresholdValue: numericThresholdValue,
             Muted: isMuted, Severity: severity, ShortMessage: shortMessage, DisplayName: displayName,
-            Hold: hold), cancellationToken);
+            Hold: hold) { Subject = subject }, cancellationToken);
     }
 
     private async Task RecordResolutionAsync(AlertResolution resolution, CancellationToken cancellationToken)
@@ -307,6 +307,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     internal const string AgentDownMetric = "Agent Not Running";
     internal const string AgentAlertSetupMetric = "Agent Alert Gaps";
     internal const string AgentAlertSetupReadName = "agent-alert-setup self-alert";
+    /// <summary>#14043: the Agent Alert Fired reads, as the read-failure counter names them.</summary>
+    internal const string AgentAlertFiredReadName = "agent-alert-fired self-alert";
     /// <summary>#1119: the Report Failure read, as the read-failure counter names it.</summary>
     internal const string ReportFailureReadName = "report-failure self-alert";
     internal const string BackupOverdueMetric = "Backup Overdue";

@@ -382,7 +382,7 @@ public sealed class InvestigationToolsLiveTests
     }
 
     [Fact]
-    public async Task List_WritesNothing_AndTheWebReadServesTheSameAnswer()
+    public async Task List_WritesNothing_AndTheWebReadAddsOnlyVerdictAndCloseReason()
     {
         await RunAsync(async (store, dataSource, connection, ct) =>
         {
@@ -405,7 +405,15 @@ public sealed class InvestigationToolsLiveTests
             var web = await DarlingWebEndpoints.BuildReadDispatch()["list_investigation_requests"](context, dataSource, null!);
 
             Assert.Equal(before, await ScalarAsync(connection, Versions, ct));
-            Assert.Equal(tool, web);
+            /* #12805: the web read is the tool's answer plus verdict and closed_reason on each row, and nothing else differs. */
+            var webBody = JsonNode.Parse(web)!.AsObject();
+            foreach (var row in webBody["requests"]!.AsArray().OfType<JsonObject>())
+            {
+                Assert.True(row.Remove("verdict"), "verdict is on each web row");
+                Assert.True(row.Remove("closed_reason"), "closed_reason is on each web row");
+            }
+
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse(tool), webBody), "the web answer without its two extra keys: " + webBody.ToJsonString());
 
             var root = Root(tool);
             Assert.Equal("ok", root.GetProperty("status").GetString());

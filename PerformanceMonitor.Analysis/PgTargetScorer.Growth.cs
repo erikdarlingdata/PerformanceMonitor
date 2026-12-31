@@ -69,8 +69,8 @@ public static partial class PgTargetScorer
     /// </summary>
     public const int GrowthMinimumSamples = 3;
 
-    /// <summary>How many databases the fact names (the worst in <see cref="Fact.ObjectName"/>, all of them by name
-    /// in metadata). Three, because the advice leads with one and mentions the others; the read's own bound, not a bar.</summary>
+    /// <summary>How many of the largest gainers the fact names in metadata, beside its subject (<see cref="Fact.ObjectName"/>),
+    /// which can be one of them. The read's own bound, not a bar.</summary>
     public const int GrowthTopDatabases = 3;
     /// <summary>Boost when the bloat trend fired on a database this fact names — growth that is bloat is a different
     /// remedy than growth that is data. Lineage: <b>unmeasured</b> — chosen, not measured; calibrate against the
@@ -156,8 +156,8 @@ public static partial class PgTargetScorer
 
     /* metadata: the named databases (name in the key) */
 
-    /// <summary>Metadata key prefix: <c>growth_bytes_&lt;database&gt;</c>, value = growth bytes, for each of the top
-    /// <see cref="GrowthTopDatabases"/>. The name lives in the key because metadata is doubles.</summary>
+    /// <summary>Metadata key prefix: <c>growth_bytes_&lt;database&gt;</c>, value = growth bytes, for the subject and each of the top
+    /// <see cref="GrowthTopDatabases"/> by growth. The name lives in the key because metadata is doubles.</summary>
     public const string GrowthNamedBytesPrefix = "growth_bytes_";
     /// <summary>Metadata key prefix: <c>growth_pct_&lt;database&gt;</c>; absent for a database whose earliest size was zero.</summary>
     public const string GrowthNamedPctPrefix = "growth_pct_";
@@ -253,7 +253,7 @@ public static partial class PgTargetScorer
 
     /// <summary>
     /// Whether the bloat trend fact and the growth fact name the same DATABASE: the bloat fact carries its worst table's
-    /// database in <see cref="Fact.DatabaseName"/> and the growth fact carries up to three by name. With no database name on
+    /// database in <see cref="Fact.DatabaseName"/> and the growth fact carries its subject and the largest gainers by name. With no database name on
     /// the bloat fact the answer is co-presence, which the amplifier and edge description state. The one definition the edge
     /// AND the amplifier use.
     /// </summary>

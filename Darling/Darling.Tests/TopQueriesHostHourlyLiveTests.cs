@@ -297,7 +297,7 @@ public sealed class TopQueriesHostHourlyLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await DarlingMcpTestData.ExecAsync(connection, ct, TimescaleSupport.CreateHypertableSql("collect.query_stats", "collection_time"));
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
@@ -435,7 +435,7 @@ public sealed class TopQueriesHostHourlyLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
         var end = LiveClock.AnchoredEndNotAfterNow().AddMinutes(21);

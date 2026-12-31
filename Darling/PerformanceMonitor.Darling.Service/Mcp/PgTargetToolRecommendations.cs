@@ -126,6 +126,30 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_server_config", "Each setting marked pending_restart with the value the server is running now, and its source file and line"),
         ],
+        [PgTargetFactKeys.SecurityHbaNoPassword] =
+        [
+            new("get_pg_security_checks", "Each pg_hba.conf rule that uses trust, with its line number"),
+        ],
+        [PgTargetFactKeys.SecurityHbaClearPassword] =
+        [
+            new("get_pg_security_checks", "Each pg_hba.conf rule that uses password, with its line number"),
+        ],
+        [PgTargetFactKeys.SecurityPasswordEncryption] =
+        [
+            new("get_pg_security_checks", "The password_encryption check and how to fix it"),
+        ],
+        [PgTargetFactKeys.SecurityUnencryptedSessions] =
+        [
+            new("get_pg_security_checks", "The unencrypted sessions per database by user, application and client address"),
+        ],
+        [PgTargetFactKeys.SecurityPublicSchemaCreate] =
+        [
+            new("get_pg_security_checks", "Each database where PUBLIC can create in the public schema"),
+        ],
+        [PgTargetFactKeys.ConfigHiddenByLogin] =
+        [
+            new("get_pg_server_config", "The source of the setting, and the per-role and per-database overrides"),
+        ],
         [PgTargetFactKeys.ConfigHugePages] =
         [
             new("get_pg_server_config", "huge_pages, huge_pages_status, shared_buffers and shared_memory_size_in_huge_pages as configured, and whether a restart is pending"),
@@ -211,7 +235,7 @@ internal static class PgTargetToolRecommendations
         [PgTargetFactKeys.PgLogOutOfMemory] =
         [
             new("get_pg_log_events", "The error family (SQLSTATE 53200): each error's time, database and message"),
-            new("get_pg_server_config", "work_mem, hash_mem_multiplier, maintenance_work_mem and max_connections"),
+            new("get_pg_server_config", "work_mem, hash_mem_multiplier, maintenance_work_mem, max_connections and max_locks_per_transaction"),
         ],
         [PgTargetFactKeys.PgLogTooManyConnections] =
         [
@@ -327,7 +351,7 @@ internal static class PgTargetToolRecommendations
         ],
         [PgTargetFactKeys.CpuPercent] =
         [
-            new("get_pg_cpu_utilization", "Instance CPU over the window (Aurora / Performance Insights)"),
+            new("get_pg_cpu_utilization", "Instance CPU over the window (Aurora, RDS and Azure)"),
             new("get_pg_top_queries", "The statements consuming the most execution time"),
         ],
         [PgTargetFactKeys.AnomalyTps] = DatabaseReads(),

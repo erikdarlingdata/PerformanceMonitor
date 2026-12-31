@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 
 namespace PerformanceMonitor.Common;
@@ -236,6 +237,22 @@ internal static class TrendBuckets
         return buckets * Math.Max(1, seriesCount);
     }
 
+    /// <summary>Whether every bucket holds one collection, the same one for all its series, so a chart can stamp a bucket at that
+    /// collection's own time without splitting a stack (#13858).</summary>
+    public static bool OneCollectionPerBucket(IEnumerable<(DateTime BucketStart, DateTime FirstCollectionTime, long CollectionCount)> rows)
+    {
+        var timeOf = new Dictionary<DateTime, DateTime>();
+        foreach (var (bucketStart, firstCollectionTime, collectionCount) in rows)
+        {
+            if (collectionCount != 1 || (!timeOf.TryAdd(bucketStart, firstCollectionTime) && timeOf[bucketStart] != firstCollectionTime))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /// <summary>The narrowest ladder width that keeps the window within <paramref name="budget"/> points; a day when
     /// even that does not (unreachable inside the seven-day window cap at any sane series count).</summary>
     public static int AutoMinutes(int windowMinutes, int seriesCount, int budget)
@@ -376,7 +393,7 @@ internal static class TrendBuckets
     /// <summary>
     /// The sentence a trend read ends its budget cut note with (#8812): the first point the reply starts at (the oldest points are left off),
     /// then the bucket width whose points fit in <paramref name="keptPoints"/> over <paramref name="hoursBack"/> hours, at least
-    /// <paramref name="floorMinutes"/> (the hourly rollup's hour), or the way to a shorter window when even the widest bucket holds more.
+    /// <paramref name="floorMinutes"/> (the hourly rollup's hour), or only the earlier <c>as_of</c> when even the widest bucket holds more.
     /// <c>as_of</c> is the window's END, so setting it to <paramref name="firstKept"/> ends the next read where this one begins.
     /// </summary>
     public static string BudgetCutRemedy(int hoursBack, int keptPoints, int floorMinutes, DateTime firstKept)
@@ -384,20 +401,19 @@ internal static class TrendBuckets
         var windowMinutes = hoursBack * 60;
         var width = Math.Max(floorMinutes, AutoMinutes(windowMinutes, 1, keptPoints));
         var stamp = firstKept.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
-        var before = $"set as_of to {stamp} to read the points before it";
         return PointsFor(windowMinutes, width, 1) <= keptPoints
-            ? $"The oldest points were left off and the first point returned is at {stamp}. Use bucket_minutes {width.ToString(CultureInfo.InvariantCulture)} to read the whole window in one reply, or {before}."
-            : $"The oldest points were left off and the first point returned is at {stamp}. Narrow hours_back, or {before}.";
+            ? $"The oldest points were left off and the first point returned is at {stamp}. Use bucket_minutes {width.ToString(CultureInfo.InvariantCulture)} to read the whole window in one reply, or set as_of to {stamp} to read the points before it."
+            : $"The oldest points were left off and the first point returned is at {stamp}. Set as_of to {stamp} to read the points before it.";
     }
 
     /// <summary>
     /// <see cref="BudgetCutRemedy"/> for a trend with no <c>bucket_minutes</c> (#11223, get_query_store_duration_trend): the first point the
-    /// reply starts at, then an earlier <c>as_of</c> or a shorter <c>hours_back</c>. It never offers a wider bucket.
+    /// reply starts at, then an earlier <c>as_of</c>. It never offers a wider bucket.
     /// </summary>
     public static string BudgetCutRemedyWithoutBucket(DateTime firstKept)
     {
         var stamp = firstKept.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
-        return $"The oldest points were left off and the first point returned is at {stamp}. Set as_of to {stamp} to read the points before it, or narrow hours_back.";
+        return $"The oldest points were left off and the first point returned is at {stamp}. Set as_of to {stamp} to read the points before it.";
     }
 
     /// <summary>The width as a word for the payload's <c>bucket</c> key: <c>1 minute</c>, <c>10 minutes</c>,
@@ -440,6 +456,12 @@ internal static class TrendBuckets
     public static string LevelNote(int bucketMinutes, bool requested, int budgetPoints) =>
         $"Each point averages the samples in one {Adjective(bucketMinutes)} bucket and is stamped at the bucket's start (a point in the window's first bucket at the window's start). "
         + "A level is averaged, never summed, and peak_* is the highest single sample inside the bucket, so a spike survives the rollup. "
+        + Sizing(requested, budgetPoints);
+
+    /// <summary>What a point of <c>get_pg_connection_trend</c> is (#13898): one capture, the one with the most connections, not a sum.</summary>
+    public static string PeakCaptureNote(int bucketMinutes, bool requested, int budgetPoints) =>
+        $"Each point is the capture with the most connections in one {Adjective(bucketMinutes)} bucket and is stamped at the bucket's start (a point in the window's first bucket at the window's start). "
+        + "Its state counts are that capture's, never summed or averaged. new_sessions_per_minute is the rate over the intervals that end at the bucket's captures, without those that hold a gap or a restart. "
         + Sizing(requested, budgetPoints);
 
     /// <summary>

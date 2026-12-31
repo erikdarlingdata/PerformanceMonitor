@@ -340,7 +340,7 @@ public sealed record PostgresIdleInTransactionRead(
 /// <param name="Seconds">Replay age in seconds, or null.</param>
 /// <param name="Source"><see cref="PostgresReplicationLagSources"/>: <c>primary</c>, <c>standby</c>, <c>cloudwatch</c>, <c>aurora</c> or
 /// <c>aurora-cluster</c>.</param>
-/// <param name="Missing">Seen in the lookback but absent from the newest samples.</param>
+/// <param name="Missing">Seen in the lookback, absent from the newest samples, and not replaced by another standby of its instance.</param>
 /// <param name="ApplyDelaySeconds"><c>recovery_min_apply_delay</c>, added to the age bar.</param>
 public sealed record PostgresReplicationLagStandby(
     string Standby,
@@ -368,11 +368,66 @@ public static class PostgresReplicationLagSources
 public sealed record PostgresReplicationLagRead(
     PostgresReadStatus Status,
     DateTime? NewestSampleUtc,
-    IReadOnlyList<PostgresReplicationLagStandby> Standbys);
+    IReadOnlyList<PostgresReplicationLagStandby> Standbys)
+{
+    /// <summary>#13387: per standby read from another collector than <c>pg_replication_stats</c>, the time of its own newest sample, healthy or not.</summary>
+    public IReadOnlyDictionary<string, DateTime> SampledAtUtc { get; init; } = new Dictionary<string, DateTime>();
+
+    /// <summary>The sample a standby was judged on, so one sample counts once. Null when <see cref="NewestSampleUtc"/> is its time.</summary>
+    public DateTime? SampleOf(string standby) => SampledAtUtc.TryGetValue(standby, out var at) ? at : null;
+}
+
+/// <summary>#12875: one Patroni member. <paramref name="Gone"/> marks a member listed in the last 24 hours and not in the newest snapshot.</summary>
+public sealed record PostgresPatroniMember(string Name, string? Role, string? State, bool Gone = false);
+
+/// <summary>#12875: the newest Patroni snapshot of a server. <see cref="PostgresReadStatus.NoSample"/> when there is none, it is stale, or another server raises this cluster's alerts. <paramref name="RaisedElsewhere"/> marks the last case.</summary>
+public sealed record PostgresPatroniRead(
+    PostgresReadStatus Status,
+    DateTime? NewestSampleUtc,
+    string Scope,
+    bool Paused,
+    IReadOnlyList<PostgresPatroniMember> Members,
+    bool RaisedElsewhere = false);
+
+/// <summary>#12844: one PgBouncer pool from the newest run in which its address answered. With <paramref name="SharesPort"/> its figures are of one of
+/// several PgBouncer processes (so_reuseport).</summary>
+public sealed record PostgresPgBouncerPool(
+    string Address,
+    string Database,
+    string User,
+    long? ClientsWaiting,
+    long? MaxWaitUs,
+    long? ServersInUse,
+    long? PoolSize,
+    bool? Paused,
+    bool SharesPort = false);
+
+/// <summary>#12844: the waiting pools of a server's PgBouncer addresses. <paramref name="JudgedAtUtc"/> is, per address, the run its pools were judged on.</summary>
+public sealed record PostgresPgBouncerRead(
+    PostgresReadStatus Status,
+    DateTime? NewestSampleUtc,
+    bool ManyAddresses,
+    IReadOnlyList<PostgresPgBouncerPool> Pools,
+    IReadOnlyDictionary<string, DateTime> JudgedAtUtc)
+{
+    /// <summary>The run a subject was judged on, so a run its address did not answer is not counted as a new sample. Null when the address is not read.</summary>
+    public DateTime? SampleOf(string subject)
+    {
+        foreach (var (address, at) in JudgedAtUtc)
+        {
+            if (!ManyAddresses || subject.EndsWith(" on " + address, StringComparison.Ordinal))
+            {
+                return at;
+            }
+        }
+
+        return null;
+    }
+}
 
 /// <summary>One volume of the storage alert. Total and percent are null when no honest percent exists: RDS
-/// autoscaling or no allocated size, and Aurora local storage (#12274).</summary>
-/// <param name="Volume">Mount point, <c>RDS storage</c> or <c>Aurora local storage</c>.</param>
+/// autoscaling or no allocated size, Aurora local storage, and an Azure or Cloud SQL server with no matching used reading (#12274).</summary>
+/// <param name="Volume">Mount point, <c>RDS storage</c>, <c>Aurora local storage</c>, <c>Azure storage</c> or <c>Cloud SQL storage</c>.</param>
 /// <param name="FreeBytes">Free bytes at the newest sample.</param>
 /// <param name="TotalBytes">Volume size, or null when not fixed.</param>
 /// <param name="FreePercent">Percent free of <paramref name="TotalBytes"/>, or null with it.</param>
@@ -390,13 +445,26 @@ public static class PostgresStorageSources
 
     /// <summary>An Aurora instance's <c>FreeLocalStorage</c>: its local temp space, not the cluster volume, which grows by itself.</summary>
     public const string AuroraLocal = "aurora-local";
+
+    /// <summary>An Azure Database for PostgreSQL server's <c>storage_free</c>.</summary>
+    public const string Azure = "azure";
+
+    /// <summary>A Cloud SQL instance's <c>storage_free</c> (#13213).</summary>
+    public const string CloudSql = "cloudsql";
 }
 
 /// <summary>#12274: the storage read. It answers <see cref="PostgresReadStatus.Ok"/> only when at least one volume was read inside the freshness window, so its volumes are never empty.</summary>
 public sealed record PostgresStorageRead(
     PostgresReadStatus Status,
     DateTime? NewestSampleUtc,
-    IReadOnlyList<PostgresStorageVolume> Volumes);
+    IReadOnlyList<PostgresStorageVolume> Volumes)
+{
+    /// <summary>#13387: per managed volume, the time of its own free-space signal: after a failover one target has signals of two instances.</summary>
+    public IReadOnlyDictionary<string, DateTime> SampledAtUtc { get; init; } = new Dictionary<string, DateTime>();
+
+    /// <summary>The sample a volume was judged on, so one sample counts once. Null when <see cref="NewestSampleUtc"/> is its time.</summary>
+    public DateTime? SampleOf(string volume) => SampledAtUtc.TryGetValue(volume, out var at) ? at : null;
+}
 
 /// <summary>#12274: the Low Disk bars the storage alert judges against: the shared knobs (<c>lowDiskThresholdPercent</c>, <c>lowDiskThresholdGb</c>, <c>diskCriticalFreePercent</c>, <c>diskCriticalFreeGb</c>) as resolved for the server, and the shared excluded-volumes list.</summary>
 public sealed record PostgresStorageBars(

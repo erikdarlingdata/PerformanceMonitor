@@ -63,6 +63,14 @@ public sealed class DarlingMcpPgBlockingTools
                      : string.Empty);
         }
 
+        if (string.Equals(rootState, PgBlockingTreeBuilder.PreparedTransactionState, StringComparison.Ordinal))
+        {
+            return "The root is a PREPARED TRANSACTION: PREPARE TRANSACTION ran and nobody has finished it. It has no "
+                 + "session to terminate and holds its locks until then, across a restart too. "
+                 + PgBlockingTreeBuilder.PreparedTransactionAction
+                 + " Check with the owner of the transaction manager which of the two is right.";
+        }
+
         if (rootState is null)
         {
             return "The root's own state was not captured: it left pg_stat_activity between the blocked "
@@ -85,12 +93,13 @@ public sealed class DarlingMcpPgBlockingTools
         + "engine-side blocked-process recorder to fall back on.";
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_blocking"), Description("PostgreSQL blocking chains, one entry per chain with its ROOT blocker and a remedy keyed to the root's state (idle in transaction: an application defect; active: a query to tune). This is a periodic SAMPLE, not an event log. PostgreSQL records nothing on its own, so blocking shorter than the interval is never seen; empty means none was SAMPLED, not none happened. Capture counts say how many samples the window held. Cycles (deadlocks) are reported separately, never folded into a chain. root_backend_id is a STRING; compare as text, never as a number. <<GUIDE>> Gets PostgreSQL blocking chains that were captured for a server, assembled from the stored edge list into one entry per chain with its ROOT blocker identified and attributed. Use this when sessions are timing out, waiting, or piling up on a PostgreSQL target, or to check whether a past slowdown involved lock contention. Reports for each captured chain: the root blocker's pid, state, application, username and query text, how many sessions were behind it in total and directly, how deep the chain went, the longest-waiting victim, and how many separate captures that same backend has been the root of - which distinguishes one stuck session from a recurring pattern. worst_victim_wait_ms is how long that victim had waited for its lock (PostgreSQL 14 and later); before 14, on a wait that had only just begun and on older rows it is the duration of the victim's query, which can be longer than its wait. Also returns a specific remedy per root state, because an 'idle in transaction' root is an application defect while an 'active' root is a query-tuning problem and the two need opposite responses. This is a periodic SAMPLE, not an event log. Unlike SQL Server's blocked-process report, PostgreSQL records nothing on its own, so blocking shorter than the collection interval is never seen and an empty result means 'none was sampled', not 'none happened' - the capture counts in the response say how many samples the window actually contains. root_backend_id is returned as a STRING, not a number, and it is the value to compare a root blocker across captures with: it is a 64-bit composite of the backend's start time and its pid, always well past what a JSON number survives, so a numeric wire form would round DIFFERENT backends onto the same id rather than merely lose one. Works on any PostgreSQL target including standbys.")]
+    [McpServerTool(Name = "get_pg_blocking"), Description("PostgreSQL blocking chains, one entry per chain with its ROOT blocker and a remedy keyed to the root's state (idle in transaction: an application defect; active: a query to tune). This is a periodic SAMPLE, not an event log. PostgreSQL records nothing on its own, so blocking shorter than the interval is never seen; empty means none was SAMPLED, not none happened. Capture counts say how many samples the window held. Cycles (deadlocks) are reported separately, never folded into a chain. root_backend_id is a STRING; compare as text, never as a number. <<GUIDE>> Gets PostgreSQL blocking chains that were captured for a server, assembled from the stored edge list into one entry per chain with its ROOT blocker identified and attributed. Use this when sessions are timing out, waiting, or piling up on a PostgreSQL target, or to check whether a past slowdown involved lock contention. Reports for each captured chain: the root blocker's pid, state, application, username and query text, how many sessions were behind it in total and directly, how deep the chain went, the longest-waiting victim, and how many separate captures that same backend has been the root of - which distinguishes one stuck session from a recurring pattern. worst_victim_wait_ms is how long that victim had waited for its lock (PostgreSQL 14 and later); before 14, on a wait that had only just begun and on older rows it is the duration of the victim's query, which can be longer than its wait. Also returns a specific remedy per root state, because an 'idle in transaction' root is an application defect while an 'active' root is a query-tuning problem and the two need opposite responses. root_pid 0 with root_state 'prepared transaction' is a transaction left by PREPARE TRANSACTION, which only COMMIT PREPARED or ROLLBACK PREPARED ends. This is a periodic SAMPLE, not an event log. Unlike SQL Server's blocked-process report, PostgreSQL records nothing on its own, so blocking shorter than the collection interval is never seen and an empty result means 'none was sampled', not 'none happened' - the capture counts in the response say how many samples the window actually contains. root_backend_id is returned as a STRING, not a number, and it is the value to compare a root blocker across captures with: it is a 64-bit composite of the backend's start time and its pid, always well past what a JSON number survives, so a numeric wire form would round DIFFERENT backends onto the same id rather than merely lose one. Works on any PostgreSQL target including standbys.")]
     public static async Task<string> GetPgBlocking(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history to analyze. Default 24.")] int hours_back = 24,
         [Description("Maximum chains to return, worst-first by victim count. Default 50. Also caps cycles. Read truncated and cycles_truncated to know whether the window held more than were returned.")] int limit = 50,
+        [Description("True: one chain per root blocker, its worst sample. Default false: every sample.")] bool one_per_root = false,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default)
@@ -112,8 +121,11 @@ public sealed class DarlingMcpPgBlockingTools
             /* #7455 (the #3653 dialect): limit + 1 as the fetch for chains and for cycles, so the reply says
                whether the window held more of either than the page. The chain page is the worst chains by
                victim count, and a reader of 50 chains could not tell a quiet window from a cut one. */
-            var fetchedChains = await DarlingPgBlockingReader.GetPgBlockingChainsAsync(
-                postgres, resolved.ServerId, startUtc, now, limit + 1, cancellationToken);
+            var fetchedChains = one_per_root
+                ? await DarlingPgBlockingReader.GetPgBlockingChainsDedupedByRootAsync(
+                    postgres, resolved.ServerId, startUtc, now, limit + 1, cancellationToken)
+                : await DarlingPgBlockingReader.GetPgBlockingChainsAsync(
+                    postgres, resolved.ServerId, startUtc, now, limit + 1, cancellationToken);
             var (chains, chainsTruncated) = McpHelpers.BoundPage(fetchedChains, limit);
 
             /* The denominator comes first because it is what makes an empty answer honest. */
@@ -154,6 +166,8 @@ public sealed class DarlingMcpPgBlockingTools
                     cycles_truncated = cyclesTruncated,
                     captures_total = kept.CapturesTotal,
                     captures_with_blocking = kept.CapturesWithBlocking,
+                    pct_of_captures_with_blocking = PercentWithBlocking(kept),
+                    cycles_sampled = cycleEntries.Count,
                     finding =
                         "Blocking was captured, but every participant was itself blocked: a lock cycle "
                         + "(deadlock) rather than a chain with a root. There is no root blocker to name.",
@@ -184,20 +198,23 @@ public sealed class DarlingMcpPgBlockingTools
                    all-clear, bounded by the sampling interval: `empty`, with the detail in the finding. */
                 if (captures.CapturesTotal == 0)
                 {
+                    var none = new
+                    {
+                        server = resolved.DisplayName,
+                        hours_back,
+                        captures_total = 0,
+                        captures_with_blocking = 0,
+                    };
+
                     /* #4966: `unavailable` says the collector never ran in the window and stays bare. */
-                    return await DarlingServerOfflineNote.WithLeadAsync(
+                    return await DarlingServerOfflineNote.AddedAfterRangeAsync(postgres, resolved.ServerId, startUtc, now, none, cancellationToken)
+                        ?? await DarlingServerOfflineNote.WithLeadAsync(
                         McpHelpers.Status(
                             "unavailable",
-                            "No pg_blocking captures exist for this server in this window, so nothing is known "
+                            "The blocking collector has no captures for this server in this window, so nothing is known "
                             + "about whether blocking occurred. Check that the collector is enabled and that "
                             + "collection is succeeding (get_collection_health) before concluding anything.",
-                            new
-                            {
-                                server = resolved.DisplayName,
-                                hours_back,
-                                captures_total = 0,
-                                captures_with_blocking = 0,
-                            }),
+                            none),
                         postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
                 }
 
@@ -259,7 +276,7 @@ public sealed class DarlingMcpPgBlockingTools
 
             return BuildBlockingChainsJson(
                 resolved.DisplayName, hours_back, chains, cycleEntries, kept, notice,
-                chainsTruncated, cyclesTruncated);
+                chainsTruncated, cyclesTruncated, one_per_root);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -297,6 +314,9 @@ public sealed class DarlingMcpPgBlockingTools
         }).ToList();
     }
 
+    private static double PercentWithBlocking(DarlingPgBlockingReader.PgBlockingCaptureCounts captures) =>
+        captures.CapturesTotal > 0 ? Math.Round((double)captures.CapturesWithBlocking / captures.CapturesTotal * 100, 1) : 0;
+
     /// <summary>
     /// The blocking_sampled response body, split out so the wire shape can be asserted without a live store (#2548).
     /// </summary>
@@ -308,7 +328,8 @@ public sealed class DarlingMcpPgBlockingTools
         DarlingPgBlockingReader.PgBlockingCaptureCounts captures,
         McpWindowNotice? windowNotice = null,
         bool truncated = false,
-        bool cyclesTruncated = false)
+        bool cyclesTruncated = false,
+        bool onePerRoot = false)
     {
         var notice = windowNotice ?? McpWindowNotice.Unavailable;
         var entries = chains.Select(c => new
@@ -343,10 +364,12 @@ public sealed class DarlingMcpPgBlockingTools
                root's own identity did not resolve — reported as unknown rather than as 1, because a
                fabricated "seen once" reads as a real finding. */
             samples_as_root = c.SamplesAsRoot,
-            samples_as_root_note = c.SamplesAsRoot is null
-                ? "Unknown: this root had already left pg_stat_activity when the edge was captured, so "
-                + "it has no stable backend identity to count appearances of. Not a sign it is new."
-                : null,
+            samples_as_root_note = c.SamplesAsRoot is not null
+                ? null
+                : c.RootState == PgBlockingTreeBuilder.PreparedTransactionState
+                ? "Unknown: a prepared transaction has no backend identity to count appearances of. Not a sign it is new."
+                : "Unknown: this root had already left pg_stat_activity when the edge was captured, so "
+                + "it has no stable backend identity to count appearances of. Not a sign it is new.",
             /* Chain-wide, not root-only: the stored flag is an OR across both sides of an edge, so it
                answers "some text in this chain may be clipped". */
             query_text_may_be_truncated = c.QueryTextMayBeTruncated,
@@ -360,7 +383,7 @@ public sealed class DarlingMcpPgBlockingTools
 
         var worst = entries[0];
 
-        return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
+        var reply = JsonSerializer.SerializeToNode(new
         {
             server = serverName,
             hours_back = hoursBack,
@@ -371,9 +394,7 @@ public sealed class DarlingMcpPgBlockingTools
             status = "blocking_sampled",
             captures_total = captures.CapturesTotal,
             captures_with_blocking = captures.CapturesWithBlocking,
-            pct_of_captures_with_blocking = captures.CapturesTotal > 0
-                ? Math.Round((double)captures.CapturesWithBlocking / captures.CapturesTotal * 100, 1)
-                : 0,
+            pct_of_captures_with_blocking = PercentWithBlocking(captures),
             /* Lead with the worst chain and what to do about it, the same shape as the xmin tool:
                the cause, then the action for that cause. */
             worst_chain_victims = worst.total_victims,
@@ -384,6 +405,8 @@ public sealed class DarlingMcpPgBlockingTools
                 "These are periodic samples of pg_stat_activity, not an event log. PostgreSQL records "
                 + "no blocking on its own, so any episode shorter than the collection interval is "
                 + "invisible here and the counts below are a floor, not a total.",
+            /* True: each chain is one root's worst sample, and truncated counts roots. Left out when every sample is listed. */
+            one_per_root = true,
             /* #7455: the chain page was cut at limit, so the worst chains are here and others are not. */
             truncated,
             chains = entries,
@@ -391,6 +414,12 @@ public sealed class DarlingMcpPgBlockingTools
             cycles_sampled = cycleEntries.Count,
             cycles_truncated = cyclesTruncated,
             cycles = cycleEntries,
-        }, McpHelpers.JsonOptions), notice);
+        }, McpHelpers.JsonOptions)!.AsObject();
+        if (!onePerRoot)
+        {
+            reply.Remove("one_per_root");
+        }
+
+        return DarlingMcpWindowNotice.Finish(reply.ToJsonString(McpHelpers.JsonOptions), notice);
     }
 }

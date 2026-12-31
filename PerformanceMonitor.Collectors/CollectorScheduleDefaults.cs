@@ -167,6 +167,12 @@ public static class CollectorScheduleDefaults
            differenced on write, so 5 minutes keeps it inside the delta-family bound and gives 12 samples an hour. One statement over three
            in-memory DMVs and one catalog view, one row per group. 30 days covers PerfCast's 28-day lookback. */
         ["resource_governor_stats"] = new(5, 30),
+        /* #13309: the free space of the host's fixed drives, on database_size_stats' cadence and retention, because the reads compare the two. */
+        ["fixed_drive_stats"] = new(60, 90),
+        /* #14039: catalog reads only, and none with no identity marked. The service stores a capture when a grant set changed or once a day. */
+        ["agent_permission_snapshots"] = new(60, 90),
+        /* #14086: statement text, so it is kept as long as query_snapshots. */
+        ["agent_activity"] = new(5, 7),
         /* #1119 report server executions (SSRS / Power BI Report Server ExecutionLog3), the Report Failure alert's source. Off until switched on,
            because only a server that holds a report server catalog has anything to read, and the login needs SELECT on the view in that catalog.
            Incremental on the execution's end time, so a pass reads only what ended since the last one: 15 minutes keeps a failure's alert
@@ -440,6 +446,10 @@ public static class CollectorScheduleDefaults
         ["pg_index_gaps"] = new(1440, 30),
         /* #12757 time per function, a counter read like pg_statement_stats but per database and capped, so five minutes. */
         ["pg_function_stats"] = new(5, 30),
+        /* #12809 PostgreSQL schema changes. Hourly, and a year of history: a change log is small and the question is often about a change made long ago. */
+        ["pg_schema_changes"] = new(60, 365),
+        /* #12816 security checks. Every six hours and 90 days: nine small rows per database. */
+        ["pg_security_checks"] = new(360, 90),
         /* #12101 logical replication subscribers. FIVE MINUTES and 90 days, the cadence of pg_replication_stats: a dead apply worker or a run of apply errors is worth minutes, not a day, and a few rows a run is nothing to store. */
         ["pg_subscription_stats"] = new(5, 90),
         /* #12133 the relations that hold the wraparound floor. HOURLY and 30 days: the oldest relation changes at the pace autovacuum freezes, not by the minute, and a few rows per database an hour is nothing to store. The server-level pg_wraparound_stats keeps its own finer cadence for the alert. */
@@ -481,6 +491,15 @@ public static class CollectorScheduleDefaults
            old, so each row carries the time AWS was asked) and one DescribePendingMaintenanceActions call per server per cycle is the whole new cost. A
            snapshot is a handful of rows and a reboot or an apply date is a day-scale matter. THIRTY DAYS of retention: the read takes the newest snapshot. */
         ["pg_instance_cluster"] = new(15, 30),
+        /* #13241: the SQL Server twins of the three entries above, read from the same services. */
+        ["instance_cloud_metrics"] = new(5, 30),
+        ["instance_cloud_events"] = new(15, 365),
+        ["instance_cloud_state"] = new(15, 30),
+        ["pg_patroni_cluster"] = new(1, 30),
+        ["pg_patroni_history"] = new(5, 365),
+        ["pg_pgbouncer_pools"] = new(1, 30),
+        ["pg_pgbouncer_stats"] = new(1, 30),
+        ["pg_pgbouncer_clients"] = new(5, 30),
         /* #12096, #12097 WAL archiving and the disk PostgreSQL itself uses (pg_wal, temp files, the log directory, tablespaces). FIVE MINUTES: a failing archive_command
            or a stuck slot fills pg_wal in minutes to hours, and the alert compares the archiver's failed count between two snapshots. One row per server per cycle. THIRTY
            DAYS of retention: the growth fact reads a day and the read shows a short trend. */

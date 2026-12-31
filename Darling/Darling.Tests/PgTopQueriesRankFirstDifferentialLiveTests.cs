@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -23,7 +22,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #10418 differential: <c>get_pg_top_queries</c> now ranks on the stored deltas first and differences only the ranked keys' samples
 /// (a semi-join on <c>(queryid, database_id)</c>). This class runs the statement it replaced, kept below verbatim, and the product's
-/// own statement over one seed and compares every column of every row, in order. The seed holds noise keys that the cap cuts off and the
+/// reader (a rank statement, then a figures statement, #13854) over one seed and compares every figure of every row, in order. The seed holds noise keys that the cap cuts off and the
 /// cases a rank-first rewrite can get wrong: a series whose seed row sits before the window (and one whose seed is past the lookback),
 /// a counter reset inside the window, a NULL database_id, one queryid in three databases and two users, the service filter before the
 /// cap, a zero-total key, rows past the window's end, and a NULL storage, cache and WAL source. Delete this class after the next release.
@@ -43,15 +42,6 @@ public sealed class PgTopQueriesRankFirstDifferentialLiveTests
     private const string WalBytesWindowSql =
         "CASE WHEN COUNT(raw_wal_bytes) = 0 THEN NULL ELSE CAST(coalesce(SUM(d_wal_bytes), 0) AS bigint) END";
     private const string SeedLookbackSql = DarlingPgStatementReader.SeedLookbackSql;
-
-    // The product's statement without its last column, the page-level WAL flag (#12244) the replaced statement has no counterpart for,
-    // ordered by the product's own final ORDER BY so the comparison does not lean on the order a subquery happens to return.
-    private static readonly string NewPgTopQueriesSql =
-        "SELECT queryid, database_id, calls, total_exec_time_ms, rows_returned, max_exec_time_ms, shared_blks_hit, shared_blks_read, "
-        + "storage_blks_read, orcache_blks_hit, temp_blks_read, temp_blks_written, wal_bytes, max_exec_peakmem_bytes, query_text, "
-        + "window_total_exec_time_ms, is_service_statement, database_name, jit_time_ms, jit_functions, stddev_exec_time_ms, "
-        + "mean_exec_time_ms, jit_measured_exec_time_ms, statement_fingerprint FROM ("
-        + DarlingPgStatementReader.PgTopQueriesSql + ") AS product ORDER BY total_exec_time_ms DESC";
 
     // Copied from the product's private constant, which the old statement spliced in.
     private const string IsServiceStatementSql =
@@ -283,27 +273,29 @@ public sealed class PgTopQueriesRankFirstDifferentialLiveTests
         await RunAsync(seedFull: true, async (connection, dataSource, ct) =>
         {
             var plain = Args(Start168, End, 25);
-            Assert.Equal(25, await StoreQueryDifferential.AssertSameRowsAsync(connection, OldPgTopQueriesSql, NewPgTopQueriesSql, plain, cancellationToken: ct));
+            Assert.Equal(25, await AssertSamePageAsync(connection, dataSource, plain, ct));
 
             /* An as_of window ends 30 hours back, so the newest bulk samples fall out and the seed lookup reaches into rows the plain window reads. */
             var asOf = Args(End - TimeSpan.FromHours(198), End - TimeSpan.FromHours(30), 25);
-            Assert.Equal(25, await StoreQueryDifferential.AssertSameRowsAsync(connection, OldPgTopQueriesSql, NewPgTopQueriesSql, asOf, cancellationToken: ct));
+            Assert.Equal(25, await AssertSamePageAsync(connection, dataSource, asOf, ct));
 
-            Assert.True(await StoreQueryDifferential.AssertSameRowsAsync(
-                connection, OldPgTopQueriesSql, NewPgTopQueriesSql, Args(End - TimeSpan.FromHours(42), End, 25), cancellationToken: ct) > 0);
+            Assert.True(await AssertSamePageAsync(connection, dataSource, Args(End - TimeSpan.FromHours(42), End, 25), ct) > 0);
 
             /* A cap past every key, and the service filter before the cap (the service statement ranks first with it, and is gone without it). */
-            Assert.True(await StoreQueryDifferential.AssertSameRowsAsync(
-                connection, OldPgTopQueriesSql, NewPgTopQueriesSql, Args(Start168, End, 500), cancellationToken: ct) > 25);
-            Assert.Equal(25, await StoreQueryDifferential.AssertSameRowsAsync(
-                connection, OldPgTopQueriesSql, NewPgTopQueriesSql, Args(Start168, End, 25, includeService: false), cancellationToken: ct));
+            Assert.True(await AssertSamePageAsync(connection, dataSource, Args(Start168, End, 500), ct) > 25);
+            Assert.Equal(25, await AssertSamePageAsync(connection, dataSource, Args(Start168, End, 25, includeService: false), ct));
+
+            /* A window that starts and ends inside an hour, at points that make a different sample of 41, 51, 61 and 71 the first one and leave its
+               predecessor to the seed lookup. */
+            foreach (var (fromHours, toHours) in new[] { (10.3, 168.0), (20.3, 60.7), (22.4, 45.5), (30.2, 41.1) })
+            {
+                Assert.True(await AssertSamePageAsync(connection, dataSource, Args(Start168 + TimeSpan.FromHours(fromHours), Start168 + TimeSpan.FromHours(toHours), 25), ct) > 5);
+            }
 
             /* An empty window and a window that holds only one sample. */
-            Assert.Equal(0, await StoreQueryDifferential.AssertSameRowsAsync(
-                connection, OldPgTopQueriesSql, NewPgTopQueriesSql, Args(End + TimeSpan.FromDays(2), End + TimeSpan.FromDays(3), 25), cancellationToken: ct));
+            Assert.Equal(0, await AssertSamePageAsync(connection, dataSource, Args(End + TimeSpan.FromDays(2), End + TimeSpan.FromDays(3), 25), ct));
             var oneSample = Start168 + TimeSpan.FromHours(60);
-            Assert.True(await StoreQueryDifferential.AssertSameRowsAsync(
-                connection, OldPgTopQueriesSql, NewPgTopQueriesSql, Args(oneSample - TimeSpan.FromMinutes(1), oneSample, 25), cancellationToken: ct) >= 1);
+            Assert.True(await AssertSamePageAsync(connection, dataSource, Args(oneSample - TimeSpan.FromMinutes(1), oneSample, 25), ct) >= 1);
 
             /* The product reader returns the service statement with the filter off and leaves it out, and out of the window total, with it on. */
             var all = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(dataSource, ServerId, Start168, End, 25, includeServiceStatements: true, ct);
@@ -317,7 +309,7 @@ public sealed class PgTopQueriesRankFirstDifferentialLiveTests
     [Fact]
     public async Task RowsTiedOnTheRankAtTheLimitsEdge_AreKeptWholeAndTheWindowTotalIsTheSame()
     {
-        await RunAsync(seedFull: false, async (connection, _, ct) =>
+        await RunAsync(seedFull: false, async (connection, dataSource, ct) =>
         {
             var seeder = new Seeder(connection, ct);
             /* Three distinct leaders, six keys tied on 5000, three distinct trailers. Limit 6 cuts the tie group in the middle. */
@@ -334,31 +326,26 @@ public sealed class PgTopQueriesRankFirstDifferentialLiveTests
             }
 
             var args = Args(Start168, End, 6);
-            var oldRows = await ReadAsync(connection, OldPgTopQueriesSql, args, ct);
-            var newRows = await ReadAsync(connection, NewPgTopQueriesSql, args, ct);
-            var everyOldRow = (await ReadAsync(connection, OldPgTopQueriesSql, Args(Start168, End, 100), ct)).ToDictionary(r => (long)r[0]!, Format);
+            var old = await ReadOldAsync(connection, args, ct);
+            var page = await ReadNewAsync(dataSource, args, ct);
+            var everyOldRow = (await ReadOldAsync(connection, Args(Start168, End, 100), ct)).Rows.ToDictionary(r => r.QueryId);
 
-            Assert.Equal(6, oldRows.Count);
-            Assert.Equal(6, newRows.Count);
-            Assert.Equal(oldRows.Take(3).Select(Format), newRows.Take(3).Select(Format));
-            Assert.Equal(new long[] { 2001, 2002, 2003 }, newRows.Take(3).Select(r => (long)r[0]!));
+            Assert.Equal(6, old.Rows.Count);
+            Assert.Equal(6, page.Rows.Count);
+            Assert.Equal(old.Rows.Take(3), page.Rows.Take(3));
+            Assert.Equal(new long[] { 2001, 2002, 2003 }, page.Rows.Take(3).Select(r => r.QueryId));
             /* The three tied rows the cap keeps may be any three of the six, and each is the row the old statement computes for that key. */
-            var tied = newRows.Skip(3).Select(r => (long)r[0]!).ToArray();
+            var tied = page.Rows.Skip(3).Select(r => r.QueryId).ToArray();
             Assert.Equal(3, tied.Distinct().Count());
             Assert.All(tied, q => Assert.InRange(q, 2004, 2009));
-            foreach (var row in newRows)
-            {
-                Assert.Equal(everyOldRow[(long)row[0]!], Format(row));
-            }
+            Assert.All(page.Rows, row => Assert.Equal(everyOldRow[row.QueryId], row));
 
             /* The window total counts every kept key before the cap, ties included, on both. */
-            Assert.Equal(oldRows[0][15], newRows[0][15]);
-            Assert.Equal(90_000L + 80_000 + 70_000 + (6 * 5_000) + 3_000 + 2_000 + 1_000, (long)newRows[0][15]!);
+            Assert.Equal(old.WindowTotalExecTimeMs, page.WindowTotalExecTimeMs);
+            Assert.Equal(90_000L + 80_000 + 70_000 + (6 * 5_000) + 3_000 + 2_000 + 1_000, page.WindowTotalExecTimeMs);
 
             /* Under a cap that holds every key the two agree as sets, since the tie group's order is not fixed. */
-            Assert.Equal(12, await StoreQueryDifferential.AssertSameRowsAsync(
-                connection, OldPgTopQueriesSql, NewPgTopQueriesSql, Args(Start168, End, 100),
-                new StoreDifferentialOptions { Unordered = true }, ct));
+            Assert.Equal(12, await AssertSamePageAsync(connection, dataSource, Args(Start168, End, 100), ct, ordered: false));
         });
     }
 
@@ -367,8 +354,7 @@ public sealed class PgTopQueriesRankFirstDifferentialLiveTests
     {
         await RunAsync(seedFull: true, async (connection, dataSource, ct) =>
         {
-            Assert.Equal(25, await StoreQueryDifferential.AssertSameRowsAsync(
-                connection, OldPgTopQueriesSql, NewPgTopQueriesSql, Args(Start168, End, 25), cancellationToken: ct));
+            Assert.Equal(25, await AssertSamePageAsync(connection, dataSource, Args(Start168, End, 25), ct));
 
             var page = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(dataSource, ServerId, Start168, End, 25, ct);
             var nullDb = page.Rows.Single(r => r.QueryId == 61);
@@ -384,8 +370,7 @@ public sealed class PgTopQueriesRankFirstDifferentialLiveTests
     {
         await RunAsync(seedFull: true, async (connection, dataSource, ct) =>
         {
-            Assert.Equal(25, await StoreQueryDifferential.AssertSameRowsAsync(
-                connection, OldPgTopQueriesSql, NewPgTopQueriesSql, Args(Start168, End, 25), cancellationToken: ct));
+            Assert.Equal(25, await AssertSamePageAsync(connection, dataSource, Args(Start168, End, 25), ct));
 
             var page = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(dataSource, ServerId, Start168, End, 25, ct);
 
@@ -407,8 +392,7 @@ public sealed class PgTopQueriesRankFirstDifferentialLiveTests
     {
         await RunAsync(seedFull: true, async (connection, dataSource, ct) =>
         {
-            Assert.Equal(25, await StoreQueryDifferential.AssertSameRowsAsync(
-                connection, OldPgTopQueriesSql, NewPgTopQueriesSql, Args(Start168, End, 25), cancellationToken: ct));
+            Assert.Equal(25, await AssertSamePageAsync(connection, dataSource, Args(Start168, End, 25), ct));
 
             var page = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(dataSource, ServerId, Start168, End, 25, ct);
 
@@ -426,8 +410,7 @@ public sealed class PgTopQueriesRankFirstDifferentialLiveTests
             /* The cap cuts between the keys of one queryid (6, 8, 10 rows keep db 1 and db 2 of queryid 71, then more) and past all of them. */
             foreach (var limit in new[] { 1, 2, 3, 5, 8, 10, 14, 25, 100 })
             {
-                await StoreQueryDifferential.AssertSameRowsAsync(
-                    connection, OldPgTopQueriesSql, NewPgTopQueriesSql, Args(Start168, End, limit), cancellationToken: ct);
+                await AssertSamePageAsync(connection, dataSource, Args(Start168, End, limit), ct);
             }
 
             var page = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(dataSource, ServerId, Start168, End, 25, ct);
@@ -596,30 +579,38 @@ VALUES ($1, $2, $3, 'pg-rank-first-differential', $4, $5, $6, TRUE,
 
     // ---------------------------------------------------------------- reading
 
-    private static async Task<List<object?[]>> ReadAsync(NpgsqlConnection connection, string sql, object?[] parameters, CancellationToken ct)
+    /// <summary>The old statement's rows as the reader maps them, and its window total.</summary>
+    private static async Task<DarlingPgStatementReader.PgTopQueriesPage> ReadOldAsync(NpgsqlConnection connection, object?[] parameters, CancellationToken ct)
     {
-        await using var command = new NpgsqlCommand(sql, connection);
+        await using var command = new NpgsqlCommand(OldPgTopQueriesSql, connection);
         foreach (var value in parameters)
         {
             command.Parameters.Add(new NpgsqlParameter { Value = value ?? DBNull.Value });
         }
 
         await using var reader = await command.ExecuteReaderAsync(ct);
-        var rows = new List<object?[]>();
+        var rows = new List<DarlingPgStatementReader.PgStatementRow>();
+        long total = 0;
         while (await reader.ReadAsync(ct))
         {
-            var row = new object?[reader.FieldCount];
-            for (var i = 0; i < row.Length; i++)
-            {
-                row[i] = reader.IsDBNull(i) ? null : reader.GetValue(i);
-            }
-
-            rows.Add(row);
+            rows.Add(DarlingPgStatementReader.ReadRow(reader));
+            total = reader.GetInt64(15);
         }
 
-        return rows;
+        return new DarlingPgStatementReader.PgTopQueriesPage(rows, total, true);
     }
 
-    private static string Format(object?[] row) =>
-        string.Join("|", row.Select(v => v is null ? "NULL" : Convert.ToString(v, CultureInfo.InvariantCulture)));
+    private static Task<DarlingPgStatementReader.PgTopQueriesPage> ReadNewAsync(NpgsqlDataSource dataSource, object?[] args, CancellationToken ct) =>
+        DarlingPgStatementReader.GetPgTopQueriesPageAsync(dataSource, ServerId, (DateTime)args[1]!, (DateTime)args[2]!, (int)args[3]!, (bool)args[4]!, ct);
+
+    /// <summary>Every row, every figure, the order and the window total of the product's page equal the old statement's. Returns the row count.</summary>
+    private static async Task<int> AssertSamePageAsync(
+        NpgsqlConnection connection, NpgsqlDataSource dataSource, object?[] args, CancellationToken ct, bool ordered = true)
+    {
+        var old = await ReadOldAsync(connection, args, ct);
+        var page = await ReadNewAsync(dataSource, args, ct);
+        Assert.Equal(ordered ? old.Rows : old.Rows.OrderBy(r => r.QueryId).ToList(), ordered ? page.Rows : page.Rows.OrderBy(r => r.QueryId).ToList());
+        Assert.Equal(old.WindowTotalExecTimeMs, page.WindowTotalExecTimeMs);
+        return page.Rows.Count;
+    }
 }

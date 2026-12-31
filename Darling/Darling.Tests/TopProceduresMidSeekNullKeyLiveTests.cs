@@ -9,10 +9,13 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -209,6 +212,219 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
                 Assert.Equal(expected, page);
             });
 
+    /// <summary>#14007: the seek statement reads raw rows with plain index scans off, and the setting ends with the read. A view over the table counts
+    /// the reads under each setting, in sequences because the read's transaction is rolled back.</summary>
+    [Fact]
+    public Task TheSeekRead_TurnsPlainIndexScansOff_ForItselfOnly() =>
+        WithMidStoreAsync(
+            [],
+            async (source, start, end, ct) =>
+            {
+                await using (var connection = await source.OpenConnectionAsync(ct))
+                {
+                    await RunAsync(connection, """
+                        CREATE SCHEMA spy;
+                        CREATE SEQUENCE spy.prefetched;
+                        CREATE SEQUENCE spy.indexed;
+                        CREATE VIEW spy.procedure_stats AS
+                        SELECT *
+                        FROM collect.procedure_stats
+                        WHERE nextval(CASE current_setting('enable_indexscan') WHEN 'off' THEN 'spy.prefetched' ELSE 'spy.indexed' END::regclass) > 0;
+                        """, ct);
+                }
+
+                Assert.Contains(Keyed, await ReadPageAsync(source, start, end, servedByMid: true, ct));
+
+                await using var after = await source.OpenConnectionAsync(ct);
+                await using var seen = new NpgsqlCommand(
+                    "SELECT (SELECT is_called FROM spy.prefetched), (SELECT is_called FROM spy.indexed), current_setting('enable_indexscan')", after);
+                await using var reader = await seen.ExecuteReaderAsync(ct);
+                Assert.True(await reader.ReadAsync(ct));
+                Assert.True(reader.GetBoolean(0), "the read must run with plain index scans off");
+                Assert.False(reader.GetBoolean(1), "no part of the read may keep plain index scans");
+                Assert.Equal("on", reader.GetString(2));
+            },
+            searchPath: "spy," + PgSchemaGenerator.SearchPath);
+
+    /// <summary>
+    /// #14024: 70 hours (inside the raw tier's reach of 72, counted from now) give the same page with every row uncompressed and with the first day compressed in time order and the second in name order. One
+    /// winner has no name and rows in both days, one has rows in the older hours only, and a loser shares the keyed winner's name in another database.
+    /// </summary>
+    [Fact]
+    public Task TheOlderHours_GiveTheSamePage_FromAChunkInTimeOrder_AndFromOneInNameOrder() =>
+        WithMidStoreAsync(
+            [
+                new(69, 5, "Sales", "dbo", "usp_OlderOnly", "P", 2, 3000, 4000),
+                new(69, 6, "Sales", "dbo", null, "P", 3, 1000, 1500),
+                new(69, 7, "Other", "dbo", "usp_Keyed", "P", 1, 5, 6),
+                new(45, 6, "Sales", "dbo", "usp_OlderOnly", "P", 4, 2000, 2500),
+                new(45, 7, "Sales", "dbo", null, "P", 5, 1100, 1600),
+                new(6, 0, "Sales", "dbo", null, "P", 1, 400, 500),
+            ],
+            async (source, start, end, ct) =>
+            {
+                Line[] expected =
+                [
+                    ("Sales", "dbo", "usp_OlderOnly", "P", 6, 5000, 6500),
+                    ("Sales", "dbo", "", "P", 9, 2500, 3600),
+                    Keyed,
+                    Anchor,
+                    ("Other", "dbo", "usp_Keyed", "P", 1, 5, 6),
+                ];
+                Assert.Equal(expected, await ReadPageAsync(source, start, end, servedByMid: true, ct));
+
+                await using (var connection = await source.OpenConnectionAsync(ct))
+                {
+                    /* A chunk is a day, so the rows 69 hours back are in the first and those 45 hours back in the second. */
+                    await RunAsync(connection, "ALTER TABLE collect.procedure_stats SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id', timescaledb.compress_orderby = 'collection_time DESC')", ct);
+                    await CompressChunkAsync(connection, end.AddHours(-69), ct);
+                    await RunAsync(connection, TimescaleSupport.EnableCompressionSql("collect.procedure_stats"), ct);
+                    await TimescaleSupport.ConvergeRestartRowSparseIndexAsync(connection, null, ct);
+                    await CompressChunkAsync(connection, end.AddHours(-45), ct);
+                }
+
+                Assert.Equal(expected, await ReadPageAsync(source, start, end, servedByMid: true, ct));
+            },
+            hours: 70);
+
+    /// <summary>#14024: over a compressed chunk of 300 procedures the wide pass hands on the winners' rows alone, and opens only the batches that can hold them.</summary>
+    [Fact]
+    public Task TheOlderHours_ReadTheWinnersRows_NotEveryProcedures() =>
+        WithMidStoreAsync(
+            [],
+            async (source, start, end, ct) =>
+            {
+                await using (var connection = await source.OpenConnectionAsync(ct))
+                {
+                    await RunAsync(connection, $"""
+                        INSERT INTO collect.procedure_stats
+                            (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, object_type,
+                             delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
+                        SELECT 1000 + s * 1000 + p, timestamp '{end.AddHours(-47):yyyy-MM-dd HH:mm:ss}' + make_interval(mins => 10, secs => s * 10), {ServerId}, '{ServerName}',
+                               'Sales', 'dbo', 'usp_' || lpad(p::text, 4, '0'), 'P', 1, 1, 1, 10
+                        FROM generate_series(1, 20) AS s
+                        CROSS JOIN generate_series(1, 300) AS p
+                        """, ct);
+                    await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
+                    await CompressChunkAsync(connection, end.AddHours(-47), ct);
+                    await RunAsync(connection, "ANALYZE collect.procedure_stats", ct);
+                }
+
+                foreach (var count in new[] { 1, 3 })
+                {
+                    var winners = Enumerable.Range(100, count).Select(p => ((string?)"Sales", (string?)"dbo", (string?)$"usp_{p:0000}")).ToList();
+                    await using var command = source.CreateCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + DarlingDataReader.BuildProceduresMidSeekWideSql(hasUnnamedWinner: false));
+                    /* The boundary is the window's end, so every row of the compressed day is an older one at any hour of the day. */
+                    DarlingDataReader.BindProceduresMidSeek(command, ServerId, start, end, DatabaseFilter.All, end, winners);
+                    using var plan = JsonDocument.Parse((string)(await command.ExecuteScalarAsync(ct))!);
+                    var scans = ColumnarScans(plan.RootElement[0].GetProperty("Plan")).ToList();
+
+                    Assert.NotEmpty(scans);
+                    Assert.Equal(count * 20, scans.Sum(s => s.Rows));
+                    Assert.InRange(scans.Sum(s => s.Batches), 1, 2);
+                }
+            });
+
+    /// <summary>#14024: a batch stored after the winners are ranked and before their rows are read changes neither the page's order nor its sums.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ABatchStoredBetweenTheTwoStatements_IsNotInThePage(bool tagFilter)
+    {
+        using var log = new BeforeWideStatement();
+        await WithMidStoreAsync(
+            [],
+            async (source, start, end, ct) =>
+            {
+                await PlanMidAsync(source, start, end, ct);
+                log.Run = () =>
+                {
+                    using var late = source.CreateCommand($"""
+                        INSERT INTO collect.procedure_stats
+                            (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, object_type,
+                             delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
+                        VALUES (9000, timestamp '{end.AddHours(-6):yyyy-MM-dd HH:mm:ss}', {ServerId}, '{ServerName}', 'Sales', 'dbo', 'usp_Anchor', 'P', 1, 5000, 5000, 300)
+                        """);
+                    late.ExecuteNonQuery();
+                };
+
+                var tags = tagFilter ? new QueryTagFilter([], Untagged: true, Unknown: false, Requested: null) : null;
+                var result = await DarlingDataReader.GetTopProceduresByCpuRoutedAsync(
+                    source, ServerId, start, end, Top, DatabaseFilter.All, TopRanking.Cpu, ct, tags: tags);
+
+                Assert.True(result.ServedByHourlyMid);
+                Assert.Null(log.Run);
+                Assert.Equal([("usp_Keyed", 1200L), ("usp_Anchor", 10L)], result.Rows.Select(r => (r.ObjectName, r.TotalCpuUs)));
+            },
+            loggerFactory: log);
+    }
+
+    /// <summary>#14024: a read that has used its deadline up ends as a timeout and starts no further statement.</summary>
+    [Fact]
+    public void AReadWithNoSecondsLeft_TimesOut()
+    {
+        Assert.Equal(1, DarlingDataReader.ReadSecondsLeft(TimeSpan.FromSeconds(McpCommandDeadlines.ReadSeconds - 1)));
+        Assert.Throws<TimeoutException>(() => DarlingDataReader.ReadSecondsLeft(TimeSpan.FromSeconds(McpCommandDeadlines.ReadSeconds)));
+    }
+
+    /// <summary>Runs <see cref="Run"/> once, right before the driver sends the wide statement.</summary>
+    private sealed class BeforeWideStatement : ILoggerFactory, ILogger
+    {
+        private static readonly string s_wide = DarlingDataReader.BuildProceduresMidSeekWideSql(hasUnnamedWinner: false);
+
+        public Action? Run { get; set; }
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public void AddProvider(ILoggerProvider provider)
+        {
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Debug;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (Run is { } run && formatter(state, exception) is var message
+                && message.StartsWith("Executing command:", StringComparison.Ordinal) && message.Contains(s_wide, StringComparison.Ordinal))
+            {
+                Run = null;
+                run();
+            }
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    /// <summary>Compresses the chunk that holds <paramref name="at"/>.</summary>
+    private static async Task CompressChunkAsync(NpgsqlConnection connection, DateTime at, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT count(compress_chunk(format('%I.%I', chunk_schema, chunk_name)::regclass))
+            FROM timescaledb_information.chunks
+            WHERE hypertable_schema = 'collect' AND hypertable_name = 'procedure_stats'
+            AND   range_start <= $1::timestamp AT TIME ZONE 'UTC' AND range_end > $1::timestamp AT TIME ZONE 'UTC'
+            """, connection);
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, at);
+        Assert.Equal(1L, await command.ExecuteScalarAsync(ct));
+    }
+
+    /// <summary>Each columnar scan's rows handed on and compressed batches opened.</summary>
+    internal static IEnumerable<(double Rows, double Batches)> ColumnarScans(JsonElement node)
+    {
+        static double Rows(JsonElement n) => n.GetProperty("Actual Rows").GetDouble() * n.GetProperty("Actual Loops").GetDouble();
+        var children = node.TryGetProperty("Plans", out var plans) ? plans.EnumerateArray().ToList() : [];
+        if (node.TryGetProperty("Custom Plan Provider", out var provider) && provider.GetString() is "ColumnarScan" or "DecompressChunk")
+        {
+            return [(Rows(node), children.Sum(Rows))];
+        }
+
+        return children.SelectMany(ColumnarScans);
+    }
+
     /// <summary>
     /// The routed read over the window, after proving the route can seek: the name index is there and the mid is planned from the rollup.
     /// <paramref name="servedByMid"/> says whether the mid's page is the one returned.
@@ -241,17 +457,9 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
     private static async Task<List<Line>> RunSeekStatementAsync(
         NpgsqlDataSource source, DateTime start, DateTime end, CancellationToken ct)
     {
-        var mid = await PlanMidAsync(source, start, end, ct);
-        var sql = QueryTagReadJoin.Apply(DarlingDataReader.BuildProceduresMidSql(TopRanking.Cpu, mid, seek: true), ServerId, null);
-
-        await using var command = source.CreateCommand(sql);
-        DarlingMcpReadParameters.AddWindow(command, ServerId, start, end);
-        DarlingMcpReadParameters.AddInt(command, Top);
-        command.Parameters.Add(DatabaseFilter.All.Parameter());
-        command.Parameters.Add(DatabaseFilter.All.ExcludeParameter());
-        DarlingMcpReadParameters.AddTimestamp(command, mid.MidStart);
-        DarlingMcpReadParameters.AddTimestamp(command, mid.MidEnd);
-        DarlingMcpReadParameters.AddTimestamp(command, DarlingDataReader.SeekBoundary(DateTime.UtcNow));
+        var winners = await WinnersAsync(source, start, end, ct);
+        await using var command = source.CreateCommand(DarlingDataReader.BuildProceduresMidSeekWideSql(winners.Any(w => w.Object is null)));
+        DarlingDataReader.BindProceduresMidSeek(command, ServerId, start, end, DatabaseFilter.All, DarlingDataReader.SeekBoundary(DateTime.UtcNow), winners);
 
         var rows = new List<Line>();
         await using var reader = await command.ExecuteReaderAsync(ct);
@@ -270,11 +478,29 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
         return rows;
     }
 
+    /// <summary>The winners' names, from the statement the routed read runs first.</summary>
+    private static async Task<List<(string? Database, string? Schema, string? Object)>> WinnersAsync(
+        NpgsqlDataSource source, DateTime start, DateTime end, CancellationToken ct)
+    {
+        var mid = await PlanMidAsync(source, start, end, ct);
+        var sql = QueryTagReadJoin.Apply(DarlingDataReader.BuildProceduresMidSql(TopRanking.Cpu, mid, seek: true), ServerId, null);
+        await using var command = source.CreateCommand(sql);
+        DarlingMcpReadParameters.AddWindow(command, ServerId, start, end);
+        DarlingMcpReadParameters.AddInt(command, Top);
+        command.Parameters.Add(DatabaseFilter.All.Parameter());
+        command.Parameters.Add(DatabaseFilter.All.ExcludeParameter());
+        DarlingMcpReadParameters.AddTimestamp(command, mid.MidStart);
+        DarlingMcpReadParameters.AddTimestamp(command, mid.MidEnd);
+        return await DarlingDataReader.ReadMidWinnersAsync(command, ct);
+    }
+
     /// <summary>
     /// Mints a scratch TimescaleDB store with the rollups, the name index and the common seed plus <paramref name="extra"/>, refreshes the rollups over the
     /// seeded hours, and runs the body with a fresh data source (coverage is cached per data source) and the window.
     /// </summary>
-    private static async Task WithMidStoreAsync(Seed[] extra, Func<NpgsqlDataSource, DateTime, DateTime, CancellationToken, Task> body)
+    private static async Task WithMidStoreAsync(
+        Seed[] extra, Func<NpgsqlDataSource, DateTime, DateTime, CancellationToken, Task> body, string? searchPath = null, int hours = 48,
+        ILoggerFactory? loggerFactory = null)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -288,13 +514,13 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
         Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The mid route reads a TimescaleDB continuous aggregate.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-        await RunAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
         await RunAsync(connection, ProcedureStatsNameIndex.CreateSql, ct);
 
         var end = FloorToHour(DateTime.UtcNow);
-        var start = end.AddHours(-48);
+        var start = end.AddHours(-hours);
         var bodySucceeded = false;
         try
         {
@@ -312,7 +538,13 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
                 await refresh.ExecuteNonQueryAsync(ct);
             }
 
-            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString);
+            if (searchPath is not null)
+            {
+                connectionString.SearchPath = searchPath;
+            }
+
+            await using var source = new NpgsqlDataSourceBuilder(connectionString.ConnectionString).UseLoggerFactory(loggerFactory).Build();
             await body(source, start, end, ct);
             bodySucceeded = true;
         }

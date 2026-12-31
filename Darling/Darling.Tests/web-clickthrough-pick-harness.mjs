@@ -252,7 +252,7 @@ const scenarios = {
       if (url.includes("get_pg_cpu_utilization")) return { status: "not_collected", message: "This server does not collect this data." };
       if (url.includes("get_collection_health")) return { server: "SRV1", collectors };
       if (url.includes("get_daily_summary_range")) {
-        return { to_date: "2026-10-03", days: [{ summary_date: "2026-10-01" }, { summary_date: "2026-10-03" }, { summary_date: "2026-10-02" }] };
+        return { to_date: "2026-10-03", days: [{ summary_date: "2026-10-01" }, { summary_date: "2026-10-03", data_state: "partly_watched", data_note: "Only one hour was watched." }, { summary_date: "2026-10-02" }] };
       }
       return undefined;
     };
@@ -278,6 +278,7 @@ const scenarios = {
       pgCollectors: rowsOf(pgRoot, /^[a-c]_(ok|fail)/),
       sqlCollectors: rowsOf(sqlRoot, /^[a-c]_(ok|fail)/),
       calendar: rowsOf(calendar, /^2026-10-0/),
+      todayNote: all(calendar, (n) => String(n.className).includes("plain-note")).map((n) => ({ line: n.children[0].textContent, text: n.textContent })),
     };
   },
   plainCell: async () => {

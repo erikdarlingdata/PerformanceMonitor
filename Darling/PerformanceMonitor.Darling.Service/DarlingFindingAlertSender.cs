@@ -51,6 +51,10 @@ public sealed class DarlingFindingAlertSender : IFindingAlertSender
     public Task<DateTime?> GetLastDeliveredPageUtcAsync(string serverId, string metricName)
         => _historyStore.GetLastDeliveredPageUtcAsync(serverId, metricName);
 
+    /// <inheritdoc/>
+    public Task<DateTime?> GetLastIncidentPageUtcAsync(string serverId, string metricName, string dedupKey)
+        => _historyStore.GetLastIncidentPageUtcAsync(serverId, metricName, dedupKey);
+
     /// <summary>
     /// <see cref="IFindingAlertSender"/> (#3916): one message naming every held page over the cap, then one row per named page under its
     /// own metric name carrying the summary's delivery, so the restart seed finds every named story. Null only when this method caught.

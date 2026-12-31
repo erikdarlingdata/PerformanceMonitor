@@ -6,12 +6,9 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -27,36 +24,8 @@ public sealed class FrontDoorWebPagesTests
 {
     private static JsonElement Run(string scenario)
     {
-        var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-front-door-harness.mjs"));
-        psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
-        psi.ArgumentList.Add(scenario);
-
-        Process proc;
-        try
-        {
-            proc = Process.Start(psi)!;
-        }
-        catch (Win32Exception)
-        {
-            Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
-            return default;
-        }
-
-        using (proc)
-        {
-            var error = proc.StandardError.ReadToEndAsync();
-            var output = proc.StandardOutput.ReadToEnd().Trim();
-            if (!proc.WaitForExit(30000))
-            {
-                proc.Kill(entireProcessTree: true);
-                Assert.Fail("the front door web harness did not finish in 30 s for scenario " + scenario);
-            }
-
-            Assert.True(proc.ExitCode == 0, "the front door web harness failed for scenario " + scenario + ": " + error.Result);
-            using var doc = JsonDocument.Parse(output);
-            return doc.RootElement.Clone();
-        }
+        using var doc = JsonDocument.Parse(NodeRunner.Run("web-front-door-harness.mjs", scenario));
+        return doc.RootElement.Clone();
     }
 
     private static string?[] Stores(JsonElement r) =>

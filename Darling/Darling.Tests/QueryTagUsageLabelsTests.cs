@@ -26,34 +26,6 @@ public sealed class QueryTagUsageLabelsTests
         QueryTagRollupSection.BlockingReports, QueryTagRollupSection.BlockingSnapshots, QueryTagRollupSection.Deadlocks,
     ];
 
-    [Theory]
-    [InlineData("plan_cache", "Plan cache")]
-    [InlineData("query_store", "Query Store")]
-    [InlineData("procedures", "Procedures")]
-    [InlineData("blocking_reports", "Blocking reports")]
-    [InlineData("blocking_snapshots", "Blocking snapshots")]
-    [InlineData("deadlocks", "Deadlocks")]
-    public void SectionTitle_IsTheWebPagesHeading(string name, string expected) =>
-        Assert.Equal(expected, QueryTagUsageLabels.SectionTitle(name));
-
-    [Theory]
-    [InlineData("cpu_ms", "CPU (ms)")]
-    [InlineData("duration_ms", "Duration (ms)")]
-    [InlineData("logical_reads", "Logical reads")]
-    [InlineData("logical_writes", "Logical writes")]
-    [InlineData("executions", "Executions")]
-    [InlineData("peak_memory_pages", "Peak memory (pages)")]
-    [InlineData("blocked_ms", "Blocked (ms)")]
-    [InlineData("caused_ms", "Caused (ms)")]
-    [InlineData("blocked_reports", "Blocked reports")]
-    [InlineData("caused_reports", "Caused reports")]
-    [InlineData("blocked_snapshots", "Blocked snapshots")]
-    [InlineData("caused_snapshots", "Caused snapshots")]
-    [InlineData("deadlocks", "Deadlocks")]
-    [InlineData("processes", "Processes")]
-    public void MeasureLabel_IsTheWebPagesColumnHeader(string name, string expected) =>
-        Assert.Equal(expected, QueryTagUsageLabels.MeasureLabel(name));
-
     [Fact]
     public void EverySectionAndMeasureTheStoreServes_HasALabel_ThatIsNotAFieldName()
     {

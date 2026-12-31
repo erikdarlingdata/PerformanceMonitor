@@ -238,10 +238,10 @@ public sealed class PgTargetWaitTests
         Assert.Empty(none);
 
         /* A key with zero wait in the window is a fact about nothing; a type outside the vocabulary is summed
-           into the share but never keyed. */
+           into the share but never keyed. The generic Extension wait is in neither (#13336). */
         var some = new List<Fact>();
         PgTargetFactCollector.EmitWaitFacts(context, some,
-            [new("lock", "relation", 0, 0), new("extension", "extension", 5_000, 3), new("io", "walsync", 500, 2)],
+            [new("lock", "relation", 0, 0), new("extension", "postgresfdwgetresult", 5_000, 3), new("extension", "extension", 70_000, 7), new("io", "walsync", 500, 2)],
             observedSec: 600, sampleCount: 10, collectionCount: 10, sampled: null, extra: null);
         Assert.Equal(new[] { Io, WalSync }.Order(StringComparer.Ordinal), some.Select(f => f.Key).Order(StringComparer.Ordinal));
         Assert.Equal(500 / 5_500.0, some.Single(f => f.Key == WalSync).Metadata[PgTargetScorer.WaitShareOfWaitTimeKey], precision: 9);

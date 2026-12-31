@@ -45,7 +45,7 @@ public sealed class LiteEmptyAndCountTextTests
     private static int PaneWidth(int windowWidth) => windowWidth - (windowWidth < 1100 ? 40 : 280);
 
     /* The longest sentence an empty System Events grid says: wider than the 900x600 pane and narrower than the 1280x800 one. */
-    private const string LongSentence = "No significant scheduler-monitor samples (SQL CPU, other-process CPU, or memory utilization outside the warning thresholds) in the selected time window.";
+    private const string LongSentence = "No significant scheduler-monitor samples (SQL CPU, other-process CPU, or memory utilization outside the warning thresholds) in this window.";
 
     private static readonly string[] ServerTabCounts =
     {
@@ -153,9 +153,9 @@ public sealed class LiteEmptyAndCountTextTests
                 Settle(window);
                 var sentence = EmptyText(tab, grid);
                 found.AddRange(Muted(sentence, tab, muted, at, weight: false));
-                if (!sentence.Text.StartsWith("No ", StringComparison.Ordinal) || !sentence.Text.EndsWith(" in the selected time window.", StringComparison.Ordinal))
+                if (!sentence.Text.StartsWith("No ", StringComparison.Ordinal) || !sentence.Text.EndsWith(" in this window.", StringComparison.Ordinal))
                 {
-                    found.Add($"{at}: the sentence is \"{sentence.Text}\", not the \"No … in the selected time window.\" the other empty grids say");
+                    found.Add($"{at}: the sentence is \"{sentence.Text}\", not the \"No … in this window.\" the other empty grids say");
                 }
 
                 if (Lines(sentence) != 1)
@@ -199,6 +199,30 @@ public sealed class LiteEmptyAndCountTextTests
         });
 
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
+    /// <summary>#13502: a server whose connection is refused is still the newest choice, so the read of the server before it no longer draws.</summary>
+    [Fact]
+    public void ARefusedServer_ReplacesTheRecommendationsReadOfTheServerBefore()
+    {
+        var (superseded, caption) = StaTestThread.Run(() => WithTheme("DarkTheme", _ =>
+        {
+            var tab = new FinOpsTab();
+            tab.ServerSelector.ItemsSource = new[] { new ServerConnection { DisplayName = "refused", ServerName = "refused.invalid" } };
+            tab.ServerSelector.SelectedIndex = 0;
+            void Set(string field, object value) => typeof(FinOpsTab).GetField(field, Instance)!.SetValue(tab, value);
+            Set("_dataService", RuntimeHelpers.GetUninitializedObject(typeof(LocalDataService)));
+            /* No host is confirmed, so the resolver refuses the server before any read. */
+            Set("_credentialResolver", new CredentialResolver(new CredentialService(), null, new ServerHostBindings(null)));
+
+            var loads = (PerformanceMonitor.Ui.ScopedLoadGenerations)typeof(FinOpsTab).GetField("_loads", Instance)!.GetValue(tab)!;
+            var before = loads.Claim("LoadRecommendationsAsync");
+            tab.RecommendationsCountIndicator.Text = FinOpsTab.RecommendationsLoadingText;
+            ((System.Threading.Tasks.Task)typeof(FinOpsTab).GetMethod("LoadRecommendationsAsync", Instance)!.Invoke(tab, [1])!).GetAwaiter().GetResult();
+            return (loads.Superseded("LoadRecommendationsAsync", before), tab.RecommendationsCountIndicator.Text);
+        }));
+        Assert.True(superseded);
+        Assert.NotEqual(FinOpsTab.RecommendationsLoadingText, caption);
     }
 
     [Theory]
@@ -351,7 +375,7 @@ public sealed class LiteEmptyAndCountTextTests
                 var window = Open(host, PaneWidth(width), height);
                 try
                 {
-                    slicer.ShowEmpty("No active queries in the selected time window.");
+                    slicer.ShowEmpty("No active queries in this window.");
                     Settle(window);
                     var text = Find<Canvas>(slicer, "SlicerCanvas").Children.OfType<TextBlock>().FirstOrDefault(t => t.Text == slicer.EmptyText);
                     if (text is null)

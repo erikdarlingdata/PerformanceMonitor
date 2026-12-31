@@ -69,9 +69,15 @@ public sealed class PgReplicationStatsCollector : PostgresCollectorDefinitionBas
        client_addr is inet; cast to text so the store column is a plain string rather than depending on a
        provider mapping for a PostgreSQL-specific type. NULL when the standby connects over a Unix socket,
        which is a real configuration and not a missing value. */
-    internal static string BuildQueryText(bool isAurora)
+    internal static string BuildQueryText(bool isAurora, bool isAlloyDb = false)
     {
         var position = PgWalPosition.Sql(isAurora, "pg_catalog.pg_current_wal_lsn()");
+
+        /* #13195: AlloyDB ships its WAL through a process of its own on the same machine, which is no standby. */
+        var platformFilter = isAlloyDb
+            ? @"WHERE NOT coalesce(r.application_name = 'wal_uploader'
+                   AND (r.client_addr <<= inet '127.0.0.0/8' OR r.client_addr = inet '::1'), false)"
+            : string.Empty;
 
         return $@"
 SELECT
@@ -89,6 +95,7 @@ SELECT
     EXTRACT(EPOCH FROM r.replay_lag) * 1000                        AS replay_lag_ms,
     (r.backend_start AT TIME ZONE 'UTC')                           AS backend_start
 FROM pg_catalog.pg_stat_replication AS r
+{platformFilter}
 " + /* Worst first: the standby furthest from the primary's current position is the one to look at, and replay
    distance is the end of the chain - a standby that has received everything and applied nothing is still
    useless for reads and still cannot be failed over to without waiting. */ @"
@@ -105,7 +112,7 @@ ORDER BY replay_bytes_behind DESC NULLS LAST, r.application_name";
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
-    public override CollectorQuery BuildQuery(CollectorContext context) => new(BuildQueryText(context.Target.IsAurora));
+    public override CollectorQuery BuildQuery(CollectorContext context) => new(BuildQueryText(context.Target.IsAurora, context.Target.IsAlloyDb));
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {

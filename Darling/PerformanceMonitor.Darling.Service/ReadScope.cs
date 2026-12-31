@@ -229,12 +229,20 @@ internal sealed class ReadScope
     /// <summary>The monitored server id the read resolved, or null for a store-wide or fleet read.</summary>
     internal int? ServerId { get { var id = Interlocked.Read(ref _serverId); return id == NoServer ? null : (int)id; } }
 
-    /// <summary>Notes the server a read resolved. Ignored outside a scope; the first one noted stays.</summary>
-    internal static void NoteServer(int serverId)
+    private DateTime? _serverAddedUtc;
+
+    /// <summary>When the server in <see cref="ServerId"/> was added (#13185), or null when that is not known.</summary>
+    internal DateTime? ServerAddedUtc { get { lock (_gate) { return _serverAddedUtc; } } }
+
+    /// <summary>Notes the server a read resolved and when it was added. Ignored outside a scope; the first one noted stays.</summary>
+    internal static void NoteServer(int serverId, DateTime? addedUtc = null)
     {
-        if (s_current.Value is { } scope)
+        if (s_current.Value is { } scope && Interlocked.CompareExchange(ref scope._serverId, serverId, NoServer) == NoServer)
         {
-            Interlocked.CompareExchange(ref scope._serverId, serverId, NoServer);
+            lock (scope._gate)
+            {
+                scope._serverAddedUtc = addedUtc;
+            }
         }
     }
 

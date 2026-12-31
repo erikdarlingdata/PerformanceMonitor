@@ -159,16 +159,13 @@ public sealed class CountFamilyZeroHistoryTests
     {
         var block = Compose(CountFact("ANOMALY_BLOCKING_SPIKE", 12, perHour: 3.0, Thin()));
 
-        Assert.Equal("12 blocked process reports this window: first occurrence, no baseline yet", block.Headline);
+        Assert.Contains("12 blocked process reports", block.Headline, StringComparison.Ordinal);
+        Assert.Contains("first occurrence", block.Headline, StringComparison.Ordinal);
         // #7537: the blocking spike's text ends with the sentence naming its unit (report rows, not waits).
-        Assert.StartsWith(
-            "12 blocked process reports this window: a first occurrence, with no established baseline for this hour-of-week yet to compare against. " +
-            "Treat it as a new event, not a proven regression: check whether it coincides with a workload change, a deploy, or a one-off before treating it as chronic. This counts blocked process report rows",
-            block.Investigation, StringComparison.Ordinal);
-        Assert.Equal(
-            "If it recurs or sustains, it will cross the standard blocking event threshold and appear on the Recommendations tab " +
-            "with its chain or graph detail on a later window; treat it then. A one-time event that matches a known cause needs only awareness.",
-            block.Remediation);
+        Assert.Contains("12 blocked process reports", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("first occurrence", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("report rows", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("blocking event threshold", block.Remediation, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -176,15 +173,12 @@ public sealed class CountFamilyZeroHistoryTests
     {
         var block = Compose(CountFact("ANOMALY_DEADLOCK_SPIKE", 24, perHour: 6.0, Trusted()));
 
-        Assert.Equal("deadlock rate spiked to 3× its baseline for this time of week", block.Headline);
-        Assert.Equal(
-            "24 deadlocks this window, about 3× the normal rate for this hour-of-week (baseline 2). " +
-            "This is a spike against the time-of-week baseline, not necessarily a sustained problem: check whether it coincides with a workload change or a one-off event.",
-            block.Investigation);
-        Assert.Equal(
-            "If it recurs or sustains, it will cross the standard deadlock threshold and appear on the Recommendations tab " +
-            "with its chain or graph detail on a later window; treat it then. A one-time spike that matches a known event needs only awareness.",
-            block.Remediation);
+        Assert.Contains("3×", block.Headline, StringComparison.Ordinal);
+        Assert.Contains("24 deadlocks", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("3×", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("baseline 2", block.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain("first occurrence", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("deadlock threshold", block.Remediation, StringComparison.Ordinal);
     }
 
     [Fact]

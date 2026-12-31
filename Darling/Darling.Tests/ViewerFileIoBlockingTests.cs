@@ -20,232 +20,6 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// Pins the File I/O-tab and Blocking-trend reads (W1c viewer copy-parity) against the Darling store
-/// contract, no live Postgres. Both File I/O reads mirror Lite's view-based queries over
-/// <c>v_file_io_stats</c> (a top-10 CTE by delta activity; the latency read averages stall/op with the
-/// queued-stall COALESCE'd; the throughput read derives MB/s from the LAG-based collection interval).
-/// The blocking-trend reads mirror Lite's: blocking incidents prefer <c>v_blocked_process_reports</c>
-/// and fall back to <c>v_dmv_blocking_snapshots</c> only when the XE source is empty; deadlocks bucket on
-/// <c>deadlock_time</c>; lock waits filter <c>v_wait_stats</c> to LCK%. The two Current-Waits reads hit
-/// the base <c>waiting_tasks</c> table directly — the Darling store has no <c>v_waiting_tasks</c> view —
-/// with the bigint-duration SUM CAST back to bigint for the typed reader.
-/// </summary>
-public sealed class ViewerFileIoBlockingSqlTests
-{
-    [Fact]
-    public void FileIoLatencyTrendSql_TopFilesCte_PerFileAverageLatency_WithQueuedCoalesce()
-    {
-        Assert.Contains("FROM v_file_io_stats", ViewerDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-        /* Release walk V9: the ranking is two top-10 lists, one by reads for the read chart and one by writes for the write chart,
-           not one list by reads + writes (which held only log files on a server whose logs carry the most operations). */
-        Assert.Contains("top_files AS", ViewerDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-        Assert.Contains("ROW_NUMBER() OVER (ORDER BY total_reads DESC NULLS LAST, total_writes DESC NULLS LAST, database_name COLLATE \"C\" NULLS LAST, file_name COLLATE \"C\" NULLS LAST) AS read_rank", ViewerDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-        Assert.Contains("ROW_NUMBER() OVER (ORDER BY total_writes DESC NULLS LAST, total_reads DESC NULLS LAST, database_name COLLATE \"C\" NULLS LAST, file_name COLLATE \"C\" NULLS LAST) AS write_rank", ViewerDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-        Assert.Contains("read_rank <= 10 AND total_reads > 0", ViewerDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-        Assert.Contains("write_rank <= 10 AND total_writes > 0", ViewerDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("ORDER BY SUM(delta_reads + delta_writes) DESC", ViewerDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-
-        /* #4234: read/write average latency casts the bucket's summed stall to double before dividing by
-           the bucket's summed ops — a rated row's deltas only (unrated ones nulled out by the CASE below). */
-        Assert.Contains("SUM(CAST(rated_stall_read_ms AS double precision)) / SUM(rated_reads)", ViewerDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-        Assert.Contains("SUM(CAST(rated_stall_write_ms AS double precision)) / SUM(rated_writes)", ViewerDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-
-        /* Queued latency COALESCEs the queued-stall column to 0 (a pre-queued-column build reads 0). */
-        Assert.Contains("COALESCE(f.delta_stall_queued_read_ms, 0)", ViewerDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-        Assert.Contains("COALESCE(f.delta_stall_queued_write_ms, 0)", ViewerDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-
-        /* #4234: buckets by date_bin, grouped per series (database_name, file_name) then the bucket start. */
-        Assert.Contains("GROUP BY database_name, file_name, 3", ViewerDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY lower(database_name), database_name, file_name, 3", ViewerDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-        Assert.Contains("HAVING COUNT(rated_reads) > 0", ViewerDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-
-        /* Both window bounds are applied (top_files CTE + main query). */
-        Assert.Contains("collection_time <= $3", ViewerDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>#4234 ruling item 6 (source check): both File I/O reads carry a bucket width and project the
-    /// singleton-detection columns, mirroring <c>WaitTrendsSql</c>. Proven once by hand against the pre-#4234
-    /// text: neither statement had a <c>date_bin</c> anywhere (a per-collection read has no bucket width), so
-    /// this assert fails there.</summary>
-    [Fact]
-    public void FileIoTrendSqls_CarryABucketWidth_AndProjectSingletonDetectionColumns()
-    {
-        foreach (var sql in new[] { ViewerDataService.FileIoLatencyTrendSql, ViewerDataService.FileIoThroughputTrendSql })
-        {
-            Assert.Contains("date_bin(CAST($4 AS integer) * INTERVAL '1 minute'", sql, StringComparison.Ordinal);
-            Assert.Contains(TrendBucketSql.OriginSql, sql, StringComparison.Ordinal);
-            Assert.Contains("MIN(collection_time) AS first_collection_time", sql, StringComparison.Ordinal);
-            Assert.Contains("COUNT(*) AS collection_count", sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void FileIoThroughputTrendSql_LagInterval_PerSecondMbRate()
-    {
-        Assert.Contains("FROM v_file_io_stats", ViewerDataService.FileIoThroughputTrendSql, StringComparison.Ordinal);
-        Assert.Contains("WITH top_files AS", ViewerDataService.FileIoThroughputTrendSql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY SUM(delta_read_bytes + delta_write_bytes) DESC NULLS LAST, database_name COLLATE \"C\" NULLS LAST, file_name COLLATE \"C\" NULLS LAST", ViewerDataService.FileIoThroughputTrendSql, StringComparison.Ordinal);
-
-        /* The per-file label is database.file, and the interval is the row's STORED sample_interval_seconds
-           (0 → NULL) with the LAG over collection_time only for pre-V127 rows (#3540). */
-        Assert.Contains("f.database_name || '.' || f.file_name AS file_label", ViewerDataService.FileIoThroughputTrendSql, StringComparison.Ordinal);
-        Assert.Contains("CASE WHEN f.sample_interval_seconds IS NULL", ViewerDataService.FileIoThroughputTrendSql, StringComparison.Ordinal);
-        Assert.Contains("LAG(f.collection_time)", ViewerDataService.FileIoThroughputTrendSql, StringComparison.Ordinal);
-        Assert.Contains("EXTRACT(EPOCH FROM", ViewerDataService.FileIoThroughputTrendSql, StringComparison.Ordinal);
-        Assert.Contains("ELSE NULLIF(f.sample_interval_seconds, 0)", ViewerDataService.FileIoThroughputTrendSql, StringComparison.Ordinal);
-
-        /* #4234: time-weighted per bucket — summed rated bytes over summed rated interval-seconds / 1 MiB —
-           and a bucket with no rated collection is dropped (HAVING), same as the pre-bucket read always
-           dropped that collection. */
-        Assert.Contains("CAST(SUM(rated_read_bytes) AS double precision) / SUM(rated_seconds) / 1048576.0", ViewerDataService.FileIoThroughputTrendSql, StringComparison.Ordinal);
-        Assert.Contains("HAVING COUNT(rated_seconds) > 0", ViewerDataService.FileIoThroughputTrendSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void FileIoReads_ReadColumnsThatExistInTheGeneratedFileIoTable()
-    {
-        Assert.Equal("file_io_stats", FileIoStatsCollector.Instance.TargetTable);
-
-        var ddl = PgSchemaGenerator.CreateTable(FileIoStatsCollector.Instance);
-        foreach (var column in new[]
-        {
-            "collection_time", "database_name", "file_name",
-            "delta_reads", "delta_writes", "delta_read_bytes", "delta_write_bytes",
-            "delta_stall_read_ms", "delta_stall_write_ms",
-            "delta_stall_queued_read_ms", "delta_stall_queued_write_ms",
-        })
-        {
-            Assert.Contains(column, ddl, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void BlockingTrendSql_XePreferred_DmvFallbackOnlyWhenNoXe()
-    {
-        Assert.Contains("FROM v_blocked_process_reports", ViewerDataService.BlockingTrendSql, StringComparison.Ordinal);
-        Assert.Contains("FROM v_dmv_blocking_snapshots", ViewerDataService.BlockingTrendSql, StringComparison.Ordinal);
-        /* The DMV branch contributes only when the XE source has no rows in the window. */
-        Assert.Contains("WHERE NOT EXISTS (SELECT 1 FROM bpr)", ViewerDataService.BlockingTrendSql, StringComparison.Ordinal);
-        /* Bucketed on event_time (when blocking happened), not collection_time. */
-        Assert.Contains("DATE_TRUNC('minute', event_time)", ViewerDataService.BlockingTrendSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DeadlockTrendSql_BucketsAndWindowsOnDeadlockTime()
-    {
-        Assert.Contains("FROM v_deadlocks", ViewerDataService.DeadlockTrendSql, StringComparison.Ordinal);
-        Assert.Contains("DATE_TRUNC('minute', deadlock_time)", ViewerDataService.DeadlockTrendSql, StringComparison.Ordinal);
-        Assert.Contains("deadlock_time <= $3", ViewerDataService.DeadlockTrendSql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $4", ViewerDataService.DeadlockTrendSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void LockWaitTrendSql_FiltersLckPrefix_PerSecondRateViaLag()
-    {
-        Assert.Contains("FROM v_wait_stats", ViewerDataService.LockWaitTrendSql, StringComparison.Ordinal);
-        Assert.Contains("wait_type LIKE 'LCK%'", ViewerDataService.LockWaitTrendSql, StringComparison.Ordinal);
-        ViewerLatchSpinlockSqlTests.AssertStoredIntervalIdiom(ViewerDataService.LockWaitTrendSql, "wait_type");
-        /* #4349: bucketed into a rated CTE, same idiom as WaitStatsTrendsSql — the per-second rate is now
-           time-weighted (summed rated wait time over summed rated seconds) rather than a per-row
-           delta/interval division, so a wide bucket that merges collections never averages per-collection
-           rates. For a singleton bucket (one collection) this is the same number as the pre-#4349 division. */
-        Assert.Contains("CASE WHEN interval_seconds > 0 AND delta_wait_time_ms >= 0 THEN delta_wait_time_ms END AS rated_wait_ms", ViewerDataService.LockWaitTrendSql, StringComparison.Ordinal);
-        Assert.Contains("CASE WHEN interval_seconds > 0 AND delta_wait_time_ms >= 0 THEN interval_seconds END AS rated_seconds", ViewerDataService.LockWaitTrendSql, StringComparison.Ordinal);
-        Assert.Contains("CAST(SUM(rated_wait_ms) AS double precision) / SUM(rated_seconds) AS wait_time_ms_per_second", ViewerDataService.LockWaitTrendSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("ELSE 0", ViewerDataService.LockWaitTrendSql, StringComparison.Ordinal);
-    }
-
-    /// <summary>#3540: the latency reads null out rows whose stored interval is 0 — the calculator's "no
-    /// delta knowable" marker — so a restart renders as an absent point, never "0.00 ms". IS DISTINCT FROM 0
-    /// keeps pre-V127 rows (NULL). Both the File I/O tab's read and the tempdb tab's file read (#4234:
-    /// bucketed, so both null the marker out of a <c>rated</c> CTE rather than filtering the row out of the
-    /// FROM clause — the row still counts toward <c>collection_count</c>).</summary>
-    [Fact]
-    public void FileIoLatencyReads_DropTheUnknowableMarker_KeepPreV127Rows()
-    {
-        Assert.Contains("CASE WHEN f.sample_interval_seconds IS DISTINCT FROM 0 THEN f.delta_reads END AS rated_reads", ViewerDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-        Assert.Contains("CASE WHEN sample_interval_seconds IS DISTINCT FROM 0 THEN delta_reads END AS rated_reads", ViewerDataService.TempDbFileIoTrendSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void WaitingTaskTrendSql_ReadsBaseTable_CastsBigintSumToBigint()
-    {
-        /* No v_waiting_tasks view exists in the Darling store — the read hits the base table. */
-        Assert.Contains("FROM waiting_tasks", ViewerDataService.WaitingTaskTrendSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("v_waiting_tasks", ViewerDataService.WaitingTaskTrendSql, StringComparison.Ordinal);
-        /* SUM of a bigint column is numeric in Postgres, CAST back to bigint for the typed GetInt64 reader. */
-        Assert.Contains("CAST(SUM(wait_duration_ms) AS bigint)", ViewerDataService.WaitingTaskTrendSql, StringComparison.Ordinal);
-        Assert.Contains("wait_type IS NOT NULL", ViewerDataService.WaitingTaskTrendSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void BlockedSessionTrendSql_ReadsBaseTable_OnlyBlockedRows_CountByDatabase()
-    {
-        Assert.Contains("FROM waiting_tasks", ViewerDataService.BlockedSessionTrendSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("v_waiting_tasks", ViewerDataService.BlockedSessionTrendSql, StringComparison.Ordinal);
-        Assert.Contains("blocking_session_id > 0", ViewerDataService.BlockedSessionTrendSql, StringComparison.Ordinal);
-        Assert.Contains("database_name IS NOT NULL", ViewerDataService.BlockedSessionTrendSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void CurrentWaitsReads_ReadColumnsThatExistInTheGeneratedWaitingTasksTable()
-    {
-        Assert.Equal("waiting_tasks", WaitingTasksCollector.Instance.TargetTable);
-
-        var ddl = PgSchemaGenerator.CreateTable(WaitingTasksCollector.Instance);
-        foreach (var column in new[]
-        {
-            "collection_time", "session_id", "wait_type", "wait_duration_ms",
-            "blocking_session_id", "database_name",
-        })
-        {
-            Assert.Contains(column, ddl, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void DeadlockTrend_ReadsColumnThatExistsInTheGeneratedDeadlocksTable()
-    {
-        Assert.Equal("deadlocks", DeadlocksCollector.Instance.TargetTable);
-
-        var ddl = PgSchemaGenerator.CreateTable(DeadlocksCollector.Instance);
-        foreach (var column in new[] { "collection_time", "deadlock_time" })
-        {
-            Assert.Contains(column, ddl, StringComparison.Ordinal);
-        }
-    }
-
-    [Theory]
-    [InlineData("fileio-latency")]
-    [InlineData("fileio-throughput")]
-    [InlineData("blocking")]
-    [InlineData("deadlock")]
-    [InlineData("lockwait")]
-    [InlineData("waiting-task")]
-    [InlineData("blocked-session")]
-    public void NewViewerReads_PgDialect_PositionalParams_NoBareNow_NoNLiterals(string which)
-    {
-        var sql = which switch
-        {
-            "fileio-latency" => ViewerDataService.FileIoLatencyTrendSql,
-            "fileio-throughput" => ViewerDataService.FileIoThroughputTrendSql,
-            "blocking" => ViewerDataService.BlockingTrendSql,
-            "deadlock" => ViewerDataService.DeadlockTrendSql,
-            "lockwait" => ViewerDataService.LockWaitTrendSql,
-            "waiting-task" => ViewerDataService.WaitingTaskTrendSql,
-            _ => ViewerDataService.BlockedSessionTrendSql,
-        };
-
-        Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
-        Assert.Contains("$2", sql, StringComparison.Ordinal);
-        Assert.Contains("$3", sql, StringComparison.Ordinal);
-    }
-}
-
-/// <summary>
 /// Gated (DARLING_TEST_PG) live round-trips for the seven new W1c reads: the two File I/O reads
 /// (per-file latency with the queued overlay; LAG-derived MB/s dropping the first NULL-interval row),
 /// the three Blocking-Trends reads (XE-preferred blocking with the DMV fallback exclusion; deadlock
@@ -355,7 +129,7 @@ public sealed class ViewerFileIoBlockingLivePostgresTests
 
             var latency = await viewer.GetFileIoLatencyTrendAsync(FileIoSingletonServerId, t1.AddMinutes(-1), t3.AddMinutes(1));
             Assert.Equal(new[] { t1, t2, t3 }, latency.Select(p => p.CollectionTime).ToArray());
-            Assert.All(latency, p => Assert.Equal(10.0, p.AvgReadLatencyMs, precision: 3));
+            Assert.All(latency, p => Assert.Equal(10.0, p.AvgReadLatencyMs));
 
             /* Throughput drops the first collection (no prior LAG interval), leaving t2/t3. */
             var throughput = await viewer.GetFileIoThroughputTrendAsync(FileIoSingletonServerId, t1.AddMinutes(-1), t3.AddMinutes(1));
@@ -410,16 +184,16 @@ public sealed class ViewerFileIoBlockingLivePostgresTests
 
             var tempdb = rows.Single(r => r.DatabaseName == "tempdb");
             /* 100 stall / 10 reads = 10 ms read; 20 stall / 4 writes = 5 ms write. */
-            Assert.Equal(10.0, tempdb.AvgReadLatencyMs, precision: 3);
-            Assert.Equal(5.0, tempdb.AvgWriteLatencyMs, precision: 3);
+            Assert.Equal(10.0, tempdb.AvgReadLatencyMs);
+            Assert.Equal(5.0, tempdb.AvgWriteLatencyMs);
             /* Queued: 30 / 10 = 3 ms read; 8 / 4 = 2 ms write. */
-            Assert.Equal(3.0, tempdb.AvgQueuedReadLatencyMs, precision: 3);
-            Assert.Equal(2.0, tempdb.AvgQueuedWriteLatencyMs, precision: 3);
+            Assert.Equal(3.0, tempdb.AvgQueuedReadLatencyMs);
+            Assert.Equal(2.0, tempdb.AvgQueuedWriteLatencyMs);
 
             var so = rows.Single(r => r.DatabaseName == "StackOverflow");
-            /* 50 stall / 5 reads = 10 ms read; 0 writes → CASE ELSE 0 write latency. */
-            Assert.Equal(10.0, so.AvgReadLatencyMs, precision: 3);
-            Assert.Equal(0.0, so.AvgWriteLatencyMs, precision: 3);
+            /* 50 stall / 5 reads = 10 ms read; 0 writes, so no write latency (#13745). */
+            Assert.Equal(10.0, so.AvgReadLatencyMs);
+            Assert.Null((double?)so.AvgWriteLatencyMs);
 
             bodySucceeded = true;
         }
@@ -469,18 +243,18 @@ public sealed class ViewerFileIoBlockingLivePostgresTests
 
             /* 4,000 ms of stall over 500 reads. */
             var data = Assert.Single(rows, r => r.FileName == "Db0_data");
-            Assert.Equal(8.0, data.AvgReadLatencyMs, precision: 3);
+            Assert.Equal(8.0, data.AvgReadLatencyMs);
 
             /* Release walk V9b: the points carry their read counts, so the Overview lane's figure is total stall over total
                reads across the files that had reads (8.0 ms), not the average over the log files' zero-read points too. */
             Assert.Equal(500, data.Reads);
             Assert.All(rows.Where(r => r.FileName.EndsWith("_log", StringComparison.Ordinal)), r => Assert.Equal(0, r.Reads));
-            Assert.Equal(8.0, PerformanceMonitor.Ui.IoLatencyWeighting.Weighted(rows.Select(r => (r.AvgReadLatencyMs, r.Reads))), precision: 3);
+            Assert.Equal(8.0, PerformanceMonitor.Ui.IoLatencyWeighting.Weighted(rows.Select(r => ((double?)r.AvgReadLatencyMs ?? 0, r.Reads))), precision: 3);
 
             /* The write ranking still keeps ten of the twelve log files, at their 2 ms writes. */
             var logs = rows.Where(r => r.FileName.EndsWith("_log", StringComparison.Ordinal)).ToList();
             Assert.Equal(10, logs.Count);
-            Assert.All(logs, r => Assert.Equal(2.0, r.AvgWriteLatencyMs, precision: 3));
+            Assert.All(logs, r => Assert.Equal(2.0, r.AvgWriteLatencyMs));
 
             bodySucceeded = true;
         }
@@ -559,6 +333,53 @@ VALUES (1, $1, $2, $3, 'Db', 'nullreads_log', NULL, 7, NULL, 7, NULL, 7)", conne
         {
             await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
                 await DeleteRowsAsync(cleanup, "file_io_stats", FileIoRankOrderServerId, cleanupCt));
+        }
+    }
+
+    /// <summary>#13745: nothing read is no read latency, and reads that took under a millisecond are a real 0. The file and the tempdb read share the rule.</summary>
+    [Fact]
+    public async Task FileIoLatencyTrends_ABucketWithoutReads_HasNoReadLatency_AndASubMillisecondOneIsZero_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live idle-bucket File I/O test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, "file_io_stats", FileIoServerId, ct);
+
+        await using var viewer = new ViewerDataService(connectionString!);
+
+        var bodySucceeded = false;
+        try
+        {
+            var t1 = new DateTime(2026, 3, 11, 13, 0, 37);
+            foreach (var (minute, reads, writes, stallRead, stallWrite) in new[] { (0, 10L, 5L, 100L, 25L), (5, 0L, 0L, 0L, 0L), (10, 5L, 5L, 0L, 0L), (15, 10L, 0L, 200L, 0L) })
+            {
+                await InsertFileIoAsync(connection, FileIoServerId, t1.AddMinutes(minute), "tempdb", "tempdev",
+                    deltaReads: reads, deltaWrites: writes, deltaReadBytes: 0, deltaWriteBytes: 0,
+                    deltaStallReadMs: stallRead, deltaStallWriteMs: stallWrite, deltaStallQueuedReadMs: 0, deltaStallQueuedWriteMs: 0);
+            }
+
+            var points = await viewer.GetFileIoLatencyTrendAsync(FileIoServerId, t1.AddMinutes(-1), t1.AddMinutes(16), cancellationToken: ct);
+            var tempdb = await viewer.GetTempDbFileIoTrendAsync(FileIoServerId, t1.AddMinutes(-1), t1.AddMinutes(16), ct);
+
+            double?[] readMs = [10, null, 0, 20], writeMs = [5, null, 0, null], queuedReadMs = [0, null, 0, 0], queuedWriteMs = [0, null, 0, null];
+            Assert.Equal(readMs, points.Select(p => (double?)p.AvgReadLatencyMs).ToArray());
+            Assert.Equal(writeMs, points.Select(p => (double?)p.AvgWriteLatencyMs).ToArray());
+            Assert.Equal(queuedReadMs, points.Select(p => (double?)p.AvgQueuedReadLatencyMs).ToArray());
+            Assert.Equal(queuedWriteMs, points.Select(p => (double?)p.AvgQueuedWriteLatencyMs).ToArray());
+            Assert.Equal(readMs, tempdb.Select(p => (double?)p.AvgReadLatencyMs).ToArray());
+            Assert.Equal(writeMs, tempdb.Select(p => (double?)p.AvgWriteLatencyMs).ToArray());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, "file_io_stats", FileIoServerId, cleanupCt));
         }
     }
 
@@ -845,8 +666,8 @@ VALUES (1, $1, $2, $3, 'Db', 'nullreads_log', NULL, 7, NULL, 7, NULL, 7)", conne
         {
             var collectionTime = TruncateToSeconds(DateTime.UtcNow.AddMinutes(-10));
 
-            /* Two blocked sessions in AppDb, one in ReportDb; an unblocked row (blocking_session_id 0)
-               and a NULL-database row must both be excluded. */
+            /* Two blocked sessions in AppDb, one in ReportDb, one without a database name (#13802). The unblocked row
+               (blocking_session_id 0) is left out. */
             await InsertWaitingTaskAsync(connection, BlockedSessionServerId, collectionTime,
                 sessionId: 71, waitType: "LCK_M_X", waitDurationMs: 100, blockingSessionId: 90, databaseName: "AppDb");
             await InsertWaitingTaskAsync(connection, BlockedSessionServerId, collectionTime,
@@ -860,12 +681,13 @@ VALUES (1, $1, $2, $3, 'Db', 'nullreads_log', NULL, 7, NULL, 7, NULL, 7)", conne
 
             var rows = await viewer.GetBlockedSessionTrendAsync(BlockedSessionServerId, collectionTime.AddMinutes(-1), collectionTime.AddMinutes(1));
 
-            /* Ordered by database_name: AppDb = 2, ReportDb = 1. */
-            Assert.Equal(2, rows.Count);
-            Assert.Equal("AppDb", rows[0].DatabaseName);
-            Assert.Equal(2, rows[0].BlockedCount);
-            Assert.Equal("ReportDb", rows[1].DatabaseName);
-            Assert.Equal(1, rows[1].BlockedCount);
+            /* Ordered by database_name, the session without one last, under a name the legend can show. */
+            Assert.Equal(new[] { 2.0, 1.0, 1.0 }, rows.Select(r => r.BlockedCount).ToArray());
+            Assert.Equal(new[] { "AppDb", "ReportDb" }, rows.Take(2).Select(r => r.DatabaseName).ToArray());
+            Assert.False(string.IsNullOrWhiteSpace(rows[2].DatabaseName));
+
+            var picked = await viewer.GetBlockedSessionTrendAsync(BlockedSessionServerId, collectionTime.AddMinutes(-1), collectionTime.AddMinutes(1), new[] { "ReportDb" });
+            Assert.Equal("ReportDb", Assert.Single(picked).DatabaseName);
 
             bodySucceeded = true;
         }

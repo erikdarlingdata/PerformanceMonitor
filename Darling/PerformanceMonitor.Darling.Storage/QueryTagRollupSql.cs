@@ -367,13 +367,13 @@ public static class QueryTagRollupSql
     public static readonly string BlockingReportsSql = BlockingSql(
         "WITH " + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.Postgres, "rw",
-            """
-            SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms, database_name,
+            $"""
+            SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms, database_name, {SnapshotSessionScope.OfRow("r.")} AS session_scope,
                    blocked_client_app, blocked_login_name, blocked_host_name, blocking_client_app, blocking_login_name, blocking_host_name
             FROM collect.blocked_process_reports AS r
             WHERE server_id = ANY($1) AND event_time > $2 AND event_time <= $3
             """ + EventFloorPlaceholder,
-            ["server_id"]) + "\n",
+            ["server_id", "session_scope"]) + "\n",
         "rw", string.Empty, "blocked_reports", "caused_reports");
 
     /// <summary>Blocking, DMV snapshots: the same two sides over the always-on DMV sample, one row per sample (a still-open wait repeats once per sample); a parallel query's self-wait rows are left out.</summary>

@@ -33,49 +33,61 @@ public partial class LocalDataService
 {
     /// <summary>
     /// Blocking duration per minute, the companion to <see cref="GetBlockingTrendAsync"/> with the same source selection, so the
-    /// two reconcile: XE reports, or the DMV snapshots only when XE has no rows in the window (no double count). Both arms
+    /// two reconcile: XE reports, or the DMV snapshots of a scope with no report in the window (no double count, #13667). Both arms
     /// honor the #1319 database filter.
     /// </summary>
     public async Task<List<BlockingDurationStatsPoint>> GetBlockingDurationStatsAsync(
         int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
         var dbClause = BuildDbInClause(databaseNames, "database_name", 4, out var dbValues);
 
-        /* BPR per-minute severity buckets, falling back to the always-on DMV snapshot only when BPR has none
-           in the window (AWS RDS) — so a server with both sources never double-counts. Mirrors the blocking
-           count trend's XE→DMV union so the severity chart and the count chart draw from the same rows. */
-        command.CommandText = @"
+        /* The same source rule as the count trend, so the severity chart and the count chart draw from the same rows. */
+        command.CommandText = ApplySessionScope(@"
 WITH bpr AS (
     SELECT
         DATE_TRUNC('minute', event_time) AS bucket,
+        /*SCOPE:*/ AS session_scope,
         COUNT(*) AS event_count,
         CAST(COALESCE(SUM(wait_time_ms), 0) AS BIGINT) AS total_duration_ms,
         CAST(COALESCE(MAX(wait_time_ms), 0) AS BIGINT) AS max_duration_ms,
-        CAST(COALESCE(AVG(wait_time_ms), 0) AS DOUBLE) AS avg_duration_ms,
-        'blocked-process-report' AS source
+        COUNT(wait_time_ms) AS timed_count,
+        '" + BlockingWaits.ReportSource + @"' AS source
     FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause) + @" AS ev
-    GROUP BY DATE_TRUNC('minute', event_time)
+    GROUP BY 1, 2
 ),
 dmv AS (
     SELECT
         DATE_TRUNC('minute', event_time) AS bucket,
+        /*SCOPE:*/ AS session_scope,
         COUNT(*) AS event_count,
         CAST(COALESCE(SUM(wait_time_ms), 0) AS BIGINT) AS total_duration_ms,
         CAST(COALESCE(MAX(wait_time_ms), 0) AS BIGINT) AS max_duration_ms,
-        CAST(COALESCE(AVG(wait_time_ms), 0) AS DOUBLE) AS avg_duration_ms,
-        'DMV snapshot' AS source
+        COUNT(wait_time_ms) AS timed_count,
+        '" + BlockingWaits.SnapshotSource + @"' AS source
     FROM v_dmv_blocking_snapshots
     WHERE server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause + @"
-    GROUP BY DATE_TRUNC('minute', event_time)
+    GROUP BY 1, 2
 )
-SELECT bucket, event_count, total_duration_ms, max_duration_ms, avg_duration_ms, source FROM bpr
-UNION ALL
-SELECT bucket, event_count, total_duration_ms, max_duration_ms, avg_duration_ms, source FROM dmv WHERE NOT EXISTS (SELECT 1 FROM bpr)
-ORDER BY bucket";
+SELECT
+    bucket,
+    CAST(SUM(event_count) AS BIGINT) AS event_count,
+    CAST(SUM(total_duration_ms) AS BIGINT) AS total_duration_ms,
+    MAX(max_duration_ms) AS max_duration_ms,
+    COALESCE(CAST(SUM(total_duration_ms) AS DOUBLE) / NULLIF(CAST(SUM(timed_count) AS DOUBLE), 0), 0) AS avg_duration_ms,
+    " + BlockingWaits.CombinedSourceSql + @" AS source
+FROM (
+    SELECT bucket, event_count, total_duration_ms, max_duration_ms, timed_count, source FROM bpr
+    UNION ALL
+    SELECT bucket, event_count, total_duration_ms, max_duration_ms, timed_count, source FROM dmv
+    WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
+) AS arms
+GROUP BY bucket
+ORDER BY bucket", perDatabase);
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });

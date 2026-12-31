@@ -334,11 +334,30 @@ public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckD
         Assert.NotNull(reading.SkippedDayNote);
         Assert.Contains("Skipped day", reading.SkippedDayNote, StringComparison.Ordinal);
         Assert.Contains("36-hour stale line", reading.SkippedDayNote, StringComparison.Ordinal);
-        Assert.Contains($"no run for {hoursSinceLastRun:0.#} hours", reading.SkippedDayNote, StringComparison.Ordinal);
+        Assert.Contains($"no finished run for {hoursSinceLastRun:0.#} hours", reading.SkippedDayNote, StringComparison.Ordinal);
         Assert.Contains(reading.NextRunUtc!.Value.ToString("u", CultureInfo.InvariantCulture), reading.SkippedDayNote, StringComparison.Ordinal);
         Assert.Contains("not replayed", reading.SkippedDayNote, StringComparison.Ordinal);
         Assert.Contains("Lite collects only while it is open", reading.SkippedDayNote, StringComparison.Ordinal);
         Assert.Contains($"{CollectorRunTime.Format(TwoAm)} slot", reading.SkippedDayNote, StringComparison.Ordinal);
+    }
+
+    /* #14060: a run cut off at the slot leaves the day skipped, so the hours count from the run that finished. */
+    [Theory]
+    [InlineData(true)]    // the sweep holds the finished run, so nothing was looked up in the log
+    [InlineData(false)]   // the sweep holds none, and the log names it
+    public void ACancelledRunDoesNotHideTheSkippedDayNote(bool held)
+    {
+        var row = HealthRow(Daily, Ago(9));
+        row.CurrentStatus = "CANCELLED";
+        var finished = Now.AddHours(-40);
+
+        var reading = Assert.Single(McpCollectorRunTimes.Compute(
+            _serverId, new[] { new ScheduleManager.RunTimeSetting(Daily, TwoAm, 1440, true, held ? finished : null) }, new[] { row },
+            clock: null, Now, held ? null : new Dictionary<string, DateTime?> { [Daily] = finished })).Value;
+
+        Assert.True(reading.NextRunUtc > Now, "the next slot is ahead");
+        Assert.NotNull(reading.SkippedDayNote);
+        Assert.Contains("no finished run for 40 hours", reading.SkippedDayNote, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -419,6 +438,172 @@ public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckD
         Assert.Equal(text, rows[Daily].GetProperty("run_at").GetString());
         var expectedNext = CollectorRunTime.NextDue(now, lastRun, minute, 1440, _serverId, CollectorRunTime.LocalIsUtc);
         Assert.Equal(expectedNext, ParseUtc(rows[Daily].GetProperty("next_run_utc")));
+    }
+
+    /* #13491: a weekly collector whose last run is older than the health window is still listed. */
+    [Fact]
+    public async Task AWeeklyCollectorThatMissedItsRun_IsListedWithItsLastAndNextRun_AndCountsAsNothing()
+    {
+        var now = DateTime.UtcNow;
+        var (_, text) = RunTimeAwayFromNow();
+        var lastRun = now.AddDays(-9);
+        await SeedLogAsync(Daily, lastRun, "SUCCESS", 5000, 10);
+        await SeedLogAsync(Frequent, now.AddMinutes(-1), "SUCCESS", 80, 40);
+
+        var (rows, root) = await CallAsync(RunTimes((Daily, 10080, text, true), (Frequent, 1, null, true)), fullDetail: false);
+
+        var missed = rows[Daily];
+        Assert.Equal("NO_RECENT_RUN", missed.GetProperty("status").GetString());
+        Assert.Equal("No run in the last 7 days.", missed.GetProperty("message").GetString());
+        Assert.Equal(lastRun, ParseUtc(missed.GetProperty("last_run")), TimeSpan.FromSeconds(1));
+        Assert.Equal(text, missed.GetProperty("run_at").GetString());
+        Assert.True(ParseUtc(missed.GetProperty("next_run_utc")) > now);
+        /* It runs on this server, so the note must not count it as not collected. */
+        Assert.DoesNotContain("not collected", root.GetProperty("collector_detail_note").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(root.GetProperty("sweep_pressure").GetProperty("heaviest_collectors").EnumerateArray(),
+            e => e.GetProperty("collector").GetString() == Daily);
+    }
+
+    /* #14060: the next run follows the finished run, and the cancelled one stays on the row as the last run. */
+    [Theory]
+    [InlineData(1, 1440)]
+    [InlineData(7, 10080)]
+    public async Task ACancelledRun_IsTheLastRun_AndTheNextRunFollowsTheFinishedOne(int finishedDaysAgo, int interval)
+    {
+        var now = DateTime.UtcNow;
+        /* Today's slot was five minutes ago, so a run since then moves the next one by a day. */
+        var minute = (int)(now - CollectorRunTime.Spread(_serverId) - TimeSpan.FromMinutes(5)).TimeOfDay.TotalMinutes;
+        var text = CollectorRunTime.Format(minute);
+        var finished = now.AddDays(-finishedDaysAgo).AddHours(-1);
+        var cancelled = now.AddMinutes(-1);
+        await SeedLogAsync(Daily, finished, "SUCCESS", 5000, 10);
+        await SeedLogAsync(Daily, cancelled, "CANCELLED", 900, 0);
+
+        var (rows, _) = await CallAsync(RunTimes((Daily, interval, text, true)), fullDetail: true);
+
+        Assert.Equal(cancelled, ParseUtc(rows[Daily].GetProperty("last_run")), TimeSpan.FromSeconds(1));
+        var expected = CollectorRunTime.NextDue(now, finished, minute, interval, _serverId, CollectorRunTime.LocalIsUtc);
+        Assert.NotEqual(expected, CollectorRunTime.NextDue(now, cancelled, minute, interval, _serverId, CollectorRunTime.LocalIsUtc));
+        Assert.Equal(expected, ParseUtc(rows[Daily].GetProperty("next_run_utc")), TimeSpan.FromMinutes(5));
+    }
+
+    /* #13662: a run that finished after the health rows were read is no missed run, and one older than the window still is. */
+    [Fact]
+    public async Task ARunNewerThanTheHealthRows_IsNotListedAsMissing()
+    {
+        var (_, text) = RunTimeAwayFromNow();
+        await SeedLogAsync(Daily, DateTime.UtcNow, "SUCCESS", 5000, 10);
+        await SeedLogAsync(FiveMinutes, DateTime.UtcNow.AddDays(-9), "SUCCESS", 5000, 10);
+
+        var missing = await RunTimes((Daily, 10080, text, true), (FiveMinutes, 10080, text, true))
+            .MissingRowsAsync(new LocalDataService(_duckDb), _serverId, []);
+
+        Assert.Equal(FiveMinutes, Assert.Single(missing).CollectorName);
+    }
+
+    /* #13491: with no run in the window at all, the reply still lists it, and a disabled one is not added. */
+    [Fact]
+    public async Task ACollectorThatNeverRan_IsListedAsNeverRun_AndADisabledOneIsNotAdded()
+    {
+        var (_, text) = RunTimeAwayFromNow();
+
+        var (rows, root) = await CallAsync(RunTimes((Daily, 10080, text, true), (FiveMinutes, 10080, text, false)), fullDetail: true);
+
+        /* Nothing was read, so the reply says so and draws no verdict. */
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        Assert.False(root.TryGetProperty("sweep_pressure", out _));
+        Assert.Equal("NEVER_RUN", rows[Daily].GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, rows[Daily].GetProperty("last_run").ValueKind);
+        Assert.False(rows.ContainsKey(FiveMinutes));
+    }
+
+    /* #13491: Azure SQL Database runs no running_jobs collector, so its run time adds no row, not even to the no-data reply. */
+    [Fact]
+    public async Task AMissedCollectorTheEngineDoesNotRun_IsNotAdded()
+    {
+        var (_, text) = RunTimeAwayFromNow();
+        await SeedEngineEditionAsync(CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
+
+        var (rows, root) = await CallAsync(RunTimes((Daily, 10080, text, true), (FiveMinutes, 10080, text, true)), fullDetail: true);
+
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        Assert.True(rows.ContainsKey(Daily));
+        Assert.False(rows.ContainsKey(FiveMinutes));
+    }
+
+    /* #13491: the sweep floors a last run only when it seeds, so a run it still holds sets the next slot at any age. */
+    [Fact]
+    public void ARunTheSweepStillHolds_SetsTheNextSlot_PastTheStartUpFloor()
+    {
+        var scheduler = new ScheduleManager(_configDir);
+        scheduler.SetScheduleForServer(_server.Id, new List<CollectorSchedule>
+        {
+            new() { Name = Daily, Enabled = true, FrequencyMinutes = 10080, RetentionDays = 30, RunAt = CollectorRunTime.Format(TwoAm) },
+        });
+        var lastRun = Now.Date.AddDays(-9).AddHours(2) + CollectorRunTime.Spread(_serverId);
+        scheduler.SeedLastRunsForServer(_server.Id, new Dictionary<string, DateTime> { [Daily] = lastRun });
+
+        var settings = scheduler.GetRunTimeSettingsForStorageServer(_serverManager, _serverId, new[] { Daily });
+        var reading = McpCollectorRunTimes.Compute(_serverId, settings, new[] { HealthRow(Daily, lastRun) }, clock: null, Now)[Daily];
+
+        Assert.Equal(lastRun.AddDays(14), reading.NextRunUtc);
+    }
+
+    /// <summary>#13660: the server's clock only dates the next run, so its failed read keeps the rows and the reply says the run times are not known.</summary>
+    [Fact]
+    public async Task AnUnreadableClock_KeepsTheRows_AndTheReplySaysTheRunTimesAreNotKnown()
+    {
+        await SeedLogAsync(Daily, DateTime.UtcNow.AddMinutes(-1), "SUCCESS", 5000, 10);
+        await SeedEngineEditionAsync(3);
+        var runTimes = RunTimes((Daily, 1440, RunTimeAwayFromNow().Text, true));
+        var view = await StoreAsync("SELECT sql FROM duckdb_views() WHERE view_name = 'v_server_properties'");
+        await StoreAsync("CREATE OR REPLACE VIEW v_server_properties AS SELECT * REPLACE ('unreadable' AS utc_offset_minutes) FROM server_properties");
+        try
+        {
+            var (rows, root) = await CallAsync(runTimes, fullDetail: true);
+            Assert.Equal(JsonValueKind.Null, rows[Daily].GetProperty("run_at").ValueKind);
+            Assert.True(root.GetProperty("run_times_read_failed").GetBoolean());
+            Assert.False(root.TryGetProperty("never_ran_read_failed", out _));
+        }
+        finally
+        {
+            await StoreAsync(view!.Replace("CREATE VIEW", "CREATE OR REPLACE VIEW", StringComparison.Ordinal));
+        }
+
+        Assert.False((await CallAsync(runTimes, fullDetail: true)).Root.TryGetProperty("run_times_read_failed", out _));
+    }
+
+    private async Task<string?> StoreAsync(string sql)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        return (await cmd.ExecuteScalarAsync())?.ToString();
+    }
+
+    private async Task SeedEngineEditionAsync(int engineEdition)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        if (_seedConn is null)
+        {
+            _seedConn = _duckDb.CreateConnection();
+            await _seedConn.OpenAsync();
+        }
+
+        using var cmd = _seedConn.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO server_properties
+    (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition,
+     cpu_count, hyperthread_ratio, physical_memory_mb)
+VALUES ($1, $2, $3, $4, 'SQL Azure', '12.0', 'RTM', $5, 4, 1, 8192)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        cmd.Parameters.Add(new DuckDBParameter { Value = engineEdition });
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private async Task SeedLogAsync(string collector, DateTime collectionTimeUtc, string status, double durationMs, int? rowsCollected)

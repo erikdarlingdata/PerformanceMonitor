@@ -221,7 +221,7 @@ public sealed class TopRankingTwoPassTests
         Assert.DoesNotContain("LATERAL", sql, StringComparison.Ordinal);
         var lookup = sql.IndexOf("latest_text AS MATERIALIZED (", StringComparison.Ordinal);
         var lookupJoin = sql.IndexOf("LEFT JOIN latest_text AS t", StringComparison.Ordinal);
-        var waitfor = sql.IndexOf("NOT LIKE 'WAITFOR%'", StringComparison.Ordinal);
+        var waitfor = sql.IndexOf(", 7)) <> 'WAITFOR'", StringComparison.Ordinal);
         var finalLimit = sql.LastIndexOf("LIMIT $4", StringComparison.Ordinal);
         Assert.True(pass2 < lookup && lookup < lookupJoin && lookupJoin < waitfor && waitfor < finalLimit, "text lookup, WAITFOR trim and LIMIT $4 follow pass 2");
         Assert.Single(Regex.Matches(sql, @"LIMIT \$4\s*$", RegexOptions.Multiline));

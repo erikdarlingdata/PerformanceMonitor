@@ -29,8 +29,7 @@ namespace Darling.Tests;
 /// <para>The DB-touching path (watermark read, PI call construction, COPY write) is NOT covered by an
 /// automated test here — it needs a real Postgres and a fake AWS PI/RDS client together, and no ingestor in
 /// this family (<c>RdsDeadlockIngestor</c>, <c>RdsPlanIngestor</c>) has that today either. It was verified
-/// manually against a real local PostgreSQL 17 before this file was written: the V106 DDL accepts real rows,
-/// and <see cref="DarlingPgCpuUtilizationReaderTests"/> pins the resulting read SQL's shape.</para>
+/// manually against a real local PostgreSQL 17 before this file was written: the V106 DDL accepts real rows.</para>
 /// </summary>
 public class RdsCpuIngestorTests
 {

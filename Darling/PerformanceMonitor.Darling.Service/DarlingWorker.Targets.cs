@@ -426,7 +426,8 @@ public sealed partial class DarlingWorker
 
             _logger.LogInformation("[{Server}] Connected ({Facts}, server_id {ServerId}){Recovery}",
                 server.Config.DisplayName,
-                DarlingServerConnector.DescribeConnectedFacts(runtime.Target, runtime.EngineEdition, runtime.EditionName),
+                DarlingServerConnector.DescribeConnectedFacts(runtime.Target, runtime.EngineEdition, runtime.EditionName,
+                    AzureResourceSettings.IsHorizonDbHost(server.Config.Host)),
                 serverId,
                 recoveryNote);
 
@@ -499,7 +500,7 @@ public sealed partial class DarlingWorker
                remaining interval, an overdue / never-run one runs promptly under a small per-server jitter that
                de-clusters the fleet WITHOUT the old full-interval defer (#1553's anti-herd intent, capped). The
                steady-state advance in RunDueCollectorsAsync stays on the exact interval. */
-            var watermarks = await ReadCollectorWatermarksAsync(_postgres!, serverId, _logger, cancellationToken);
+            var watermarks = await ReadCollectorWatermarksAsync(_postgres!, serverId, _scheduleOverrides, _logger, cancellationToken);
 
             /* #4938: the server's own clock, read once here and held on the server's state, so a collector that has a run
                time is seeded on this server's wall clock and no tick ever queries for it. A failed read keeps the clock
@@ -931,7 +932,7 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// #8361: whether the server's role leaves <c>query_store_hints</c> nothing to read: every Query Store database in its newest
-    /// <c>query_store_health</c> capture is a readable secondary, or, with none, its newest <c>ag_replica_role</c> is Secondary. Never
+    /// <c>query_store_health</c> capture is a readable secondary, or, with none, its newest stored replica role is Secondary. Never
     /// when a <c>query_store_replica</c> is set. Same store facts as <see cref="DarlingQueryStoreReadableSecondary"/>.
     /// With the <c>query_store_health</c> collector disabled the capture is frozen (#8402): a PRIMARY or SECONDARY role overrules it,
     /// else the newest query_store run decides. #8541: the collector's newest run that stored no row keeps the gate closed for an hour
@@ -1195,7 +1196,7 @@ public sealed partial class DarlingWorker
                        nothing and logs a success with zero rows every slot, which get_collection_health reads as a run that needs
                        a look. The slot is served like the backoff's above (counted, the stamp moved on) and the run is skipped, so
                        no collection_log row is written. The answer comes from three facts in the store: the
-                       newest query_store_health capture, ag_replica_role when that capture has no database Query Store is read
+                       newest query_store_health capture, the stored replica role when that capture has no database Query Store is read
                        for, and the collector's own newest run, which is the only one left once the capture has aged out of
                        retention. It is asked again at every slot. A server that becomes a secondary stops at its next slot; one
                        stood down on its own run that stored no row runs again once that run is an hour old, so a promoted
@@ -1604,16 +1605,19 @@ WHERE r.query_text IS NOT NULL
 ORDER BY ((m.plan_id IS NULL AND r.query_plan_text IS NOT NULL) OR d.query_plan_xml IS NOT NULL OR d.query_plan_gz IS NOT NULL) DESC, r.collection_time DESC
 LIMIT 1";
 
-    /// <summary>The <c>query_snapshots</c> resolver: server_id + collection_time + session_id (+ database_name, matched like the
-    /// other two resolvers, a row with no database matching a request with none) to the request's text, plan (live preferred)
-    /// and isolation level. $1 server_id, $2 collection_time, $3 session_id, $4 database_name.</summary>
+    /// <summary>The <c>query_snapshots</c> resolver: server_id + collection_time + session_id + request_id (+ database_name, matched
+    /// like the other two resolvers, a row with no database matching a request with none) to the request's text, plan (live
+    /// preferred) and isolation level, and whether the matching rows hold more than one text (#13498). $1 server_id,
+    /// $2 collection_time, $3 session_id, $4 database_name, $5 request_id (NULL matches every request of the session).</summary>
     public const string ResolveStoredSnapshotForActualPlanSql = @"
-SELECT query_text, COALESCE(live_query_plan, query_plan), transaction_isolation_level, NULL::bytea AS query_plan_gz
+SELECT query_text, COALESCE(live_query_plan, query_plan), transaction_isolation_level, NULL::bytea AS query_plan_gz,
+       min(query_text) OVER () <> max(query_text) OVER () AS several_texts
 FROM query_snapshots
 WHERE server_id = $1
 AND   collection_time = $2
 AND   session_id = $3
 AND   database_name IS NOT DISTINCT FROM $4
+AND   ($5 IS NULL OR COALESCE(request_id, 0) = $5)
 AND   query_text IS NOT NULL
 ORDER BY collection_time DESC
 LIMIT 1";
@@ -1676,27 +1680,11 @@ LIMIT 1";
            collector's own capture) — the identifier-only contract: the payload named a stored row; the service
            supplies the text. The SQL + bound parameters are chosen by the identifier kind (query_stats /
            query_store_stats / query_snapshots). */
-        string? queryText = null;
-        string? estimatedPlanXml = null;
-        string? isolationLevel = null;
+        StoredActualPlanText? stored;
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.ActualPlanLookup, cancellationToken);
-            await using var command = new NpgsqlCommand(ResolveActualPlanSql(request.Source), connection);
-            command.CommandTimeout = ServiceCommandDeadlines.ActualPlanResolveSeconds;
-            BindActualPlanResolveParameters(command, serverId, request);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            if (await reader.ReadAsync(cancellationToken))
-            {
-                queryText = reader.IsDBNull(0) ? null : reader.GetString(0);
-                /* #2069: query_stats plans written since V54 ride as gzip bytes (column 3) with the
-                   text column NULL; the other two resolvers bind NULL::bytea there, so text-else-gz
-                   is the one rule for all three source kinds. */
-                estimatedPlanXml = PayloadDimensions.ResolveContent(
-                    reader.IsDBNull(1) ? null : reader.GetString(1),
-                    reader.IsDBNull(3) ? null : reader.GetFieldValue<byte[]>(3));
-                isolationLevel = reader.IsDBNull(2) ? null : reader.GetString(2);
-            }
+            stored = await ReadStoredActualPlanTextAsync(connection, serverId, request, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1704,7 +1692,14 @@ LIMIT 1";
                 JsonError($"could not resolve the stored query text for the actual-plan request: {ex.Message}"));
         }
 
-        if (string.IsNullOrWhiteSpace(queryText))
+        if (stored?.Refusal is not null)
+        {
+            _logger.LogInformation("[{Server}] execute_actual_plan: the request matches more than one stored statement; nothing was run", displayName);
+            return new CommandOutcome(false, "request refused", JsonError(stored.Refusal));
+        }
+
+        var queryText = stored?.QueryText;
+        if (stored is null || string.IsNullOrWhiteSpace(queryText))
         {
             return new CommandOutcome(false, "no stored query",
                 JsonError($"no stored query text was found for this {DescribeActualPlanIdentifier(request)} on '{displayName}'. The actual plan is captured by re-executing the stored query text, which is not available"));
@@ -1726,8 +1721,8 @@ LIMIT 1";
                 connectionString,
                 request.DatabaseName ?? "",
                 queryText,
-                estimatedPlanXml,
-                isolationLevel: isolationLevel,
+                stored.EstimatedPlanXml,
+                isolationLevel: stored.IsolationLevel,
                 isAzureSqlDb: isAzureSqlDb,
                 timeoutSeconds: ActualPlanCaptureTimeoutSeconds,
                 cancellationToken,
@@ -1770,6 +1765,37 @@ LIMIT 1";
         }
     }
 
+    /// <summary>The stored row an actual-plan request resolves to. <see cref="Refusal"/> is set when the request does not
+    /// single out one stored statement, and nothing may run then.</summary>
+    internal sealed record StoredActualPlanText(string? QueryText, string? EstimatedPlanXml, string? IsolationLevel, string? Refusal);
+
+    /// <summary>Reads the stored text, estimated plan and isolation level the request names, or null when no row matches.</summary>
+    internal static async Task<StoredActualPlanText?> ReadStoredActualPlanTextAsync(
+        NpgsqlConnection connection, int serverId, ActualPlanRequest request, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(ResolveActualPlanSql(request.Source), connection);
+        command.CommandTimeout = ServiceCommandDeadlines.ActualPlanResolveSeconds;
+        BindActualPlanResolveParameters(command, serverId, request);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        /* #2069: query_stats plans written since V54 ride as gzip bytes (column 3) with the text column NULL; the
+           other two resolvers bind NULL::bytea there, so text-else-gz is the one rule for all three source kinds. */
+        return new StoredActualPlanText(
+            reader.IsDBNull(0) ? null : reader.GetString(0),
+            PayloadDimensions.ResolveContent(
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(3) ? null : reader.GetFieldValue<byte[]>(3)),
+            reader.IsDBNull(2) ? null : reader.GetString(2),
+            request.Source == ActualPlanSource.QuerySnapshot && reader.GetBoolean(4)
+                ? "This session ran more than one statement in that snapshot, and the request does not say which one you confirmed. "
+                    + "Nothing was run. Update the viewer to the same version as the service and try again."
+                : null);
+    }
+
     /// <summary>Picks the store-resolution SQL for the actual-plan request's identifier kind.</summary>
     private static string ResolveActualPlanSql(ActualPlanSource source) => source switch
     {
@@ -1782,8 +1808,8 @@ LIMIT 1";
     /// <summary>
     /// #5639: the checks a <c>query_stats</c> actual-plan request must pass before the store is read. Returns the refusal
     /// message, or null. The request needs the digest of the text the operator confirmed (older viewers without it are refused)
-    /// and a hash naming one query (an empty or all-zero hash would let the lookup pick any statement). Query Store and snapshot
-    /// requests name one stored row and are not checked.
+    /// and a hash naming one query (an empty or all-zero hash would let the lookup pick any statement). A Query Store request names one
+    /// statement. A snapshot request is checked against the rows it matches (<see cref="ReadStoredActualPlanTextAsync"/>).
     /// </summary>
     internal static string? RefuseActualPlanRequest(ActualPlanRequest request)
     {
@@ -1809,11 +1835,13 @@ LIMIT 1";
 
     /// <summary>
     /// #5639: compares the confirmed text's digest with the digest of the resolved text. Returns the refusal on a mismatch, or
-    /// null when they match or the request is not a <c>query_stats</c> one.
+    /// null when they match. A Query Store request carries no digest and is not compared. A snapshot request without one comes from
+    /// an older viewer, and the store read refuses it when it matches more than one statement (#13498).
     /// </summary>
     internal static string? RefuseChangedActualPlanText(ActualPlanRequest request, string resolvedQueryText)
     {
-        if (request.Source != ActualPlanSource.QueryStats)
+        if (request.Source == ActualPlanSource.QueryStore
+            || (request.Source == ActualPlanSource.QuerySnapshot && request.ConfirmedSha256 is null))
         {
             return null;
         }
@@ -1824,7 +1852,7 @@ LIMIT 1";
     }
 
     /// <summary>Binds the store-resolution parameters ($1 server_id, then the identifier's $2/$3) for the request's
-    /// identifier kind (a snapshot also binds $4, the database name). The snapshot's collection_time binds as a
+    /// identifier kind (a snapshot also binds $4, the database name, and $5, the request id). The snapshot's collection_time binds as a
     /// naive-UTC timestamp (Unspecified), matching how the collector stores it.</summary>
     internal static void BindActualPlanResolveParameters(NpgsqlCommand command, int serverId, ActualPlanRequest request)
     {
@@ -1851,6 +1879,11 @@ LIMIT 1";
                     NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text,
                     Value = request.DatabaseName is null ? DBNull.Value : request.DatabaseName,
                 });
+                command.Parameters.Add(new NpgsqlParameter
+                {
+                    NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer,
+                    Value = request.SnapshotRequestId is int requestId ? requestId : DBNull.Value,
+                });
                 break;
             default:
                 throw new InvalidOperationException($"no store resolver for actual-plan source {request.Source}");
@@ -1870,6 +1903,10 @@ LIMIT 1";
 
     /// <summary>Test hook: the collector names the worker can dispatch (pinned against the catalog).</summary>
     internal static IReadOnlyCollection<string> DispatchedCollectorNames => s_dispatch.Keys.ToArray();
+
+    /// <summary>One collector's dispatch entry, so a test can check which route a target takes.</summary>
+    internal static Task<CollectorRunResult> DispatchForTests(string collectorName, DarlingCollectorRunner runner, ServerRuntime server, CancellationToken cancellationToken)
+        => s_dispatch[collectorName](runner, server, cancellationToken);
 
     /// <summary>
     /// Collector-name dispatch, the Darling twin of Lite's RunCollectorAsync switch, with Lite's forwarder tolerances: the XE
@@ -1905,6 +1942,9 @@ LIMIT 1";
         ["perfmon_stats"] = (r, s, ct) => r.RunAsync(PerfmonStatsCollector.Instance, s, ct),
         ["dmv_blocking_snapshot"] = (r, s, ct) => r.RunAsync(DmvBlockingSnapshotCollector.Instance, s, ct),
         ["database_size_stats"] = (r, s, ct) => r.RunAsync(DatabaseSizeStatsCollector.Instance, s, ct),
+        ["fixed_drive_stats"] = (r, s, ct) => r.RunAsync(FixedDriveStatsCollector.Instance, s, ct),
+        ["agent_permission_snapshots"] = (r, s, ct) => r.RunAsync(AgentPermissionSnapshotsCollector.Instance, s, ct),
+        ["agent_activity"] = (r, s, ct) => r.RunAsync(AgentActivityCollector.Instance, s, ct),
         ["index_object_stats"] = (r, s, ct) => r.RunAsync(IndexObjectStatsCollector.Instance, s, ct),
         ["query_stats"] = (r, s, ct) => r.RunAsync(QueryStatsCollector.Instance, s, ct),
         ["query_snapshots"] = (r, s, ct) => r.RunAsync(QuerySnapshotsCollector.Instance, s, ct),
@@ -1929,6 +1969,8 @@ LIMIT 1";
         ["object_dependencies"] = (r, s, ct) => r.RunAsync(ObjectDependenciesCollector.Instance, s, ct),
         /* #7643: the schema pass has its own run (events, probe, per-database catalog reads, versioned store), not the one-query path. */
         ["schema_objects"] = (r, s, ct) => DarlingSchemaCapture.RunAsync(r, s, ct),
+        ["pg_schema_changes"] = (r, s, ct) => DarlingPgSchemaCapture.RunAsync(r, s, ct),
+        ["pg_security_checks"] = (r, s, ct) => r.RunAsync(PgSecurityChecksCollector.Instance, s, ct),
         /* #8798: the column selectivity run has its own body, not the one-query path. */
         ["column_stats"] = (r, s, ct) => DarlingColumnStatsCapture.RunAsync(r, s, ct),
         ["agent_alerts"] = (r, s, ct) => r.RunAsync(AgentAlertsCollector.Instance, s, ct),
@@ -1952,6 +1994,10 @@ LIMIT 1";
         ["pg_deadlocks"] = (r, s, ct) =>
             s.Target.IsAurora || s.Target.IsAwsRds
                 ? r.IngestRdsDeadlocksAsync(s, ct)
+                : s.Target.IsGooglePostgres
+                ? r.IngestGoogleDeadlocksAsync(s, ct)
+                : s.Target.IsAzurePostgres
+                ? r.IngestAzureDeadlocksAsync(s, ct)
                 : r.RunAsync(PgDeadlocksCollector.Instance, s, ct),
         /* TWO TRANSPORTS, one table, the third time (#3601): the classified log-event pipeline reads the
            same server log by the same two roads as its two siblings above and below, and the classifier
@@ -1959,6 +2005,10 @@ LIMIT 1";
         ["pg_log_events"] = (r, s, ct) =>
             s.Target.IsAurora || s.Target.IsAwsRds
                 ? r.IngestRdsLogEventsAsync(s, ct)
+                : s.Target.IsGooglePostgres
+                ? r.IngestGoogleLogEventsAsync(s, ct)
+                : s.Target.IsAzurePostgres
+                ? r.IngestAzureLogEventsAsync(s, ct)
                 : r.RunAsync(PgLogEventsCollector.Instance, s, ct),
         ["pg_xmin_horizon"] = (r, s, ct) => r.RunAsync(PgXminHorizonCollector.Instance, s, ct),
         ["pg_replication_slots"] = (r, s, ct) => r.RunAsync(PgReplicationSlotsCollector.Instance, s, ct),
@@ -1987,6 +2037,10 @@ LIMIT 1";
                 s,
                 () => s.Target.IsAurora || s.Target.IsAwsRds
                     ? r.IngestRdsPlansAsync(s, ct)
+                    : s.Target.IsGooglePostgres
+                    ? r.IngestGooglePlansAsync(s, ct)
+                    : s.Target.IsAzurePostgres
+                    ? r.IngestAzurePlansAsync(s, ct)
                     : r.RunAsync(PgPlanCaptureCollector.Instance, s, ct),
                 ct),
         ["pg_column_stats"] = (r, s, ct) => r.RunAsync(PgColumnStatsCollector.Instance, s, ct),
@@ -2025,6 +2079,15 @@ LIMIT 1";
            the same RdsControlPlaneUnavailableException arm as a refused DescribeEvents, stored under this collector's own name. */
         ["pg_instance_metrics"] = (r, s, ct) => r.IngestPgInstanceMetricsAsync(s, ct),
         ["pg_instance_cluster"] = (r, s, ct) => r.IngestPgInstanceClusterAsync(s, ct),
+        /* #13241, #13242, #13243: a SQL Server on Google Cloud SQL, Amazon RDS or Azure SQL, through the same readers into its own tables. */
+        ["instance_cloud_metrics"] = (r, s, ct) => r.IngestInstanceCloudMetricsAsync(s, ct),
+        ["instance_cloud_events"] = (r, s, ct) => r.IngestInstanceCloudEventsAsync(s, ct),
+        ["instance_cloud_state"] = (r, s, ct) => r.IngestInstanceCloudStateAsync(s, ct),
+        ["pg_patroni_cluster"] = (r, s, ct) => r.IngestPgPatroniClusterAsync(s, ct),
+        ["pg_patroni_history"] = (r, s, ct) => r.IngestPgPatroniHistoryAsync(s, ct),
+        ["pg_pgbouncer_pools"] = (r, s, ct) => r.IngestPgPgBouncerPoolsAsync(s, ct),
+        ["pg_pgbouncer_stats"] = (r, s, ct) => r.IngestPgPgBouncerStatsAsync(s, ct),
+        ["pg_pgbouncer_clients"] = (r, s, ct) => r.IngestPgPgBouncerClientsAsync(s, ct),
     };
 
     private DispatchEntry CaptureReadThatStartsAStoppedSession(

@@ -71,11 +71,11 @@ public sealed class DarlingMcpObjectStatsToolsSurfaceAndSqlTests
 
     [Theory]
     [InlineData("get_database_sizes")]
-    public void ParamContract_ServerNameThenDatabaseName_Optional(string toolName)
+    public void ParamContract_ServerNameThenDatabaseNameThenAsOf_Optional(string toolName)
     {
-        /* #5244 PR5: database_name is appended LAST (the Lite twin's order), and optional. */
+        /* Lite's twin has the same order. */
         var p = McpParams(toolName);
-        Assert.Equal(new[] { "server_name", "database_name" }, p.Select(x => x.Name).ToArray());
+        Assert.Equal(new[] { "server_name", "database_name", "as_of" }, p.Select(x => x.Name).ToArray());
         Assert.All(p, x => Assert.True(x.Optional));
     }
 

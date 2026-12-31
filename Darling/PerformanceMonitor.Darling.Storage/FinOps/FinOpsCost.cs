@@ -6,6 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
+
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
 /// <summary>
@@ -18,7 +20,19 @@ public static class FinOpsCost
     internal const decimal HoursPerMonth = 730.0m;
 
     /// <summary>The monthly budget scaled to a window of <paramref name="hoursBack"/> hours.</summary>
-    public static decimal WindowBudget(decimal monthly, int hoursBack) => monthly * (hoursBack / HoursPerMonth);
+    public static decimal WindowBudget(decimal monthly, decimal hoursBack) => monthly * (hoursBack / HoursPerMonth);
+
+    /// <summary>Where the expensive queries' budget starts (#13509): the picked start, cut to what still has query text, or the first
+    /// collection when that is later. A gap after it stays inside the budget.</summary>
+    public static DateTime QueryBudgetStart(int hoursBack, DateTime nowUtc, DateTime? firstCollectionUtc)
+    {
+        var (start, _) = RetentionTierRouter.ClampToTextHorizon(nowUtc, nowUtc.AddHours(-hoursBack));
+        return firstCollectionUtc is DateTime first && first > start ? first : start;
+    }
+
+    /// <summary>The hours from <see cref="QueryBudgetStart"/> to now, never below 0.</summary>
+    public static decimal QueryBudgetHours(int hoursBack, DateTime nowUtc, DateTime? firstCollectionUtc) =>
+        Math.Max(0m, (decimal)(nowUtc - QueryBudgetStart(hoursBack, nowUtc, firstCollectionUtc)).TotalHours);
 
     /// <summary><paramref name="part"/> as a fraction of <paramref name="total"/>, times the window budget. <paramref name="total"/> must be greater than 0; callers check it first, so the division never throws.</summary>
     public static decimal Share(decimal part, decimal total, decimal budget) => (part / total) * budget;

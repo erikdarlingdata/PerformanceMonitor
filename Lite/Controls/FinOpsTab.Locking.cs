@@ -30,12 +30,26 @@ public partial class FinOpsTab : UserControl
 
     private bool _suppressLockingDbChange;
 
-    /// <summary>Entry point (refresh / server change): reset to the grid, repopulate the DB selector, load.</summary>
+    /* #13891: the database list's newest read has not ended, was stopped or failed. */
+    private bool _lockingDbListDue;
+
+    /// <summary>Entry point (refresh / server change): reset to the grid, repopulate the DB selector, load. A load that runs again after a return
+    /// (#13891) keeps the detail opened since.</summary>
+    private Task LoadShownLockingAsync()
+    {
+        ShowLockingView(LockingLevel.Parent);
+        return LoadShownAsync(nameof(LoadIndexLockingAsync), LoadIndexLockingAsync);
+    }
+
     private async Task LoadIndexLockingAsync(int serverId)
     {
         if (_dataService == null) return;
-        ShowLockingView(LockingLevel.Parent);
+        /* The list is read before the grid. An older grid read that ends meanwhile would bind rows of another filter as this one's. */
+        _loads.Claim(nameof(LoadIndexLockingGridAsync));
+        BeginLockingRead(serverId, SelectedLockingDb());
         await PopulateLockingDbSelectorAsync(serverId);
+        /* #13689: a grid read for a server that was left meanwhile would supersede the picked server's read. */
+        if (ReadScope.IsCancelled || GetSelectedServerId() != serverId) return;
         await LoadIndexLockingGridAsync(serverId);
     }
 
@@ -44,26 +58,40 @@ public partial class FinOpsTab : UserControl
         if (_dataService == null) return;
 
         var gen = _loads.Claim(nameof(PopulateLockingDbSelectorAsync));
+        _lockingDbListDue = true;
 
         try
         {
             /* #5312: the box lists only databases inside the saved database filter. */
             var lockingFilter = SelectedDatabaseFilter();
+            ReadParts[LockingDbSelector].Reading(DatabaseFilterSelection.Key(lockingFilter));
             var dbs = await Task.Run(() => _dataService.GetIndexLockingDatabasesAsync(serverId, lockingFilter));
             if (_loads.Superseded(nameof(PopulateLockingDbSelectorAsync), gen)) return;
-            var items = new List<string> { "All databases" };
-            items.AddRange(dbs);
-
-            _suppressLockingDbChange = true;
-            LockingDbSelector.ItemsSource = items;
-            LockingDbSelector.SelectedIndex = 0;
-            _suppressLockingDbChange = false;
+            _lockingDbListDue = false;
+            BindLockingDbSelector(dbs);
+            MarkShown(LockingDbSelector, serverId, gen);
+        }
+        catch (Exception) when (ReadScope.IsCancelled)
+        {
+            /* Stopped, as in LoadUtilizationAsync. */
         }
         catch (Exception ex)
         {
             _suppressLockingDbChange = false;
             AppLogger.Error("FinOps", $"Failed to load locking databases: {ex.Message}", ex);
+            ShowFailedRead(nameof(PopulateLockingDbSelectorAsync), gen, serverId, LockingDbSelector);
         }
+    }
+
+    /// <summary>Fills the selector. Keeps the picked database over a refresh, when the new list still has it (#13689).</summary>
+    private void BindLockingDbSelector(List<string> databases)
+    {
+        var picked = SelectedLockingDb();
+        var items = new List<string> { "All databases" }.Concat(databases).ToList();
+        _suppressLockingDbChange = true;
+        LockingDbSelector.ItemsSource = items;
+        LockingDbSelector.SelectedIndex = picked is null ? 0 : Math.Max(0, items.IndexOf(picked));
+        _suppressLockingDbChange = false;
     }
 
     private string? SelectedLockingDb()
@@ -79,16 +107,18 @@ public partial class FinOpsTab : UserControl
         {
             var db = SelectedLockingDb();
             /* #5312: the saved database filter and the box both apply. */
-            var lockingFilter = SelectedDatabaseFilter();
-            var data = await Task.Run(() => _dataService.GetIndexLockingAsync(serverId, 200, db, lockingFilter));
+            var lockingFilter = BeginLockingRead(serverId, db);
+            var data = await Task.Run(() => _dataService.GetIndexLockingAsync(serverId, IndexLockingListText.Top, db, lockingFilter));
             if (_loads.Superseded(nameof(LoadIndexLockingGridAsync), gen)) return;
             ApplyLockingHeat(data);
             _indexLockingFilterMgr!.UpdateData(data);
             /* The grid's columns are wider than its page, so while it holds no rows a horizontal scroll bar would scroll a header
                row over nothing: the bar shows only while there are rows to scroll. */
             IndexLockingDataGrid.HorizontalScrollBarVisibility = data.Count > 0 ? System.Windows.Controls.ScrollBarVisibility.Auto : System.Windows.Controls.ScrollBarVisibility.Hidden;
+            NoIndexLockingMessage.Text = IndexLockingListText.Empty(db, lockingFilter);
             NoIndexLockingMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            IndexLockingCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "index", "indexes") : "";
+            IndexLockingCountIndicator.Text = IndexLockingListText.Count(data.Count);
+            MarkShown(IndexLockingDataGrid, serverId, gen);
 
             /* Writers on an optimized-locking database wait on transaction-ID locks the grid's counters do not count. */
             string? optimizedLockingNote = null;
@@ -96,7 +126,7 @@ public partial class FinOpsTab : UserControl
             {
                 optimizedLockingNote = await Task.Run(() => _dataService.GetOptimizedLockingNoteAsync(serverId, db, lockingFilter));
             }
-            catch (Exception noteEx)
+            catch (Exception noteEx) when (!ReadScope.IsCancelled)
             {
                 /* A failed flag read leaves the note collapsed; the grid above has loaded. */
                 AppLogger.Error("FinOps", $"Failed to load optimized locking note: {noteEx.Message}", noteEx);
@@ -107,10 +137,16 @@ public partial class FinOpsTab : UserControl
             LockingSeparatelyMonitoredNoteText.Visibility = separatelyMonitoredNote is null ? Visibility.Collapsed : Visibility.Visible;
             OptimizedLockingNoteText.Text = optimizedLockingNote ?? "";
             OptimizedLockingNoteText.Visibility = optimizedLockingNote is null ? Visibility.Collapsed : Visibility.Visible;
+            MarkShown(OptimizedLockingNoteText, serverId, gen);
+        }
+        catch (Exception) when (ReadScope.IsCancelled)
+        {
+            /* Stopped, as in LoadUtilizationAsync. */
         }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load index locking: {ex.Message}", ex);
+            ShowFailedRead(nameof(LoadIndexLockingGridAsync), gen, serverId, IndexLockingDataGrid, OptimizedLockingNoteText);
         }
     }
 
@@ -133,10 +169,11 @@ public partial class FinOpsTab : UserControl
     private async void LockingDbSelector_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressLockingDbChange || !IsLoaded || _dataService == null) return;
-        var serverId = GetSelectedServerId();
-        if (serverId == 0) return;
+        if (GetSelectedServerId() == 0) return;
         ShowLockingView(LockingLevel.Parent);
-        await LoadIndexLockingGridAsync(serverId);
+        /* The same key as the whole panel: a pick takes the place of a load that still reads the grid for the pick before, and of the list read when
+           that has not ended. */
+        await LoadShownAsync(nameof(LoadIndexLockingAsync), _lockingDbListDue ? LoadIndexLockingAsync : LoadIndexLockingGridAsync);
     }
 
     private void IndexLockingGrid_DoubleClick(object sender, MouseButtonEventArgs e)
@@ -182,8 +219,8 @@ public partial class FinOpsTab : UserControl
         AddLockingDetailRow(LockingDetailCounters, "Lock Escalations", row.IndexLockPromotionCount.ToString("N0"));
         AddLockingDetailRow(LockingDetailCounters, "Page Latch Wait Count", row.PageLatchWaitCount.ToString("N0"));
         AddLockingDetailRow(LockingDetailCounters, "Page Latch Wait (ms)", row.PageLatchWaitInMs.ToString("N0"));
-        AddLockingDetailRow(LockingDetailCounters, "Page IO Latch Wait Count", row.PageIoLatchWaitCount.ToString("N0"));
-        AddLockingDetailRow(LockingDetailCounters, "Page IO Latch Wait (ms)", row.PageIoLatchWaitInMs.ToString("N0"));
+        AddLockingDetailRow(LockingDetailCounters, "Page I/O Latch Wait Count", row.PageIoLatchWaitCount.ToString("N0"));
+        AddLockingDetailRow(LockingDetailCounters, "Page I/O Latch Wait (ms)", row.PageIoLatchWaitInMs.ToString("N0"));
 
         ShowLockingView(LockingLevel.Detail);
     }

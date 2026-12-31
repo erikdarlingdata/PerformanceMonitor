@@ -13,6 +13,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using Xunit;
@@ -52,6 +53,39 @@ public sealed class ViewerOfflineCardThemeFillTests
         /* Two days back for the dark card, so its Last Collect carries a date. */
         LastCollectionTime = online ? DateTime.UtcNow.AddMinutes(-1) : DateTime.UtcNow.AddDays(-2),
     };
+
+    /// <summary>#13725: the band words of the "Needs attention" list read on every fill of the page in each theme, as a card's do.</summary>
+    [Theory]
+    [InlineData("Dark")]
+    [InlineData("Light")]
+    [InlineData("CoolBreeze")]
+    public void ANeedsAttentionRowsBand_ReadsOnThePage(string theme) => StaTestThread.Run(() =>
+    {
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        var before = app.Resources.MergedDictionaries.ToList();
+        var previous = ThemeManager.CurrentTheme;
+        ThemeManager.ThemeUriProvider = name => ThemeUri(name);
+        try
+        {
+            ThemeManager.Apply(theme);
+            var page = ColorOf((Brush)app.FindResource("BackgroundDarkBrush"));
+            foreach (var row in new FleetRankedServer[] { new() { Band = FleetHealthBand.Critical }, new() { Band = FleetHealthBand.Warning }, new() { Band = FleetHealthBand.Offline }, new() { HasAdvisoryTile = true } })
+            {
+                Assert.True(WcagContrast.Ratio(row.BandBrush.Color, page) >= WcagContrast.TextMinimum, $"{theme}: '{row.BandLabel}' is {Hex(row.BandBrush.Color)} on {Hex(page)}");
+            }
+        }
+        finally
+        {
+            ThemeManager.Apply(previous);
+            app.Resources.MergedDictionaries.Clear();
+            foreach (var dictionary in before)
+            {
+                app.Resources.MergedDictionaries.Add(dictionary);
+            }
+
+            ThemeManager.ThemeUriProvider = ThemeManager.ThemeUri;
+        }
+    });
 
     /// <summary>What one rendered card shows: the fill sampled beside three rows, and the ink of the two texts.</summary>
     private sealed record Sample(Color FillAtStatus, Color FillAtLastCollect, Color FillAtMemory, Color StatusInk, Color LastCollectInk, string StatusText, string LastCollectText);
@@ -138,7 +172,7 @@ public sealed class ViewerOfflineCardThemeFillTests
     private static Sample SampleCard(FrameworkElement host, RenderTargetBitmap pixels, FrameworkElement card, ServerSummaryItem item)
     {
         var border = Descendants<Border>(card).First(b => b.Width == CardWidth);
-        var status = Descendants<TextBlock>(card).First(t => t.Text == item.StatusDisplay);
+        var status = Descendants<TextBlock>(card).First(t => t.Text == item.StatusLine);
         var lastCollectLabel = Descendants<TextBlock>(card).First(t => t.Text == "Last Collect:");
         var lastCollect = Descendants<TextBlock>(card).First(t => t.Parent == lastCollectLabel.Parent && Grid.GetRow(t) == Grid.GetRow(lastCollectLabel) && Grid.GetColumn(t) == 2);
         var memory = Descendants<TextBlock>(card).First(t => t.Text == "Memory:");
@@ -163,7 +197,8 @@ public sealed class ViewerOfflineCardThemeFillTests
     {
         var (offline, healthy, background) = Rendered(theme);
 
-        Assert.Equal("Offline", offline.StatusText);
+        /* The word, then how many of the metrics have a reading, as the web card says it. */
+        Assert.Matches(@"^Offline(, \d of \d measured)?$", offline.StatusText);
         /* The stamp, and in Server Time its clock's offset in brackets after it. */
         Assert.Matches(@"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}( \(UTC\u2060[+-]\d{2}:\d{2}\))?$", offline.LastCollectText);
 

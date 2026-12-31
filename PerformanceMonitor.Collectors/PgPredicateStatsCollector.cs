@@ -20,7 +20,7 @@ namespace PerformanceMonitor.Collectors;
 /// row. <c>worst_estimate_error_ratio</c> says the planner misreads the column, while selectivity says an index might help.</para>
 /// <para>Per database: rows are cluster-wide but <c>lrelid</c> and <c>lattnum</c> are OIDs local to their database, so an unscoped join
 /// drops rows or names a wrong column (#2544, #2599). Databases without the extension raise <c>42883</c> and degrade to
-/// a named non-fatal skip.</para>
+/// a named non-fatal skip. So does an extension whose library is not loaded, where the function returns no rows (#13230).</para>
 /// </summary>
 public sealed class PgPredicateStatsCollector : PostgresCollectorDefinitionBase<PgPredicateStatsCollector.Row>
 {
@@ -32,7 +32,7 @@ public sealed class PgPredicateStatsCollector : PostgresCollectorDefinitionBase<
 
     /// <param name="SampleCount">A sample of the occurrences. Read <paramref name="SampleRate"/> before dividing.</param>
     /// <param name="RowsFiltered">Rows discarded. High against <paramref name="RowsEvaluated"/> with no index suggests one.</param>
-    /// <param name="WorstEstimateErrorRatio">The planner's worst row-estimate miss.</param>
+    /// <param name="WorstEstimateErrorRatio">The planner's worst row-estimate miss. Null when the extension gives none.</param>
     /// <param name="SampleRate">Fraction of executions recorded, by default <c>1/max_connections</c>.</param>
     public readonly record struct Row(
         string? DatabaseName,
@@ -44,7 +44,7 @@ public sealed class PgPredicateStatsCollector : PostgresCollectorDefinitionBase<
         long SampleCount,
         long RowsEvaluated,
         long RowsFiltered,
-        double WorstEstimateErrorRatio,
+        double? WorstEstimateErrorRatio,
         double SampleRate);
 
     /* public.pg_qualstats(), not pg_catalog - an extension function lives in the schema the extension was
@@ -66,7 +66,7 @@ SELECT
     sum(q.occurences)::bigint                                 AS sample_count,
     sum(q.execution_count)::bigint                            AS rows_evaluated,
     sum(q.nbfiltered)::bigint                                 AS rows_filtered,
-    max(q.mean_err_estimate_ratio)::double precision          AS worst_estimate_error_ratio,
+    max(q.max_err_estimate_ratio)::double precision           AS worst_estimate_error_ratio,
     coalesce(
         nullif(current_setting('pg_qualstats.sample_rate', true), '')::double precision,
         1.0)                                                  AS sample_rate
@@ -82,6 +82,7 @@ JOIN pg_catalog.pg_operator AS o
   ON o.oid = q.opno
 WHERE q.dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
 AND   n.nspname NOT IN ('pg_catalog', 'information_schema')
+" + PgExtensionMembers.TableCIsNotOwned + @"
 GROUP BY n.nspname, c.relname, a.attname, o.oprname, q.queryid
 ORDER BY sum(q.nbfiltered) DESC, sum(q.execution_count) DESC
 LIMIT 500";
@@ -105,7 +106,7 @@ LIMIT 500";
     /// </summary>
     public override IReadOnlyList<PgExtensionDependency> RequiredPgExtensions { get; } = new[]
     {
-        new PgExtensionDependency("pg_qualstats", PgExtensionInstallKind.SharedPreloadLibraries),
+        new PgExtensionDependency("pg_qualstats", PgExtensionInstallKind.SharedPreloadLibraries) { LoadedSetting = "pg_qualstats.enabled" },
     };
 
     /* #6143: the function named by the schema pg_qualstats was created in, in this database (the host reads it per
@@ -151,7 +152,7 @@ LIMIT 500";
                 SampleCount: reader.IsDBNull(6) ? 0 : reader.GetInt64(6),
                 RowsEvaluated: reader.IsDBNull(7) ? 0 : reader.GetInt64(7),
                 RowsFiltered: reader.IsDBNull(8) ? 0 : reader.GetInt64(8),
-                WorstEstimateErrorRatio: reader.IsDBNull(9) ? 0 : reader.GetDouble(9),
+                WorstEstimateErrorRatio: reader.IsDBNull(9) ? null : reader.GetDouble(9),
                 /* Defaulted to 1.0, not 0: a zero rate would make any reader scaling by it divide by zero
                    or multiply the workload to nothing. 1.0 says "assume complete", which is the safe
                    direction to be wrong in - it under-claims rather than inventing volume. */

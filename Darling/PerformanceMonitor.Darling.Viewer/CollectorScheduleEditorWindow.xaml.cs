@@ -16,6 +16,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Ui;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -51,12 +52,19 @@ public partial class CollectorScheduleEditorWindow : Window
     private string _shownCells = "";       // the cells as last shown or saved, to tell whether there are unsaved edits (#12969)
     private int _scopeIndex = -1;          // the scope box's item the grid shows
     private bool _saving;
+
+    /// <summary>True until the opening read ended. The editor is off so long, because a scope shown before it has no stored rows (#13606).</summary>
+    private bool _opening;
+
+    /* How many times the stored rows are being replaced or read again after a write. What is typed then would be lost. */
+    private int _rereads;
+    private bool _editable = true;   // false on "Use default schedule"
     private bool _confirming;
     private bool _closeAsked;
     private bool _allowClose;
 
     /* What the Run at line needs to know about the scope's server (#4938): its clock from the newest
-       server_properties row (null until it has one, which reads the time as UTC) and whether it is an Azure SQL
+       clock row (null until it has one, which reads the time as UTC) and whether it is an Azure SQL
        Database, which always reports UTC. Both are read once per scope and stay null/false on the fleet scope. */
     private ServerClock? _scopeClock;
     private bool _scopeIsAzureSqlDatabase;
@@ -74,7 +82,7 @@ public partial class CollectorScheduleEditorWindow : Window
     public bool Saved { get; private set; }
 
     /* #11044: the Save's re-read is cancelled when the window closes, and a Save whose window closed during it writes nothing. */
-    private readonly CancellationTokenSource _closing = new();
+    private readonly BackgroundCancelSource _closing = new();
     private bool _closed;
 
     /// <summary>The Save's re-read of the schedule rows (#11044), the store's read unless a test sets it.</summary>
@@ -154,25 +162,50 @@ public partial class CollectorScheduleEditorWindow : Window
         var deltaNames = CollectorSchedulePresets.BuildDefaultSchedule()
             .Where(s => CollectorDeltaCalculator.IsDeltaFamily(s.Name))
             .Select(s => s.Name);
-        FooterHintText.Text +=
-            $" Delta collectors ({string.Join(", ", deltaNames)}) accept at most {CollectorDeltaCalculator.MaxDeltaFrequencyMinutes} minutes: " +
-            $"past the {CollectorDeltaCalculator.DefaultMaxGapSeconds / 60}-minute delta gap policy every reading would be discarded as stale and recorded as zero.";
+        FooterHintText.ToolTip +=
+            $" Delta collectors ({string.Join(", ", deltaNames)}) accept at most {CollectorDeltaCalculator.MaxDeltaFrequencyMinutes} minutes. " +
+            $"Past {CollectorDeltaCalculator.DefaultMaxGapSeconds / 60} minutes every reading is discarded as stale and recorded as zero.";
 
         /* #11043: the collectors whose raw rows the anomaly baselines read keep at least the baseline window, so the hint names them. */
         var baselineNames = CollectorSchedulePresets.BuildDefaultSchedule()
             .Where(s => CollectorScheduleBounds.RetentionFloorDays(s.Name) > 1)
             .Select(s => s.Name);
-        FooterHintText.Text +=
-            $" Keep (days) is at least {BaselineMath.BaselineWindowDays} for {string.Join(", ", baselineNames)}: the anomaly baselines read {BaselineMath.BaselineWindowDays} days of their rows, so a lower value is refused.";
-
-        await ReloadSchedulesAsync();
-        await ReloadRunTimesAsync();
+        FooterHintText.ToolTip +=
+            $" Keep (days) is at least {BaselineMath.BaselineWindowDays} for {string.Join(", ", baselineNames)}, which the anomaly baselines read.";
 
         /* Default to the fleet scope (index 0). */
-        _suppressScopeReload = true;
-        ScopeCombo.SelectedIndex = 0;
-        _suppressScopeReload = false;
-        LoadScopeSchedule();
+        SelectScope(0);
+
+        _opening = true;
+        SetControls();
+        try
+        {
+            /* #13606: a reload that began later shows its own answer, and typed edits may already stand on it. */
+            if (await ReloadStoredAsync())
+            {
+                LoadScopeSchedule();
+            }
+        }
+        finally
+        {
+            _opening = false;
+            SetControls();
+        }
+    }
+
+    private int _storedLoad;
+
+    /// <summary>Reads the stored schedules and run times. False when a later reload has taken over, whose answer then stands (#13606).</summary>
+    private async Task<bool> ReloadStoredAsync()
+    {
+        var load = ++_storedLoad;
+        await ReloadSchedulesAsync(load);
+        if (load == _storedLoad)
+        {
+            await ReloadRunTimesAsync(load);
+        }
+
+        return load == _storedLoad;
     }
 
     /// <summary>
@@ -181,15 +214,26 @@ public partial class CollectorScheduleEditorWindow : Window
     /// (<see cref="CollectorScheduleOverlay.BuildSavePlan"/>), because a Save of rows the window never read would replace
     /// them with the defaults it shows (#4938).
     /// </summary>
-    private async Task ReloadSchedulesAsync()
+    private async Task ReloadSchedulesAsync(int load)
     {
         try
         {
-            _allOverrides = await ReadSchedules();
+            var rows = await ReadSchedules();
+            if (load != _storedLoad)
+            {
+                return;
+            }
+
+            _allOverrides = rows;
             _scheduleReadWarning = "";
         }
         catch (Exception ex)
         {
+            if (load != _storedLoad)
+            {
+                return;
+            }
+
             _allOverrides = new List<CollectorScheduleRow>();
             _scheduleReadWarning = $"Could not read the current schedules: {ex.Message} A Save is refused until they are read: close this window and open it again.";
         }
@@ -201,15 +245,26 @@ public partial class CollectorScheduleEditorWindow : Window
     /// default". Any other failure is recorded as a warning that <see cref="ShowStatus"/> keeps visible, and Save sends no
     /// run-time change until a reload succeeds, because no run times shown looks the same as none stored.
     /// </summary>
-    private async Task ReloadRunTimesAsync()
+    private async Task ReloadRunTimesAsync(int load)
     {
         try
         {
-            _runTimes = await ReadRunTimes();
+            var runTimes = await ReadRunTimes();
+            if (load != _storedLoad)
+            {
+                return;
+            }
+
+            _runTimes = runTimes;
             _runTimeReadWarning = "";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            if (load != _storedLoad)
+            {
+                return;
+            }
+
             _runTimes = new List<CollectorRunTimeRow>();
             _runTimeReadWarning = $"Could not read the run times: {ex.Message} No run time is saved or cleared until they are read: close this window and open it again.";
         }
@@ -226,11 +281,11 @@ public partial class CollectorScheduleEditorWindow : Window
         ScopeCombo.Items.Add(new ComboBoxItem { Content = "All servers (default schedule)", Tag = null });
         foreach (var server in _servers)
         {
-            ScopeCombo.Items.Add(new ComboBoxItem { Content = server.DisplayName, Tag = server.ServerId });
+            ScopeCombo.Items.Add(new ComboBoxItem { Content = server.PickerName, Tag = server.ServerId });
         }
 
         CopyFromServerCombo.ItemsSource = _servers;
-        CopyFromServerCombo.DisplayMemberPath = nameof(DarlingServer.DisplayName);
+        CopyFromServerCombo.DisplayMemberPath = nameof(DarlingServer.PickerName);
         if (_servers.Count > 0)
         {
             CopyFromServerCombo.SelectedIndex = 0;
@@ -285,7 +340,7 @@ public partial class CollectorScheduleEditorWindow : Window
         if (isServerScope)
         {
             HeaderText.Text = $"Collector Schedules: {(ScopeCombo.SelectedItem as ComboBoxItem)?.Content}";
-            SubHeaderText.Text = "This server's custom schedule. Uncheck 'Use default schedule' to override the fleet-wide defaults for it. Keep (days) is fleet-wide: change it under All servers.";
+            SubHeaderText.Text = "This server's custom schedule. Keep (days) is fleet-wide: change it under All servers.";
             var hasOverride = CollectorScheduleOverlay.ServerHasOverride(_allOverrides, _runTimes, _scopeServerId!.Value);
 
             _suppressPresetChange = true;
@@ -295,7 +350,7 @@ public partial class CollectorScheduleEditorWindow : Window
         else
         {
             HeaderText.Text = "Collector Schedules: All servers";
-            SubHeaderText.Text = "The fleet-wide default schedule. Every server without its own override collects on this schedule.";
+            SubHeaderText.Text = "The schedule for every server without its own override.";
         }
 
         /* The run time is read on the scope's own server clock, so a server scope reads that server's clock and engine
@@ -312,7 +367,7 @@ public partial class CollectorScheduleEditorWindow : Window
     }
 
     /// <summary>
-    /// Reads the scope server's clock (its newest <c>server_properties</c> row) and whether it is an Azure SQL Database, then
+    /// Reads the scope server's clock and whether it is an Azure SQL Database, then
     /// refreshes the Run at line. Best effort: a failed read leaves the clock unknown, which the line says (the time reads as
     /// UTC), and nothing here blocks the grid. A scope the user has moved away from meanwhile is left alone.
     /// </summary>
@@ -322,14 +377,16 @@ public partial class CollectorScheduleEditorWindow : Window
         var azureSqlDatabase = false;
         try
         {
-            var clocks = await _dataService.GetServerClocksAsync(serverId, CancellationToken.None);
-            clock = clocks.TryGetValue(serverId, out var found) ? found : null;
+            clock = await _dataService.GetRunTimeClockAsync(serverId, CancellationToken.None);
             azureSqlDatabase = await _dataService.GetRecommendationEngineEditionAsync(serverId)
                 == CollectorEngineCapability.AzureSqlDatabaseEngineEdition;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            StatusText.Text += $" Could not read this server's clock: {ex.Message}";
+            if (_scopeServerId == serverId)
+            {
+                StatusText.Text += $" Could not read this server's clock: {ex.Message}";
+            }
         }
 
         if (_scopeServerId != serverId)
@@ -438,8 +495,18 @@ public partial class CollectorScheduleEditorWindow : Window
             if (answer == MessageBoxResult.No) return true;
             if (answer != MessageBoxResult.Yes || !await SaveAsync() || _closed) return false;
 
-            await ReloadSchedulesAsync();
-            await ReloadRunTimesAsync();
+            _rereads++;
+            SetControls();
+            try
+            {
+                await ReloadStoredAsync();
+            }
+            finally
+            {
+                _rereads--;
+                SetControls();
+            }
+
             _shownCells = CellsAsText();
             _resetToDefaults = false;
             if (_closed) return false;
@@ -537,19 +604,8 @@ public partial class CollectorScheduleEditorWindow : Window
     /// </summary>
     private void ApplyFilter()
     {
-        var text = FilterBox.Text;
-        var disabledOnly = DisabledOnlyCheckBox.IsChecked == true;
-        if (text.Trim().Length == 0 && !disabledOnly)
-        {
-            ScheduleGrid.Items.Filter = null;
-            NoMatchText.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        var shown = new HashSet<CollectorScheduleEditItem>(
-            _editing.Where(i => CollectorScheduleFilter.Matches(i.Name, i.Enabled, text, disabledOnly)));
-        ScheduleGrid.Items.Filter = row => row is CollectorScheduleEditItem item && shown.Contains(item);
-        NoMatchText.Visibility = shown.Count == 0 && _editing.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        CollectorScheduleFilter.Apply(ScheduleGrid, _editing, i => i.Name, i => i.Enabled,
+            FilterBox.Text, DisabledOnlyCheckBox.IsChecked == true, NoMatchText);
     }
 
     private void Filter_Changed(object sender, RoutedEventArgs e) => ApplyFilter();
@@ -563,15 +619,33 @@ public partial class CollectorScheduleEditorWindow : Window
         }
     }
 
+    /// <summary>
+    /// The ONE place that turns the controls on and off (#13606). An edit, a pick or a Save made while a Save runs or the stored
+    /// rows are read would be lost or act on the wrong scope, whichever of these ends first.
+    /// </summary>
+    private void SetControls()
+    {
+        var free = !_opening && !_saving && _rereads == 0;
+        var writable = !_dataService.IsReadOnly;
+        var editable = free && writable && _editable;
+        ScopeCombo.IsEnabled = free;
+        UseDefaultCheckBox.IsEnabled = free;
+        ScheduleGrid.IsEnabled = free;
+        SaveButton.IsEnabled = free && writable;
+        ApplyDefaultToAllButton.IsEnabled = free && writable;
+        PresetCombo.IsEnabled = editable;
+        ResetDefaultsButton.IsEnabled = editable;
+        CopyFromServerCombo.IsEnabled = editable && _servers.Count > 0;
+        CopyFromServerButton.IsEnabled = editable && _servers.Count > 0;
+    }
+
     private void UpdateEditableState(bool editable)
     {
+        _editable = editable;
         var writable = editable && !_dataService.IsReadOnly;
         ScheduleGrid.IsReadOnly = !writable;
         ScheduleGrid.Opacity = writable ? 1.0 : 0.6;
-        PresetCombo.IsEnabled = writable;
-        ResetDefaultsButton.IsEnabled = writable;
-        CopyFromServerCombo.IsEnabled = writable && _servers.Count > 0;
-        CopyFromServerButton.IsEnabled = writable && _servers.Count > 0;
+        SetControls();
 
         if (_dataService.IsReadOnly)
         {
@@ -700,7 +774,7 @@ public partial class CollectorScheduleEditorWindow : Window
         }
 
         var result = MessageBox.Show(
-            $"Replace the current values with a copy of {source.DisplayName}'s effective schedule?",
+            $"Replace the current values with a copy of {source.PickerName}'s effective schedule?",
             "Copy from Server", MessageBoxButton.YesNo, MessageBoxImage.Question);
 
         if (result != MessageBoxResult.Yes)
@@ -761,14 +835,8 @@ public partial class CollectorScheduleEditorWindow : Window
         var runTimesRead = RunTimesRead;
         var scheduleRows = _allOverrides;
 
-        var scopeWasEnabled = ScopeCombo.IsEnabled;
-        var presetWasEnabled = PresetCombo.IsEnabled;
-        var gridWasEnabled = ScheduleGrid.IsEnabled;
         _saving = true;
-        SaveButton.IsEnabled = false;
-        ScopeCombo.IsEnabled = false;
-        PresetCombo.IsEnabled = false;
-        ScheduleGrid.IsEnabled = false;
+        SetControls();
         try
         {
             /* #4938: the run times go to their own table, each change a statement of its own and never through the
@@ -822,10 +890,7 @@ public partial class CollectorScheduleEditorWindow : Window
         finally
         {
             _saving = false;
-            SaveButton.IsEnabled = !_dataService.IsReadOnly;
-            ScopeCombo.IsEnabled = scopeWasEnabled;
-            PresetCombo.IsEnabled = presetWasEnabled;
-            ScheduleGrid.IsEnabled = gridWasEnabled;
+            SetControls();
         }
 
         return false;
@@ -849,7 +914,7 @@ public partial class CollectorScheduleEditorWindow : Window
         }
 
         var result = AskYesNo(
-            "Reset EVERY server to the fleet-wide default schedule?\n\n" +
+            "Reset every server to the fleet-wide default schedule?\n\n" +
             "This removes all per-server schedule overrides and run times; the fleet-wide default schedule and run times are not changed. " +
             "This can't be undone.",
             "Apply Default to All Servers", MessageBoxImage.Warning);
@@ -859,7 +924,8 @@ public partial class CollectorScheduleEditorWindow : Window
             return;
         }
 
-        ApplyDefaultToAllButton.IsEnabled = false;
+        _rereads++;
+        SetControls();
         try
         {
             /* #4938: a server's run time is part of its override, so this one call deletes every server's schedule rows and
@@ -869,9 +935,10 @@ public partial class CollectorScheduleEditorWindow : Window
 
             /* Re-read the overrides so the editor reflects the reset (every per-server row is now gone) and
                reload the current scope's grid + preset detection. */
-            await ReloadSchedulesAsync();
-            await ReloadRunTimesAsync();
-            LoadScopeSchedule();
+            if (await ReloadStoredAsync())
+            {
+                LoadScopeSchedule();
+            }
 
             /* #4938: the schedule overrides and the run times it removed are counted apart and each named. */
             ShowStatus(CollectorScheduleOverlay.FormatResetStatus(removed));
@@ -890,7 +957,8 @@ public partial class CollectorScheduleEditorWindow : Window
         }
         finally
         {
-            ApplyDefaultToAllButton.IsEnabled = !_dataService.IsReadOnly;
+            _rereads--;
+            SetControls();
         }
     }
 

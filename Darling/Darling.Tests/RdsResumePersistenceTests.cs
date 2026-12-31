@@ -105,8 +105,8 @@ internal sealed class RdsFakeCollectorState
 
     public RdsResumeStore Store(string collector) => new(collector, LoadAsync, SaveAsync);
 
-    public string? Value(string collector, string key)
-        => Rows.TryGetValue((1, collector), out var row) && row.TryGetValue(key, out var value) ? value : null;
+    public string? Value(string collector, string key, int serverId = 1)
+        => Rows.TryGetValue((serverId, collector), out var row) && row.TryGetValue(key, out var value) ? value : null;
 }
 
 /// <summary>
@@ -381,12 +381,12 @@ public sealed class RdsResumePersistenceTests
 
         var rds = DarlingCollectorRunner.WithLogResumeNotes(result, managedRoute: true).HostNote;
 
-        Assert.Contains(DarlingCollectorRunner.RdsLogResumeLostNote, rds, StringComparison.Ordinal);
-        Assert.Contains(DarlingCollectorRunner.RdsLogFilesSkippedNote, rds, StringComparison.Ordinal);
+        Assert.Contains(PgServerLogTail.RdsLogResumeLostNote, rds, StringComparison.Ordinal);
+        Assert.Contains(PgServerLogTail.RdsLogFilesSkippedNote, rds, StringComparison.Ordinal);
         Assert.DoesNotContain("log_directory", rds, StringComparison.Ordinal);
         Assert.DoesNotContain("4 MB", rds, StringComparison.Ordinal);
         Assert.Contains(RdsLogSource.FirstReadLines.ToString("N0", CultureInfo.InvariantCulture),
-            DarlingCollectorRunner.RdsLogResumeLostNote, StringComparison.Ordinal);
+            PgServerLogTail.RdsLogResumeLostNote, StringComparison.Ordinal);
 
         var selfHosted = DarlingCollectorRunner.WithLogResumeNotes(result).HostNote;
 

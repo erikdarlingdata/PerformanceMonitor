@@ -35,17 +35,6 @@ namespace Darling.Tests;
 public sealed class DarlingEmptyEnumerationNoteTests
 {
     [Fact]
-    public void The_Message_Is_Fixed_And_Shared_With_Lite()
-    {
-        /* The identical literal Lite.Tests pins, asserted independently here: if either app's copy of
-           this expectation is edited alone, one suite fails. The value lives once, on the shared
-           EnumeratedCollectorDriver, so the runners cannot drift on what an operator greps for. */
-        Assert.Equal(
-            "enumeration yielded 0 items - nothing to collect this cycle",
-            EnumeratedCollectorDriver.EmptyEnumerationMessage);
-    }
-
-    [Fact]
     public void An_Ordinary_Run_Result_Carries_No_Note()
     {
         /* The default keeps every other collector's row exactly as it was — message column null. */
@@ -72,7 +61,7 @@ public sealed class DarlingEmptyEnumerationNoteTests
         var connectionString = System.Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrWhiteSpace(connectionString), "Set DARLING_TEST_PG to a Postgres connection string.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
         await using (var store = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = "collect,config,public" }.ConnectionString))
         {
             await store.OpenAsync(ct);

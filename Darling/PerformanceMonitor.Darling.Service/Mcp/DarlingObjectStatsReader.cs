@@ -72,16 +72,16 @@ internal static class DarlingObjectStatsReader
     public const string ObjectSizeGrowthSql = DarlingTableSizeGrowthReader.Sql;
 
     public static Task<List<TableSizeGrowthRow>> GetObjectSizeGrowthAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime cutoff7dUtc, DateTime cutoff30dUtc, int top, CancellationToken cancellationToken = default) =>
-        GetObjectSizeGrowthAsync(postgres, serverId, cutoff7dUtc, cutoff30dUtc, top, DatabaseFilter.All, cancellationToken);
+        NpgsqlDataSource postgres, int serverId, int top, CancellationToken cancellationToken = default) =>
+        GetObjectSizeGrowthAsync(postgres, serverId, top, DatabaseFilter.All, cancellationToken);
 
     /// <summary>#5244: per-table size and growth over a SET of databases (<see cref="DatabaseFilter.All"/> = every database).
     /// #6388: the read lives in <see cref="DarlingTableSizeGrowthReader"/>; this passes the MCP read deadline.</summary>
     public static Task<List<TableSizeGrowthRow>> GetObjectSizeGrowthAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime cutoff7dUtc, DateTime cutoff30dUtc, int top, DatabaseFilter databases,
+        NpgsqlDataSource postgres, int serverId, int top, DatabaseFilter databases,
         CancellationToken cancellationToken = default) =>
         DarlingTableSizeGrowthReader.GetAsync(
-            postgres, serverId, cutoff7dUtc, cutoff30dUtc, top, databases, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            postgres, serverId, top, databases, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
     /* ─────────────────────────── index usage ─────────────────────────── */
 
@@ -137,7 +137,6 @@ internal static class DarlingObjectStatsReader
 
     /// <summary>
     /// How many rows the same filter MATCHES, before the cap (#2636), so the answer can say it was truncated and by how much.
-    /// <para>A second query, because COUNT(*) OVER () inside a LIMITed statement counts only what survived the LIMIT.</para>
     /// <para>$1 server_id, $2 database filter, $3 collection_time (the snapshot <see cref="GetLatestIndexObjectStatsSnapshotTimeAsync"/>
     /// resolved; #8013).</para>
     /// </summary>
@@ -492,15 +491,16 @@ internal static class DarlingObjectStatsReader
 
     public static Task<List<DatabaseSizeRow>> GetLatestDatabaseSizesAsync(
         NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default) =>
-        GetLatestDatabaseSizesAsync(postgres, serverId, DatabaseFilter.All, cancellationToken);
+        GetLatestDatabaseSizesAsync(postgres, serverId, DatabaseFilter.All, null, cancellationToken);
 
     /// <summary>#5244: <see cref="GetLatestDatabaseSizesAsync(NpgsqlDataSource,int,CancellationToken)"/> over a SET of databases
-    /// (<see cref="DatabaseFilter.All"/> = every database): the files of the chosen databases at the server's newest snapshot.</summary>
+    /// (<see cref="DatabaseFilter.All"/> = every database): the files of the chosen databases at the server's newest snapshot,
+    /// or its newest at or before <paramref name="asOfUtc"/>.</summary>
     public static async Task<List<DatabaseSizeRow>> GetLatestDatabaseSizesAsync(
-        NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, DateTime? asOfUtc, CancellationToken cancellationToken = default)
     {
         var rows = new List<DatabaseSizeRow>();
-        var snapshotTime = await GetLatestSnapshotTimeAsync(postgres, serverId, cancellationToken);
+        var snapshotTime = await GetLatestSnapshotTimeAsync(postgres, serverId, asOfUtc, cancellationToken);
         if (snapshotTime is null)
         {
             return rows;
@@ -542,9 +542,32 @@ internal static class DarlingObjectStatsReader
     /// over two days ago). Two days is headroom over the roughly hourly cadence (<c>CollectorScheduleDefaults["database_size_stats"]</c>).
     /// The windowed MAX, when it finds a row, IS the true MAX. Null when the server has no history. Neither probe bounds above by
     /// "now": the collector host's clock is not this reader's, and a snapshot stamped in its future is still the latest.</summary>
-    internal static Task<DateTime?> GetLatestSnapshotTimeAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken) =>
-        ProbeLatestSnapshotTimeAsync(
-            postgres, DatabaseSizeLatestSnapshotWindowedProbeSql, DatabaseSizeLatestSnapshotFallbackProbeSql, serverId, windowDays: 2, cancellationToken);
+    internal static Task<DateTime?> GetLatestSnapshotTimeAsync(NpgsqlDataSource postgres, int serverId, DateTime? asOfUtc, CancellationToken cancellationToken) =>
+        asOfUtc is DateTime at
+            ? ProbeSnapshotTimeAsOfAsync(postgres, DatabaseSizeSnapshotAsOfSql, serverId, at, AsOfSnapshot.HourlyLookback, cancellationToken)
+            : ProbeLatestSnapshotTimeAsync(
+                postgres, DatabaseSizeLatestSnapshotWindowedProbeSql, DatabaseSizeLatestSnapshotFallbackProbeSql, serverId, windowDays: 2, cancellationToken);
+
+    /// <summary>The newest size snapshot at or before a given time (#13582). $1 server_id, $2 search start, $3 the time.</summary>
+    public const string DatabaseSizeSnapshotAsOfSql = """
+        SELECT MAX(collection_time)
+        FROM v_database_size_stats
+        WHERE server_id = $1
+        AND   collection_time >= $2
+        AND   collection_time <= $3
+        """;
+
+    /// <summary>Runs an as-of probe ($1 server_id, $2 search start, $3 the time): the newest snapshot in that range, or null.</summary>
+    internal static async Task<DateTime?> ProbeSnapshotTimeAsOfAsync(
+        NpgsqlDataSource postgres, string probeSql, int serverId, DateTime asOfUtc, TimeSpan lookback, CancellationToken cancellationToken)
+    {
+        await using var probe = postgres.CreateCommand(probeSql);
+        probe.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(probe, serverId);
+        DarlingMcpReadParameters.AddTimestamp(probe, asOfUtc - lookback);
+        DarlingMcpReadParameters.AddTimestamp(probe, asOfUtc);
+        return await probe.ExecuteScalarAsync(cancellationToken) is DateTime stamp ? stamp : null;
+    }
 
     /// <summary>The windowed half of <see cref="GetLatestIndexObjectStatsSnapshotTimeAsync"/>: bounded below so the planner
     /// can exclude every chunk outside the window at plan time. $1 server_id, $2 window start. No upper bound, for the

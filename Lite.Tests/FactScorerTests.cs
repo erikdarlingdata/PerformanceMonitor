@@ -1277,6 +1277,30 @@ public class FactScorerTests : IClassFixture<SharedDuckDbFixture>
         Assert.True(p.Severity >= 0.5, "PAGELATCH_UP over the 10s bar must clear the 0.5 root threshold");
     }
 
+    // #13484: the wait is counted for the whole instance, so only the captured waits can name the database to fix.
+    [Fact]
+    public void PageLatchUpAdvice_FollowsTheDatabaseTheCapturedWaitsName()
+    {
+        static AdviceBlock Advice(Dictionary<string, double> captured) => FactAdvice.Compose("PAGELATCH_UP", new Dictionary<string, Fact>
+        {
+            ["PAGELATCH_UP"] = new() { Source = "waits", Key = "PAGELATCH_UP", Value = 0.01,
+                Metadata = new() { ["wait_time_ms"] = 15_000, ["waiting_tasks_count"] = 800 } },
+            ["ACTIVE_QUERIES"] = new() { Source = "queries", Key = "ACTIVE_QUERIES", Metadata = captured },
+        })!;
+
+        var unknown = Advice([]);
+        var tempdb = Advice(new() { ["pagelatch_up_tempdb_count"] = 3, ["pagelatch_up_other_count"] = 0 });
+        var user = Advice(new() { ["pagelatch_up_tempdb_count"] = 0, ["pagelatch_up_other_count"] = 4, ["pagelatch_up_other_database_id"] = 57 });
+
+        Assert.Contains("wait_resource", unknown.Remediation, StringComparison.Ordinal);
+        Assert.Contains("filegroup", unknown.Remediation, StringComparison.Ordinal);
+        Assert.Contains("MIXED_PAGE_ALLOCATION", tempdb.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("filegroup", tempdb.Remediation, StringComparison.Ordinal);
+        Assert.Contains("filegroup", user.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("MIXED_PAGE_ALLOCATION", user.Remediation, StringComparison.Ordinal);
+        Assert.Contains("57", user.Investigation, StringComparison.Ordinal);
+    }
+
     // At/under the 10000 ms bar PAGELATCH_UP stays context-only (a little allocation latching is normal).
     [Fact]
     public void Score_PageLatchUp_Under10Sec_DoesNotScore()

@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const jsDir = process.argv[2];
 
@@ -135,7 +136,7 @@ try {
 }
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
-const flush = async () => { for (let i = 0; i < 30; i++) await new Promise((r) => setTimeout(r, 0)); };
+const flush = async () => { await turns(30); };
 /* #8511: the page's Retry-After wait (retryOnceWhenBusy, util.js) runs on util's busyRetryClock, which the harness drives: a timer is held,
    with the delay the page asked for, and fires nothing on its own, so a capture made while the panel waits sees the page before the retry
    however long the turns before it take. releaseBusyRetry fires the held timers, runs the turns that follow them, and returns the delays

@@ -88,7 +88,8 @@ public sealed class DarlingMcpPgFunctionTools
             if (page.Rows.Count == 0)
             {
                 var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, cancellationToken)
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, cancellationToken);
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken)
+                    ?? await DarlingRuntimePrecondition.DatabaseNotCollectedAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, database_name, start, windowEnd, cancellationToken);
                 if (unmet is not null) return unmet;
 
                 var where = string.IsNullOrEmpty(database_name) ? "" : $" in database '{database_name}'";
@@ -107,6 +108,7 @@ public sealed class DarlingMcpPgFunctionTools
                         ? "track_functions has not been collected for this server."
                         : $"track_functions is {trackFunctions} (pl counts procedural languages, all adds SQL and C functions).";
                     var cleanRun = await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, resolved.ServerId, CollectorTable, start, windowEnd, cancellationToken);
+                    if (cleanRun is not null) notice = notice.WithCleanRun();
                     answer = cleanRun is { } ranAt
                         ? McpHelpers.Status(
                             "empty",
@@ -150,8 +152,8 @@ public sealed class DarlingMcpPgFunctionTools
                     calls = r.Calls,
                     total_ms = Math.Round(r.TotalTimeMs, 3),
                     self_ms = Math.Round(r.SelfTimeMs, 3),
-                    avg_total_ms = Math.Round(r.TotalTimeMs / r.Calls, 3),
-                    avg_self_ms = Math.Round(r.SelfTimeMs / r.Calls, 3),
+                    avg_total_ms = TrendPayloads.RoundRate(r.TotalTimeMs / r.Calls, 3),
+                    avg_self_ms = TrendPayloads.RoundRate(r.SelfTimeMs / r.Calls, 3),
                     self_share_pct = page.SelfSharePct(r) is { } share ? Math.Round(share, 1) : (double?)null,
                     counter_reset = r.CounterReset,
                     last_seen = Format(r.LastSeen),

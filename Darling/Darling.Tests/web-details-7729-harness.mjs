@@ -53,6 +53,24 @@ const out = {};
 /* Item 4: a whole value prints without the decimal, a fractional one keeps its place. */
 out.num1 = [1, 309, 2485, 1.5, 309.04, 0, null, 12.25].map((v) => util.FORMATTERS.num1(v));
 
+/* #13324: an average of reads, and what each shipped average reads column prints for 0.04. */
+out.averageReads = [0.04, 0, 3.456, 12.6, null, 0.0625, 2485.4].map((v) => util.applyFormat("avgreads", v));
+out.averageCounts = [0.0417, 0, 0.06, 4.2, null].map((v) => util.applyFormat("avgcount", v));
+out.averageReadsTicks = [0, 0.2, 5].map((v) => util.applyFormat("avgreads", v, { step: 0.2 }));
+const shared = await imp("pages/server-tabs/shared.js");
+const columnLists = {
+  topQueries: shared.TOP_QUERY_COLUMNS, topProcedures: shared.TOP_PROC_COLUMNS,
+  applications: (await imp("pages/finops/application-connections.js")).COLUMNS, expensive: (await imp("pages/finops/optimization.js")).QUERY_COLUMNS,
+  queryHistory: (await imp("pages/stats-history.js")).QUERY_COLUMNS,
+};
+out.averageReadsColumns = Object.entries(columnLists).flatMap(([list, columns]) =>
+  (columns ?? []).filter((c) => /^avg_.*reads/.test(c.key)).map((c) => list + "." + c.key + " " + util.applyFormat(c.format, 0.04)));
+/* #13856: every number column of a query's history that has decimals, for a value too small for them. */
+out.smallHistory = columnLists.queryHistory.filter((c) => /_ms$|^avg_/.test(c.key)).map((c) => c.key + " " + util.applyFormat(c.format, 0.001));
+/* A custom view's derived columns: the first row decides the format, so a whole first value must not make the column "int". */
+const { inferFormat } = await imp("derive.js");
+out.averageReadsDerived = [["avg_logical_reads", 0.04], ["avg_physical_reads", 0], ["avg_reads", null], ["avg_read_latency_ms", 0.04], ["total_logical_reads", 4]].map(([k, v]) => k + " " + inferFormat(k, v));
+
 /* Item 10: severity first (CRITICAL, HIGH, MEDIUM, LOW), then the added duration, most first. */
 const regs = [
   { severity: "LOW", additional_duration_ms: 900, query_id: 1 },
@@ -141,5 +159,32 @@ const templateDeadlockKeys = [];
 const walk = (v) => { if (Array.isArray(v)) v.forEach(walk); else if (v && typeof v === "object") { if (v.read === "get_deadlocks" && Array.isArray(v.columns)) templateDeadlockKeys.push(...v.columns.map((c) => c.key)); Object.values(v).forEach(walk); } };
 walk(templates.DASHBOARD_TEMPLATES.map((t) => t.make("srv")));
 out.deadlockGrids = { page: blocking.DEADLOCK_COLUMNS.map((c) => c.key), template: templateDeadlockKeys };
+
+/* #13879: the Save XML button of a report the statement filter withheld, for a row that has its XML and for one that loads it on click. */
+const saveState = async (xml, leftOut) => {
+  const column = blocking.BPR_COLUMNS.find((c) => c.key === "blocked_process_report_xml_save");
+  const btn = column.render({ event_time: "2026-01-05T14:30:07Z", xml_left_out: leftOut, blocked_process_report_xml: xml });
+  if (leftOut) {
+    btn.click();
+    await new Promise((done) => setTimeout(done, 0));
+  }
+  return btn.disabled === true;
+};
+/* The same row's Load XML button clicked first: the Save XML button beside it learns what came back. */
+const saveStateAfterLoadXml = async (xml) => {
+  const row = { event_time: "2026-01-05T14:30:07Z", xml_left_out: true, blocked_process_report_xml: xml };
+  const cell = (key) => blocking.BPR_COLUMNS.find((c) => c.key === key).render(row);
+  const save = cell("blocked_process_report_xml_save");
+  cell("blocked_process_report_xml").find("button").click();
+  await new Promise((done) => setTimeout(done, 0));
+  return save.disabled === true;
+};
+const withheldXml = "-- statement text withheld (#4348)";
+const plainXml = "<blocked-process-report />";
+out.saveXmlDisabled = {
+  withheld: await saveState(withheldXml, false), withheldAfterLoad: await saveState(withheldXml, true),
+  plain: await saveState(plainXml, false), plainAfterLoad: await saveState(plainXml, true),
+  withheldAfterLoadXml: await saveStateAfterLoadXml(withheldXml), plainAfterLoadXml: await saveStateAfterLoadXml(plainXml),
+};
 
 console.log(JSON.stringify(out));

@@ -249,6 +249,58 @@ public sealed class QueryStoreIntervalPartitionsLiveTests
             (await QueryStoreIntervalPartitions.ArmAsync(connection, Wide, s1.AddHours(-1), logger, ct)).Outcome);
     }
 
+    /// <summary>#13436: PostgreSQL prints a bound in the session's date format, so each step here starts from a session that is not ISO.</summary>
+    [Fact]
+    public async Task WithADateFormatThatIsNotIso_TheBoundIsMoved_AndTheOldPartitionIsDropped()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #13436 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
+        var logger = new ListLogger();
+        Task GermanAsync() => ExecAsync(connection, "SET DateStyle TO 'German'", ct);
+
+        var armedAt = new DateTime(2026, 10, 8, 3, 0, 0, DateTimeKind.Utc);
+        await QueryStoreIntervalPartitions.ArmAsync(connection, Wide, armedAt, logger, ct);
+
+        /* Six hours before the bound of 10-10 it moves a day on. */
+        var near = new DateTime(2026, 10, 9, 18, 0, 0, DateTimeKind.Utc);
+        await GermanAsync();
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, (await QueryStoreIntervalPartitions.ArmAsync(connection, Wide, near, logger, ct)).Outcome);
+        await GermanAsync();
+        Assert.Equal(new DateTime(2026, 10, 11), (await QueryStoreIntervalPartitions.ReadStateAsync(connection, Wide, ct)).CheckBound);
+
+        await GermanAsync();
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, (await PromoteWholeAsync(connection, Wide, near, logger, ct)).Outcome);
+        await GermanAsync();
+        var legacy = Assert.Single(await QueryStoreIntervalPartitions.ReadPartitionsAsync(connection, Wide, ct), p => p.Name == Wide.Legacy);
+        Assert.Equal(new DateTime(2026, 10, 11), legacy.Upper);
+
+        await GermanAsync();
+        await QueryStoreIntervalPartitions.DropExpiredAsync(connection, Wide, legacy.Upper!.Value.AddDays(Wide.HorizonDays), logger, ct);
+        Assert.Null(await ScalarAsync(connection, $"SELECT 1 WHERE to_regclass('{Wide.Legacy}') IS NOT NULL", ct));
+        Assert.Equal(0, logger.CountWarningsForTable(Wide.Parent));
+    }
+
+    /// <summary>#13436: a CHECK whose date cannot be read is not "already armed". Nothing moves it, so each step says so in the log.</summary>
+    [Fact]
+    public async Task ACheckWhoseBoundCannotBeRead_IsRefusedWithAWarning()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #13436 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
+        var logger = new ListLogger();
+        await ExecAsync(connection, $"ALTER TABLE {Wide.Legacy} ADD CONSTRAINT {Wide.CheckName} CHECK (first_execution_time < 'infinity'::timestamp) NOT VALID", ct);
+
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Refused, (await QueryStoreIntervalPartitions.ArmAsync(connection, Wide, Now, logger, ct)).Outcome);
+        Assert.Equal(1, logger.CountWarningsForTable(Wide.Parent));
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Refused, (await QueryStoreIntervalPartitions.ConvergeUnpromotedAsync(connection, Wide, Now, logger, ct)).Outcome);
+        Assert.Equal(2, logger.CountWarningsForTable(Wide.Parent));
+    }
+
     [Fact]
     public async Task AnUpsertDuringValidate_Succeeds()
     {
@@ -274,7 +326,7 @@ public sealed class QueryStoreIntervalPartitionsLiveTests
             }
 
             Assert.Equal("ShareUpdateExclusiveLock", (string)(await ScalarAsync(writer,
-                $"SELECT mode FROM pg_locks WHERE locktype = 'relation' AND relation = '{Wide.Legacy}'::regclass AND mode = 'ShareUpdateExclusiveLock' LIMIT 1", ct))!);
+                $"SELECT mode FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND locktype = 'relation' AND relation = '{Wide.Legacy}'::regclass AND mode = 'ShareUpdateExclusiveLock' LIMIT 1", ct))!);
 
             await ExecAsync(writer, "SET lock_timeout = '2s'", ct);
             var upsert = $@"
@@ -553,13 +605,16 @@ DO UPDATE SET execution_count = EXCLUDED.execution_count;";
         var logger = new ListLogger();
         var now = Now;
 
+        /* Each blocked step waits 1 s for its lock. The steps that must succeed keep the product's wait. */
         /* Arm: a reader holding the legacy table blocks the ACCESS EXCLUSIVE ADD CONSTRAINT through every retry. */
         await using (var hold = await blocker.BeginTransactionAsync(ct))
         {
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = 1;
             await ExecAsync(blocker, $"LOCK TABLE {Wide.Legacy} IN ACCESS SHARE MODE", ct);
             var armed = await QueryStoreIntervalPartitions.ArmAsync(connection, Wide, now, logger, TimeSpan.FromMilliseconds(100), ct);
             Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.RetryLater, armed.Outcome);
             Assert.False((await QueryStoreIntervalPartitions.ReadStateAsync(connection, Wide, ct)).CheckPresent);
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = null;
             await hold.RollbackAsync(ct);
         }
 
@@ -568,10 +623,12 @@ DO UPDATE SET execution_count = EXCLUDED.execution_count;";
         /* Validate: SHARE UPDATE EXCLUSIVE conflicts with itself (an autovacuum, a concurrent index build). */
         await using (var hold = await blocker.BeginTransactionAsync(ct))
         {
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = 1;
             await ExecAsync(blocker, $"LOCK TABLE {Wide.Legacy} IN SHARE UPDATE EXCLUSIVE MODE", ct);
             var validated = await QueryStoreIntervalPartitions.ValidateAsync(connection, Wide, now, logger, ct);
             Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.RetryLater, validated.Outcome);
             Assert.False((await QueryStoreIntervalPartitions.ReadStateAsync(connection, Wide, ct)).CheckValid);
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = null;
             await hold.RollbackAsync(ct);
         }
 
@@ -580,12 +637,14 @@ DO UPDATE SET execution_count = EXCLUDED.execution_count;";
         /* Promote: a reader of the parent blocks the ACCESS EXCLUSIVE LOCK; the transaction rolls back untouched. */
         await using (var hold = await blocker.BeginTransactionAsync(ct))
         {
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = 1;
             await ExecAsync(blocker, $"LOCK TABLE {Wide.Parent} IN ACCESS SHARE MODE", ct);
             var promoted = await QueryStoreIntervalPartitions.PromoteAsync(connection, Wide, now, logger, ct);
             Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.RetryLater, promoted.Outcome);
             var state = await QueryStoreIntervalPartitions.ReadStateAsync(connection, Wide, ct);
             Assert.True(state.LegacyUnbounded);
             Assert.False(state.DefaultExists);
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = null;
             await hold.RollbackAsync(ct);
         }
 
@@ -595,10 +654,12 @@ DO UPDATE SET execution_count = EXCLUDED.execution_count;";
         var expiredNow = now.AddDays(40);
         await using (var hold = await blocker.BeginTransactionAsync(ct))
         {
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = 1;
             await ExecAsync(blocker, $"LOCK TABLE {Wide.Parent} IN ACCESS SHARE MODE", ct);
             var dropped = await QueryStoreIntervalPartitions.DropExpiredAsync(connection, Wide, expiredNow, logger, ct);
             Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.RetryLater, dropped.Outcome);
             Assert.Contains(Wide.Legacy, (await PartitionsAsync(connection, Wide, ct)).Select(p => p.Name));
+            QueryStoreIntervalPartitions.LockTimeoutSecondsForTests.Value = null;
             await hold.RollbackAsync(ct);
         }
 

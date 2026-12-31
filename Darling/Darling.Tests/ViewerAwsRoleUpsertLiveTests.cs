@@ -145,4 +145,28 @@ public sealed class ViewerAwsRoleUpsertLiveTests
         var refusal = await Assert.ThrowsAsync<ArgumentException>(() => viewer.UpsertMonitoredServerAsync(bad, ct));
         Assert.Contains(AzureResourceSettings.InvalidResourceIdMessage, refusal.Message, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task TheUpsert_StoresTheGoogleResourceName_TheReadsReturnIt_AndABlankOneClearsIt_WithoutTouchingTheRole()
+    {
+        const string name = "projects/test-project/instances/pg1";
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await OpenAsync(ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+
+        var row = Row(Role, null, externalIdSent: false);
+        row.GoogleResourceName = $"  {name} ";
+        await viewer.UpsertMonitoredServerAsync(row, ct);
+
+        Assert.Equal(name, (await viewer.GetMonitoredServerAsync(ServerId, ct))!.GoogleResourceName);
+        Assert.Equal(name, (await viewer.GetMonitoredServersAsync(ct)).Single(r => r.ServerId == ServerId).GoogleResourceName);
+
+        await viewer.UpsertMonitoredServerAsync(Row(Role, null, externalIdSent: false), ct);
+        Assert.Null((await viewer.GetMonitoredServerAsync(ServerId, ct))!.GoogleResourceName);
+        Assert.Equal(Role + " | " + StoredExternal, await StoredAsync(rig, ct));
+
+        var bad = Row(Role, null, externalIdSent: false);
+        bad.GoogleResourceName = "projects/x";
+        await Assert.ThrowsAsync<ArgumentException>(() => viewer.UpsertMonitoredServerAsync(bad, ct));
+    }
 }

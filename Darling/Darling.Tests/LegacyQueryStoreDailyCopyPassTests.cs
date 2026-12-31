@@ -40,9 +40,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// </summary>
     [Fact]
     public Task TheCopysBudget_SpentAfterOneBatch_LeavesTheMarkerThere_TheStepsAfterItRun_AndTheNextPassResumes()
-        => RunLiveAsync("copy budget", async (connection, ct) =>
+        => RunLiveAsync("copy budget", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var legacyDays = await ReadDaysAsync(connection, "collect." + LegacyDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct);
 
             /* The budget runs out once batch 1 has committed: the next batch's start is cancelled and the step catches it. */
@@ -100,9 +99,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// </summary>
     [Fact]
     public Task ABatchThatOutrunsTheBudget_IsAFailedPass_HalvesTheBatch_AndRaisesTheErrorAfterThree()
-        => RunLiveAsync("copy budget failure", async (connection, connectionString, ct) =>
+        => RunLiveAsync("copy budget failure", DeeperLegacyStore, async (connection, connectionString, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1));
             Assert.Equal(30, (await MarkerAsync(connection, ct))!.BatchDays);
 
@@ -144,7 +142,7 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// <summary>#12938: a marker saved at 1 day grows back inside one pass, so a span of more than 40 missing days is whole after it.</summary>
     [Fact]
     public Task AOneDayBatch_GrowsBack_AndTheCopyIsWholeInOnePass()
-        => RunLiveAsync("copy grows back", async (connection, ct) =>
+        => RunLiveAsync("copy grows back", DeeperLegacyStore, async (connection, ct) =>
         {
             var missing = await SeedAtOneDayAsync(connection, slices: 1, ct);
             Assert.True(missing > 40);
@@ -162,7 +160,7 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// many days it moved and how many are left.</summary>
     [Fact]
     public Task ASlowBatch_DoesNotGrow_AndThePassSaysWhatIsLeft()
-        => RunLiveAsync("copy slow batch", async (connection, ct) =>
+        => RunLiveAsync("copy slow batch", DeeperLegacyStore, async (connection, ct) =>
         {
             var missing = await SeedAtOneDayAsync(connection, slices: 1, ct);
             var now = TimeSpan.Zero;
@@ -181,7 +179,7 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// what is left, and no failed pass is counted.</summary>
     [Fact]
     public Task ABatchThatWouldNotFitWhatIsLeft_DoesNotGrow()
-        => RunLiveAsync("copy late in pass", async (connection, ct) =>
+        => RunLiveAsync("copy late in pass", DeeperLegacyStore, async (connection, ct) =>
         {
             await SeedAtOneDayAsync(connection, slices: 1, ct);
             var now = TimeSpan.FromSeconds(100);
@@ -198,7 +196,7 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// and counts no failed pass.</summary>
     [Fact]
     public Task ACutOfAGrownBatch_IsNotAFailedPass()
-        => RunLiveAsync("copy grown cut", async (connection, ct) =>
+        => RunLiveAsync("copy grown cut", DeeperLegacyStore, async (connection, ct) =>
         {
             await SeedAtOneDayAsync(connection, slices: 1, ct);
             var batches = 0;
@@ -221,7 +219,7 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// <summary>#12938: the last days cut after the pass made its size larger are halved from the size the pass began with.</summary>
     [Fact]
     public Task ACutShortLastBatch_IsHalvedFromTheStartingSize()
-        => RunLiveAsync("copy short last cut", async (connection, ct) =>
+        => RunLiveAsync("copy short last cut", DeeperLegacyStore, async (connection, ct) =>
         {
             var missing = await SeedAtOneDayAsync(connection, slices: 1, ct);
 
@@ -248,9 +246,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// by an earlier pass, whose slices this pass did not time.</summary>
     [Fact]
     public Task Slices_GoDownAfterADayCopiedWhole_NotAfterAPartOfOne()
-        => RunLiveAsync("copy slices grow back", async (connection, ct) =>
+        => RunLiveAsync("copy slices grow back", ServersBelowFloorStore, async (connection, ct) =>
         {
-            await SeedServersBelowFloorAsync(connection, ct);
             await SetOneDayAsync(connection, slices: 4, ct);
 
             async Task<QueryStoreDailyCopyMarker> PassAsync(bool oneSlice)
@@ -275,9 +272,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// <summary>#12938: a day whose first slice was slow keeps its slice count, however quick the last slice was.</summary>
     [Fact]
     public Task ASlowFirstSlice_KeepsTheSliceCount()
-        => RunLiveAsync("copy uneven slices", async (connection, ct) =>
+        => RunLiveAsync("copy uneven slices", ServersBelowFloorStore, async (connection, ct) =>
         {
-            await SeedServersBelowFloorAsync(connection, ct);
             await SetOneDayAsync(connection, slices: 4, ct);
             var now = TimeSpan.Zero;
             var commits = 0;
@@ -294,7 +290,6 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// <summary>A marker saved at 1 day with nothing copied below the floor: the number of days that are missing.</summary>
     private static async Task<int> SeedAtOneDayAsync(NpgsqlConnection connection, int slices, CancellationToken ct)
     {
-        await SeedDeeperLegacyAsync(connection, ct);
         await SetOneDayAsync(connection, slices, ct);
         return (await ReadDaysAsync(connection, "collect." + LegacyDaily + " AS f", D0.AddDays(-70), D0.AddDays(13), ct)).Count;
     }
@@ -336,9 +331,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// </summary>
     [Fact]
     public Task APassWithLittleLeft_SkipsTheCopy_AndTheStepsAfterItRun()
-        => RunLiveAsync("copy reserve", async (connection, ct) =>
+        => RunLiveAsync("copy reserve", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var reserve = TimeSpan.FromMinutes(3);
             var log = new CapturingTestLogger();
             Assert.Equal(QueryStoreDailyCopyOutcome.NotDue, await TimescaleSupport.RunQueryStoreDailyCopyInPassAsync(
@@ -361,9 +355,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// </summary>
     [Fact]
     public Task ADoneCopy_ChecksForHealsOnceADay_UnlessTheCorrectedDailyChanges()
-        => RunLiveAsync("done-copy heal gate", async (connection, ct) =>
+        => RunLiveAsync("done-copy heal gate", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
             var done = await MarkerAsync(connection, ct);
             Assert.Equal(Reached.Date, done!.HealedDay);
@@ -396,9 +389,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// </summary>
     [Fact]
     public Task AFrozenStore_WithNoMarkerAndASlippedMilestone_IsUnknown_AndAttachesNothing()
-        => RunLiveAsync("lost marker latch", async (connection, ct) =>
+        => RunLiveAsync("lost marker latch", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
 
@@ -458,9 +450,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// </summary>
     [Fact]
     public Task ANeverFrozenStore_AtTheMilestoneWithNoPolicy_CopiesFromTheStart_AndGetsThePolicyBack()
-        => RunLiveAsync("never frozen at milestone", async (connection, ct) =>
+        => RunLiveAsync("never frozen at milestone", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             Assert.Null(await MarkerAsync(connection, ct));
             await using (var remove = new NpgsqlCommand($"SELECT remove_continuous_aggregate_policy('collect.{LegacyHourly}')", connection))
             {
@@ -488,9 +479,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// </summary>
     [Fact]
     public Task ADetachedPolicy_WithADoneMarker_IsFrozenWithoutTheLatch_AndAttachesNothing()
-        => RunLiveAsync("done marker no latch", async (connection, ct) =>
+        => RunLiveAsync("done marker no latch", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
             Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
@@ -517,9 +507,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// </summary>
     [Fact]
     public Task APartialHeal_LeavesTheCheckUnstamped_SoTheNextPassTheSameDayHealsTheRest()
-        => RunLiveAsync("partial heal stamp", async (connection, ct) =>
+        => RunLiveAsync("partial heal stamp", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
             var whole = await CorrectedHashAsync(connection, D0.AddDays(13), ct);
@@ -549,9 +538,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// </summary>
     [Fact]
     public Task ACutFinishBudget_LeavesTheAnalyzePending_TheFreezeStillRuns_AndALaterPassFinishesIt()
-        => RunLiveAsync("finish budget", async (connection, ct) =>
+        => RunLiveAsync("finish budget", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             await SetFailuresAsync(connection, 2, ct);
             using var pass = CancellationTokenSource.CreateLinkedTokenSource(ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
@@ -588,9 +576,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// </summary>
     [Fact]
     public Task TheOldestBucketRead_PlansTheOldestChunkAlone_WithTheSameAnswer()
-        => RunLiveAsync("oldest chunk read", async (connection, ct) =>
+        => RunLiveAsync("oldest chunk read", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
             var mat = (await TimescaleSupport.ResolveMaterializationAsync(connection, CorrectedDaily, ct))!.Value;
             Assert.True(await ChunkCountAsync(connection, mat, ct) > 2);
@@ -625,9 +612,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// </summary>
     [Fact]
     public Task TheFloorRead_IsSkippedShortOfAWholeCopy_UntilTheLatchIsRead()
-        => RunLiveAsync("floor read short of a whole copy", async (connection, ct) =>
+        => RunLiveAsync("floor read short of a whole copy", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             Assert.True(TimescaleSupport.LegacyQueryStoreHourlyFreezes(await FloorAsync(connection, CorrectedHourly, ct), Reached));
             Assert.Equal(1L, await JobCountAsync(connection, LegacyHourly, ct));
             Assert.Null(await MarkerAsync(connection, ct));
@@ -670,9 +656,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// </summary>
     [Fact]
     public Task TheFloorRead_RunsOnceFromTheOldestChunk_WhenTheCopyIsWholeAndThePolicyAttached()
-        => RunLiveAsync("floor read on a whole copy", async (connection, ct) =>
+        => RunLiveAsync("floor read on a whole copy", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
             Assert.True((await MarkerAsync(connection, ct))!.IsDone);
             Assert.Equal(1L, await JobCountAsync(connection, LegacyHourly, ct));
@@ -694,9 +679,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// </summary>
     [Fact]
     public Task TheCorrectedHourlyFloorRead_OnACompressedView_AnswersWhatMinBucketAnswers()
-        => RunLiveAsync("corrected hourly floor read", async (connection, ct) =>
+        => RunLiveAsync("corrected hourly floor read", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             var mat = (await TimescaleSupport.ResolveMaterializationAsync(connection, CorrectedHourly, ct))!.Value;
             var chunks = await ChunkCountAsync(connection, mat, ct);
             Assert.True(chunks > 2);
@@ -764,9 +748,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// </summary>
     [Fact]
     public Task TheDoneShortcut_RunsFiveStatements_AndAnOlderBucketTheSameDayIsStillChecked()
-        => RunLiveAsync("done shortcut statements", async (connection, ct) =>
+        => RunLiveAsync("done shortcut statements", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
             var stamped = (await MarkerAsync(connection, ct))!;
             var mat = (await TimescaleSupport.ResolveMaterializationAsync(connection, CorrectedDaily, ct))!.Value;
@@ -821,9 +804,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// </summary>
     [Fact]
     public Task TheDoneShortcut_SeesTheOldestBucketMoveUpTheSameDay()
-        => RunLiveAsync("done shortcut oldest bucket moved up", async (connection, ct) =>
+        => RunLiveAsync("done shortcut oldest bucket moved up", DeeperLegacyStore, async (connection, ct) =>
         {
-            await SeedDeeperLegacyAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
             var stamped = (await MarkerAsync(connection, ct))!;
             var mat = (await TimescaleSupport.ResolveMaterializationAsync(connection, CorrectedDaily, ct))!.Value;
@@ -853,9 +835,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     /// </summary>
     [Fact]
     public Task ADayLargerThanTheBudget_IsCopiedInServerSlices_AndTheCopyBecomesWhole()
-        => RunLiveAsync("copy slices", async (connection, ct) =>
+        => RunLiveAsync("copy slices", ServersBelowFloorStore, async (connection, ct) =>
         {
-            await SeedServersBelowFloorAsync(connection, ct);
             var floor = D0.AddDays(13);
             var legacyBelow = await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), floor, ct);
             Assert.Equal(25L, legacyBelow.Rows);
@@ -921,9 +902,8 @@ public sealed class LegacyQueryStoreDailyCopyPassTests
     [InlineData(4)]
     [InlineData(64)]
     public Task SlicedAndWholeDayCopies_WriteTheSameRows(int slices)
-        => RunLiveAsync("copy slices equal whole days", async (connection, ct) =>
+        => RunLiveAsync("copy slices equal whole days", ServersBelowFloorStore, async (connection, ct) =>
         {
-            await SeedServersBelowFloorAsync(connection, ct);
             var floor = D0.AddDays(13);
             Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 0));
             await using (var shape = new NpgsqlCommand(

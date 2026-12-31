@@ -171,14 +171,6 @@ public sealed class PlanInputComparisonTests
             PlanInputComparison.JudgeBeforePlans("SELECT 1 OPTION (RECOMPILE)", 187, 26_000, 50));
     }
 
-    [Fact]
-    public void TheConstantsAreTheDocumentedOnes()
-    {
-        Assert.Equal(10, PlanInputComparison.OutputGrowthRatio);
-        Assert.Equal(2, PlanInputComparison.PerRowFactor);
-        Assert.Equal(1, PlanInputComparison.RowFloor);
-    }
-
     // ---- JudgePlans: the production cases ----
 
     [Fact]

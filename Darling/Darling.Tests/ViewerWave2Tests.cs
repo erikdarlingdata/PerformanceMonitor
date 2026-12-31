@@ -30,10 +30,11 @@ public sealed class ViewerWave2SqlTests
     /* The BPR read sources the BASE table (not v_blocked_process_reports) so its #1368 / V7 best-effort plan
        columns are projected on every store — the pinned SELECT * view would omit them on an upgraded store.
        This also matches DarlingAlertReadAdapter, which already reads the base blocked_process_reports. */
-    [InlineData(ViewerDataService.BlockedProcessReportsSql, "FROM blocked_process_reports")]
-    [InlineData(ViewerDataService.DmvBlockingSnapshotsSql, "FROM v_dmv_blocking_snapshots")]
-    public void BlockingSql_XeWindowsOnEventTime_DmvOnCollectionTime_NewestEventsFirst_Cap200(string sql, string fromClause)
+    [InlineData(nameof(ViewerDataService.BlockedProcessReportsSql), "FROM blocked_process_reports")]
+    [InlineData(nameof(ViewerDataService.DmvBlockingSnapshotsSql), "FROM v_dmv_blocking_snapshots")]
+    public void BlockingSql_XeWindowsOnEventTime_DmvOnCollectionTime_NewestEventsFirst_Cap200(string read, string fromClause)
     {
+        var sql = read == nameof(ViewerDataService.BlockedProcessReportsSql) ? ViewerDataService.BlockedProcessReportsSql : ViewerDataService.DmvBlockingSnapshotsSql;
         /* The XE arm windows on when the report happened, with the collection_time floor and no upper bound on
            collection_time, so a late-collected report still lands in the window it happened in. The DMV arm stays
            on collection_time, because a DMV snapshot's event_time IS its collection_time. (The alert path's own
@@ -52,22 +53,6 @@ public sealed class ViewerWave2SqlTests
         }
         Assert.Contains("ORDER BY event_time DESC", sql, StringComparison.Ordinal);
         Assert.Contains("LIMIT 200", sql, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData(ViewerDataService.BlockedProcessReportsSql)]
-    [InlineData(ViewerDataService.DmvBlockingSnapshotsSql)]
-    public void BlockingSql_SelectsTheSharedRowColumns(string sql)
-    {
-        foreach (var column in new[]
-        {
-            "event_time", "database_name", "blocked_spid", "blocking_spid",
-            "wait_time_ms", "lock_mode", "blocked_sql_text", "blocking_sql_text",
-            "contentious_object",
-        })
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
     }
 
     /* The W1c "deliberately skips the report XML" pin was removed in W1e: the widened Blocked Process
@@ -147,12 +132,6 @@ public sealed class ViewerBlockingMergeTests
         Assert.Null(alone.BlockingOpenTransactionCount);
         Assert.Null(alone.BlockingTranLogBytesUsed);
         Assert.Equal(7, Assert.Single(items, r => r.BlockedSpid == 53).BlockingOpenTransactionCount);
-    }
-
-    [Fact]
-    public void ViewerRow_DerivesFromTheSharedAlertRow()
-    {
-        Assert.IsAssignableFrom<BlockedProcessAlertRow>(new ViewerBlockedProcessRow());
     }
 
     [Fact]

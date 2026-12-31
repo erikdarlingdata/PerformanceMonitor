@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// The read over the service's background pass steps (#9411): <c>collect.store_pass_steps</c>, one row per step of the hourly
-/// store-maintenance tick, the 15-minute Query Store compose rollup and the hourly store self-metrics tick. It answers what the
+/// store-maintenance tick, the 15-minute Query Store compose rollup, the hourly store self-metrics tick, the daily retention purge and the other passes. It answers what the
 /// service was doing at a given time. It sits beside <c>get_store_log</c>, which is what PostgreSQL complained about.
 /// </summary>
 [McpServerToolType]
@@ -39,11 +39,11 @@ public sealed class DarlingMcpStorePassStepsTools
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_store_pass_steps"), Description(
         "What the monitoring STORE's own background passes did, step by step, newest first: when each step of the hourly "
-        + "store-maintenance, 15-minute Query Store compose, 15-minute module-map refresh and hourly store self-metrics passes started, how long it took, "
+        + "store-maintenance, 15-minute Query Store compose, 15-minute module-map refresh, stored top query lists, hourly store self-metrics, hourly PerfCast checks and daily retention purge passes started, how long it took, "
         + "whether it worked, and the counts it reported. Not a monitored server; no server_name. Filter with pass and step. "
         + "empty means no step started in the window. <<GUIDE>> "
         + "Reads collect.store_pass_steps, one row per step, written after the step finishes. pass is store_maintenance (hourly), "
-        + "query_store_compose (every 15 minutes), module_map (every 15 minutes) or store_self_metrics (hourly). outcome is ok (finished), failed (threw, or finished "
+        + "query_store_compose (every 15 minutes), module_map (every 15 minutes), query_stats_top_lists (checked every minute, a row only when a list was due), store_self_metrics (hourly), perfcast_checks (hourly) or retention_purge (daily, steps purge and module_map_repair). outcome is ok (finished), failed (threw, or finished "
         + "with builds it could not complete, with the reason in detail) or skipped (did not run, with the reason in detail). "
         + "A step's duration is finished_at minus started_at, given as duration_seconds. built is what the step made and removed is what "
         + "it deleted, in whatever unit that step's service log line counts (rows, hours, days or snapshots); null means the step counts "
@@ -54,7 +54,7 @@ public sealed class DarlingMcpStorePassStepsTools
     public static Task<string> GetStorePassSteps(
         NpgsqlDataSource postgres,
         [Description("Hours of history. Default 24; max 168.")] int hours_back = 24,
-        [Description("Only this pass: store_maintenance, query_store_compose, module_map or store_self_metrics. Omit for every pass.")] string? pass = null,
+        [Description("Only this pass: store_maintenance, query_store_compose, module_map, query_stats_top_lists, store_self_metrics, perfcast_checks or retention_purge. Omit for every pass.")] string? pass = null,
         [Description("Only this step, by the name the rows carry (for example module_map_refresh). Omit for every step.")] string? step = null,
         [Description("Maximum rows to return. Default 50.")] int limit = DefaultLimit,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
@@ -108,7 +108,7 @@ public sealed class DarlingMcpStorePassStepsTools
                 };
                 return McpHelpers.Status(
                     "empty",
-                    $"No pass step started {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}{filters}. Passes are store_maintenance, query_store_compose, module_map and store_self_metrics. "
+                    $"No pass step started {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}{filters}. Passes are store_maintenance, query_store_compose, module_map, query_stats_top_lists, store_self_metrics, perfcast_checks and retention_purge. "
                     + "A step the service could not record leaves no row, and a store migrated within the window has rows only from the migration on.");
             }
 
@@ -124,7 +124,7 @@ public sealed class DarlingMcpStorePassStepsTools
                 budget_truncated = kept < rows.Count,
                 budget_note = kept < rows.Count
                     ? McpResponseBudget.PageCutNote(rows.Count, kept, "newest first", "steps",
-                        "Filter with pass or step, or narrow the window with hours_back or as_of, to read the rest.")
+                        "Move as_of back to the oldest started_at returned to read on.")
                     : null,
                 steps = rows.Take(kept).Select(r => new
                 {

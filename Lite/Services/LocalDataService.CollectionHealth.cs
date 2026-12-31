@@ -25,6 +25,9 @@ public partial class LocalDataService
     /// <c>GetFleetCollectionHealthByServerAsync</c> uses, not a lock: a refresh racing a cold entry may run the scan twice.</summary>
     private static readonly TimeSpan PermissionDeniedCountMemoLifetime = TimeSpan.FromSeconds(20);
 
+    /// <summary>The clock the memo's age is read from. A test sets it.</summary>
+    internal Func<DateTime> PermissionDeniedMemoUtcNow { get; set; } = () => DateTime.UtcNow;
+
     private readonly Dictionary<int, (List<string> Collectors, DateTime AtUtc)> _permissionDeniedCollectorsByServer = new();
 
     /// <summary>
@@ -35,10 +38,10 @@ public partial class LocalDataService
     public async Task<int> GetPermissionDeniedCollectorCountAsync(int serverId, Func<string, bool>? isEngineGated = null)
     {
         if (!_permissionDeniedCollectorsByServer.TryGetValue(serverId, out var cached) ||
-            DateTime.UtcNow - cached.AtUtc >= PermissionDeniedCountMemoLifetime)
+            PermissionDeniedMemoUtcNow() - cached.AtUtc >= PermissionDeniedCountMemoLifetime)
         {
             var collectors = await ReadDeniedSinceLastSuccessCollectorsAsync(serverId);
-            cached = (collectors, DateTime.UtcNow);
+            cached = (collectors, PermissionDeniedMemoUtcNow());
             _permissionDeniedCollectorsByServer[serverId] = cached;
         }
 
@@ -514,6 +517,7 @@ ORDER BY h.collector_name";
         {
             /* The schedule is never memoized: it is a pure lookup, so a hit stamps the cadence in force now. */
             ApplyScheduledFrequencies(memoCopies, serverId, CollectorFrequencyMinutes);
+            ApplyScheduledEnabled(memoCopies, serverId, CollectorEnabled);
             return memoCopies;
         }
 
@@ -533,6 +537,39 @@ ORDER BY h.collector_name";
         }
 
         return items;
+    }
+
+    /// <summary>
+    /// #13491: the newest run (any status), the newest success and the newest run that was not cancelled (#14060) of each named
+    /// collector, however old. A collector the log does not hold has no entry.
+    /// </summary>
+    public async Task<Dictionary<string, (DateTime LastRun, DateTime? LastSuccess, DateTime? LastFinished)>> GetCollectorLastRunsAsync(
+        int serverId, IReadOnlyList<string> collectors, CancellationToken cancellationToken = default)
+    {
+        var result = new Dictionary<string, (DateTime, DateTime?, DateTime?)>(StringComparer.OrdinalIgnoreCase);
+        using var connection = await OpenConnectionAsync(timer: null, cancellationToken);
+        using var command = connection.CreateCommand();
+        command.CommandText = $@"
+SELECT collector_name, MAX(collection_time), MAX(collection_time) FILTER (WHERE status IN ('SUCCESS', 'SKIPPED')),
+    MAX(collection_time) FILTER (WHERE status <> '{RemoteCollectorService.CancelledStatus}')
+FROM v_collection_log
+WHERE server_id = $1
+AND   collector_name IN ({string.Join(", ", collectors.Select((_, i) => "$" + (i + 2)))})
+GROUP BY collector_name";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        foreach (var name in collectors)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = name });
+        }
+
+        using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            result[reader.GetString(0)] = (
+                reader.GetDateTime(1), reader.IsDBNull(2) ? null : reader.GetDateTime(2), reader.IsDBNull(3) ? null : reader.GetDateTime(3));
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -566,7 +603,7 @@ LIMIT 1";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning($"#6254 collection health could not read the Query Store read source for server {serverId}; it is shown without one: {ex.GetType().Name}");
+            AppLogger.Warn("CollectionHealth", $"#6254 collection health could not read the Query Store read source for server {serverId}; it is shown without one: {ex.GetType().Name}");
         }
     }
 
@@ -673,7 +710,7 @@ GROUP BY collector_name";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning($"#7242 collection health could not read the quiet streak's gaps for server {serverId}; the quiet bar uses runs times the interval: {ex.GetType().Name}");
+            AppLogger.Warn("CollectionHealth", $"#7242 collection health could not read the quiet streak's gaps for server {serverId}; the quiet bar uses runs times the interval: {ex.GetType().Name}");
         }
     }
 
@@ -787,6 +824,7 @@ GROUP BY collector_name";
         }
 
         ApplyScheduledFrequencies(items, serverId, CollectorFrequencyMinutes);
+        ApplyScheduledEnabled(items, serverId, CollectorEnabled);
         return items;
     }
 
@@ -830,6 +868,16 @@ GROUP BY collector_name";
     /// beside <see cref="DefaultCollectorFrequencyMinutes"/>. Process-wide, so a test that sets it runs alone.
     /// </summary>
     internal static Func<int, string, bool?>? DefaultCollectorEnabled { get; set; }
+
+    /// <summary>#13511: marks each row whose collector the schedule has switched off on <paramref name="serverId"/>.</summary>
+    internal static void ApplyScheduledEnabled(
+        IEnumerable<CollectorHealthRow> rows, int serverId, Func<int, string, bool?>? collectorEnabled)
+    {
+        foreach (var row in rows)
+        {
+            row.SwitchedOff = collectorEnabled?.Invoke(serverId, row.CollectorName) == false;
+        }
+    }
 
     /// <summary>
     /// #4999: stamps each catalog row with its scheduled interval, resolved as the scheduler does, so an on-load collector
@@ -904,8 +952,8 @@ LIMIT 1";
            unmeasured run reaches it. Written anyway because DESC sorts NULLs first, so decoupling the filter
            from the ordering later would otherwise lead the page with the runs that have no duration at all. */
         var ordering = minDurationMs is null
-            ? "ORDER BY collection_time DESC, duration_ms DESC NULLS LAST"
-            : "ORDER BY duration_ms DESC NULLS LAST, collection_time DESC";
+            ? "ORDER BY collection_time DESC, duration_ms DESC NULLS LAST, log_id DESC"
+            : "ORDER BY duration_ms DESC NULLS LAST, collection_time DESC, log_id DESC";
 
         /* #5731: no collection_cycle exclusion predicate, on purpose. This is the log as ROWS (the grid and
            get_collection_log), where a late cycle's collection_cycle/SKIPPED row belongs; status = SKIPPED finds it.
@@ -1063,8 +1111,8 @@ LIMIT 1";
         var (startTime, endTime) = GetTimeRange(hoursBack, null, null, asOfUtc);
 
         var ordering = minDurationMs is null
-            ? "ORDER BY collection_time DESC, duration_ms DESC NULLS LAST"
-            : "ORDER BY duration_ms DESC NULLS LAST, collection_time DESC";
+            ? "ORDER BY collection_time DESC, duration_ms DESC NULLS LAST, log_id DESC"
+            : "ORDER BY duration_ms DESC NULLS LAST, collection_time DESC, log_id DESC";
 
         /* #5731: no collection_cycle exclusion predicate here either, on purpose: the fleet form of the log as rows. */
         command.CommandText = $@"
@@ -1118,6 +1166,51 @@ LIMIT $3";
         return items;
     }
 
+    /// <summary>When a collector ran in the window, and in which of those runs it looked at the server: the ones
+    /// <see cref="CollectorWatchRules.GoodRunPredicateSql"/> calls good (#13614).</summary>
+    public async Task<PerformanceMonitor.Ui.StripRuns> GetStripRunsAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc) =>
+        (await GetStripRunsAsync(serverId, [collectorName], startUtc, endUtc))[collectorName];
+
+    /// <summary><see cref="GetStripRunsAsync(int, string, DateTime, DateTime)"/> for several collectors in one read of the log. Every name has an entry.</summary>
+    public async Task<IReadOnlyDictionary<string, PerformanceMonitor.Ui.StripRuns>> GetStripRunsAsync(
+        int serverId, IReadOnlyList<string> collectorNames, DateTime startUtc, DateTime endUtc)
+    {
+        /* #7256: as in the log read below, the view would open every Parquet file of the table. */
+        return await ReadWindowSkippingEmptyArchiveAsync("collection_log", "collection_time", startUtc, ReadAsync, System.Threading.CancellationToken.None);
+
+        async Task<IReadOnlyDictionary<string, PerformanceMonitor.Ui.StripRuns>> ReadAsync(string relation)
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = $@"
+SELECT collection_time, ({CollectorWatchRules.GoodRunPredicateSql}) IS TRUE AS looked, collector_name
+FROM {relation}
+WHERE server_id = $1
+AND   collection_time > $2
+AND   collection_time <= $3
+AND   collector_name IN ({string.Join(", ", collectorNames.Select((_, i) => $"${i + 4}"))})";
+
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = startUtc });
+            command.Parameters.Add(new DuckDBParameter { Value = endUtc });
+            foreach (var name in collectorNames)
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = name });
+            }
+
+            var runs = collectorNames.ToDictionary(name => name, _ => (Looked: new List<DateTime>(), All: new List<DateTime>()));
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                var (looked, all) = runs[reader.GetString(2)];
+                all.Add(reader.GetDateTime(0));
+                if (reader.GetBoolean(1)) looked.Add(reader.GetDateTime(0));
+            }
+
+            return runs.ToDictionary(r => r.Key, r => new PerformanceMonitor.Ui.StripRuns(r.Value.Looked, r.Value.All));
+        }
+    }
+
     /// <summary>
     /// Gets collection log entries for a collector on a server over [<paramref name="startUtc"/>, <paramref name="endUtc"/>]
     /// (UTC, both ends inclusive, the bounds <see cref="GetQueryWindowFloorAsync"/> puts on its read), newest first. The
@@ -1126,9 +1219,14 @@ LIMIT $3";
     /// </summary>
     public async Task<List<CollectionLogRow>> GetCollectionLogByCollectorAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc)
     {
-        using var connection = await OpenConnectionAsync();
-        using var command = connection.CreateCommand();
-        command.CommandText = @"
+        /* #7256: the view opens every Parquet file of the table however short the window is, and a time strip reads this on each load. */
+        return await ReadWindowSkippingEmptyArchiveAsync("collection_log", "collection_time", startUtc, ReadAsync, System.Threading.CancellationToken.None);
+
+        async Task<List<CollectionLogRow>> ReadAsync(string relation)
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = $@"
 SELECT
     collector_name,
     collection_time,
@@ -1140,38 +1238,39 @@ SELECT
     error_message,
     server_name,
     read_source
-FROM v_collection_log
+FROM {relation}
 WHERE server_id = $1
 AND   collector_name = $2
 AND   collection_time > $3
 AND   collection_time <= $4
 ORDER BY collection_time DESC";
 
-        command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = collectorName });
-        command.Parameters.Add(new DuckDBParameter { Value = startUtc });
-        command.Parameters.Add(new DuckDBParameter { Value = endUtc });
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = collectorName });
+            command.Parameters.Add(new DuckDBParameter { Value = startUtc });
+            command.Parameters.Add(new DuckDBParameter { Value = endUtc });
 
-        var items = new List<CollectionLogRow>();
-        using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-        {
-            items.Add(new CollectionLogRow
+            var items = new List<CollectionLogRow>();
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
             {
-                CollectorName = reader.GetString(0),
-                CollectionTime = reader.GetDateTime(1),
-                DurationMs = reader.IsDBNull(2) ? null : (int?)Convert.ToInt32(reader.GetValue(2)),
-                SqlDurationMs = reader.IsDBNull(3) ? null : (int?)Convert.ToInt32(reader.GetValue(3)),
-                DuckDbDurationMs = reader.IsDBNull(4) ? null : (int?)Convert.ToInt32(reader.GetValue(4)),
-                RowsCollected = reader.IsDBNull(5) ? null : (int?)Convert.ToInt32(reader.GetValue(5)),
-                Status = reader.GetString(6),
-                ErrorMessage = reader.IsDBNull(7) ? null : reader.GetString(7),
-                ServerName = reader.IsDBNull(8) ? null : reader.GetString(8),
-                ReadSource = reader.IsDBNull(9) ? null : reader.GetString(9)
-            });
-        }
+                items.Add(new CollectionLogRow
+                {
+                    CollectorName = reader.GetString(0),
+                    CollectionTime = reader.GetDateTime(1),
+                    DurationMs = reader.IsDBNull(2) ? null : (int?)Convert.ToInt32(reader.GetValue(2)),
+                    SqlDurationMs = reader.IsDBNull(3) ? null : (int?)Convert.ToInt32(reader.GetValue(3)),
+                    DuckDbDurationMs = reader.IsDBNull(4) ? null : (int?)Convert.ToInt32(reader.GetValue(4)),
+                    RowsCollected = reader.IsDBNull(5) ? null : (int?)Convert.ToInt32(reader.GetValue(5)),
+                    Status = reader.GetString(6),
+                    ErrorMessage = reader.IsDBNull(7) ? null : reader.GetString(7),
+                    ServerName = reader.IsDBNull(8) ? null : reader.GetString(8),
+                    ReadSource = reader.IsDBNull(9) ? null : reader.GetString(9)
+                });
+            }
 
-        return items;
+            return items;
+        }
     }
 }
 
@@ -1565,7 +1664,7 @@ public class CollectorHealthRow
     /// The shared ladder's band with #3819's regression floor over it. The floor is outside <c>Classify</c> because tests pin
     /// that its signature takes no output or currency facts.
     /// </summary>
-    public string HealthStatus => CollectorHealthClassifier.BandWithRegression(
+    public string HealthStatus => NoRunInWindow && LastRunTime.HasValue ? CollectorDetailNote.NoRecentRunStatus : CollectorHealthClassifier.BandWithRegression(
         CollectorHealthClassifier.Classify(
             TotalRuns, LadderSuccessCount, ErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
             HoursSinceLastSuccess, HoursSinceLastRun, FrequencyMinutes, LatestRunNote, TrailingSuccessRuns),
@@ -1574,9 +1673,18 @@ public class CollectorHealthRow
            would return HEALTHY forever. */
         AnyRegression);
 
-    public string AvgDurationFormatted => AvgDurationMs < 1000
+    /// <summary>#13491: an enabled collector with a run time and no run in the health window. The row has no figures.</summary>
+    public bool NoRunInWindow { get; set; }
+
+    /// <summary>#13491: the sentence such a row carries, or null on every other row.</summary>
+    public string? NoRunInWindowMessage => NoRunInWindow ? CollectorDetailNote.NoRunMessage(LastRunTime.HasValue) : null;
+
+    public string AvgDurationFormatted => NoRunInWindow ? "" : AvgDurationMs < 1000
         ? $"{AvgDurationMs:F0} ms"
         : $"{AvgDurationMs / 1000:F1} s";
+
+    /// <summary>#12805: the grid's p95 cell, worded as <see cref="AvgDurationFormatted"/> is.</summary>
+    public string P95DurationFormatted => NoRunInWindow ? "" : P95DurationMs < 1000 ? $"{P95DurationMs:F0} ms" : $"{P95DurationMs / 1000:F1} s";
 
     /// <summary>
     /// The clock of the server this row belongs to (#4766), stamped by the tab that lists it. Null (a row built without one)
@@ -1601,6 +1709,19 @@ public class CollectorHealthRow
         ? CollectionHealthTime.Format(LastErrorTime.Value, Clock)
         : "";
 
+    /// <summary>#12805: the run time as <c>HH:MM</c> on the monitored server's clock, or null when the collector has none.</summary>
+    public string? RunAt { get; set; }
+
+    /// <summary>#12805: the next due time (UTC) of a collector with a run time, or null when it has none or is disabled.</summary>
+    public DateTime? NextRunUtc { get; set; }
+
+    public string NextRunFormatted => NextRunUtc.HasValue
+        ? CollectionHealthTime.Format(NextRunUtc.Value, Clock)
+        : "";
+
+    /// <summary>#12805: set only when a day was skipped.</summary>
+    public string? SkippedDayNote { get; set; }
+
     /// <summary>
     /// The informational note plus its "all N runs" or "N of M runs" qualifier (#1837) and, when a persistently empty
     /// enumeration lands on a target the store has seen user databases on, #1852's "target has user databases", or blank.
@@ -1608,7 +1729,7 @@ public class CollectorHealthRow
     /// <see cref="HealthStatus"/>.
     /// </summary>
     public string NoteFormatted =>
-        EngineGated && EngineNotCollectedMessage is not null ? EngineNotCollectedMessage : CollectorHealthClassifier.FormatCollectionNoteForDisplay(LastNote, NoteCount, TotalRuns, CollectorName, TargetHasUserDatabases, RecoveredNote, ReadSource);
+        NoRunInWindowMessage ?? (EngineGated && EngineNotCollectedMessage is not null ? EngineNotCollectedMessage : CollectorHealthClassifier.FormatCollectionNoteForDisplay(LastNote, NoteCount, TotalRuns, CollectorName, TargetHasUserDatabases, RecoveredNote, ReadSource));
 
     /// <summary>#6254: where the newest Query Store run read its rows from (for example <c>replica 12, primary 2</c>), shown in the Note column.
     /// Null for every collector but Query Store and for every server with the replica setting off. Informational only: it never feeds <see cref="HealthStatus"/>.</summary>
@@ -1617,6 +1738,9 @@ public class CollectorHealthRow
     /// <summary>#6912: this collector does not run on the server's engine, so whatever it logged before the gate existed reads as not collected.
     /// Stamped by the Collection Health tab's refresh from the same gate <c>get_collection_health</c> lists it with.</summary>
     public bool EngineGated { get; set; }
+
+    /// <summary>#13511: the schedule has this collector switched off on the server. Stamped with the scheduled interval.</summary>
+    public bool SwitchedOff { get; set; }
 
     /// <summary>#6912: the engine's own sentence for a gated collector (<see cref="CollectorEngineCapability.NotCollectedMessage"/>), shown in the Note
     /// column. Null for a collector the engine runs.</summary>

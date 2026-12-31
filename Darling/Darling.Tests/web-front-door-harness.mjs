@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { workerData } from "node:worker_threads";
 
 const [jsDir, scenario] = process.argv.slice(-2);
 
@@ -207,11 +208,15 @@ const countedFleet = (counts, postgres = {}) => (url, init) => {
   return reply(200, {});
 };
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "front-door-web-"));
+/* run-scenarios.mjs --serve hands every scenario of this harness one shared copy of the js folder. Run alone, the harness makes its own. */
+const shared = workerData?.jsCopy;
+const scratch = shared ?? fs.mkdtempSync(path.join(os.tmpdir(), "front-door-web-"));
 const out = {};
 try {
-  fs.cpSync(jsDir, scratch, { recursive: true });
-  fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  if (!shared) {
+    fs.cpSync(jsDir, scratch, { recursive: true });
+    fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  }
   const load = (rel) => import(pathToFileURL(path.join(scratch, rel)).href);
   const util = await load("util.js");
   const picker = await load("store-picker.js");
@@ -971,7 +976,7 @@ try {
   if (!scenarios[scenario]) throw new Error("unknown scenario " + scenario);
   Object.assign(out, await scenarios[scenario]());
 } finally {
-  fs.rmSync(scratch, { recursive: true, force: true });
+  if (!shared) fs.rmSync(scratch, { recursive: true, force: true });
 }
 console.log(JSON.stringify(out));
 process.exit(0);

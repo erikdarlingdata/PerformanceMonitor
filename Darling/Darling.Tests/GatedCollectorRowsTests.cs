@@ -77,6 +77,29 @@ public sealed class GatedCollectorRowsTests
 
     private static string? Message(string name) => name is "zz_gated" or "aa_gated" or "bb_logged_and_gated" or "sql_only" ? "gap: " + name : null;
 
+    [Theory]
+    [InlineData("orders-sql.database.windows.net", false, "/subscriptions/x", null, null)]
+    [InlineData("tcp:orders-mi.ab12cd.database.windows.net,1433", false, null, null, "Azure resource id")]
+    [InlineData("sql.example.test", true, null, "projects/p/instances/i", null)]
+    [InlineData("sql.example.test", true, null, null, "Google resource name")]
+    [InlineData("sql.example.test", false, null, null, "Azure SQL")]
+    [InlineData("orders.abc123.us-east-1.rds.amazonaws.com", false, null, null, null, true)]
+    [InlineData("orders-sql.database.windows.net", false, null, null, "Azure resource id", true)]
+    public void TheCloudCollectorsOfASqlServer_RunWithTheSettingOfItsCloud_AndOtherwiseNameWhatIsMissing(
+        string host, bool isCloudSql, string? azureId, string? googleName, string? missing, bool isAwsRds = false)
+    {
+        var addresses = new CollectorAddresses(null, null, googleName, isCloudSql, azureId, host, isAwsRds);
+        foreach (var name in new[] { "instance_cloud_metrics", "instance_cloud_events", "instance_cloud_state" })
+        {
+            Assert.Equal(missing is not null, CollectorAddresses.Missing(MonitoredEngineKind.SqlServer, addresses).Contains(name));
+            var message = CollectorAddresses.MissingMessage("orders", MonitoredEngineKind.SqlServer, name, addresses);
+            Assert.Equal(missing is not null, message?.Contains(missing!, StringComparison.Ordinal) == true);
+            var notOnCloud = CollectorAddresses.NotOnCloudMessage("orders", MonitoredEngineKind.SqlServer, name, addresses);
+            Assert.Equal(missing == "Azure SQL", notOnCloud is not null);
+            Assert.All(notOnCloud is null ? [] : new[] { "Cloud SQL", "Amazon RDS", "Azure SQL" }, cloud => Assert.Contains(cloud, notOnCloud!, StringComparison.Ordinal));
+        }
+    }
+
     [Fact]
     public void AGatedCollectorAppears_ACollectedOneDoesNot_AndAGatedOneThatLoggedIsNotDuplicated()
     {
@@ -169,13 +192,13 @@ public sealed class GatedCollectorRowsTests
 
         var with = run.GetProperty("withGated");
         var heads = with.GetProperty("heads").EnumerateArray().Select(h => h.GetString()).ToArray();
-        Assert.Equal("Why not collected", heads[^1]);
+        Assert.Equal("Message", heads[^1]);
         var rows = with.GetProperty("rows").EnumerateArray().ToArray();
         Assert.Equal(2, rows.Length);
 
         var gated = rows[1].EnumerateArray().ToArray();
         Assert.Equal("pg_wait_stats", gated[0].GetProperty("text").GetString());
-        Assert.Equal("not_collected", gated[1].GetProperty("text").GetString());
+        Assert.Equal("not collected", gated[1].GetProperty("text").GetString());
         Assert.Contains("sev-Unknown", gated[1].GetProperty("cls").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("sev-Critical", gated[1].GetProperty("cls").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("sev-Warning", gated[1].GetProperty("cls").GetString(), StringComparison.Ordinal);
@@ -183,18 +206,17 @@ public sealed class GatedCollectorRowsTests
 
         Assert.Equal("sev-Healthy", rows[0].EnumerateArray().ToArray()[1].GetProperty("cls").GetString());
 
+        /* #13585: an unavailable reply that lists a collector with no run still draws it. */
+        var noRun = Assert.Single(run.GetProperty("onlyNoRun").GetProperty("rows").EnumerateArray()).EnumerateArray().ToArray();
+        Assert.Equal("index_object_stats", noRun[0].GetProperty("text").GetString());
+        Assert.Equal("NO RECENT RUN", noRun[1].GetProperty("text").GetString());
+        Assert.Contains("sev-Unknown", noRun[1].GetProperty("cls").GetString(), StringComparison.Ordinal);
+
         foreach (var arm in new[] { "withoutGated", "sqlServerWithout" })
         {
             var h = run.GetProperty(arm).GetProperty("heads").EnumerateArray().Select(x => x.GetString()).ToArray();
-            Assert.DoesNotContain("Why not collected", h);
+            Assert.DoesNotContain("Message", h);
         }
-    }
-
-    [Fact]
-    public void TheCollectionLogPanelsEmptySentence_StaysAsItWas()
-    {
-        var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        Assert.Contains("so an absence here is the gate working.", tabs, StringComparison.Ordinal);
     }
 }
 
@@ -311,13 +333,17 @@ public sealed class GatedCollectorRowsLiveTests
 
             var expectedGated = CollectorCatalog.All
                 .Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql && (!CollectorEngineCapability.IsCollectedOnEngineKind(d, MonitoredEngineKind.Postgres) || CollectorEngineCapability.NeedsAwsRdsEndpoint(d, MonitoredEngineKind.Postgres) || d.Name == "pg_io_stats"))
-                .Select(d => d.Name).Where(n => n != "pg_wait_stats").OrderBy(n => n, StringComparer.Ordinal).ToArray();
+                .Select(d => d.Name).Where(n => n != "pg_wait_stats")
+                .Union(CollectorAddresses.Missing(MonitoredEngineKind.Postgres, new CollectorAddresses(null, null))).OrderBy(n => n, StringComparer.Ordinal).ToArray();
             // #12289, #12296: pg_cpu_utilization and pg_wait_insights run on plain RDS, whose kind is this same "postgres", so the kind no longer gates them.
             // This server has no run of either on record, which is what a self-hosted server looks like, so they are still listed as not collected.
             Assert.Contains("pg_cpu_utilization", expectedGated);
             Assert.Contains("pg_wait_insights", expectedGated);
             // #12027: the stored major (15) rides the per-server read too, so pg_io_stats (PostgreSQL 16 or later) is listed as the fleet form lists it.
             Assert.Contains("pg_io_stats", expectedGated);
+            // #12875, #12844: this server has no Patroni and no PgBouncer address.
+            Assert.Contains("pg_patroni_cluster", expectedGated);
+            Assert.Contains("pg_pgbouncer_pools", expectedGated);
 
             foreach (var full in new[] { false, true })
             {
@@ -339,7 +365,8 @@ public sealed class GatedCollectorRowsLiveTests
                         var name = row.GetProperty("collector").GetString()!;
                         Assert.Equal(
                             CollectorEngineCapability.NotCollectedMessage(server, 0, MonitoredEngineKind.Postgres, name, awsRdsKind: AwsRdsKind.None, postgresMajorVersion: 15)
-                            ?? CollectorEngineCapability.RdsEndpointGapMessage(server, MonitoredEngineKind.Postgres, name, ranRecently: false),
+                            ?? CollectorEngineCapability.RdsEndpointGapMessage(server, MonitoredEngineKind.Postgres, name, ranRecently: false)
+                            ?? CollectorAddresses.MissingMessage(server, MonitoredEngineKind.Postgres, name, new CollectorAddresses(null, null)),
                             row.GetProperty("message").GetString());
                     }
                 }
@@ -754,7 +781,7 @@ public sealed class GatedCollectorRowsLiveTests
                capture whose query_store_health is disabled and whose newest role reads PRIMARY, so it is not gated), a primary, a
                server with no facts at all, a PostgreSQL target the engine gap already lists, and a secondary whose capture refreshes.
                The health route answers outside admission, so the reasons must cost a fixed number of store commands: one read of
-               the schedule rows and one set-based read of the facts, whatever the fleet's size, and none for the engine-gated server. */
+               the schedule rows and at most four set-based reads for the facts, whatever the fleet's size, and none for the engine-gated server. */
             var capture = DateTime.UtcNow.AddMinutes(-3);
             var old = DateTime.UtcNow.AddDays(-2);
             const int secondaryId = 524_931;
@@ -802,9 +829,10 @@ public sealed class GatedCollectorRowsLiveTests
             Assert.Equal(3, doc.RootElement.GetProperty("servers_with_no_run").GetInt32());
             Assert.Equal(3, doc.RootElement.GetProperty("servers_not_applicable").GetInt32());
 
-            /* The schedule rows are read once and the facts once, for the whole fleet. */
+            /* The schedule rows are read once for the whole fleet. The facts take two statements, each once more for all servers whose
+               newest rows lie before the first look back (here the bare and the frozen server). */
             Assert.Equal(1, counting.Provider.CountContaining("config_collector_schedules"));
-            Assert.Equal(1, counting.Provider.CountContaining("v_query_store_health"));
+            Assert.Equal(4, counting.Provider.CountContaining("v_query_store_health"));
         });
     }
 

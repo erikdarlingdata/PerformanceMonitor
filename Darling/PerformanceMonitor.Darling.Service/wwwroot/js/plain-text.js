@@ -49,6 +49,7 @@ const PAGE_FOR_TOOLS = [
   ["the File I/O tab", ["get_file_io_trend", "get_tempdb_trend"]],
   ["the CPU tab", ["get_cpu_utilization"]],
   ["the Query Store Health panel", ["get_query_store_health"]],
+  ["the Config Changes tab", ["get_instance_events"]],
   ["the Memory tab", ["get_memory_grants", "get_memory_trend", "get_resource_semaphore"]],
   ["the System Events tab", ["get_default_trace_events"]],
   /* #7402: the slots read is the Slots section, so a message on the Replication tab's own Connected Replicas panel points at that section, not at the page the reader is already on. */
@@ -60,7 +61,7 @@ const PAGE_FOR_TOOLS = [
   ["the Vacuum tab", ["get_pg_autovacuum_health", "get_pg_progress", "get_pg_session_states", "get_pg_wraparound_risk"]],
   ["the Waits tab", ["get_pg_wait_sampling", "get_pg_wait_stats", "get_pg_wait_trend", "get_pg_wait_load_trend", "get_pg_kernel_stats"]],
   ["the I/O tab", ["get_pg_io_stats", "get_pg_io_trend", "get_pg_buffer_usage", "get_pg_write_stats"]],
-  ["the Activity tab", ["get_pg_blocking", "get_pg_capacity_forecast", "get_pg_connections", "get_pg_connection_trend", "get_pg_deadlocks", "get_pg_database_stats", "get_pg_database_trend", "get_pg_top_queries", "get_pg_top_functions", "get_pg_plans", "get_pg_plan_capture_readiness", "get_pg_log_events", "get_pg_instance_events", "get_pg_lock_stats",
+  ["the Activity tab", ["get_pg_blocking", "get_pg_capacity_forecast", "get_pg_log_summary", "get_pg_connections", "get_pg_connection_trend", "get_pg_deadlocks", "get_pg_database_stats", "get_pg_database_trend", "get_pg_top_queries", "get_pg_top_functions", "get_pg_plans", "get_pg_plan_capture_readiness", "get_pg_log_events", "get_pg_instance_events", "get_pg_lock_stats",
     /* #7557: the Configuration Audit's advice points at these reads, and the Activity tab shows each (server-tab-reach.js). */
     "get_pg_column_stats", "get_pg_predicate_stats", "get_pg_query_duration_trend",
     /* The Logging Settings Audit and Deadlock Graphs panels are on the Activity tab too; a Vacuum tab message names the audit read. */
@@ -95,6 +96,16 @@ function toolWords(name) {
   return name
     .split("_")
     .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : w))
+    .join(" ");
+}
+
+/* A collector's name in words, as the desktop's CollectorWords says it (#12805): no "pg", and CPU, I/O, AG and OS as they are written. */
+const COLLECTOR_WORDS = { cpu: "CPU", io: "I/O", ag: "AG", os: "OS", tempdb: "tempdb" };
+function collectorWords(name) {
+  return name
+    .replace(/^pg_/, "")
+    .split("_")
+    .map((w) => COLLECTOR_WORDS[w] || toolWords(w))
     .join(" ");
 }
 
@@ -155,6 +166,11 @@ const FIELD_WORDS = [
 const SYSTEM_HEALTH_EVENT_WORDS = {
   sp_server_diagnostics_component_result: "server diagnostics",
   scheduler_monitor_system_health_ring_buffer_recorded: "scheduler monitor",
+  scheduler_monitor_deadlock_ring_buffer_recorded: "deadlocked schedulers",
+  scheduler_monitor_non_yielding_ring_buffer_recorded: "non-yielding scheduler",
+  scheduler_monitor_non_yielding_iocp_ring_buffer_recorded: "non-yielding IOCP listener",
+  scheduler_monitor_non_yielding_rm_ring_buffer_recorded: "non-yielding resource monitor",
+  scheduler_monitor_stalled_dispatcher_ring_buffer_recorded: "stalled dispatcher",
   memory_broker_ring_buffer_recorded: "memory broker",
   memory_node_oom_ring_buffer_recorded: "memory node out-of-memory",
   error_reported: "error",
@@ -264,8 +280,8 @@ function withoutToolNames(text) {
   let t = text;
 
   /* A collector name followed by the word "collector": its display name is its words, title-cased, as the tab titles are. */
-  t = t.replace(/(?<![\w.])((?:[Tt]he )?)([a-z][a-z0-9]*(?:_[a-z0-9]+)+) collector(?![\w])/g, (m, the, name) => the + toolWords(name) + " collector");
-  t = t.replace(/\bcollector '([a-z][a-z0-9]*(?:_[a-z0-9]+)+)'/g, (m, name) => "collector '" + toolWords(name) + "'");
+  t = t.replace(/(?<![\w.])((?:[Tt]he )?)([a-z][a-z0-9]*(?:_[a-z0-9]+)+) collector(?![\w])/g, (m, the, name) => the + collectorWords(name) + " collector");
+  t = t.replace(/\bcollector '([a-z][a-z0-9]*(?:_[a-z0-9]+)+)'/g, (m, name) => "collector '" + collectorWords(name) + "'");
 
   /* A read a tab shows. Any other tool name stays here and is dropped below. #7557: a name that opens the text or a sentence ("get_pg_top_queries has the
      statement's text.") becomes "The Activity tab ...", not "the Activity tab ...". */
@@ -348,7 +364,7 @@ export function plainText(text) {
 
   /* The health sentence's collector and field names, said as the page's own words (#5492). Not in the named path: a Last
      Error can quote a real relation or column called the same thing. */
-  t = t.replace(/\bpg_wraparound_stats\b/g, "the freeze-headroom collector");
+  t = t.replace(/(?:\b([Tt])he )?\bpg_wraparound_stats\b(?: collector\b)?/g, (_m, article) => (article || "t") + "he freeze-headroom collector");
   /* #8929: a field name with a prefix has no word boundary before `hours_back` (the underscore is a word character), so namedTokenText's two hours_back rules
      miss it. These are field and table names, which a Last Error can quote as real objects, so they live in plainText and not in namedTokenText. The Query Store clutter strip draws the span from the reply's own value (util.js, windowFloorStrip); these are the fallbacks for
      a text with no value beside it. `raw query_store_stats` is the store table the raw statistics sit in, which the page calls the raw query statistics. */
@@ -391,7 +407,7 @@ export function plainText(text) {
      page picks the width), so "narrow the bucket" is said as the control that exists, the time range; the Waits, Latch/Spinlock
      and Activity notes name their fields by the column or tile the page shows. */
   t = t.replace(/\bnarrow the bucket to see it\b/g, "narrow the time range to see it");
-  t = t.replace(/\bwait_time_ms_per_second is recomputed\b/g, "Wait ms/s is recomputed");
+  t = t.replace(/\bwait_time_ms_per_second is recomputed\b/g, "Wait ms/sec is recomputed");
   t = t.replace(/\bcollisions_per_second is recomputed\b/g, "Coll/s is recomputed");
   t = t.replace(
     /\btop_application_name, top_application_connections, top_host_name and top_host_connections are\b/g,
@@ -438,6 +454,9 @@ export function plainText(text) {
     /Here the window starts at baseline_start, so the baseline holds only the part from effective_start to baseline_end\./g,
     "Here the window starts before the baseline period, so the baseline holds only the part the store has.",
   );
+  /* #13186: the Pending Maintenance notes that say why its list is empty. */
+  t = t.replace(/^pending_maintenance is NOT read\b/, "The maintenance list was not read");
+  t = t.replace(/\bwhether pending_maintenance was read\b/g, "whether the maintenance list was read");
   /* #6750: the empty-baseline sentence and the cut-recent-window sentences that follow it. */
   t = t.replace(
     /Here effective_start is at or after baseline_end, so the baseline holds no hours: timeouts and errors are flagged on recent runs alone, and a cost flag can come only from an interval that ran before baseline_end and was collected after it\./g,
@@ -509,9 +528,9 @@ function runtimePreconditionText(text) {
   const causes = SWITCHED_OFF_CAUSES.exec(text);
   const tail = (causes && causes[1] ? " " + causes[1] : "") + RECONNECT_STEP;
   const never = NEVER_RAN_OPENING.exec(text);
-  if (never) return "The " + toolWords(never[1]) + " collector has never run for this server, so there is nothing to show." + tail;
+  if (never) return "The " + collectorWords(never[1]) + " collector has never run for this server, so there is nothing to show." + tail;
   const dark = GONE_DARK_OPENING.exec(text);
-  if (dark) return "The " + toolWords(dark[1]) + " collector has not run for this server for over " + dark[2] + " hours, so there is nothing current to show." + tail;
+  if (dark) return "The " + collectorWords(dark[1]) + " collector has not run for this server for over " + dark[2] + " hours, so there is nothing current to show." + tail;
   return text.slice(0, text.indexOf(RUNTIME_PRECONDITION_MARK)).replace(DEGRADED_CLIENT_SENTENCE, "").trimEnd();
 }
 
@@ -547,6 +566,116 @@ export const ENGINE_GATE_MARK = "This is a permanent engine capability gap";
 
 /** #7548: the grant that lets the monitoring login read pg_stats, said once for the panels that need it. */
 const PG_STATS_GRANT = "Run GRANT pg_read_all_data TO <login> on PostgreSQL 14 and above, or GRANT SELECT on the tables on 13.";
+
+/** The longest message an empty strip shows whole (#12805). A longer one is cut to one sentence, with the full text behind "More detail". */
+const LONG_EMPTY = 110;
+/** What an empty answer says when a panel's own "nothing here" sentence would claim more than the read does. */
+const OWN_SENTENCE = ["not an all-clear", "nothing collected", "a collector that stopped", "has not stored a cycle", "nothing to collect", "samples were unreadable"];
+
+/** The first sentence: up to the first stop that a new sentence follows, so a dot inside a server name or a version is not an end. */
+export function firstSentence(text) {
+  const match = /^[\s\S]*?[.!?](?=\s+[A-Z0-9("]|\s*$)/.exec(text);
+  return match ? match[0] : text;
+}
+
+/** #12948: true when a reply (its body, or its `hints`) says its range was not watched to its end. */
+export const rangeCut = (s) => !!s && typeof s === "object" && ((typeof s.window_state === "string" && !!s.window_state.trim() && s.window_state !== "all_clear") || s.window_truncated === true);
+
+/** #12805: what an empty answer says it cannot vouch for: events the ring buffer lost or may miss (`ring_buffer_loss`, whose counts are null when none could be counted), or a window the
+    collected data does not cover (`rangeCut`, or `notHeld` from the reply reader, #12933). Null when it says neither.
+    `noteShown` is true when the panel already draws the reply's own note about a partly covered window above its empty text. */
+export function emptyCaveat(res, noteShown) {
+  const h = (res && res.hints) || {};
+  const loss = h.ring_buffer_loss || (res && res.data && res.data.ring_buffer_loss);
+  if (loss) return loss.evicted_events > 0 || loss.dropped_events > 0 ? "Events were lost before collection, so this is incomplete." : "Some events may be missing, so this is incomplete.";
+  return (rangeCut(h) && !noteShown) || (res && res.notHeld) ? "The collected data does not cover the whole range." : null;
+}
+
+/** #13245: a collector that did not run in a range that ends now is one the reader can look into, so the line points at the collectors. */
+const withCollectorsPointer = (line, hints) =>
+  hints.range_ends_now === true && / collector did not run in this range, /.test(line) ? line + " Check the Collectors panel." : line;
+
+/** The service's own sentence on a range, short enough for a panel: its first sentence, or that up to ", so" and without the last run in brackets.
+    "" when neither fits. */
+function shortNote(note) {
+  const first = typeof note === "string" ? plainText(firstSentence(note)) : "";
+  if (first.length <= LONG_EMPTY) return first;
+  const cut = first.indexOf(", so ");
+  const short = (cut > 0 ? first.slice(0, cut) + "." : first).replace(/ \(last: [^)]*\)/, "");
+  return short.length <= LONG_EMPTY ? short : "";
+}
+
+/** #13750: the words of a reply that says itself that nothing was collected. */
+const NOTHING_COLLECTED = /\bever been (recorded|captured)\b|\bnothing (was|has been) (collected|captured|stored)\b|\b(has|have|did) not (yet )?run\b|\bcollector may not have run\b/i;
+const NOTHING_COLLECTED_LINE = "No data was collected for this range. Check the Collectors panel.";
+
+/**
+ * #13750: the line of a long `unavailable` answer, one for each `window_state` (WatchVerdict.State). A trend carries the state beside
+ * `status` instead of under `hints`. A state this does not know shows the reply's own sentence, and so does no
+ * state at all, with the pointer to the collectors.
+ */
+function unavailableLine(res, message, first) {
+  const hints = res.hints || {};
+  const range = typeof hints.window_state === "string" ? hints : res.data && typeof res.data.window_state === "string" ? res.data : hints;
+  const note = shortNote(range.truncation_note);
+  switch (range.window_state) {
+    case "not_held":
+      /* #13185: rows that are gone were collected. An answer without a note is a ranking or filter the hourly rollup cannot give. */
+      if (typeof range.truncation_note === "string" && range.truncation_note) {
+        const whole = plainText(firstSentence(range.truncation_note));
+        return whole.length > LONG_EMPTY ? "The store holds no data for this window." : whole;
+      }
+      return first.length > LONG_EMPTY ? "The detailed rows this panel needs are not stored for this range." : first;
+    case "not_watched":
+      return note ? withCollectorsPointer(note, hints) : NOTHING_COLLECTED_LINE;
+    case "every_run_failed":
+      /* A blocked process threshold of 0 is this state too, and the collectors have no part in it. */
+      return !note ? "Every collector run in this range failed. Check the Collectors panel."
+        : / collector ran /.test(note) ? note + " Check the Collectors panel." : note;
+    case "partly_read":
+      return note || "A part of the events in this range was not read, so some can be missing.";
+    case "partly_watched":
+      return first.length > LONG_EMPTY && note ? note : first.replace(/\.$/, "") + ", and the collected data does not cover the whole range.";
+    case "unknown":
+      return note || "It is not known whether this range was watched.";
+    case undefined:
+    case null:
+      if (NOTHING_COLLECTED.test(message)) return NOTHING_COLLECTED_LINE;
+      /* A counter that was read once, or a day that was purged, is no fault of a collector. */
+      return (shortNote(first) || first) + (/ran successfully|have been purged/.test(message) ? "" : " Check the Collectors panel.");
+    default:
+      return first;
+  }
+}
+
+/**
+ * #12805: the one short sentence for an empty reply whose message is too long for a panel, or null when the message is shown as it is
+ * (a short one, a setup step, the sentence an offline server collected through, or a reply with no status). `emptyText` is the panel's
+ * own sentence for a true negative; it is not used over an answer that lost events, was cut, or says it is not an all-clear.
+ */
+export function longEmptyLine(res, emptyText, noteShown) {
+  const message = res && typeof res.message === "string" ? res.message : "";
+  /* #13185: the service says in one sentence that the range lies before the server was added, or before this panel's data. */
+  const line = res && res.hints ? res.hints.range_line : null;
+  if (typeof line === "string" && line) return withCollectorsPointer(plainText(line), res.hints);
+  if (message.length <= LONG_EMPTY || (res.data && typeof res.data.collected_through === "string")) return null;
+  const first = firstSentence(message);
+  if (res.status === "unavailable") return unavailableLine(res, message, first);
+  if (res.status === "empty") {
+    /* #12933: nothing was read for this window, so the panel's own sentence would be a false all-clear. */
+    if (res.notHeld) return first.length > LONG_EMPTY ? "The store holds no data for this window." : first;
+    const caveat = emptyCaveat(res, noteShown);
+    if (caveat) {
+      /* #12805: one sentence. A first sentence too long for a panel gives way to the panel's own, unless it says it is not an all-clear. */
+      const lead = first.length > LONG_EMPTY && emptyText && !OWN_SENTENCE.some((words) => message.toLowerCase().includes(words)) ? emptyText : first;
+      return lead.replace(/\.$/, "") + ", and " + caveat.charAt(0).toLowerCase() + caveat.slice(1);
+    }
+    /* A read that says it is not an all-clear, or that nothing was collected, keeps its own sentence: the panel's would claim more. */
+    return OWN_SENTENCE.some((words) => message.toLowerCase().includes(words)) ? first : emptyText || first;
+  }
+  /* #13254: an engine gap's first sentence can name a collector, which the page says in words. */
+  return res.status === "not_collected" ? plainText(first) : null;
+}
 
 /**
  * #7410: the one plain sentence a panel shows for an empty reply that names a setup step, built from the reply's structured
@@ -591,6 +720,31 @@ export function shortEmptyLine(res, extensionLine) {
   if (h.reason === "pg_stats_unreadable") {
     return "No column statistics are collected because the monitoring login cannot read pg_stats. " + PG_STATS_GRANT;
   }
+  /* #13447: the range is over, so its cause is told in the past and without a step to take. */
+  if (h.past_range === true) {
+    const cause = {
+      source_unreadable: "The monitoring login could not read the source for this panel in this range",
+      capture_session_missing: "The Extended Events session this panel reads was not running in this range",
+      extension_missing: "The extension this panel reads was not installed on this server in this range",
+      extension_not_loaded: "The library of the extension this panel reads was not loaded on this server in this range",
+      performance_insights_off: "Performance Insights, which this panel reads, was off on this server in this range",
+      auto_explain_not_loaded: "The auto_explain library was not loaded on this server in this range",
+      pg_cron_jobs_hidden: "Jobs of other logins may have been hidden in this range",
+      plan_capture_not_ready: "Plan capture was not ready on this server at the end of this range",
+      plan_capture_not_known: "It is not known whether plan capture worked on this server in this range",
+      plan_attribution_engine_limit: "Plans could not be attributed to a statement on this server at the end of this range",
+    }[h.reason];
+    return cause ? cause + "." : null;
+  }
+  if (h.reason === "extension_not_loaded") {
+    const names = Array.isArray(h.extensions) ? h.extensions.filter((n) => typeof n === "string" && n) : [];
+    return names.length ? "The library of " + names.join(" and ") + " is not loaded on this server. It loads at server start, after a change of the server's settings." : null;
+  }
+  if (h.reason === "performance_insights_off") return "Performance Insights is off on this server. Turn it on for the instance to fill this panel.";
+  if (h.reason === "auto_explain_not_loaded") {
+    return "The auto_explain library is not loaded on this server. To fill this panel, add it to shared_preload_libraries, restart the server, and set " +
+      "auto_explain.log_min_duration to a threshold in milliseconds, not to 0, which logs every statement.";
+  }
   if (h.reason === "extension_missing") {
     if (extensionLine) return extensionLine;
     const names = Array.isArray(h.extensions) ? h.extensions.filter((n) => typeof n === "string" && n) : [];
@@ -599,6 +753,7 @@ export function shortEmptyLine(res, extensionLine) {
     return names.join(" and ") + (many ? " are" : " is") + " not installed on this server, so this panel has nothing to show. Install " +
       (many ? "them" : "the extension") + (h.restart_required === true ? " (it needs shared_preload_libraries and a restart)" : "") + " to fill this panel.";
   }
+  if (h.reason === "pg_cron_jobs_hidden") return "Jobs of other logins may be hidden.";
   if (h.reason === "source_unreadable") {
     return "The monitoring login could not read the source for this panel on this server. It needs a grant, or this server does not have that feature.";
   }

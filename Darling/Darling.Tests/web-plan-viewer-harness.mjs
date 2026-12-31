@@ -3,6 +3,7 @@
        node web-plan-viewer-harness.mjs <path to the js folder> <scenario>
    Only the DOM, fetch, the clipboard and the download plumbing are stand-ins. */
 import { pathToFileURL } from "node:url";
+import { letLongTimersGo } from "./harness-wait.mjs";
 import { readFileSync } from "node:fs";
 
 class FakeNode {
@@ -28,6 +29,7 @@ const downloads = [];
 globalThis.document = { body, createElement: (t) => new FakeNode(t), createTextNode: (t) => new FakeText(t) };
 URL.createObjectURL = (blob) => { downloads.push({ blob }); return "blob:fake"; };
 URL.revokeObjectURL = () => {};
+letLongTimersGo();
 const origAppend = body.appendChild.bind(body);
 body.appendChild = (a) => { if (a.tag === "a") a.click = () => { downloads[downloads.length - 1].name = a.download; }; return origAppend(a); };
 const clip = [];
@@ -90,6 +92,47 @@ const scenarios = {
     out.observersClosed = liveObservers();
     out.closed = pre(cell) === null;
     out.closedClass = cell.className;
+  },
+  async tree() {
+    const op = (label, extra) => ({ depth: 0, label, costPercent: 100, estimatedRows: 1, actualRows: 1, executions: 1, ownMs: 5, ownCpuMs: null, warnings: [], hottest: true, ...extra });
+    const statement = (text, cost, extra) => ({ text, textCut: false, type: "SELECT", cost, dop: null, actual: true, memoryGrant: null, warnings: [], missingIndexes: [], parameters: [], operatorsTotal: 1, operators: [op("Scan")], ...extra });
+    const tree = {
+      statements: [
+        statement("select cheap", 1, {}),
+        statement("select expensive", 9, { warnings: [{ severity: "Warning", text: "<script>w</script>" }], missingIndexes: [{ impact: 99.5, createStatement: "CREATE INDEX ix ON t (a);" }] }),
+      ],
+      operatorsTotal: 2,
+      operatorsShown: 2,
+    };
+    reply = { status: 200, body: JSON.stringify({ query_hash: "H1", database_name: null, plan_xml: XML, truncated: false, tree }) };
+    const cell = viewer.storedPlanCell("srv-a", row);
+    cell.byText("Plan").click();
+    await flush();
+    out.view = params().searchParams.get("view");
+    out.drawn = cell.textContent;
+    out.scriptElements = cell.all((n) => n.tag === "script").length;
+    out.selected = pre(cell).textContent;
+    cell.byText("Copy index").click();
+    await flush();
+    out.copied = clip[clip.length - 1];
+    cell.all((n) => n.tag === "button" && n.textContent.startsWith("Cost 1:"))[0].click();
+    out.picked = pre(cell).textContent;
+    cell.byText("XML").click();
+    out.xml = pre(cell).textContent;
+  },
+  async grantLine() {
+    const line = async (hash, actual, memoryGrant) => {
+      const statement = { text: "select 1", textCut: false, type: "SELECT", cost: 1, dop: 1, actual, memoryGrant, warnings: [], missingIndexes: [], parameters: [], operatorsTotal: 0, operators: [] };
+      reply = { status: 200, body: JSON.stringify({ query_hash: hash, database_name: null, plan_xml: XML, truncated: false, tree: { statements: [statement], operatorsTotal: 0, operatorsShown: 0 } }) };
+      const cell = viewer.storedPlanCell("srv-a", { ...row, query_hash: hash });
+      cell.byText("Plan").click();
+      await flush();
+      return cell.all((n) => n.tag === "div" && n.children.length === 0 && n.textContent.startsWith("Cost 1"))[0].textContent.split(" \u00b7 ").slice(2).join("|");
+    };
+    const none = { requestedKb: null, grantedKb: null, maxUsedKb: null, desiredKb: null };
+    out.estimated = await line("G1", false, { ...none, desiredKb: 512 });
+    out.estimatedEmpty = await line("G2", false, none);
+    out.actual = await line("G3", true, { ...none, maxUsedKb: 0 });
   },
   async textOnly() {
     planReply(XML);
@@ -179,7 +222,7 @@ const scenarios = {
   },
   async kinds() {
     planReply(XML);
-    const snap = { collection_time: "2026-03-04T05:06:07.1234560", session_id: 57, request_id: 3, has_query_plan: true, has_live_query_plan: true };
+    const snap = { collection_time: "2026-03-04T05:06:07.1234560", session_id: 57, request_id: 3, database_name: "Orders", has_query_plan: true, has_live_query_plan: true };
     const cols = viewer.activePlanColumns("srv-a");
     out.activeKeys = cols.map((c) => c.key);
     out.activeLabels = cols.map((c) => c.label);
@@ -402,25 +445,36 @@ const scenarios = {
   },
   /* A plan column's factory runs once per grid build, and the page throws the old grid away. A cell nobody clicked leaves the
      redraw set once its grid is gone, so the set holds about two builds' cells however many builds go by, whether the rows are
-     the same each time or new each time. A cell of the build in progress is not on the page yet and stays in the set. */
+     the same each time or new each time. A cell of the build in progress is not on the page yet and stays in the set. Every plan column is
+     rebuilt in turn under a server name of its own, so only its own cells are counted (#13126). */
   async rebuildsBounded() {
     FakeNode.newConnected = false;
-    const total = () => Object.values(viewer.planViewerViewCounts()).reduce((a, b) => a + b, 0);
-    const rows = (build) => [1, 2, 3].map((i) => ({ database_name: "Orders", query_id: build * 10 + i, plan_id: i }));
-    let page = [];
-    out.sameRows = { during: [], after: [] };
-    out.newRows = { during: [], after: [] };
-    for (let build = 0; build < 12; build++) {
-      const phase = build < 6 ? out.sameRows : out.newRows;
-      const grid = viewer.queryStorePlanColumn("srv-a");
-      const cells = rows(build < 6 ? 0 : build).map((r) => grid.render(r));
-      phase.during.push(total());
-      cells.forEach((x) => body.appendChild(x));
-      page.forEach((x) => body.removeChild(x));
-      page = cells;
-      phase.after.push(total());
+    const time = "2026-03-04T05:06:07.1234567";
+    const columns = {
+      active: [(s) => viewer.activePlanColumns(s)[0], (id) => ({ has_query_plan: true, collection_time: time, session_id: id })],
+      queryStore: [viewer.queryStorePlanColumn, (id) => ({ database_name: "Orders", query_id: id, plan_id: 1 })],
+      procedure: [viewer.procedurePlanColumn, (id) => ({ sql_handle: "0x" + id })],
+      blocking: [(s) => viewer.blockingPlanColumns(s)[0], (id) => ({ has_blocked_plan: true, event_time: time, blocked_spid: id, blocking_spid: 1 })],
+      deadlock: [viewer.deadlockPlanColumn, (id) => ({ has_victim_plan: true, collection_time: time, deadlock_time: time, victim_process_id: "p" + id })],
+      queryHash: [viewer.planColumn, (id) => ({ query_hash: "0x" + id, database_name: "Orders" })],
+    };
+    for (const [name, [column, rowOf]] of Object.entries(columns)) {
+      const held = () => Object.entries(viewer.planViewerViewCounts()).filter(([key]) => key.startsWith(name + "|")).map(([, n]) => n);
+      const total = () => held().reduce((a, b) => a + b, 0);
+      let page = [];
+      const o = (out[name] = { sameRows: { during: [], after: [] }, newRows: { during: [], after: [] } });
+      for (let build = 0; build < 12; build++) {
+        const phase = build < 6 ? o.sameRows : o.newRows;
+        const grid = column(name);
+        const cells = [1, 2, 3].map((i) => grid.render(rowOf((build < 6 ? 0 : build) * 10 + i)));
+        phase.during.push(total());
+        cells.forEach((x) => body.appendChild(x));
+        page.forEach((x) => body.removeChild(x));
+        page = cells;
+        phase.after.push(total());
+      }
+      o.keys = held().length;
     }
-    out.keys = Object.keys(viewer.planViewerViewCounts()).length;
   },
   async noPlanKind() {
     reply = { status: 200, body: JSON.stringify({ status: "unavailable", message: "No stored Query Store plan found for query_id 42 in database 'Orders'." }) };

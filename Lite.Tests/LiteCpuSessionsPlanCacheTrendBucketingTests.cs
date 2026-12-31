@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
@@ -16,67 +15,6 @@ using PerformanceMonitorLite.Services;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
-
-/// <summary>
-/// #4234/#4349: the Lite (DuckDB) twin of <c>Darling.Tests.ViewerCpuSessionsPlanCacheTrendBucketWidthSqlTests</c>
-/// — the ruling's required source checks for <see cref="LocalDataService.GetCpuSchedulerTrendAsync"/>,
-/// <see cref="LocalDataService.GetSessionStatsAsync"/> and <see cref="LocalDataService.GetPlanCacheTrendAsync"/>,
-/// mirroring <c>LiteMemoryFileIoTrendBucketWidthSqlTests</c> (#4340). No live SQL Server or Postgres needed —
-/// DuckDB is the embedded store itself.
-/// <para>Proven once by hand against the pre-#4349 text: reverting the three SQL statements below to their
-/// per-collection SELECTs (no <c>rated</c>/<c>agg</c> CTE, no <c>time_bucket</c>, no width parameter, no
-/// <c>first_collection_time</c>/<c>collection_count</c> columns) fails every source check here directly.</para>
-/// </summary>
-public sealed class LiteCpuSessionsPlanCacheTrendBucketWidthSqlTests
-{
-    [Fact]
-    public void CpuSchedulerTrendSql_CarriesABucketWidth_AndProjectsSingletonDetectionColumns()
-    {
-        var sql = LocalDataService.CpuSchedulerTrendSql;
-        Assert.Contains("time_bucket(to_minutes(CAST($4 AS INTEGER))", sql, StringComparison.Ordinal);
-        Assert.Contains(TrendBuckets.OriginSql, sql, StringComparison.Ordinal);
-        Assert.Contains("MIN(collection_time) AS first_collection_time", sql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) AS collection_count", sql, StringComparison.Ordinal);
-        Assert.Contains("AVG(COALESCE(total_runnable_tasks_count, 0))", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void SessionStatsTrendSql_CarriesABucketWidth_AveragesGauges_AndTakesNewestForAttribution()
-    {
-        var sql = LocalDataService.SessionStatsTrendSql;
-        Assert.Contains("time_bucket(to_minutes(CAST($4 AS INTEGER))", sql, StringComparison.Ordinal);
-        Assert.Contains(TrendBuckets.OriginSql, sql, StringComparison.Ordinal);
-        Assert.Contains("MIN(collection_time) AS first_collection_time", sql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) AS collection_count", sql, StringComparison.Ordinal);
-
-        foreach (var column in new[]
-        {
-            "total_sessions", "running_sessions", "sleeping_sessions", "background_sessions",
-            "dormant_sessions", "idle_sessions_over_30min", "sessions_waiting_for_memory",
-            "databases_with_connections",
-        })
-        {
-            Assert.Contains($"AVG(COALESCE({column}, 0))", sql, StringComparison.Ordinal);
-        }
-
-        /* DuckDB's QUALIFY ROW_NUMBER(), newest collection first, in place of PG's DISTINCT ON. */
-        Assert.Contains("QUALIFY ROW_NUMBER() OVER (PARTITION BY bucket_start ORDER BY collection_time DESC) = 1", sql, StringComparison.Ordinal);
-        Assert.Contains("top_application_name", sql, StringComparison.Ordinal);
-        Assert.Contains("top_host_name", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void PlanCacheTrendSql_CarriesABucketWidth_AndProjectsSingletonDetectionColumns()
-    {
-        var sql = LocalDataService.PlanCacheTrendSql;
-        Assert.Contains("time_bucket(to_minutes(CAST($4 AS INTEGER))", sql, StringComparison.Ordinal);
-        Assert.Contains(TrendBuckets.OriginSql, sql, StringComparison.Ordinal);
-        Assert.Contains("MIN(collection_time) AS first_collection_time", sql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) AS collection_count", sql, StringComparison.Ordinal);
-        Assert.Contains("AVG(single_use_mb)", sql, StringComparison.Ordinal);
-        Assert.Contains("AVG(multi_use_mb)", sql, StringComparison.Ordinal);
-    }
-}
 
 /// <summary>
 /// The ruling's remaining tests against a real embedded DuckDB: the 7-day row-budget cap and point

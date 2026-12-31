@@ -343,6 +343,7 @@ public sealed class DarlingMcpHostService : BackgroundService
 
         if (_appDataSource is not null)
         {
+            await QueryTextMatchReads.StopAsync(_appDataSource);
             await _appDataSource.DisposeAsync();
             _appDataSource = null;
         }
@@ -908,6 +909,10 @@ public sealed class DarlingMcpHostService : BackgroundService
                         ? DarlingServerConnector.ResolveConnectionString(server, _logger)
                         : null;
                 },
+                /* #13652: this host holds no connected runtime, so the edition is the one the worker stored at its last connect. */
+                async (serverId, cancellationToken) =>
+                    (await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, cancellationToken)).EngineEdition
+                        == CollectorEngineCapability.AzureSqlDatabaseEngineEdition,
                 _logger);
 
             /* #4286 review, Low 1: with no EnvironmentName set here, an ASPNETCORE_ENVIRONMENT or
@@ -1116,7 +1121,7 @@ public sealed class DarlingMcpHostService : BackgroundService
 
     /// <summary>
     /// The host's web application builder: production environment (so a stray ASPNETCORE_ENVIRONMENT adds no developer exception page
-    /// ahead of the gates) and forwarded headers pinned off (#5288, <see cref="PinForwardedHeadersOff"/>). Tests build through this too.
+    /// ahead of the gates), forwarded headers pinned off (#5288, <see cref="PinForwardedHeadersOff"/>) and a short request drain at a stop (#13894). Tests build through this too.
     /// </summary>
     internal static WebApplicationBuilder CreateHostBuilder()
     {
@@ -1127,6 +1132,7 @@ public sealed class DarlingMcpHostService : BackgroundService
             ContentRootPath = DarlingHostBinding.ContentRoot,
         });
         PinForwardedHeadersOff(builder.Services);
+        DarlingHostBinding.LimitRequestDrain(builder.Services);
         return builder;
     }
 

@@ -97,7 +97,7 @@ Invoke-RestMethod http://localhost:5153/api/ping -WebSession $session
 |---|---|---|
 | 200 | `ok` | The collection loop started. |
 | 200 | `starting` | The service is still bootstrapping and has not reached a verdict. This is normal for the first seconds of a start. |
-| 503 | `degraded` | A startup step failed transiently and the service retries it. `step`, `attempt`, `attempts` and `detail` say which step and why. The state clears itself, or becomes `stopped`. |
+| 503 | `degraded` | A startup step failed transiently and the service retries it. `step`, `attempt`, `attempts` and `detail` say which step and why. The state clears itself, or becomes `stopped`. If the service cannot read its settings from the store, `step` is `settings`. There is then no `attempts`, because the service tries until the read works. |
 | 503 | `stopped` | A startup step failed terminally. Collection will not start until the service is restarted. `detail` carries the reason that the critical log line gives. |
 
 For Kubernetes or another orchestrator's probes, use the [health port](network-endpoints.md#the-health-port): it needs no token.
@@ -181,10 +181,10 @@ The desktop set differs in two more ways:
 
 #### Some PostgreSQL capture paths are Amazon Aurora-only
 
-Three collectors run only on an Aurora target, and on a stock PostgreSQL target the panel each one feeds has no data. That is not a fault. Each gate follows what the connect probe finds, not configuration.
+Three collectors do not run on a self-hosted PostgreSQL target, so the panels they feed can be empty there. That is not a fault. On AWS, each gate follows what the connect probe finds, not configuration.
 
 - `pg_wait_stats` feeds the Wait Events panel on the Waits tab. It reads `aurora_stat_system_waits()`, which core PostgreSQL does not have in any version. The read answers `not_collected` there. The answer names the server, the engine and the collector, and says that the gap is permanent. The Waits tab carries a note that says so before you click.
-- `pg_cpu_utilization` feeds the Instance CPU panel. It reads AWS Performance Insights, and self-hosted PostgreSQL has no route to that. The panel is empty there and says so in its own words.
+- `pg_cpu_utilization` feeds the Instance CPU panel. It reads AWS Performance Insights on Aurora and RDS, Azure Monitor on Azure, and Google Cloud Monitoring on Cloud SQL and AlloyDB. Azure needs the server's Azure resource id, and Google needs its Google resource name. Self-hosted PostgreSQL has no route to any of them. The panel is empty there and says so in its own words.
 - `pg_wait_insights` also reads Performance Insights, by statement, and feeds Sampled Waits on Aurora (`get_pg_wait_sampling` says `source` is `performance_insights` when it answers from here). It is not a gap elsewhere, because Sampled Waits fills on every PostgreSQL target from the service sampler, and Wait Trend fills everywhere.
 
 `get_pg_top_queries` is not Aurora-only. The `pg_statement_stats` collector reads `aurora_stat_statements()` on Aurora and the core `pg_stat_statements` function on every other PostgreSQL target, so Top Query Shapes fills wherever the `pg_stat_statements` extension is installed. Where it is not installed, the read answers with the `CREATE EXTENSION` step to run, not with a permanent gap. Aurora adds the I/O source split and per-statement peak memory, and those columns are blank on other targets. The WAL columns are filled wherever `pg_stat_statements` is 1.8 or later (PostgreSQL 13 and later). They are blank only on PostgreSQL 12 and older, or where an older extension version was kept through an upgrade. The Activity tab note says this.
@@ -222,7 +222,7 @@ Those rows show a horizon age of "pins nothing" and not a number. Terminating th
 
 Both tab registries branch on it: `serverTabsFor(card)` on the web and `ViewerPostgresTabs` in the viewer. The header of a server in the viewer carries the same engine label. A server that the store makes no claim about gets no badge at all, and not a badge that reads "SQL Server". Its tabs are a default and not a finding.
 
-One consequence: a SQL Server read that targets a PostgreSQL server now answers `not_collected` and names the engine ("...runs Aurora PostgreSQL. The system_health_events collector is written for SQL Server..."). It no longer answers `unavailable` with advice to check that collection is running. That applies to the reads that use the capability helper, which is not every read yet.
+One consequence: a SQL Server read that targets a PostgreSQL server now answers `not_collected` and names the engine ("...runs Aurora PostgreSQL, and the system_health_events collector is written for SQL Server only..."). It no longer answers `unavailable` with advice to check that collection is running. That applies to the reads that use the capability helper, which is not every read yet.
 
 #### Desktop features that a web imitation would make worse
 

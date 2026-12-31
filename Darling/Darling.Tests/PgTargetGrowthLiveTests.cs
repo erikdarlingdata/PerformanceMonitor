@@ -163,12 +163,13 @@ public sealed class PgTargetGrowthLiveTests
                 var advice = finding.GetProperty("advice");
                 Assert.Equal("appdb grew 40 GB (40%) in 14 days: 2.9 GB/day; at that slope it doubles in ~49 days", advice.GetProperty("headline").GetString());
                 var investigation = advice.GetProperty("investigation").GetString()!;
-                Assert.Contains("a straight-line extrapolation of the lookback's slope, not a forecast", investigation, StringComparison.Ordinal);
+                Assert.Contains("a straight-line extrapolation of the slope over 14 days, not a forecast", investigation, StringComparison.Ordinal);
                 Assert.Contains("The instance total could not be trended: 1 database could not be sized by the monitoring role", investigation, StringComparison.Ordinal);
                 Assert.Contains("Population: 4 databases seen in the lookback, 1 unsized, 3 with at least 3 samples, 1 over the line.", investigation, StringComparison.Ordinal);
                 var remediation = advice.GetProperty("remediation").GetString()!;
                 Assert.StartsWith("Ask the bloat question first.", remediation, StringComparison.Ordinal);
-                Assert.Contains("Disk free space is NOT collected for a PostgreSQL target", remediation, StringComparison.Ordinal);
+                Assert.Contains("get_pg_capacity_forecast", remediation, StringComparison.Ordinal);
+                Assert.Contains("2.9 GB/day", remediation, StringComparison.Ordinal);
                 Assert.DoesNotContain("CREATE INDEX", remediation, StringComparison.OrdinalIgnoreCase);
                 /* PostgreSQL next_tools, never a SQL Server one. */
                 var tools = finding.GetProperty("next_tools").EnumerateArray().Select(t => t.GetProperty("tool").GetString()!).ToList();

@@ -320,6 +320,25 @@ public sealed class McpWhoDroveItToolsTests : IClassFixture<SharedDuckDbFixture>
         Assert.Contains("within 60 seconds", p2.GetProperty("head_blocker_note").GetString(), StringComparison.Ordinal);
     }
 
+    /// <summary>#13667: session 60 waits for 50 in d1, session 50 waits for 70 in d2. On Azure SQL Database those are two chains, and the
+    /// longest wait names the head. On every other engine they are one chain under 70.</summary>
+    [Theory]
+    [InlineData(5, 50, 1, "d1")]
+    [InlineData(3, 70, 2, "d2")]
+    public async Task Pileups_TheHeadBlocker_IsOfItsOwnDatabase_OnlyOnAzureSqlDatabase(int edition, int spid, int behind, string database)
+    {
+        var t = Naive(DateTime.UtcNow.AddMinutes(-30));
+        await SeedEngineEditionAsync(t, edition);
+        for (var s = 101; s <= 105; s++) await SeedSnapshotAsync(t, s, "h", "a", "l", "0xAZ", 1, 1, "SELECT pile");
+        await SeedBlockingAsync(t, blocked: 60, blocking: 50, waitMs: 9_000, login: "l", database: "d1");
+        await SeedBlockingAsync(t, blocked: 50, blocking: 70, waitMs: 5_000, login: "l", database: "d2");
+
+        using var doc = JsonDocument.Parse(await McpWhoDroveItTools.GetQueryPileups(_data, _serverManager, "TestServer", min_sessions: 5));
+        var head = Assert.Single(doc.RootElement.GetProperty("pileups").EnumerateArray()).GetProperty("head_blocker");
+        Assert.Equal((spid, behind, database),
+            (head.GetProperty("spid").GetInt32(), head.GetProperty("blocked_sessions").GetInt32(), head.GetProperty("database_name").GetString()));
+    }
+
     [Fact]
     public async Task Pileups_MinSessionsFilters_AndMostSessionsComesFirst()
     {
@@ -456,8 +475,24 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)";
         await cmd.ExecuteNonQueryAsync();
     }
 
+    private async Task SeedEngineEditionAsync(DateTime collected, int edition)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes)
+VALUES ($1, $2, $3, 'TestServer', 'Any', '16.0.1000.6', 'RTM', $4, 0)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+        cmd.Parameters.Add(new DuckDBParameter { Value = collected });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = edition });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
     private async Task SeedBlockingAsync(
-        DateTime collected, int blocked, int blocking, long waitMs, string login, string host = "h", string app = "a", string sql = "SELECT 1")
+        DateTime collected, int blocked, int blocking, long waitMs, string login, string host = "h", string app = "a", string sql = "SELECT 1", string database = "TestDb")
     {
         using var readLock = _duckDb.AcquireReadLock();
         using var connection = _duckDb.CreateConnection();
@@ -474,7 +509,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
         cmd.Parameters.Add(new DuckDBParameter { Value = "TestServer" });
         cmd.Parameters.Add(new DuckDBParameter { Value = 1 });
         cmd.Parameters.Add(new DuckDBParameter { Value = collected });
-        cmd.Parameters.Add(new DuckDBParameter { Value = "TestDb" });
+        cmd.Parameters.Add(new DuckDBParameter { Value = database });
         cmd.Parameters.Add(new DuckDBParameter { Value = blocked });
         cmd.Parameters.Add(new DuckDBParameter { Value = blocking });
         cmd.Parameters.Add(new DuckDBParameter { Value = waitMs });

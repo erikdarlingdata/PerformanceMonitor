@@ -26,13 +26,13 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #12021: <c>get_collector_readiness</c> leaves out a PostgreSQL collector the server's stored facts keep out, as the runner's
-/// <c>CollectorCatalog.AppliesTo</c> skip does: the four writer-only collectors on a read replica, and <c>pg_io_stats</c> on a PostgreSQL older
+/// <c>CollectorCatalog.AppliesTo</c> skip does: the writer-only collectors on a read replica, and <c>pg_io_stats</c> on a PostgreSQL older
 /// than 16. A skipped collector writes no log row, so before this it waited for ever and the first full cycle never came. A fact no connect has
-/// reported yet (NULL) keeps the collector due, and a replica that is promoted gets the four back from its next connect.
+/// reported yet (NULL) keeps the collector due, and a replica that is promoted gets them back from its next connect.
 /// </summary>
 public sealed class CollectorReadinessPostgresGateLiveTests
 {
-    private static readonly string[] WriterOnly = { "pg_autovacuum_stats", "pg_autovacuum_workers", "pg_index_bloat", "pg_index_usage_stats", "pg_table_bloat_stats", "pg_subscription_stats" };
+    private static readonly string[] WriterOnly = { "pg_autovacuum_stats", "pg_autovacuum_workers", "pg_index_bloat", "pg_index_usage_stats", "pg_table_bloat_stats", "pg_subscription_stats", "pg_cron_job_runs" };
 
     /* #12099: the opposite gate. A standby collects pg_standby_stats and a writer does not, so the writer's gated set holds it and the standby's does not. */
     private const string StandbyOnly = "pg_standby_stats";
@@ -70,9 +70,9 @@ public sealed class CollectorReadinessPostgresGateLiveTests
             Assert.Equal(oldWriter.Union(WriterOnly).Where(n => n != StandbyOnly).OrderBy(n => n), Gated(old, true).OrderBy(n => n));
         }
 
-        Assert.Contains("runs PostgreSQL 12.", CollectorEngineCapability.PostgresGapMessage("srv", MonitoredEngineKind.Postgres, PgIoStatsCollector.Instance, 12, false), StringComparison.Ordinal);
+        Assert.Contains("runs PostgreSQL 12,", CollectorEngineCapability.PostgresGapMessage("srv", MonitoredEngineKind.Postgres, PgIoStatsCollector.Instance, 12, false), StringComparison.Ordinal);
 
-        /* A major the sweep does not name is still a known role: a replica on 18 skips the four, and a writer on 18 skips nothing. */
+        /* A major the sweep does not name is still a known role: a replica on 18 skips the writer-only ones, and a writer on 18 skips nothing. */
         Assert.Equal(reader.OrderBy(n => n), Gated(18, true).OrderBy(n => n));
         Assert.All(WriterOnly.Append("pg_io_stats"), name => Assert.DoesNotContain(name, Gated(18, false)));
 
@@ -104,7 +104,7 @@ public sealed class CollectorReadinessPostgresGateLiveTests
             await RegisterServerAsync(connection, 12021002, "pg-writer-15", 15, false, ct);
 
             /* Every collector the runner would dispatch on each server gets a good cycle since the start. The runner's own gate (AppliesTo) decides which, so
-               the reader has none of the four and the PostgreSQL 15 writer has no pg_io_stats, and neither writes a log row for them. */
+               the reader has none of the writer-only ones and the PostgreSQL 15 writer has no pg_io_stats, and neither writes a log row for them. */
             var skipped = 0;
             foreach (var (serverId, name, target) in new[] { (12021001, "pg-reader", Target(16, true)), (12021002, "pg-writer-15", Target(15, false)) })
             {
@@ -161,13 +161,34 @@ public sealed class CollectorReadinessPostgresGateLiveTests
             Assert.All(WriterOnly, name => Assert.Contains(name, unreported));
             Assert.Contains("pg_io_stats", unreported);
 
-            /* The connect reports a PostgreSQL 16 replica: the four are not waiting, pg_io_stats is (16 has pg_stat_io). */
+            /* The connect reports a PostgreSQL 16 replica: the writer-only ones are not waiting, pg_io_stats is (16 has pg_stat_io). */
             await RegisterServerAsync(connection, serverId, "pg-new", 16, true, ct);
             var replica = await WaitingCollectorsAsync(postgres, start, now, ct);
             Assert.All(WriterOnly, name => Assert.DoesNotContain(name, replica));
             Assert.Contains("pg_io_stats", replica);
 
-            /* A failover promotes it, and the next connect reports the writer: the four are due again. */
+            /* #12875, #12844: the Patroni and PgBouncer collectors wait only on a server that has an address for them. */
+            string[] patroni = ["pg_patroni_cluster", "pg_patroni_history"];
+            string[] pgBouncer = ["pg_pgbouncer_pools", "pg_pgbouncer_stats", "pg_pgbouncer_clients"];
+            Assert.All(patroni.Concat(pgBouncer), name => Assert.DoesNotContain(name, replica));
+            using (var address = new NpgsqlCommand("INSERT INTO config_monitored_servers (server_id, name, host, patroni_urls) VALUES (12021003, 'pg-new', 'patroni.example.test', 'https://pg1:8008')", connection))
+            {
+                await address.ExecuteNonQueryAsync(ct);
+            }
+
+            var withAddress = await WaitingCollectorsAsync(postgres, start, now, ct);
+            Assert.All(patroni, name => Assert.Contains(name, withAddress));
+            Assert.All(pgBouncer, name => Assert.DoesNotContain(name, withAddress));
+            using (var address = new NpgsqlCommand("UPDATE config_monitored_servers SET pgbouncer_addresses = 'pg1:6432' WHERE server_id = 12021003", connection))
+            {
+                await address.ExecuteNonQueryAsync(ct);
+            }
+
+            var withBoth = await WaitingCollectorsAsync(postgres, start, now, ct);
+            Assert.Equal(withAddress.Count + pgBouncer.Length, withBoth.Count);
+            Assert.All(pgBouncer, name => Assert.Contains(name, withBoth));
+
+            /* A failover promotes it, and the next connect reports the writer: they are due again. */
             await RegisterServerAsync(connection, serverId, "pg-new", 16, false, ct);
             var promoted = await WaitingCollectorsAsync(postgres, start, now, ct);
             Assert.All(WriterOnly, name => Assert.Contains(name, promoted));

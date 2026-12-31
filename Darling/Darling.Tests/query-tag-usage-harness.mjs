@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const jsDir = process.argv[2];
 
@@ -131,7 +132,7 @@ try {
 }
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
-const flush = async () => { for (let i = 0; i < 30; i++) await new Promise((r) => setTimeout(r, 0)); };
+const flush = async () => { await turns(30); };
 /* #8417: the page's Retry-After wait (retryOnceWhenBusy, util.js) runs on util's busyRetryClock, which the harness drives: a timer is held
    until advanceBusyRetry fires every timer due within the Retry-After, then the turns that follow it run. Nothing waits on wall-clock time. */
 const busyRetryTimers = [];
@@ -424,5 +425,21 @@ cutList = true;
   const figures = { executions: 0.04, cpu_ms: 1234.56, logical_reads: 7 };
   const table = modules.page.sectionTable({ section: "plan_cache", total: figures, tag_rows: [{ tag_id: 1, tag: "T", path: "T", subtree: figures }] }, () => {});
   out.smallFigureRows = all(table).filter((n) => n.tag === "tr").map((tr) => tr.children.map((td) => td.textContent));
+}
+/* #13505: one deadlock without a readable graph is in the total and in no untagged figure, and a scan that stopped at its ceiling is said. */
+{
+  const card = (extra) => modules.page.sectionCard({ name: "deadlocks", title: "Deadlocks" }, {
+    section: "deadlocks", status: "ok", tag_rows: [], untagged: { deadlocks: 0, processes: 0 }, total: { deadlocks: 1, processes: 0 }, unparsed_graphs: 1, ...extra,
+  }, () => {}, "the last 24 hours");
+  const texts = (c, name) => all(c).filter((n) => new RegExp("\\b" + name + "\\b").test(n.className || "")).map((n) => n.textContent);
+  out.unreadableLine = texts(card({}), "untagged-only");
+  out.unreadableLimits = texts(card({}), "deadlock-limit");
+  out.cutLimits = texts(card({ unparsed_graphs: 0, scan_truncated: true, scan_ceiling: 1500 }), "deadlock-limit");
+  out.noLimits = texts(card({ unparsed_graphs: 0, scan_truncated: false }), "deadlock-limit");
+}
+/* #12805: a window with nothing to show says why once above the sections; "not served" text stays with its section. */
+{
+  const said = (message) => { const n = modules.page.nothingLine({ message }); return n && n.textContent; };
+  out.nothingLines = [said("No resource use was collected in the window on this server. Sections not served: Procedures."), said("Sections not served: Procedures."), said(undefined)];
 }
 console.log(JSON.stringify(out));

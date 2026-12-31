@@ -9,6 +9,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { workerData } from "node:worker_threads";
+import { turns } from "./harness-wait.mjs";
 
 const [jsDir, scenario] = process.argv.slice(-2);
 
@@ -78,22 +80,29 @@ globalThis.fetch = async (url) => {
 const rejections = [];
 process.on("unhandledRejection", (e) => rejections.push(String(e && e.stack ? e.stack : e)));
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "pg-trend-charts-"));
+/* run-scenarios.mjs --serve hands every scenario of this harness one shared copy of the js folder. Run alone, the harness makes its own. */
+const shared = workerData?.jsCopy;
+const scratch = shared ?? fs.mkdtempSync(path.join(os.tmpdir(), "pg-trend-charts-"));
 let modules;
 try {
-  fs.cpSync(jsDir, scratch, { recursive: true });
-  fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
-  fs.copyFileSync(path.join(scratch, "charts.js"), path.join(scratch, "charts-real.js"));
-  fs.writeFileSync(
-    path.join(scratch, "charts.js"),
-    'import { zoomableLineChart as realZoomable } from "./charts-real.js";\n' +
-      'export * from "./charts-real.js";\n' +
-      "export const chartCalls = [];\n" +
-      "export function zoomableLineChart(spec, id, scope) {\n" +
-      "  chartCalls.push({ spec, id, scope });\n" +
-      "  return realZoomable(spec, id, scope);\n" +
-      "}\n"
-  );
+  if (!shared) {
+    fs.cpSync(jsDir, scratch, { recursive: true });
+    fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  }
+  /* The first scenario in a shared copy writes the stand-in, and copying it again would lose the real file. */
+  if (!fs.existsSync(path.join(scratch, "charts-real.js"))) {
+    fs.copyFileSync(path.join(scratch, "charts.js"), path.join(scratch, "charts-real.js"));
+    fs.writeFileSync(
+      path.join(scratch, "charts.js"),
+      'import { zoomableLineChart as realZoomable } from "./charts-real.js";\n' +
+        'export * from "./charts-real.js";\n' +
+        "export const chartCalls = [];\n" +
+        "export function zoomableLineChart(spec, id, scope) {\n" +
+        "  chartCalls.push({ spec, id, scope });\n" +
+        "  return realZoomable(spec, id, scope);\n" +
+        "}\n"
+    );
+  }
   const load = (rel) => import(pathToFileURL(path.join(scratch, rel)).href);
   modules = {
     util: await load("util.js"),
@@ -101,7 +110,7 @@ try {
     charts: await load("charts.js"),
   };
 } finally {
-  fs.rmSync(scratch, { recursive: true, force: true });
+  if (!shared) fs.rmSync(scratch, { recursive: true, force: true });
 }
 
 const data = (b) => ({ status: 200, body: b });
@@ -113,7 +122,7 @@ const all = (node, pred, found = []) => {
   (node.children || []).forEach((c) => all(c, pred, found));
   return found;
 };
-const settle = async () => { for (let i = 0; i < 100; i++) await new Promise((r) => setTimeout(r, 0)); };
+const settle = async () => { await turns(100); };
 const ctx = { hours: 24, label: "last 24 hours", signal: new AbortController().signal };
 
 /* Three buckets 10 minutes apart. `reset` marks the middle one as an interval across a statistics reset. */
@@ -189,6 +198,15 @@ const scenarios = {
     return { wait: describe(byTitle("Wait Trend")), keys: texts(root, "annotation-legend") };
   },
   /* #8074: an Aurora answer names engine_cumulative and carries no backend counts; the caption must say what those figures are. */
+  waitSwitched: async () => {
+    const instrument_changed_at = times[1] + "Z";
+    bodies = {
+      get_pg_wait_trend: { wait_event: "DataFileRead", wait_event_source: "as requested", instrument: "service_sampled", instrument_changed_at, points: waitPoints(false) },
+      get_pg_wait_load_trend: { instrument: "estimated", instrument_changed_at, points: times.map((t) => ({ collection_time: t, total_wait_ms_per_second: 3, classes: [] })) },
+    };
+    const root = await build("waits");
+    return { time: new Date(instrument_changed_at).toLocaleString(), subtitles: texts(root, "panel-sub") };
+  },
   waitAurora: async () => {
     bodies = { get_pg_wait_trend: { wait_event: "DataFileRead", wait_event_source: "as requested", instrument: "engine_cumulative", points: waitPoints(false).map((p) => ({ ...p, backend_count: null })) } };
     const root = await build("waits");
@@ -216,13 +234,42 @@ const scenarios = {
   },
   /* Timing is on but the followed pair did no reads (a write-only backend, or a checkpointer): avg_read_ms and read bytes are null on every point. */
   ioNoReads: async () => {
-    bodies = { get_pg_io_trend: { points: ioPoints(false, false), io_timing_tracked: true, io_timing_source: "the target's own track_io_timing, as collected into pg_server_config", bytes_source: "measured" } };
+    bodies = { get_pg_io_trend: { points: ioPoints(false, false).map((p) => ({ ...p, reads_per_second: 0 })), total_reads: 0, io_timing_tracked: true, io_timing_source: "the target's own track_io_timing, as collected into pg_server_config", bytes_source: "measured" } };
     const root = await build("io");
     return { titles: titles(), empties: texts(root, "strip empty") };
   },
-  /* The setting was never collected, so io_timing_tracked is only the data's answer and cannot say the setting is off. */
+  /* Timing is on, and the pair's reads are of WAL, which track_wal_io_timing would time. */
+  ioWalReadsUntimed: async () => {
+    bodies = { get_pg_io_trend: { points: ioPoints(false, false), total_reads: 300, io_timing_tracked: true, io_timing_source: "the target's own track_io_timing, as collected into pg_server_config", bytes_source: "measured" } };
+    const root = await build("io");
+    return { empties: texts(root, "strip empty") };
+  },
+  /* #13450: switched on inside the range, and not known before the first settings snapshot. */
+  ioTimingChanged: async () => {
+    const points = ioPoints(true, true).map((p, i) => (i === 0 ? { ...p, avg_read_ms: null } : p));
+    const source = "the target's own track_io_timing, as collected into pg_server_config";
+    const note = async (extra) => {
+      bodies = { get_pg_io_trend: { points, io_timing_tracked: true, io_timing_source: source, ...extra } };
+      return (await build("io")).textContent;
+    };
+    return {
+      changed: await note({ io_timing_changes: [{ switched_on: true, after: "2026-03-05T10:00:00Z", seen_at: "2026-03-05T11:00:00Z" }] }),
+      otherNode: await note({ io_timing_changes: [{ switched_on: true, after: "2026-03-05T10:00:00Z", seen_at: "2026-03-05T11:00:00Z", other_node: true }] }),
+      nodeUnread: await note({ io_timing_changes: [{ switched_on: true, after: "2026-03-05T10:00:00Z", seen_at: "2026-03-05T11:00:00Z", other_node: null }] }),
+      unknown: await note({ io_timing_changes: null, io_timing_unknown_before: "2026-03-05T10:00:00Z" }),
+      steady: await note({ io_timing_changes: null }),
+      unread: await note({ io_timing_changes: null, io_timing_read_failed: true, io_timing_source: "inferred from the data" }),
+    };
+  },
+  /* A new server with timing off, whose first I/O snapshot is older than its first settings snapshot. */
+  ioTimingOffUnknownBefore: async () => {
+    bodies = { get_pg_io_trend: { points: ioPoints(false, false), io_timing_tracked: false, io_timing_source: "the target's own track_io_timing, as collected into pg_server_config", io_timing_unknown_before: "2026-03-05T10:00:00Z", bytes_source: "measured" } };
+    const root = await build("io");
+    return { empties: texts(root, "strip empty") };
+  },
+  /* The setting was never collected, so io_timing_tracked false cannot say the setting is off. */
   ioTimingInferred: async () => {
-    bodies = { get_pg_io_trend: { points: ioPoints(false, false), io_timing_tracked: false, io_timing_source: "inferred from the data - this server's configuration has not been collected, so track_io_timing is unknown", bytes_source: "estimated_from_block_size" } };
+    bodies = { get_pg_io_trend: { points: ioPoints(false, false), io_timing_tracked: false, io_timing_source: "inferred from the data - no settings snapshot of this server covers the window", bytes_source: "estimated_from_block_size" } };
     const root = await build("io");
     return { titles: titles(), empties: texts(root, "strip empty") };
   },

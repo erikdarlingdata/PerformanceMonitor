@@ -14,8 +14,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
@@ -126,6 +128,7 @@ VALUES ($1,$2,$3,$4,$2,'lifecycle','LOG',$5,$6)",
                 (100, 10, 1_000, null),
                 (101, 10, 1_100, t0.AddDays(-2)),     // the row before has no stamp: a difference, not a reset
                 (105, 11, 1_300, t0.AddSeconds(90)),  // reset, and every counter climbed past its old value
+                (104, 12, 1_250, t0.AddSeconds(90)),  // restored from a saved copy: two counters fell under the same stamp (#13294)
             };
             for (var i = 0; i < rows.Length; i++)
             {
@@ -139,7 +142,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$5,$7,$8,$9)",
             var point = Assert.Single(doc.RootElement.GetProperty("points").EnumerateArray().ToList());
 
             Assert.Equal(106, point.GetProperty("checkpoints_timed").GetInt64());
-            Assert.Equal(11, point.GetProperty("checkpoints_requested").GetInt64());
+            Assert.Equal(12, point.GetProperty("checkpoints_requested").GetInt64());
             Assert.Equal(1_400.0, point.GetProperty("write_ms").GetDouble(), 1);
             Assert.True(point.GetProperty("counter_reset").GetBoolean());
         });
@@ -281,6 +284,201 @@ VALUES ($1,$2,$3,$4,'client backend','relation',$5,$6,8192,$7,$8)",
             Assert.Equal(600, total.GetProperty("xact_commit").GetInt64());
             Assert.Equal(100, total.GetProperty("temp_bytes").GetInt64());
             Assert.True(total.GetProperty("counter_reset").GetBoolean());
+        });
+    }
+
+    /* #13294: AlloyDB brings its counters back from a saved copy at a restart. Some fall, others are past their old value, and the
+       stamp stays. With no stamp on either row the same fall is a crash restart, and the new values count whole. */
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DatabaseAndServerTrend_AFallWithTheSameStamp_IsARestoredCopyAndNotGrowth(bool stamped)
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var t0 = new DateTime(2026, 3, 4, 10, 0, 0);
+            DateTime? stamp = stamped ? t0.AddDays(-2) : null;
+            await SeedDatabaseAsync(connection, ct, t0, "app", 71_000, 66_000_000, 294_000_000, stamp, 500);
+            await SeedDatabaseAsync(connection, ct, t0.AddMinutes(1), "app", 71_600, 66_000_000, 292_000_000, stamp, 490);
+
+            using var database = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgDatabaseTrend(
+                postgres, ServerName, "app", 1, "2026-03-04T10:30:00Z", bucket_minutes: 1, include_sessions: true, cancellationToken: ct));
+            var point = Assert.Single(database.RootElement.GetProperty("points").EnumerateArray().ToArray());
+            Assert.Equal((stamped ? 600 : 71_600) / 60.0, point.GetProperty("transactions_per_second").GetDouble(), 1);
+            Assert.Equal(stamped ? 0 : 66_000_000, point.GetProperty("temp_bytes").GetInt64());
+            Assert.Equal(stamped ? 0 : 490, point.GetProperty("sessions").GetInt64());
+            Assert.True(point.GetProperty("counter_reset").GetBoolean());
+
+            using var server = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgServerTrend(
+                postgres, ServerName, 1, "2026-03-04T10:30:00Z", bucket_minutes: 1, cancellationToken: ct));
+            var total = Assert.Single(server.RootElement.GetProperty("points").EnumerateArray().ToArray());
+            Assert.Equal(stamped ? 600 : 71_600, total.GetProperty("xact_commit").GetInt64());
+            Assert.Equal(stamped ? 0 : 66_000_000, total.GetProperty("temp_bytes").GetInt64());
+        });
+    }
+
+    [Theory]
+    [InlineData(true, 0.0)]
+    [InlineData(false, 150.0)]
+    public async Task IoTrend_AFallWithTheSameStamp_IsARestoredCopyAndNotGrowth(bool stamped, double readsPerSecond)
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var t0 = new DateTime(2026, 3, 4, 10, 0, 0);
+            foreach (var (minute, reads) in new[] { (0, 9_600L), (1, 9_000L) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO pg_io_stats (collection_id, collection_time, server_id, server_name, backend_type, object_type, context, reads, op_bytes, read_bytes, stats_reset)
+VALUES ($1,$2,$3,$4,'client backend','relation','normal',$5,8192,$5,$6)",
+                    CollectionIdGenerator.Next(), t0.AddMinutes(minute), ServerId, ServerName, reads, stamped ? t0.AddDays(-2) : DBNull.Value);
+            }
+
+            using var doc = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgIoTrend(
+                postgres, ServerName, "client backend", "normal", 1, "2026-03-04T10:30:00Z", bucket_minutes: 1, cancellationToken: ct));
+            var point = Assert.Single(doc.RootElement.GetProperty("points").EnumerateArray().ToArray());
+            Assert.Equal(readsPerSecond, point.GetProperty("reads_per_second").GetDouble(), 1);
+            Assert.Equal(readsPerSecond, point.GetProperty("read_bytes_per_second").GetDouble(), 1);
+            Assert.True(point.GetProperty("counter_reset").GetBoolean());
+        });
+    }
+
+    /// <summary>
+    /// #13421: samples of node A, of node B that counted for days before it became the writer, and of node A again. The first and the last
+    /// stamp are the same, and no step between the two nodes is work.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WriteStats_AFailoverAndBack_WithholdsTheFamilies_AndTheTrendCountsNothing(bool stamped)
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var t0 = new DateTime(2026, 3, 4, 10, 0, 0);
+            var rows = new (long Timed, DateTime Start)[] { (10, t0.AddDays(-3)), (1_000, t0.AddDays(-5)), (12, t0.AddDays(-3)), (13, t0.AddDays(-3)) };
+            for (var i = 0; i < rows.Length; i++)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO pg_write_stats (collection_id, collection_time, server_id, server_name, num_timed, num_requested, num_done, buffers_clean, wal_records, checkpointer_stats_reset, bgwriter_stats_reset, wal_stats_reset, postmaster_start_time)
+VALUES ($1,$2,$3,$4,$5,$5,$5,$5,$5,$6,$6,$6,$7)",
+                    CollectionIdGenerator.Next(), t0.AddMinutes(i), ServerId, ServerName, rows[i].Timed, stamped ? rows[i].Start : DBNull.Value, rows[i].Start);
+            }
+
+            var window = await DarlingPgWriteStatsReader.GetPgWriteStatsAsync(postgres, ServerId, t0, t0.AddMinutes(10), ct);
+            Assert.NotNull(window);
+            Assert.True(window.ResetDuringWindow);
+            Assert.Null(window.CheckpointsTimed);
+            Assert.Null(window.BuffersClean);
+            Assert.Null(window.WalRecords);
+
+            var point = Assert.Single(await DarlingPgWriteStatsReader.GetPgCheckpointTrendAsync(postgres, ServerId, t0, t0.AddMinutes(10), 60, ct));
+            Assert.Equal(1, point.CheckpointsTimed);
+            Assert.True(point.CounterReset);
+        });
+    }
+
+    /// <summary>#13421: the reads of <c>pg_database_stats</c> and <c>pg_io_stats</c> over the same failover and back.</summary>
+    [Fact]
+    public async Task DatabaseServerAndIoReads_AFailoverAndBack_CountOnlyWhatOneNodeDid()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var t0 = new DateTime(2026, 3, 4, 10, 0, 0);
+            DateTime a = t0.AddDays(-3), b = t0.AddDays(-5);
+            var rows = new (long Count, DateTime Reset, long Sessions)[] { (1_000, a, 10), (900_000, b, 5_000), (1_020, a, 12), (1_050, a, 15) };
+            for (var i = 0; i < rows.Length; i++)
+            {
+                await SeedDatabaseAsync(connection, ct, t0.AddMinutes(i), "app", rows[i].Count, rows[i].Count, rows[i].Count, rows[i].Reset, rows[i].Sessions);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO pg_io_stats (collection_id, collection_time, server_id, server_name, backend_type, object_type, context, reads, stats_reset)
+VALUES ($1,$2,$3,$4,'client backend','relation','normal',$5,$6)",
+                    CollectionIdGenerator.Next(), t0.AddMinutes(i), ServerId, ServerName, rows[i].Count, rows[i].Reset);
+            }
+
+            var server = Assert.Single(await DarlingPgTrendReader.GetServerTrendAsync(postgres, ServerId, t0, t0.AddMinutes(10), 60, ct));
+            Assert.Equal(30, server.XactCommit);
+            Assert.True(server.CounterReset);
+
+            async Task<object[]> RowAsync(string sql, params object[] values)
+            {
+                await using var command = new NpgsqlCommand(sql, connection);
+                foreach (var value in values)
+                {
+                    command.Parameters.AddWithValue(value);
+                }
+
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                Assert.True(await reader.ReadAsync(ct));
+                return Enumerable.Range(0, reader.FieldCount).Select(reader.GetValue).ToArray();
+            }
+
+            var end = t0.AddMinutes(10);
+            var database = await RowAsync($"SELECT xact_commit, sessions, counter_resets FROM ({DarlingPgTrendReader.DatabaseTrendSql}) AS t", ServerId, "app", t0, end, 60);
+            Assert.Equal(30, Convert.ToInt64(database[0]));
+            Assert.Equal(3, Convert.ToInt64(database[1]));
+            Assert.Equal(2, Convert.ToInt64(database[2]));
+
+            var summary = await RowAsync($"SELECT xact_commit, stats_reset_count FROM ({DarlingPgDatabaseReader.PgDatabaseSql}) AS t", ServerId, t0, end, 10);
+            Assert.Equal(30, Convert.ToInt64(summary[0]));
+            Assert.Equal(2, Convert.ToInt32(summary[1]));
+
+            var io = await DarlingPgTrendReader.GetIoTrendAsync(postgres, ServerId, "client backend", "normal", t0, end, 60, ct);
+            Assert.Equal(30, Assert.Single(io).Reads);
+        });
+    }
+
+    /// <summary>
+    /// #13421: every read of the deadlock and session counters, over node A, node B with days of higher totals, and node A again. Each
+    /// counts what node A did between two samples of its own.
+    /// </summary>
+    [Fact]
+    public async Task DeadlocksAndSessions_AFailoverAndBack_AreTheSameInEveryRead()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var t0 = new DateTime(2026, 3, 4, 10, 0, 0);
+            var end = t0.AddMinutes(10);
+            DateTime a = t0.AddDays(-3), b = t0.AddDays(-5);
+            var rows = new (long Count, DateTime Reset, long Sessions)[] { (1_000, a, 10), (900_000, b, 5_000), (1_020, a, 12), (1_050, a, 15) };
+            for (var i = 0; i < rows.Length; i++)
+            {
+                await SeedDatabaseAsync(connection, ct, t0.AddMinutes(i), "app", rows[i].Count, 0, 0, rows[i].Reset, rows[i].Sessions);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO pg_write_stats (collection_id, collection_time, server_id, server_name, num_timed, wal_bytes, wal_records, checkpointer_stats_reset, wal_stats_reset, postmaster_start_time)
+VALUES ($1,$2,$3,$4,$5,$5,$5,$6,$6,$6)",
+                    CollectionIdGenerator.Next(), t0.AddMinutes(i), ServerId, ServerName, rows[i].Count, rows[i].Reset);
+            }
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE pg_database_stats SET deadlocks = xact_commit WHERE server_id = $1", ServerId);
+
+            async Task<long> CountAsync(string sql, int ordinal, params object[] values)
+            {
+                await using var command = new NpgsqlCommand(sql, connection);
+                foreach (var value in values)
+                {
+                    command.Parameters.AddWithValue(value);
+                }
+
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                Assert.True(await reader.ReadAsync(ct));
+                return Convert.ToInt64(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
+            }
+
+            var counters = Assert.Single(await DarlingPgDatabaseReader.GetPgDatabaseCountersAsync(postgres, ServerId, t0, end, ct));
+            var midpoint = t0.AddMinutes(5);
+            var counted = new (string Read, long Count)[]
+            {
+                ("database", await CountAsync($"SELECT deadlocks FROM ({DarlingPgDatabaseReader.PgDatabaseSql}) AS t", 0, ServerId, t0, end, 10)),
+                ("fleet", await CountAsync(DarlingFleetReader.FleetPgDeadlockSql, 1, t0, end)),
+                ("card", await CountAsync(ViewerDataService.ServerSummaryPgDeadlockSql, 0, ServerId, t0)),
+                ("cards", await CountAsync(ViewerDataService.FleetSummaryPgDeadlockSql, 1, new[] { ServerId }, t0)),
+                ("deadlock fact", await CountAsync($"SELECT deadlocks FROM ({PgTargetFactCollector.PgTargetDatabaseCountersSql}) AS t", 0, ServerId, t0, end, midpoint, 600d)),
+                ("timed checkpoints fact", await CountAsync($"SELECT checkpoints_timed FROM ({PgTargetFactCollector.PgTargetCheckpointSql}) AS t", 0, ServerId, t0, end, 600d)),
+                ("WAL fact", await CountAsync($"SELECT wal_bytes FROM ({PgTargetFactCollector.PgTargetWalVolumeSql}) AS t", 0, ServerId, t0, end)),
+            };
+
+            Assert.All(counted, read => Assert.Equal((read.Read, 30L), read));
+            Assert.Equal(3, counters.Sessions);
+            Assert.Equal(3, await CountAsync(PgTargetFactCollector.PgTargetSessionEndingsSql, 1, ServerId, t0, end));
         });
     }
 

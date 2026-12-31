@@ -118,6 +118,8 @@ public partial class LiteAlertForwardingTests : IDisposable
         /* #1839: null = no blocking snapshot in the store; tests that exercise the gate assign one. */
         public CurrentBlockingWaitResult? BlockingWait { get; set; }
 
+        public IReadOnlyList<CollectorReads> GetCollectorReads(string serverKey, IReadOnlyList<string> collectors) =>
+            [new CollectorReads(collectors[0], DateTime.MaxValue, 1)];
         public Task<CurrentBlockingWaitResult?> GetCurrentBlockingWaitAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(BlockingWait);
 
@@ -142,6 +144,12 @@ public partial class LiteAlertForwardingTests : IDisposable
             IReadOnlyList<string> excludedDatabases, LongRunningQueryExclusions exclusions, bool orderByCpu = false, CancellationToken cancellationToken = default) =>
             Task.FromResult(new LongRunningQueryReadResult(new List<LongRunningQueryInfo>(LongRunning), 0, 0, 0));
 
+        public Task<LongRunningQueryLastCaptures> GetLongRunningQueryLastCapturesAsync(
+            string serverKey, DateTime openSince, DateTime now, int thresholdMinutes,
+            bool excludeSpServerDiagnostics, bool excludeWaitFor, bool excludeBackups, bool excludeMiscWaits, bool excludeCdc,
+            IReadOnlyList<string> excludedDatabases, LongRunningQueryExclusions exclusions, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new LongRunningQueryLastCaptures([now], false, []));
+
         public Task<List<VolumeFreeSpaceInfo>> GetVolumeFreeSpaceAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<VolumeFreeSpaceInfo>(Volumes));
 
@@ -161,12 +169,17 @@ public partial class LiteAlertForwardingTests : IDisposable
 
         public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<SevereErrorEventInfo>());
+        public Task<List<SevereErrorEventInfo>> GetSevereTraceErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new List<SevereErrorEventInfo>());
 
         public Task<WaitPileupWindow> GetWaitPileupWindowAsync(string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default) =>
             Task.FromResult(WaitPileupWindow.Empty);
 
         public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
             string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<WaitPileupRequest>>(Array.Empty<WaitPileupRequest>());
+        public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupCaptureRequestsAsync(
+            string serverKey, DateTime collectionTimeUtc, IReadOnlyList<WaitPileupPair> pairs, int maxRows, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<WaitPileupRequest>>(Array.Empty<WaitPileupRequest>());
 
         public Task<List<PvsPressureInfo>> GetPvsPressureAsync(string serverKey, CancellationToken cancellationToken = default) =>
@@ -875,7 +888,7 @@ public partial class LiteAlertForwardingTests : IDisposable
         Assert.Equal(AlertSeverityLevel.Critical, h.Deliverer.Outcomes[1].Severity);
 
         /* Recovery → the exact resolve strings (:545-548) and the worsening watermark clears. */
-        h.Adapter.Volumes.Clear();
+        volume.FreeMb = 409600; /* 50% */
         h.Now = h.Now.AddMinutes(10);
         await engine.EvaluateServerAsync(Harness.Snapshot());
         var res = Assert.Single(h.Resolutions);

@@ -47,7 +47,7 @@ public sealed class DarlingMcpFinOpsInventoryTools
     internal const int MaxLimit = 200;
 
     private const string InventoryGuide =
-        " server_inventory: health_score 0-100 weights CPU 40%, memory 30% and storage 30%, and is the same score the Utilization view shows for that server, from the same inputs (the 24-hour p95 CPU, the buffer pool's share of physical memory in the newest memory row, the free share of the newest database-size snapshot); each call reads the newest rows when it runs, so two calls made across a collection can differ by what that collection changed, and with no CPU sample in the 24 hours, or no memory sample collected, there is no score (health_score_note says why). health_band is good at 80 and above, fair at 60 and above, else poor. annual_cost_usd is monthly × 12; with no monthly cost set, monthly_cost_usd and annual_cost_usd are null and cost_reason says 'monthly cost not set'. license_warning flags Standard edition over 24 CPUs or 128 GB. On Azure SQL Database, memory and sockets are the host's and are null. Times are UTC except sqlserver_start_time_local, the server's own clock. Servers without a collected properties snapshot are not listed. A server that was removed from the configuration is left out of the rows and of total_servers unless include_removed is true. A field with no value is left out of its row. hardware_note host_scoped is spelled out in hardware_note_legend. truncated means total_servers > servers_returned; raise limit (max 200).";
+        " server_inventory: server is the display name, or the connection key when two rows have one display name. health_score 0-100 weights CPU 40%, memory 30% and storage 30%, and is the same score the Utilization view shows for that server, from the same inputs (the 24-hour p95 CPU, the buffer pool's share of physical memory in the newest memory row, the free share of the newest database-size snapshot); each call reads the newest rows when it runs, so two calls made across a collection can differ by what that collection changed, and with no CPU sample in the 24 hours, or no memory sample collected, there is no score (health_score_note says why). health_band is good at 80 and above, fair at 60 and above, else poor. annual_cost_usd is monthly × 12; with no monthly cost set, monthly_cost_usd and annual_cost_usd are null and cost_reason says 'monthly cost not set'. license_warning flags Standard edition over 24 CPUs or 128 GB. On Azure SQL Database, memory and sockets are the host's and are null. Times are UTC except sqlserver_start_time_local, the server's own clock. Servers without a collected properties snapshot are not listed. A server that was removed from the configuration is left out of the rows and of total_servers unless include_removed is true. A field with no value is left out of its row. hardware_note host_scoped is spelled out in hardware_note_legend. truncated means total_servers > servers_returned; raise limit (max 200).";
 
     [FrontDoorClass(FrontDoorToolClass.FanOut)]
     [DarlingToolAccess(ToolAccess.Read)]
@@ -98,7 +98,7 @@ public sealed class DarlingMcpFinOpsInventoryTools
             var metrics = await DarlingFinOpsInventoryReader.GetServerMetricsAsync(
                 postgres, rollups, coverage, McpCommandDeadlines.ReadSeconds, cancellationToken: cancellationToken);
 
-            var ordered = inventory
+            var ordered = NamedApart(inventory)
                 .OrderByDescending(s => s.IsEnabled)
                 .ThenBy(s => s.ServerName, StringComparer.Ordinal)
                 .ThenBy(s => s.ServerId)
@@ -109,6 +109,13 @@ public sealed class DarlingMcpFinOpsInventoryTools
         {
             return McpHelpers.FormatError("get_finops_inventory", ex);
         }
+    }
+
+    /// <summary>The rows with the connection key as the name of every server whose own name does not reach it alone (#14157).</summary>
+    private static System.Collections.Generic.IEnumerable<ServerInventoryDto> NamedApart(System.Collections.Generic.IReadOnlyList<ServerInventoryDto> inventory)
+    {
+        var servers = inventory.Select(s => new RegisteredServer(s.ServerId, s.ConnectionKey ?? s.ServerName, s.ServerName)).ToList();
+        return inventory.Select((s, i) => s with { ServerName = DarlingServerResolver.AnswerNameOf(servers, servers[i]) });
     }
 
     /// <summary>The response envelope for one page of servers; the legend is present only when a row uses the code.</summary>

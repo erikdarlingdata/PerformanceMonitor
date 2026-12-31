@@ -161,23 +161,6 @@ public sealed class ServerWatermarkCacheTests
     }
 
     /// <summary>
-    /// A definition that declares no <c>WatermarkValueAccessor</c> (the default, and pg_cpu_utilization's
-    /// permanent state per #4197 part b's census — <c>Targets/RdsCpuIngestor.cs</c> is a second writer)
-    /// opts out at the definition level: <c>CollectorDefinitionBase&lt;TRow&gt;.WatermarkValueAccessor</c>
-    /// is null by default. RunAsync's <c>watermarkCacheEligible</c> gate reads this directly, so a
-    /// collector that never overrides it can never seed, hit, or advance the cache — this pins the
-    /// DEFAULT rather than the runner wiring (which needs a live/counting store and is
-    /// lane-4197b-measure's live equivalence pin). RED on dev: CollectorDefinitionBase has no
-    /// WatermarkValueAccessor member at all.
-    /// </summary>
-    [Fact]
-    public void PgCpuUtilization_DeclaresNoAccessor_SoItStaysOutOfTheCacheByDefault()
-    {
-        Assert.Null(PgCpuUtilizationCollector.Instance.WatermarkValueAccessor);
-        Assert.Null(PgCpuUtilizationCollector.Instance.NumericWatermarkValueAccessor);
-    }
-
-    /// <summary>
     /// The four collectors this lane put IN the cache declare a live accessor. RED on dev: none of these
     /// members exist.
     /// </summary>

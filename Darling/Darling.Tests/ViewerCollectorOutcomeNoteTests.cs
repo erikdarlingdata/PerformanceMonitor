@@ -196,6 +196,19 @@ public sealed class ViewerCollectorOutcomeNoteTests
         Assert.Equal(Visibility.Collapsed, visibility);
     }
 
+    /// <summary>#13192: Google Cloud SQL grants no msdb rights, so the note asks for none and still quotes the server.</summary>
+    [Fact]
+    public void CollectorOutcomeNote_OnCloudSql_AsksForNoMsdbGrant()
+    {
+        var elsewhere = ViewerServerTab.CollectorOutcomeNote(ServerName, "running_jobs", CollectorRuntimePrecondition.DegradedStatus, Refused, Ran)!;
+        var cloudSql = ViewerServerTab.CollectorOutcomeNote(ServerName, "running_jobs", CollectorRuntimePrecondition.DegradedStatus, Refused, Ran, isCloudSql: true)!;
+
+        Assert.Contains("msdb.dbo.syssessions", elsewhere, StringComparison.Ordinal);
+        Assert.DoesNotContain("msdb.dbo.", cloudSql.Replace(Refused, "", StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.Contains("Google Cloud SQL", cloudSql, StringComparison.Ordinal);
+        Assert.Contains(Refused, cloudSql, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void CollectorOutcomeNote_IsNullForAnythingButANamedSkip()
     {

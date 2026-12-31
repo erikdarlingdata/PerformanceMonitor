@@ -97,6 +97,9 @@ public sealed class QueryStoreReadBudgetLiveTests
         /// <summary>#7187: as <see cref="FailPlanIds"/>, for the statement-text fetch.</summary>
         public HashSet<long> FailTextIds { get; } = [];
 
+        /// <summary>#13049: runs just before a failing plan or text fetch throws, so a test can cancel a token first.</summary>
+        public Action? BeforeFetchFault { get; set; }
+
         /// <summary>#11334: every plan id a plan-fetch statement asked for, in order, across passes, whether or not the statement threw.</summary>
         public List<long> AskedPlanIds { get; } = [];
 
@@ -149,23 +152,36 @@ public sealed class QueryStoreReadBudgetLiveTests
 
     private sealed class CapturingLogger : ILogger
     {
-        public List<(LogLevel Level, string Text)> Lines { get; } = [];
+        private readonly List<(LogLevel Level, string Text)> _lines = [];
+
+        /// <summary>A copy: the runner's background work can log while a test reads the lines.</summary>
+        public IReadOnlyList<(LogLevel Level, string Text)> Lines
+        {
+            get
+            {
+                lock (_lines)
+                {
+                    return _lines.ToArray();
+                }
+            }
+        }
+
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
-            lock (Lines)
+            lock (_lines)
             {
-                Lines.Add((logLevel, formatter(state, exception)));
+                _lines.Add((logLevel, formatter(state, exception)));
             }
         }
 
         /// <summary>The plan fetch's once-a-day budget line for <paramref name="database"/>, at Information.</summary>
         public int PlanFetchBudgetLines(string database)
         {
-            lock (Lines)
+            lock (_lines)
             {
-                return Lines.Count(l => l.Level == LogLevel.Information && l.Text.StartsWith("query_store plan fetch on", StringComparison.Ordinal)
+                return _lines.Count(l => l.Level == LogLevel.Information && l.Text.StartsWith("query_store plan fetch on", StringComparison.Ordinal)
                     && l.Text.Contains(" budget: ", StringComparison.Ordinal)
                     && l.Text.Contains("[" + database + "]", StringComparison.Ordinal));
             }
@@ -174,9 +190,9 @@ public sealed class QueryStoreReadBudgetLiveTests
         /// <summary>The text fetch's once-a-day budget line for <paramref name="database"/>, at Information (#6102).</summary>
         public int TextFetchBudgetLines(string database)
         {
-            lock (Lines)
+            lock (_lines)
             {
-                return Lines.Count(l => l.Level == LogLevel.Information && l.Text.StartsWith("query_store text fetch on", StringComparison.Ordinal)
+                return _lines.Count(l => l.Level == LogLevel.Information && l.Text.StartsWith("query_store text fetch on", StringComparison.Ordinal)
                     && l.Text.Contains(" budget: ", StringComparison.Ordinal)
                     && l.Text.Contains("[" + database + "]", StringComparison.Ordinal));
             }
@@ -185,9 +201,9 @@ public sealed class QueryStoreReadBudgetLiveTests
         /// <summary>The #2776 backoff's line: the cap narrowed after <paramref name="failures"/> consecutive failure(s).</summary>
         public int NarrowedAfter(string database, int failures)
         {
-            lock (Lines)
+            lock (_lines)
             {
-                return Lines.Count(l => l.Text.Contains("width narrowed", StringComparison.Ordinal)
+                return _lines.Count(l => l.Text.Contains("width narrowed", StringComparison.Ordinal)
                     && l.Text.Contains("after " + failures + " consecutive failure", StringComparison.Ordinal)
                     && l.Text.Contains("[" + database + "]", StringComparison.Ordinal));
             }
@@ -195,9 +211,9 @@ public sealed class QueryStoreReadBudgetLiveTests
 
         public int TimedOutWarnings(string database)
         {
-            lock (Lines)
+            lock (_lines)
             {
-                return Lines.Count(l => l.Level == LogLevel.Warning && l.Text.Contains("timed out:", StringComparison.Ordinal)
+                return _lines.Count(l => l.Level == LogLevel.Warning && l.Text.Contains("timed out:", StringComparison.Ordinal)
                     && l.Text.Contains("[" + database + "]", StringComparison.Ordinal));
             }
         }
@@ -470,6 +486,36 @@ public sealed class QueryStoreReadBudgetLiveTests
         Assert.Equal((int)Budget.TotalMilliseconds, carried.Value.SlowestItemMs);
         Assert.Equal(1, carried.Value.ItemCount);
         Assert.Equal(1, rig.Log.TimedOutWarnings(Alpha));
+    }
+
+    /// <summary>
+    /// #13785: an enumerated run leaves which databases it read, for the forced plan alert's clear. One whose read failed is not read, and
+    /// a run that finds no database with Query Store on has read the server.
+    /// </summary>
+    [Fact]
+    public async Task TheEnumeratedArm_RecordsTheDatabasesItRead()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13785 test.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token);
+
+        var target = new Target { SlowOn = Zeta, Enumerated = [Alpha, Zeta] };
+        var provider = new FakeTargetProvider(target);
+        rig.Runner.TargetProviderOverrideForTests = _ => provider;
+        await rig.Runner.RunAsync(QueryStoreCollector.Instance, MakeServer(azure: false), token);
+
+        var reach = SnapshotPassReach.For(QueryStoreCollector.Instance.Name);
+        Assert.NotNull(reach);
+        var reads = reach.DatabaseReads(LiveServerId);
+        Assert.NotNull(reads);
+        Assert.NotNull(reads[Alpha]);
+        Assert.Null(reads[Zeta]);
+
+        var partial = reach.NewestRead(LiveServerId);
+        target.Enumerated = [];
+        await rig.Runner.RunAsync(QueryStoreCollector.Instance, MakeServer(azure: false), token);
+        Assert.Null(reach.DatabaseReads(LiveServerId));
+        Assert.True(reach.NewestRead(LiveServerId) > partial);
     }
 
     /// <summary>
@@ -901,6 +947,89 @@ public sealed class QueryStoreReadBudgetLiveTests
 
         Assert.Equal([1L, 2L, 3L], await StoredPlansAsync(rig, Alpha, token));
         Assert.Empty(rig.Runner.PlanFetchCarryoverForTests(LiveServerId, Alpha, collector));
+    }
+
+    /// <summary>
+    /// #13049: a stop while the plan fetch is reading arrives as the provider's own exception. The run ends as a cancellation,
+    /// with no failed-fetch warning and no backoff, and the next pass fetches the plans at full width.
+    /// </summary>
+    [Fact]
+    public async Task AStopDuringThePlanFetch_IsACancellation_NotAFailedFetch()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13049 plan-fetch stop pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+
+        var now = WholeSecondNow();
+        var target = new Target { BeforeFetchFault = stop.Cancel };
+        target.Rows[Alpha] = Enumerable.Range(1, 3).Select(id => Row(id, now.AddMinutes(-8))).ToList();
+        target.FailPlanIds.UnionWith([1L, 2L, 3L]);
+
+        var thrown = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PassAsync(rig, target, stop.Token, Alpha));
+
+        Assert.DoesNotContain(rig.Log.Lines, static l => l.Level >= LogLevel.Warning && l.Text.Contains("plan fetch", StringComparison.Ordinal));
+        Assert.IsType<InvalidOperationException>(thrown.InnerException);
+
+        target.FailPlanIds.Clear();
+        await PassAsync(rig, target, token, Alpha);
+
+        Assert.Equal(0, rig.Log.NarrowedAfter(Alpha, 1));
+        Assert.Equal([1L, 2L, 3L], await StoredPlansAsync(rig, Alpha, token));
+    }
+
+    /// <summary>#13049: the statement-text fetch's twin of the plan fetch's stop.</summary>
+    [Fact]
+    public async Task AStopDuringTheTextFetch_IsACancellation_NotAFailedFetch()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13049 text-fetch stop pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+
+        var now = WholeSecondNow();
+        var target = new Target { BeforeFetchFault = stop.Cancel };
+        target.Rows[Alpha] = Enumerable.Range(1, 3).Select(id => Row(id, now.AddMinutes(-8))).ToList();
+        target.FailTextIds.UnionWith([1L, 2L, 3L]);
+
+        var thrown = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PassAsync(rig, target, stop.Token, Alpha));
+
+        Assert.DoesNotContain(rig.Log.Lines, static l => l.Level >= LogLevel.Warning && l.Text.Contains("text fetch", StringComparison.Ordinal));
+        Assert.IsType<InvalidOperationException>(thrown.InnerException);
+
+        target.FailTextIds.Clear();
+        await PassAsync(rig, target, token, Alpha);
+
+        Assert.Equal(0, rig.Log.NarrowedAfter(Alpha, 1));
+        Assert.Equal([1L, 2L, 3L], await StoredTextsAsync(rig, Alpha, token));
+    }
+
+    /// <summary>#13049: a fault after the database's time budget, with the service still running, is a failed fetch and is still reported.</summary>
+    [Fact]
+    public async Task ATimeBudgetThatEndsThePlanFetch_IsStillReportedAsAFailedFetch()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13049 plan-fetch budget pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token);
+        using var itemBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var target = new Target { BeforeFetchFault = itemBudget.Cancel };
+        target.FailPlanIds.Add(1L);
+        var context = new CollectorContext
+        {
+            ServerId = LiveServerId, ServerName = "budget", CollectionTime = WholeSecondNow(), Deltas = new CollectorDeltaCalculator(), CapturePlanXml = true,
+        };
+
+        await using var store = await rig.Source.OpenConnectionAsync(token);
+        var fetch = typeof(DarlingCollectorRunner).GetMethod(
+            "FetchAndStorePlansAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        await (Task)fetch.Invoke(rig.Runner, new object?[]
+        {
+            new FakeTargetProvider(target), new FakeConnection("db=" + Alpha), store, MakeServer(), Alpha, QueryStoreCollector.Instance.Name,
+            context, 30, new List<(long PlanId, string? PlanHash)> { (1, HashOfOne) }, null, itemBudget.Token, token,
+        })!;
+
+        Assert.True(itemBudget.IsCancellationRequested);
+        Assert.Contains(rig.Log.Lines, static l => l.Level == LogLevel.Warning && l.Text.StartsWith("query_store plan fetch failed", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -1470,6 +1599,7 @@ public sealed class QueryStoreReadBudgetLiveTests
 
                 if (target.FailPlanIds.Overlaps(ids))
                 {
+                    target.BeforeFetchFault?.Invoke();
                     throw new InvalidOperationException("the plan fetch read failed");
                 }
 
@@ -1525,6 +1655,7 @@ public sealed class QueryStoreReadBudgetLiveTests
 
                 if (target.FailTextIds.Overlaps(ids))
                 {
+                    target.BeforeFetchFault?.Invoke();
                     throw new InvalidOperationException("the text fetch read failed");
                 }
 

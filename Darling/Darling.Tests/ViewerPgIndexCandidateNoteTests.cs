@@ -30,7 +30,7 @@ public sealed class ViewerPgIndexCandidateNoteTests
     [Theory]
     [InlineData("not_collected", "is not collected on this server")]
     [InlineData("precondition", "is waiting on a setup step on the monitored server")]
-    [InlineData("unavailable", "gave no answer for this range, so this is not an all-clear")]
+    [InlineData("unavailable", "gave no answer for this range")]
     public void AnEmptyList_WhenASourceDidNotReadClean_GivesThatStatesWords_NotTheAllClear(string state, string words)
     {
         var note = PgIndexCandidateNote.Compose(
@@ -38,7 +38,7 @@ public sealed class ViewerPgIndexCandidateNoteTests
 
         Assert.Contains(words, note, StringComparison.Ordinal);
         Assert.Contains("the reason", note, StringComparison.Ordinal);
-        Assert.Contains("NOT an all-clear", note, StringComparison.Ordinal);
+        Assert.Equal(2, note.Split("not an all-clear").Length); // said once, however many sources were not read
         Assert.DoesNotContain("no sampled predicate and no foreign key without an index", note, StringComparison.Ordinal);
     }
 
@@ -48,8 +48,8 @@ public sealed class ViewerPgIndexCandidateNoteTests
         var note = PgIndexCandidateNote.Compose(
             [S(PgIndexCandidates.SourceQualstats, "empty"), S(PgIndexCandidates.SourceForeignKey, "empty")], 0, 0, []);
 
-        Assert.StartsWith("No index candidate in this window: every source that can run was read clean and found nothing.", note, StringComparison.Ordinal);
-        Assert.DoesNotContain("NOT an all-clear", note, StringComparison.Ordinal);
+        Assert.StartsWith("No index candidate in this window: every source that can run", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("not an all-clear", note, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -69,7 +69,15 @@ public sealed class ViewerPgIndexCandidateNoteTests
     {
         var note = PgIndexCandidateNote.Compose([S(PgIndexCandidates.SourceQualstats, "used")], 60, 50, []);
 
-        Assert.StartsWith("The top 50 of 60 ranked candidates", note, StringComparison.Ordinal);
+        Assert.Contains("top 50 of 60", note);
+    }
+
+    [Fact]
+    public void OneCandidate_IsSingular()
+    {
+        var note = PgIndexCandidateNote.Compose([S(PgIndexCandidates.SourceQualstats, "used")], 1, 50, []);
+
+        Assert.Contains("1 ranked candidate ", note, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -81,6 +89,9 @@ public sealed class ViewerPgIndexCandidateNoteTests
         Assert.StartsWith("40 ranked candidates", note, StringComparison.Ordinal);
         Assert.Contains("Foreign keys without an index is waiting on a setup step", note, StringComparison.Ordinal);
         Assert.EndsWith("A note.", note, StringComparison.Ordinal);
+
+        var unread = PgIndexCandidateNote.Compose([S(PgIndexCandidates.SourceQualstats, "used"), S(PgIndexCandidates.SourceForeignKey, "unavailable")], 40, 40, []);
+        Assert.EndsWith("This is not an all-clear.", unread, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -128,7 +139,7 @@ public sealed class ViewerPgIndexSourceMissLiveTests
 
         var neverRan = await MissAsync(source, now, ct);
         Assert.Equal("unavailable", neverRan.State);
-        Assert.Contains("NOT an all-clear", neverRan.Reason, StringComparison.Ordinal);
+        Assert.Equal("Nothing was collected for it in this window. Check Collection Health.", neverRan.Reason);
 
         await DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
@@ -138,6 +149,35 @@ public sealed class ViewerPgIndexSourceMissLiveTests
         var ran = await MissAsync(source, now, ct);
         Assert.Equal("empty", ran.State);
         Assert.Contains("completed a clean run", ran.Reason, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13286: a run that skips a database without the extension logs a note, so it is not a clean run although it stored rows.</summary>
+    [Fact]
+    public async Task StoredPredicatesThatNameNoCandidate_WithoutACleanRun_AreNoAllClear_AndNotMissing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var _d = source;
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+              VALUES ($1, $2, $3, 'pg_predicate_stats', $4, 12, 'SUCCESS', 1, '1 of 2 databases failed')",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now.AddHours(-2)));
+        Task<PgIndexCandidateComposition.SourceResult> Miss() => ViewerDataService.PgIndexSourceMissAsync(
+            source, ServerId, ServerName, PgIndexCandidates.SourceQualstats, PgIndexCandidateComposition.QualstatsCollector, now.AddHours(-48), now, ct);
+        Assert.NotEqual(PgIndexCandidateComposition.NoStoredPredicateNamesOne, (await Miss()).Reason);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_predicate_stats
+    (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name, operator, query_id,
+     sample_count, rows_evaluated, rows_filtered, worst_estimate_error_ratio, sample_rate)
+VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 'status', '=', 7, 120, 1000, 0, 1.5, 0.01)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddHours(-2)), ServerId, ServerName);
+        var miss = await Miss();
+        Assert.Equal("unavailable", miss.State);
+        Assert.Equal(PgIndexCandidateComposition.NoStoredPredicateNamesOne, miss.Reason);
     }
 
     /// <summary>#12963: a run that stored rows proves nothing once those rows are purged. A run that stored none still does.</summary>

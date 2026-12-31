@@ -42,6 +42,7 @@ public sealed class PgStorageAlertsTests
         Assert.Equal(AlertSeverityLevel.Warning, warning.Severity);
         Assert.Equal("/data", warning.Subject);
         Assert.Equal(PostgresAlertEvaluator.StorageLowMetric, warning.MetricName);
+        Assert.Contains("Never delete files from pg_wal", warning.ShortMessage, StringComparison.Ordinal);
 
         var critical = Assert.Single(PostgresAlertEvaluator.EvaluateStorage(Read(Mount("/data", 1000, 25 * Gb)), s_bars));
         Assert.Equal(AlertSeverityLevel.Critical, critical.Severity);
@@ -127,6 +128,7 @@ public sealed class PgStorageAlertsTests
         var finding = Assert.Single(PostgresAlertEvaluator.EvaluateStorage(Read(local), s_bars));
         Assert.Contains("local storage", finding.ShortMessage, StringComparison.Ordinal);
         Assert.Contains("not the cluster volume", finding.ShortMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain("pg_wal", finding.ShortMessage, StringComparison.Ordinal);
 
         Assert.Empty(PostgresAlertEvaluator.EvaluateStorage(Read(local with { FreeBytes = 60 * Gb }), s_bars));
     }
@@ -173,6 +175,38 @@ public sealed class PgStorageAlertsTests
 
         var stale = DarlingPostgresAlertReadAdapter.GradeCloudStorage([Signal("db1", "FreeStorageSpace", 1 * (double)Gb, s_at.AddHours(-3)), allocated], floor);
         Assert.Equal(PostgresReadStatus.NoSample, stale.Status);
+    }
+
+    [Fact]
+    public void AzureStorage_TakesItsPercentFromAUsedReadingNearTheFreeOne_AndHasNoneOtherwise()
+    {
+        var floor = s_at.AddMinutes(-30);
+        var free = Signal("srv", "storage_free", 40 * (double)Gb, s_at);
+
+        var paired = Assert.Single(DarlingPostgresAlertReadAdapter.GradeCloudStorage(
+            [free, Signal("srv", "storage_used", 460 * (double)Gb, s_at.AddMinutes(-15)), Signal("other", "storage_used", 1 * (double)Gb, s_at)], floor).Volumes);
+        Assert.Equal(PostgresStorageSources.Azure, paired.Source);
+        Assert.Equal("Azure storage (srv)", paired.Volume);
+        Assert.Equal(500 * Gb, paired.TotalBytes);
+        Assert.Equal(8, paired.FreePercent!.Value, 3);
+
+        var apart = Assert.Single(DarlingPostgresAlertReadAdapter.GradeCloudStorage([free, Signal("srv", "storage_used", 460 * (double)Gb, s_at.AddMinutes(-16))], floor).Volumes);
+        Assert.Null(apart.FreePercent);
+        Assert.Equal(40 * Gb, apart.FreeBytes);
+    }
+
+    [Theory]
+    [InlineData(10)]
+    [InlineData(0)]
+    public void AnAzureServerAtItsReadOnlyPoint_AlwaysPages_WhateverTheWarningPercent(int warningPercent)
+    {
+        var bars = new PostgresStorageBars(warningPercent, 0, 0, 0, null);
+        var large = new PostgresStorageVolume("Azure storage (srv)", 100 * Gb, 2000 * Gb, 5, PostgresStorageSources.Azure);
+
+        var finding = Assert.Single(PostgresAlertEvaluator.EvaluateStorage(Read(large), bars));
+        Assert.Equal(AlertSeverityLevel.Warning, finding.Severity);
+        Assert.Single(PostgresAlertEvaluator.EvaluateStorage(Read(large with { FreeBytes = 5 * Gb, TotalBytes = 32 * Gb, FreePercent = 5 / 32d * 100 }), bars));
+        Assert.Empty(PostgresAlertEvaluator.EvaluateStorage(Read(large with { FreeBytes = 220 * Gb, FreePercent = 11 }), bars));
     }
 
     [Fact]

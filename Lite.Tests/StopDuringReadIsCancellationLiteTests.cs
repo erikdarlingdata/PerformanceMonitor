@@ -137,4 +137,34 @@ public sealed class StopDuringReadIsCancellationLiteTests : IDisposable
         Assert.Equal("CANCELLED", status);
         Assert.DoesNotContain("SQL Error", errorMessage, StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// #13969: the database list is read before the loop, so its SqlException reaches the run's own catch arms as it was
+    /// thrown. It is a cancellation only when the run's token was cancelled.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "CANCELLED")]
+    [InlineData(false, "ERROR")]
+    public async Task AFailedDatabaseListRead_IsCancelledOnlyWhenTheRunWasStopped(bool stopping, string expected)
+    {
+        const string collector = "file_io_stats";
+        var rig = await BuildRigAsync(collector);
+        rig.Servers.GetConnectionStatus(rig.Server.Id).SqlEngineEdition = 5;
+
+        using var stop = new CancellationTokenSource();
+        rig.Service.AzureDatabaseListOverrideForTests = (_, _) =>
+        {
+            if (stopping)
+            {
+                stop.Cancel();
+            }
+
+            throw SqlExceptionFactory.Create(0, errorClass: 11, message: "Operation cancelled by user.");
+        };
+
+        await rig.Service.RunCollectorAsync(rig.Server, collector, stop.Token);
+
+        var (status, _) = await ReadRunRowAsync(rig.Server, collector);
+        Assert.Equal(expected, status);
+    }
 }

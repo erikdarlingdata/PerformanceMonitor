@@ -9,6 +9,7 @@
 using System.ComponentModel;
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Text.Json;
@@ -27,7 +28,7 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class MuteRulesBehaviourTests
 {
-    private static bool TryRun(string scenario, out JsonElement result)
+    private static bool TryRun(string scenario, out JsonElement result, string refusal = "")
     {
         result = default;
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
@@ -35,6 +36,7 @@ public sealed class MuteRulesBehaviourTests
         psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "mute-rules.js"));
         psi.ArgumentList.Add(scenario);
         psi.Environment["MUTE_METRICS"] = JsonSerializer.Serialize(AlertFamily.MetricFamilies.Keys.Append("Unlisted Alert"));
+        psi.Environment["MUTE_REFUSAL"] = refusal;
 
         Process proc;
         try
@@ -62,6 +64,75 @@ public sealed class MuteRulesBehaviourTests
             result = doc.RootElement.Clone();
             return true;
         }
+    }
+
+    [Fact]
+    public void ANewRule_EndsIn24Hours_AnEditedRuleKeepsItsOwnEnd_AndAClearedBoxMeansNever()
+    {
+        if (!TryRun("newRuleEnd", out var r)) return;
+
+        Assert.InRange(r.GetProperty("fresh").GetDouble(), 23.9, 24.0);
+        Assert.InRange(r.GetProperty("link").GetDouble(), 23.9, 24.0);
+        Assert.Equal("", r.GetProperty("edited").GetString());
+        Assert.False(r.GetProperty("cleared").TryGetProperty("expires_at_utc", out _));
+    }
+
+    [Fact]
+    public void ARepeatSchedule_EmptiesAnUntouchedExpiry_AndNeverOneThePersonSet()
+    {
+        if (!TryRun("scheduleEnd", out var r)) return;
+
+        var untouched = r.GetProperty("untouched");
+        string? End(string step) => untouched.GetProperty(step).GetProperty("end").GetString();
+        var start = End("start");
+        Assert.NotEqual("", start);
+        Assert.Equal("", End("time"));
+        Assert.Equal(JsonValueKind.Null, untouched.GetProperty("time").GetProperty("sent").ValueKind);
+        Assert.Equal(start, End("timeCleared"));
+        Assert.Equal(JsonValueKind.String, untouched.GetProperty("timeCleared").GetProperty("sent").ValueKind);
+        Assert.Equal("", End("day"));
+        Assert.Equal(start, End("dayCleared"));
+
+        Assert.All(r.GetProperty("typed").EnumerateArray(), e => Assert.Equal("2099-01-01T06:00", e.GetString()));
+        Assert.All(r.GetProperty("blanked").EnumerateArray(), e => Assert.Equal("", e.GetString()));
+        var stored = r.GetProperty("edited")[0].GetString();
+        Assert.NotEqual("", stored);
+        Assert.All(r.GetProperty("edited").EnumerateArray(), e => Assert.Equal(stored, e.GetString()));
+    }
+
+    [Fact]
+    public async Task ARuleThatExpiresBeforeItsFirstWindow_IsRefusedBesideTheExpiryBox()
+    {
+        var now = DateTime.UtcNow;
+        var store = new FakeMuteRuleStore();
+        var body = new JsonObject
+        {
+            ["metric_name"] = "High CPU",
+            ["expires_at_utc"] = now.AddHours(3).ToString("o", CultureInfo.InvariantCulture),
+            ["recur_start"] = now.AddHours(6).ToString("HH:mm", CultureInfo.InvariantCulture),
+            ["recur_end"] = now.AddHours(7).ToString("HH:mm", CultureInfo.InvariantCulture),
+            ["recur_time_zone"] = "UTC",
+        };
+        var refusal = await DarlingMcpAlertTools.CreateMuteRuleCore(store, body.ToJsonString());
+        Assert.Equal("invalid", JsonNode.Parse(refusal)!["status"]!.GetValue<string>());
+        Assert.Equal(0, store.Count);
+
+        if (!TryRun("refusalBox", out var r, refusal)) return;
+        Assert.Equal("expires_at_utc", Assert.Single(r.GetProperty("fields").EnumerateArray()).GetString());
+    }
+
+    [Fact]
+    public void TheMetricBox_SuggestsTheViewersNames()
+    {
+        if (!TryRun("metricChoices", out var r)) return;
+
+        Assert.Equal(
+            new[]
+            {
+                "Blocking Detected", "Blocking Wait Time", "Deadlocks Detected", "High CPU", "Capacity at ceiling", "Poison Wait",
+                "Runnable Queue", "Client Timeouts", "Long-Running Query", "tempdb Space", "Volume Free Space", "Long-Running Job",
+            },
+            r.GetProperty("choices").EnumerateArray().Select(c => c.GetString()!));
     }
 
     [Fact]
@@ -328,6 +399,33 @@ public sealed class MuteRulesBehaviourTests
         Assert.Equal("digest", r.GetProperty("loadsDigest").GetString());
         Assert.Equal("mute", r.GetProperty("loadsMissing").GetString());
         Assert.Equal("mute", r.GetProperty("stray").GetString());
+    }
+
+    /// <summary>#14157: a rule for one server of a shared name shows that server's address, in the list and before a delete. A rule without an id
+    /// is matched by name and covers both servers, so it shows none.</summary>
+    [Fact]
+    public void ARuleForOneServerOfASharedName_ShowsItsAddress()
+    {
+        if (!TryRun("sharedNames", out var r)) return;
+
+        foreach (var list in new[] { "scopes", "asked" })
+        {
+            var texts = r.GetProperty(list).EnumerateArray().Select(e => e.GetString()!).ToArray();
+            Assert.Equal(5, texts.Length);
+            Assert.Contains("Sales Reporting (sql-a.example.com)", texts[0]);
+            Assert.DoesNotContain("sql-b.example.com", texts[0]);
+            Assert.Contains("Billing", texts[1]);
+            Assert.DoesNotContain("example.com", texts[1]);
+            Assert.Contains("Sales Reporting", texts[2]);
+            Assert.DoesNotContain("example.com", texts[2]);
+            /* The server was renamed after the rule was saved: the rule mutes the server, so it shows the server's name of today. */
+            Assert.Contains("Billing", texts[3]);
+            Assert.DoesNotContain("Sales Reporting", texts[3]);
+            /* The server is gone. */
+            Assert.Contains("Sales Reporting", texts[4]);
+        }
+
+        Assert.Equal("server_id 1", r.GetProperty("titles")[0].GetString());
     }
 
     [Fact]

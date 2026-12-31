@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { turns } from "./harness-wait.mjs";
 
 const jsDir = process.argv[process.argv.length - 1];
 
@@ -109,7 +110,7 @@ try {
 }
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
-const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0)); };
+const flush = async () => { await turns(25); };
 const cls = (n) => n.className || n.attrs.class || "";
 const byClass = (root, c) => all(root).filter((n) => new RegExp("(^|\\s)" + c + "(\\s|$)").test(cls(n)));
 const ctxOf = () => ({ hours: 24, label: "last 24 hours", startMs: START, endMs: END, rangeKey: "preset:24" });
@@ -158,10 +159,10 @@ out.tabNote = { cls: cls(note), text: note.textContent };
 /* 8 and 17. The Blocking tab's strips. */
 const single = await draw("blocking", "single");
 const sliceOf = (root, title) => byClass(root, "slicer").find((n) => n.attrs["data-slicer"] === title);
-const reports = sliceOf(single, "Blocked process reports");
+const reports = sliceOf(single, "Blocked Process Reports");
 out.singleSample = { dots: byClass(reports, "slicer-dot").length, stem: (byClass(reports, "slicer-line")[0].attrs.d || "").split("L").length };
-out.multiSample = { dots: byClass(sliceOf(await draw("blocking", "many"), "Blocked process reports"), "slicer-dot").length };
-out.sparseSample = { dots: byClass(sliceOf(await draw("blocking", "sparse"), "Blocked process reports"), "slicer-dot").length };
+out.multiSample = { dots: byClass(sliceOf(await draw("blocking", "many"), "Blocked Process Reports"), "slicer-dot").length };
+out.sparseSample = { dots: byClass(sliceOf(await draw("blocking", "sparse"), "Blocked Process Reports"), "slicer-dot").length };
 const deadlocks = sliceOf(single, "Deadlocks");
 out.emptyStrip = { hidden: deadlocks.parentNode.style.display === "none" };
 const none = await draw("blocking", "none");
@@ -196,8 +197,12 @@ const trendNotes = async (server) => {
   const slot = new FakeNode("div");
   await M.queries.drawQueryTrend(slot, server, { hours: 24 }, { query_hash: "0xABC", database_name: "Orders" }, undefined);
   await flush();
-  return all(slot).filter((n) => /(^|\s)notice(\s|$)/.test(cls(n))).map((n) => n.textContent);
+  return all(slot).filter((n) => /(^|\s)notice(\s|$)/.test(cls(n))).map((n) => n.textContent + (n.getAttribute("title") ? " | " + n.getAttribute("title") : ""));
 };
+/* #12805: a long window or restart note is one short sentence, with the whole note behind "More detail". */
+const windowNote = M.util.noticeStrip("The window reaches further back than this server's raw query statistics retains, so the older part of it was not read.");
+const restartNote = M.util.noticeStrip("PostgreSQL restarted in this window, so Requested is blank: a checkpoint figure is not stated across a restart. The WAL tiles are blank.");
+out.shortNotes = [windowNote, restartNote].map((n) => ({ shown: n.childNodes ? n.childNodes[0].textContent : n.children[0].textContent, all: n.textContent }));
 out.queryTrendNotes = { late: await trendNotes("late"), old: await trendNotes("old"), whole: await trendNotes("whole") };
 
 console.log(JSON.stringify(out));

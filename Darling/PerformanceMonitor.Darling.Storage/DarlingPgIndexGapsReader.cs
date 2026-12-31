@@ -8,11 +8,11 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -114,12 +114,19 @@ public static class DarlingPgIndexGapsReader
         return rows;
     }
 
-    /// <summary>A name as a PostgreSQL identifier, quoted when it is not plain lowercase, so a suggested statement runs as written.</summary>
-    public static string QuoteIdentifier(string? name)
+    /// <summary>A name for a suggested statement, by the shared rule <see cref="PgCommandName.Quote"/>.</summary>
+    public static string QuoteIdentifier(string? name) => PgCommandName.Quote(name);
+
+    /// <summary>PostgreSQL refuses index DDL on a standby, and a standby's own catalogs list the indexes of its primary.</summary>
+    public const string ReplicaNote = "This server is a read replica, so create or drop an index on its primary.";
+
+    /// <summary><see cref="ReplicaNote"/> when the stored role of the server says read replica, else null.</summary>
+    public static async Task<string?> ReadReplicaNoteAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
     {
-        var n = name ?? "";
-        var plain = n.Length > 0 && (char.IsAsciiLetterLower(n[0]) || n[0] == '_') && n.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '_');
-        return plain ? n : "\"" + n.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+        await using var command = postgres.CreateCommand("SELECT s.is_in_recovery FROM servers AS s WHERE s.server_id = $1");
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        return await command.ExecuteScalarAsync(cancellationToken) is true ? ReplicaNote : null;
     }
 
     /// <summary>

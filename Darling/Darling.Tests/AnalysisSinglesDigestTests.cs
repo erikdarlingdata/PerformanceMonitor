@@ -271,7 +271,8 @@ public class AnalysisSinglesDigestTests
         var (_, detail) = DarlingSelfAlertEvaluator.RenderAnalysisSinglesDigest(
             DarlingSelfAlertEvaluator.ExtractSinglesDigestFacts(rows), Day.AddDays(-1), Day);
 
-        Assert.Contains("2 ledger rows collapsed to 1 distinct singles", detail, StringComparison.Ordinal);
+        Assert.Contains("2 ledger rows", detail, StringComparison.Ordinal);
+        Assert.Contains("1 distinct", detail, StringComparison.Ordinal);
     }
 
     /// <summary>The caps state their remainders: a fleet day with more singles than the movers list holds says

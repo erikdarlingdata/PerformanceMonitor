@@ -75,9 +75,16 @@ public class AlertContext
     /// True when this firing is a tier escalation the engine wants delivered at once (#5641): an open incident delivered at
     /// Warning has just been graded Critical. The email and webhook cooldowns (<see cref="IncidentCooldown"/>) and the repeat
     /// ceiling (<see cref="RepeatDeliveryBudget"/>) let it through inside the window, and a successful send still stamps the
-    /// cooldown. Set by the engine's <c>TierEscalation</c> helper for the alerts that opt in. Never persisted or rendered.
+    /// cooldown. Set by the engine's <c>TierEscalation</c> helper for the alerts that opt in, and when a database changes
+    /// from its announced state (#13544). Never persisted or rendered.
     /// </summary>
     public bool EscalationBypassesCooldown { get; set; }
+
+    /// <summary>
+    /// True when <see cref="Incidents"/> holds one entry that only keys this alert (#13544): the alert is about one subject and
+    /// its own details describe it, so Per-event mode sends it whole. Never persisted or rendered.
+    /// </summary>
+    public bool IncidentOnlyKeysAlert { get; set; }
 
     /// <summary>
     /// One entry per distinct grouped incident this alert covers (#1140): a stable dedup fingerprint and the involved
@@ -115,6 +122,15 @@ public class AlertContext
     /// </summary>
     public string? WaitType { get; set; }
 
+    /// <summary>The <see cref="ValueUnit"/> of a value in GB.</summary>
+    public const string GigabytesUnit = "GB";
+
+    /// <summary>
+    /// The unit of the stored value and threshold when it is not the one its metric usually has (#13309): a Volume Free Space
+    /// firing for a drive without a known size stores GB, not a percent. Null means the metric's own unit.
+    /// </summary>
+    public string? ValueUnit { get; set; }
+
     /// <summary>
     /// The collector this firing is about (#4223 self-monitor notebook), as data a reader need not regex out of
     /// <see cref="Details"/>. Set by the Collector Cost Regression fire site (<c>DarlingSelfAlertEvaluator</c>), the value
@@ -124,7 +140,8 @@ public class AlertContext
 
     /// <summary>
     /// The AG replica this firing is about. <see cref="WebhookAlertService.PairedReplicaScope"/> scopes the dedup and cooldown keys
-    /// by it (#5469), so one replica's reconnect closes only its own incident. Not persisted.
+    /// by it (#5469), so one replica's reconnect closes only its own incident. Persisted (#13872), so a restart can tell which
+    /// group's incident a history row is. Null on every other alert.
     /// </summary>
     public string? AgReplicaIdentity { get; set; }
 
@@ -352,7 +369,11 @@ public record AlertContextDto(
     string? PolicyJobStep = null,
     /* #7084 part 4: trailing and nullable like External, so a row written before this member existed rehydrates to
        null ("this finding is not attached to an engine alert"). */
-    AlertAttachedToDto? AttachedTo = null);
+    AlertAttachedToDto? AttachedTo = null,
+    /* #13309: left out of the JSON when null, so only a firing that stores another unit carries it. */
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ValueUnit = null,
+    /* #13872: left out of the JSON when null, so only an AG replica alert carries it. */
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AgReplicaIdentity = null);
 
 /// <summary>
 /// The engine alert a held analysis finding was attached to (#7084), as the delivered row's metric and its UTC fire time.
@@ -628,6 +649,9 @@ public static class AlertContextSerializer
         return "%" + likeSafe + "%";
     }
 
+    /// <summary>The <c>LIKE</c> pattern a <c>ContextJson</c> matches when it carries any incident at all.</summary>
+    public const string AnyDedupKeyLikePattern = "%\"DedupKey\":%";
+
     /// <summary>
     /// The <c>LIKE</c> pattern (<c>%</c> wildcards, no escape character) for the history rows an external alert's queue row wrote
     /// (#5654): the serialized <c>"PendingId":&lt;n&gt;}</c> that closes the nested <c>External</c> object. The closing brace
@@ -700,8 +724,37 @@ public static class AlertContextSerializer
             /* #7076: the policy job step this firing announced. */
             context.PolicyJobStep,
             /* #7084 part 4: the open engine alert this finding was attached to. Already the persisted shape. */
-            context.AttachedTo);
+            context.AttachedTo,
+            context.ValueUnit,
+            context.AgReplicaIdentity);
         return JsonSerializer.Serialize(dto);
+    }
+
+    /// <summary>
+    /// One stored value or threshold as the history surfaces print it: in the unit the row carries
+    /// (<see cref="AlertContext.ValueUnit"/>), else in its metric's own.
+    /// </summary>
+    public static string FormatHistoryValue(string? metricName, double value, string? contextJson)
+    {
+        /* The text test first: these surfaces format every row, and nearly none carries a unit. */
+        if (contextJson is not null && contextJson.Contains("\"ValueUnit\":", StringComparison.Ordinal))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(contextJson);
+                if (document.RootElement.ValueKind == JsonValueKind.Object
+                    && document.RootElement.TryGetProperty(nameof(AlertContextDto.ValueUnit), out var unit)
+                    && unit.ValueKind == JsonValueKind.String)
+                {
+                    return $"{value:F1} {unit.GetString()}";
+                }
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        return PerformanceMonitor.Common.AlertMetricClassifier.FormatHistoryValue(metricName, value);
     }
 
     /// <summary>
@@ -784,6 +837,33 @@ public static class AlertContextSerializer
             }
 
             return collectorName.GetString();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The AG replica incident identity a persisted alert-history row carries (#13872), or <c>null</c> when it carries none or the
+    /// JSON is unparseable. Reads the one property, for the reason <see cref="TryReadRoute"/> gives.
+    /// </summary>
+    public static string? TryReadAgReplicaIdentity(string? contextJson)
+    {
+        if (string.IsNullOrWhiteSpace(contextJson))
+            return null;
+
+        try
+        {
+            using var document = JsonDocument.Parse(contextJson);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty(nameof(AlertContextDto.AgReplicaIdentity), out var identity)
+                || identity.ValueKind != JsonValueKind.String)
+            {
+                return null;
+            }
+
+            return identity.GetString();
         }
         catch (JsonException)
         {
@@ -1022,6 +1102,8 @@ public static class AlertContextSerializer
             /* #4223: the wait type this firing is about, null on every non-Poison-Wait alert and every row
                written before this member existed. */
             context.WaitType = dto.WaitType;
+            context.ValueUnit = dto.ValueUnit;
+            context.AgReplicaIdentity = dto.AgReplicaIdentity;
 
             /* #4223: the collector this firing is about, null on every non-Collector-Cost-Regression alert
                and every row written before this member existed. */

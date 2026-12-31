@@ -17,7 +17,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
-using static PerformanceMonitor.Ui.WaitDrillDownHelper;
+using static PerformanceMonitor.Common.WaitDrillDownHelper;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -29,6 +29,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class WaitDrillDownWindow : Window
 {
     private readonly ViewerDataService _dataService;
+    private readonly bool _isAzureSqlDb;
     private readonly int _serverId;
     private readonly string _serverName;
     private readonly string _waitType;
@@ -38,10 +39,10 @@ public partial class WaitDrillDownWindow : Window
     private readonly DataGridFilterManager<ViewerQuerySnapshotRow> _filterManager;
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
-    private System.Threading.CancellationTokenSource? _actualPlanCts;
+    private BackgroundCancelSource? _actualPlanCts;
 
     public WaitDrillDownWindow(
-        ViewerDataService dataService, int serverId, string serverName, string waitType, DateTime fromUtc, DateTime toUtc)
+        ViewerDataService dataService, int serverId, string serverName, string waitType, DateTime fromUtc, DateTime toUtc, bool isAzureSqlDb = false)
     {
         InitializeComponent();
         /* Opens taller than a 768 screen's work area, so cap it to the work area of the monitor it is on the way the Add Server
@@ -51,6 +52,7 @@ public partial class WaitDrillDownWindow : Window
         _dataService = dataService;
         _serverId = serverId;
         _serverName = serverName;
+        _isAzureSqlDb = isAzureSqlDb;
         _waitType = waitType;
         _fromUtc = fromUtc;
         _toUtc = toUtc;
@@ -60,9 +62,7 @@ public partial class WaitDrillDownWindow : Window
         Title = $"Wait Drill-Down: {waitType}";
 
         var classification = Classify(waitType);
-        HeaderText.Text = classification.Category == WaitCategory.Correlated
-            ? $"Queries active during {waitType} spike"
-            : $"Queries experiencing {waitType}";
+        HeaderText.Text = WaitDrillDownHelper.HeaderText(waitType, classification.Category);
 
         Loaded += async (_, _) => await LoadDataAsync();
         ThemeManager.ThemeChanged += OnThemeChanged;
@@ -105,86 +105,56 @@ public partial class WaitDrillDownWindow : Window
         var data = await _dataService.GetQuerySnapshotsByWaitTypeAsync(_serverId, _waitType, _fromUtc, _toUtc);
         if (data.Count == 0)
         {
-            SummaryText.Text = await EmptyTextAsync($"No query-level data found for {_waitType} in the selected time range.");
+            PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync($"No query-level data found for {_waitType} in this window."));
             return;
         }
 
         data = SortByProperty(data, classification.SortProperty);
         _filterManager.UpdateData(data);
-        SummaryText.Text = $"{CountText.Plural(data.Count, "snapshot")} | {classification.Description} | {GetTimeRangeDescription(data)}";
+        SummaryText.Text = $"{CountText.Plural(data.Count, "snapshot")}, {classification.Description}, {GetTimeRangeDescription(data)}";
         ApplyInitialSort(classification.SortProperty);
     }
 
     private async Task LoadCorrelatedDataAsync(WaitClassification classification)
     {
         /* Fetch ALL queries in the range (no wait-type filter) — the correlated waits are too brief to
-           show as the waiter's own wait_type. #4239: capped to the newest 1,000 of the window; TotalCount is
-           the pre-cap match count so the note below only appears when the cap actually trimmed something. */
-        var (totalCount, data) = await _dataService.GetLatestQuerySnapshotsAsync(_serverId, _fromUtc, _toUtc);
+           show as the waiter's own wait_type. The read is cut by the figure this window sorts by (#13459); TotalCount
+           is the count before the cap, so the note appears only when the cap left rows out. */
+        var (totalCount, data) = await _dataService.GetRankedQuerySnapshotsAsync(_serverId, _fromUtc, _toUtc, classification.SortProperty);
         if (data.Count == 0)
         {
-            SummaryText.Text = await EmptyTextAsync("No query snapshots found in the selected time range.");
+            PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync("No query snapshots found in this window."));
             return;
         }
 
         data = SortByProperty(data, classification.SortProperty);
         _filterManager.UpdateData(data);
-        SummaryText.Text = $"{CountText.Plural(data.Count, "snapshot")} | {classification.Description} | {GetTimeRangeDescription(data)}" +
-            (data.Count < totalCount ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" | showing newest 1,000 of {totalCount:N0}") : "");
+        SummaryText.Text = $"{CountText.Plural(data.Count, "snapshot")}, {classification.Description}, {GetTimeRangeDescription(data)}" +
+            Appended(RankedCutText(classification.SortProperty, data.Count, totalCount));
         ApplyInitialSort(classification.SortProperty);
     }
 
     private async Task LoadChainDataAsync(WaitClassification classification)
     {
-        var waiters = await _dataService.GetQuerySnapshotsByWaitTypeAsync(_serverId, _waitType, _fromUtc, _toUtc);
-        if (waiters.Count == 0)
-        {
-            SummaryText.Text = await EmptyTextAsync($"No query-level data found for {_waitType} in the selected time range.");
-            return;
-        }
-
-        /* #7573: includeMonitor, so a chain headed by a monitor session still walks to its head.
-           #4239: allSnapshots is now capped to the newest 1,000 of the window (see LoadCorrelatedDataAsync) —
-           the chain walk below only sees those rows, so a head blocker whose own snapshot falls outside the
-           newest 1,000 is missed. truncationNote surfaces that instead of silently absorbing it. */
-        var (allTotalCount, allSnapshots) = await _dataService.GetLatestQuerySnapshotsAsync(_serverId, _fromUtc, _toUtc, includeMonitor: true);
-        var truncationNote = allSnapshots.Count < allTotalCount ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" | showing newest 1,000 of {allTotalCount:N0} snapshots") : "";
-
-        var headBlockerInfos = WalkBlockingChains(waiters.Select(ToSnapshotInfo), allSnapshots.Select(ToSnapshotInfo));
-
-        if (headBlockerInfos.Count == 0)
-        {
-            _filterManager.UpdateData(waiters);
-            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")} | {classification.Description} | {GetTimeRangeDescription(waiters)} | No blocking chains found, showing waiters{truncationNote}";
-            return;
-        }
-
-        /* Look up the original full rows for each head blocker and stamp the chain metadata. */
-        var snapshotLookup = allSnapshots
-            .GroupBy(s => (s.CollectionTime, s.SessionId))
-            .ToDictionary(g => g.Key, g => g.First());
-
-        var headBlockerRows = new List<ViewerQuerySnapshotRow>();
-        foreach (var hb in headBlockerInfos)
-        {
-            if (snapshotLookup.TryGetValue((hb.CollectionTime, hb.SessionId), out var row))
-            {
-                row.BlockedSessionCount = hb.BlockedSessionCount;
-                row.ChainBlockingPath = hb.BlockingPath;
-                headBlockerRows.Add(row);
-            }
-        }
+        var (chains, headBlockerRows) = await _dataService.GetHeadBlockersAsync(_serverId, _waitType, _fromUtc, _toUtc);
 
         if (headBlockerRows.Count == 0)
         {
+            var waiters = chains.WaiterCount == 0 ? [] : await _dataService.GetQuerySnapshotsByWaitTypeAsync(_serverId, _waitType, _fromUtc, _toUtc);
+            if (waiters.Count == 0)
+            {
+                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync($"No query-level data found for {_waitType} in this window."));
+                return;
+            }
+
             _filterManager.UpdateData(waiters);
-            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")} | {classification.Description} | {GetTimeRangeDescription(waiters)} | Head blockers not in snapshots, showing waiters{truncationNote}";
+            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")}, {NoChainDescription}, {GetTimeRangeDescription(waiters)}, No blocking chains found, showing waiters{Appended(chains.CutText())}";
             return;
         }
 
         InsertChainColumn();
         _filterManager.UpdateData(headBlockerRows);
-        SummaryText.Text = $"{CountText.Plural(headBlockerRows.Count, "head blocker")} from {CountText.Plural(waiters.Count, "waiting session")} | {classification.Description} | {GetTimeRangeDescription(headBlockerRows)}{truncationNote}";
+        SummaryText.Text = $"{CountText.Plural(headBlockerRows.Count, "head blocker")} from {CountText.Plural(chains.WalkedWaiterCount, "waiting request")}, {classification.Description}, {GetTimeRangeDescription(headBlockerRows)}{Appended(chains.CutText())}";
     }
 
     /// <summary>Inserts the "Blocking Path" chain column at the front (Lite's InsertChainColumns —
@@ -211,19 +181,18 @@ public partial class WaitDrillDownWindow : Window
     {
         if (classification.Category == WaitCategory.Uncapturable)
         {
-            WarningText.Text = $"Sessions experiencing {_waitType} waits may not be captured in query snapshots " +
-                               "because they may lack assigned worker threads. Showing all queries in this time range.";
+            WarningText.Text = BannerText(_waitType, classification.Category);
+            WarningText.ToolTip = "These sessions may lack assigned worker threads.";
             WarningBanner.Visibility = Visibility.Visible;
         }
         else if (classification.Category == WaitCategory.Correlated)
         {
-            WarningText.Text = $"{_waitType} waits are too brief to appear in query snapshots. " +
-                               "Showing all queries active during this period, sorted by the most correlated metric.";
+            WarningText.Text = BannerText(_waitType, classification.Category);
             ShowInfoBanner();
         }
         else if (classification.Category == WaitCategory.Chain)
         {
-            WarningText.Text = $"Showing head blockers (the cause of {_waitType} waits), not the waiting sessions themselves.";
+            WarningText.Text = BannerText(_waitType, classification.Category);
             ShowInfoBanner();
         }
     }
@@ -237,21 +206,7 @@ public partial class WaitDrillDownWindow : Window
         WarningText.SetResourceReference(TextBlock.ForegroundProperty, "InfoTextBrush");
     }
 
-    private static SnapshotInfo ToSnapshotInfo(ViewerQuerySnapshotRow row) => new()
-    {
-        SessionId = row.SessionId,
-        BlockingSessionId = row.BlockingSessionId,
-        CollectionTime = row.CollectionTime,
-        DatabaseName = row.DatabaseName,
-        Status = row.Status,
-        QueryText = row.QueryText,
-        WaitType = row.WaitType,
-        WaitTimeMs = row.WaitTimeMs,
-        CpuTimeMs = row.CpuTimeMs,
-        Reads = row.Reads,
-        Writes = row.Writes,
-        LogicalReads = row.LogicalReads,
-    };
+    private static string Appended(string cut) => cut.Length == 0 ? "" : ", " + cut;
 
     /// <summary>Sorts the rows by the classified metric (Lite's SortByProperty). Pure, unit-tested.</summary>
     internal static List<ViewerQuerySnapshotRow> SortByProperty(List<ViewerQuerySnapshotRow> data, string property) =>
@@ -378,10 +333,15 @@ public partial class WaitDrillDownWindow : Window
             return;
         }
 
+        if (this.IsGone())
+        {
+            return;
+        }
+
         if (string.IsNullOrEmpty(planXml))
         {
             InAppMessage.Show(this, "No Plan Available",
-                "No execution plan was captured for this snapshot row.");
+                "No plan stored for this snapshot row.");
             return;
         }
 
@@ -404,40 +364,83 @@ public partial class WaitDrillDownWindow : Window
 
         /* GraphViewerWindow only auto-Cleanup()s IGraphViewer content; PlanViewerControl is not one, so
            unsubscribe it from ThemeManager on close explicitly. */
-        var window = GraphViewerWindow.ShowGraph(this, viewer, label);
+        if (GraphViewerWindow.ShowGraph(this, viewer, label) is not { } window)
+        {
+            viewer.Cleanup();
+            return;
+        }
+
         window.Closed += (_, _) => viewer.Cleanup();
     }
 
     /// <summary>
     /// Fetches this row's plan by its natural key, preferring the stored actual (live) plan and falling back to the estimated one.
-    /// The rows come only from the two store reads (<c>GetQuerySnapshotsByWaitTypeAsync</c>, <c>GetLatestQuerySnapshotsAsync</c>),
+    /// The rows come only from store reads,
     /// never the live DMV path, so there is no in-row plan to check first (#4239).
     /// </summary>
     private async Task<(string? PlanXml, bool IsActual)> FetchSnapshotPlanAsync(ViewerQuerySnapshotRow row)
     {
         if (row.HasLiveQueryPlan)
         {
-            var live = await _dataService.GetQuerySnapshotPlanXmlAsync(_serverId, row.CollectionTime, row.SessionId, row.RequestId, live: true);
+            var live = await _dataService.GetQuerySnapshotPlanXmlAsync(_serverId, row.CollectionTime, row.SessionId, row.RequestId, live: true, row.DatabaseName);
             if (!string.IsNullOrEmpty(live)) return (live, true);
         }
         if (row.HasQueryPlan)
         {
-            var est = await _dataService.GetQuerySnapshotPlanXmlAsync(_serverId, row.CollectionTime, row.SessionId, row.RequestId, live: false);
+            var est = await _dataService.GetQuerySnapshotPlanXmlAsync(_serverId, row.CollectionTime, row.SessionId, row.RequestId, live: false, row.DatabaseName);
             return (est, false);
         }
         return (null, false);
     }
 
+    /// <summary>A row without query text has nothing to build a script from, so its menu leaves the entry out (#13834).</summary>
+    private void ContextMenu_Opened(object sender, RoutedEventArgs e)
+    {
+        foreach (var item in ((ContextMenu)sender).Items.OfType<MenuItem>().Where(i => i.Tag is "ReproScript"))
+        {
+            item.Visibility = (ResultsDataGrid.CurrentItem ?? ResultsDataGrid.SelectedItem) is ViewerQuerySnapshotRow { QueryText.Length: > 0 }
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    /// <summary>The newest "Copy Repro Script" click: a plan that arrives after a later click, or after the window closed, copies nothing.</summary>
+    private int _reproClick;
+
+    /// <summary>"Copy Repro Script" as in the Active Queries grid: the stored plan adds the parameters, and without one the script is built from the row.</summary>
+    private async void CopyReproScript_Click(object sender, RoutedEventArgs e)
+    {
+        if ((ResultsDataGrid.CurrentItem ?? ResultsDataGrid.SelectedItem) is not ViewerQuerySnapshotRow row) return;
+        var click = ++_reproClick;
+        var planXml = row.QueryPlan;
+        if (row.HasQueryPlan && string.IsNullOrEmpty(planXml))
+        {
+            try
+            {
+                planXml = await _dataService.GetQuerySnapshotPlanXmlAsync(_serverId, row.CollectionTime, row.SessionId, row.RequestId, live: false, row.DatabaseName);
+            }
+            catch (Exception ex)
+            {
+                ViewerLogger.Info("WaitDrillDown", $"The stored plan for a repro script could not be read: {ex.Message}");
+            }
+        }
+
+        if (click != _reproClick || PerformanceMonitor.Ui.WindowOpenState.IsGone(this)) return;
+        if (ViewerServerTab.BuildReproScriptForRow(row, planXml, "SQL Server Performance Monitor", _isAzureSqlDb) is { Length: > 0 } script)
+        {
+            ClipboardText.TrySetDataObject(script);
+        }
+    }
+
     /// <summary>"Get Actual Plan": asks the service to re-execute the right-clicked snapshot's captured query (SET STATISTICS XML)
     /// and floats the actual plan. Identifier-only: the service resolves the text from query_snapshots by (collection_time,
-    /// session_id). Consent, flag and read-only guard are <see cref="ViewerActualPlanFlow"/>, which owns the side-effect risk of
+    /// session_id, request_id) and refuses it when its digest is not the confirmed text's. Consent, flag and read-only guard are <see cref="ViewerActualPlanFlow"/>, which owns the side-effect risk of
     /// re-executing a mid-flight statement.</summary>
     private async void GetActualPlan_Click(object sender, RoutedEventArgs e)
     {
         if ((ResultsDataGrid.CurrentItem ?? ResultsDataGrid.SelectedItem) is not ViewerQuerySnapshotRow row) return;
         if (string.IsNullOrWhiteSpace(row.QueryText))
         {
-            MessageBox.Show(this, "No query text was captured for this snapshot, so its actual plan cannot be re-executed.",
+            MessageBox.Show(this, "No query text stored for this snapshot, so its actual plan cannot be re-executed.",
                 "No Query Text", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
@@ -459,11 +462,11 @@ public partial class WaitDrillDownWindow : Window
             MessageBox.Show(this, $"Could not read the plan for this query from the store: {ex.Message}. If this repeats, check the Viewer log (sidebar: View Log).", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
-        var argsJson = ViewerDataService.BuildActualPlanArgsForSnapshot(row.CollectionTime, row.SessionId, row.DatabaseName);
+        var argsJson = ViewerDataService.BuildActualPlanArgsForSnapshot(row.CollectionTime, row.SessionId, row.RequestId, row.DatabaseName, row.QueryText);
         var label = $"Actual Plan - SPID {row.SessionId}";
 
         _actualPlanCts?.Dispose();
-        _actualPlanCts = new System.Threading.CancellationTokenSource();
+        _actualPlanCts = new BackgroundCancelSource();
 
         var capture = await ViewerActualPlanFlow.RequestActualPlanAsync(
             this, _dataService, _serverId, _serverName, row.DatabaseName, row.QueryText,

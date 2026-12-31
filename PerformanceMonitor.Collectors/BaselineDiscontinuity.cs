@@ -115,8 +115,8 @@ public static class BaselineDiscontinuities
 
     /// <summary>
     /// The instance-identity pairs every carrier on one server has persisted, current beside replaced, with the instant each was
-    /// written. <c>$1</c> server_id. No collector filter: naming the carriers would be a second roster to keep in step with
-    /// <c>CollectorStateContractTests</c>.
+    /// written. <c>$1</c> server_id. No collector filter: naming the carriers would be a list to keep in step with the
+    /// collectors that declare the pair.
     /// </summary>
     public const string IdentityPairSql =
         "SELECT collector_name, state_key, state_value, updated_at\n"

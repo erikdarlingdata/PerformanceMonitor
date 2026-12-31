@@ -50,6 +50,8 @@ public sealed class FinOpsHighImpactNoGrantTests : IClassFixture<SharedDuckDbFix
         await Plant(connection, id--, at, "0xZERO", 3, 500_000L, 0L);
         /* A measured grant of 2 MB. */
         await Plant(connection, id--, at, "0xGRANT", 2, 300_000L, 2_048L);
+        /* #13865: statements without a hash of their own are in no row and no total. */
+        await Plant(connection, id--, at, "0x0000000000000000", 900, 90_000_000L, 900_000L);
     }
 
     private static async Task Plant(DuckDBConnection connection, long id, DateTime at, string hash, long exec, long cpuUs, long? grantKb)
@@ -83,7 +85,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
     }
 
     [Fact]
-    public async Task GetHighImpactQueriesAsync_ScoresANullGrantAsZero()
+    public async Task GetHighImpactQueriesAsync_ANullGrantHasNoShare_AndAMeasuredZeroShareIsZero()
     {
         await SeedAsync();
 
@@ -92,8 +94,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
         var zero = rows.Single(r => r.QueryHash == "0xZERO");
         var grant = rows.Single(r => r.QueryHash == "0xGRANT");
 
-        /* The one measured grant above zero holds the whole memory total. A null and a measured zero each hold none of it. */
-        Assert.Equal(0m, none.MemoryShare);
+        /* The one measured grant above zero holds the whole memory total. #13749: a grant that was not read has no share, and a measured zero holds none of it. */
+        Assert.Null(none.MemoryShare);
         Assert.Equal(0m, zero.MemoryShare);
         Assert.Equal(100m, grant.MemoryShare);
     }

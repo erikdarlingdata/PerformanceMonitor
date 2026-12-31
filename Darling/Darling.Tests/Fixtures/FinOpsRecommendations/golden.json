@@ -21,8 +21,8 @@
         "Category": "Environment",
         "Severity": "Medium",
         "Confidence": "Low",
-        "Finding": "2 possible dev/test databases on production server",
-        "Detail": "Databases matching dev/test patterns: app_dev_a, qa1_a. If these are non-production workloads, consider moving to a lower-cost tier or separate server.",
+        "Finding": "2 databases have dev or test names",
+        "Detail": "Database names that look like dev or test: app_dev_a, qa1_a. If these databases are for development or testing, consider moving them to a lower-cost tier or a separate server.",
         "EstMonthlySavings": null
       },
       {
@@ -38,15 +38,15 @@
         "Severity": "Low",
         "Confidence": "High",
         "Finding": "TDE in use: Enterprise Edition downgrade blocker",
-        "Detail": "The following databases use Transparent Data Encryption: OrdersA, SalesA. TDE must be removed before downgrading to Standard Edition.",
+        "Detail": "The following databases use Transparent Data Encryption: OrdersA, SalesA. TDE must be removed before downgrading to Standard Edition. TDE was read at capture-time UTC.",
         "EstMonthlySavings": null
       },
       {
         "Category": "Licensing",
         "Severity": "Low",
         "Confidence": "Low",
-        "Finding": "Enterprise to Standard would save ~$6,667/mo at list pricing (16 cores)",
-        "Detail": "Based on list pricing differential of ~$5,000/core/year between Enterprise and Standard. Actual savings depend on your licensing agreement. See Enterprise feature audit for downgrade blockers.",
+        "Finding": "Enterprise to Standard would save ~$6,667/mo at list pricing (16 logical processors)",
+        "Detail": "Based on about $5,000 per core per year between Enterprise and Standard list prices, and your licensing agreement changes the real figure. Check the Enterprise feature audit for downgrade blockers first.",
         "EstMonthlySavings": 6666.6666666666666666666666667
       },
       {
@@ -69,8 +69,8 @@
         "Category": "Storage",
         "Severity": "Low",
         "Confidence": "Medium",
-        "Finding": "1 database with low IO latency, so standard storage may suffice",
-        "Detail": "These databases have avg read latency under 5ms and write under 3ms across 6 samples over 15 hours: OrdersA (read 2.0ms, write 1.0ms). Premium/high-performance storage may not be needed.",
+        "Finding": "1 database with low I/O latency, so standard storage may suffice",
+        "Detail": "This database has avg read latency under 5 ms and write under 3 ms across 6 samples over 15 hours: OrdersA (read 2.0 ms, write 1.0 ms). Premium/high-performance storage may not be needed.",
         "EstMonthlySavings": null
       },
       {
@@ -103,8 +103,8 @@
         "Category": "Environment",
         "Severity": "Medium",
         "Confidence": "Low",
-        "Finding": "2 possible dev/test databases on production server",
-        "Detail": "Databases matching dev/test patterns: app_dev_a, qa1_a. If these are non-production workloads, consider moving to a lower-cost tier or separate server.",
+        "Finding": "2 databases have dev or test names",
+        "Detail": "Database names that look like dev or test: app_dev_a, qa1_a. If these databases are for development or testing, consider moving them to a lower-cost tier or a separate server.",
         "EstMonthlySavings": null
       },
       {
@@ -120,15 +120,15 @@
         "Severity": "Low",
         "Confidence": "High",
         "Finding": "TDE in use: Enterprise Edition downgrade blocker",
-        "Detail": "The following databases use Transparent Data Encryption: OrdersA, SalesA. TDE must be removed before downgrading to Standard Edition.",
+        "Detail": "The following databases use Transparent Data Encryption: OrdersA, SalesA. TDE must be removed before downgrading to Standard Edition. TDE was read at capture-time UTC.",
         "EstMonthlySavings": null
       },
       {
         "Category": "Licensing",
         "Severity": "Low",
         "Confidence": "Low",
-        "Finding": "Enterprise to Standard would save ~$6,667/mo at list pricing (16 cores)",
-        "Detail": "Based on list pricing differential of ~$5,000/core/year between Enterprise and Standard. Actual savings depend on your licensing agreement. See Enterprise feature audit for downgrade blockers.",
+        "Finding": "Enterprise to Standard would save ~$6,667/mo at list pricing (16 logical processors)",
+        "Detail": "Based on about $5,000 per core per year between Enterprise and Standard list prices, and your licensing agreement changes the real figure. Check the Enterprise feature audit for downgrade blockers first.",
         "EstMonthlySavings": 6666.6666666666666666666666667
       },
       {
@@ -151,8 +151,8 @@
         "Category": "Storage",
         "Severity": "Low",
         "Confidence": "Medium",
-        "Finding": "1 database with low IO latency, so standard storage may suffice",
-        "Detail": "These databases have avg read latency under 5ms and write under 3ms across 6 samples over 15 hours: OrdersA (read 2.0ms, write 1.0ms). Premium/high-performance storage may not be needed.",
+        "Finding": "1 database with low I/O latency, so standard storage may suffice",
+        "Detail": "This database has avg read latency under 5 ms and write under 3 ms across 6 samples over 15 hours: OrdersA (read 2.0 ms, write 1.0 ms). Premium/high-performance storage may not be needed.",
         "EstMonthlySavings": null
       },
       {

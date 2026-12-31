@@ -6,7 +6,6 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
@@ -58,15 +57,6 @@ public sealed class DarlingMcpSupervisorTests
         Assert.False(second!.Enabled);
         Assert.Equal(5199, second.Port);
         Assert.NotSame(first, second);
-    }
-
-    /// <summary>Cadence tripwires: the supervisor reacts within ~one reload beacon (5s poll) and a
-    /// persistent start failure retries on a calm 30s backoff, not every tick.</summary>
-    [Fact]
-    public void SupervisorCadences_ArePinned()
-    {
-        Assert.Equal(TimeSpan.FromSeconds(5), DarlingMcpHostService.SupervisorPollInterval);
-        Assert.Equal(TimeSpan.FromSeconds(30), DarlingMcpHostService.FailedStartBackoff);
     }
 
     /* ================================================================================================

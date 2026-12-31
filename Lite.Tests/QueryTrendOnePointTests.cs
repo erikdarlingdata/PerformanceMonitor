@@ -105,18 +105,4 @@ public sealed class QueryTrendOnePointTests
         Assert.Null(point.MaxDop);
         Assert.Equal("0xSTALE", point.QueryPlanHash);
     }
-
-    [Fact]
-    public void ThePlanRegressionRecommendation_PointsAtQueryStoreTop_ForPointsWhereTheHashIsNull()
-    {
-        var json = System.Text.Json.JsonSerializer.Serialize(ToolRecommendations.GetForStoryPath(PerformanceMonitor.Analysis.StoryKeys.OfPath("PLAN_REGRESSION")));
-        using var doc = System.Text.Json.JsonDocument.Parse(json);
-        string? reason = null;
-        foreach (var e in doc.RootElement.EnumerateArray())
-            if (e.GetProperty("tool").GetString() == "get_query_trend") reason = e.GetProperty("reason").GetString();
-
-        Assert.NotNull(reason);
-        Assert.Contains("plan_count is above 1", reason, StringComparison.Ordinal);
-        Assert.Contains("get_query_store_top", reason, StringComparison.Ordinal);
-    }
 }

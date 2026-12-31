@@ -31,6 +31,8 @@ public static class PgCapacityReasons
     public const string NoData = "no_data";
     public const string ReadFailed = "read_failed";
     public const string AuroraStorageGrows = "aurora_storage_grows";
+    public const string HorizonDbStorageGrows = "horizondb_storage_grows";
+    public const string AlloyDbStorageGrows = "alloydb_storage_grows";
     public const string NoHostStatistics = "no_host_statistics";
     public const string LimitNotCollected = "limit_not_collected";
     public const string FreezeNotDue = "freeze_not_due";
@@ -95,6 +97,10 @@ public static class PgCapacityForecast
 
     /// <summary>A fall of this share or more from one sample to the next starts the history again.</summary>
     public const double RestartFall = 0.10;
+
+    /* An Azure server goes read-only at 95 percent used or under 5 GiB free, whichever comes first. */
+    private const double AzureReadOnlyUsedShare = 0.95;
+    private const double AzureReadOnlyFreeBytes = 5d * 1024 * 1024 * 1024;
 
     private const double AgreementFloorShare = 0.01;
 
@@ -164,7 +170,7 @@ public static class PgCapacityForecast
     {
         if (samples.Count == 0)
         {
-            return new(name, PgCapacityReasons.NoData, $"No {what} samples.", null, null, null, limit, null, null);
+            return new(name, PgCapacityReasons.NoData, $"No samples of {what}.", null, null, null, limit, null, null);
         }
 
         var latest = samples[^1];
@@ -230,13 +236,27 @@ public static class PgCapacityForecast
         {
             return NoDisk(PgCapacityReasons.AuroraStorageGrows, "Aurora storage grows by itself, so there is no disk date.");
         }
+        if (MonitoredEngineKind.IsAlloyDb(data.EngineKind))
+        {
+            var stored = data.Cloud.Rows.Where(r => r.Metric == "cluster_storage_used").MaxBy(r => r.AtUtc);
+            return NoDisk(PgCapacityReasons.AlloyDbStorageGrows, "AlloyDB storage grows by itself, so there is no disk date."
+                + (stored is null ? "" : $" Used: {PgSettingValue.FormatBytes((long)stored.Value)}."));
+        }
         if ((data.EngineError ?? data.Cloud.Error ?? data.Host.Error) is { } error)
         {
             return NoDisk(PgCapacityReasons.ReadFailed, $"The disk read failed: {error}");
         }
 
+        /* Only a HorizonDB cluster reports StorageUsed, and Azure reports no limit for it. */
+        if (data.Cloud.Rows.Where(r => r.Metric == "StorageUsed").MaxBy(r => r.AtUtc) is { } clusterStorage)
+        {
+            return NoDisk(PgCapacityReasons.HorizonDbStorageGrows,
+                $"HorizonDB storage grows by itself, so there is no disk date. Used: {PgSettingValue.FormatBytes((long)clusterStorage.Value)}.");
+        }
+
         var series = new List<(string Name, List<(DateTime At, double Value)> Samples, double Limit)>();
         var missingLimit = 0;
+        var isGoogle = MonitoredEngineKind.IsGooglePostgres(data.EngineKind);
 
         /* As the disk alert does, a target with a free storage signal is managed and read from signals. */
         var free = data.Cloud.Rows.Where(r => r.Metric == "FreeStorageSpace").ToList();
@@ -267,12 +287,34 @@ public static class PgCapacityForecast
                 var maximum = data.Cloud.Rows
                     .Where(r => r.SourceId == source.Key && r.Metric == "MaxAllocatedStorage" && r.AtUtc >= latestAllocated.AtUtc)
                     .OrderBy(r => r.AtUtc).LastOrDefault();
-                series.Add(($"RDS storage ({source.Key})", samples, maximum?.Value ?? latestAllocated.Value));
+                series.Add(($"{PgTargetAdvice.RdsStorageName} ({source.Key})", samples, maximum?.Value ?? latestAllocated.Value));
             }
 
             if (series.Count == 0 && missingLimit > 0)
             {
                 return NoDisk(PgCapacityReasons.LimitNotCollected, "The allocated storage size has not been collected, so used space and the limit are unknown.");
+            }
+        }
+        else if (data.Cloud.Rows.Any(r => r.Metric is "storage_free" or "storage_used"))
+        {
+            foreach (var source in data.Cloud.Rows.Where(r => r.Metric is "storage_free" or "storage_used").GroupBy(r => r.SourceId, StringComparer.Ordinal))
+            {
+                var used = source.Where(r => r.Metric == "storage_used").OrderBy(r => r.AtUtc).ToList();
+                var totals = used.Join(source.Where(r => r.Metric == "storage_free"), u => u.AtUtc.Date, f => f.AtUtc.Date, (u, f) => u.Value + f.Value).ToList();
+                if (totals.Count == 0)
+                {
+                    missingLimit++;
+                    continue;
+                }
+
+                var total = totals[^1];
+                series.Add(($"{(isGoogle ? PgTargetAdvice.GoogleStorageName : PgTargetAdvice.AzureStorageName)} ({source.Key})", used.Select(u => (u.AtUtc, u.Value)).ToList(),
+                    isGoogle ? total : Math.Min(total * AzureReadOnlyUsedShare, total - AzureReadOnlyFreeBytes)));
+            }
+
+            if (series.Count == 0)
+            {
+                return NoDisk(PgCapacityReasons.LimitNotCollected, "Used and free storage have not been collected on the same day, so the limit is unknown.");
             }
         }
         else
@@ -298,6 +340,14 @@ public static class PgCapacityForecast
                 .Select(v => (v.Key, v.Value.Select(s => (s.At, s.Value)).ToList(), v.Value[^1].Total)));
         }
 
+        if (series.Count == 0 && MonitoredEngineKind.IsAzurePostgres(data.EngineKind))
+        {
+            return NoDisk(PgCapacityReasons.NoData, "No Azure storage metrics are stored. A disk date needs the server's Azure resource id.");
+        }
+        if (series.Count == 0 && isGoogle)
+        {
+            return NoDisk(PgCapacityReasons.NoData, "No Google Cloud storage metrics are stored. A disk date needs the server's Google resource name.");
+        }
         if (series.Count == 0)
         {
             return NoDisk(PgCapacityReasons.NoHostStatistics,
@@ -311,9 +361,13 @@ public static class PgCapacityForecast
             .ToList();
         var first = all[0];
         var sentence = $"{first.Name}: {first.Sentence}";
+        if (isGoogle)
+        {
+            sentence += " Cloud SQL adds disk by itself when automatic storage increase is on.";
+        }
         if (missingLimit > 0)
         {
-            sentence += $" {missingLimit} instance(s) have no allocated storage size and are not forecast.";
+            sentence += $" {missingLimit} instance(s) have no known storage size and are not forecast.";
         }
 
         return new PgDiskForecast(first.Reason, sentence, all.Take(MaxListed).ToList(), Math.Max(0, all.Count - MaxListed));
@@ -505,6 +559,13 @@ public static class PgCapacityForecast
         if (settings!.AtUtc is not { } limitAt || (asOfUtc - limitAt).TotalDays > RecentSampleDays)
         {
             return Nothing(PgCapacityReasons.Stale, $"The newest max_connections setting is older than {RecentSampleDays} days.") with { LimitAtUtc = settings.AtUtc };
+        }
+
+        /* The read stops at the last UTC midnight, so a server added today has samples and no row here. */
+        if (data.Connections.Rows.Count == 0)
+        {
+            return Nothing(PgCapacityReasons.TooLittleHistory,
+                $"No full UTC day of connection samples in the last {DarlingPgCapacityForecastReader.ConnectionDays} days. A day counts once it is over.") with { LimitAtUtc = limitAt };
         }
 
         /* reserved_connections is PostgreSQL 16 and later, where 0 is its default. */

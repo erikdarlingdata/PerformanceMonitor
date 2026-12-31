@@ -480,24 +480,25 @@ internal sealed class CorrelatedCrosshairManager : IDisposable
     /// <summary>
     /// #8187: a lane's value at the precision its magnitude needs, the same for every series count: a whole number plain, ten and
     /// over to one decimal, one and over to two, under one to its two leading significant digits. The chart hover keeps its own
-    /// copy of the rule so neither surface changes with the other.
+    /// copy of the rule so neither surface changes with the other. <see cref="AverageReadsConverter"/> uses it below ten.
     /// </summary>
-    internal static string FormatLaneValue(double value)
+    internal static string FormatLaneValue(double value, CultureInfo? culture = null)
     {
+        culture ??= CultureInfo.CurrentCulture;
         if (double.IsNaN(value) || double.IsInfinity(value))
-            return value.ToString(CultureInfo.CurrentCulture);
+            return value.ToString(culture);
 
         var magnitude = Math.Abs(value);
         if (magnitude == Math.Floor(magnitude))
-            return value.ToString("N0", CultureInfo.CurrentCulture);
+            return value.ToString("N0", culture);
         if (magnitude >= 10)
-            return value.ToString("N1", CultureInfo.CurrentCulture);
+            return value.ToString("N1", culture);
         if (magnitude >= 1)
-            return value.ToString("N2", CultureInfo.CurrentCulture);
+            return value.ToString("N2", culture);
 
         /* 0.5 -> 0.5, 0.046 -> 0.046, 0.0456 -> 0.046: the decimals that reach the second significant digit, trailing zeros dropped. */
         var decimals = Math.Min(15, (int)Math.Ceiling(-Math.Log10(magnitude)) + 1);
-        return value.ToString("0." + new string('#', decimals), CultureInfo.CurrentCulture);
+        return value.ToString("0." + new string('#', decimals), culture);
     }
 
     /// <summary>The tooltip's lines for the lane on <paramref name="chart"/> at <paramref name="xValue"/>, one per series, as the hover prints them, without the ▲/▼.</summary>

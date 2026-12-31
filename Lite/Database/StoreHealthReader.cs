@@ -349,6 +349,7 @@ public static class StoreHealthText
         ArchiveService.RecutSkipReason.ExpiresSoon => "retention deletes it within a day",
         ArchiveService.RecutSkipReason.LowDiskSpace => "free disk",
         ArchiveService.RecutSkipReason.OverBatchBudget => "over the batch budget",
+        ArchiveService.RecutSkipReason.TempFileHeld => "temporary file in use",
         _ => reason.ToString(),
     };
 

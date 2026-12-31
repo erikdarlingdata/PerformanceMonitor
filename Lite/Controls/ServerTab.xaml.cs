@@ -25,9 +25,11 @@ using System.Windows.Threading;
 using Microsoft.Data.SqlClient;
 using Microsoft.Win32;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Helpers;
+using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Services;
 using ScottPlot;
 using PerformanceMonitor.Ui;
@@ -53,7 +55,6 @@ public partial class ServerTab : UserControl
     private readonly DispatcherTimer _refreshTimer;
     /* #8367: the window whose Closed event stops _refreshTimer; see HookHostWindowClosed. */
     private Window? _hostWindow;
-    private bool _refreshPendingWhileHidden;
     private bool _isRefreshing;
     /* Re-entrancy latch for the Ctrl+V plan-paste handler (#2870). #2837's async clipboard retry keeps the UI
        pump responsive but yields the thread for the ~175 ms can't-open retry window; the old Thread.Sleep had
@@ -69,11 +70,14 @@ public partial class ServerTab : UserControl
     private readonly ChartRenderHelper _chartHelper = new();
     private FirstPaintLoading? _firstPaint;
     /// <summary>#8647: puts "Loading..." where a sub-tab's empty-state sentence goes until its first read returns, and takes it away when that pass ends.</summary>
-    private FirstPaintLoading FirstPaint => _firstPaint ??= new FirstPaintLoading(_chartHelper, ApplyTheme);
+    private FirstPaintLoading FirstPaint => _firstPaint ??= new FirstPaintLoading(_chartHelper, ApplyTheme,
+        QueriesSubTabControl, CpuSubTabControl, MemorySubTabControl, BlockingSubTabControl, SystemEventsSubTabControl, ConfigChangesSubTabControl)
+        { ChoiceOf = ChoiceOf };
     private List<SelectableItem> _waitTypeItems = new();
+    private List<string> _waitTypesByWaitTime = new();
     private List<SelectableItem> _perfmonCounterItems = new();
     /* #1319: per-server global database filter (display-only). Empty set = "All" (unfiltered). */
-    private readonly HashSet<string> _selectedDatabases = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _selectedDatabases = new(StringComparer.Ordinal); // As the reads compare: two databases can differ only by case (#13662).
     private List<SelectableItem> _databaseFilterItems = new();
     private bool _isUpdatingDatabaseFilterSelection;
     /// <summary>The database filter as a reader argument: null (= All, unfiltered) when nothing is selected.</summary>
@@ -112,6 +116,7 @@ public partial class ServerTab : UserControl
 
     /* Memory clerks picker */
     private List<SelectableItem> _memoryClerkItems = new();
+    private List<string> _memoryClerksBySize = new();
     private bool _isUpdatingMemoryClerkSelection;
 
     /* Column filtering */
@@ -131,7 +136,10 @@ public partial class ServerTab : UserControl
     private DataGridFilterManager<QueryStoreHealthRow>? _queryStoreHealthFilterMgr;
     private DataGridFilterManager<AutomaticTuningRow>? _automaticTuningFilterMgr;
     private DataGridFilterManager<TraceFlagRow>? _traceFlagsFilterMgr;
+    private DataGridFilterManager<ConfigAuditGridRow>? _configAuditFilterMgr;
+    private readonly AnalysisService _configAuditAnalysis;
     private DataGridFilterManager<CollectorHealthRow>? _collectionHealthFilterMgr;
+    private readonly PerformanceMonitorLite.Mcp.McpCollectorRunTimes? _collectorRunTimes;
     private DataGridFilterManager<CollectionLogRow>? _collectionLogFilterMgr;
     private DataGridFilterManager<LatchStatsSnapshotRow>? _latchStatsFilterMgr;
     private DataGridFilterManager<SpinlockStatsSnapshotRow>? _spinlockStatsFilterMgr;
@@ -143,6 +151,7 @@ public partial class ServerTab : UserControl
     private DataGridFilterManager<MemoryNodeOomRow>? _seMemoryNodeOomFilterMgr;
     private DataGridFilterManager<SignificantWaitRow>? _seSignificantWaitsFilterMgr;
     private DataGridFilterManager<CpuTasksRow>? _seCpuTasksFilterMgr;
+    private DataGridFilterManager<SystemHealthEntryRow>? _seEntriesFilterMgr;
     private DataGridFilterManager<IoIssuesRow>? _seIoIssuesFilterMgr;
     private DataGridFilterManager<DefaultTraceEventRow>? _seDefaultTraceFilterMgr;
     /* Configuration Changes tab: one filter manager per sub-tab grid. */
@@ -173,6 +182,17 @@ public partial class ServerTab : UserControl
 
     private bool _awaitingFirstCollection = true;
 
+    /// <summary>The gap after the status text, and the "..." button that shows once a control of the row has moved into its menu.</summary>
+    private const double ToolbarRoomBesideStatus = 8 + 48;
+
+    /// <summary>
+    /// #13796: gives the status text the width its row has left beside the controls that never move into the "..." menu. The width comes from the
+    /// panel around the toolbar: a toolbar whose content is too wide reports its own width, not the room it has.
+    /// </summary>
+    private void FitStatusText(object sender, SizeChangedEventArgs e) =>
+        ConnectionStatusText.MaxWidth = Math.Max(0, ServerToolbarRows.ActualWidth - ToolbarRoomBesideStatus
+            - ServerNameText.DesiredSize.Width - RefreshDataButton.DesiredSize.Width - AutoRefreshPanel.DesiredSize.Width);
+
     /// <summary>The host's word that the first collection for this tab has run (or will not). The header is worded from the refresh at
     /// once, so a collection that fails with auto-refresh off does not leave it saying "Connecting".</summary>
     internal void FirstCollectionFinished()
@@ -180,6 +200,8 @@ public partial class ServerTab : UserControl
         _awaitingFirstCollection = false;
         if (ConnectionStatusText.Text == ConnectingStatusText)
             ConnectionStatusText.Text = LastRefreshText();
+        if (_statusUnderReadError == ConnectingStatusText)
+            _statusUnderReadError = LastRefreshText();
     }
 
     /// <summary>
@@ -192,6 +214,7 @@ public partial class ServerTab : UserControl
     private readonly bool _hasMsdbAccess;
     /* The connection check's AWS RDS flag (the rdsadmin database exists). It stays false when that check failed. */
     private readonly AwsRdsKind _awsRdsKind;
+    private readonly bool _isCloudSql;
     /* The connection check's SERVERPROPERTY('EngineEdition'), or 0 when that check failed. RefreshEngineEditionAsync then
        fills it from the newest collected server_properties row, the row Lite's MCP tools read, so a tab opened while the
        server was unreachable still knows what it is. */
@@ -214,8 +237,11 @@ public partial class ServerTab : UserControl
     public event Func<Task>? ManualRefreshRequested;
     public event Action<ServerConnection>? PersistServerRequested; /* #1319: persist ViewFilterDatabases via ServerManager */
 
-    public ServerTab(ServerConnection server, DuckDbInitializer duckDb, CredentialResolver credentialResolver, int utcOffsetMinutes = 0, bool hasMsdbAccess = true, int sqlEngineEdition = 0, Func<bool>? isLongQueryTraceEnabled = null, AwsRdsKind awsRdsKind = AwsRdsKind.None, Func<CollectorSchedule?>? queryStoreHealthSchedule = null, int sqlMajorVersion = 0)
+    public ServerTab(ServerConnection server, DuckDbInitializer duckDb, CredentialResolver credentialResolver, int utcOffsetMinutes = 0, bool hasMsdbAccess = true, int sqlEngineEdition = 0, Func<bool>? isLongQueryTraceEnabled = null, AwsRdsKind awsRdsKind = AwsRdsKind.None, Func<CollectorSchedule?>? queryStoreHealthSchedule = null, int sqlMajorVersion = 0, McpCollectorRunTimes? collectorRunTimes = null, bool isCloudSql = false)
     {
+        (_activeQueriesReads, _queryStatsReads, _procStatsReads, _queryStoreGridReads) = (new(QueriesChoice), new(QueriesChoice), new(QueriesChoice), new(QueriesChoice));
+        (_blockedProcessReads, _deadlockReads) = (new(QueriesChoice), new(QueriesChoice));
+        IsShown = () => IsVisible;
         InitializeComponent();
         PerformanceMonitor.Ui.ChartPairLayout.Attach(CurrentWaitsScroll, CurrentWaitsGrid, CurrentWaitsFirstCard, CurrentWaitsSecondCard, CurrentWaitsGrid.RowDefinitions[2]); // #8219: side by side when the tab is too short for both stacked
         DataGridNumberHeaders.Apply(this); // #8223: a number column's header on the same edge as its values
@@ -243,6 +269,7 @@ public partial class ServerTab : UserControl
         /* No schedule when no probe is supplied, which the panel reads as the shipped one (enabled, hourly); MainWindow wires
            the live schedule probe. */
         _queryStoreHealthSchedule = queryStoreHealthSchedule ?? (() => null);
+        _collectorRunTimes = collectorRunTimes;
         foreach (var db in _server.ViewFilterDatabases)
             _selectedDatabases.Add(db);
         _dataService = new LocalDataService(duckDb)
@@ -250,12 +277,15 @@ public partial class ServerTab : UserControl
             RegisteredAtUtcLookup = id => id == _serverId ? _server.RegisteredAtUtc : null,
             EngineGatedLookup = (id, collector) =>
                 id == _serverId && Mcp.McpEngineCapability.IsEngineGated(_engineEdition, _awsRdsKind, _sqlMajorVersion, collector),
+            LiveEngineEditionLookup = id => id == _serverId ? _engineEdition : CollectorEngineCapability.UnknownEngineEdition,
         };
+        _configAuditAnalysis = new AnalysisService(duckDb);
         _serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
         _credentialResolver = credentialResolver;
         _serverClock = ServerClock.FixedOffset(utcOffsetMinutes);
         _hasMsdbAccess = hasMsdbAccess;
         _awsRdsKind = awsRdsKind;
+        _isCloudSql = isCloudSql;
         _engineEdition = sqlEngineEdition;
         /* #9099: the major the connection check read. The stored server_properties row cannot be the only source: on a server below SQL Server 2016 that
            collector never runs, so the stored version would stay unknown (assumed newest) for good. */
@@ -263,6 +293,7 @@ public partial class ServerTab : UserControl
         ServerTimeHelper.ActiveServerClock = _serverClock;
 
         ShowServerName(server);
+        ShowMasterFiguresNote();
         ConnectionStatusText.Text = ConnectingStatusText;
 
         /* Apply default time range from settings */
@@ -305,17 +336,8 @@ public partial class ServerTab : UserControl
            tab it switches away from, and the tab stays in its window), so the window's own Closed event is what stops it. */
         Loaded += HookHostWindowClosed;
 
-        /* When this tab isn't selected the timer skips its data refresh (see RefreshAllDataAsync);
-           refresh once when it becomes visible again so it isn't showing stale data on return. */
-        IsVisibleChanged += (s, e) =>
-        {
-            if (IsVisible && _refreshPendingWhileHidden)
-            {
-                _refreshPendingWhileHidden = false;
-                /* #9366: coming back to this server tab is the pick its pending read answers. */
-                _ = RefreshAllDataAsync(LoadStarter.TabPick);
-            }
-        };
+        /* #13886: a hidden tab reads nothing for its sub-tab, so it gives up the store connection, and it reads once when shown again. */
+        IsVisibleChanged += (s, e) => OnShownOrHidden();
 
         /* Show warning on Running Jobs tab if login lacks msdb access, except where the collector cannot run at all */
         RunningJobsMsdbWarning.Visibility = RunningJobsMsdbWarningVisibility(_hasMsdbAccess, _isAzureSqlDatabase, _awsRdsKind);
@@ -336,11 +358,12 @@ public partial class ServerTab : UserControl
 
         /* Fix DataGrid copy — StackPanel headers copy as type name without this */
         foreach (var grid in new DataGrid[] { QuerySnapshotsGrid, QueryStatsGrid, ProcedureStatsGrid,
-            QueryStoreGrid, PlanCorrectionGrid, BlockedProcessReportGrid, DeadlockGrid, RunningJobsGrid,
-            ServerConfigGrid, DatabaseConfigGrid, DatabaseScopedConfigGrid, AutomaticTuningGrid, TraceFlagsGrid,
-            CollectionHealthGrid, CollectionLogGrid, LatchStatsGrid, SpinlockStatsGrid,
+            QueryStoreGrid, QueryStoreRegressionsGrid, ResourceSemaphorePressureGrid, ResourceSemaphoreGrid,
+            PlanCorrectionGrid, BlockedProcessReportGrid, DeadlockGrid, RunningJobsGrid,
+            ServerConfigGrid, DatabaseConfigGrid, DatabaseScopedConfigGrid, AutomaticTuningGrid, TraceFlagsGrid, ConfigAuditGrid,
+            CollectionHealthGrid, CollectionLogGrid, SweepPressureStatsGrid, HeaviestCollectorsGrid, AlertingReadsGrid, LatchStatsGrid, SpinlockStatsGrid,
             SchedulerIssuesGrid, SevereErrorsGrid, MemoryConditionsGrid,
-            MemoryBrokerGrid, MemoryNodeOomGrid, SignificantWaitsGrid, CpuTasksGrid, IoIssuesGrid,
+            MemoryBrokerGrid, MemoryNodeOomGrid, SignificantWaitsGrid, CpuTasksGrid, IoIssuesGrid, SystemHealthEntriesGrid,
             DefaultTraceGrid, ServerConfigChangesGrid, DatabaseConfigChangesGrid, TraceFlagChangesGrid })
         {
             grid.CopyingRowClipboardContent += DataGridClipboardBehavior.FixHeaderCopy;
@@ -448,7 +471,8 @@ public partial class ServerTab : UserControl
             }
         };
         /* Heatmap mouse events wired up in XAML */
-        var heatmapMenu = Helpers.ContextMenuHelper.SetupChartContextMenu(QueryHeatmapChart, "Query_Heatmap", revertAction: RevertChartAxes, displayZone: GetPickerZone);
+        var heatmapMenu = Helpers.ContextMenuHelper.SetupChartContextMenu(QueryHeatmapChart, "Query_Heatmap", revertAction: RevertChartAxes, displayZone: GetPickerZone,
+            exportRows: () => _lastHeatmapResult is { } shown ? ChartExportRows.OfHeatmap(shown.TimeBuckets, shown.BucketLabels, shown.Intensities) : []);
         var heatmapDrillDown = new MenuItem { Header = "Show _Active Queries at This Time" };
         heatmapMenu.Items.Insert(0, heatmapDrillDown);
         heatmapMenu.Items.Insert(1, new Separator());
@@ -586,9 +610,22 @@ public partial class ServerTab : UserControl
     /// </summary>
     private bool IsCustomRange => LiteTimeRange.HasExplicitInstants(CurrentRange());
 
+    /// <summary>#13667: the line under the toolbar on the tabs that show figures of the <c>master</c> database, such as the lock waits on Blocking.</summary>
+    private void ShowMasterFiguresNote()
+    {
+        var tab = MainTabControl.SelectedItem;
+        /* The first selection is raised while the constructor still builds the tab, before it has its server. */
+        MasterFiguresNote.Visibility = _server is not null && AzureMasterFigures.AppliesTo(_engineEdition, _server.DatabaseName)
+            && (tab == OverviewTab || tab == WaitStatsTab || tab == CpuTab || tab == MemoryTab || tab == TempDbTab || tab == PerfmonTab
+                || tab == DailySummaryTab || tab == LatchesTab || tab == BlockingTab)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+    }
+
     /// <summary>On a main tab or sub-tab switch, refreshes only the visible sub-tab. First load and manual refresh load them all.</summary>
     private async void MainTabControl_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (e.Source == MainTabControl) ShowMasterFiguresNote();
         if (!IsLoaded || _dataService == null) return;
         /* #5371: no bail on a refresh in flight any more. A switch that arrives during one is remembered (latest
            wins) and loaded when it ends, and the timer's refresh that follows a pending switch read joins it
@@ -613,6 +650,8 @@ public partial class ServerTab : UserControl
         // set/cleared around the tab switch in SelectActiveQueriesForDrillDown().
         if (_suppressActiveQueriesAutoRefresh) return;
 
+        BeginPickedComparison(); // #13800: the choice can have changed on another tab
+
         var navContext = MainTabControl.SelectedIndex == QueriesTabIndex
             ? $"TabNav-Queries.sub{QueriesSubTabControl.SelectedIndex}"
             : $"TabNav-tab{MainTabControl.SelectedIndex}";
@@ -620,34 +659,47 @@ public partial class ServerTab : UserControl
         await RefreshVisibleTabOnlyAsync();
     }
 
+    /// <summary>The window's collector service, which reads each database of an Azure SQL Database server for the live snapshot (#13661).</summary>
+    internal Func<RemoteCollectorService?>? CollectorService { get; set; }
+
+    private static readonly TimeSpan LiveSnapshotLimit = TimeSpan.FromSeconds(30);
+
+    private LiveSnapshotLine? _liveSnapshotLine;
+
+    /// <summary>#13614: the line beside the Live Snapshot button.</summary>
+    private LiveSnapshotLine LiveLine => _liveSnapshotLine ??= new LiveSnapshotLine(_activeQueriesReads);
+
     private async void LiveSnapshot_Click(object sender, RoutedEventArgs e)
     {
         LiveSnapshotButton.IsEnabled = false;
-        LiveSnapshotIndicator.Text = "Querying...";
+        LiveLine.Start(RangePicker.Value);
+        LiveSnapshotIndicator.Text = LiveLine.Text;
 
         try
         {
-            var connectionString = _credentialResolver.GetConnectionString(_server);
-            var builder = new SqlConnectionStringBuilder(connectionString)
+            string? notRead = null;
+            var live = await StripReadAsync("LiveSnapshot", null, async () =>
             {
-                ConnectTimeout = 15
-            };
+                (var rows, notRead) = await ReadLiveSnapshotAsync();
+                return rows;
+            });
+            /* #13614: a time range picked after the click is the newer choice, so the live rows do not draw over it. */
+            if (!LiveLine.IsStillWanted(RangePicker.Value))
+            {
+                LiveLine.EndWithoutRows(LiveSnapshotLine.RangeChanged);
+                return;
+            }
 
-            // Live query plans require VIEW SERVER PERFORMANCE STATE on Azure SQL DB,
-            // which DB-scoped logins don't have — skip them there. See #857.
-            var query = RemoteCollectorService.BuildQuerySnapshotsQuery(supportsLiveQueryPlan: !_isAzureSqlDatabase, isAzureSqlDatabase: _isAzureSqlDatabase);
-
-            await using var connection = new SqlConnection(builder.ConnectionString);
-            await connection.OpenAsync();
-
-            using var command = new SqlCommand(query, connection);
-            command.CommandTimeout = 30;
-
-            using var reader = await command.ExecuteReaderAsync();
-            var results = await ReadLiveSnapshotRowsAsync(reader, DateTime.UtcNow, ActiveQueriesIncludeMonitor);
+            /* The snapshot holds every session, so the databases and the monitor switch are the ones chosen now, not those at the click. */
+            var results = LiveSnapshotRowsFor(live, ActiveQueriesIncludeMonitor, SelectedDatabaseFilter);
 
             /* #13019: the live rows own the grid, so an older read that ends later draws nothing over them. */
             _activeQueriesReads.DrawWithoutStrip();
+            /* #13796: the live rows answer for themselves, so the sentence of an emptied strip does not stand over them. First, because it puts
+               back the text the grid had before the failure, which can be a note of an earlier range. */
+            EndQueriesFailure(ActiveQueriesSubTabIndex, results.Count);
+            /* Live rows come from the server itself, so a collector note from the last range read does not apply. */
+            PerformanceMonitor.Ui.EmptyState.SetText(QuerySnapshotsGrid, "No active queries in this window.");
             _querySnapshotsFilterMgr!.UpdateData(results);
             /* #4953: the grid now holds the live rows, not the range the "Showing since" banner described, so the banner
                comes down (collapsed, text cleared) through the same step that hides it for a window nothing cuts short.
@@ -656,25 +708,70 @@ public partial class ServerTab : UserControl
             SetWindowTruncatedBanner(ActiveQueriesWindowTruncatedBanner, truncated: false, DateTime.UtcNow, GetPickerZone());
             /* #4766: the refresh instant is UTC now, worded in the tab's own display zone; the machine clock is
                neither the server's nor the mode's. */
-            LiveSnapshotIndicator.Text = $"LIVE at {DisplayZone.Format(DateTime.UtcNow, GetPickerZone(), "HH:mm:ss")} ({results.Count} queries)";
+            LiveLine.LiveRows($"LIVE at {DisplayZone.Format(DateTime.UtcNow, GetPickerZone(), "HH:mm:ss")} ({results.Count} queries)" + (notRead is null ? "" : ". " + notRead));
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            LiveSnapshotIndicator.Text = $"Error: {DuckDbMemoryLimitSetting.Describe(ex)}";
+            LiveLine.EndWithoutRows($"Error: {DuckDbMemoryLimitSetting.Describe(ex)}");
             AppLogger.Error("ServerTab", $"Live snapshot failed: {ex.Message}", ex);
         }
         finally
         {
+            LiveSnapshotIndicator.Text = LiveLine.Text;
             LiveSnapshotButton.IsEnabled = true;
         }
     }
 
     /// <summary>
+    /// Every session the server runs now, and what to say about databases that were not read. On Azure SQL Database each database is asked,
+    /// since the statement sees only the connected one (#13661). Everywhere else one statement sees the whole server.
+    /// </summary>
+    private async Task<(List<QuerySnapshotRow> Rows, string? NotRead)> ReadLiveSnapshotAsync()
+    {
+        var takenAt = DateTime.UtcNow;
+        if (_isAzureSqlDatabase && CollectorService?.Invoke() is { } collector)
+        {
+            var answer = await Task.Run(() => collector.ReadLiveSnapshotPerDatabaseAsync(
+                _server, LiveSnapshotLimit,
+                (perDatabase, name) => ReadLiveSnapshotRowsAsync(perDatabase, takenAt, name),
+                System.Threading.CancellationToken.None));
+            var rows = answer.Rows.OrderByDescending(r => r.CpuTimeMs).ToList();
+            AzureLiveRead.LimitPlans(
+                rows,
+                r => r.QueryPlan?.Length ?? 0,
+                r =>
+                {
+                    r.QueryPlan = null;
+                    r.HasQueryPlan = false;
+                },
+                QuerySnapshotsCollector.MaxPlanCharsPerPass);
+            return (rows, answer.Note);
+        }
+
+        var builder = new SqlConnectionStringBuilder(_credentialResolver.GetConnectionString(_server))
+        {
+            ConnectTimeout = 15
+        };
+
+        // Live query plans require VIEW SERVER PERFORMANCE STATE on Azure SQL DB,
+        // which DB-scoped logins don't have — skip them there. See #857.
+        var query = RemoteCollectorService.BuildQuerySnapshotsQuery(supportsLiveQueryPlan: !_isAzureSqlDatabase, isAzureSqlDatabase: _isAzureSqlDatabase);
+
+        await using var connection = new SqlConnection(builder.ConnectionString);
+        await connection.OpenAsync();
+
+        using var command = new SqlCommand(query, connection);
+        command.CommandTimeout = 30;
+
+        using var reader = await command.ExecuteReaderAsync();
+        return (await ReadLiveSnapshotRowsAsync(reader, DateTime.UtcNow), null);
+    }
+
+    /// <summary>
     /// The whole live snapshot read, on a thread-pool thread (#5554). The statement text and both plans are judged here (#4348)
     /// in one session with one shared budget, and the judge can spend that whole budget, so the loop never runs on the dispatcher.
-    /// <paramref name="includeMonitor"/> false (#7573) leaves out the monitor's own sessions.
     /// </summary>
-    internal static Task<List<QuerySnapshotRow>> ReadLiveSnapshotRowsAsync(DbDataReader reader, DateTime snapshotTime, bool includeMonitor = false)
+    internal static Task<List<QuerySnapshotRow>> ReadLiveSnapshotRowsAsync(DbDataReader reader, DateTime snapshotTime, string? connectedDatabase = null)
         => Task.Run(async () =>
         {
             var results = new List<QuerySnapshotRow>();
@@ -682,11 +779,10 @@ public partial class ServerTab : UserControl
             while (await reader.ReadAsync().ConfigureAwait(false))
             {
                 var row = ReadLiveSnapshotRow(reader, snapshotTime, scrub);
-                /* #7573: the collector's query no longer drops the monitor's other sessions, so the live bar follows the Active Queries
-                   page's Monitor statements switch (left out by default, by the same program-name prefix rule). */
-                if (!includeMonitor && PerformanceMonitor.Common.MonitorApplicationNames.MatchesSqlProgramNamePattern(row.ProgramName))
+                /* #13661: the server's own spelling of the name comes first, as in the collector's read. */
+                if (string.IsNullOrEmpty(row.DatabaseName) && connectedDatabase is not null)
                 {
-                    continue;
+                    row.DatabaseName = connectedDatabase;
                 }
 
                 results.Add(row);
@@ -694,6 +790,14 @@ public partial class ServerTab : UserControl
 
             return results;
         });
+
+    /// <summary>
+    /// The live rows to show. <paramref name="includeMonitor"/> false (#7573) leaves out the monitor's own sessions, by the program-name
+    /// prefix rule of the stored read, and <paramref name="databaseNames"/> keeps the picked databases only, as that read does (#13507).
+    /// </summary>
+    internal static List<QuerySnapshotRow> LiveSnapshotRowsFor(List<QuerySnapshotRow> rows, bool includeMonitor, IReadOnlyList<string>? databaseNames) =>
+        rows.Where(row => (includeMonitor || !PerformanceMonitor.Common.MonitorApplicationNames.MatchesSqlProgramNamePattern(row.ProgramName))
+            && (databaseNames is not { Count: > 0 } || databaseNames.Contains(row.DatabaseName))).ToList();
 
     /// <summary>
     /// One row of the live snapshot query, read into the grid's row. It trims the wait type as the collector does
@@ -774,7 +878,7 @@ public partial class ServerTab : UserControl
     private void HostWindow_Closed(object? sender, EventArgs e) => StopRefresh();
 
     /// <summary>
-    /// Stops the refresh timer when the tab is removed, or when its window closes.
+    /// Stops the refresh timer and the running refresh pass when the tab is removed, or when its window closes.
     /// </summary>
     public void StopRefresh()
     {
@@ -788,6 +892,7 @@ public partial class ServerTab : UserControl
         }
 
         _refreshTimer.Stop();
+        Refresher.Stop();
         /* #7181: a Get Actual Plan re-run runs with no command timeout; closing the tab (or removing the
            server) is the last chance to stop it on the monitored server. */
         _actualPlanRun.CancelForClose();

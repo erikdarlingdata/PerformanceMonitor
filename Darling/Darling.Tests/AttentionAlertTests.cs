@@ -1221,6 +1221,59 @@ public sealed class AttentionAlertTests
         Assert.Equal("Client Timeouts Cleared", resolution.Title);
     }
 
+    /// <summary>
+    /// #13784: a run that missed the database of the timeouts is no reading of it, so the rate without it does not clear the alert. A mute of
+    /// the database ends it at once, and so does a raised floor.
+    /// </summary>
+    [Theory]
+    [InlineData("missed", 5, null)]
+    [InlineData("missed", 36, "did not read Billing for 30 minutes")]
+    [InlineData("missed, then no run", 36, "could not be re-checked")]
+    [InlineData("read again", 5, "back below threshold")]
+    [InlineData("muted", 5, "back below threshold")]
+    [InlineData("floor raised", 5, "back below threshold")]
+    public async Task Engine_RunsThatMissTheDatabase_DoNotClear_UntilTheLimit(string change, int minutes, string? text)
+    {
+        var h = Armed();
+        var engine = h.Build();
+        var opened = h.Now;
+        var stormRun = opened.AddSeconds(-5);
+        var runs = Runs(stormRun, 6);
+        h.Adapter.Attention = Window(runs, new[] { Count(runs[0], 900) }, new[] { Sample(runs[0], "Billing", "web", 100) });
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+        Assert.Single(Fires(h));
+
+        if (change == "muted")
+        {
+            h.IsMuted = c => c.DatabaseName == "Billing";
+        }
+
+        if (change == "floor raised")
+        {
+            h.Settings.ClientTimeoutsWarningPerMinute = 5_000;
+            h.Settings.ClientTimeoutsCriticalPerMinute = 9_000;
+        }
+
+        for (var minute = 5; minute <= minutes; minute++)
+        {
+            h.Now = opened.AddMinutes(minute);
+            var newest = h.Now.AddSeconds(-5);
+            h.Adapter.CollectorReadsOf = c => new CollectorReads(c, newest, 1, new Dictionary<string, DateTime?>
+            {
+                ["Billing"] = change == "read again" ? newest : stormRun.AddSeconds(2),
+                ["Crm"] = newest,
+            });
+            h.Adapter.Attention = change == "missed, then no run" && minute > 15 ? AttentionWindow.Empty : Window(Runs(newest, 8));
+            await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+        }
+
+        Assert.Equal(text is null ? 0 : 1, h.Resolutions.Count);
+        if (text is not null)
+        {
+            Assert.Contains(text, h.Resolutions[0].Message, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public async Task Engine_NoRecentRuns_NeitherFiresNorClears_ButAStandingAlertResolvesAfterThirtyMinutes()
     {

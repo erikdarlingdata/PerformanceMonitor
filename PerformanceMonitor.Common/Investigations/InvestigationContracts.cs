@@ -341,7 +341,13 @@ public sealed record InvestigationSweepResult(int LeasesLapsed, int Expired)
 
     /// <summary>#9485: how many change windows this pass wrote the one close summary for.</summary>
     public int ChangeWindowsClosed { get; init; }
+
+    /// <summary>#13433: the steps of this pass that failed. Each is rolled back and tried again next pass, and the other steps ran.</summary>
+    public IReadOnlyList<InvestigationSweepFailure> Failures { get; init; } = [];
 }
+
+/// <summary>One step of an expiry sweep that failed (#13433).</summary>
+public sealed record InvestigationSweepFailure(string Step, Exception Error);
 
 /// <summary>
 /// The <c>agent_action</c> argument a Level 2 tool carries under the investigations arm (#5912), validated: the request and

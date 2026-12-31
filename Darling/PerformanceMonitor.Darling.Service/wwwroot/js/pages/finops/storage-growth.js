@@ -52,7 +52,7 @@ function accessText(v) {
 }
 
 /* #7706: a size in MB reads as the Database Sizes tab prints it (mbfit: "648 MB", "1.2 GB"), so the header carries no unit. A blank baseline is a dash,
-   and the server's sentence for why ("No sample from 30 days ago") is the cell's hint: the sentence in a number column made the grid wider than its frame. */
+   and the server's sentence for why ("No sample from 30 days before the newest") is the cell's hint: the sentence in a number column made the grid wider than its frame. */
 function sizeColumn(key, label, noteKey) {
   return {
     key,
@@ -70,8 +70,8 @@ function sizeColumn(key, label, noteKey) {
 const DATABASE_COLUMNS = [
   { key: "database_name", label: "Database", name: true },
   sizeColumn("current_size_mb", "Current"),
-  sizeColumn("size_7d_ago_mb", "7 days ago", "size_7d_ago_note"),
-  sizeColumn("size_30d_ago_mb", "30 days ago", "size_30d_ago_note"),
+  sizeColumn("size_7d_ago_mb", "7 days before", "size_7d_ago_note"),
+  sizeColumn("size_30d_ago_mb", "30 days before", "size_30d_ago_note"),
   sizeColumn("growth_7d_mb", "Growth 7 days"),
   sizeColumn("growth_30d_mb", "Growth 30 days"),
   sizeColumn("daily_growth_rate_mb", "Daily rate"),
@@ -107,18 +107,22 @@ const INDEX_COLUMNS = [
 ];
 
 // The desktop's line above the object grid (FinOpsTab.xaml ~:565).
-const OBJECT_GROWTH_NOTE = "Object / reserved footprint (daily). This is per-object reservation, not file allocation \u2014 it may not fully explain a database's file-level growth (log / free space).";
+const OBJECT_GROWTH_NOTE = "Daily reserved size by object. File growth can differ because of log and free space.";
 
 function databaseNotice(s) {
   const n = (s.rows || []).length;
   let text = n === 1 ? "1 database" : n + " databases";
   text += s.truncated ? "; the top " + n + " of " + (s.database_count ?? "more") + " by 30-day growth." : ".";
+  if (s.snapshot_is_old === true) text += " Growth is counted back from the newest snapshot, collected " + localTime(s.captured_at) + ".";
   return text;
 }
 
 function objectNotice(s) {
-  let text = "Top " + (s.rows || []).length + " objects by growth over the last " + (s.window_days ?? "?") + " days";
-  text += s.truncated ? "; more exist." : ".";
+  const n = (s.rows || []).length;
+  let text = s.truncated ? "Top " + n + " of " + applyFormat("int", s.object_count) + " objects" : n === 1 ? "1 object" : n + " objects";
+  text += " by growth over the last " + (s.window_days ?? "?") + " days.";
+  // Null with one snapshot only: there is no growth to explain.
+  if (s.growth_from && s.growth_to) text += " Growth is measured from " + localTime(s.growth_from) + " to " + localTime(s.growth_to) + ".";
   return text;
 }
 
@@ -151,7 +155,7 @@ function heatmap(section) {
   ]);
   const body = rows.map((r) =>
     el("tr", {}, [
-      el("td", { text: r.schema_name + "." + r.table_name }),
+      el("td", { text: r.object_name }),
       ...days.map((d, i) => {
         const c = (r.cells || [])[i] || [null, null];
         const mb = c[0];
@@ -159,7 +163,7 @@ function heatmap(section) {
         const known = Number.isInteger(shade) && shade >= 0 && shade <= 7;
         return el("td", {
           class: known ? "num heat-band-" + shade : "num",
-          title: r.schema_name + "." + r.table_name + " | " + String(d).slice(0, 10) + " | " + applyFormat("num1", mb) + " MB reserved",
+          title: r.object_name + ", " + String(d).slice(0, 10) + ", " + applyFormat("num1", mb) + " MB reserved",
           text: mb == null ? "" : applyFormat("num1", mb),
         });
       }),
@@ -274,11 +278,11 @@ export const tab = {
           const s = data.objects || {};
           const parts = [el("h3", { text: "Objects by Growth" })];
           if (data.database && data.database.status === "empty") parts.push(noticeStrip("This database is not in the latest snapshot."));
-          if (s.status === "ok") parts.push(captionStrip(objectNotice(s), s.truncated === true), noticeStrip(OBJECT_GROWTH_NOTE), heatmap(s), VIZ.table(s, { rowsKey: "rows", columns: [drillColumn("Show indexes", openIndexes), ...OBJECT_COLUMNS], emptyText: "No object size data for this database yet." }));
-          else parts.push(...sectionContent(s, OBJECT_COLUMNS, "No object size data for this database yet.", objectNotice));
+          if (s.status === "ok") parts.push(captionStrip(objectNotice(s), s.truncated === true), noticeStrip(OBJECT_GROWTH_NOTE), heatmap(s), VIZ.table(s, { rowsKey: "rows", columns: [drillColumn("Show indexes", openIndexes), ...OBJECT_COLUMNS], emptyText: "No object size data yet. It is collected daily." }));
+          else parts.push(...sectionContent(s, OBJECT_COLUMNS, "No object size data yet. It is collected daily.", objectNotice));
           chrome(parts);
         } else {
-          chrome([el("h3", { text: "Indexes" }), ...sectionContent(data.indexes && data.indexes.rows ? { ...data.indexes, rows: data.indexes.rows.map((r) => ({ ...r, last_user_access_server_local: accessText(r.last_user_access_server_local), captured_at: data.indexes.captured_at ?? null })) } : data.indexes, INDEX_COLUMNS, "No index detail for this object.", indexNotice)]);
+          chrome([el("h3", { text: "Indexes" }), data.readable_secondary_note ? noticeStrip(data.readable_secondary_note) : null, ...sectionContent(data.indexes && data.indexes.rows ? { ...data.indexes, rows: data.indexes.rows.map((r) => ({ ...r, last_user_access_server_local: accessText(r.last_user_access_server_local), captured_at: data.indexes.captured_at ?? null })) } : data.indexes, INDEX_COLUMNS, "No index detail for this object.", indexNotice)]);
         }
       } catch (e) {
         if (e?.name !== "AbortError" && mine === seq) chrome([errorStrip("Could not render this tab: " + (e && e.message ? e.message : String(e)))]);

@@ -150,6 +150,7 @@ internal static class DarlingMcpHeadroomPlanRisk
     {
         state,
         sentence,
+        next_call = (string?)null,
         range = Range,
         queries_checked = 0,
         plans_parsed = 0,
@@ -161,6 +162,7 @@ internal static class DarlingMcpHeadroomPlanRisk
         queries_left_off = 0,
         queries_note = (string?)null,
         spill_reach_note = (string?)null,
+        spills_known_from_utc = (string?)null,
         spills_read = false,
         left_out = LeftOutNode([PlanRiskEngine.SeekTippingPointLeftOut]),
         assumptions = Array.Empty<object>(),
@@ -192,6 +194,8 @@ internal static class DarlingMcpHeadroomPlanRisk
     {
         state = result.State,
         sentence = result.Sentence,
+        // #13191: the sentence is printed to a reader, so the tool that lists the plans too large to read is named here.
+        next_call = result.PlansTooLarge > 0 ? "get_oversized_plan_backlog lists the plans too large to read." : null,
         range = Range,
         queries_checked = result.QueriesChecked,
         plans_parsed = result.PlansParsed,
@@ -227,6 +231,7 @@ internal static class DarlingMcpHeadroomPlanRisk
             ? QueriesNote(shown, result.Queries.Count, result.QueriesLeftOff + result.Queries.Count - shown)
             : null,
         spill_reach_note = result.SpillReachNote,
+        spills_known_from_utc = Format(result.SpillsKnownFromUtc),
         /* #11039: false when the spills read passed its own deadline, so no query's spill fields are read. */
         spills_read = result.SpillsRead,
         left_out = LeftOutNode(result.LeftOut),

@@ -262,8 +262,9 @@ public sealed class DarlingAnalysisPipelineTests
            dimension row for presence, rather than reading v_query_stats, whose join carried every row's
            plan into the rank's sort. query_store_plan_map is a side table too (#10260): the regressed-queries plan pick reads each plan_id's stored hash from it.
            plan_regression_daily_built is one as well (#10262): the daily regressed-queries read checks its built days' rehash_due marks, so it keys by
-           statement exactly when the fact's daily read does. */
-        var sideTables = new[] { QueryStoreTextStore.TableName, PayloadDimensions.QueryTextDimTable, PayloadDimensions.QueryPlanDimTable, PayloadDimensionSeen.TableName(PayloadDimensions.QueryPlanDimTable), PlanContentPartitions.ParentTable, QueryStoreIntervalLatest.TableName, PlanRegressionDaily.TableName, PlanRegressionDaily.BuiltTableName, QueryStorePlanMap.TableName }
+           statement exactly when the fact's daily read does. servers is the registry table: the queries-at-spike read asks it for the engine
+           edition, which decides whether a session id is one session per database (#13661). */
+        var sideTables = new[] { "servers", QueryStoreTextStore.TableName, PayloadDimensions.QueryTextDimTable, PayloadDimensions.QueryPlanDimTable, PayloadDimensionSeen.TableName(PayloadDimensions.QueryPlanDimTable), PlanContentPartitions.ParentTable, QueryStoreIntervalLatest.TableName, PlanRegressionDaily.TableName, PlanRegressionDaily.BuiltTableName, QueryStorePlanMap.TableName }
             .Select(t => t.Contains('.', StringComparison.Ordinal) ? t.Split('.')[^1] : t)
             .ToHashSet(StringComparer.Ordinal);
 
@@ -339,12 +340,12 @@ public sealed class DarlingAnalysisPipelineTests
             "''::text AS blocked_sql_text, ''::text AS blocking_sql_text", "blocked_sql_text, blocking_sql_text", StringComparison.Ordinal);
         Assert.Equal(PgBlockingPairRowQuery.DmvSnapshotSql, withTextRestored);
 
-        /* The level text reads: by event key (five parallel arrays, a missing spid or ecid read as 0 as Read maps it),
+        /* The level text reads: by event key (parallel arrays, a missing spid or ecid read as 0 as Read maps it),
            the row with the longest wait kept when a key repeats; the blocked-process-report one carries the pair read's
            collection_time floor, the DMV one has none. */
         foreach (var textSql in new[] { PgBlockingPairRowQuery.BprChainLevelTextSql, PgBlockingPairRowQuery.DmvChainLevelTextSql })
         {
-            Assert.Contains("unnest($2::timestamp[], $3::int[], $4::int[], $5::int[], $6::int[])", textSql, StringComparison.Ordinal);
+            Assert.Contains("unnest($2::timestamp[], $3::int[], $4::int[], $5::int[], $6::int[], $7::text[])", textSql, StringComparison.Ordinal);
             Assert.Contains("v.wait_time_ms DESC", textSql, StringComparison.Ordinal);
             Assert.Contains("v.blocked_sql_text", textSql, StringComparison.Ordinal);
             Assert.DoesNotContain("LEFT(", textSql, StringComparison.Ordinal);
@@ -352,9 +353,9 @@ public sealed class DarlingAnalysisPipelineTests
         }
 
         Assert.Contains("FROM v_blocked_process_reports AS v", PgBlockingPairRowQuery.BprChainLevelTextSql, StringComparison.Ordinal);
-        Assert.Contains("v.collection_time >= $7", PgBlockingPairRowQuery.BprChainLevelTextSql, StringComparison.Ordinal);
+        Assert.Contains("v.collection_time >= $8", PgBlockingPairRowQuery.BprChainLevelTextSql, StringComparison.Ordinal);
         Assert.Contains("FROM v_dmv_blocking_snapshots AS v", PgBlockingPairRowQuery.DmvChainLevelTextSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("$7", PgBlockingPairRowQuery.DmvChainLevelTextSql, StringComparison.Ordinal);
+        Assert.DoesNotContain("$8", PgBlockingPairRowQuery.DmvChainLevelTextSql, StringComparison.Ordinal);
     }
 
     /* ---------------- ungated: worker cadence + notification adapter pins ---------------- */

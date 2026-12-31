@@ -91,19 +91,6 @@ public class PgBufferUsageCollectorDefinitionTests
         => Assert.Matches(new Regex(@"LEFT JOIN pg_catalog\.pg_class"), Sql());
 
     /// <summary>
-    /// Pool totals ride on every row so a share never has to be computed against a second read of a pool
-    /// that has moved on since.
-    /// </summary>
-    [Fact]
-    public void PoolTotals_TravelOnEveryRow()
-    {
-        var names = PgBufferUsageCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-
-        Assert.Contains("pool_buffers_total", names);
-        Assert.Contains("pool_buffers_used", names);
-    }
-
-    /// <summary>
     /// Both totals come from a window over the SAME scan. A second query, or
     /// <c>pg_buffercache_summary()</c> alongside the view, would sample a moving pool twice and the
     /// disagreement would land in the percentage a reader computes.

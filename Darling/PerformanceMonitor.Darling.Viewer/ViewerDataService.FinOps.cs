@@ -59,7 +59,7 @@ public sealed class ProvisioningTrendRow
 
     /// <summary>Stolen memory as a share of total server memory over the day; null when the day has no memory sample.</summary>
     public decimal? StolenMemoryPct { get; set; }
-    /// <summary>Why the day read UNDER PROVISIONED, in the badge's words; null for any other verdict.</summary>
+    /// <summary>Why the day read UNDER PROVISIONED, in the badge's words, or that its replica role changed; null for any other verdict.</summary>
     public string? StatusReason { get; set; }
     /// <summary>True for a day that has not ended (today): the row is judged on the hours collected so far.</summary>
     public bool IsPartial { get; set; }
@@ -214,7 +214,9 @@ public sealed class UtilizationEfficiencyRow
         MaxWorkersCount = dto.MaxWorkersCount,
         CurrentWorkersCount = dto.CurrentWorkersCount,
         CpuCount = dto.CpuCount,
-        EngineEdition = dto.EngineEdition
+        EngineEdition = dto.EngineEdition,
+        MemoryCollectedUtc = dto.MemoryCollectedUtc,
+        MemoryIsStale = dto.MemoryIsStale
     };
 
     /// <summary>
@@ -222,6 +224,19 @@ public sealed class UtilizationEfficiencyRow
     /// from nothing, not a measured idle server, so the right-sizing rules must not tell the server to shrink.
     /// </summary>
     public bool HasCpuSample => ProvisioningStatus.Length > 0;
+
+    /// <summary>When the memory reading was taken (naive UTC).</summary>
+    internal DateTime? MemoryCollectedUtc { get; set; }
+
+    /// <summary>The memory reading is older than the window: it is shown with its time, and neither the verdict nor the score uses it (#13443).</summary>
+    internal bool MemoryIsStale { get; set; }
+
+    /// <summary>True when the window holds both samples a score is made of: CPU and memory.</summary>
+    internal bool HasHealthScore => HasCpuSample && !MemoryIsStale;
+
+    /// <summary>Why there is no health score, null when there is one.</summary>
+    internal string? HealthScoreNote =>
+        HasHealthScore ? null : HasCpuSample ? ProvisioningVerdict.NoMemorySampleNote + "." : FinOpsHealthCalculator.NoScoreNote;
 
     /// <summary>The Avg CPU figure: a dash when the window held no CPU sample (<see cref="HasCpuSample"/> false), never the 0.00% that
     /// came from nothing.</summary>
@@ -245,18 +260,19 @@ public sealed class UtilizationEfficiencyRow
     public decimal FreeSpacePct { get; set; }
     public int HealthScore { get; set; }
 
-    /// <summary>The badge color: the score's own, or gray when the window held no CPU sample and there is no score to color.</summary>
-    public string HealthScoreColor => HasCpuSample ? FinOpsHealthCalculator.ScoreColor(HealthScore) : FinOpsHealthCalculator.NoScoreColor;
+    /// <summary>The badge color: the score's own, or gray when there is no score to color (<see cref="HasHealthScore"/>).</summary>
+    public string HealthScoreColor => HasHealthScore ? FinOpsHealthCalculator.ScoreColor(HealthScore) : FinOpsHealthCalculator.NoScoreColor;
 
     /// <summary>The badge text: "Health: 87", or "Health: -" when the window held no CPU sample. Memory and storage alone can read a
     /// perfect 100 beside a "No Data" card, so with no CPU sample there is no score, not a partial one.</summary>
-    public string HealthScoreText => HasCpuSample ? $"Health: {HealthScore}" : "Health: -";
+    public string HealthScoreText => HasHealthScore ? $"Health: {HealthScore}" : "Health: -";
 
     /// <summary>The read-result form of these figures.</summary>
     public UtilizationEfficiencyDto ToDto() => new(
         AvgCpuPct, MaxCpuPct, P95CpuPct, CpuSamples, TotalMemoryMb, TargetMemoryMb, PhysicalMemoryMb, BufferPoolMb,
         MemoryRatio, MaxGrantWaiters, GrantTimeouts, ForcedGrants, GrantUtilizationPct, MaxWorkersCount,
-        CurrentWorkersCount, CpuCount, EngineEdition, ProvisioningStatus);
+        CurrentWorkersCount, CpuCount, EngineEdition, ProvisioningStatus)
+    { MemoryCollectedUtc = MemoryCollectedUtc, MemoryIsStale = MemoryIsStale };
 
     /// <summary>
     /// The health score from CPU p95, the buffer pool's share of physical memory (<see cref="PhysicalMemoryMb"/>, <see cref="BufferPoolMb"/>
@@ -302,21 +318,21 @@ public sealed class DatabaseResourceUsageRow
 public sealed class ApplicationConnectionRow
 {
     public string ApplicationName { get; set; } = "";
-    public int AvgConnections { get; set; }
+    public decimal AvgConnections { get; set; }
     public int MaxConnections { get; set; }
-    public int AvgRunning { get; set; }
+    public decimal AvgRunning { get; set; }
     public int MaxRunning { get; set; }
-    public int AvgSleeping { get; set; }
+    public decimal AvgSleeping { get; set; }
     public int MaxSleeping { get; set; }
-    public int AvgDormant { get; set; }
+    public decimal AvgDormant { get; set; }
     public int MaxDormant { get; set; }
     public long AvgCpuTimeMs { get; set; }
     public long MaxCpuTimeMs { get; set; }
-    public long AvgReads { get; set; }
+    public double AvgReads { get; set; }
     public long MaxReads { get; set; }
     public long AvgWrites { get; set; }
     public long MaxWrites { get; set; }
-    public long AvgLogicalReads { get; set; }
+    public double AvgLogicalReads { get; set; }
     public long MaxLogicalReads { get; set; }
     public long SampleCount { get; set; }
     public DateTime FirstSeenLocal { get; set; }
@@ -360,6 +376,12 @@ public sealed class ApplicationConnectionRow
     /// <summary>The zone the current display mode names for <paramref name="rowClock"/>'s server, else the active server's.</summary>
     internal static TimeZoneInfo DisplayZoneNow(ServerClock? rowClock) =>
         ViewerTimeHelper.DisplayZoneFor(ViewerTimeHelper.CurrentDisplayMode, rowClock ?? ViewerTimeHelper.ActiveServerClock);
+}
+
+/// <summary>A fixed drive with no database files (Database Sizes sub-tab). SQL Server reports its free space only.</summary>
+public sealed record FixedDriveRow(string DrivePath, decimal FreeMb, DateTime CollectionTimeUtc)
+{
+    public string TotalSize => "Not reported";
 }
 
 /// <summary>Per-file database size + growth config (Database Sizes sub-tab).</summary>
@@ -435,8 +457,8 @@ public sealed class DatabaseSizeRow
         return AzureSiblingDatabaseSize.ChartCaption(bars.Where(siblings.Contains), bars.Where(logService.Contains));
     }
 
-    /// <summary>FinOps cost — proportional share of the server monthly budget by size (set by the loader).</summary>
-    public decimal MonthlyCostShare { get; set; }
+    /// <summary>FinOps cost — proportional share of the server monthly budget by size (set by the loader); null when no cost is set.</summary>
+    public decimal? MonthlyCostShare { get; set; }
 
     public string GrowthDisplay => IsPercentGrowth switch
     {
@@ -626,9 +648,9 @@ public sealed class ServerPropertyRow
         set => _hardwareUnavailableReason = value;
     }
 
-    /// <summary>Per-server FinOps budget (servers.monthly_cost_usd from darling.json); 0 hides the cost columns.</summary>
-    public decimal MonthlyCost { get; set; }
-    public decimal AnnualCost => FinOpsCost.Annual(MonthlyCost);
+    /// <summary>The server's monthly cost (servers.monthly_cost_usd), null when none is set (0 or less), so the cost cells show a dash.</summary>
+    public decimal? MonthlyCost { get; set => field = value > 0m ? value : null; }
+    public decimal? AnnualCost => MonthlyCost is { } monthly ? FinOpsCost.Annual(monthly) : null;
 
     /// <summary>The uptime in seconds, the sort key of the Uptime column (#6086): <see cref="UptimeDisplay"/> is text, which sorts
     /// "10d" before "2d". Null when the start time is unknown.</summary>
@@ -692,10 +714,10 @@ public sealed class StorageGrowthRow
     public decimal? DailyGrowthRateMb { get; set; }
     public decimal? GrowthPct30d { get; set; }
 
-    /// <summary>The tooltip on a blank 7-day baseline cell (shown as n/a): no sample within a day of 7 days ago. Null when there is one.</summary>
+    /// <summary>The tooltip on a blank 7-day baseline cell (shown as n/a): no sample within a day of 7 days before the newest one. Null when there is one.</summary>
     public string? Size7dAgoNote => DarlingFinOpsStorageGrowthReader.NoBaselineNote(7, Size7dAgoMb);
 
-    /// <summary>The tooltip on a blank 30-day baseline cell (shown as n/a): no sample within a day of 30 days ago. Null when there is one.</summary>
+    /// <summary>The tooltip on a blank 30-day baseline cell (shown as n/a): no sample within a day of 30 days before the newest one. Null when there is one.</summary>
     public string? Size30dAgoNote => DarlingFinOpsStorageGrowthReader.NoBaselineNote(30, Size30dAgoMb);
 
     /// <summary>True when the database has the one row another database on an Azure SQL Database server gets: its
@@ -717,8 +739,12 @@ public sealed class StorageGrowthRow
         DailyGrowthRateMb = d.DailyGrowthRateMb,
         GrowthPct30d = d.GrowthPct30d,
         HasSiblingRow = d.HasSiblingRow,
-        HasLogServiceFile = d.HasLogServiceFile
+        HasLogServiceFile = d.HasLogServiceFile,
+        OldSnapshotUtc = d.SnapshotIsOld ? d.SnapshotTime : null
     };
+
+    /// <summary>The server's newest snapshot (naive UTC) when it is older than the collection should leave it, else null.</summary>
+    public DateTime? OldSnapshotUtc { get; set; }
 
     /// <summary>What the grid's Note column says: the log is not in this size, and why. Null when it is.</summary>
     public string? Note => AzureSiblingDatabaseSize.StorageGrowthNote(HasLogServiceFile, HasSiblingRow);
@@ -772,8 +798,8 @@ public sealed class WaitCategorySummaryRow
     public string TopWaitType { get; set; } = "";
     public long TopWaitTimeMs { get; set; }
 
-    /// <summary>FinOps cost — proportional share of the window's budget by wait-time fraction (set by the loader).</summary>
-    public decimal MonthlyCostShare { get; set; }
+    /// <summary>FinOps cost — proportional share of the window's budget by wait-time fraction (set by the loader); null when no cost is set.</summary>
+    public decimal? MonthlyCostShare { get; set; }
 
     /// <summary>Maps the storage read's plain result onto the display row.</summary>
     public static WaitCategorySummaryRow From(WaitCategorySummary d) => new()
@@ -794,13 +820,33 @@ public sealed class ExpensiveQueryRow
     public long TotalCpuMs { get; set; }
     public decimal AvgCpuMsPerExec { get; set; }
     public long TotalReads { get; set; }
-    public decimal AvgReadsPerExec { get; set; }
+    public double AvgReadsPerExec { get; set; }
     public long Executions { get; set; }
+    public string? QueryHash { get; set; }
     public string QueryPreview { get; set; } = "";
     public string FullQueryText { get; set; } = "";
 
-    /// <summary>FinOps cost — proportional share of the window's budget by CPU fraction (set by the loader).</summary>
-    public decimal MonthlyCostShare { get; set; }
+    /// <summary>What the preview cell says in place of a text the store does not hold, else null. A preview of only leading blanks still has its full text.</summary>
+    public string? MissingTextNote => PerformanceMonitor.Common.MissingStatementText.Note(string.IsNullOrWhiteSpace(FullQueryText) ? QueryPreview : FullQueryText, QueryHash);
+
+    /// <summary>The CPU of every query in the window, listed or not.</summary>
+    internal decimal WindowCpuMs { get; set; }
+
+    /// <summary>The first collection of query statistics in the window (naive UTC): the budget does not start before it.</summary>
+    internal DateTime? FirstCollectionUtc { get; set; }
+
+    /// <summary>FinOps cost — proportional share of the window's budget by CPU fraction (set by the loader); null when no cost is set.</summary>
+    public decimal? MonthlyCostShare { get; set; }
+
+    /// <summary>Sets each row's share of the budget of the hours that were read, out of the CPU of the whole window (#13509).</summary>
+    internal static void SetCostShares(IEnumerable<ExpensiveQueryRow> rows, decimal monthlyCost, int hoursBack, DateTime nowUtc)
+    {
+        if (monthlyCost <= 0) return;
+        foreach (var row in rows)
+            if (row.WindowCpuMs > 0)
+                row.MonthlyCostShare = FinOpsCost.Share(row.TotalCpuMs, row.WindowCpuMs,
+                    FinOpsCost.WindowBudget(monthlyCost, FinOpsCost.QueryBudgetHours(hoursBack, nowUtc, row.FirstCollectionUtc)));
+    }
 
     /// <summary>The stored statement-level plan (query_stats.query_plan_xml, captured by Darling); opens in the Plan Viewer.</summary>
     public string? QueryPlanXml { get; set; }
@@ -815,8 +861,11 @@ public sealed class ExpensiveQueryRow
         TotalReads = d.TotalReads,
         AvgReadsPerExec = d.AvgReadsPerExec,
         Executions = d.Executions,
+        QueryHash = d.QueryHash,
         QueryPreview = d.QueryPreview,
         FullQueryText = d.FullQueryText,
+        WindowCpuMs = d.WindowCpuMs,
+        FirstCollectionUtc = d.FirstCollectionUtc,
         QueryPlanXml = d.QueryPlanXml
     };
 }
@@ -824,6 +873,9 @@ public sealed class ExpensiveQueryRow
 /// <summary>High-impact query row (High Impact sub-tab) — 80/20 impact score across six dimensions.</summary>
 public sealed class HighImpactQueryRow
 {
+    /// <summary>The server the row was read from: the picker can name another one while the row is on screen.</summary>
+    internal DarlingServer? Server { get; set; }
+
     public string QueryHash { get; set; } = "";
     public string DatabaseName { get; set; } = "";
 
@@ -847,15 +899,18 @@ public sealed class HighImpactQueryRow
 
     /// <summary>Null when no stored row carries the grant (#10095): the cell is blank, not 0.</summary>
     public decimal? PeakMemoryMb { get; set; }
-    public decimal CpuShare { get; set; }
-    public decimal DurationShare { get; set; }
-    public decimal ReadsShare { get; set; }
-    public decimal WritesShare { get; set; }
-    public decimal MemoryShare { get; set; }
-    public decimal ExecutionsShare { get; set; }
+    public decimal? CpuShare { get; set; }
+    public decimal? DurationShare { get; set; }
+    public decimal? ReadsShare { get; set; }
+    public decimal? WritesShare { get; set; }
+    public decimal? MemoryShare { get; set; }
+    public decimal? ExecutionsShare { get; set; }
     public int ImpactScore { get; set; }
     public string SampleQueryText { get; set; } = "";
     public string FullQueryText { get; set; } = "";
+
+    /// <summary>What the preview cell says in place of a text the store does not hold, else null. A preview of only leading blanks still has its full text.</summary>
+    public string? MissingTextNote => PerformanceMonitor.Common.MissingStatementText.Note(string.IsNullOrWhiteSpace(FullQueryText) ? SampleQueryText : FullQueryText, QueryHash);
 
     /// <summary>The stored statement-level plan (query_stats.query_plan_xml, captured by Darling); opens in the Plan Viewer.</summary>
     public string? QueryPlanXml { get; set; }

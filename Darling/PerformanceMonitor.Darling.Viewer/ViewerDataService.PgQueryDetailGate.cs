@@ -100,7 +100,7 @@ public sealed partial class ViewerDataService
     internal PgQueryDetailGate CreatePgQueryDetailGate(DarlingServer server, DateTime startUtc, DateTime endUtc)
     {
         var hoursBack = (int)Math.Max(1, Math.Round((endUtc - startUtc).TotalHours));
-        HashSet<string>? rdsEndpointRan = null;
+        IReadOnlyCollection<string>? rdsEndpointRan = null;
         return (collector, cancellationToken) => ViewerPgQueryDetailGate.DecideAsync(
             collector, server.DisplayName, hoursBack,
             ViewerServerTab.EngineGapNote(server.DisplayName, server.EngineEdition, server.EngineKind, collector, server.AwsRdsKind),
@@ -108,8 +108,9 @@ public sealed partial class ViewerDataService
             {
                 try
                 {
-                    var (status, errorMessage, observedUtc) = await GetLatestCollectorOutcomeAsync(server.ServerId, collector, cancellationToken);
-                    return ViewerServerTab.CollectorOutcomeNote(server.DisplayName, collector, status, errorMessage, observedUtc);
+                    var (status, errorMessage, observedUtc) = await GetLatestCollectorOutcomeAsync(server.ServerId, collector, (startUtc, endUtc), cancellationToken);
+                    return ViewerServerTab.CollectorOutcomeNote(
+                        server.DisplayName, collector, status, errorMessage, observedUtc, pastRange: WatchedRange.EndsInThePast(endUtc, DateTime.UtcNow));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -121,10 +122,10 @@ public sealed partial class ViewerDataService
             () => ReadPgQueryDetailAnalysisPassRanAsync(server.ServerId, startUtc, endUtc, cancellationToken),
             async () =>
             {
-                /* The collectors of the stock kind that run only on an RDS endpoint and ran in the two days before the window end, read once per gate. */
+                /* The collectors of the stock kind that run only on an RDS endpoint and have a run on record, read once per gate. */
                 try
                 {
-                    rdsEndpointRan ??= await GetPostgresRdsEndpointRunsAsync(server.ServerId, server.EngineKind, endUtc, cancellationToken);
+                    rdsEndpointRan ??= (await GetPostgresRdsEndpointRunsAsync(server.ServerId, server.EngineKind, cancellationToken)).Keys;
                     return RdsEndpointGap(server, collector, rdsEndpointRan);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)

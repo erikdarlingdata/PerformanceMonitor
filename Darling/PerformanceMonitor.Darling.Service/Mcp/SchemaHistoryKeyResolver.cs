@@ -57,14 +57,34 @@ internal static class SchemaHistoryKeyResolver
             && databaseStates.All(s => s.SessionCreateTime is null);
         if (database is not null)
         {
-            var row = databaseStates.FirstOrDefault(s => string.Equals(s.DatabaseName, database, StringComparison.OrdinalIgnoreCase));
+            /* #13608: the exact name on either source wins over a name that matches by letter case alone. */
+            var row = databaseStates.FirstOrDefault(s => string.Equals(s.DatabaseName, database, StringComparison.Ordinal));
+            IReadOnlyList<SchemaAgMembership> memberships = [];
+            if (row is null)
+            {
+                memberships = await SchemaHistoryReader.ReadAgMembershipsAsync(connection, serverId, database, nowUtc, cancellationToken);
+                var exact = memberships.Where(m => string.Equals(m.DatabaseName, database, StringComparison.Ordinal)).ToList();
+                if (exact.Count > 0)
+                {
+                    memberships = exact;
+                }
+                else
+                {
+                    row = databaseStates.FirstOrDefault(s => string.Equals(s.DatabaseName, database, StringComparison.OrdinalIgnoreCase));
+                }
+            }
+
             if (row is not null)
             {
-                var key = KeyOf(serverId, row);
+                if (row.HistoryAgGroupId is not null && memberships.Count == 0)
+                {
+                    memberships = await SchemaHistoryReader.ReadAgMembershipsAsync(connection, serverId, row.DatabaseName, nowUtc, cancellationToken);
+                }
+
+                var key = KeyOf(serverId, row, memberships);
                 return new SchemaHistoryResolution(true, [key], row.DatabaseName, key.AgGroupId is not null) { SessionNotRunning = sessionNotRunning };
             }
 
-            var memberships = await SchemaHistoryReader.ReadAgMembershipsAsync(connection, serverId, database, nowUtc, cancellationToken);
             if (memberships.Count > 0)
             {
                 return new SchemaHistoryResolution(true, [new SchemaHistoryKey(null, memberships[0].GroupId, memberships[0].AgName)], memberships[0].DatabaseName, true)
@@ -77,12 +97,13 @@ internal static class SchemaHistoryKeyResolver
         }
 
         var keys = new List<SchemaHistoryKey> { new(serverId, null, null) };
-        foreach (var key in databaseStates.Select(s => KeyOf(serverId, s)).Where(k => k.AgGroupId is not null))
+        var held = await SchemaHistoryReader.ReadAgMembershipsAsync(connection, serverId, null, nowUtc, cancellationToken);
+        foreach (var key in databaseStates.Select(s => KeyOf(serverId, s, held)).Where(k => k.AgGroupId is not null))
         {
             AddGroup(keys, key.AgGroupId!.Value, key.AgName);
         }
 
-        foreach (var m in await SchemaHistoryReader.ReadAgMembershipsAsync(connection, serverId, null, nowUtc, cancellationToken))
+        foreach (var m in held)
         {
             AddGroup(keys, m.GroupId, m.AgName);
         }
@@ -90,8 +111,11 @@ internal static class SchemaHistoryKeyResolver
         return new SchemaHistoryResolution(true, keys, null, keys.Any(k => k.AgGroupId is not null)) { SessionNotRunning = sessionNotRunning };
     }
 
-    private static SchemaHistoryKey KeyOf(int serverId, SchemaCaptureStateRow row) =>
-        row.HistoryAgGroupId is { } group ? new SchemaHistoryKey(null, group, null) : new SchemaHistoryKey(row.HistoryServerId ?? serverId, null, null);
+    /* #13907: a former primary's row keeps the group's id when the new primary already writes under the database's own id. */
+    private static SchemaHistoryKey KeyOf(int serverId, SchemaCaptureStateRow row, IReadOnlyList<SchemaAgMembership> memberships) =>
+        row.HistoryAgGroupId is { } group
+            ? new SchemaHistoryKey(null, memberships.FirstOrDefault(m => m.ReportedId == group && string.Equals(m.DatabaseName, row.DatabaseName, StringComparison.Ordinal))?.GroupId ?? group, null)
+            : new SchemaHistoryKey(row.HistoryServerId ?? serverId, null, null);
 
     private static void AddGroup(List<SchemaHistoryKey> keys, Guid group, string? agName)
     {

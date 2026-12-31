@@ -313,7 +313,11 @@ SELECT
             {
                 try
                 {
-                    File.Move(staged, destPath, overwrite: true);
+                    lock (ArchiveService.PlacementGate)
+                    {
+                        File.Move(staged, destPath, overwrite: true);
+                    }
+
                     placed = true;
                 }
                 finally

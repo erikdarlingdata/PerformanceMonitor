@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// The line under the Collector Schedules grid for the selected row's Run at cell (#4938). Built from the shared rules in
 /// <see cref="CollectorRunTime"/>, so the editor says what the service does. Pure: the window passes the clock, engine and now in.
 /// A fleet row shows the spread it runs across, because each server's minute is a function of its id. A server whose clock is
-/// not known yet (no <c>server_properties</c> row) is read as UTC, and the line says so.
+/// not known yet is read as UTC, and the line says so.
 /// </summary>
 public static class CollectorScheduleRunAtText
 {
@@ -33,7 +33,7 @@ public static class CollectorScheduleRunAtText
     /// <param name="frequencyMinutes">The row's own interval, as edited.</param>
     /// <param name="serverId">The row's server, or null for the fleet row.</param>
     /// <param name="fleetRunAtMinute">The fleet row's run time, which a "Use default" server row falls through to, or null.</param>
-    /// <param name="clock">The server's clock from its newest <c>server_properties</c> row, or null.</param>
+    /// <param name="clock">The server's clock, or null.</param>
     /// <param name="azureSqlDatabase">An Azure SQL Database, which always reports UTC.</param>
     /// <param name="nowUtc">The current instant, UTC.</param>
     /// <param name="usesDefaultSchedule">A server row on "Use default schedule", so the cell holds the fleet's time and is read as
@@ -123,7 +123,7 @@ public static class CollectorScheduleRunAtText
         }
         else if (clock is null)
         {
-            text.Append(" This server's clock is not known yet, so the time is read as UTC until its first server_properties row arrives.");
+            text.Append(" This server's clock is not known yet, so the time is read as UTC until its clock is collected.");
         }
 
         if (days > 1)

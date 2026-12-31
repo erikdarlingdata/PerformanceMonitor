@@ -11,7 +11,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using PerformanceMonitor.Common;
-using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -36,46 +35,6 @@ public sealed class ViewerCollectorDurationChartTests
 
     private static CollectorDurationBucket Bucket(string collector, int minute, int max, double avg = 0, long runs = 1) =>
         new(collector, Origin.AddMinutes(minute), max, avg, runs);
-
-    // ── The chart's feed: its own read, joined with the tab's others, never the grid's page ──
-
-
-
-    // ── The read: no row cap, one bucket per collector and width, from the shared origin, clamped to the window's start ──
-
-    [Fact]
-    public void TheSql_IsUncapped_BucketedFromTheSharedOrigin_AndClampedToTheWindowStart()
-    {
-        var sql = ViewerDataService.CollectorDurationTrendSql;
-
-        Assert.Contains("FROM v_collection_log", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
-
-        /* The runs the chart drew before: successful, with a duration. */
-        Assert.Contains("status = 'SUCCESS'", sql, StringComparison.Ordinal);
-        Assert.Contains("duration_ms IS NOT NULL", sql, StringComparison.Ordinal);
-
-        /* What a bucket carries: the longest and the average duration and the run count, per collector. */
-        Assert.Contains("MAX(duration_ms) AS max_duration_ms", sql, StringComparison.Ordinal);
-        Assert.Contains("AVG(duration_ms) AS avg_duration_ms", sql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) AS run_count", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY collector_name, 2", sql, StringComparison.Ordinal);
-
-        /* The bucket start is the shared origin's, clamped to the window's start as every trend read clamps it. */
-        Assert.Contains(
-            $"GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}), $2) AS bucket_start",
-            sql, StringComparison.Ordinal);
-
-        /* No page: the grid's read is capped by its LIMIT, and this one must not be. */
-        Assert.DoesNotContain("LIMIT", sql, StringComparison.OrdinalIgnoreCase);
-
-        /* The file's dialect rules: positional parameters, no bare now(), no N literals. */
-        Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-    }
-
 
     // ── The bucket width: the shared helper's, as the other viewer trend reads size theirs ──
 

@@ -30,12 +30,19 @@ public partial class InvestigationNotesWindow : Window
     private const string RestoreTable = "investigation_notes";
 
     private readonly IInvestigationNoteStore _store;
+    private readonly Func<SharedServerNames> _sharedNames;
     private readonly ObservableCollection<PendingNoteRow> _rows = new();
 
-    internal InvestigationNotesWindow(IInvestigationNoteStore store)
+    internal InvestigationNotesWindow(IInvestigationNoteStore store, Func<SharedServerNames> sharedNames)
     {
         InitializeComponent();
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _notesLoad++;
+        };
         _store = store ?? throw new ArgumentNullException(nameof(store));
+        _sharedNames = sharedNames ?? throw new ArgumentNullException(nameof(sharedNames));
         NotesGrid.ItemsSource = _rows;
         Loaded += async (_, _) => await LoadNotesAsync();
     }
@@ -50,15 +57,32 @@ public partial class InvestigationNotesWindow : Window
     internal static Task<PendingNotesPage> ReadPageOffDispatcherAsync(IInvestigationNoteStore store) =>
         Task.Run(() => PendingNotesPage.ReadAsync(store));
 
+    private int _notesLoad;
+    private bool _closed;
+
     private async Task LoadNotesAsync()
     {
+        /* #13606: a closed window has nowhere to show an answer or a failure. */
+        if (_closed)
+        {
+            return;
+        }
+
+        var load = ++_notesLoad;
         try
         {
             var page = await ReadPageOffDispatcherAsync(_store);
+            /* #13606: a reload that began later owns the list. */
+            if (load != _notesLoad)
+            {
+                return;
+            }
+
+            var names = _sharedNames();
             _rows.Clear();
             foreach (var note in page.Notes)
             {
-                _rows.Add(new PendingNoteRow(note));
+                _rows.Add(new PendingNoteRow(note, names));
             }
 
             CutNotice.Text = page.CutNotice ?? "";
@@ -68,7 +92,10 @@ public partial class InvestigationNotesWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError("Could not read the pending notes", ex);
+            if (load == _notesLoad)
+            {
+                ShowError("Could not read the pending notes", ex);
+            }
         }
     }
 
@@ -142,12 +169,12 @@ internal sealed class PendingNotesPage
 /// <summary>One line of the Agent Notes list: the pending note and the display text built from it.</summary>
 internal sealed class PendingNoteRow
 {
-    public PendingNoteRow(PendingInvestigationNote note)
+    public PendingNoteRow(PendingInvestigationNote note, SharedServerNames names)
     {
         NoteId = note.NoteId;
         NoteText = note.NoteText;
         Author = note.Author;
-        ServerDisplay = note.ServerName
+        ServerDisplay = (note.ServerName is { } name ? names.LabelOf(note.ServerId, name) : null)
             ?? (note.ServerId is int id ? "server " + id.ToString(CultureInfo.InvariantCulture) : "Fleet");
         MetricDisplay = note.MetricName ?? "";
         FamilyDisplay = note.Family ?? "";

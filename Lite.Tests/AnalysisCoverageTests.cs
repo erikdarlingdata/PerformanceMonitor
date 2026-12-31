@@ -461,6 +461,29 @@ public sealed class AnalysisCoverageTests : IClassFixture<SharedDuckDbFixture>, 
         Assert.Equal(0, reversed.Fraction);
     }
 
+    /// <summary>
+    /// #13771: the allowed tail follows the time between samples. Six samples a minute apart in a four-hour window allow 15 minutes, not the
+    /// 80 that dividing the whole window by six would give.
+    /// </summary>
+    [Theory]
+    [InlineData(6, 6, 60, false)]
+    [InlineData(6, 6, 15, true)]
+    [InlineData(15, 210, 30, true)]
+    [InlineData(14, 195, 45, false)]
+    public void WindowCoverage_ReachesEnd_AllowsTwoOfTheIntervalsItObserved(int samples, int observedMinutes, int tailMinutes, bool reaches)
+    {
+        var end = new DateTime(2026, 9, 1, 12, 0, 0, DateTimeKind.Utc);
+        var coverage = new WindowCoverage
+        {
+            NominalMs = TimeSpan.FromHours(4).TotalMilliseconds,
+            ObservedMs = TimeSpan.FromMinutes(observedMinutes).TotalMilliseconds,
+            SampleCount = samples,
+            LastSampleTime = end.AddMinutes(-tailMinutes),
+        };
+
+        Assert.Equal(reaches, coverage.ReachesEnd(end));
+    }
+
     [Fact]
     public void WindowCoverage_GapFact_CarriesTheNumbers_AndDescribeSaysThem()
     {

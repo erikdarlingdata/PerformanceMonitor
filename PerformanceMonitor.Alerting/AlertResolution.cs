@@ -18,9 +18,18 @@ namespace PerformanceMonitor.Alerting;
 /// <param name="MetricName">The alert metric that recovered (e.g. "High CPU"), for host filtering.</param>
 /// <param name="Title">Lite's toast title, verbatim (e.g. "CPU Resolved", "Blocking Cleared").</param>
 /// <param name="Message">Lite's toast message, verbatim (e.g. "SERVER: Total CPU back to 12%").</param>
+/// <param name="Subject">The one subject (a pool, a member, a database) that recovered, or null when the whole metric did.
+/// It equals the <see cref="AlertOutcome.Subject"/> of that subject's fires (#13440).</param>
+/// <param name="NotRechecked">The alert ended at its time limit and no run looked again (#13826).</param>
 public sealed record AlertResolution(
     string ServerKey,
     string ServerName,
     string MetricName,
     string Title,
-    string Message);
+    string Message,
+    string? Subject = null,
+    bool NotRechecked = false)
+{
+    /// <summary>What a channel or a toast shows. <see cref="Title"/> stays the name that the history row is matched by.</summary>
+    public string Headline => NotRechecked ? $"{MetricName} Ended, Not Re-checked" : Title;
+}

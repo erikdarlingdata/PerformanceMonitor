@@ -29,6 +29,11 @@ public sealed class AzureResourceIdTests
     private const string Host = "orders-db.postgres.database.azure.com";
     private const string Id = "/subscriptions/" + Sub + "/resourceGroups/rg-data/providers/Microsoft.DBforPostgreSQL/flexibleServers/orders-db";
 
+    private const string HorizonHost = "orders-hz.ab12.cd34.eastus.horizondb.azure.com";
+    private const string SqlId = "/subscriptions/" + Sub + "/resourceGroups/rg-data/providers/Microsoft.Sql/servers/orders-sql";
+    private const string InstanceId = "/subscriptions/" + Sub + "/resourceGroups/rg-data/providers/Microsoft.Sql/managedInstances/orders-mi";
+    private const string HorizonId = "/subscriptions/" + Sub + "/resourceGroups/rg-data/providers/Microsoft.HorizonDb/clusters/orders-hz";
+
     private static readonly DateTime Stamp = new(2026, 10, 5, 12, 0, 0, 123, DateTimeKind.Unspecified);
 
     private static Edit.ServerEditRow PgRow(string? azure = null, string host = Host) => new(
@@ -46,12 +51,28 @@ public sealed class AzureResourceIdTests
     [Theory]
     [InlineData(Id, true, Host, null)]
     [InlineData("/SUBSCRIPTIONS/" + Sub + "/RESOURCEGROUPS/rg-data/PROVIDERS/MICROSOFT.DBFORPOSTGRESQL/FLEXIBLESERVERS/ORDERS-DB", true, Host, null)]
-    [InlineData("/subscriptions/" + Sub + "/resourceGroups/rg-data/providers/Microsoft.Sql/servers/orders-db", true, Host, AzureResourceSettings.InvalidResourceIdMessage)]
+    [InlineData("/subscriptions/" + Sub + "/resourceGroups/rg-data/providers/Microsoft.Sql/servers/orders-db", true, Host, AzureResourceSettings.NeedsSqlServerMessage)]
+    [InlineData(SqlId, false, "orders-sql.database.windows.net", null)]
+    [InlineData(SqlId, false, "tcp:orders-sql.database.windows.net,1433", null)]
+    [InlineData(SqlId, false, "orders-sql.ab12cd.database.windows.net", AzureResourceSettings.HostNotAzureMessage)]
+    [InlineData(SqlId, false, "sql01.example.test", AzureResourceSettings.HostNotAzureMessage)]
+    [InlineData(SqlId, false, "other-sql.database.windows.net", AzureResourceSettings.NameMustMatchHostMessage)]
+    [InlineData(SqlId + "/databases/orders", false, "orders-sql.database.windows.net", AzureResourceSettings.InvalidResourceIdMessage)]
+    [InlineData(InstanceId, false, "orders-mi.ab12cd.database.windows.net", null)]
+    [InlineData(InstanceId, false, "orders-mi.public.ab12cd.database.windows.net,3342", null)]
+    [InlineData(InstanceId, false, "orders-mi.database.windows.net", AzureResourceSettings.HostNotAzureMessage)]
+    [InlineData(InstanceId, false, "orders-mi.privatelink.database.windows.net", AzureResourceSettings.HostNotAzureMessage)]
     [InlineData("/subscriptions/" + Sub + "/resourceGroups/rg-data/providers/Microsoft.DBforPostgreSQL/flexibleServers/other-db", true, Host, AzureResourceSettings.NameMustMatchHostMessage)]
     [InlineData(Id, true, "orders-db.example.test", AzureResourceSettings.HostNotAzureMessage)]
     [InlineData(Id, true, "orders-db.privatelink.postgres.database.azure.com", AzureResourceSettings.HostNotAzureMessage)]
     [InlineData(Id, false, Host, AzureResourceSettings.NeedsPostgresMessage)]
     [InlineData("not an id", true, Host, AzureResourceSettings.InvalidResourceIdMessage)]
+    [InlineData(HorizonId, true, HorizonHost, null)]
+    [InlineData(HorizonId, true, Host, AzureResourceSettings.HostNotAzureMessage)]
+    [InlineData(Id, true, HorizonHost, AzureResourceSettings.HostNotAzureMessage)]
+    [InlineData(HorizonId, true, "orders-hz.horizondb.azure.com", AzureResourceSettings.HostNotAzureMessage)]
+    [InlineData(HorizonId, true, "other-hz.ab12.cd34.eastus.horizondb.azure.com", AzureResourceSettings.NameMustMatchHostMessage)]
+    [InlineData(HorizonId + "/pools/defaultpool", true, HorizonHost, AzureResourceSettings.InvalidResourceIdMessage)]
     public void TheSettingsTable_AcceptsAndRefuses(string id, bool postgres, string host, string? expected)
     {
         Assert.Equal(expected, AzureResourceSettings.Validate(id, postgres, host));
@@ -102,10 +123,24 @@ public sealed class AzureResourceIdTests
         var (plan, error) = Plan(PgRow(), json, AzureSubscriptionAllowlist.From([Sub]));
         Assert.Null(error);
         Assert.Contains("azure_resource_id", plan!.ChangedFields);
+        Assert.True(plan.Reconnects);
         Assert.False(plan.NeedsProbe);
         Assert.Equal(Id, plan.Sets.Single(s => s.Column == "azure_resource_id").Value);
         Assert.DoesNotContain("azure_resource_id", Edit.BuildEditFunctionParameters(51, Stamp, plan.Sets)
             .Select(p => p.Value).OfType<string[]>().SelectMany(a => a));
+    }
+
+    [Theory]
+    [InlineData(SqlId, "orders-sql.database.windows.net")]
+    [InlineData(InstanceId, "orders-mi.ab12cd.database.windows.net")]
+    public void Edit_ASqlServerEntry_TakesTheIdOfItsAzureSqlService(string id, string host)
+    {
+        var row = PgRow(host: host) with { Engine = "sqlserver", Port = 0 };
+
+        var (plan, error) = Plan(row, JsonSerializer.Serialize(new { azure_resource_id = id }), AzureSubscriptionAllowlist.From([Sub]));
+
+        Assert.Null(error);
+        Assert.Contains("azure_resource_id", plan!.ChangedFields);
     }
 
     [Fact]
@@ -122,6 +157,7 @@ public sealed class AzureResourceIdTests
         var (kept, keptError) = Plan(PgRow(Id), "{\"monthly_cost_usd\":11}", AzureSubscriptionAllowlist.Empty);
         Assert.Null(keptError);
         Assert.DoesNotContain("azure_resource_id", kept!.ChangedFields);
+        Assert.False(kept.Reconnects);
 
         var (stranded, strandedError) = Plan(PgRow(Id), "{\"host\":\"elsewhere.postgres.database.azure.com\"}", AzureSubscriptionAllowlist.From([Sub]));
         Assert.Null(stranded);

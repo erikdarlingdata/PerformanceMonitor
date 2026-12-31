@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 
 namespace PerformanceMonitor.Alerting;
 
@@ -24,7 +25,7 @@ namespace PerformanceMonitor.Alerting;
 /// </summary>
 /// <param name="SnapshotTime">The latest snapshot's collection time (naive UTC, as stored).</param>
 /// <param name="TotalWaitMs">Sum of <c>wait_time_ms</c> over that snapshot's rows.</param>
-/// <param name="BlockedSessionCount">Distinct blocked SPIDs in that snapshot, the alert text's "across N blocked sessions".</param>
+/// <param name="BlockedSessionCount">Distinct blocked sessions in that snapshot (per database on Azure SQL Database), the alert text's "across N blocked sessions".</param>
 /// <param name="SnapshotIsFresh">False when the snapshot is older than <see cref="MaxSnapshotAge"/>.</param>
 /// <param name="CadenceMinutes">The effective <c>dmv_blocking_snapshot</c> cadence behind the freshness verdict, or null (#3653).</param>
 public sealed record CurrentBlockingWaitResult(
@@ -34,6 +35,12 @@ public sealed record CurrentBlockingWaitResult(
     bool SnapshotIsFresh,
     int? CadenceMinutes = null)
 {
+    /// <summary>
+    /// The databases with a blocked session in that snapshot on Azure SQL Database, where one run can miss some of them (#13667). Empty on
+    /// every other engine: there one run reads the whole server.
+    /// </summary>
+    public IReadOnlyList<string> BlockedDatabases { get; init; } = [];
+
     /// <summary>
     /// How old the newest blocking snapshot may be and still count as CURRENT: the
     /// <see cref="AnomalousJobsResult.MaxSnapshotAge"/> rule, so the two freshness bounds cannot drift apart.

@@ -121,9 +121,9 @@ public sealed class ArchiveReadWarmTests : IDisposable
     private static CollectionBackgroundService.HousekeepingStep StepOf(CollectionBackgroundService service, string name) =>
         service.BuildHousekeepingLoops().Single(l => l.Name == "maintenance").Steps.Single(s => s.Name == name);
 
-    /// <summary>Whether the span of <see cref="Table"/>'s <see cref="SpanColumn"/> is cached for the current archive view generation, which only a read of it makes so.</summary>
+    /// <summary>Whether the span of <see cref="Table"/>'s <see cref="SpanColumn"/> is cached for the table's current rows number, which only a read of it makes so.</summary>
     private bool SpanIsRead() =>
-        _duckDb.ArchiveSpans.IsCurrent(DuckDbInitializer.SpanKey(Table, SpanColumn), _duckDb.ArchiveViewGeneration);
+        _duckDb.ArchiveSpans.IsCurrent(DuckDbInitializer.SpanKey(Table, SpanColumn), _duckDb.ArchiveRowsGeneration(Table));
 
     private async Task ExecAsync(string sql)
     {

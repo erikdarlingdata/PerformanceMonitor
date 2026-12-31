@@ -37,7 +37,7 @@ public sealed class McpInvestigationTools
         "within the route's hourly and daily limits; alerts of one server and family join one request while they keep firing (each within 30 minutes of the request's latest alert, up to 4 hours after its first). " +
         "States: open (claimable), claimed (a live lease), reported, closed, expired (past its expiry, or out of its " +
         "three claims). Filters are optional: state, server_name (exact, then partial), family (blocking, query_performance, " +
-        "resources, availability, jobs, self_monitor, other), limit (1-100, default 20). requests_returned is how many rows " +
+        "resources, availability, jobs, self_monitor, security, other), limit (1-100, default 20). requests_returned is how many rows " +
         "you got; truncated says more requests matched than limit (raise limit or narrow the filters).")]
     public static async Task<string> ListInvestigationRequests(
         ServerManager serverManager,
@@ -492,7 +492,7 @@ public sealed class McpInvestigationTools
         "agent's claim, not a finding. The journal lists what happened to each request, newest first (opened, joined, " +
         "claimed, refused with its reason, lease_expired, reported, expired, claims_exhausted), at most 200 rows. " +
         "THE WINDOW IS BOUNDED AT 100 REQUESTS, newest first: requests_returned is how many you got, truncated says the " +
-        "window held more (the reports and journal are those of the returned requests only; narrow hours_back or pass " +
+        "window held more (the reports and journal are those of the returned requests only; pass " +
         "server_name or request_id), and journal_truncated says their journal held more than 200 rows. " +
         "THE REPLY IS ALSO BOUNDED BY THE RESPONSE BYTE BUDGET: it keeps the newest requests that fit, each whole with its journal rows, report and feedback, " +
         "and sets truncated, budget_truncated and a budget_note that says how many requests were left out and the narrower call that gets them. " +

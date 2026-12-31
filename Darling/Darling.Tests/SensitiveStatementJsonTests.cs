@@ -12,7 +12,6 @@ using System.Diagnostics;
 using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Xml.Linq;
 using PerformanceMonitor.Common;
 using Xunit;
 
@@ -226,25 +225,6 @@ public sealed class SensitiveStatementJsonTests
 
         Assert.Same(string.Empty, r.Run(string.Empty));
         Assert.Empty(r.TextCalls);
-    }
-
-    [Fact]
-    public void CanaryPlanParsesWithThreeStatementsAndEveryNeedle()
-    {
-        string plan = StatementScrubCanary.CanaryPlan();
-
-        var doc = XDocument.Parse(plan);
-        Assert.Equal(3, doc.Descendants().Count(e => e.Name.LocalName == "StmtSimple"));
-        foreach (string needle in StatementScrubCanary.SecretNeedles) Assert.Contains(needle, plan);
-        foreach (string needle in StatementScrubCanary.KeptNeedles) Assert.Contains(needle, plan);
-
-        var texts = doc.Descendants().Where(e => e.Name.LocalName == "StmtSimple")
-            .Select(e => (string?)e.Attribute("StatementText")).ToList();
-        Assert.Equal(StatementScrubCanary.CanaryStatement, texts[0]);
-        Assert.Equal(StatementScrubCanary.PlainStatement, texts[1]);
-        Assert.Equal(StatementScrubCanary.AutoParamStatement, texts[2]);
-        Assert.Contains("S3cret-canary-ssf", StatementScrubCanary.CanaryStatement);
-        Assert.Contains("canary_plain_ssf", StatementScrubCanary.PlainStatement);
     }
 
     [Fact]

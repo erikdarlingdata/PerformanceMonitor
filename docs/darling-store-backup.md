@@ -270,15 +270,15 @@ On a store without TimescaleDB, the view `timescaledb_information.hypertables` d
 
 ### How long the store keeps each collector
 
-A purge runs on the first sweep after the service starts, and then once a day. With TimescaleDB, the purge drops whole chunks. Without it, the purge uses `DELETE`. These are the defaults.
+A purge runs once a day. When the service starts, it runs a purge at once only if none finished in the last 24 hours. With TimescaleDB, the purge drops whole chunks. Without it, the purge uses `DELETE`. These are the defaults.
 
 | Days kept | Collectors |
 |---|---|
-| 7 | `query_snapshots`, `waiting_tasks`, `running_jobs`, `agent_status` |
+| 7 | `query_snapshots`, `agent_activity`, `waiting_tasks`, `running_jobs`, `agent_status` |
 | 3 | `object_dependencies` |
 | 14 | `pg_plan_capture` |
 | 30 | Every other collector, 57 in all. Examples are `wait_stats`, `query_stats`, `query_store`, `cpu_utilization`, `deadlocks`, `pg_wait_stats` and `pg_log_events` |
-| 90 | `database_size_stats`, `index_object_stats`, `database_protection`, `identity_capacity`, `pvs_stats`, `ssrs_execution_log`, `pg_wraparound_stats`, `pg_deadlocks`, `pg_replication_slots`, `pg_autovacuum_stats`, `pg_index_usage_stats`, `pg_table_bloat_stats`, `pg_index_bloat` |
+| 90 | `database_size_stats`, `fixed_drive_stats`, `agent_permission_snapshots`, `index_object_stats`, `database_protection`, `identity_capacity`, `pvs_stats`, `ssrs_execution_log`, `pg_wraparound_stats`, `pg_deadlocks`, `pg_replication_slots`, `pg_autovacuum_stats`, `pg_index_usage_stats`, `pg_table_bloat_stats`, `pg_index_bloat` |
 | 365 | `job_history`, `pg_server_config`, `pg_plan_capture_readiness`, `pg_extension_availability`, `pg_column_stats`, `pg_database_size_stats` |
 | 396 | `server_properties` |
 
@@ -291,7 +291,7 @@ Some data follows its own horizon, not a collector's.
 | `analysis_findings`, finished rows of `config.config_command`, and closed versions in `collect.schema_objects` (a current version stays while a pass still sees its database) | 30 |
 | `collection_log` | 60 |
 | Hourly history rollups, and `config_alert_log` | 90 |
-| `collect.plan_force_actions` | 365 |
+| `collect.plan_force_actions` and `collect.agent_permission_changes` | 365 |
 | Daily history rollups | No limit |
 
 The [store sizing guide](darling-store-sizing.md#the-retention-horizons-behind-these-numbers) lists the rollup tiers and the Query Store tables in more detail.

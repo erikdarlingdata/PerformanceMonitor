@@ -69,6 +69,8 @@ public sealed class DarlingCollectionLogReadTests
         try
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-30)));
 
             /* ── 1. registered, never collected: a FAULT, and it has to say so ── */
             var never = await DarlingMcpDataTools.GetCollectionLog(dataSource, ServerName, 24, 200);
@@ -881,9 +883,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     public async Task AnEmptyWindow_PastCoverage_CarriesHints_AndTheProbeIgnoresTheFilters_AgainstDevPostgres() =>
         await RunWindowAsync("empty", async (c, ds, end) =>
         {
-            await SeedWindowAsync(c, "empty", end.AddDays(-2), end.AddDays(-2), 30, end);
+            await SeedWindowAsync(c, "empty", end.AddDays(-10), end.AddDays(-2), 30, end);
 
-            /* A quiet hour before the server was registered: the server has collected, but not in this window. */
+            /* An hour after the server was registered and before its first run: the server has collected, but not in this window. */
             var past = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "empty", 1, end.AddDays(-5)));
             Assert.Equal("unavailable", past.GetProperty("status").GetString());
             var hints = past.GetProperty("hints");
@@ -932,7 +934,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     public async Task AFailedProbe_CostsTheNotice_NeverTheRows_AgainstDevPostgres() =>
         await RunWindowAsync("probefail", async (c, ds, end) =>
         {
-            await SeedWindowAsync(c, "probefail", end.AddDays(-2), end.AddDays(-2), 30, end);
+            await SeedWindowAsync(c, "probefail", end.AddDays(-10), end.AddDays(-2), 30, end);
             DarlingMcpWindowNotice.TestOnlyProbe = () => throw new TimeoutException("the probe's deadline passed");
 
             var root = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "probefail", 168, end, limit: 5));

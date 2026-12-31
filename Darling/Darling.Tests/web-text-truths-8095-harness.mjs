@@ -6,6 +6,8 @@
      rds-line              plain-text.js on an engine-gate answer whose engine is Amazon RDS for SQL Server, beside the Azure and generic ones
      fleet-attention       the Fleet page's "Needs attention only" control, notice and overflow line on a fleet whose Healthy servers carry an advisory tile
      job-history-fleet     job-history.js's sentence for a not_collected answer under All servers, and for one server
+     fleet-shared-names    the Fleet page with servers that share a display name: card titles, the problem list, its overflow count and what a click opens
+     front-door-shared-names  the same fleet in a store section, from a store whose problem list has no server_name
      front-door-fleet      one store section of the front door's Fleet Overview: its problem list, overflow line and updated stamp
    Only the DOM and fetch are stand-ins (the same fake DOM as web-front-door-harness.mjs). */
 import fs from "node:fs";
@@ -73,8 +75,8 @@ globalThis.fetch = async (url, init = {}) => handler(String(url), init);
 /* The engine-gate sentences the service writes (CollectorEngineCapability.NotCollectedMessage), one per engine. */
 const EPILOGUE = " This is a permanent engine capability gap, not a collection outage: checking collection health, enabling a collector or starting a capture cannot change it.";
 const RDS_RUNNING_JOBS =
-  "srv-rds runs on Amazon RDS for SQL Server (an AWS RDS instance). The running_jobs collector does not run on Amazon RDS, " +
-  "so this server does not collect the SQL Agent running-job snapshot, and never will." + EPILOGUE;
+  "srv-rds runs on Amazon RDS for SQL Server (an AWS RDS instance), and the running_jobs collector does not run on Amazon RDS. " +
+  "So this server does not collect the SQL Agent running-job snapshot, and never will." + EPILOGUE;
 const AZURE_JOB_HISTORY =
   "srv-az runs on Azure SQL Database (EngineEdition 5), which does not have the SQL Agent job history that this server can read, " +
   "so this server does not collect the SQL Agent job history, and never will." + EPILOGUE + " (The collector for it is job_history.)";
@@ -82,8 +84,8 @@ const MI_SYSTEM_HEALTH =
   "srv-mi runs on Azure SQL Managed Instance (EngineEdition 8), which does not have the system_health ring buffer that this server can read, " +
   "so this server does not collect the system_health ring buffer, and never will." + EPILOGUE + " (The collector for it is system_health.)";
 const PG_JOB_HISTORY =
-  "pg-a runs PostgreSQL. get_job_history reads SQL Server signals (CPU, memory, blocking, deadlocks, waits) that this engine does not collect, " +
-  "so it has no figures for this server and never will: any zero or Healthy band would be a guess." + EPILOGUE;
+  "pg-a runs PostgreSQL, and this read covers only SQL Server signals. This engine does not collect them (CPU, memory, blocking, deadlocks, waits), " +
+  "so get_job_history has no figures for this server and never will: any zero or Healthy band would be a guess." + EPILOGUE;
 
 /* A fleet of four: one Critical server, two Healthy servers that carry an advisory tile, one plain Healthy server. The service's problem
    list holds the Critical one and counts the two advisory servers past it, the way BuildRollup does. */
@@ -103,6 +105,26 @@ const fleet = {
   additional_problem_count: 2,
 };
 
+/* Two pairs of servers that share a display name, and one server with a name of its own. host-b and host-e are Healthy with an advisory. */
+const sharedNames = {
+  ...fleet,
+  total_servers: 5,
+  cards: [
+    card(1, "prod", { server_name: "host-a", band: "Critical", band_label: "Critical" }),
+    card(2, "prod", { server_name: "host-b", has_advisory_tile: true }),
+    card(3, "solo", { server_name: "host-c" }),
+    card(4, "twin", { server_name: "host-d" }),
+    card(5, "twin", { server_name: "host-e", has_advisory_tile: true }),
+  ],
+  worst_servers: [{ server_id: 1, server_name: "host-a", display_name: "prod", band: "Critical", band_label: "Critical", reason: "CPU 95%", advisory_tiles: [] }],
+  additional_problem_count: 2,
+};
+const titlesOf = (node) => all(node, (n) => n.className === "title").map((n) => ({ text: n.textContent, tip: n.attrs.title }));
+const problemRows = (node) => all(node, (n) => n.className === "bandlist")[0].children;
+const nameOf = (row) => all(row, (n) => n.className === "primary")[0].textContent;
+const cardTitled = (node, title) => all(node, (n) => String(n.className).startsWith("server-card") && titlesOf(n).some((t) => t.text === title))[0];
+const opens = (node) => { location.hash = "#/fleet"; fire(node, "click"); return location.hash; };
+
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "web-text-truths-8095-"));
 try {
   fs.cpSync(jsDir, scratch, { recursive: true });
@@ -110,7 +132,9 @@ try {
   fs.writeFileSync(
     path.join(scratch, "charts.js"),
     'import { el } from "./util.js";\nexport const SERIES_COLORS = [];\nexport function normalizeColor(c) { return c; }\nexport function renderLineChart() { return el("div", {}); }\n' +
-      'export function zoomableLineChart() { return el("div", {}); }\nexport function chartZoomScope() { return ""; }\n'
+      'export function zoomableLineChart() { return el("div", {}); }\nexport function chartZoomScope() { return ""; }\n' +
+      'export const CATEGORICAL_COLORS = [];\nexport function zoomChip() { return el("div", {}); }\nexport function getChartHidden() { return []; }\nexport function setChartHidden() {}\n' +
+      'export function nextHiddenKeys() { return []; }\nexport function renderBarChart() { return el("div", {}); }\nexport function renderPieChart() { return el("div", {}); }\nexport function renderScatterChart() { return el("div", {}); }\n'
   );
   const load = (rel) => import(pathToFileURL(path.join(scratch, rel)).href);
 
@@ -134,6 +158,53 @@ try {
       const notice = all(main, (n) => String(n.className).startsWith("attention-note")).map((n) => n.children[0].textContent);
       const shown = all(main, (n) => String(n.className).startsWith("server-card")).length;
       return { title: control ? control.attrs.title : null, more: moreBefore, notice, shown };
+    },
+    "fleet-shared-names": async () => {
+      handler = (url) => (url === "/api/session" ? reply(200, { can_edit: false }) : url === "/api/fleet" ? reply(200, sharedNames) : reply(200, {}));
+      const page = await load("pages/fleet.js");
+      const main = new FakeNode("main");
+      await page.renderFleet(main);
+      await settle();
+      const titles = titlesOf(main);
+      const more = all(main, (n) => n.className === "attention-link" && n.textContent.startsWith("+"))[0].textContent;
+      const row = problemRows(main)[0];
+      const rowName = nameOf(row);
+      const rowOpens = opens(row);
+      const second = cardTitled(main, "prod (host-b)");
+      const cardOpens = second ? opens(second) : null;
+      location.hash = "#/fleet";
+      const toggle = all(main, (n) => String(n.className).split(" ").includes("attention-toggle"))[0];
+      toggle.checked = true;
+      fire(toggle, "change");
+      await settle();
+      const filteredTitles = titlesOf(main).map((t) => t.text);
+      const serverPage = await load("pages/server.js");
+      const detail = new FakeNode("main");
+      location.hash = "#/server/host-a";
+      serverPage.renderServer(detail, "host-a");
+      await settle();
+      const reasons = all(detail, (n) => String(n.className).startsWith("server-reason")).map((n) => n.textContent);
+      return { titles, more, rowName, rowOpens, cardOpens, filteredTitles, reasons };
+    },
+    "front-door-shared-names": async () => {
+      const util = await load("util.js");
+      const picker = await load("store-picker.js");
+      util.setFrontDoor(true);
+      util.setStore("use1");
+      const older = { ...sharedNames, worst_servers: sharedNames.worst_servers.map(({ server_name, ...row }) => row) };
+      handler = (url) => {
+        if (url === "/api/front-door") return reply(200, { front_door: true, stores: [{ name: "use1", health: "ok", server_count: 5, last_ok_utc: null }] });
+        if (url === "/api/session") return reply(200, { can_edit: false, front_door: true });
+        if (url === "/api/fleet") return reply(200, older);
+        return reply(200, {});
+      };
+      await picker.refreshStores();
+      const page = await load("pages/fleet.js");
+      const main = new FakeNode("main");
+      await page.renderFleet(main);
+      await settle();
+      const row = problemRows(main)[0];
+      return { titles: titlesOf(main), rowName: nameOf(row), rowOpens: opens(row) };
     },
     "job-history-fleet": async () => {
       const jh = await load("pages/job-history.js");

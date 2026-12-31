@@ -51,7 +51,7 @@ public partial class PerfCastTab : UserControl
 
     private Func<ViewerPerfCastQuery, CancellationToken, Task<ViewerPerfCastRead>>? _read;
     private readonly ScopedLoadGenerations _loads = new();
-    private CancellationTokenSource? _inFlight;
+    private BackgroundCancelSource? _inFlight;
     private bool _binding;
     private LevelShiftChoice _levelShift = LevelShiftChoice.Unresolved;
 
@@ -351,7 +351,7 @@ public partial class PerfCastTab : UserControl
             return;
         }
 
-        var cts = new CancellationTokenSource();
+        var cts = new BackgroundCancelSource();
         _inFlight = cts;
         /* #11075: the load's clock goes with the query, so each store read is booked by name, and a load that reaches the slow-load
            threshold writes one SlowLoad line naming the server and the slow read. A refresh's load runs on the refresh's clock, so its
@@ -545,8 +545,17 @@ public partial class PerfCastTab : UserControl
         MultiplierAppliedLine.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    /// <summary>#12805: a heading shows only over rows. With no projection the state line above says why.</summary>
+    private void ShowSectionsWithRows()
+    {
+        static Visibility For(ItemsControl list) => list.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AssumptionsPanel.Visibility = For(AssumptionsList);
+        LimitsHeading.Visibility = LimitsDataGrid.Visibility = For(LimitsDataGrid);
+        PlanRiskHeading.Visibility = PlanRiskDataGrid.Visibility = For(PlanRiskDataGrid);
+    }
+
     /// <summary>#10977: the plan risk area: one row per listed query (<see cref="PlanRiskRows"/>), the count left off the list
-    /// (<see cref="PlanRiskLeftOffText"/>) and the section's sentence when its state is not plan_risk (<see cref="PlanRiskNote"/>).</summary>
+    /// (<see cref="PlanRiskLeftOffText"/>) and the section's sentence when its state is not plan_risk or its spills are limited (<see cref="PlanRiskNote"/>).</summary>
     private void ShowPlanRisk(ViewerPerfCastPlanRisk? planRisk)
     {
         PlanRiskDataGrid.ItemsSource = PlanRiskRows(planRisk?.Result);
@@ -556,6 +565,7 @@ public partial class PerfCastTab : UserControl
         var note = PlanRiskNote(planRisk);
         PlanRiskNoteLine.Text = note ?? "";
         PlanRiskNoteLine.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
+        ShowSectionsWithRows();
     }
 
     /// <summary>One plan risk row per listed query, in the engine's order. The multiplier is the data multiplier the grant crosses the line
@@ -640,15 +650,19 @@ public partial class PerfCastTab : UserControl
     /// <summary>The plan risk section's sentence when its state is not plan_risk (nothing flagged, spills not read, unavailable, not collected or failed)
     /// or its spills were not read (#11039, the sentence then says so), null when it lists its risks with its spills read or there is no
     /// read. The state is given in words (<see cref="PlanRiskWords"/>), and a section that lists its risks gives none, as the heading
-    /// above already says plan risk.</summary>
+    /// above already says plan risk. Spills known for part of the lookback only (#13875) add the time they start.</summary>
     internal static string? PlanRiskNote(ViewerPerfCastPlanRisk? planRisk)
     {
         if (planRisk is null) return null;
 
         bool lists = string.Equals(planRisk.State, PlanRiskEngine.StatePlanRisk, StringComparison.Ordinal);
-        if (lists && planRisk.Result is not { SpillsRead: false }) return null;
-
-        return lists ? "Plan risk: " + planRisk.Sentence : "Plan risk (" + PlanRiskWords(planRisk.State) + "): " + planRisk.Sentence;
+        string? section = !lists ? "Plan risk (" + PlanRiskWords(planRisk.State) + "): " + planRisk.Sentence
+            : planRisk.Result is { SpillsRead: false } ? "Plan risk: " + planRisk.Sentence
+            : null;
+        string? reach = planRisk.Result?.SpillsKnownFromUtc is { } from
+            ? string.Create(CultureInfo.InvariantCulture, $"Spills are known from {from:yyyy-MM-dd HH:mm} UTC only, not for the whole lookback.")
+            : null;
+        return section is null ? reach : reach is null ? section : section + " " + reach;
     }
 
     /// <summary>The sentence the state line shows: the quiet sentence on a quiet answer that has one, else the headroom sentence. A tripped
@@ -895,7 +909,7 @@ public partial class PerfCastTab : UserControl
         if (projection is null)
         {
             ProjectionChart.Visibility = Visibility.Collapsed;
-            NoChartMessage.Text = message ?? "";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(NoChartMessage, message ?? "");
             NoChartMessage.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
             ProjectionChart.Refresh();
             return;

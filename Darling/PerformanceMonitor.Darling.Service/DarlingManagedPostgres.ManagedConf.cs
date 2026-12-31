@@ -113,12 +113,22 @@ public sealed partial class DarlingManagedPostgres
     /// body, replaces <c>darling-managed.conf</c> (<see cref="ManagedConfFile.ShouldReplaceManagedConf"/>, #4215). A header-only difference
     /// (<c>data-volume-free-gib</c> crossing a rounding boundary) never rewrites. Always ensures the <c>include</c> line is present in
     /// <c>postgresql.conf</c>. Never throws: an I/O failure is reported in the result and the file in force stays in force.
+    /// <paramref name="binDirectory"/> is the runtime about to start, which decides whether <c>pg_prewarm</c> is in the list (#13984).
     /// </summary>
     [SupportedOSPlatform("windows")]
-    internal ManagedConfWriteResult WriteManagedConfFile(string dataDirectory, int postgresMajor)
+    internal ManagedConfWriteResult WriteManagedConfFile(string dataDirectory, int postgresMajor, string? binDirectory = null)
     {
         var managedPath = Path.Combine(dataDirectory, ManagedConfFile.FileName);
         var inputs = GatherManagedConfRenderInputs(dataDirectory, postgresMajor);
+
+        /* #13984: checked on every start, because the runtime under the same path can change between two starts. */
+        string? missingPrewarmPath = null;
+        if (binDirectory is not null)
+        {
+            var prewarmPath = PrewarmLibraryPath(binDirectory);
+            inputs = inputs with { PrewarmLibraryPresent = File.Exists(prewarmPath) };
+            missingPrewarmPath = inputs.PrewarmLibraryPresent == true ? null : prewarmPath;
+        }
 
         string? existingText = null;
         try
@@ -164,12 +174,14 @@ public sealed partial class DarlingManagedPostgres
             }
 
             EnsureManagedIncludeLine(dataDirectory);
+            LogMissingPrewarmLibrary(missingPrewarmPath, dataDirectory);
             return new ManagedConfWriteResult(Written: false, HandEdited: true, WriteFailed: false, rendered, diffs);
         }
 
         if (!ManagedConfFile.ShouldReplaceManagedConf(existingText, rendered))
         {
             EnsureManagedIncludeLine(dataDirectory);
+            LogMissingPrewarmLibrary(missingPrewarmPath, dataDirectory);
             return new ManagedConfWriteResult(Written: false, HandEdited: false, WriteFailed: false, rendered, []);
         }
 
@@ -181,6 +193,7 @@ public sealed partial class DarlingManagedPostgres
                 "Could not update {Path}; the file already in force stays in force.",
                 managedPath);
             EnsureManagedIncludeLine(dataDirectory);
+            LogMissingPrewarmLibrary(missingPrewarmPath, dataDirectory);
             return new ManagedConfWriteResult(Written: false, HandEdited: false, WriteFailed: true, rendered, []);
         }
 
@@ -188,7 +201,34 @@ public sealed partial class DarlingManagedPostgres
             existingText is null ? "Wrote {Path}" : "Updated {Path}",
             managedPath);
         EnsureManagedIncludeLine(dataDirectory);
+        LogMissingPrewarmLibrary(missingPrewarmPath, dataDirectory);
         return new ManagedConfWriteResult(Written: true, HandEdited: false, WriteFailed: false, rendered, [], PreviousText: existingText, Inputs: inputs);
+    }
+
+    /// <summary>
+    /// Says what a runtime without <see cref="PrewarmLibrary"/> means for this start (#13984). The list in force decides: a hand edit, a line
+    /// below the include or <c>ALTER SYSTEM</c> can name the library, and <c>postgres -C</c> does not catch that.
+    /// </summary>
+    private void LogMissingPrewarmLibrary(string? missingPath, string dataDirectory)
+    {
+        if (missingPath is null)
+        {
+            return;
+        }
+
+        var chain = ReadConfAssignments(Path.Combine(dataDirectory, "postgresql.conf"), PreloadSetting);
+        chain.AddRange(ReadConfAssignments(Path.Combine(dataDirectory, "postgresql.auto.conf"), PreloadSetting));
+        if (chain.Count > 0 && ParsePreloadList(chain[^1].Value).Exists(IsRuntimePrewarmLibrary))
+        {
+            _logger.LogError(
+                "{Path} is not there, and {File} line {Line} names {Library} in shared_preload_libraries. PostgreSQL does not start with a library it cannot load. Take it out of that line, or put the file back.",
+                missingPath, chain[^1].File, chain[^1].Line, PrewarmLibrary);
+            return;
+        }
+
+        _logger.LogWarning(
+            "{Path} is not there, so the store runs without {Library}: PostgreSQL does not start with a library it cannot load. The first reads after a restart come from disk until the runtime has it.",
+            missingPath, PrewarmLibrary);
     }
 
     /// <summary>
@@ -220,7 +260,7 @@ public sealed partial class DarlingManagedPostgres
         string binDirectory, string dataDirectory, CancellationToken cancellationToken)
     {
         var postgresExe = Path.Combine(binDirectory, "postgres.exe");
-        var (exitCode, output) = await RunToolAsync(
+        var (exitCode, output) = await RunBootstrapToolAsync(
             postgresExe, $"-C shared_buffers -D \"{dataDirectory}\"", s_confValidateTimeout, cancellationToken);
         return (exitCode == 0, output);
     }
@@ -242,7 +282,7 @@ public sealed partial class DarlingManagedPostgres
     internal async Task EnsureManagedConfReadyAsync(string binDirectory, string dataDirectory, CancellationToken cancellationToken)
     {
         var postgresMajor = DarlingStoreUpgrade.TryReadDataDirectoryMajor(dataDirectory) ?? 0;
-        LastManagedConfWriteResult = WriteManagedConfFile(dataDirectory, postgresMajor);
+        LastManagedConfWriteResult = WriteManagedConfFile(dataDirectory, postgresMajor, binDirectory);
         LastStartUsedLastGoodManagedConf = false;
 
         var (valid, output) = await ValidateManagedConfAsync(binDirectory, dataDirectory, cancellationToken);

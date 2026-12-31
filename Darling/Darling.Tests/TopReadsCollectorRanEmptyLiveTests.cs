@@ -7,12 +7,21 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -231,7 +240,7 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
         Assert.Equal(JsonValueKind.Null, hints.GetProperty("truncation_note").ValueKind);
     }
 
-    private static void AssertNotCovered(JsonElement answer, string note = "The store holds no collection of ")
+    private static void AssertNotCovered(JsonElement answer, string note)
     {
         var hints = answer.GetProperty("hints");
         Assert.Equal(JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
@@ -247,7 +256,8 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
             /* No run in the window: the note is true here. */
             var none = JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(postgres, ServerName, 1, as_of: now.ToString("o"))).RootElement;
             Assert.Equal("unavailable", none.GetProperty("status").GetString());
-            AssertNotCovered(none);
+            Assert.Equal("not_watched", none.GetProperty("hints").GetProperty("window_state").GetString());
+            AssertNotCovered(none, "The query_stats collector did not run in this range");
 
             await PlantRunsAsync(connection, ct, "query_stats", now, 55, 0, 5);
             var ran = JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(postgres, ServerName, 1, as_of: now.ToString("o"))).RootElement;
@@ -425,6 +435,149 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
                 Assert.Equal(state != "all_clear", hints.GetProperty("window_truncated").GetBoolean());
             }
         });
+    }
+
+    /// <summary>
+    /// #13305: the web Compare grid over an earlier window the service answers with no rows. The notice carries the line an empty panel shows for the same
+    /// reply, the page draws no comparison row, and this window's own empty answer gets no notice. The replies come from the web route, whose wrapper names the added date.
+    /// </summary>
+    [Fact]
+    public async Task AnEarlierWindowWithNoRows_SaysWhyOnTheComparePage_ForEachReasonTheServiceGives()
+    {
+        await RunAsync(async (connection, postgres, now, ct) =>
+        {
+            (string Kind, string Read, string Collector)[] grids =
+                [("queries", "get_top_queries_by_cpu", "query_stats"), ("procedures", "get_top_procedures_by_cpu", "procedure_stats"), ("querystore", "get_query_store_top", "query_store")];
+            /* Each state has a one hour window of its own that ends at its time. Another collector ran in each after the server was added. In the newest one
+               every collector stops before the end, so the server is offline there. */
+            (string State, DateTime End, string? Runs, int Rows)[] states =
+            [
+                ("added later", now.AddDays(-70), null, 0),
+                ("purged", now.AddDays(-20), "SUCCESS", 40),
+                ("not watched", now.AddDays(-3), null, 0),
+                ("failed", now.AddDays(-2), "ERROR", 0),
+                ("quiet", now.AddDays(-1), "SUCCESS", 0),
+                ("offline", now, "SUCCESS", 0),
+            ];
+            foreach (var (state, end, runs, rows) in states)
+            {
+                for (var minutes = 90; state != "added later" && minutes >= (state == "offline" ? 45 : 0); minutes -= 5)
+                {
+                    await PlantRunAsync(connection, ct, "wait_stats", end.AddMinutes(-minutes), "SUCCESS", rows: 5);
+                    foreach (var (_, _, collector) in runs is null ? [] : grids)
+                    {
+                        await PlantRunAsync(connection, ct, collector, end.AddMinutes(-minutes), runs!, rows);
+                    }
+                }
+            }
+
+            var pages = (await ComparePagesAsync(postgres, ServerName,
+                grids.SelectMany(g => states.Select(s => (g.Kind + ": " + s.State, g.Kind, g.Read, s.End))), ct)).Pages;
+            foreach (var (kind, _, _) in grids)
+            {
+                var lines = new List<string>();
+                foreach (var (state, _, _, _) in states)
+                {
+                    var page = pages.GetProperty(kind + ": " + state);
+                    var panel = page.GetProperty("panel").GetString();
+                    var notice = page.GetProperty("notice").GetString();
+                    Assert.False(string.IsNullOrEmpty(panel), kind + ": " + state);
+                    Assert.True(notice!.Contains(panel!.TrimEnd('.'), StringComparison.Ordinal), $"{kind}, {state}: the notice says '{notice}', an empty panel says '{panel}'");
+                    Assert.Empty(page.GetProperty("cells").EnumerateArray());
+                    if (state == "added later")
+                    {
+                        Assert.Equal(2, page.GetProperty("more").GetString()!.Split("server was added").Length);
+                    }
+
+                    /* A reply that says only "nothing was collected" does not tell a failed run from none. */
+                    if (state != "failed")
+                    {
+                        lines.Add(notice!);
+                    }
+
+                    var own = pages.GetProperty(kind + ": " + state + ", this window");
+                    Assert.Equal(JsonValueKind.Null, own.GetProperty("notice").ValueKind);
+                    Assert.Empty(own.GetProperty("cells").EnumerateArray());
+                }
+
+                Assert.Equal(lines.Count, lines.Distinct(StringComparer.Ordinal).Count());
+            }
+        });
+    }
+
+    /// <summary>#13750: a range older than the run history says so in all three top panels of the web page, and no answer calls the collector new.</summary>
+    [Fact]
+    public async Task ARangeOlderThanTheRunHistory_SaysSoInEachTopPanel()
+    {
+        await RunAsync(async (connection, postgres, now, ct) =>
+        {
+            foreach (var collector in new[] { "wait_stats", "query_stats", "procedure_stats", "query_store" })
+            {
+                await PlantRunsAsync(connection, ct, collector, now, 120, 0, 5);
+            }
+
+            /* A server with Query Store history outside the range, which is what makes that answer name its history. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collect.query_store_stats (collection_id, server_id, server_name, collection_time, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time, execution_count, avg_duration_us, avg_cpu_time_us, runtime_stats_interval_id, interval_start_time_utc)
+                  VALUES (1, $1, $2, $3, 'AppDb', 1, 1, 'Regular', $3, $3, 1, 100, 100, 1, $3)",
+                ServerId, ServerName, DarlingMcpTestData.Naive(now.AddHours(-1)));
+
+            /* The run log keeps 60 days, and the server is older than the range. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(now.AddDays(-100)));
+            var end = now.AddDays(-DarlingRetentionHorizons.CollectionLogRetentionDays - 10);
+            var (pages, replies) = await ComparePagesAsync(postgres, ServerName,
+                [("queries", "queries", "get_top_queries_by_cpu", end), ("procedures", "procedures", "get_top_procedures_by_cpu", end), ("querystore", "querystore", "get_query_store_top", end)], ct);
+            foreach (var (name, reply) in replies)
+            {
+                Assert.Equal("not_held", JsonDocument.Parse(reply).RootElement.GetProperty("hints").GetProperty("window_state").GetString());
+                Assert.DoesNotContain("not yet", reply, StringComparison.Ordinal);
+                Assert.StartsWith("The run history no longer covers this range", pages.GetProperty(name).GetProperty("panel").GetString(), StringComparison.Ordinal);
+            }
+        });
+    }
+
+    /// <summary>
+    /// #13305: each one hour window's reply from the web route, and the Compare page the harness draws for it: as the earlier window's reply under the case's name,
+    /// and as this window's under the name with ", this window".
+    /// </summary>
+    internal static async Task<(JsonElement Pages, Dictionary<string, string> Replies)> ComparePagesAsync(
+        NpgsqlDataSource postgres, string server, IEnumerable<(string Name, string Kind, string Read, DateTime End)> windows, CancellationToken ct)
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            ContentRootPath = Path.Combine(RepoFile.Root, "Darling", "PerformanceMonitor.Darling.Service"),
+            WebRootPath = "wwwroot",
+        });
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(postgres);
+        await using var app = builder.Build();
+        FixedJudgeSweep.UseForNextMapAll();
+        DarlingWebEndpoints.MapAll(app, postgres, new CollectorRuntimeState(), new CapturingTestLogger());
+        await app.StartAsync(ct);
+        using var client = app.GetTestClient();
+
+        var cases = new List<object>();
+        var replies = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (name, kind, read, end) in windows)
+        {
+            var reply = await client.GetStringAsync(
+                $"/api/read/{read}?server={server}&hours=1&top=100&with_window_end=true{(kind == "procedures" ? "" : "&by_query=true")}&as_of={Uri.EscapeDataString(end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture))}", ct);
+            replies[name] = reply;
+            cases.Add(new { name, kind, reply });
+            cases.Add(new { name = name + ", this window", kind, reply, side = "now" });
+        }
+
+        var file = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllTextAsync(file, JsonSerializer.Serialize(cases), ct);
+            return (WebTopCompareBehaviourTests.RunHarness(file), replies);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
     }
 
     private static async Task RunAsync(Func<NpgsqlConnection, NpgsqlDataSource, DateTime, CancellationToken, Task> body)

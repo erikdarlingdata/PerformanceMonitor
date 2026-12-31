@@ -25,15 +25,17 @@ public sealed record PlanRiskPlanFacts(
 /// One of the server's top queries by CPU (#10535). <paramref name="Plan"/> is null when no stored plan was read, and
 /// <paramref name="PlanTooLarge"/> then says the store did not keep it for its size (or it passed the parse cap).
 /// <paramref name="SpillExecutions"/>, <paramref name="LastSpillUtc"/> and <paramref name="Spills"/> come from the hash's spilling
-/// query_stats rows: executions of the spilling intervals, the newest such row, and the sum of delta_spills, which counts 8 KB
+/// query_stats rows in <paramref name="DatabaseName"/>: executions of the spilling intervals, the newest such row, and the sum of delta_spills, which counts 8 KB
 /// pages, not spill events (#11084). Null when spills were not read (#11039). <paramref name="DatabaseName"/> is the database with
 /// most of the hash's CPU, whose plan <paramref name="Plan"/> is. <paramref name="OtherDatabases"/> counts its other named
 /// databases with CPU in the lookback (#11115, unnamed rows are not counted, #11116). <paramref name="UnnamedCpu"/> says unnamed
-/// rows held CPU for the hash, included in <paramref name="CpuMs"/> (#11150).
+/// rows held CPU for the hash, included in <paramref name="CpuMs"/> (#11150). <paramref name="SpilledInOtherDatabases"/> counts the
+/// other databases the hash spilled in, rows with no name as one (#13485).
 /// </summary>
 public sealed record PlanRiskCandidate(
     string QueryHash, string? DatabaseName, double CpuMs, int Rank, PlanRiskPlanFacts? Plan, bool PlanTooLarge,
-    long? SpillExecutions, DateTime? LastSpillUtc, long? Spills = 0, int OtherDatabases = 0, bool UnnamedCpu = false);
+    long? SpillExecutions, DateTime? LastSpillUtc, long? Spills = 0, int OtherDatabases = 0, bool UnnamedCpu = false,
+    int SpilledInOtherDatabases = 0);
 
 /// <summary>
 /// The engine's input (#10535): the candidates and <paramref name="StoreLineKb"/>, the per-query grant cap read from the store
@@ -43,6 +45,7 @@ public sealed record PlanRiskCandidate(
 /// a target above 0 (#10978). <paramref name="SpillsRead"/> is false when the spills read did not finish within
 /// <paramref name="SpillsReadSeconds"/> (#11039): no query is judged on spills and no sentence says one has none.
 /// <paramref name="SpillsOutOfReach"/> says the spill floor is at or after the window end (#11082).
+/// <paramref name="SpillsKnownFromUtc"/> is the spill floor when the spills were read and it is later than the lookback start (#13875).
 /// <paramref name="GrantCapPercent"/> is the default workload group's request_max_memory_grant_percent (#11042), null when the
 /// store holds none or one the setting does not allow, and the line is then the Resource Governor default of 25%.
 /// <paramref name="GrantCapZeroSnapshotUtc"/> is set when the newest stored cap is exactly 0 (SQL Server 2019 and later): each
@@ -53,7 +56,7 @@ public sealed record PlanRiskRequest(
     IReadOnlyList<PlanRiskCandidate> Candidates, long? StoreLineKb, long? LargestGrantGivenKb = null, string? SpillReachNote = null,
     DateTime? StoreLineSnapshotUtc = null, bool StoreSnapshotRead = false, bool SpillsRead = true, int SpillsReadSeconds = 0,
     double? GrantCapPercent = null, DateTime? GrantCapSnapshotUtc = null, DateTime? GrantCapZeroSnapshotUtc = null,
-    bool SpillsOutOfReach = false);
+    bool SpillsOutOfReach = false, DateTime? SpillsKnownFromUtc = null);
 
 /// <summary>One listed query (#10535). The grant fields are null on a spills_today entry, the spill fields null on a grant entry.
 /// <paramref name="SpillExecutions"/> counts the executions of the intervals that spilled and <paramref name="Spills"/> their 8 KB pages, not spill events (#11084).
@@ -72,9 +75,10 @@ public sealed record PlanRiskAssumption(string Key, string Sentence);
 
 /// <summary>The engine's answer (#10535). <paramref name="QueriesLeftOff"/> counts flagged queries past the display cap. <paramref name="PlansParsed"/> counts parsed plans with a line to judge
 /// against (a fixed grant included, though never compared with the line), <paramref name="PlansWithoutLine"/> those with none, which are not judged.
-/// <paramref name="SpillsRead"/> is false when the spills were not read (#11039), so no query is listed for its spills.</summary>
+/// <paramref name="SpillsRead"/> is false when the spills were not read (#11039), so no query is listed for its spills.
+/// <paramref name="SpillsKnownFromUtc"/> is <see cref="PlanRiskRequest.SpillsKnownFromUtc"/>, for a page to say in its own words.</summary>
 public sealed record PlanRiskResult(
     string State, string Sentence, int QueriesChecked, int PlansParsed, int PlansMissing, int PlansTooLarge,
     IReadOnlyList<PlanRiskEntry> Queries, int QueriesLeftOff, IReadOnlyList<PlanRiskLeftOut> LeftOut,
     IReadOnlyList<PlanRiskAssumption> Assumptions, long? LargestGrantGivenKb, string? SpillReachNote, int PlansWithoutLine = 0,
-    bool SpillsRead = true);
+    bool SpillsRead = true, DateTime? SpillsKnownFromUtc = null);

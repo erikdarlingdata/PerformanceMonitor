@@ -24,7 +24,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebSizeCellsBehaviourTests
 {
-    private static JsonElement Run()
+    private static readonly Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-size-cells-harness.mjs"));
@@ -75,12 +79,28 @@ public sealed class WebSizeCellsBehaviourTests
     }
 
     [Fact]
+    public void AnInstanceSignalInBytes_ReadsAsASize_WithNoSecondUnit_AndSortsByItsNumber()
+    {
+        var r = Run();
+        Assert.Equal(new[] { "32.0 GB", "40.50", "5,000" }, Texts(r, "signalValue"));
+        Assert.All(r.GetProperty("signalValue").GetProperty("aligned").EnumerateArray(), a => Assert.True(a.GetBoolean()));
+        Assert.Equal(new[] { "", "percent", "count" }, Texts(r, "signalUnit"));
+        Assert.Equal(new[] { "40.50", "5,000", "32.0 GB" }, Texts(r, "signalSortedAsc"));
+        Assert.Equal(new[] { "12.0 MB/s", "2.0 KB/s", "850 µs", "12 ms", "350 ms" }, Texts(r, "signalRateValue"));
+        Assert.Equal(new[] { "", "", "", "", "" }, Texts(r, "signalRateUnit"));
+    }
+
+    [Fact]
     public void ByIndexSize_ShowsTheIndexBytes_NotARoundedMegabyteTurnedBackIntoKilobytes()
     {
         var r = Run();
         // 466,944 bytes is exactly 456 KB (the What It Costs cell says 456 KB). The reply's index_mb of 0.45 used to print 460.8 KB.
         Assert.Equal(new[] { "456.0 KB", "16.0 KB", "—", "21.4 MB" }, Texts(r, "byIndexSize"));
     }
+
+    /// <summary>#13399: the WAL a slot can still keep reads as a size, not as a count of bytes.</summary>
+    [Fact]
+    public void TheSafeWalOfASlot_ReadsAsASize() => Assert.Equal(new[] { "4.0 MB", "—" }, Texts(Run(), "slotSafeWal"));
 
     [Fact]
     public void IndexBloatSizeAndReclaimable_ShowTheirBytes()

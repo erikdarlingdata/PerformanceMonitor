@@ -216,7 +216,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                                 ? "either reduce raw volume or scale the store host. Do NOT widen this job's " +
                                   "schedule_interval: this continuous-aggregate refresh policy has its own " +
                                   $"end_offset ({ownEndOffset}), so widening the interval does not move it, it " +
-                                  "only delays when each hour lands. Narrow the refresh window or re-phase the " +
+                                  "only delays when each bucket lands. Narrow the refresh window or re-phase the " +
                                   "grid instead."
                             : TimescaleSupport.ScheduleIntervalDoublesAsEndOffset(job.JobName)
                                 ? "either reduce raw volume or scale the store host. Do NOT widen this job's " +
@@ -776,7 +776,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
                             "full copy of the live data while it runs. The service never runs it by itself; this alert re-states " +
                             "itself once a day while the file stays slack and clears when the rebuild lands. The series is " +
                             "collect.store_metrics (object_kind = 'dimension', toast_bytes / toast_live_bytes) and " +
-                            "get_store_metrics publishes toast_utilisation_pct per dimension.",
+                            "get_store_metrics publishes toast_utilisation_pct per dimension." +
+                            (key == PayloadDimensions.QueryPlanDimTable
+                                ? " These TOAST figures are query_plan_dim's own, the table the rebuild rewrites: the plan_content table's TOAST is not in them."
+                                : string.Empty),
                         /* No override: the per-metric map's declared INFO arm decides (the digest reasoning). */
                         severity: null,
                         shortMessage: $"{key} TOAST file at {pct.ToString("0.0", CultureInfo.InvariantCulture)}%: --recompress-plan-dim --vacuum-full reclaims the slack; maintenance window",
@@ -1734,6 +1737,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         _activeIdentityCapacity.TryRemove(key, out _);
         _lastIdentityCapacityAlert.TryRemove(key, out _);
         ForgetReportFailures(key);
+        ForgetAgentAlertFired(key);
         _stateRetries.Clear(StateRetryKey(IdentityCapacityMetric, key));
         _stateRetries.Clear(StateRetryKey(CaptureDownMetric, key));
         _stateRetries.Clear(StateRetryKey(AgentDownMetric, key));

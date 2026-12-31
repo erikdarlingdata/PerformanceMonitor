@@ -231,6 +231,52 @@ public sealed class DatabaseProtectionCollectorTests
         Assert.Equal(DatabaseProtectionCollector.PlatformNative, native.Platform);
     }
 
+    /* #13258: msdb never records Cloud SQL's own backups, and Cloud SQL refuses CHECKDB on the system databases. */
+    [Fact]
+    public async Task CloudSql_IsNativeOnly_AndExpectsNoCheckDbOfASystemDatabase()
+    {
+        var never = new DateTime(1900, 1, 1);
+        var table = Shape();
+        Add(table, "master", "SIMPLE", never, null, null);
+        Add(table, "model", "FULL", null, null, null);
+        Add(table, "msdb", "SIMPLE", Checked, null, null);
+        Add(table, "UserDb", "FULL", never, null, null);
+
+        var rows = await ReadAsync(table, new CollectorTargetInfo { IsCloudSql = true });
+
+        Assert.All(rows, r => Assert.Equal(DatabaseProtectionCollector.PlatformNativeOnly, r.Platform));
+        Assert.Equal(
+            new[] { DatabaseProtectionCollector.BackupNotExpected, DatabaseProtectionCollector.BackupNotExpected, DatabaseProtectionCollector.CheckDbChecked, DatabaseProtectionCollector.CheckDbNever },
+            rows.Select(r => r.CheckDbState));
+        Assert.Equal(Checked, rows[2].LastGoodCheckDbTime);
+
+        var elsewhere = await ReadAsync(table, new CollectorTargetInfo { IsAwsRds = true });
+        Assert.Equal(DatabaseProtectionCollector.CheckDbNever, elsewhere[0].CheckDbState);
+    }
+
+    [Theory]
+    [InlineData(DatabaseProtectionCollector.ErrorLogRead)]
+    [InlineData(DatabaseProtectionCollector.ErrorLogRefused)]
+    public async Task CloudSql_HasNoOverdueBackup_AndOnlyTheUserDatabaseIsOverdueOnCheckDb(string errorLogState)
+    {
+        var table = Shape();
+        Add(table, "master", "SIMPLE", new DateTime(1900, 1, 1), null, null);
+        Add(table, "UserDb", "FULL", new DateTime(1900, 1, 1), null, null);
+
+        var facts = (await ReadAsync(table, new CollectorTargetInfo { IsCloudSql = true }))
+            .Select(r => new DatabaseProtectionFact(
+                r.DatabaseName, r.StateDesc, r.RecoveryModelDesc, r.CreateDate, r.ReplicaRole, r.Platform,
+                r.LastGoodCheckDbTime, r.CheckDbState, r.LastFullBackupTime, r.FullBackupState, r.LastLogBackupTime, r.LogBackupState)
+            {
+                ErrorLogState = errorLogState,
+            })
+            .ToList();
+
+        var overdue = Assert.Single(DatabaseProtectionBands.OverdueFacts(facts, Log));
+        Assert.Equal("UserDb", overdue.Database);
+        Assert.Equal(DatabaseProtectionBands.KindCheckDb, overdue.Kind);
+    }
+
     /* #10163: the Availability Group database identity is the same on every replica of a group, so it is what a later read matches across replicas. */
     [Fact]
     public async Task TheGroupDatabaseId_IsCarriedForAnAgDatabase_AndNullForADatabaseOutsideAGroup()
@@ -1064,7 +1110,8 @@ public sealed class DatabaseProtectionCollectorTests
         Assert.True(instance.StaysPlainTable);
         Assert.True(instance.IsDarlingOnly);
         Assert.True(CollectorCatalog.YieldsOnLockTimeout("database_protection"));
-        Assert.False(instance.RunsPerDatabase(new CollectorTargetInfo { IsAzureSqlDb = true }));
+        Assert.True(instance.RunsPerDatabase(new CollectorTargetInfo { IsAzureSqlDb = true }));
+        Assert.False(instance.RunsPerDatabase(new CollectorTargetInfo { IsAzureManagedInstance = true }));
         Assert.True(CollectorCatalog.AppliesTo(instance, new CollectorTargetInfo { IsAzureSqlDb = true }));
         Assert.True(CollectorCatalog.AppliesTo(instance, new CollectorTargetInfo { IsAwsRds = true }));
         Assert.True(CollectorCatalog.AppliesTo(instance, new CollectorTargetInfo { IsAzureManagedInstance = true }));
@@ -1118,7 +1165,7 @@ public sealed class DatabaseProtectionStoreLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the database protection store test.");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);

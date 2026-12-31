@@ -39,7 +39,7 @@ public sealed record QueryTagTreeItem(QueryTagRow Tag, int Depth, IReadOnlyList<
 /// </summary>
 public sealed class ManageQueryTagsModel(LocalDataService data)
 {
-    public const string TakesEffectNote = "Saved. The tag map applies this on its next pass.";
+    public const string TakesEffectNote = "Saved. Changes show after the next tag update.";
 
     private readonly LocalDataService _data = data;
 
@@ -110,8 +110,8 @@ public sealed class ManageQueryTagsModel(LocalDataService data)
         RunAsync(() => _data.AddQueryTagAssignmentAsync(
             new QueryTagAssignmentInput(tagId, QueryTagKeyKind.Object, serverId, DatabaseName: database, SchemaName: schema, ObjectName: name)));
 
-    public Task<QueryTagWriteOutcome> RemoveAssignmentAsync(int assignmentId) =>
-        RunAsync(() => _data.DeleteQueryTagAssignmentAsync(assignmentId));
+    public Task<QueryTagWriteOutcome> RemoveAssignmentAsync(QueryTagAssignmentRow shown) =>
+        RunAsync(() => _data.DeleteShownQueryTagAssignmentAsync(shown));
 
     private static QueryTagRuleInput ToInput(QueryTagRuleForm f) =>
         new(f.Field, f.Pattern, f.Field == QueryTagRuleField.TextTag ? null : f.TagId, f.Priority, f.Enabled, f.ServerId);
@@ -180,7 +180,7 @@ public sealed class ManageQueryTagsModel(LocalDataService data)
         ArgumentNullException.ThrowIfNull(result);
         if (result.Refused)
         {
-            return $"The rule is not valid ({result.Error}).";
+            return QueryTagRuleValidator.ScreenText(result.Error);
         }
 
         return $"Matches {result.Matches} of {result.KeysTested} sighted keys; {result.Held} already held by a hand assignment or an earlier rule." + (result.SightingsTruncated ? $" Only the newest {result.SightingsRead:N0} sighting rows were read." : string.Empty);

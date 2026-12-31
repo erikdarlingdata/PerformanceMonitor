@@ -43,6 +43,17 @@ public sealed class FinOpsUtilizationReadOnceTests : IClassFixture<SharedDuckDbF
         _fixture = fixture;
     }
 
+    /// <summary>#13501: the checks that could not be read are named, and only those.</summary>
+    [Fact]
+    public async Task TheFailedChecks_AreNamed()
+    {
+        var read = await new LocalDataService(_fixture.DuckDb).GetRecommendationsWithNoteAsync(TestDataSeeder.TestServerId, "", "", 10000m);
+
+        Assert.Contains("Compression", read.Failures.Names);
+        Assert.DoesNotContain("Storage tier", read.Failures.Names);
+        Assert.Contains("Compression", read.Failures.NoteWith(null), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task OneCall_ReadsTheUtilizationEfficiencyOnce_ForAllThreeRules()
     {

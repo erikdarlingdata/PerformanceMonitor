@@ -689,6 +689,10 @@ public sealed partial class DarlingWorker
     internal static bool IsSchemaObjectsCollector(string collectorName) =>
         string.Equals(collectorName, SchemaObjectsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>#12809: whether a dispatched collector name is pg_schema_changes, detached like schema_objects: a baseline reads every database's catalog.</summary>
+    internal static bool IsPgSchemaChangesCollector(string collectorName) =>
+        string.Equals(collectorName, PgSchemaChangesCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>#8798: whether a dispatched collector name is column_stats, detached from the sequential body like schema_objects: a first baseline reads every statistic of every database for minutes. A skipped tick is safe, the next run re-reads whatever STATS_DATE says changed.</summary>
     internal static bool IsColumnStatsCollector(string collectorName) =>
         string.Equals(collectorName, ColumnStatsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
@@ -1298,7 +1302,7 @@ public sealed partial class DarlingWorker
     /// Drops this install's sessions on the servers a reload removed (#4961), one at a time, each in one attempt within
     /// <see cref="DarlingRemovedServerSessions.Timeout"/>. Logs its own failures and never stops the reload.
     /// </summary>
-    private async Task DropRemovedServerSessionsAsync(
+    internal async Task DropRemovedServerSessionsAsync(
         List<RemovedLongQueryServer> removedServers, DarlingCollectorRunner runner, CancellationToken stoppingToken)
     {
         if (removedServers.Count == 0)
@@ -1328,7 +1332,8 @@ public sealed partial class DarlingWorker
                 token => LongQueryTraceInstanceGuardFor(
                     removed.Runtime.ServerId, remaining, SchemaOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)),
                 token => LongQueryTraceInstanceGuardFor(
-                    removed.Runtime.ServerId, remaining, AttentionOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)));
+                    removed.Runtime.ServerId, remaining, AttentionOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)),
+                (reached, token) => AgentActivityInstanceGuardFor(removed.Runtime.ServerId, reached, remaining, runner, token));
         }
     }
 
@@ -1571,7 +1576,7 @@ public sealed partial class DarlingWorker
                     {
                         /* #4938: a run time that was just set or changed, or a clock that changed, computes the slot again,
                            from the last run held in memory when there is one and the persisted mark when not. */
-                        watermarks ??= await ReadCollectorWatermarksAsync(_postgres!, runtime.ServerId, _logger, cancellationToken);
+                        watermarks ??= await ReadCollectorWatermarksAsync(_postgres!, runtime.ServerId, _scheduleOverrides, _logger, cancellationToken);
                         if (AfterRecomputeWatermarkReadForTest is { } afterRead)
                         {
                             await afterRead(server, name);
@@ -1597,7 +1602,7 @@ public sealed partial class DarlingWorker
                     {
                         /* #4938: the run time was cleared, so the collector returns to the rule it had without one: its
                            last run plus the interval, or now plus the seed jitter when that has passed. */
-                        watermarks ??= await ReadCollectorWatermarksAsync(_postgres!, runtime.ServerId, _logger, cancellationToken);
+                        watermarks ??= await ReadCollectorWatermarksAsync(_postgres!, runtime.ServerId, _scheduleOverrides, _logger, cancellationToken);
                         if (AfterRecomputeWatermarkReadForTest is { } afterRead)
                         {
                             await afterRead(server, name);
@@ -1637,7 +1642,7 @@ public sealed partial class DarlingWorker
                        resumes its real cadence instead of deferring up to a full interval; the small capped
                        jitter still de-clusters an overdue / never-run fleet-wide enable. With a run time (#4938)
                        the seed is the slot instead, so a collector enabled at noon waits for its run time. */
-                    watermarks ??= await ReadCollectorWatermarksAsync(_postgres!, runtime.ServerId, _logger, cancellationToken);
+                    watermarks ??= await ReadCollectorWatermarksAsync(_postgres!, runtime.ServerId, _scheduleOverrides, _logger, cancellationToken);
                     if (AfterRecomputeWatermarkReadForTest is { } afterRead)
                     {
                         await afterRead(server, name);
@@ -1689,7 +1694,8 @@ public sealed partial class DarlingWorker
     internal static bool ServerDefinitionEquals(MonitoredServer a, MonitoredServer b)
         => string.Equals(a.Name, b.Name, StringComparison.Ordinal)
         && string.Equals(a.Host, b.Host, StringComparison.OrdinalIgnoreCase)
-        && string.Equals(a.Database, b.Database, StringComparison.OrdinalIgnoreCase)
+        /* #13444: two databases can differ by case alone, as in ServerConnectionIdentity.Differ. */
+        && string.Equals(a.Database, b.Database, StringComparison.Ordinal)
         && string.Equals(a.Auth, b.Auth, StringComparison.OrdinalIgnoreCase)
         && string.Equals(a.Username, b.Username, StringComparison.Ordinal)
         && string.Equals(a.EncryptedPassword, b.EncryptedPassword, StringComparison.Ordinal)
@@ -1706,7 +1712,16 @@ public sealed partial class DarlingWorker
         /* #7639: the Azure XE-session database list is read from the runtime's connect-time Config (the hourly ensure, the long-query creates and the long-query state key), and Config is init-only, so an edit has to reconnect the runtime to reach them. */
         && a.XeSessionDatabases.SequenceEqual(b.XeSessionDatabases, StringComparer.OrdinalIgnoreCase)
         /* #12299: the Azure resource id reaches CollectorTargetInfo and the runtime's Config only at connect (DarlingServerConnector), so an edit has to reconnect the runtime for the next Azure Monitor read to use it. Compared as the connector reads it (trimmed, blank is null). */
-        && string.Equals(AzureResourceSettings.Normalize(a.AzureResourceId), AzureResourceSettings.Normalize(b.AzureResourceId), StringComparison.Ordinal);
+        && string.Equals(AzureResourceSettings.Normalize(a.AzureResourceId), AzureResourceSettings.Normalize(b.AzureResourceId), StringComparison.Ordinal)
+        && string.Equals(GoogleResourceSettings.Normalize(a.GoogleResourceName), GoogleResourceSettings.Normalize(b.GoogleResourceName), StringComparison.Ordinal)
+        /* #12844: the PgBouncer settings reach the collector through the runtime's Config, so an edit reconnects it. */
+        && string.Equals(a.PgBouncer, b.PgBouncer, StringComparison.Ordinal)
+        && string.Equals(a.PgBouncerUsername, b.PgBouncerUsername, StringComparison.Ordinal)
+        && string.Equals(a.PgBouncerEncryptedPassword, b.PgBouncerEncryptedPassword, StringComparison.Ordinal)
+        && string.Equals(a.PgBouncerEncryptMode, b.PgBouncerEncryptMode, StringComparison.OrdinalIgnoreCase)
+        && a.PgBouncerEncryptedPasswordDeclaredByFile == b.PgBouncerEncryptedPasswordDeclaredByFile
+        /* #12875: the Patroni addresses reach CollectorTargetInfo only at connect too. */
+        && string.Equals(PatroniUrlsSetting.Normalize(a.PatroniUrls), PatroniUrlsSetting.Normalize(b.PatroniUrls), StringComparison.Ordinal);
 
     /// <summary>
     /// #4732: whether a runtime this body connected still describes the server it was installed on. False when the held
@@ -1801,14 +1816,14 @@ public sealed partial class DarlingWorker
         RunTimeRule? runTime = null)
     {
         /* #4938: a collector that has a run time replaces all three arms below. Its answer is a slot, the instant on the
-           server's clock the run time falls on plus the server's spread (CollectorRunTime.NextDue holds the rules): a
+           server's clock the run time falls on plus the server's spread (CollectorRunTime.NextDueFromStoredRun holds the rules): a
            last run at or after today's slot waits for the next one, a collector that never ran waits for its first, and
            only inside the hour after a slot does one run now. NextDue answers "now" for that case and the seed jitter is
            added here, so the inside-the-grace answer is the one place now + jitter survives. Outside the grace
            now + jitter would step on the quiet hour the run time exists to keep, so it is never returned there. */
         if (runTime is { } rule && CollectorRunTime.AllowsRunAt(frequencyMinutes))
         {
-            var slot = CollectorRunTime.NextDue(nowUtc, lastRunUtc, rule.RunAtMinute, frequencyMinutes, rule.ServerId, rule.LocalToUtc);
+            var slot = CollectorRunTime.NextDueFromStoredRun(nowUtc, lastRunUtc, rule.RunAtMinute, frequencyMinutes, rule.ServerId, rule.LocalToUtc);
             return slot <= nowUtc ? nowUtc + jitter : slot;
         }
 
@@ -1826,7 +1841,7 @@ public sealed partial class DarlingWorker
     /// not due, up to <see cref="CollectorRunTime.MaxStampAhead"/> (further ahead is a clock that stepped back). A stamp reached
     /// within the grace is handed off, and the next stamp is <c>interval / 1440</c> days on from that date's local time (adding
     /// 1440 minutes is an hour off across a daylight-saving change). Past the grace the day is skipped (#4636): the next stamp is
-    /// the next slot, or now plus the seed jitter when a later slot's grace is running. A skip counts 1 skipped slot only when the
+    /// the next day's slot, or now plus the seed jitter when a later slot's grace is running. A skip counts 1 skipped slot only when the
     /// loop ran through it (<paramref name="skipCreditFloor"/> is <see cref="SkipCreditFloor.Floor"/>). A handed-off run is
     /// delayed by the fleet cap, never dropped.
     /// </summary>
@@ -1845,20 +1860,19 @@ public sealed partial class DarlingWorker
             return new RunTimeStep(RunTimeAction.HandOff, next, 0);
         }
 
-        var following = CollectorRunTime.NextDue(nowUtc, due, rule.RunAtMinute, intervalMinutes, rule.ServerId, rule.LocalToUtc);
+        /* #13609: as after a missed slot at a start: the next day's slot, whatever the interval. */
+        var following = CollectorRunTime.NextDue(nowUtc, null, rule.RunAtMinute, intervalMinutes, rule.ServerId, rule.LocalToUtc);
         return new RunTimeStep(
             RunTimeAction.SkipDay,
             following <= nowUtc ? nowUtc + jitter : following,
             skipCreditFloor <= due ? 1 : 0);
     }
 
-    /// <summary>The floor applied to the watermark read below (#4469): how far back
-    /// <see cref="ReadCollectorWatermarksAsync"/> is willing to look for a collector's last run. Two days,
-    /// not one, so a floor-excluded row (a true last run 1–2 days back) can't be mistaken for never-run —
-    /// see the method's own doc comment for why this is safe.</summary>
+    /// <summary>How far back <see cref="ReadCollectorWatermarksAsync"/> looks for every collector's last run (#4469). A collector
+    /// with a longer interval gets a second look (<see cref="CollectorRunTime.LastRunFloor"/>).</summary>
     internal static readonly TimeSpan WatermarkFloorLookback = TimeSpan.FromDays(2);
 
-    /// <summary>$1 server_id, $2 the floor (<c>DateTime.UtcNow - WatermarkFloorLookback</c>), $3 collector names as a <c>text[]</c>
+    /// <summary>$1 server_id, $2 the floor, $3 collector names as a <c>text[]</c>
     /// (#4469/#4477). $2 is bound Unspecified to match the naive <c>timestamp</c> column, so TimescaleDB excludes old chunks with
     /// no cast, as <see cref="BindActualPlanResolveParameters"/> does.
     /// <para>One index-only descent per name (V150, <c>idx_collection_log_watermark</c>): TimescaleDB has no index for "newest row
@@ -1880,37 +1894,71 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// The newest <c>collection_time</c> per collector for a server (#1575), which <see cref="ComputeSeededNextDue"/> seeds from.
     /// Any status counts, since a failed attempt reset the cadence clock. The naive-UTC value is relabeled Kind=Utc, not shifted.
-    /// A store error returns an empty map, so collectors seed as never-run and the connect goes on. Bounded to
-    /// <see cref="WatermarkFloorLookback"/> (#4469): it exceeds the longest cadence, so anything older is overdue anyway.
+    /// A store error returns the runs read so far, so the other collectors seed as never-run and the connect goes on.
+    /// <para>The read for every collector is bounded to <see cref="WatermarkFloorLookback"/> (#4469). Only an enabled collector whose
+    /// interval needs more, and that has no run there, is looked up further back (#13428).</para>
     /// </summary>
     internal static async Task<Dictionary<string, DateTime>> ReadCollectorWatermarksAsync(
-        NpgsqlDataSource postgres, int serverId, ILogger? logger, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, IReadOnlyList<ScheduleOverride> overrides, ILogger? logger, CancellationToken cancellationToken)
     {
         var watermarks = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         try
         {
+            var nowUtc = DateTime.UtcNow;
             await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken);
-            using var command = new NpgsqlCommand(ReadCollectorWatermarksSql, connection);
-            command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.Add(new NpgsqlParameter<DateTime>
-            {
-                TypedValue = DateTime.SpecifyKind(DateTime.UtcNow - WatermarkFloorLookback, DateTimeKind.Unspecified),
-            });
-            command.Parameters.Add(new NpgsqlParameter<string[]>
-            {
-                TypedValue = CollectorScheduleDefaults.All.Keys.ToArray(),
-            });
+            await ReadLogAsync(CollectorScheduleDefaults.All.Keys.ToArray(), WatermarkFloorLookback);
 
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            var lookbacks = new Dictionary<string, TimeSpan>(StringComparer.OrdinalIgnoreCase);
+            foreach (var name in CollectorScheduleDefaults.All.Keys)
             {
-                if (reader.IsDBNull(1))
+                var schedule = StoreConfigProvider.ResolveSchedule(name, serverId, overrides);
+                var lookback = CollectorRunTime.LastRunFloor(
+                    CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes));
+                if (schedule.Enabled && lookback > WatermarkFloorLookback && !watermarks.ContainsKey(name))
                 {
-                    continue;
+                    lookbacks[name] = lookback;
                 }
+            }
 
-                watermarks[reader.GetString(0)] = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+            if (lookbacks.Count > 0)
+            {
+                await ReadLogAsync(lookbacks.Keys.ToArray(), lookbacks.Values.Max());
+                foreach (var (name, lookback) in lookbacks)
+                {
+                    if (!watermarks.TryGetValue(name, out var logged))
+                    {
+                        if (await CollectorRunTimeReads.ReadNewestCollectedRowAsync(
+                                connection, serverId, name, lookback, nowUtc, ServiceCommandDeadlines.CollectionSweepSeconds, cancellationToken) is DateTime collected)
+                        {
+                            watermarks[name] = collected;
+                        }
+                    }
+                    else if (logged < nowUtc - lookback)
+                    {
+                        watermarks.Remove(name);
+                    }
+                }
+            }
+
+            async Task ReadLogAsync(string[] names, TimeSpan lookback)
+            {
+                using var command = new NpgsqlCommand(ReadCollectorWatermarksSql, connection);
+                command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+                command.Parameters.AddWithValue(serverId);
+                command.Parameters.Add(new NpgsqlParameter<DateTime>
+                {
+                    TypedValue = DateTime.SpecifyKind(nowUtc - lookback, DateTimeKind.Unspecified),
+                });
+                command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = names });
+
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    if (!reader.IsDBNull(1))
+                    {
+                        watermarks[reader.GetString(0)] = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+                    }
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -1929,19 +1977,7 @@ public sealed partial class DarlingWorker
     /// <see cref="TryReadServerClockAsync"/> runs it up to twice with the bounds <see cref="PgTargetFactCollector.ConfigSnapshotLowerBounds"/>
     /// gives: the newest day first so TimescaleDB plans that day's chunks, then every retained snapshot only when that day held none.
     /// A target with no snapshot reads as UTC.</summary>
-    internal const string ReadPgServerClockSql = """
-        SELECT c.setting
-        FROM pg_server_config AS c
-        WHERE c.server_id = $1
-        AND   c.collection_time >= $2
-        AND   c.name = 'TimeZone'
-        AND   c.database_name IS NULL
-        AND   c.role_name IS NULL
-        AND   c.setting IS NOT NULL
-        AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
-        ORDER BY c.collection_time DESC
-        LIMIT 1
-        """;
+    internal const string ReadPgServerClockSql = DarlingServerClocksReader.PgServerClockSql;
 
     /// <summary>
     /// #4938: whether a collector's run puts a row carrying its server's clock in the store: <c>server_properties</c> for SQL Server,

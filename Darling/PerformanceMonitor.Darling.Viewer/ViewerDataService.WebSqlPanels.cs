@@ -54,13 +54,10 @@ public sealed partial class ViewerDataService
     /// <c>get_table_index_sizes</c>'s <c>tables</c>. A moment, not the window. Asks for one row past the page so the grid can say
     /// the list was cut.</summary>
     public Task<List<TableSizeGrowthRow>> GetTableSizesAsync(
-        int serverId, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
-    {
-        var now = DateTime.UtcNow;
-        return DarlingTableSizeGrowthReader.GetAsync(
-            _dataSource, serverId, now.AddDays(-7), now.AddDays(-30), DarlingTableSizeGrowthReader.TopTables + 1,
+        int serverId, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default) =>
+        DarlingTableSizeGrowthReader.GetAsync(
+            _dataSource, serverId, DarlingTableSizeGrowthReader.TopTables + 1,
             DatabaseFilter.Of(databaseNames), ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
-    }
 
     /// <summary>Extension Install Census (PostgreSQL targets): one row per extension somebody created, over the population
     /// no row limit touches - <c>get_pg_extensions</c>'s <c>install_census</c>, server-wide.</summary>

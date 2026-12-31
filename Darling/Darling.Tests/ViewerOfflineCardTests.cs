@@ -95,7 +95,7 @@ public sealed class ViewerOfflineCardTests
         var found = Shown(OfflineCard(), card =>
         {
             var visible = ClippedTextProbe.Descendants(card).OfType<TextBlock>().Where(t => t.IsVisible).Select(t => t.Text).ToList();
-            return (Offline: visible.Count(t => t == "Offline"), Cross: visible.Count(t => t == "✗"));
+            return (Offline: visible.Count(t => t.Contains("Offline", StringComparison.Ordinal)), Cross: visible.Count(t => t == "✗"));
         });
 
         Assert.Equal(1, found.Offline);
@@ -155,6 +155,19 @@ public sealed class ViewerOfflineCardTests
         Assert.True(clipped.Count == 0, "cut off: " + string.Join("; ", clipped));
         Assert.True(slot + 0.5 >= width, $"\"{text}\" renders {width:F0} wide in a {slot:F0} wide cell, so its end is cut");
         Assert.True(rightEdge <= cardWidth - 2 + 0.5, $"the Last Collect value ends at {rightEdge:F0}, past the {cardWidth:F0} wide card's border");
+    }
+
+    [Fact]
+    public void TheCard_OffersSilenceAndUnsilence_OnRightClick()
+    {
+        var tags = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var card = (Border)OverviewCardTemplate().LoadContent();
+            return card.ContextMenu?.Items.OfType<MenuItem>().Select(m => m.Tag as string).ToList();
+        }));
+
+        /* The two tags the sidebar row's write gate finds, so the card is gated as the row is. */
+        Assert.Equal(["SilenceServer", "UnsilenceServer"], tags);
     }
 
     /// <summary>

@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System.Linq;
 using PerformanceMonitor.Ui;
 using Xunit;
 
@@ -54,5 +55,31 @@ public class ChartStyleGapFillTests
 
         Assert.True(sc.FillY);
         Assert.Equal(2, sc.ColorPositions.Count);
+    }
+
+    /// <summary>#13745: a dense line has no markers, and a point with a break on both sides has no line segment, so it gets a dot of its own.</summary>
+    [Fact]
+    public void DenseLine_DrawsADotForAPointThatStandsAlone_AndForNoOther()
+    {
+        var plot = new ScottPlot.Plot();
+        plot.HideGrid();
+        var xs = Enumerable.Range(0, 150).Select(i => (double)i).Append(250).Concat(Enumerable.Range(350, 50).Select(i => (double)i)).ToArray();
+        var sc = plot.Add.TimeSeries(xs, xs.Select(x => x == 250 ? 5.0 : 1.0).ToArray());
+        sc.Color = ScottPlot.Colors.Black;
+        ChartStyle.StyleScatter(sc);
+        plot.Axes.SetLimits(0, 400, 0, 10);
+
+        using var image = plot.GetImage(1000, 500);
+        var pixels = image.GetArrayRGB();
+        bool Dark(double x, double y, int up = 0)
+        {
+            var at = plot.GetPixel(new ScottPlot.Coordinates(x, y));
+            return pixels[(int)at.Y - up, (int)at.X, 0] < 128;
+        }
+
+        Assert.True(Dark(250, 5), "the lone point is drawn");
+        Assert.True(Dark(75, 1), "the dense run is drawn as a line");
+        Assert.False(Dark(75, 1, up: 3), "the dense run has no markers");
+        Assert.False(Dark(200, 3), "nothing crosses the gap");
     }
 }

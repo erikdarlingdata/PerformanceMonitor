@@ -132,28 +132,35 @@ internal sealed class EarlyLivePlanFetch : IDisposable
 /// </summary>
 internal static class McpQueryStoreLivePlans
 {
-    /// <summary>The whole live fetch of one tool call: every database, one connection.</summary>
+    /// <summary>The whole live fetch of one tool call, every database in it.</summary>
     internal static readonly TimeSpan Budget = TimeSpan.FromSeconds(3);
 
     /// <summary>A fetch installed by a test host, which has no monitored instance to reach. Null in the shipped app.</summary>
     internal static LiveQueryStorePlanFetch? Override { get; set; }
 
-    /// <summary>The fetch against the monitored server a call resolved to.</summary>
-    internal static LiveQueryStorePlanFetch ForServer(ServerManager serverManager, string storageName) =>
-        Override ?? ((planIds, budget, cancellationToken) =>
-            McpPlanTools.FetchLiveQueryStorePlansAsync(serverManager, storageName, planIds, budget, cancellationToken));
+    /// <summary>The fetch against the monitored server a call resolved to. <paramref name="storedEdition"/> as in
+    /// <see cref="McpPlanTools.LiveQueryStoreConnectionPerDatabaseAsync"/>.</summary>
+    internal static LiveQueryStorePlanFetch ForServer(ServerManager serverManager, string storageName, Func<Task<int>> storedEdition) =>
+        Override ?? (async (planIds, budget, cancellationToken) =>
+            await McpPlanTools.LiveQueryStoreConnectionPerDatabaseAsync(serverManager, storageName, storedEdition) is { } perDatabase
+                ? await McpPlanTools.FetchLiveQueryStorePlansPerDatabaseAsync(perDatabase, planIds, budget, cancellationToken)
+                : await McpPlanTools.FetchLiveQueryStorePlansAsync(serverManager, storageName, planIds, budget, cancellationToken));
 
     /// <summary>
     /// #11245: opens the first connection of the live fetch now, so the cold login (an empty pool on the first call after start) runs
     /// beside the store reads. Null when a test host's override answers the fetch. The caller disposes it, used or not. A server that
-    /// cannot be resolved or reached fails the fetch later, never here.
+    /// cannot be resolved or reached fails the fetch later, never here. An Azure SQL Database server registered without a database opens
+    /// none early: its connections are per database, and the databases are not known yet (#13652).
     /// </summary>
-    internal static EarlyLivePlanFetch? StartForServer(ServerManager serverManager, string storageName) =>
+    internal static EarlyLivePlanFetch? StartForServer(ServerManager serverManager, string storageName, Func<Task<int>> storedEdition) =>
         Override is not null
             ? null
             : EarlyLivePlanFetch.Start(
                 async () =>
                 {
+                    if (await McpPlanTools.LiveQueryStoreConnectionPerDatabaseAsync(serverManager, storageName, storedEdition) is { } perDatabase)
+                        return new OpenedLiveConnection("", null, perDatabase);
+
                     var connectionString = McpPlanTools.LiveQueryStoreConnectionString(serverManager, storageName);
                     var connection = new SqlConnection(connectionString);
                     try
@@ -165,16 +172,20 @@ internal static class McpQueryStoreLivePlans
                         connection.Dispose();
                         throw;
                     }
-                    return new OpenedLiveConnection(connectionString, connection);
+                    return new OpenedLiveConnection(connectionString, connection, null);
                 },
                 (opened, planIds, budget, cancellationToken) =>
-                    McpPlanTools.FetchLiveQueryStorePlansOnAsync(opened.ConnectionString, opened.Connection, planIds, budget, cancellationToken));
+                    opened.PerDatabase is { } perDatabase
+                        ? McpPlanTools.FetchLiveQueryStorePlansPerDatabaseAsync(perDatabase, planIds, budget, cancellationToken)
+                        : McpPlanTools.FetchLiveQueryStorePlansOnAsync(opened.ConnectionString, opened.Connection!, planIds, budget, cancellationToken));
 
-    private sealed class OpenedLiveConnection(string connectionString, SqlConnection connection) : IDisposable
+    /// <summary>The open connection, or <see cref="PerDatabase"/> and no connection.</summary>
+    private sealed class OpenedLiveConnection(string connectionString, SqlConnection? connection, Func<string, string>? perDatabase) : IDisposable
     {
         internal string ConnectionString { get; } = connectionString;
-        internal SqlConnection Connection { get; } = connection;
-        public void Dispose() => Connection.Dispose();
+        internal SqlConnection? Connection { get; } = connection;
+        internal Func<string, string>? PerDatabase { get; } = perDatabase;
+        public void Dispose() => Connection?.Dispose();
     }
 
     /// <summary>

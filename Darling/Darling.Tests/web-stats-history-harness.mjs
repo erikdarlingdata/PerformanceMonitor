@@ -106,7 +106,13 @@ const scenarios = {
     await flush();
     Object.assign(out, query(0));
     out.chart = chartsNow();
-    out.selects = cell.all((n) => n.tag === "select").length;
+    const select = cell.all((n) => n.tag === "select")[0];
+    out.options = select.all((n) => n.tag === "option").map((o) => o.textContent);
+    select.value = "execution_count";
+    select.listeners.change[0]();
+    out.afterPick = chartsNow().at(-1);
+    out.redrawnValue = cell.all((n) => n.tag === "select")[0].value;
+    out.fetches = fetches.length;
   },
   /* #7586: a page with its own Query picker passes pickRow: the History button hands the row to it, reads nothing and opens no panel. */
   async pickerRoute() {
@@ -229,7 +235,7 @@ const scenarios = {
       const cell = mod.statsHistoryColumn(kind, "srv-a", 24).render(row);
       cell.byText("History").click();
       await flush();
-      return cell.all((n) => n.className === "strip notice").map((n) => n.textContent);
+      return cell.all((n) => n.className === "strip notice").map((n) => n.textContent + (n.attrs.title ? " | " + n.attrs.title : ""));
     };
     const proc = { ...procTrend(), window_truncated: true, effective_hours_back: 4.9 };
     const qry = { hours_back: 24, window_truncated: true, effective_hours_back: 4.9, trend: [{ collection_time: "2026-03-04T05:00:00", avg_cpu_ms: 40, avg_elapsed_ms: 100 }] };
@@ -239,6 +245,26 @@ const scenarios = {
     out.lateQuery = await notices("queries", queryRow, { ...qry, start_older_than_tier: false, tier_keeps_days: 90 });
     out.oldQuery = await notices("queries", { ...queryRow, query_hash: "0xDEF" }, { ...qry, ...old, tier_keeps_days: 90 });
     out.oldQueryNoDays = await notices("queries", { ...queryRow, query_hash: "0x123" }, { ...qry, ...old, tier_keeps_days: null });
+  },
+  /* #13397: two rows' panels under one grid. The first one's table is sorted, then both are drawn again. */
+  async ownGridState() {
+    const cases = {
+      queries: [queryRow, { ...queryRow, query_hash: "0xDEF" }, "Exec Delta", { hours_back: 24, trend: [{ collection_time: "2026-03-04T05:00:00", execution_count: 20 }, { collection_time: "2026-03-04T06:00:00", execution_count: 10 }] }],
+      procedures: [procRow, { ...procRow, full_name: "dbo.usp_Ship2" }, "Executions (per second)", { ...procTrend(), trend: [{ time: "2026-03-04T05:00:00Z", executions_per_second: 20 }, { time: "2026-03-04T06:00:00Z", executions_per_second: 10 }] }],
+    };
+    for (const [kind, [a, b, label, trend]] of Object.entries(cases)) {
+      respond(trend);
+      const c = mod.statsHistoryColumn(kind, "srv-a", 24);
+      const table = (cell) => cell.all((n) => n.tag === "table")[0];
+      const at = (t) => t.children[0].children[0].children.findIndex((th) => th.textContent.startsWith(label));
+      const values = (t) => t.children[1].children.map((tr) => parseFloat(tr.children[at(t)].textContent));
+      const cells = [a, b].map((r) => c.render(r));
+      for (const cell of cells) { cell.byText("History").click(); await flush(); }
+      const before = cells.map((cell) => values(table(cell)));
+      const first = table(cells[0]);
+      first.children[0].children[0].children[at(first)].click();
+      out[kind] = { before, after: [a, b].map((r) => values(table(c.render(r)))) };
+    }
   },
   async points() {
     out.points = mod.procedurePoints(procTrend().trend);

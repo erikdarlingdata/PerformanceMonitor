@@ -8,6 +8,7 @@
 
 using System;
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -161,6 +162,120 @@ internal static class DarlingServerOfflineNote
                 + "so nothing is arriving to read, whatever the collectors would otherwise report.";
     }
 
+    /// <summary>When a server was added, for a range that ends before that and holds no run of it (#13734). A server removed and added again
+    /// can have runs from before. $1 server_id, $2/$3 range.</summary>
+    internal const string AddedAfterRangeSql = $"""
+        SELECT s.created_date
+        FROM collect.servers AS s
+        WHERE s.server_id = $1
+        AND   s.created_date >= $3
+        AND   NOT EXISTS
+        (
+            SELECT 1
+            FROM collect.collection_log AS c
+            WHERE c.server_id = $1
+            AND   c.collection_time > $2
+            AND   c.collection_time <= $3
+            AND   {CollectionCycleRow.NotCycleRowSql}
+        )
+        """;
+
+    /// <summary>
+    /// #13734: the <c>unavailable</c> answer for a range that ends before the server was added, in the words and hints the web page gives it
+    /// (<see cref="WebDataStartNote"/>). Null when it was added earlier, the time is not known or the read failed: the caller keeps its own answer.
+    /// </summary>
+    internal static async Task<string?> AddedAfterRangeAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, object? hints, CancellationToken cancellationToken)
+    {
+        DateTime added;
+        try
+        {
+            await using var command = postgres.CreateCommand(AddedAfterRangeSql);
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddInt(command, serverId);
+            DarlingMcpReadParameters.AddTimestamp(command, startUtc);
+            DarlingMcpReadParameters.AddTimestamp(command, endUtc);
+            if (await command.ExecuteScalarAsync(cancellationToken) is not DateTime found)
+            {
+                return null;
+            }
+
+            added = found;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+
+        var line = WatchedRange.AddedAfterRange(added.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC");
+        var all = JsonSerializer.SerializeToNode(hints, McpHelpers.JsonOptions) as JsonObject ?? new JsonObject();
+        all["effective_start"] = null;
+        all["effective_end"] = null;
+        all["window_truncated"] = true;
+        all["window_state"] = "not_watched";
+        all["truncation_note"] = line;
+        all[WebDataStartNote.RangeLineHint] = line;
+        return McpHelpers.Status("unavailable", line, all);
+    }
+
+    /// <summary>
+    /// #13756: <paramref name="answer"/>, or <see cref="AddedAfterRangeAsync"/>'s answer in its place when it says nothing was watched
+    /// (<c>unavailable</c>, or <c>empty</c> with <c>window_state</c> <c>not_watched</c>) and the range ends before the server was added.
+    /// The answer's hints and its other keys stay. Window keys it holds beside <c>status</c> are made to agree with the ones under <c>hints</c>.
+    /// </summary>
+    internal static async Task<string> OrAddedAfterRangeAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, string answer, CancellationToken cancellationToken)
+    {
+        JsonObject? node;
+        try
+        {
+            node = JsonNode.Parse(answer) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return answer;
+        }
+
+        if (node is null)
+        {
+            return answer;
+        }
+
+        /* An empty answer without that state can be true: a first run reads back over a range from before the server was added (#13314). */
+        var hints = node["hints"] as JsonObject;
+        var status = WordOf(node, "status");
+        var nothingWatched = status == "unavailable"
+            || (status == "empty" && (WordOf(hints, "window_state") ?? WordOf(node, "window_state")) == "not_watched");
+        if (!nothingWatched
+            || await AddedAfterRangeAsync(postgres, serverId, startUtc, endUtc, hints, cancellationToken) is not { } added
+            || JsonNode.Parse(added) is not JsonObject result)
+        {
+            return answer;
+        }
+
+        var windowKeysOnTop = node.ContainsKey("window_truncated");
+        foreach (var (key, value) in node)
+        {
+            if (key is not ("status" or "message" or "hints"))
+            {
+                result[key] = value?.DeepClone();
+            }
+        }
+
+        if (windowKeysOnTop)
+        {
+            foreach (var key in new[] { "effective_start", "effective_end", "window_truncated", "window_state", "truncation_note" })
+            {
+                result[key] = result["hints"]![key]?.DeepClone();
+            }
+        }
+
+        return result.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    private static string? WordOf(JsonObject? node, string key) =>
+        node?[key] is JsonValue value && value.TryGetValue<string>(out var word) ? word : null;
+
     /// <summary>
     /// <c>McpHelpers.Status("unavailable", message, hints)</c>, with <see cref="LeadAsync"/>'s sentence in front of the message when
     /// the server is offline.
@@ -182,11 +297,17 @@ internal static class DarlingServerOfflineNote
     /// ending at or before the newest collection come back unchanged. But with <paramref name="snapshotCollector"/> and
     /// <paramref name="windowStartUtc"/> (#9339), an <c>empty</c> answer for a server that is not offline gains
     /// <see cref="CollectionGapNote"/> when the window holds skipped slots or that collector's failed runs.
+    /// With <paramref name="windowStartUtc"/>, a range that ends before the server was added gets <see cref="OrAddedAfterRangeAsync"/>'s answer first.
     /// </summary>
     internal static async Task<string> EmptyAsync(
         NpgsqlDataSource postgres, int serverId, string displayName, DateTime windowEndUtc, string answer, CancellationToken cancellationToken,
         DateTime? windowStartUtc = null, string? snapshotCollector = null)
     {
+        if (windowStartUtc is { } rangeStart)
+        {
+            answer = await OrAddedAfterRangeAsync(postgres, serverId, rangeStart, windowEndUtc, answer, cancellationToken);
+        }
+
         if (!IsEmptyAnswer(answer))
         {
             return answer;
@@ -228,6 +349,19 @@ internal static class DarlingServerOfflineNote
     }
 
     /// <summary>
+    /// #13180: for an <c>empty</c> answer that names what the window recorded, where <see cref="EmptyAsync"/>'s "nothing was recorded" would be false:
+    /// the sentence on what is not known after the newest collection, and that collection. Both null unless the server is offline as of the window end.
+    /// </summary>
+    internal static async Task<(string? Sentence, DateTime? Newest)> NothingAfterAsync(
+        NpgsqlDataSource postgres, int serverId, string displayName, DateTime windowEndUtc, CancellationToken cancellationToken)
+    {
+        var (lead, newest) = await LeadWithNewestAsync(postgres, serverId, displayName, windowEndUtc, windowEndUtc, cancellationToken);
+        return lead is null || newest is not { } at
+            ? (lead, null)
+            : ($"The server is offline, and nothing after its last collection at {at.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC is known.", newest);
+    }
+
+    /// <summary>
     /// #7459: <see cref="EmptyAsync"/> for a read whose own answer to a window nobody looked at is already <c>unavailable</c>. On an offline server the
     /// reason is known, so the offline answer replaces it whichever of the two words the read chose. Judged as of the window end, so a window inside
     /// collected history keeps the read's own answer.
@@ -240,8 +374,9 @@ internal static class DarlingServerOfflineNote
     }
 
     /// <summary>The <c>unavailable</c> answer that replaces an offline server's empty read.</summary>
+    /* The hint tells the web page that the reason holds for every panel of the read, not for one collector's (#13143). */
     internal static string OfflineInsteadOfEmpty(string lead) =>
-        McpHelpers.Status("unavailable", lead + " An empty result here is missing data, not a finding.", null);
+        McpHelpers.Status("unavailable", lead + " An empty result here is missing data, not a finding.", new { server_offline = true });
 
     /// <summary>True when <paramref name="answer"/> is a JSON object whose <c>status</c> is <c>empty</c>.</summary>
     internal static bool IsEmptyAnswer(string answer)

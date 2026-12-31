@@ -44,9 +44,10 @@ public partial class ServerTab : UserControl
     /// <summary>
     /// Runs <paramref name="judge"/> (the banner step). An empty surface stays blank until the verdict is there, then
     /// <paramref name="say"/> gets its sentence, or null for the surface's own text. A judge that throws leaves the unknown sentence.
+    /// <paramref name="loss"/> (<see cref="LossSentenceAsync"/>) is asked only when the verdict has no sentence.
     /// </summary>
     private static async Task WordWhenJudgedAsync(
-        DependencyObject surface, TextBlock banner, bool empty, Func<Task<WatchVerdict?>> judge, Action<string?> say)
+        DependencyObject surface, TextBlock banner, bool empty, Func<Task<WatchVerdict?>> judge, Action<string?> say, Func<Task<string?>>? loss = null)
     {
         var load = BeginEmptyLoad(surface);
         if (!empty)
@@ -66,22 +67,133 @@ public partial class ServerTab : UserControl
             /* A cancelled pass is replayed, and the replay words the surface. */
             if (!ReadScope.IsCancelled && IsNewestLoad(surface, load))
             {
-                say(watched?.Sentence);
-                if (watched?.Sentence is not null)
+                if (watched?.Sentence is { } sentence)
                 {
+                    say(sentence);
                     banner.Visibility = Visibility.Collapsed;
+                }
+                else
+                {
+                    /* #13066: the banner stays over a loss sentence, which does not say where the data starts. */
+                    var lost = loss is null ? null : await loss();
+                    if (!ReadScope.IsCancelled && IsNewestLoad(surface, load))
+                    {
+                        say(lost);
+                    }
                 }
             }
         }
     }
 
+    /// <summary>What a surface says when its read failed, in place of any all-clear (#13508). One sentence, so none of it is cut.</summary>
+    internal static string ReadFailedText(string what) => $"The read of {what} failed, and the log has the error.";
+
+    /// <summary>
+    /// <see cref="ReadFailedText(string)"/> with the reason (#13796). A short surface shows the first sentence alone, so the reason stands in it.
+    /// </summary>
+    internal static string ReadFailedText(string what, Exception ex)
+    {
+        if (DuckDbMemoryLimitSetting.IsOutOfMemory(ex))
+        {
+            return $"The read of {what} failed because Lite ran out of memory. Pick a shorter range. "
+                + DuckDbMemoryLimitSetting.OutOfMemoryHint(PerformanceMonitorLite.Database.DuckDbInitializer.ConfiguredMemoryLimitGb);
+        }
+
+        var reason = ex.Message.Split('\n')[0].Trim().TrimEnd('.');
+        return reason.Length == 0 ? ReadFailedText(what) : $"The read of {what} failed: {reason}.";
+    }
+
+    /* A grid's own empty text, kept while it says that its read failed. */
+    private static readonly ConditionalWeakTable<DataGrid, object?> s_ownTextUnderFailure = new();
+
+    /// <summary>
+    /// Words a grid after its rows are bound: <paramref name="failure"/> while <paramref name="rows"/> is null, its own text again after it.
+    /// <paramref name="rows"/> counts what the read returned, since a column filter can hide every row and has its own text.
+    /// </summary>
+    private static void ShowGridReadFailure(DataGrid grid, int? rows, string failure)
+    {
+        if (rows is null)
+        {
+            BeginEmptyLoad(grid); // a late verdict of an older load leaves this alone
+            if (!s_ownTextUnderFailure.TryGetValue(grid, out _)) s_ownTextUnderFailure.Add(grid, EmptyState.GetText(grid));
+            EmptyState.SetText(grid, failure);
+            EmptyState.Show(grid, isEmpty: true);
+        }
+        else if (s_ownTextUnderFailure.TryGetValue(grid, out var own))
+        {
+            s_ownTextUnderFailure.Remove(grid);
+            EmptyState.SetText(grid, own as string);
+            if (rows == 0) EmptyState.Show(grid, isEmpty: true);
+        }
+    }
+
+    /// <summary>
+    /// Puts the failed read over a panel's <c>NoDataMessage</c>; <c>ShowEngineGap</c> restores its own words on the next read. A panel
+    /// this engine never fills keeps the note that says so.
+    /// </summary>
+    private void ShowPanelReadFailed(TextBlock message, string collectorName, string what, Exception? ex = null)
+    {
+        BeginEmptyLoad(message); // a late verdict of an older load leaves this alone
+        message.Tag ??= message.Text;
+        EmptyState.SetMessage(message, EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition)
+            ?? (ex is null ? ReadFailedText(what) : ReadFailedText(what, ex)));
+        message.Visibility = Visibility.Visible;
+    }
+
     /// <summary>Words a grid that shows its text through <see cref="EmptyState"/>. Call it right after the rows are bound.</summary>
-    internal static Task ShowEmptyGridWatchedAsync(DataGrid grid, TextBlock banner, int rows, string ownText, Func<Task<WatchVerdict?>> judge) =>
+    internal static Task ShowEmptyGridWatchedAsync(DataGrid grid, TextBlock banner, int rows, string ownText, Func<Task<WatchVerdict?>> judge, Func<Task<string?>>? loss = null) =>
         WordWhenJudgedAsync(grid, banner, rows == 0, judge, sentence =>
         {
             EmptyState.SetText(grid, sentence ?? ownText);
             EmptyState.Show(grid, isEmpty: true);
-        });
+        }, loss);
+
+    /// <summary>
+    /// <paramref name="ownText"/> with the loss clause when the collector's runs over the range logged lost events, else null (#13066).
+    /// A failed read is logged and gives null.
+    /// </summary>
+    internal static async Task<string?> LossSentenceAsync(
+        LocalDataService dataService, int serverId, string collectorName, string ownText, DateTime startUtc, DateTime endUtc, TimeZoneInfo zone)
+    {
+        try
+        {
+            var loss = await Task.Run(() => dataService.GetLossRunsInWindowAsync(serverId, collectorName, startUtc, endUtc));
+            return loss is { } window && !ReadScope.IsCancelled
+                ? RingBufferLossAnswer.EmptyText(ownText, window, t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"))
+                : null;
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Warn("ServerTab", $"The {collectorName} lost-events read failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private Task<string?> LossSentenceAsync(string collectorName, string ownText, DateTime startUtc, DateTime endUtc) =>
+        LossSentenceAsync(_dataService, _serverId, collectorName, ownText, startUtc, endUtc, GetPickerZone());
+
+    /// <summary>
+    /// <see cref="ShowEmptyGridWatchedAsync(DataGrid, TextBlock, int, string, Func{Task{WatchVerdict?}})"/> for a grid whose collector can have a
+    /// note (an engine gap, a skipped run, no run, nothing collected), which says more than the verdict.
+    /// </summary>
+    private Task ShowEmptyGridWatchedAsync(
+        DataGrid grid, TextBlock banner, string collectorName, int rows, string ownText, Func<Task<WatchVerdict?>> judge, (DateTime StartUtc, DateTime EndUtc) range, Func<Task<string?>>? loss = null)
+    {
+        string? note = null;
+        return WordWhenJudgedAsync(grid, banner, rows == 0,
+            async () =>
+            {
+                note = rows == 0 ? await GridNoteAsync(collectorName, range) : null;
+                var watched = await judge();
+                return note is null ? watched : null;
+            },
+            sentence =>
+            {
+                EmptyState.SetText(grid, note ?? sentence ?? ownText);
+                EmptyState.Show(grid, isEmpty: true);
+            },
+            loss is null ? null : () => note is null ? loss() : Task.FromResult<string?>(null));
+    }
 
     /// <summary>
     /// Words a panel's <c>NoDataMessage</c>. Any other text already in it (an engine gap, a skipped run, a collector that never ran,
@@ -94,18 +206,21 @@ public partial class ServerTab : UserControl
             message.Tag = ownText = message.Text;
         }
 
-        return WordWhenJudgedAsync(message, banner, message.Visibility == Visibility.Visible && message.Text == ownText, judge,
-            sentence => message.Text = sentence ?? ownText);
+        return WordWhenJudgedAsync(message, banner, message.Visibility == Visibility.Visible && Says(message, ownText), judge,
+            sentence => EmptyState.SetMessage(message, sentence ?? ownText));
     }
 
     /// <summary>
     /// Words an empty strip. <paramref name="outranks"/> (an engine gap or nothing collected) says more than the verdict.
-    /// <paramref name="load"/> is the strip's <see cref="BeginStripLoad"/>.
+    /// <paramref name="load"/> is the strip's <see cref="BeginStripLoad"/>. <paramref name="addTo"/> gives the words with an addition, or null.
     /// </summary>
     private async Task ShowEmptyStripWatchedAsync(
-        TimeRangeSlicerControl strip, object load, TextBlock banner, string ownText, string? outranks, Func<Task<WatchVerdict?>> judge)
+        TimeRangeSlicerControl strip, object load, TextBlock banner, string ownText, string? outranks, Func<Task<WatchVerdict?>> judge,
+        Func<Task<string?>>? loss = null, Func<string, Task<string?>>? addTo = null)
     {
         WatchVerdict? watched = null;
+        string? lost = null;
+        string? added = null;
         if (outranks is null)
         {
             try
@@ -117,6 +232,16 @@ public partial class ServerTab : UserControl
                 AppLogger.Info("ServerTab", $"[{_server.DisplayName}] the watched range read failed: {ex.Message}");
                 watched = WatchVerdict.Unknown;
             }
+
+            if (watched?.Sentence is null && loss is not null && !ReadScope.IsCancelled && IsNewestLoad(strip, load))
+            {
+                lost = await loss();
+            }
+
+            if (addTo is not null && !ReadScope.IsCancelled && IsNewestLoad(strip, load))
+            {
+                added = await addTo(watched?.Sentence ?? lost ?? ownText);
+            }
         }
 
         if (ReadScope.IsCancelled || !IsNewestLoad(strip, load))
@@ -124,7 +249,7 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        strip.ShowEmpty(outranks ?? watched?.Sentence ?? ownText);
+        strip.ShowEmpty(outranks ?? added ?? watched?.Sentence ?? lost ?? ownText);
         if (watched?.Sentence is not null || NothingNote is not null)
         {
             _unwatchedStrips.Add(strip);
@@ -151,9 +276,11 @@ public partial class ServerTab : UserControl
     /// #13021: a trend's points, and for a trend without one why its chart is not an all-clear. Judged before the draw, so a refresh never
     /// flashes the plain empty chart over a range nobody watched.
     /// </summary>
-    private static async Task<(List<QueryTrendPoint> Points, string? Unwatched)> WithWatchAsync(Task<List<QueryTrendPoint>> read, Func<Task<string?>> unwatched)
+    private static async Task<(List<QueryTrendPoint> Points, string? Unwatched)> WithWatchAsync(
+        Task<List<QueryTrendPoint>?> read, string what, Func<Task<string?>> unwatched, Func<Exception?> error)
     {
         var points = await read;
+        if (points is null) return ([], error() is { } ex ? ReadFailedText(what, ex) : ReadFailedText(what)); // #13508
         return (points, points.Count > 0 ? null : await unwatched());
     }
 
@@ -179,4 +306,147 @@ public partial class ServerTab : UserControl
         return Task.Run(async () => (WatchVerdict?)await _dataService.JudgeWatchedRangeAsync(_serverId, collectorName, startUtc, endUtc,
             t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss")));
     }
+
+    /* #13796: what a grid with a strip on the Queries tab shows once a read of it has failed. */
+
+    private const int TopProceduresSubTabIndex = 3;
+    private const int QueryHeatmapSubTabIndex = 6;
+
+    /// <summary>
+    /// A load of a Queries sub-tab failed. The rows and the strip of the earlier range go, unless a newer read owns the grid or a pick of the
+    /// same choice drew meanwhile. A pick of the same choice that still reads keeps its strip and draws over the failure.
+    /// <paramref name="unreadStrip"/> is null once the rows are drawn: a later step failed, so only a comparison without rows says so.
+    /// Returns the line for the status line, null when a newer load answers for the tab. The reason stands in the grid.
+    /// </summary>
+    private string? FailQueriesLoad(int subTab, StripGridReads.Ticket? mine, TimeRangeSlicerControl? unreadStrip, Exception ex, BegunComparison? comparison = null)
+    {
+        var failure = LogReadFailure(WhatOf(subTab), ex);
+        FailComparison(comparison, unreadStrip is null ? ReadFailedText("the comparison", ex) : failure);
+        if (mine is { OwnsStrip: false }) return null;
+        if (mine is null || unreadStrip is null) return SubTabNotRead(subTab);
+
+        if (mine.EmptiesGridAfterFailure())
+        {
+            var pickToCome = mine.PickStillReads;
+            if (!pickToCome) mine.TakeGrid();
+            EmptyFailedGrid(subTab, mine, failure, comparison);
+            if (!pickToCome || !unreadStrip.HasData) EmptyStrip(unreadStrip, failure);
+        }
+        else if (mine.StripIsOfAnotherChoice)
+        {
+            /* Live rows or a newer pick hold the grid. No load is left to replace the strip of the earlier choice. */
+            EmptyStrip(unreadStrip, ComparisonBaselineNote.StripNotLoaded);
+        }
+
+        return SubTabNotRead(subTab);
+    }
+
+    /// <summary>A failed read of a Queries sub-tab in the few words the status line has room for. The reason stands in the sub-tab.</summary>
+    private string SubTabNotRead(int subTab) => $"{((TabItem)QueriesSubTabControl.Items[subTab]).Header} could not be read.";
+
+    /// <summary>A pick on the strip failed: the rows of the earlier pick go. The strip stays, so another part of it can be picked.</summary>
+    private void FailQueriesPick(int subTab, StripGridReads.Ticket mine, Exception ex, BegunComparison? comparison = null)
+    {
+        var failure = LogReadFailure(WhatOf(subTab), ex);
+        FailComparison(comparison, mine.Drew ? ReadFailedText("the comparison", ex) : failure);
+        if (mine.Drew || !mine.EmptiesGridAfterFailure()) return;
+
+        EmptyFailedGrid(subTab, mine, failure, comparison);
+        var strip = StripOf(subTab);
+        if (!strip.HasData) EmptyStrip(strip, failure);
+    }
+
+    /// <summary>A read of the sub-tab's grid has answered with <paramref name="rows"/> rows. It puts back the text the grid had
+    /// before the failure, so a caller that writes its own text does that afterwards.</summary>
+    private void EndQueriesFailure(int subTab, int rows)
+    {
+        SayQueriesPick(subTab, null);
+        ShowGridReadFailure(GridOf(subTab), rows, "");
+        var strip = StripOf(subTab);
+        if (_failedStripText is { } text && strip.EmptyText == text)
+        {
+            EmptyMessageOf(subTab).Visibility = Visibility.Collapsed;
+        }
+    }
+
+    /// <summary>The sentence of the newest failure, to tell it from a strip's own empty text.</summary>
+    private string? _failedStripText;
+
+    /// <summary>The count of a grid whose read failed: no sentence about an empty window is true of it.</summary>
+    private const int RowsNotKnown = -1;
+
+    private void EmptyFailedGrid(int subTab, StripGridReads.Ticket mine, string failure, BegunComparison? comparison)
+    {
+        _failedStripText = failure;
+        /* The grid's text gives way to this one, which can still say that nothing ran. */
+        EmptyMessageOf(subTab).Visibility = Visibility.Collapsed;
+        /* A comparison in the grid's place says it there. One that waits has its answer from FailComparison, or belongs to a newer load (#13800). */
+        if (comparison is { Panel: { IsShown: true, IsWaiting: false } } begun && begun.Choice == CurrentComparisonChoice)
+        {
+            _loads.Claim(begun.Surface);
+            begun.Panel.Fail(failure);
+        }
+
+        switch (subTab)
+        {
+            case ActiveQueriesSubTabIndex:
+                _querySnapshotsFilterMgr!.UpdateData([]);
+                ActiveQueriesWindowTruncatedBanner.Visibility = Visibility.Collapsed;
+                LiveLine.StoredRows(mine);
+                LiveSnapshotIndicator.Text = LiveLine.Text;
+                break;
+            case TopQueriesByDurationSubTabIndex:
+                _queryStatsFilterMgr!.UpdateData([]);
+                _cpuByDatabase?.Fail(PerformanceMonitor.Ui.EmptyState.NotLoadedText);
+                _queryStatsRowCount = RowsNotKnown;
+                QueryStatsWindowTruncatedBanner.Visibility = Visibility.Collapsed;
+                break;
+            case TopProceduresSubTabIndex:
+                _procStatsFilterMgr!.UpdateData([]);
+                ProcStatsWindowTruncatedBanner.Visibility = Visibility.Collapsed;
+                ProcStatsLeftOutBanner.Visibility = Visibility.Collapsed;
+                break;
+            case QueryStoreByDurationSubTabIndex:
+                _queryStoreFilterMgr!.UpdateData([]);
+                _queryStoreGridRows = RowsNotKnown;
+                QueryStoreWindowTruncatedBanner.Visibility = Visibility.Collapsed;
+                break;
+        }
+
+        ShowGridReadFailure(GridOf(subTab), rows: null, failure);
+    }
+
+    private DataGrid GridOf(int subTab) => subTab switch
+    {
+        TopQueriesByDurationSubTabIndex => QueryStatsGrid,
+        TopProceduresSubTabIndex => ProcedureStatsGrid,
+        QueryStoreByDurationSubTabIndex => QueryStoreGrid,
+        _ => QuerySnapshotsGrid,
+    };
+
+    private TimeRangeSlicerControl StripOf(int subTab) => subTab switch
+    {
+        TopQueriesByDurationSubTabIndex => QueryStatsSlicer,
+        TopProceduresSubTabIndex => ProcStatsSlicer,
+        QueryStoreByDurationSubTabIndex => QueryStoreSlicer,
+        _ => ActiveQueriesSlicer,
+    };
+
+    /// <summary>The sentence in the grid's cell, written by the strip and, for Top Queries, by the grid's own empty text.</summary>
+    private TextBlock EmptyMessageOf(int subTab) => subTab switch
+    {
+        TopQueriesByDurationSubTabIndex => QueryStatsEmptyMessage,
+        TopProceduresSubTabIndex => ProcStatsEmptyMessage,
+        QueryStoreByDurationSubTabIndex => QueryStoreEmptyMessage,
+        _ => ActiveQueriesEmptyMessage,
+    };
+
+    private static string WhatOf(int subTab) => subTab switch
+    {
+        ActiveQueriesSubTabIndex => "the active queries",
+        TopQueriesByDurationSubTabIndex => "the top queries",
+        TopProceduresSubTabIndex => "the top procedures",
+        QueryStoreByDurationSubTabIndex => "the Query Store queries",
+        _ => "this tab",
+    };
 }

@@ -468,8 +468,8 @@ CREATE TABLE IF NOT EXISTS query_tag_state (
        be read later turns that channel OFF for the route instead of falling through to the app-wide URL (#5366).
        The *_secret_gen columns (#5775) hold, per channel, the random generation token of the Credential Manager key the
        row reads (NotificationRoute_<id>_<Channel>_<gen>). A save writes the new value under a new token first and moves the
-       row to it with one UPDATE, so a crash between the two leaves the row and the key it points at in agreement; a key no
-       row points at is swept at start. NULL with the flag set means the destination is unreadable.
+       row to it with one UPDATE, so a crash between the two leaves the row and the key it points at in agreement; a key this
+       database wrote that no row points at is swept at start (notification_route_key_leftovers). NULL with the flag set means the destination is unreadable.
        smtp_recipients is a plain list of addresses, not a secret, and is stored as the app-wide recipients are
        (a plain setting). Ids are assigned in C# (max + 1) under the write lock, like server_tags.
        Two CHECKs, which DuckDB enforces at INSERT/UPDATE: at most one scope, and the '*' (every metric) match is legal
@@ -502,6 +502,15 @@ CREATE TABLE IF NOT EXISTS notification_routes (
     CHECK (metric_match <> '*' OR scope_server_id IS NOT NULL OR scope_tag_id IS NOT NULL)
 )";
 
+    /* #14137 (schema v98): the names, never the values, of Credential Manager keys this database wrote that may be left over.
+       The start's sweep deletes only these, because the keys of every database of the Windows user sit side by side there.
+       A reset or rebuild that loses the table only leaves a key behind, which harms nobody. */
+    public const string CreateNotificationRouteKeyLeftoversTable = @"
+CREATE TABLE IF NOT EXISTS notification_route_key_leftovers (
+    key_name VARCHAR PRIMARY KEY,
+    route_id INTEGER NOT NULL
+)";
+
     /* #5820 (schema v69): the six tables of Level 1 investigations, the Lite twins of Darling's V184 tables (plus
        V188's alert facts on investigation_request_alerts). Darling's text is InvestigationTables.CreateSql; the names
        here are its bare table names. What DuckDB lacks shapes them, as for the route and tag tables above:
@@ -509,7 +518,7 @@ CREATE TABLE IF NOT EXISTS notification_routes (
        - No foreign keys and no ON DELETE CASCADE: retention deletes the child rows (alerts, reports, journal) first.
        - No partial index: investigation_journal.once_key is a plain UNIQUE column. DuckDB treats NULLs as distinct
          in it, so any number of rows carry no key, and INSERT ... ON CONFLICT (once_key) DO NOTHING skips a repeated
-         key (InvestigationDuckDbSpikeTests proves both).
+         key.
        - JSON is VARCHAR (DuckDB has no jsonb); the store validates the shape before it writes.
        - No secondary index, and none on a column an UPDATE writes: DuckDB runs an UPDATE of an indexed column as a
          delete and an insert, which a second update of the same row in one transaction trips over.
@@ -557,7 +566,7 @@ CREATE TABLE IF NOT EXISTS investigation_requests (
     max_severity VARCHAR,
     follow_up_of UUID,
     follow_up_at TIMESTAMP,
-    CHECK (family IN ('blocking', 'query_performance', 'resources', 'availability', 'jobs', 'self_monitor', 'other')),
+    CHECK (family IN ('blocking', 'query_performance', 'resources', 'availability', 'jobs', 'self_monitor', 'security', 'other')),
     CHECK (state IN ('open', 'claimed', 'reported', 'closed', 'expired'))
 )";
 
@@ -691,6 +700,56 @@ CREATE TABLE IF NOT EXISTS investigation_report_corrections (
     CHECK (length(text) BETWEEN 1 AND 4000)
 )";
 
+    /// <summary>
+    /// The agent identity tables (v97, #14085), mirroring Darling's V419. The captures are the generated <c>agent_permission_snapshots</c>.
+    /// Ids come from <c>CollectionIdGenerator</c>, and <c>AgentIdentityStore</c> keeps one row per mark under the write lock.
+    /// </summary>
+    public static IEnumerable<string> AgentIdentityTableStatements()
+    {
+        yield return @"
+CREATE TABLE IF NOT EXISTS agent_identities (
+    identity_id BIGINT PRIMARY KEY,
+    server_id INTEGER,
+    principal_name VARCHAR NOT NULL,
+    sid BLOB,
+    kind VARCHAR NOT NULL,
+    marked_by VARCHAR NOT NULL,
+    marked_at TIMESTAMP NOT NULL,
+    note VARCHAR,
+    CHECK (kind IN ('login', 'user_without_login', 'contained_user')),
+    CHECK (kind = 'login' OR sid IS NOT NULL)
+)";
+        yield return @"
+CREATE TABLE IF NOT EXISTS agent_permission_changes (
+    change_id BIGINT PRIMARY KEY,
+    server_id INTEGER NOT NULL,
+    server_name VARCHAR NOT NULL,
+    identity_id BIGINT NOT NULL,
+    principal_name VARCHAR NOT NULL,
+    identity_kind VARCHAR NOT NULL,
+    change_kind VARCHAR NOT NULL,
+    row_type VARCHAR NOT NULL,
+    database_name VARCHAR NOT NULL,
+    permission_name VARCHAR NOT NULL,
+    permission_state VARCHAR NOT NULL,
+    class_desc VARCHAR NOT NULL,
+    schema_name VARCHAR NOT NULL,
+    object_name VARCHAR NOT NULL,
+    column_name VARCHAR NOT NULL,
+    previous_capture_time TIMESTAMP,
+    capture_time TIMESTAMP NOT NULL,
+    announced_at TIMESTAMP,
+    CHECK (change_kind IN ('appeared', 'vanished'))
+)";
+        yield return @"
+CREATE TABLE IF NOT EXISTS agent_alert_marks (
+    server_id INTEGER NOT NULL,
+    mark_key VARCHAR NOT NULL,
+    alerted_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (server_id, mark_key)
+)";
+    }
+
     /// <summary>The investigation tables in the order the v69 step creates them (none depends on another).</summary>
     public static IEnumerable<string> InvestigationTableStatements()
     {
@@ -723,6 +782,7 @@ CREATE TABLE IF NOT EXISTS investigation_report_corrections (
         yield return CreateServerTagsTable;
         yield return CreateServerTagMapTable;
         yield return CreateNotificationRoutesTable;
+        yield return CreateNotificationRouteKeyLeftoversTable;
         yield return CreateMcpSlowCallsTable;
 
         foreach (var statement in ObjectUsageChainTableStatements())
@@ -736,6 +796,11 @@ CREATE TABLE IF NOT EXISTS investigation_report_corrections (
         }
 
         foreach (var statement in InvestigationTableStatements())
+        {
+            yield return statement;
+        }
+
+        foreach (var statement in AgentIdentityTableStatements())
         {
             yield return statement;
         }

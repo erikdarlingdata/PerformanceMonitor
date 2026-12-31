@@ -80,9 +80,9 @@ public sealed class ViewerPostgresPlainNoteTests
         Assert.Contains("healthy answer", granted.Detail, StringComparison.Ordinal);
 
         var one = ViewerServerTab.LockStatsRowsNote(queuedCount: 1, totalCaptures: 60);
-        Assert.Equal("1 lock queue across 60 captures.", one.Text);
+        Assert.StartsWith("1 lock queue across 60 captures", one.Text, StringComparison.Ordinal);
         var many = ViewerServerTab.LockStatsRowsNote(queuedCount: 3, totalCaptures: 60);
-        Assert.Equal("3 lock queues across 60 captures.", many.Text);
+        Assert.StartsWith("3 lock queues across 60 captures", many.Text, StringComparison.Ordinal);
         Assert.DoesNotContain("SAMPLES", many.Text, StringComparison.Ordinal);
         Assert.Contains("SAMPLES", many.Detail, StringComparison.Ordinal);
     }
@@ -140,6 +140,12 @@ public sealed class ViewerPostgresPlainNoteTests
             ViewerServerTab.ClearedRows.Xmin(1).Sentence);
         Assert.StartsWith("At least 2 tables from earlier in this window are not in the newest capture",
             ViewerServerTab.ClearedRows.Autovacuum(2, atLeast: true).Sentence, StringComparison.Ordinal);
+
+        /* #13259: a dropped slot is named, up to three and then a count. */
+        var named = ViewerServerTab.ClearedRows.Slot(["s1", "s2", "s3", "s4", "s5"]).Sentence;
+        Assert.Contains("s3", named, StringComparison.Ordinal);
+        Assert.DoesNotContain("s4", named, StringComparison.Ordinal);
+        Assert.Contains("2 more", named, StringComparison.Ordinal);
 
         var cleared = ViewerServerTab.ClearedRows.Slot(2);
         Assert.Equal("gap", ViewerServerTab.EmptyNoteParts("gap", offline: false, rowCount: 0, Short, Full, cleared).Text);

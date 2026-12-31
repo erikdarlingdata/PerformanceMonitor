@@ -10,6 +10,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows.Controls;
 using System.Windows.Data;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 using Xunit;
 
@@ -27,6 +28,7 @@ public sealed class DataGridFilterManagerSelectionTests
         public int SessionId { get; set; }
         public string QueryText { get; set; } = "";
         public long CpuMs { get; set; }
+        public string ServerLabel { get; set; } = "";
     }
 
     private static DataGrid NewGrid()
@@ -158,5 +160,68 @@ public sealed class DataGridFilterManagerSelectionTests
 
         Assert.Equal(rowCount / 2, selected);
         Assert.True(events <= 2, $"{events} SelectionChanged events for one refresh");
+    }
+
+    [Fact]
+    public void AFilterStoredForServerName_LoadsForTheServerLabelColumn()
+    {
+        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "darling-server-" + System.Guid.NewGuid().ToString("N") + ".json");
+        var before = ColumnFilterStore.Current;
+        using var store = new ColumnFilterStore(path, debounce: System.TimeSpan.FromHours(1));
+        store.Save("all", "HistoryGrid", new[] { new ColumnFilterState { ColumnName = "ServerName", Operator = FilterOperator.Contains, Value = "sales" } });
+        ColumnFilterStore.Current = store;
+        try
+        {
+            var shown = StaTestThread.Run(() =>
+            {
+                var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, Name = "HistoryGrid" };
+                grid.Columns.Add(new DataGridTextColumn { Header = "Server", Binding = new Binding("ServerLabel") });
+                ColumnFilterScope.SetServer(grid, "all");
+                new DataGridFilterManager<Row>(grid).UpdateData([new Row { ServerLabel = "Sales" }, new Row { ServerLabel = "Billing" }]);
+                return grid.Items.Cast<Row>().Select(r => r.ServerLabel).ToArray();
+            });
+
+            Assert.Equal(["Sales"], shown);
+        }
+        finally
+        {
+            ColumnFilterStore.Current = before;
+            System.IO.File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ATemplateColumnWithADockPanelHeader_GetsItsStoredFilterBack_AndShowsTheMark()
+    {
+        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "darling-dock-" + System.Guid.NewGuid().ToString("N") + ".json");
+        var before = ColumnFilterStore.Current;
+        using var store = new ColumnFilterStore(path, debounce: System.TimeSpan.FromHours(1));
+        store.Save("srv-13511", "DockGrid", new[] { new ColumnFilterState { ColumnName = "CpuMs", Operator = FilterOperator.Contains, Value = "20" } });
+        /* Query text columns are never stored (ColumnValueListColumns), so the filter is on a number (#13511). */
+        Assert.Single(store.Load("srv-13511", "DockGrid"));
+        ColumnFilterStore.Current = store;
+        try
+        {
+            var (shown, mark) = StaTestThread.Run(() =>
+            {
+                var button = new Button { Tag = "CpuMs" };
+                var header = new DockPanel();
+                header.Children.Add(button);
+                var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, Name = "DockGrid" };
+                grid.Columns.Add(new DataGridTemplateColumn { Header = header });
+                ColumnFilterScope.SetServer(grid, "srv-13511");
+
+                new DataGridFilterManager<Row>(grid).UpdateData(Rows((51, "SELECT 1", 10), (52, "SELECT 2", 20)));
+                return (grid.Items.Count, (button.Content as TextBlock)?.Text);
+            });
+
+            Assert.Equal(1, shown);
+            Assert.Equal("\uE16E", mark);
+        }
+        finally
+        {
+            ColumnFilterStore.Current = before;
+            System.IO.File.Delete(path);
+        }
     }
 }

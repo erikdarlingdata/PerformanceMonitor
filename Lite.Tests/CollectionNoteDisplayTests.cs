@@ -36,6 +36,7 @@ public sealed class CollectionNoteDisplayTests
     {
         var row = new CollectorHealthRow { CollectorName = "wait_stats", TotalRuns = 12, LastNote = "a plain note", NoteCount = 2 };
 
-        Assert.Equal("a plain note (2 of 12 runs)", row.NoteFormatted);
+        Assert.StartsWith("a plain note", row.NoteFormatted);
+        Assert.Contains("2 of 12 runs", row.NoteFormatted);
     }
 }

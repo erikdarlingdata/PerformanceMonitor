@@ -752,22 +752,22 @@
       "performancemonitor.alerting": {
         "type": "Project",
         "dependencies": {
-          "PerformanceMonitor.Collectors": "[3.16.0, )",
-          "PerformanceMonitor.Common": "[3.16.0, )",
-          "PerformanceMonitor.Notifications": "[3.16.0, )"
+          "PerformanceMonitor.Collectors": "[3.17.0, )",
+          "PerformanceMonitor.Common": "[3.17.0, )",
+          "PerformanceMonitor.Notifications": "[3.17.0, )"
         }
       },
       "performancemonitor.analysis": {
         "type": "Project",
         "dependencies": {
           "Microsoft.SqlServer.TransactSql.ScriptDom": "[180.154.0, )",
-          "PerformanceMonitor.Common": "[3.16.0, )"
+          "PerformanceMonitor.Common": "[3.17.0, )"
         }
       },
       "performancemonitor.collectors": {
         "type": "Project",
         "dependencies": {
-          "PerformanceMonitor.Common": "[3.16.0, )"
+          "PerformanceMonitor.Common": "[3.17.0, )"
         }
       },
       "performancemonitor.common": {
@@ -784,7 +784,7 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.Extensions.Logging.Abstractions": "[11.0.1, )",
-          "PerformanceMonitor.Analysis": "[3.16.0, )"
+          "PerformanceMonitor.Analysis": "[3.17.0, )"
         }
       },
       "performancemonitor.plananalysis": {
@@ -792,15 +792,15 @@
         "dependencies": {
           "Microsoft.Bcl.Cryptography": "[11.0.1, )",
           "Microsoft.Data.SqlClient": "[8.0.0, )",
-          "PerformanceMonitor.Common": "[3.16.0, )",
+          "PerformanceMonitor.Common": "[3.17.0, )",
           "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "performancemonitor.ui": {
         "type": "Project",
         "dependencies": {
-          "PerformanceMonitor.Common": "[3.16.0, )",
-          "PerformanceMonitor.PlanAnalysis": "[3.16.0, )",
+          "PerformanceMonitor.Common": "[3.17.0, )",
+          "PerformanceMonitor.PlanAnalysis": "[3.17.0, )",
           "ScottPlot.WPF": "[5.1.59, )"
         }
       },

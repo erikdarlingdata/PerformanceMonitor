@@ -47,6 +47,7 @@ fi
 case "$1" in
   -list) case "$*" in
            *"-trait Stage=Guard"*) g="FAKE_GUARD_LIST_${suite^^}"; [ -n "${!g:-}" ] && cat "${!g}";;
+           *"-trait Covers=AllMcpTools"*) t="FAKE_TOOL_LIST_${suite^^}"; [ -n "${!t:-}" ] && cat "${!t}";;
            *) if [ $suite = darling ]; then cat "$FAKE_LIST_DARLING"; else cat "$FAKE_LIST_LITE"; fi;;
          esac;;
   -trait) echo "  Fake.Tests  Total: ${FAKE_GUARD_TOTAL:-7}, Errors: 0, Failed: 0";;
@@ -264,6 +265,27 @@ check cs "both projects built" $([ "$(grep -c '^build ' "$calls")" -eq 2 ]; echo
 check cs "the Guard stage ran in both suites" $(grep -c -- '^[a-z]* -trait Stage=Guard' "$calls" | grep -qx 2; echo $?)
 g checkout -q "$main_br"
 
+# 3d2. #14051: a changed declaration selects the classes that name it, not those that name a call or a word of a text in its body
+dev_was=$(g rev-parse origin/dev)
+g checkout -q -b body-names origin/dev && mkdir -p "$repo/Darling/Product"
+for c in 'NamesMethodTests LabelOf(r)' 'NamesAttributedTests MarkedOf(r)' 'NamesConstantTests InsertText' 'NamesSecondTests HighLimit' 'NamesRecordTests UpperBound' 'NamesCallTests r.TextAt(1)' 'NamesValueTests MeasureOf(1)' 'NamesTableTests "sample_rows"'; do
+  printf 'namespace Darling.Tests;\npublic class %s\n{ object o = %s; }\n' "${c%% *}" "${c#* }" > "$repo/Darling/Darling.Tests/${c%% *}.cs"
+done
+g add -A && g commit -qm tests && g update-ref refs/remotes/origin/dev HEAD
+{ echo 'public static string LabelOf(Reader reader) => reader.TextAt(0);'
+  echo '[Obsolete("x", DiagnosticId = "Y")] public static string MarkedOf(Reader reader) { return ""; }'
+  echo 'private const string InsertText = "INSERT INTO sample_rows (sample_id) VALUES (1)";'
+  echo 'public const int LowLimit = 1, HighLimit = 9;'
+  echo 'public static readonly Size BoxSize = MeasureOf(1);'
+  echo 'public sealed record Range(string Key, long LowerBound = 0, bool UpperBound = false);'; } > "$repo/Darling/Product/Sample.cs"
+g add -A && g commit -qm product
+run_gate bodynames '{"full": false, "selected": {"darling": ["AlphaTests"], "lite": ["BetaTests"]}}' \
+  '["Darling.Tests.AlphaTests", "Darling.Tests.NamesSecondTests", "Darling.Tests.NamesRecordTests", "Darling.Tests.NamesMethodTests", "Darling.Tests.NamesAttributedTests", "Darling.Tests.NamesConstantTests", "Darling.Tests.NamesCallTests", "Darling.Tests.NamesValueTests", "Darling.Tests.NamesTableTests"]' "$list_l" --skip-build
+ran=$(grep '^darling -class ' "$calls" | grep -oE 'Names[A-Za-z]+Tests' | sort | tr '\n' ' ')
+check bodynames "the five declared names select their classes, the two calls and the table do not (ran: $ran)" $([ "$ran" = 'NamesAttributedTests NamesConstantTests NamesMethodTests NamesRecordTests NamesSecondTests ' ]; echo $?)
+g update-ref refs/remotes/origin/dev "$dev_was"
+g checkout -q "$main_br"
+
 # 3e. #11366: the map was wanted (no --no-map) and none could be used (the fake gh has no login, the cache is empty): a diff of
 # more than tests and documents ends in GATE STOP, not GATE GREEN on the symbol set alone. The Guard stage still ran and a red in it
 # wins; a diff of documents only, or of test files only, stays GATE GREEN; --no-map is the caller's own choice (nomapcode above)
@@ -373,6 +395,35 @@ run_gate sublitefail "$sel_big_nolite" "$list_sub" '[]' --skip-build
 check sublitefail "a lite listing that fails is GATE RED, nothing runs by a bare name" $([ $rc -eq 1 ] && last | grep -q '^GATE RED: .*classes-lite class listing failed' && ! grep -qE -- '-class [A-Za-z0-9_]+( |$)' "$calls"; echo $?)
 rm -f "$repo/.github/scripts/ci-select.py"; mv "$repo/.github/scripts/ci-select-real.py" "$repo/.github/scripts/ci-select.py"
 g checkout -q "$main_br"
+
+# 4e. #14113: a diff that adds an MCP tool to Lite runs Lite's Covers=AllMcpTools classes, on a GATE STOP too, and no Darling group
+g checkout -q -b adds-tool origin/dev
+mkdir -p "$repo/Lite/Mcp"
+printf 'public static class T\n{\n    [McpServerTool(Name = "get_dummy")]\n    public static string Run() => "";\n}\n' > "$repo/Lite/Mcp/T.cs"
+g add -A && g commit -qm tool
+printf '%s\n' '["Lite.Tests.BetaTests", "Lite.Tests.SweepTests"]' > "$work/tool-list.json"
+export FAKE_TOOL_LIST_LITE="$work/tool-list.json"
+group='lite -class Lite.Tests.BetaTests -class Lite.Tests.SweepTests'
+run_gate tool "$sel_small" "$list_d" "$list_l" --skip-build
+check tool "GATE GREEN and the lite group ran once, its selected class not twice" $([ $rc -eq 0 ] && last | grep -q '^GATE GREEN: ' && [ "$(grep '^lite -class ' "$calls")" = "$group" ]; echo $?)
+check tool "one line names the suite, the class count and the result" $([ "$(printf '%s\n' "$out" | grep -cE '^all-tools classes: ')" -eq 1 ] && printf '%s\n' "$out" | grep -qE '^all-tools classes: lite 2 passed in '; echo $?)
+PRE_PUSH_STOP_SUBSET_CAP=0 run_gate toolstop "$sel_big" "$list_big" "$list_l" --skip-build
+check toolstop "the group runs on a GATE STOP with no subset" $([ $rc -eq 3 ] && last | grep -q '^GATE STOP: ' && grep -qxF -- "$group" "$calls"; echo $?)
+PRE_PUSH_STOP_SUBSET_CAP=0 FAKE_CLASS_RC=1 run_gate toolred "$sel_big" "$list_big" "$list_l" --skip-build
+check toolred "a failure in the group is GATE RED, not GATE STOP" $([ $rc -eq 1 ] && last | grep -q '^GATE RED: alltools-lite'; echo $?)
+PRE_PUSH_STOP_SUBSET_CAP=0 FAKE_CLASS_TOTAL=0 run_gate toolzero "$sel_big" "$list_big" "$list_l" --skip-build
+check toolzero "a group that runs 0 tests is GATE RED" $([ $rc -eq 1 ] && last | grep -q '^GATE RED: alltools-lite'; echo $?)
+FAKE_GUARD_TOTAL=0 run_gate toolguard "$sel_small" "$list_d" "$list_l" --skip-build
+check toolguard "the group runs after a red Guard stage, the selection does not" $([ $rc -eq 1 ] && [ "$(grep -- ' -class ' "$calls")" = "$group" ]; echo $?)
+printf 'SweepTests\n' > "$work/skip-tool.txt"
+PRE_PUSH_SKIP_CLASSES="$work/skip-tool.txt" run_gate toolskip "$sel_small" "$list_d" "$list_l" --skip-build
+check toolskip "a listed class is left out of the group" $([ $rc -eq 0 ] && ! grep -q SweepTests "$calls" && printf '%s\n' "$out" | grep -q '^all-tools classes: lite 1 passed in '; echo $?)
+run_gate tooldry "$sel_small" "$list_d" "$list_l" --skip-build --dry-run
+check tooldry "the dry run says the group would run and runs nothing" $([ $rc -eq 0 ] && printf '%s\n' "$out" | grep -qxF 'all-tools classes: lite would run 2 Covers=AllMcpTools classes (the diff adds an MCP tool)' && ! grep -q '^lite -class' "$calls"; echo $?)
+g checkout -q "$main_br"
+run_gate notool "$sel_small" "$list_d" "$list_l" --skip-build
+check notool "no added tool: no group listed, run or printed" $([ $rc -eq 0 ] && ! grep -q AllMcpTools "$calls" && ! printf '%s\n' "$out" | grep -q 'all-tools'; echo $?)
+unset FAKE_TOOL_LIST_LITE
 
 # 5. batches are cut by length: 401 classes under a 2000-character budget run in several batches, each under it
 FAKE_CLASS_TOTAL=3 PRE_PUSH_MAX_CLASSES=1000 PRE_PUSH_ARG_BUDGET=2000 run_gate chunks "$sel_big" "$list_big" "$list_l" --skip-build

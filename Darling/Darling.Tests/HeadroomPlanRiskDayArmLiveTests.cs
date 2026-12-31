@@ -61,7 +61,7 @@ public sealed class HeadroomPlanRiskDayArmLiveTests
     /// A coverage with the interval and io hourlies over [<see cref="HourlyFloor"/>, <see cref="HourlyCeiling"/>) and the io daily from
     /// <see cref="DailyFloor"/> to below <paramref name="dailyCeiling"/>, so the route reads the io hourly alone and the io daily serves days.
     /// </summary>
-    private static RollupCoverage Coverage(DateTime? dailyFloor, DateTime dailyCeiling)
+    private static RollupCoverage Coverage(DateTime? dailyFloor, DateTime dailyCeiling, params (DateTime From, DateTime To)[] unsettled)
     {
         var floors = new Dictionary<string, DateTime>(StringComparer.Ordinal)
         {
@@ -79,7 +79,10 @@ public sealed class HeadroomPlanRiskDayArmLiveTests
             [TimescaleSupport.QueryStatsIoHourlyView] = HourlyCeiling,
             [TimescaleSupport.QueryStatsIoDailyView] = dailyCeiling,
         };
-        return new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All, ceilings);
+        return new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All, ceilings)
+        {
+            IoDailyUnsettled = new Dictionary<string, IReadOnlyList<(DateTime From, DateTime To)>>(StringComparer.Ordinal) { [TimescaleSupport.QueryStatsIoDailyView] = unsettled },
+        };
     }
 
     /// <summary>
@@ -114,6 +117,19 @@ VALUES (90, $3, $1, $2, 'Sales', '0xC01', '0xC01_SQL', 0, 400, 400000000, 1000, 
             ServerId, ServerName, GapHour.AddMinutes(30), new DateTime(2026, 11, 26, 9, 30, 0, DateTimeKind.Unspecified));
     }
 
+    /// <summary>The raw rows and the refreshed io rollups, before a test's own marks. Its dates are fixed, so it does not age.</summary>
+    private static readonly PreparedStore Seeded = new(PreparedStore.Aggregates, async (c, _, ct) =>
+    {
+        await TimescaleSupport.EnsureAggregateCompressionAsync(c, null, ct);
+        await ScratchPostgres.StopSchedulerAsync(c, ct);
+        await DarlingMcpTestData.RegisterServerAsync(c, ServerId, ServerName, ct);
+        await SeedRawAsync(c, ct);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            $"CALL refresh_continuous_aggregate('collect.{TimescaleSupport.QueryStatsIoHourlyView}', TIMESTAMP '2026-11-20 00:00:00', TIMESTAMP '2026-11-28 00:00:00')");
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            $"CALL refresh_continuous_aggregate('collect.{TimescaleSupport.QueryStatsIoDailyView}', TIMESTAMP '2026-11-20 00:00:00', TIMESTAMP '2026-11-26 00:00:00')");
+    });
+
     /// <summary>
     /// A TimescaleDB store with the raw rows, the io hourly refreshed over [11-20, 11-28) and the io daily over [11-20, <see cref="DailyCeiling"/>),
     /// <paramref name="mark"/> run on the materializations, the raw rows inside the rollup's whole hours deleted (so only a rollup answers for
@@ -125,25 +141,12 @@ VALUES (90, $3, $1, $2, 'Sales', '0xC01', '0xC01_SQL', 0, 400, 400000000, 1000, 
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the plan risk day arm live tests (they mint their own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct, emptyStore: true);
+        await using var scratch = await Seeded.CloneAsync(cs!, ct);
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         await c.OpenAsync(ct);
         var bodySucceeded = false;
         try
         {
-            await PgMigrations.MigrateAsync(c, ct);
-            Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The plan risk day arm tests read continuous aggregates, which need TimescaleDB.");
-            await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
-            await DarlingMcpTestData.ExecAsync(c, ct, "SELECT _timescaledb_functions.stop_background_workers()");
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(c, null, ct);
-            await TimescaleSupport.EnsureAggregateCompressionAsync(c, null, ct);
-            await DarlingMcpTestData.ExecAsync(c, ct, "SELECT _timescaledb_functions.stop_background_workers()");
-            await DarlingMcpTestData.RegisterServerAsync(c, ServerId, ServerName, ct);
-            await SeedRawAsync(c, ct);
-            await DarlingMcpTestData.ExecAsync(c, ct,
-                $"CALL refresh_continuous_aggregate('collect.{TimescaleSupport.QueryStatsIoHourlyView}', TIMESTAMP '2026-11-20 00:00:00', TIMESTAMP '2026-11-28 00:00:00')");
-            await DarlingMcpTestData.ExecAsync(c, ct,
-                $"CALL refresh_continuous_aggregate('collect.{TimescaleSupport.QueryStatsIoDailyView}', TIMESTAMP '2026-11-20 00:00:00', TIMESTAMP '2026-11-26 00:00:00')");
             var hourly = await MaterializationAsync(c, TimescaleSupport.QueryStatsIoHourlyView, ct);
             var daily = await MaterializationAsync(c, TimescaleSupport.QueryStatsIoDailyView, ct);
             Assert.True(await CountAsync(c, $"SELECT count(*) FROM {daily} WHERE server_id = {ServerId} AND bucket >= TIMESTAMP '2026-11-26 00:00:00'", ct) == 0,
@@ -323,6 +326,18 @@ VALUES (90, $3, $1, $2, 'Sales', '0xC01', '0xC01_SQL', 0, 400, 400000000, 1000, 
             DarlingHeadroomReader.PlanRiskDayRange(Coverage(DailyFloor, new DateTime(2026, 11, 28)), IoHourly, RollupFrom, RollupTo));
         Assert.Null(DarlingHeadroomReader.PlanRiskDayRange(coverage, "collect." + TimescaleSupport.QueryStatsHourlyView + " AS f", RollupFrom, RollupTo));
         Assert.Null(DarlingHeadroomReader.PlanRiskDayRange(coverage, null, RollupFrom, RollupTo));
+
+        /* #13613: the longest run of days with nothing left to rebuild. */
+        Assert.Equal((new DateTime(2026, 11, 23), new DateTime(2026, 11, 26)),
+            DarlingHeadroomReader.PlanRiskDayRange(
+                Coverage(DailyFloor, DailyCeiling, (new DateTime(2026, 11, 22, 5, 0, 0), new DateTime(2026, 11, 22, 6, 0, 0)), (DailyCeiling, DateTime.MaxValue)),
+                IoHourly, RollupFrom, RollupTo));
+        Assert.Null(DarlingHeadroomReader.PlanRiskDayRange(Coverage(DailyFloor, DailyCeiling, (DateTime.MinValue, DateTime.MaxValue)), IoHourly, RollupFrom, RollupTo));
+        var unmeasured = new RollupCoverage(
+            new Dictionary<string, DateTime>(StringComparer.Ordinal) { [TimescaleSupport.QueryStatsIoDailyView] = DailyFloor },
+            new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All,
+            new Dictionary<string, DateTime>(StringComparer.Ordinal) { [TimescaleSupport.QueryStatsIoDailyView] = DailyCeiling });
+        Assert.Null(DarlingHeadroomReader.PlanRiskDayRange(unmeasured, IoHourly, RollupFrom, RollupTo));
         Assert.Null(DarlingHeadroomReader.PlanRiskDayRange(Coverage(null, DailyCeiling), IoHourly, RollupFrom, RollupTo));
         Assert.Null(DarlingHeadroomReader.PlanRiskDayRange(coverage, IoHourly, new DateTime(2026, 11, 21, 3, 0, 0), new DateTime(2026, 11, 21, 20, 0, 0)));
     }

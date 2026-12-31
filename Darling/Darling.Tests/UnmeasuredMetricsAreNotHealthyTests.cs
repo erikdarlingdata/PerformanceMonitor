@@ -11,6 +11,7 @@ using System.Linq;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -83,7 +84,8 @@ public sealed class UnmeasuredMetricsAreNotHealthyTests
         int bandedCollectors = 40,
         int pgDeadlocks = 0,
         long pgDeadlockIntervals = 0,
-        string? pgDeadlockBand = null) =>
+        string? pgDeadlockBand = null,
+        DarlingPgBlockingReader.PgBlockingCaptureCounts? pgBlocking = null) =>
         DarlingFleetReader.BuildCard(
             new DarlingFleetReader.FleetServerRow(1, "t", "t", null, engineKind, false),
             default,
@@ -105,7 +107,21 @@ public sealed class UnmeasuredMetricsAreNotHealthyTests
                otherwise a Postgres card's Unknown would be indistinguishable from the unrateable-window
                Unknown and the pins would pass for the wrong reason. */
             TimeSpan.FromHours(1),
-            DeadlockRateThresholds.Default);
+            DeadlockRateThresholds.Default,
+            pgBlocking: pgBlocking);
+
+    /// <summary>#13733: a PostgreSQL card counts its captures with blocking and does not read their waits, so the longest wait is
+    /// null rather than 0. A SQL Server card keeps its number, a real 0 included.</summary>
+    [Fact]
+    public void TheLongestBlockingWait_IsNullOnPostgres_AndANumberOnSqlServer()
+    {
+        var postgres = Card(MonitoredEngineKind.Postgres, pgBlocking: new(5, 60, Now.AddMinutes(-60), Now.AddMinutes(-1)));
+        Assert.Equal(5, postgres.BlockingCount);
+        Assert.Null((long?)postgres.MaxBlockingWaitMs);
+
+        Assert.Equal(0L, (long?)Card(MonitoredEngineKind.SqlServer).MaxBlockingWaitMs);
+        Assert.Equal(19_400L, (long?)Card(MonitoredEngineKind.SqlServer, blocking: 2, maxBlockingWaitMs: 19_400).MaxBlockingWaitMs);
+    }
 
     private static ServerSummaryItem ViewerCard(
         string? engineKind,

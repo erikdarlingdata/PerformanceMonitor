@@ -360,3 +360,5 @@ f36b0a75bb Darling.Tests.DarlingAnomalyBaselineTests
 d118681de9 Darling.Tests.PerfmonCounterTypeRungTests
 6c4c795759 Darling.Tests.McpZeroIsAMeasurementTests
 ec5535c1a2 Darling.Tests.TimeHonestyRungTests
+# #13097: the deleted method compared product source as text, so the class no longer names the changed files.
+ec25f4ec0d PerformanceMonitorLite.Tests.BlockingDeadlockContextBuilderTests

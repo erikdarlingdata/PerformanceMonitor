@@ -89,6 +89,7 @@ public sealed class DarlingAnomalyBaselineTests
         PgAnomalyDetector.CpuTileWindowSql,
         PgAnomalyDetector.WaitRateTileWindowSql,
         PgAnomalyDetector.WaitContribWindowSql,
+        PgAnomalyDetector.WaitContribTileSql,
         PgAnomalyDetector.BlockingWindowSql,
         PgAnomalyDetector.IoTileWindowSql,
         PgAnomalyDetector.BatchRequestTileWindowSql,
@@ -1495,7 +1496,9 @@ public sealed class DarlingAnomalyBaselineTests
             Assert.Equal((tileMeanRate - baseline.Median) / robustSigma, fact.Metadata["mean_modified_z"], 0.001);
             Assert.True(fact.Metadata["mean_modified_z"] >= AnomalyThresholds.HeavyTailModifiedZThreshold, "a fired fact's mean cleared the same cutoff");
             Assert.True(fact.Metadata["modified_z"] >= fact.Metadata["mean_modified_z"], "the reported deviation is the peak's; the mean's is the smaller one");
-            Assert.Equal(16 * 450000.0 + 960000.0, fact.Metadata[$"contrib_{TestWaitType}"], 0.001); // the one type carries the whole total
+            // #13567: the contributor is the scored hour's total, the unrated first collection included when it is in that hour.
+            var tileRows = collectionTimes.Count(t => t >= tileStart && t < tileStart.AddHours(1));
+            Assert.Equal((tileRows - 1) * 450000.0 + 960000.0, fact.Metadata[$"contrib_{TestWaitType}"], 0.001);
 
             bodySucceeded = true;
         }

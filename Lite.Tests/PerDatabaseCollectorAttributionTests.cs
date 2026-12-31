@@ -76,7 +76,11 @@ public class PerDatabaseCollectorAttributionTests
             var hasDatabaseName = schema.PayloadColumns
                 .Any(column => column.Name == "database_name");
 
-            if (!hasDatabaseName)
+            /* A collector that adds its databases up into server totals has no row of one database to name (#13667). */
+            var merge = schema.GetType().GetMethod("MergePassRows", BindingFlags.Public | BindingFlags.Instance)!;
+            var storesServerTotals = merge.DeclaringType == schema.GetType();
+
+            if (!hasDatabaseName && !storesServerTotals)
             {
                 offenders.Add(schema.Name);
             }

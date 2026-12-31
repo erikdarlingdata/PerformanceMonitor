@@ -107,8 +107,10 @@ LIMIT 1";
     /// $2 database_name, $3 the window start (naive UTC). The mention test is a literal case-insensitive match, which avoids
     /// lowering a copy of every text (#11909).
     /// <para>Texts repeat in every snapshot, so <c>texts</c> reads each statement's distinct texts once and <c>wanted</c>
-    /// tests each. Snapshots are read without their text. A statement is wanted when any of its texts mentions the name, and
-    /// all its snapshots in the window count, even those with a NULL text (#11909).</para>
+    /// tests each. A query id is wanted when any of its texts mentions the name (#11909). Query Store can reuse an id for another
+    /// statement, so each text of an id is a row of its own (#14155).</para>
+    /// <para>Only ids with several texts have their executions split by a text hash. With one text, every snapshot of the id counts for it,
+    /// even one with a NULL text. The text itself is the group key of <c>texts</c>: DuckDB can spill a key to disk, not an aggregate's strings.</para>
     /// <para>The newest snapshot per interval is a hash aggregate, not a window function (window sorts cost more CPU in a
     /// long-lived process, #11909), grouped as in <see cref="ObjectUsageExecutionsSql"/>.</para>
     /// </summary>
@@ -118,7 +120,8 @@ WITH texts AS
     SELECT
         database_name,
         query_id,
-        any_value(query_text) AS query_text
+        hash(query_text) AS text_hash,
+        query_text
     FROM v_query_store_stats
     WHERE server_id = $1
     AND   COALESCE(interval_start_time_utc, collection_time) >= $3
@@ -126,26 +129,46 @@ WITH texts AS
     GROUP BY
         database_name,
         query_id,
-        hash(query_text)/*SUMS_TEXTS*/
+        query_text/*SUMS_TEXTS*/
 ),
 wanted AS
 (
     SELECT
         database_name,
         query_id,
-        MAX(query_text) AS query_text
+        COUNT(DISTINCT text_hash) FILTER (WHERE query_text IS NOT NULL) AS text_count,
+        list(DISTINCT struct_pack(text_hash := text_hash, query_text := query_text))
+            FILTER (WHERE query_text IS NOT NULL AND (database_name = $2 OR regexp_matches(query_text, $2, 'il'))) AS named
     FROM texts
-    WHERE database_name = $2
-    OR    regexp_matches(query_text, $2, 'il')
+    WHERE database_name IS NOT NULL
     GROUP BY
         database_name,
         query_id
+    HAVING database_name = $2
+    OR     named IS NOT NULL
+),
+statements AS NOT MATERIALIZED
+(
+    /* text_key is NULL for an id with one text. */
+    SELECT
+        database_name,
+        query_id,
+        CASE WHEN text_count > 1 THEN struct_extract(named_text, 'text_hash') END AS text_key,
+        struct_extract(named_text, 'query_text') AS query_text
+    FROM (SELECT database_name, query_id, text_count, UNNEST(named) AS named_text FROM wanted)
 ),
 deduped AS
 (
     SELECT
         s.database_name,
         s.query_id,
+        /* arg_max skips a NULL hash: an interval counts for the newest text it was stored with, and one with no text at all for none by
+           name, because placing it by time needs a sort of every snapshot. */
+        arg_max
+        (
+            CASE WHEN w.text_count > 1 AND s.query_text IS NOT NULL THEN hash(s.query_text) END,
+            (s.collection_time, COALESCE(s.execution_count, -1))
+        ) AS text_key,
         arg_max
         (
             struct_pack(execution_count := s.execution_count, last_execution_time := s.last_execution_time),
@@ -172,22 +195,29 @@ grouped AS
     SELECT
         database_name,
         query_id,
+        text_key,
         CAST(SUM(struct_extract(newest, 'execution_count')) AS BIGINT) AS executions,
         MAX(struct_extract(newest, 'last_execution_time')) AS last_execution_time
     FROM /*SUMS_FROM*/deduped
     GROUP BY
         database_name,
-        query_id
+        query_id,
+        text_key
 )
+/* A text whose every interval has a newer text keeps its row with no executions. Another database's executions count only for a text that
+   mentions the name. */
 SELECT
-    g.database_name,
+    COALESCE(t.database_name, g.database_name) AS database_name,
     g.executions,
     g.last_execution_time,
-    w.query_text
+    t.query_text
 FROM grouped AS g
-JOIN wanted AS w
-  ON  w.database_name = g.database_name
-  AND w.query_id IS NOT DISTINCT FROM g.query_id";
+FULL JOIN statements AS t
+  ON  t.database_name = g.database_name
+  AND t.query_id IS NOT DISTINCT FROM g.query_id
+  AND t.text_key IS NOT DISTINCT FROM g.text_key
+WHERE t.query_text IS NOT NULL
+OR    g.database_name = $2";
 
     /// <summary>The parsed statements, shared across reads for the life of the app. A statement text is parsed once whichever window asks for it (#9885).</summary>
     internal static readonly QueryTextScanCache ObjectUsageScanCache = new();

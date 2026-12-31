@@ -35,7 +35,7 @@ public sealed class ViewerHourlyServedBannerCallSiteTests
     private static readonly DateTime FirstBucket = WindowStart.AddDays(1);
     private static readonly DateTime RawFloor = WindowStart.AddDays(4);
     private const string Suffix = " - aggregated hourly";
-    private const string SlicerStart = " · slicer since ";
+    private const string SlicerStart = ", slicer since ";
 
     /// <summary>The banner each draw gives for the grid: the load's, then the slicer changes' (the whole window, then a selection that starts later).</summary>
     private sealed record Draws(string Load, string SlicerChangeWholeWindow, string SlicerChangeLaterSelection, bool LoadDecidedRollup);
@@ -118,7 +118,7 @@ public sealed class ViewerHourlyServedBannerCallSiteTests
         AssertNamesSlicerStart(draws);
     }
 
-    /// <summary>A window too short for a whole hour (Top Queries) or drawn by the minute (Top Procedures) leaves the strip on raw whatever the grid read.</summary>
+    /// <summary>A window too short for a whole hour leaves the strip on raw whatever the grid read.</summary>
     [Fact]
     public void AWindowTooShortForTheHourlyStrip_LeavesTheStripOnRaw_ForBothGrids()
     {

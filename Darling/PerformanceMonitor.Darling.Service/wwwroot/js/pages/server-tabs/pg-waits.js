@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { trendSubject } from "../../util.js";
+import { localTime, trendSubject } from "../../util.js";
 import { codeDisclosure, pgQueryIdText } from "./shared.js";
 
 /* Density leads, not size: a huge index at 90% density is fine and a small one at 40% is the finding.
@@ -18,6 +18,10 @@ import { codeDisclosure, pgQueryIdText } from "./shared.js";
 
    buffers_backend is here rather than buried with the other buffer counters because it is the one that
    lands on a user query: a backend writing its own dirty buffer is a query paying for the write. */
+/* The two wait samplers count differently, so a sampled trend starts where the sampler changed inside the window. */
+const samplerSwitchTail = (data) => data && data.instrument_changed_at
+  ? ", from " + localTime(data.instrument_changed_at) + ", when the sampler changed" : "";
+
 /* #7394: the Wait Trend as a chart, the one series of the desktop viewer's PgWaitTrendHost. `counter_reset` is a profile reset
    (pg_wait_sampling_reset_profile() or a restart): the interval reports everything since it, so it is marked rather than read as a spike. */
 export function pgWaitTrendSpecs(ctx) {
@@ -25,23 +29,23 @@ export function pgWaitTrendSpecs(ctx) {
      (engine_cumulative, an Aurora target), estimates from a sampling profiler on the sampled arms. The sampler's tail stands
      until an answer arrives. */
   const tail = (data) => data && data.instrument === "engine_cumulative"
-    ? "; measured wait time from the engine's cumulative counters, per second of each interval"
-    : "; estimates from a sampling profiler, so the shape is the finding";
+    ? ", measured, per second"
+    : ", estimated from samples";
   return [
     {
       viz: "line",
       title: "Wait Trend",
-      subtitle: ctx.label + ", the event that dominates this window, over time" + tail(null),
+      subtitle: "top wait event" + tail(null),
       /* #7428: names the event the read followed. */
       subtitleFrom: (data) => {
         const subject = trendSubject(data && data.wait_event, data && data.wait_event_source);
-        return subject ? ctx.label + ", " + subject + ", over time" + tail(data) : null;
+        return subject ? subject + tail(data) + samplerSwitchTail(data) : null;
       },
       rowsKey: "points",
       xKey: "collection_time",
-      series: [{ key: "estimated_wait_ms_per_second", label: "Est. wait ms/sec" }],
+      series: [{ key: "estimated_wait_ms_per_second", label: "Wait ms/sec" }],
       format: "num2",
-      unit: "ms/s",
+      unit: "ms/sec",
       span: 2,
       hideEmptySeries: true,
       /* #7409: a target with no PostgreSQL wait history answers "not collected" here, so the chart is not drawn there. #8074: an
@@ -49,9 +53,9 @@ export function pgWaitTrendSpecs(ctx) {
       hideWhenNotCollected: true,
       resetKey: "counter_reset",
       resetLabel: "Profile reset",
-      emptyText: "No samples for this wait event in the window. A trend needs at least two snapshots to difference, so a short window is legitimately empty here even while the event is being sampled.",
+      emptyText: "No waits recorded for this event in the window. A trend needs at least two collections to difference, so a short window can be empty here even while the event is being collected.",
       /* #7410: the plain sentence for a true negative; the tool's text, which names the instrument, is behind "More detail". */
-      emptyLine: "No samples for this wait event in this window. A trend needs at least two snapshots, so a short window shows nothing.",
+      emptyLine: "No waits recorded for this event in this window. A trend needs at least two collections, so a short window shows nothing.",
     },
   ];
 }
@@ -60,19 +64,19 @@ export function pgWaitTrendSpecs(ctx) {
    tool's classes array, which a flat chart cannot draw, so the subtitle says where it is. `counter_reset` marks a sampler profile reset. */
 export function pgWaitLoadTrendSpecs(ctx) {
   const tail = (data) => data && data.instrument === "measured"
-    ? "; measured wait time from the engine's cumulative counters, per second"
-    : "; estimates from a sampling profiler, so the shape is the finding";
+    ? ", measured, per second"
+    : ", estimated from samples";
   return [
     {
       viz: "line",
       title: "Wait Load",
-      subtitle: ctx.label + ", all wait classes added up, over time" + tail(null) + ". get_pg_wait_load_trend gives each class.",
-      subtitleFrom: (data) => ctx.label + ", all wait classes added up, over time" + tail(data) + ". get_pg_wait_load_trend gives each class.",
+      subtitle: "all wait classes" + tail(null),
+      subtitleFrom: (data) => "all wait classes" + tail(data) + samplerSwitchTail(data),
       rowsKey: "points",
       xKey: "collection_time",
       series: [{ key: "total_wait_ms_per_second", label: "Wait ms/sec" }],
       format: "num2",
-      unit: "ms/s",
+      unit: "ms/sec",
       span: 2,
       hideEmptySeries: true,
       hideWhenNotCollected: true,

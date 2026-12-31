@@ -246,6 +246,7 @@ public class ArchiveService
                                           and rebuilt, so they are not kept.
          notification_routes            : user choice (#5750), PK route_id; the destinations are in Credential Manager,
                                           keyed by route id, so restoring the rows verbatim keeps them wired.
+         notification_route_key_leftovers : names of Credential Manager keys still to be deleted (#14137), PK key_name.
          investigation_requests / _request_alerts / _reports / _report_corrections / _journal / investigation_notes /
          agent_environment_profiles : Level 1 investigations (#5820). The requests are what the route limits count
                                           and the journal holds the once keys, so an empty pair would reopen and
@@ -258,6 +259,8 @@ public class ArchiveService
                                           catalog goes last and only after the sums tables it vouches for are back. The sums tables
                                           and their catalog (ObjectUsageDaySums.AllTables) are kept unless they pass
                                           ObjectUsageSumsResetShare of the reset point (#12526).
+         agent_identities / agent_permission_changes / agent_alert_marks : the user's marks, the grant changes with what was
+                                          announced, and when each standing alert went out (#14085).
        The restore is BY NAME: ALTER-added columns (watermark_time, v31) sit last on old stores while the fresh
        schema may order them differently, and a positional restore would swap values or fail. */
     internal static readonly string[] PreservedConfigTables =
@@ -273,6 +276,7 @@ public class ArchiveService
         "server_tags",
         "server_tag_map",
         "notification_routes",
+        "notification_route_key_leftovers",
         "query_tags",
         "query_tag_assignments",
         "query_tag_rules",
@@ -287,8 +291,30 @@ public class ArchiveService
         "investigation_report_corrections",
         "investigation_journal",
         "investigation_notes",
-        "agent_environment_profiles"
+        "agent_environment_profiles",
+        "agent_identities",
+        "agent_permission_changes",
+        "agent_alert_marks"
     ];
+
+    /* The alert engine and the Alert History page write this table without the CollectionResetGate, so the reset exports it under the
+       same lock that deletes the database (#13366). */
+    private const string UngatedArchivableTable = "config_alert_log";
+
+    /* The Query Store backfill and the startup repair write this table without the gate too. It can be large, so the reset exports it a
+       second time only when it changed between the two locks (#13366). */
+    private const string BackfilledTable = "query_store_stats";
+
+    /* Tells whether the backfill or the repair wrote the table: an insert takes a higher id than any before it, and a repair that
+       changes a row also deletes one. */
+    private static async Task<(long Rows, long NewestId)> BackfilledTableStateAsync(DuckDBConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT COUNT(*), COALESCE(MAX(collection_id), 0) FROM {BackfilledTable}";
+        using var reader = await command.ExecuteReaderAsync(CancellationToken.None);
+        await reader.ReadAsync(CancellationToken.None);
+        return (Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture));
+    }
 
     /* #12526: the share of the hot store reset point that the object usage sums tables may take, measured in the store's own blocks
        as the reset point is. Past it the reset copies none of them or their catalog. The builder stops at ObjectUsageDaySums.BuilderHeadroom of it (#12536). */
@@ -371,9 +397,7 @@ public class ArchiveService
 
         /* #5377: what the archive holds before this pass touches it (the recoveries above rebuild the views
            themselves when they change anything). The views are rebuilt at the end only when this differs, or when
-           a table's file was promoted: every rebuild bumps the archive generation and throws away every cached
-           watermark, so rebuilding after a pass that moved nothing made the next read of each table pay for the
-           watermark again. */
+           a table's file was promoted: every rebuild moves the view generation, and what is kept per file list is read again. */
         var archiveBefore = SnapshotArchiveFiles();
         var promotedAnyFile = false;
 
@@ -469,6 +493,11 @@ public class ArchiveService
                             $"{rowsNow} rows of {table} are older than the cutoff now, but the export wrote {rowCount}.");
                     }
 
+                    if (table == UngatedArchivableTable && await DismissalsChangedAsync(cutoffDate, tempParquetPath))
+                    {
+                        throw new ArchiveExportStaleException($"An alert was dismissed after the export of {table}.");
+                    }
+
                     try
                     {
                         WritePendingArchive(table, cutoffDate, Path.GetFileName(parquetPath));
@@ -503,8 +532,11 @@ public class ArchiveService
                             TryDeletePendingArchive(table);
                         }
                         catch { /* best effort */ }
+                        _duckDb.BumpArchiveRows(table);
                         throw;
                     }
+
+                    await RefreshViewAfterDeleteCoreAsync(table);
                 }
 
                 TryDeletePendingArchive(table);
@@ -573,7 +605,8 @@ public class ArchiveService
                failed counts as a change, so the partial-failure paths still rebuild. */
             if (promotedAnyFile || !SnapshotArchiveFiles().SequenceEqual(archiveBefore, StringComparer.Ordinal))
             {
-                await _duckDb.CreateArchiveViewsAsync();
+                /* Each export and merge above moved the rows number of its own table (#13953). */
+                await _duckDb.RefreshArchiveViewsAfterPassAsync();
             }
         }
 
@@ -640,7 +673,24 @@ public class ArchiveService
         /* unbounded: the reset's recovery waits as long as the reset's own locks do (#5731). */
         using (_duckDb.AcquireWriteLock(unbounded ? null : WriteLockBudget))
         {
-            return await DeleteArchivedRowsCoreAsync(table, timeColumn, cutoff);
+            var deleted = await DeleteArchivedRowsCoreAsync(table, timeColumn, cutoff);
+            await RefreshViewAfterDeleteCoreAsync(table);
+            return deleted;
+        }
+    }
+
+    /* #13367: a table's first file, or its first of a name shape, matches no pattern in its view, so the view is rebuilt before the
+       write lock goes. After the DELETE, because a failed DELETE removes the file, and a pattern that matches nothing fails every read.
+       A failure is only logged: the rows are safely in the file, and the end of the pass rebuilds every view. */
+    private async Task RefreshViewAfterDeleteCoreAsync(string table)
+    {
+        try
+        {
+            await _duckDb.RefreshArchiveViewIfStaleCoreAsync(table);
+        }
+        catch (Exception ex) when (ex is not SimulatedKillException)
+        {
+            _logger?.LogError(ex, "Could not rebuild the archive view of {Table} after archiving it; the end of the pass rebuilds it", table);
         }
     }
 
@@ -676,7 +726,7 @@ public class ArchiveService
         /* A live table just lost rows, so cached archive answers are invalid until re-read. Only when rows went:
            a no-op DELETE changes nothing a cached answer depends on. Still inside the caller's write lock. */
         if (deleted > 0)
-            _duckDb.BumpArchiveViewGeneration();
+            _duckDb.BumpArchiveViewGeneration(table);
 
         /* #9241: rows of a table whose query text lives in the dimension just left the hot store, so a text no hot row references
            any more can go. Only here, under the write lock the caller holds: a collector's batch that reuses a digest is
@@ -687,6 +737,33 @@ public class ArchiveService
         }
 
         return deleted;
+    }
+
+    /* Whether the merged temps hold as many rows as the files they replace (#13953). False when a file cannot be read. */
+    private bool MergeKeptEveryRow(IEnumerable<string> inputs, IEnumerable<string> outputs)
+    {
+        try
+        {
+            return ParquetCompaction.RowCount(inputs) == ParquetCompaction.RowCount(outputs);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogDebug(ex, "Could not count the rows of a merge; the table's kept archive answers are read again");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Held while an import puts one file in place, and while a swap checks its inputs and replaces them (#13953). An import does not wait
+    /// for the store's write lock for every file (#12743), so that lock does not keep it out of a swap. Taken inside the write lock, never around it.
+    /// </summary>
+    internal static readonly object PlacementGate = new();
+
+    /* What tells a file from another one put in its place under the same name. */
+    private static (string Path, long Length, DateTime WrittenUtc) FileMark(string path)
+    {
+        var file = new FileInfo(path);
+        return file.Exists ? (path, file.Length, file.LastWriteTimeUtc) : (path, -1, default);
     }
 
     private string PendingArchivePath(string table) => Path.Combine(_archivePath, table + PendingArchiveSuffix);
@@ -763,6 +840,44 @@ public class ArchiveService
         }
 
         return cutoff is null || string.IsNullOrEmpty(fileName) ? null : (cutoff.Value, fileName);
+    }
+
+    /// <summary>
+    /// True when a journal or a reset marker of an archive run that did not finish is in the archive folder (#13367). Until it is
+    /// resolved, reads can count rows twice or miss a merged period.
+    /// </summary>
+    internal bool HasUnfinishedArchiveWork =>
+        Directory.Exists(_archivePath)
+        && (File.Exists(ResetMarkerPath)
+            || Directory.EnumerateFiles(_archivePath, "*" + PendingArchiveSuffix).Any()
+            || Directory.EnumerateFiles(_archivePath, "*" + SwapJournalSuffix).Any());
+
+    /// <summary>
+    /// Finishes what a killed run left, before the first reads of a start (#13367). It exports and merges nothing: the work is deletes,
+    /// renames and one view rebuild. Never throws: what it could not finish makes the first scheduled pass due at once.
+    /// </summary>
+    internal async Task RepairUnfinishedWorkAtStartupAsync()
+    {
+        if (!await s_archiveLock.WaitAsync(TimeSpan.Zero, CancellationToken.None))
+        {
+            return;
+        }
+
+        try
+        {
+            if (!HasUnfinishedArchiveWork) return;
+
+            await RemoveUnfinishedResetExportsAndRefreshViewsAsync();
+            await RecoverInterruptedArchiveWorkAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex, "Could not finish the interrupted archive work at startup; the first archive pass retries");
+        }
+        finally
+        {
+            s_archiveLock.Release();
+        }
     }
 
     /// <summary>
@@ -1091,6 +1206,19 @@ public class ArchiveService
         return await CountRangeAsync(connection, table, timeColumn, lower: null, cutoff);
     }
 
+    /* A dismissal updates a row and leaves the count alone, so the file would bring the alert back (#13377). */
+    private async Task<bool> DismissalsChangedAsync(DateTime cutoff, string exportPath)
+    {
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $@"
+SELECT (SELECT COUNT(*) FROM {UngatedArchivableTable} WHERE alert_time < $1 AND dismissed)
+    <> (SELECT COUNT(*) FROM read_parquet('{EscapeSqlPath(exportPath)}') WHERE dismissed)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = cutoff });
+        return (bool)(await cmd.ExecuteScalarAsync())!;
+    }
+
     /* $1 is the exclusive upper bound, $2 the inclusive lower one when there is one. */
     private static string RangePredicate(string timeColumn, DateTime? lower) =>
         lower is null ? $"{timeColumn} < $1" : $"{timeColumn} < $1 AND {timeColumn} >= $2";
@@ -1387,6 +1515,7 @@ COPY (
 
         var (alreadyFolded, unresolvedGroups, journalReplayDeferred) = ReplayCompactionSwapJournals();
         var lockTimeouts = journalReplayDeferred ? 1 : 0;
+        var changedGroups = 0;
 
         /* A file a live .archive-pending journal names is not compacted. The journal means the run that wrote the
            file died before it deleted the archived rows, and recovery finishes that DELETE only while the file
@@ -1713,6 +1842,8 @@ COPY (
                 }
 
                 var sourcePaths = batches.SelectMany(b => b).ToList();
+                /* Before the merge reads them: what is put in their place afterwards is not in the temps (#13953). */
+                var asRead = sourcePaths.Select(FileMark).ToList();
 
                 /* Plan the output names. With one batch and nothing left beside it we keep the existing
                    YYYYMM_table.parquet name (backward compatible). Otherwise we emit YYYYMM_table_ptNNN.parquet
@@ -1805,9 +1936,30 @@ COPY (
                    at once. Core, not CreateArchiveViewsAsync: this thread already holds the write lock and
                    the lock does not nest. Blocking on it is safe because DuckDB.NET's async calls complete
                    synchronously, so the thread that took the lock is the one that releases it. */
+                var rowsKept = MergeKeptEveryRow(sourcePaths, batchOutputs.Select(o => o.TempPath));
                 using (_duckDb.AcquireWriteLock(WriteLockBudget))
                 {
-                    var removed = SwapCompactionOutputs(month, table, sourcePaths, batchOutputs);
+                    int removed;
+                    lock (PlacementGate)
+                    {
+                        /* Retention deletes an input, and an import or a repair replaces one: the swap would bring back the rows the
+                           merge read before that (#13953). The files stay for a later pass. */
+                        if (!sourcePaths.Select(FileMark).SequenceEqual(asRead))
+                        {
+                            changedGroups++;
+                            foreach (var (tempPath, _) in batchOutputs)
+                            {
+                                try { File.Delete(tempPath); } catch { /* best effort */ }
+                            }
+
+                            _logger?.LogInformation("Compaction of {Month}/{Table} ({Count} files) deferred: a file changed while it was merged. The group is merged on a later pass", month, table, files.Count);
+                            continue;
+                        }
+
+                        /* A view that has left a file out shows other rows after the swap (#13953). */
+                        rowsKept = rowsKept && _duckDb.ArchiveViewReads(table, _duckDb.ArchiveParquetGlobs(table));
+                        removed = SwapCompactionOutputs(month, table, sourcePaths, batchOutputs);
+                    }
 
                     foreach (var (reason, skippedPath) in pendingRecutSkips)
                     {
@@ -1820,6 +1972,7 @@ COPY (
                     if (File.Exists(SwapJournalPathFor(month, table)))
                     {
                         unresolvedGroups.Add((month, table));
+                        rowsKept = false;
                     }
 
                     /* The group is compacted from here on: the merged files are in place and the inputs are gone.
@@ -1840,7 +1993,7 @@ COPY (
                     var rebuildClock = Stopwatch.StartNew();
                     try
                     {
-                        _duckDb.CreateArchiveViewsCoreAsync().GetAwaiter().GetResult();
+                        _duckDb.RebuildViewsAfterMergeCoreAsync(table, rowsKept).GetAwaiter().GetResult();
                         stats.ViewRebuildMs += rebuildClock.ElapsedMilliseconds;
                     }
                     catch (Exception rebuildEx)
@@ -1889,6 +2042,8 @@ COPY (
                 failedGroups++;
                 stats.FailedGroups++;
                 stats.FirstError ??= $"{table} ({month}): {ex.Message}";
+                /* The swap may have stopped half way (#13953). */
+                _duckDb.BumpArchiveRows(table);
                 _logger?.LogError(ex, "Failed to compact {Month}/{Table} ({Count} files)", month, table, files.Count);
 
                 /* A swap that threw after a failed undo leaves a "swapping" journal: the group stays out of the re-cut (#9407). */
@@ -1921,7 +2076,7 @@ COPY (
         }
 
         LastCompactionLargestNeedBytes = largestNeedBytes;
-        stats.Incomplete = cancelled || lockTimeouts > 0 || dailyGroupsDeferred > 0 || lowSpaceGroups.Count > 0 || viewRebuildFailures > 0;
+        stats.Incomplete = cancelled || lockTimeouts > 0 || changedGroups > 0 || dailyGroupsDeferred > 0 || lowSpaceGroups.Count > 0 || viewRebuildFailures > 0;
         if (lowSpaceGroups.Count > 0)
         {
             var details = string.Join("; ", lowSpaceGroups.Select(g => FormattableString.Invariant(
@@ -1966,7 +2121,7 @@ COPY (
             _logger?.LogInformation("Parquet compaction complete: nothing to merge, {Remaining} files in the archive folder, in {Seconds:F1} s", remaining, seconds);
         }
 
-        return lockTimeouts == 0 && !cancelled;
+        return lockTimeouts == 0 && changedGroups == 0 && !cancelled;
     }
 
     /* Why a file was left out of the re-cut (#9407): one value per reason, in this one place, so a count by reason reads
@@ -1983,6 +2138,7 @@ COPY (
         ExpiresSoon,
         LowDiskSpace,
         OverBatchBudget,
+        TempFileHeld,
     }
 
     /* The skip list: one "file name, tab, build" line per file, in the archive folder. No archive glob matches the name
@@ -2056,7 +2212,7 @@ COPY (
     {
         stats.NoteRecutSkip(reason);
         if (reason is RecutSkipReason.LockTimeout or RecutSkipReason.ExpiresSoon
-            or RecutSkipReason.LowDiskSpace or RecutSkipReason.OverBatchBudget)
+            or RecutSkipReason.LowDiskSpace or RecutSkipReason.OverBatchBudget or RecutSkipReason.TempFileHeld)
         {
             return;
         }
@@ -2260,12 +2416,21 @@ COPY (
                     continue;
                 }
 
-                started++;
-                if (File.Exists(tempPath))
+                try
                 {
                     File.Delete(tempPath);
                 }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    /* Another program holds what an earlier pass left. The skip lasts for this pass only (#13998). */
+                    NoteRecutSkip(RecutSkipReason.TempFileHeld, path, stats);
+                    _logger?.LogInformation("Re-cut of {File} deferred: its temporary file cannot be deleted ({Message}). It is tried again on a later pass", Path.GetFileName(path), ex.Message);
+                    continue;
+                }
 
+                started++;
+
+                var asRead = FileMark(path);
                 if (!ParquetCompaction.TryRecutToFile(table, path, tempPath, spillDirSql, RecutMemoryLimit, SortedRowGroupSizeOverride, stats.NoteDuckDbMemory))
                 {
                     NoteRecutSkip(RecutSkipReason.SortRanOutOfResources, path, stats);
@@ -2290,16 +2455,23 @@ COPY (
 
                 using (_duckDb.AcquireWriteLock(WriteLockBudget))
                 {
-                    /* Retention deletes expired files under this lock. A source it removed after the row-count check has
-                       nothing at its name for the swap to replace, so the swap would treat the temp as a fresh output and
-                       bring the expired file back. */
-                    if (!File.Exists(path))
+                    lock (PlacementGate)
                     {
-                        File.Delete(tempPath);
-                        continue;
+                        /* Retention deletes an expired file, and an import or a repair replaces one: the swap would bring back the
+                           rows the cut read before that. */
+                        if (FileMark(path) != asRead)
+                        {
+                            try { File.Delete(tempPath); } catch { /* best effort */ }
+                            continue;
+                        }
+
+                        SwapCompactionOutputs(period, table, [path], [(tempPath, path)]);
                     }
 
-                    SwapCompactionOutputs(period, table, [path], [(tempPath, path)]);
+                    if (File.Exists(SwapJournalPathFor(period, table)))
+                    {
+                        _duckDb.BumpArchiveRows(table);
+                    }
                 }
 
                 recut++;
@@ -2327,6 +2499,7 @@ COPY (
             catch (Exception ex)
             {
                 NoteRecutSkip(RecutSkipReason.RecutFailed, path, stats);
+                _duckDb.BumpArchiveRows(table);
                 stats.FirstError ??= $"Re-cut of {Path.GetFileName(path)}: {ex.Message}";
                 _logger?.LogError(ex, "Re-cut of {File} failed; the file stays as it is and is not tried again until the next build", Path.GetFileName(path));
                 try { File.Delete(tempPath); } catch { /* best effort */ }
@@ -2513,26 +2686,24 @@ COPY (
             WriteSwapJournal(swap);
         }
 
+        /* The tries are shared by the whole swap, because the caller holds the write lock: many held files cost one wait, not one each. */
         var leftovers = new List<string>();
+        var asidesLeft = 0;
+        var retriesLeft = 4;
         foreach (var input in swap.Inputs)
         {
-            if (!File.Exists(input))
+            if (File.Exists(input) && !TryRemoveFoldedInput(input, ref retriesLeft))
             {
-                continue;
-            }
-            try
-            {
-                File.Delete(input);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _logger?.LogWarning("Could not delete {File} during compaction; it is kept out of the next merge and deleted later: {Message}",
-                    Path.GetFileName(input), ex.Message);
                 leftovers.Add(input);
+            }
+
+            /* The journal's input line also stands for the file under its set-aside name. */
+            if (File.Exists(input + ReplacedSuffix) && !TryDeleteAside(input + ReplacedSuffix))
+            {
+                asidesLeft++;
             }
         }
 
-        var asidesLeft = 0;
         foreach (var (finalPath, _, replacing) in swap.Outputs)
         {
             var asidePath = finalPath + ReplacedSuffix;
@@ -2540,13 +2711,8 @@ COPY (
             {
                 continue;
             }
-            try
+            if (!TryDeleteAside(asidePath))
             {
-                File.Delete(asidePath);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _logger?.LogWarning("Could not delete {File} after compaction; it is deleted later: {Message}", Path.GetFileName(asidePath), ex.Message);
                 asidesLeft++;
             }
         }
@@ -2557,6 +2723,54 @@ COPY (
         }
 
         return leftovers;
+    }
+
+    private bool TryDeleteAside(string asidePath)
+    {
+        try
+        {
+            File.Delete(asidePath);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger?.LogWarning("Could not delete {File} after compaction; it is deleted later: {Message}", Path.GetFileName(asidePath), ex.Message);
+            return false;
+        }
+    }
+
+    /* #13367: takes an input whose rows are in the outputs out of the view's file pattern: deleted, or renamed when only the delete is
+       refused (a mapped or read-only file). False when neither worked, so its rows are read twice until a later pass. */
+    private bool TryRemoveFoldedInput(string input, ref int retriesLeft)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Delete(input);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                try
+                {
+                    File.Move(input, input + ReplacedSuffix);
+                    return true;
+                }
+                catch (Exception moveEx) when (moveEx is IOException or UnauthorizedAccessException)
+                {
+                    if (retriesLeft == 0)
+                    {
+                        _logger?.LogWarning("Could not delete {File} during compaction; it is kept out of the next merge and deleted later: {Message}",
+                            Path.GetFileName(input), ex.Message);
+                        return false;
+                    }
+                }
+            }
+
+            retriesLeft--;
+            Thread.Sleep(100 * attempt);
+        }
     }
 
     private static void WriteSwapJournal(CompactionSwap swap)
@@ -3026,6 +3240,43 @@ COPY (
 
             _logger?.LogInformation("Archiving ALL data to Parquet (prefix: {Timestamp}) and resetting database", timestamp);
 
+            (long Rows, long NewestId) backfilledAtExport = default;
+
+            /* One table's rows to a .tmp beside the final name, over the one a first export of the table wrote. The caller holds the write lock. */
+            async Task ExportForResetAsync(DuckDBConnection connection, string table)
+            {
+                BeforeTableExportForTests?.Invoke(table);
+
+                using var countCmd = connection.CreateCommand();
+                countCmd.CommandText = $"SELECT COUNT(*) FROM {table}";
+                var rowCount = Convert.ToInt64(await countCmd.ExecuteScalarAsync(CancellationToken.None));
+                if (rowCount == 0) return;
+
+                /* Export all rows to a uniquely-named parquet file.
+                   No merging needed — each reset produces a new file.
+                   Archive views use glob (*_table.parquet) to pick up all files. */
+                var parquetPath = Path.Combine(_archivePath, $"{timestamp}_{table}.parquet")
+                    .Replace("\\", "/");
+                var tempParquetPath = parquetPath + ".tmp";
+
+                /* Tracked BEFORE the COPY runs: DuckDB keeps the partial file when a COPY fails partway
+                   through its query, and DiscardResetAttempt removes every tracked temp. Added after the
+                   COPY, a table whose export threw left its partial file on disk on every attempt, which
+                   the 15-minute backoff repeats up to 96 times a day. */
+                if (!exports.Contains((tempParquetPath, parquetPath))) exports.Add((tempParquetPath, parquetPath));
+
+                await WithRaisedCopyMemoryLimit(connection, async () =>
+                {
+                    using var exportCmd = connection.CreateCommand();
+                    /* #9241: through the vh_ view for a table whose query text is kept in a dimension, so the file carries the text on every row. */
+                    exportCmd.CommandText = $"COPY (SELECT * FROM {LiteTextDimensions.HotSource(table)}) TO '{EscapeSqlPath(tempParquetPath)}' ({ParquetCompaction.ArchiveCopyOptions})";
+                    await exportCmd.ExecuteNonQueryAsync();
+                });
+
+                exportedRows += rowCount;
+                _logger?.LogInformation("Archived {Count} rows from {Table}", rowCount, table);
+            }
+
             /* Export everything under the write lock. Each table goes to a .tmp beside its final name, and
                nothing is promoted until every export and every config save has succeeded: a table whose
                export fails (out of memory, a full disk, an I/O error) still has its rows only in the
@@ -3043,8 +3294,6 @@ COPY (
                 {
                     try
                     {
-                        BeforeTableExportForTests?.Invoke(table);
-
                         /* #5731: a journal that survives the (unbounded) recovery above is one it could not finish: an
                            earlier export's promoted file already holds this table's rows. Exporting the table again
                            would put them in a second archive file, and every v_<table> read would count them twice;
@@ -3057,35 +3306,10 @@ COPY (
                             break;
                         }
 
-                        /* Check row count */
-                        using var countCmd = connection.CreateCommand();
-                        countCmd.CommandText = $"SELECT COUNT(*) FROM {table}";
-                        var rowCount = Convert.ToInt64(await countCmd.ExecuteScalarAsync(CancellationToken.None));
-                        if (rowCount == 0) continue;
+                        if (table == UngatedArchivableTable) continue;
 
-                        /* Export all rows to a uniquely-named parquet file.
-                           No merging needed — each reset produces a new file.
-                           Archive views use glob (*_table.parquet) to pick up all files. */
-                        var parquetPath = Path.Combine(_archivePath, $"{timestamp}_{table}.parquet")
-                            .Replace("\\", "/");
-                        var tempParquetPath = parquetPath + ".tmp";
-
-                        /* Tracked BEFORE the COPY runs: DuckDB keeps the partial file when a COPY fails partway
-                           through its query, and DiscardResetAttempt removes every tracked temp. Added after the
-                           COPY, a table whose export threw left its partial file on disk on every attempt, which
-                           the 15-minute backoff repeats up to 96 times a day. */
-                        exports.Add((tempParquetPath, parquetPath));
-
-                        await WithRaisedCopyMemoryLimit(connection, async () =>
-                        {
-                            using var exportCmd = connection.CreateCommand();
-                            /* #9241: through the vh_ view for a table whose query text is kept in a dimension, so the file carries the text on every row. */
-                            exportCmd.CommandText = $"COPY (SELECT * FROM {LiteTextDimensions.HotSource(table)}) TO '{EscapeSqlPath(tempParquetPath)}' ({ParquetCompaction.ArchiveCopyOptions})";
-                            await exportCmd.ExecuteNonQueryAsync();
-                        });
-
-                        exportedRows += rowCount;
-                        _logger?.LogInformation("Archived {Count} rows from {Table}", rowCount, table);
+                        await ExportForResetAsync(connection, table);
+                        if (table == BackfilledTable) backfilledAtExport = await BackfilledTableStateAsync(connection);
                     }
                     catch (Exception ex)
                     {
@@ -3134,6 +3358,22 @@ COPY (
             {
                 try
                 {
+                    /* #13366: exported here, not with the others, so an alert recorded or dismissed since the first lock is in the file.
+                       The marker is written again before the first promote, because it must name every file. */
+                    using (var lateConnection = _duckDb.CreateConnection())
+                    {
+                        await lateConnection.OpenAsync(CancellationToken.None);
+                        await ExportForResetAsync(lateConnection, UngatedArchivableTable);
+
+                        /* The backfill's done markers are copied below, so a slice missing from the file would never be collected again. */
+                        if (await BackfilledTableStateAsync(lateConnection) != backfilledAtExport)
+                        {
+                            await ExportForResetAsync(lateConnection, BackfilledTable);
+                            exportedRows -= backfilledAtExport.Rows;
+                        }
+                    }
+                    File.WriteAllLines(ResetMarkerPath, exports.Select(e => Path.GetFileName(e.FinalPath)));
+
                     foreach (var (tempPath, finalPath) in exports)
                     {
                         MoveWithRetry(tempPath, finalPath);
@@ -3208,6 +3448,8 @@ COPY (
                     resetStarted = true;
                     BeforeDatabaseFileResetForTests?.Invoke();
                     _logger?.LogInformation("Deleting and reinitializing database");
+                    /* Here too: the hot rows are in the archive now, also when the reset throws half way (#13953). */
+                    _duckDb.BumpArchiveViewGeneration();
                     try
                     {
                         await _duckDb.ResetDatabaseCoreAsync();
@@ -3327,8 +3569,9 @@ COPY (
                 }
                 finally
                 {
-                    /* Also when compaction throws (#4720): months it already swapped must be readable. */
-                    await _duckDb.CreateArchiveViewsAsync();
+                    /* Also when compaction throws (#4720): months it already swapped must be readable. The reset moved the rows
+                       number of every table, and each merge that kept its rows left it (#13953). */
+                    await _duckDb.RefreshArchiveViewsAfterPassAsync();
                 }
             }
             catch (Exception compactEx)

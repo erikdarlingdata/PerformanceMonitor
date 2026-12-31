@@ -52,7 +52,7 @@ public sealed class PersonalTokenRungTests
     public async Task Rung_CreatesTableWithChecks()
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
         await using var owner = new NpgsqlConnection(scratch.ConnectionString);
         await owner.OpenAsync(ct);
         await PgMigrations.MigrateAsync(owner, ct);
@@ -84,7 +84,7 @@ public sealed class PersonalTokenRungTests
     public async Task Rung_IsIdempotent()
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
         await using var owner = new NpgsqlConnection(scratch.ConnectionString);
         await owner.OpenAsync(ct);
         await PgMigrations.MigrateAsync(owner, ct);
@@ -103,7 +103,7 @@ public sealed class PersonalTokenRungTests
     public async Task Probe_ReportsTheRung()
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
         await using var owner = new NpgsqlConnection(scratch.ConnectionString);
         await owner.OpenAsync(ct);
         await PgMigrations.MigrateAsync(owner, ct);

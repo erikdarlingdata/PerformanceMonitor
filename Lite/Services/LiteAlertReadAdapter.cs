@@ -27,6 +27,7 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
     private readonly LocalDataService _dataService;
     private readonly Func<int, int>? _runningJobsCadenceMinutes;
     private readonly Func<int, int>? _blockingSnapshotCadenceMinutes;
+    private readonly Func<int, string, int>? _collectorCadenceMinutes;
 
     /// <param name="runningJobsCadenceMinutes">
     /// Resolves a server's effective running_jobs cadence (minutes) for the #1812 snapshot-freshness bound. Null or a
@@ -38,12 +39,17 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
     public LiteAlertReadAdapter(
         LocalDataService dataService,
         Func<int, int>? runningJobsCadenceMinutes = null,
-        Func<int, int>? blockingSnapshotCadenceMinutes = null)
+        Func<int, int>? blockingSnapshotCadenceMinutes = null,
+        Func<int, string, int>? collectorCadenceMinutes = null)
     {
+        _collectorCadenceMinutes = collectorCadenceMinutes;
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         _runningJobsCadenceMinutes = runningJobsCadenceMinutes;
         _blockingSnapshotCadenceMinutes = blockingSnapshotCadenceMinutes;
     }
+
+    /// <summary>Tells the store reads that the next round over the servers starts (<see cref="LocalDataService.BeginDatabaseStateRound"/>).</summary>
+    internal void BeginRound() => _dataService.BeginDatabaseStateRound();
 
     /// <summary>
     /// XE blocked-process reports with the DMV snapshot fallback merged in by <see cref="BlockedProcessReportMerge"/>.
@@ -76,8 +82,16 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
         /* #3653 (A5): the cadence rides along so the engine's persistence gate can tell a skipped quiet
            collection from an adjacent one — the same resolved number the freshness bound was taken at. */
         return new CurrentBlockingWaitResult(
-            snapshot.Value.SnapshotTime, snapshot.Value.TotalWaitMs, snapshot.Value.BlockedSessionCount, isFresh, cadence);
+            snapshot.Value.SnapshotTime, snapshot.Value.TotalWaitMs, snapshot.Value.BlockedSessionCount, isFresh, cadence)
+        {
+            BlockedDatabases = snapshot.Value.BlockedDatabases
+        };
     }
+
+    /// <summary>#13784: from the record the collectors' runs keep in this process.</summary>
+    public IReadOnlyList<CollectorReads> GetCollectorReads(string serverKey, IReadOnlyList<string> collectors) =>
+        CollectorReads.Of(ParseServerKey(serverKey), collectors,
+            (serverId, name) => ResolveCadence(_collectorCadenceMinutes is null ? null : id => _collectorCadenceMinutes(id, name), serverId, name));
 
     public async Task<List<DeadlockAlertRow>> GetRecentDeadlocksAsync(
         string serverKey, int hoursBack, CancellationToken cancellationToken = default)
@@ -154,6 +168,26 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
         return await Task.Run(() => _dataService.GetLongRunningQueriesAsync(
             serverId, thresholdMinutes, maxResults, excludeSpServerDiagnostics, excludeWaitFor,
             excludeBackups, excludeMiscWaits, excludeCdc, exclusions, excludedDatabases, orderByCpu), cancellationToken);
+    }
+
+    public async Task<LongRunningQueryLastCaptures> GetLongRunningQueryLastCapturesAsync(
+        string serverKey,
+        DateTime openSince,
+        DateTime now,
+        int thresholdMinutes,
+        bool excludeSpServerDiagnostics,
+        bool excludeWaitFor,
+        bool excludeBackups,
+        bool excludeMiscWaits,
+        bool excludeCdc,
+        IReadOnlyList<string> excludedDatabases,
+        LongRunningQueryExclusions exclusions,
+        CancellationToken cancellationToken = default)
+    {
+        var serverId = ParseServerKey(serverKey);
+        return await Task.Run(() => _dataService.GetLongRunningQueryLastCapturesAsync(
+            serverId, openSince, now, thresholdMinutes, excludeSpServerDiagnostics, excludeWaitFor,
+            excludeBackups, excludeMiscWaits, excludeCdc, exclusions, excludedDatabases), cancellationToken);
     }
 
     public async Task<List<VolumeFreeSpaceInfo>> GetVolumeFreeSpaceAsync(
@@ -250,6 +284,14 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
         return await Task.Run(() => _dataService.GetSevereErrorAlertEventsAsync(serverId, collectedSinceUtc), cancellationToken);
     }
 
+    /// <summary>#14009: the severity 19 errors the default trace collector stored since <paramref name="collectedSinceUtc"/>. Off the WPF dispatcher like its siblings (#1202).</summary>
+    public async Task<List<SevereErrorEventInfo>> GetSevereTraceErrorsAsync(
+        string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default)
+    {
+        var serverId = ParseServerKey(serverKey);
+        return await Task.Run(() => _dataService.GetSevereTraceErrorsAsync(serverId, collectedSinceUtc), cancellationToken);
+    }
+
     /// <summary>#10153: the Wait Pile-up window (successful snapshot runs and per-collection wait counts). Off the WPF dispatcher like its siblings (#1202).</summary>
     public async Task<WaitPileupWindow> GetWaitPileupWindowAsync(
         string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default)
@@ -265,6 +307,14 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
     {
         var serverId = ParseServerKey(serverKey);
         return await Task.Run(() => _dataService.GetWaitPileupRequestsAsync(serverId, collectionTimeUtc, waitTypes, excludedDatabases, maxRows), cancellationToken);
+    }
+
+    /// <summary>#13775: the requests an older collection adds to the card, for the counted wait type and database pairs.</summary>
+    public async Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupCaptureRequestsAsync(
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<WaitPileupPair> pairs, int maxRows, CancellationToken cancellationToken = default)
+    {
+        var serverId = ParseServerKey(serverKey);
+        return await Task.Run(() => _dataService.GetWaitPileupCaptureRequestsAsync(serverId, collectionTimeUtc, pairs, maxRows), cancellationToken);
     }
 
     /// <summary>

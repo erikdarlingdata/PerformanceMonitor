@@ -42,6 +42,7 @@ public sealed class ViewerLoadTimer
     /* #9365: every read handed to Track, kept for the load's life, so a failed load can name the read whose task carries the exception. */
     private readonly List<(string Phase, long StartedMs, Task Task, Func<long?> Rows)> _tracked = new();
     private readonly Dictionary<string, string> _phaseNotes = new();
+    private readonly List<LoadPart> _parts = new();
     private int _nextReadId;
     private bool _superseded;
     private readonly object _gate = new();
@@ -110,6 +111,30 @@ public sealed class ViewerLoadTimer
         {
             _phaseNotes[phase] = note;
         }
+    }
+
+    /// <summary>One read inside a phase that makes many at once (#13938), in milliseconds on the load's clock. <paramref name="ConnectionMs"/> is
+    /// the wait for a connection, null where the read does not tell it apart. <paramref name="Steps"/> says where the read's own time went.</summary>
+    internal sealed record LoadPart(
+        string Phase, string Name, long StartedMs, long EndedMs, long? ConnectionMs = null, string? Note = null, string? Steps = null);
+
+    /// <summary>#13938: books one read of a phase that makes many at once. The slow-load line names them after that phase's time.</summary>
+    internal void BookPart(LoadPart part)
+    {
+        lock (_gate)
+        {
+            _parts.Add(part);
+        }
+    }
+
+    /// <summary>The slowest three of <paramref name="parts"/>, the first with its steps, then each with its start and end on the load's clock, in the order they ended.</summary>
+    internal static string DescribeParts(IReadOnlyList<LoadPart> parts)
+    {
+        var slowest = parts.OrderByDescending(p => p.EndedMs - p.StartedMs).Take(3).Select((p, i) =>
+            $"{p.Name} {p.EndedMs - p.StartedMs} ms{(i == 0 && !string.IsNullOrEmpty(p.Steps) ? $" ({p.Steps})" : "")}");
+        var all = parts.OrderBy(p => p.EndedMs).Select(p =>
+            $"{p.Name} {p.StartedMs}-{p.EndedMs}{(p.ConnectionMs is { } wait ? $" connection {wait}" : "")}{(p.Note is { } note ? $" {note}" : "")}");
+        return $"slowest {string.Join(", ", slowest)}; from-to {string.Join(", ", all)}";
     }
 
     /// <summary>#9365: the tracked read whose task failed with <paramref name="failure"/>, and the milliseconds from its start to now (the caller
@@ -420,7 +445,14 @@ public sealed class ViewerLoadTimer
                 }
             }
 
-            return Describe(Lead + (string.IsNullOrEmpty(Surface) ? fallbackSurface : Surface), now, phases, _clientSteps.ToList(), _slowThresholdMs, stopped, new Dictionary<string, string>(_phaseNotes), Window, rows);
+            var notes = new Dictionary<string, string>(_phaseNotes);
+            foreach (var phase in _parts.GroupBy(p => p.Phase))
+            {
+                var described = DescribeParts(phase.ToList());
+                notes[phase.Key] = notes.TryGetValue(phase.Key, out var note) ? $"{note}, {described}" : described;
+            }
+
+            return Describe(Lead + (string.IsNullOrEmpty(Surface) ? fallbackSurface : Surface), now, phases, _clientSteps.ToList(), _slowThresholdMs, stopped, notes, Window, rows);
         }
     }
 }

@@ -62,6 +62,16 @@ AND   collection_time >= {CpuReadingFreshnessSql.Cutoff("$1", "$2", "$3")}
 ORDER BY collection_time DESC, sample_time DESC
 LIMIT 1";
 
+    /// <summary><see cref="ServerSummaryCpuSql"/> at a past time (#13582): $2 is that time and the upper bound too.</summary>
+    public static readonly string ServerSummaryCpuAsOfSql = $@"
+SELECT sqlserver_cpu_utilization, collection_time
+FROM v_cpu_utilization_stats
+WHERE server_id = $1
+AND   collection_time >= {CpuReadingFreshnessSql.Cutoff("$1", "$2", "$3")}
+AND   collection_time <= $2
+ORDER BY collection_time DESC, sample_time DESC
+LIMIT 1";
+
     /// <summary>Latest total server memory (MB) for one server, with the snapshot's own <c>collection_time</c>
     /// (#3541 A10). $1 server_id.</summary>
     public const string ServerSummaryMemorySql = @"
@@ -71,26 +81,44 @@ WHERE server_id = $1
 ORDER BY collection_time DESC
 LIMIT 1";
 
-    /// <summary>Blocking counts in the window from XE blocked-process reports and the always-on DMV snapshot, and the caller prefers XE.
+    /// <summary><see cref="ServerSummaryMemorySql"/> at a past time (#13582). $1 server_id, $2 search start, $3 the time.</summary>
+    public const string ServerSummaryMemoryAsOfSql = @"
+SELECT CAST(total_server_memory_mb AS double precision), collection_time
+FROM v_memory_stats
+WHERE server_id = $1
+AND   collection_time >= $2
+AND   collection_time <= $3
+ORDER BY collection_time DESC
+LIMIT 1";
+
+    /// <summary>Blocking counts in the window from XE blocked-process reports, and from the DMV snapshots of each session scope without a report. The caller adds them.
     /// $1 server_id, $2 window start, $3 the <see cref="EventWindowFloor"/> for $2, the partition-column bound that opens only
     /// the window's chunks (#3895).</summary>
     /// <remarks>#5644: both counts are WAITS (<see cref="BlockingWaits.WaitsCteSql"/>), so the summary agrees with the fleet tile.</remarks>
-    public static readonly string ServerSummaryBlockingSql = @"
+    public static readonly string ServerSummaryBlockingSql = SummaryBlockingSql("");
+
+    /// <summary><see cref="ServerSummaryBlockingSql"/> with the window's end in $4 (#13582).</summary>
+    public static readonly string ServerSummaryBlockingAsOfSql = SummaryBlockingSql(" AND event_time <= $4");
+
+    private static string SummaryBlockingSql(string upperBound) => @"
 WITH " + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "xe_waits",
-        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms FROM v_blocked_process_reports
-    WHERE server_id = $1 AND event_time >= $2 AND collection_time >= $3") + "," + BlockingWaits.WaitsCteSql(
+        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_blocked_process_reports
+    WHERE server_id = $1 AND event_time >= $2 AND collection_time >= $3" + upperBound, new[] { "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "dmv_waits",
-        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms FROM v_dmv_blocking_snapshots
-    WHERE server_id = $1 AND event_time >= $2 AND collection_time >= $3") + @"
+        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_dmv_blocking_snapshots
+    WHERE server_id = $1 AND event_time >= $2 AND collection_time >= $3" + upperBound, new[] { "session_scope" }) + @"
 SELECT
     (SELECT COUNT(*) FROM xe_waits),
-    (SELECT COUNT(*) FROM dmv_waits)";
+    (SELECT COUNT(*) FROM " + BlockingWaits.DmvWaitsWithoutXeSql("xe_waits", "dmv_waits", new[] { "session_scope" }) + @" AS u)";
 
     /// <summary>Deadlock count in the window. $1 server_id, $2 window start, $3 the
     /// <see cref="EventWindowFloor"/> for $2 (#3895).</summary>
     public const string ServerSummaryDeadlockSql = @"
 SELECT COUNT(*) FROM v_deadlocks WHERE server_id = $1 AND deadlock_time >= $2 AND collection_time >= $3";
+
+    /// <summary><see cref="ServerSummaryDeadlockSql"/> with the window's end in $4 (#13582).</summary>
+    public const string ServerSummaryDeadlockAsOfSql = ServerSummaryDeadlockSql + " AND deadlock_time <= $4";
 
     /// <summary>
     /// Newest successful collection time for one server. $1 server_id. #8464: only a <c>SUCCESS</c> row counts
@@ -101,23 +129,37 @@ SELECT COUNT(*) FROM v_deadlocks WHERE server_id = $1 AND deadlock_time >= $2 AN
     public const string ServerSummaryLastCollectionSql = $@"
 SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {CollectionRunSql.SuccessfulCollectorRun} ORDER BY collection_time DESC LIMIT 1";
 
+    /// <summary><see cref="ServerSummaryLastCollectionSql"/> at a past time (#13582). $1 server_id, $2 search start, $3 the time.</summary>
+    public const string ServerSummaryLastCollectionAsOfSql = $@"
+SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3 AND {CollectionRunSql.SuccessfulCollectorRun} ORDER BY collection_time DESC LIMIT 1";
+
     /// <summary>The span the blocking and deadlock counts cover, ending at the read's clock — Lite's window.
     /// Published by the tool so "recent" has a number.</summary>
     public const int ServerSummaryCountsWindowHours = 1;
+
+    /// <summary>The summary as of now.</summary>
+    public static Task<ServerSummaryReadResult> GetServerSummaryAsync(
+        NpgsqlDataSource postgres, int serverId,
+        Func<int, CancellationToken, Task<IReadOnlyList<string>?>>? separatelyMonitored = null,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default) =>
+        GetServerSummaryAsync(postgres, serverId, null, separatelyMonitored, logger, cancellationToken);
 
     /// <summary>
     /// One server's one-shot health summary, the subset of the viewer's <c>GetServerSummaryAsync</c> that the Lite twin serves.
     /// Blocking and deadlock counts use a one-hour window. CPU and memory each carry their own <c>collection_time</c> (#3541).
     /// <para>Counts skip databases in <paramref name="separatelyMonitored"/> (monitored as their own targets), as the fleet card
     /// does (<see cref="DarlingFleetReader.ReadAzureMasterScopedCountsAsync"/>). A failed lookup keeps the unscoped counts and logs.</para>
+    /// <para><paramref name="asOfUtc"/> (#13582) ends every figure at that time. The memory snapshot and the last collection are then
+    /// looked for in the <see cref="AsOfSnapshot.ServerSummaryLookback"/> before it.</para>
     /// </summary>
     public static async Task<ServerSummaryReadResult> GetServerSummaryAsync(
-        NpgsqlDataSource postgres, int serverId,
-        Func<int, CancellationToken, Task<IReadOnlyList<string>?>>? separatelyMonitored = null,
-        ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int serverId, DateTime? asOfUtc,
+        Func<int, CancellationToken, Task<IReadOnlyList<string>?>>? separatelyMonitored,
+        ILogger? logger,
+        CancellationToken cancellationToken)
     {
-        var now = DateTime.UtcNow;
+        var now = AsOfSnapshot.EndOrNow(asOfUtc);
         var windowStart = now.AddHours(-ServerSummaryCountsWindowHours);
 
         double? cpuPercent = null;
@@ -129,7 +171,7 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
         var deadlockCount = 0;
         DateTime? lastCollection = null;
 
-        await using (var command = postgres.CreateCommand(ServerSummaryCpuSql))
+        await using (var command = postgres.CreateCommand(asOfUtc is null ? ServerSummaryCpuSql : ServerSummaryCpuAsOfSql))
         {
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
@@ -143,10 +185,11 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
             }
         }
 
-        await using (var command = postgres.CreateCommand(ServerSummaryMemorySql))
+        await using (var command = postgres.CreateCommand(asOfUtc is null ? ServerSummaryMemorySql : ServerSummaryMemoryAsOfSql))
         {
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
+            AddSummaryLookback(command, asOfUtc);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
@@ -155,29 +198,39 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
             }
         }
 
-        await using (var command = postgres.CreateCommand(ServerSummaryBlockingSql))
+        await using (var command = postgres.CreateCommand(asOfUtc is null ? ServerSummaryBlockingSql : ServerSummaryBlockingAsOfSql))
         {
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
             DarlingMcpReadParameters.AddTimestamp(command, windowStart);
             DarlingMcpReadParameters.AddTimestamp(command, EventWindowFloor.For(windowStart));
+            if (asOfUtc is { } windowEnd)
+            {
+                DarlingMcpReadParameters.AddTimestamp(command, windowEnd);
+            }
+
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
                 var xeCount = reader.IsDBNull(0) ? 0 : (int)reader.GetInt64(0);
                 var dmvCount = reader.IsDBNull(1) ? 0 : (int)reader.GetInt64(1);
-                /* Lite's fallback: use XE when it has any row this window, else the DMV snapshot. */
-                blockingCount = xeCount > 0 ? xeCount : dmvCount;
+                /* The second count holds only the session scopes without a report, so the two add up. */
+                blockingCount = xeCount + dmvCount;
                 dmvBlockingCount = dmvCount;
             }
         }
 
-        await using (var command = postgres.CreateCommand(ServerSummaryDeadlockSql))
+        await using (var command = postgres.CreateCommand(asOfUtc is null ? ServerSummaryDeadlockSql : ServerSummaryDeadlockAsOfSql))
         {
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
             DarlingMcpReadParameters.AddTimestamp(command, windowStart);
             DarlingMcpReadParameters.AddTimestamp(command, EventWindowFloor.For(windowStart));
+            if (asOfUtc is { } windowEnd)
+            {
+                DarlingMcpReadParameters.AddTimestamp(command, windowEnd);
+            }
+
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
@@ -190,7 +243,7 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
             /* The unscoped statements above have no upper bound (everything newer than windowStart counts), so the
                scoped read, which takes an explicit end, gets one a day ahead: a row stamped ahead of this machine's
                clock by skew still counts, the same as it does there. */
-            var scopeEnd = now.AddDays(1);
+            var scopeEnd = asOfUtc ?? now.AddDays(1);
             try
             {
                 var separate = await separatelyMonitored(serverId, cancellationToken);
@@ -198,7 +251,8 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
                 {
                     var scoped = await DarlingFleetReader.ReadAzureMasterScopedCountsAsync(
                         postgres, serverId, windowStart, scopeEnd, separate, cancellationToken);
-                    blockingCount = scoped.XeCount > 0 ? scoped.XeCount : dmvBlockingCount;
+                    dmvBlockingCount = scoped.DmvCount;
+                    blockingCount = scoped.XeCount + scoped.DmvCount;
                     deadlockCount = scoped.DeadlockCount;
                 }
             }
@@ -208,10 +262,11 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
             }
         }
 
-        await using (var command = postgres.CreateCommand(ServerSummaryLastCollectionSql))
+        await using (var command = postgres.CreateCommand(asOfUtc is null ? ServerSummaryLastCollectionSql : ServerSummaryLastCollectionAsOfSql))
         {
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
+            AddSummaryLookback(command, asOfUtc);
             var result = await command.ExecuteScalarAsync(cancellationToken);
             if (result is not null && result != DBNull.Value)
             {
@@ -224,6 +279,17 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
             CpuCapturedAt = cpuCapturedAt,
             MemoryCapturedAt = memoryCapturedAt,
         };
+    }
+
+    private static void AddSummaryLookback(NpgsqlCommand command, DateTime? asOfUtc)
+    {
+        if (asOfUtc is not { } end)
+        {
+            return;
+        }
+
+        DarlingMcpReadParameters.AddTimestamp(command, end - AsOfSnapshot.ServerSummaryLookback);
+        DarlingMcpReadParameters.AddTimestamp(command, end);
     }
 
     /* ═══════════════════════════ daily summary ═══════════════════════════ */
@@ -278,6 +344,9 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
         /// <c>peak_snapshot_wait_ms</c> column. <see cref="BlockingEvents"/> counts WAITS and is what the band's count
         /// arm reads. <c>null</c> on a hand-built row, which carries no snapshot arm.</summary>
         public long? PeakSnapshotWaitMs { get; init; }
+
+        /// <summary>How many of <see cref="BlockingEvents"/> came from blocked process reports (#13486). The rest came from DMV snapshots.</summary>
+        public long BlockingReportWaits { get; init; }
 
         /// <summary>What the blocking and deadlock collectors watched of the day (#13018), or null when nobody asked or the read failed.</summary>
         public DailySummaryWatch? Watch { get; init; }
@@ -481,7 +550,7 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
         var rangeRead = DailySummarySql.RangeReadFor(tier, coverage, fromDate);
         var routedSql = rangeRead.Sql;
 
-        async Task<List<DailySummaryReadRow>> RunRangeAsync(
+        async Task<List<DailySummaryReadRow>> ReadStatementAsync(
             string sql, IReadOnlyList<string>? scope, DateTime start, DateTime end, CancellationToken ct)
         {
             var rows = new List<DailySummaryReadRow>();
@@ -512,6 +581,14 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
                 }
             }
 
+            return rows;
+        }
+
+        /* #13139: the statement's connection is back in the pool before the graph read takes one. */
+        async Task<List<DailySummaryReadRow>> RunRangeAsync(
+            string sql, IReadOnlyList<string>? scope, DateTime start, DateTime end, CancellationToken ct)
+        {
+            var rows = await ReadStatementAsync(sql, scope, start, end, ct);
             return scope is null
                 ? rows
                 : AddGraphDeadlocks(rows, await DailySummaryAzureMasterScope.GraphDeadlocksByDayAsync(
@@ -583,7 +660,7 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
                 onFailure: ex => logger?.LogWarning(ex, "Daily summary for server {ServerId}: which part of each day was watched could not be read", serverId),
                 cancellationToken: cancellationToken);
             results = results.Select(row => watches.TryGetValue(row.SummaryDate.Date, out var watch)
-                ? row with { Watch = watch, DataState = DailySummaryRetention.WithWatch(row.DataState, watch) }
+                ? row with { Watch = watch.CountedFrom(row.BlockingReportWaits > 0, row.BlockingEvents > row.BlockingReportWaits), DataState = DailySummaryRetention.WithWatch(row.DataState, watch) }
                 : row).ToList();
         }
 
@@ -628,7 +705,7 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
         NpgsqlDataSource postgres, int serverId, DateTime fromUtc, DateTime toUtc,
         IReadOnlyList<string>? separatelyMonitored = null, ILogger? logger = null, CancellationToken cancellationToken = default)
     {
-        async Task<List<DailySummaryReadRow>> ReadAsync(string sql, IReadOnlyList<string>? scope)
+        async Task<List<DailySummaryReadRow>> ReadStatementAsync(string sql, IReadOnlyList<string>? scope)
         {
             var results = new List<DailySummaryReadRow>();
             await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
@@ -655,6 +732,13 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
                 }
             }
 
+            return results;
+        }
+
+        /* #13139: the statement's connection is back in the pool before the graph read takes one. */
+        async Task<List<DailySummaryReadRow>> ReadAsync(string sql, IReadOnlyList<string>? scope)
+        {
+            var results = await ReadStatementAsync(sql, scope);
             return scope is null
                 ? results
                 : AddGraphDeadlocks(results, await DailySummaryAzureMasterScope.GraphDeadlocksByDayAsync(
@@ -728,5 +812,6 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
         SignalSourcesPresent = reader.IsDBNull(13) ? 0 : Convert.ToInt32(reader.GetValue(13)),
         /* #7028: the snapshot arm the band reads, after signal_sources_present. */
         PeakSnapshotWaitMs = reader.IsDBNull(14) ? 0L : Convert.ToInt64(reader.GetValue(14)),
+        BlockingReportWaits = reader.IsDBNull(15) ? 0L : Convert.ToInt64(reader.GetValue(15)),
     };
 }

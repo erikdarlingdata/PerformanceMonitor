@@ -24,7 +24,7 @@ namespace Darling.Tests;
 /// <c>RawPurgeTriggerLiveTests.cs</c> rather than shared, per the review's own file boundary.
 ///
 /// <para><b>#1776 own-store</b>: deliberately NOT <c>[Collection("live-postgres")]</c>. Goes through
-/// <see cref="ScratchPostgres.CreateAsync"/> and never touches the shared database's tables.</para>
+/// <see cref="PreparedStore"/> and never touches the shared database's tables.</para>
 /// </summary>
 public sealed class RawPurgeConvergeLiveTests
 {
@@ -37,7 +37,7 @@ public sealed class RawPurgeConvergeLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
             "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #4391 converge pins.");
 
-        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, default, emptyStore: true);
+        var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, default);
         NpgsqlConnection? connection = null;
         /* A skip (no TimescaleDB) or a failed setup throws before the caller owns the store, so the opener drops it
            here. Left alone it would survive to the process-exit drain, which the test runner waits only 10 s for. */
@@ -46,18 +46,6 @@ public sealed class RawPurgeConvergeLiveTests
             var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { MaxAutoPrepare = 0 }.ConnectionString;
             connection = new NpgsqlConnection(connectionString);
             await connection.OpenAsync();
-            await PgMigrations.MigrateAsync(connection, default);
-
-            var enabled = await TimescaleSupport.TryEnableAsync(connection, null, default);
-            Assert.SkipWhen(!enabled, "The live #4391 converge pins need TimescaleDB.");
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, default);
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, default);
-
-            await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection) { CommandTimeout = SetupTimeoutSeconds })
-            {
-                await stop.ExecuteNonQueryAsync();
-            }
-
             return (connection, scratch);
         }
         catch

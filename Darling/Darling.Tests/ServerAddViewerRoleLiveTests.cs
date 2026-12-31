@@ -248,6 +248,8 @@ public sealed class ServerAddViewerRoleLiveTests : IDisposable
                 /* $22, the Azure resource id (#12299): a statement bound with fewer parameters than it declares fails 08P01 before the grant is checked. */
                 insert.Parameters.Add(new NpgsqlParameter { Value = DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
                 insert.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = true }); // $23, is_enabled (#12595)
+                insert.Parameters.Add(new NpgsqlParameter { Value = DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text }); // $24, patroni_urls (#12875)
+                insert.Parameters.Add(new NpgsqlParameter { Value = DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text }); // $25, google_resource_name (#13213)
                 await insert.ExecuteNonQueryAsync(ct);
             });
             Assert.Equal("42501", denied.SqlState);

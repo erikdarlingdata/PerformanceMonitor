@@ -54,6 +54,7 @@ public sealed class DarlingMcpLatchSpinlockTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var now = windowEnd;
             var windowStart = now.AddHours(-hours_back);
             /* The caller's top + 1 as the fetch, the extra row as the observed truncation signal: the classes are ranked, so the extra row
@@ -63,15 +64,15 @@ public sealed class DarlingMcpLatchSpinlockTools
             var truncated = fetched.Count > top;
             var rows = truncated ? fetched.Take(top).ToList() : fetched;
             if (rows.Count == 0)
-                return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "latch_stats", cancellationToken)
+                return AzureMasterFiguresReply.Attach(await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "latch_stats", cancellationToken)
                     /* #10212: the collector's newest run recorded a named precondition: say what to fix, before the window notice. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "latch_stats", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "latch_stats", (windowStart, windowEnd), cancellationToken)
                     /* #7010: an answer with no rows over a window the store may not reach back to is not a true negative, so the window
                        keys ride on it under hints, as get_waiting_tasks writes them. A failed probe leaves the hints off. */
                     ?? McpHelpers.Status("unavailable", "No latch statistics available in the requested time range.",
                         (await DarlingMcpWindowNotice.ReadAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "latch_stats", resolved.ServerName, windowStart, now, cancellationToken),
-                            windowStart, now, "latch_stats", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints());
+                            windowStart, now, "latch_stats", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints()), masterNote);
 
             var latches = rows.Select(r => new
             {
@@ -131,7 +132,7 @@ public sealed class DarlingMcpLatchSpinlockTools
                 truncated,
                 latches
             }, McpHelpers.JsonOptions);
-            return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            return AzureMasterFiguresReply.Attach(notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json, masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -160,6 +161,7 @@ public sealed class DarlingMcpLatchSpinlockTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var now = windowEnd;
             var windowStart = now.AddHours(-hours_back);
             /* The caller's top + 1 as the fetch, the extra row as the observed truncation signal: the spinlocks are ranked, so the extra row
@@ -169,15 +171,15 @@ public sealed class DarlingMcpLatchSpinlockTools
             var truncated = fetched.Count > top;
             var rows = truncated ? fetched.Take(top).ToList() : fetched;
             if (rows.Count == 0)
-                return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "spinlock_stats", cancellationToken)
+                return AzureMasterFiguresReply.Attach(await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "spinlock_stats", cancellationToken)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "spinlock_stats", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "spinlock_stats", (windowStart, windowEnd), cancellationToken)
                     /* #7010: an answer with no rows over a window the store may not reach back to is not a true negative, so the window
                        keys ride on it under hints, as get_waiting_tasks writes them. A failed probe leaves the hints off. */
                     ?? McpHelpers.Status("unavailable", "No spinlock statistics available in the requested time range.",
                         (await DarlingMcpWindowNotice.ReadAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "spinlock_stats", resolved.ServerName, windowStart, now, cancellationToken),
-                            windowStart, now, "spinlock_stats", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints());
+                            windowStart, now, "spinlock_stats", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints()), masterNote);
 
             var spinlocks = rows.Select(r => new
             {
@@ -218,7 +220,7 @@ public sealed class DarlingMcpLatchSpinlockTools
                 truncated,
                 spinlocks
             }, McpHelpers.JsonOptions);
-            return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            return AzureMasterFiguresReply.Attach(notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json, masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

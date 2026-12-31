@@ -342,6 +342,12 @@ public static class StoreLogClassifier
         new("startup_in_progress", Fatal, MatchKind.StartsWith, "the database system is starting up", false,
             "a client reached the store while it was starting - every managed store restart writes it, expected"),
 
+        /* EXCLUDING (#13992) - the cache reload after a restart (pg_prewarm, #13984) starts one worker for each database in its
+           page list, and the one for template0 is refused because template0 accepts no connections. The other databases' pages
+           still come back. Only template0: the same refusal for another database is a fault. */
+        new("template0_not_reloaded", Fatal, MatchKind.StartsWith, "database \"template0\" is not currently accepting connections", false,
+            "a session was refused by template0, which accepts no connections - the cache reload after a restart writes it, expected"),
+
         /* EXCLUDING (#9515) - TimescaleDB's WARNING when a hypertable is created on a `timestamp without time zone`
            column. The store keeps UTC in plain `timestamp` columns on purpose, so the HINT that follows (use TIMESTAMPTZ)
            does not apply, and every migration that creates a hypertable writes the pair once per time column. The HINT
@@ -349,6 +355,13 @@ public static class StoreLogClassifier
            anchored at the start of the message, so an ERROR that mentions the type is not filed here. */
         new("timescale_timestamp_column", ["WARNING"], MatchKind.StartsWith, "column type \"timestamp without time zone\" used for", false,
             "TimescaleDB's note that a hypertable time column is a plain timestamp - the store keeps UTC without a zone on purpose, expected after every upgrade"),
+
+        /* EXCLUDING (#14014) - TimescaleDB's WARNING when an existing policy has other settings than the add call asks for.
+           The service moves the policy to the current settings right after, and logs its own warning when that fails. */
+        new("policy_already_exists", ["WARNING"], MatchKind.StartsWith, "columnstore policy already exists for hypertable", false,
+            "a compression or retention policy from an older version was found with other settings - the service moves it to the current ones, expected after an upgrade"),
+        new("policy_already_exists", ["WARNING"], MatchKind.StartsWith, "retention policy already exists for hypertable", false,
+            "a compression or retention policy from an older version was found with other settings - the service moves it to the current ones, expected after an upgrade"),
 
         /* EXCLUDING - the Windows fork-emulation artifact, ~170-290/day, auto-retried by PostgreSQL itself
            and documented at length behind the 1 GB shared_buffers cap (#1559, pgsql-bugs BUG #14050 /

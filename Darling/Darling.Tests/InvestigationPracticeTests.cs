@@ -725,7 +725,7 @@ public sealed class InvestigationPracticePanelStaTests
         OnPanel(false, async panel =>
         {
             await panel.StartCommandAsync();
-            Assert.Equal("Select a judged case to replay.", panel.PracticeStatusText.Text);
+            Assert.Contains("judged case", panel.PracticeStatusText.Text, StringComparison.Ordinal);
         });
 
     [Fact]

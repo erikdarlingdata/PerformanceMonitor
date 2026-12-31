@@ -14,11 +14,12 @@ requests (#6656), and it is not a required check.
 | File | What it is |
 | --- | --- |
 | `run-ui-smoke.ps1` | The entry, in CI and locally: builds the service, starts it on the store, waits for `/api/ping` and the config seed, applies `seed.sql`, runs `smoke.mjs`, stops the service. |
-| `darling.ui-smoke.json` | The service config. Three servers, `ui-sql` (SQL Server), `ui-pg` (PostgreSQL) and a SQL Server with a 70-character name (#7479), all at addresses nothing listens on (`127.0.0.1` port 1), so they fail to connect at once and the service never collects over the seeded rows. (`servers: []` is refused by config validation.) The web host asks for its token on loopback too, so `web.network` holds only a token. `run-ui-smoke.ps1` makes a fresh one per run, signs in once, and passes the session cookie to `smoke.mjs` and `shots.mjs`, so the pages render as a signed-in editor sees them. |
+| `darling.ui-smoke.json` | The service config. Six servers, `ui-sql` (SQL Server), `ui-pg` (PostgreSQL), a SQL Server with a 70-character name (#7479), `ui-down-sql` (seeded as unreachable), `ui-cloud-pg` (Aurora PostgreSQL) and `ui-cloud-sql` (SQL Server on Amazon RDS), all at addresses nothing listens on (`127.0.0.1` to `127.0.0.5`, port 1), so they fail to connect at once and the service never collects over the seeded rows. (`servers: []` is refused by config validation.) The web host asks for its token on loopback too, so `web.network` holds only a token. `run-ui-smoke.ps1` makes a fresh one per run, signs in once, and passes the session cookie to `smoke.mjs` and `shots.mjs`, so the pages render as a signed-in editor sees them. |
 | `seed.sql` | The rows. Every time is relative to the store's own clock and every count is fixed, so the assertions are exact. |
 | `pages.json` | The pages and what each must show. |
 | `smoke.mjs` | The browser walk (`playwright-core`, the installed Chrome or Edge). |
 | `layout.mjs` | The layout pass ("The layout pass" below): every page at 600, 1280 and 2560 px wide. |
+| `memory.mjs` | The memory pass ("The memory pass" below): every page refreshed 15 times. |
 | `shots.mjs` | The screenshot step (`playwright-core`'s own Chromium, `pixelmatch`, `pngjs`). |
 | `baselines/*.png` | The baseline screenshots, one per page marked `screenshot` in `pages.json`. |
 
@@ -51,8 +52,8 @@ tools/ui-smoke/run-ui-smoke.ps1 -PgBin $bin -PgPort 55401 -Channel msedge     # 
 ```
 
 Logs, `report.json`, failure screenshots and traces land in `-WorkDir` (default `%TEMP%\darling-ui-smoke`). Open a
-trace with `npx playwright show-trace <page>.trace.zip`. `UI_SMOKE_PAGES=ui-pg-waits,alerts` runs only those pages when
-you call `node smoke.mjs` yourself.
+trace with `npx playwright show-trace <page>.trace.zip`. `UI_SMOKE_PAGES=ui-pg-waits,alerts` runs only those pages,
+both through the script and when you call `node smoke.mjs` yourself.
 
 ## The layout pass (#7479)
 
@@ -73,10 +74,27 @@ A page can exempt one check with `"layoutExempt": [{ "check": "...", "reason": "
 failure as a `LAYOUT-EXEMPT` line with its reason. Fix the page first: an exemption is for a layout that is wanted (the fleet's server cards
 are capped and left-aligned on purpose, #2772 and #7402).
 
-Time added: about 1.7 s for each page and width, 126 loads, so 3.5 minutes on a laptop (210 s measured), on top of the walk.
+Time added: about 1.7 s for each page and width, on top of the walk.
 
 The seed has hard names and a long grid for this pass: a database with a 77-character name (two queries and its files), a third server with
 a 70-character name, and 300 queries in `BulkDb` that give the Queries grid several hundred rows.
+
+## The memory pass (#13107)
+
+After the layout pass, `memory.mjs` opens every page again, presses the shell's Refresh button 15 times and, after 5, 10 and 15 refreshes,
+forces a garbage collection and asks the browser how many page elements and event listeners are left. It prints one line per page:
+
+`memory ui-sql-queries          elements 9399, 9399, 9399  listeners 1378, 1378, 1378`
+
+A page fails when one of its counts rises between every two points by more than 40 elements or 8 listeners for each refresh. A step that
+happens once passes. The window is 6000 px tall, because a refresh redraws only the panels near the window. A failure usually means a
+module-level list, or a listener on something that outlives the page, still points at a grid that the page has dropped. To find which, take a
+heap snapshot in the browser's developer tools and look at what retains a detached element.
+
+The pass leaves out the pages that Refresh does not redraw (`triage`, `query-tag-usage`, `store-health`, `perfcast`) and names them in its last line.
+It does not cover growth from visiting a page again and again. Three pages are measured at a time. The counts are also in
+`<out>/memory-report.json`. A page can be exempted with `"memoryExempt": "<reason and issue>"` in `pages.json`, and the pass prints each one
+as a `MEMORY-EXEMPT` line. `UI_SMOKE_MEMORY=off` skips the pass.
 
 ## Screenshot baselines
 
@@ -109,8 +127,8 @@ How the page is kept the same on every run:
   browser is moved instead. Every `/api` answer has its timestamps shifted to a fixed date. Every windowed read gets an
   `as_of` of anchor plus one minute. The page clock is pinned to the same fixed date plus one minute.
 - A screenshot is taken again until two in a row are identical. If that does not happen in 8 tries, the page fails.
-- The service marks the three servers seeded with a collection at the anchor "collection stale" a couple of minutes after it, and
-  "offline" after 30. The fourth, `ui-down-sql`, is seeded as unreachable (#7590) and reads Offline from the first poll; `pages.json`
+- The service marks the servers seeded with a collection at the anchor "collection stale" a couple of minutes after it, and
+  "offline" after 30. `ui-down-sql` is seeded as unreachable (#7590) and reads Offline from the first poll; `pages.json`
   names it under `expectedOffline`. The shots wait until `/api/fleet` shows every other card stale and each expected-Offline card
   Offline (`fleet-stale.mjs`, #8069). They give up after 4 minutes with one message if the cards never got there, and stop at once
   with another if a card not seeded down is already Offline (30 minutes after the anchor, or from the first poll when seed.sql gave

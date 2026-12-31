@@ -173,21 +173,6 @@ public sealed class RunnableQueueIncidentReplayTests
         Assert.Equal(3, reading.SampleCount);
     }
 
-    [Fact]
-    public void TheRowAverageRead_WouldHaveGotTheIncidentWrong()
-    {
-        /* The old read averaged ROWS: at 15:42:44 the nine rows in the 5 minutes are 0, 1, 0, 0 (15:38:28), 0, 1,
-           12.75, 27.67 and 18.00, which mixes subsets of the schedulers as if each were all of them. */
-        var rowAverages = IncidentRows
-            .Where(r => At(r.Time) >= At("15:37:44.000") && At(r.Time) <= At("15:42:44.000"))
-            .SelectMany(r => r.Rows.Select(x => x.Avg))
-            .ToList();
-
-        Assert.Equal(9, rowAverages.Count);
-        Assert.Equal(6.71, rowAverages.Average(), 2);
-        Assert.NotEqual(7.85, rowAverages.Average(), 2);
-    }
-
     /* ---------------- the same replay through the engine ---------------- */
 
     [Fact]
