@@ -78,7 +78,9 @@ function Select-CurrentRelease($releases) {
     $ready = foreach ($r in $releases) {
         if ($r.draft -or $r.prerelease -or $r.tag_name -notmatch '^v(\d+\.\d+\.\d+)$') { continue }
         $version = $Matches[1]
-        if ($r.assets.name -contains "PerformanceMonitorDarling-$version.zip" -and $r.assets.name -contains 'SHA256SUMS.txt') { [version]$version }
+        # GitHub lists an asset by name while its upload runs or after it failed, so the name alone is not enough.
+        $whole = @($r.assets | Where-Object { $_.state -eq 'uploaded' -and $_.size -gt 0 }).name
+        if ($whole -contains "PerformanceMonitorDarling-$version.zip" -and $whole -contains 'SHA256SUMS.txt') { [version]$version }
     }
     if ($ready) { ($ready | Sort-Object -Descending | Select-Object -First 1).ToString() }
 }
