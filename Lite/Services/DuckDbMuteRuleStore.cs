@@ -102,8 +102,6 @@ public sealed class DuckDbMuteRuleStore : IMuteRuleStore
         await cmd.ExecuteNonQueryAsync();
     }
 
-    /// <summary>Saves an edit. The stored server id stays while the server name does, and goes when the edit names another server.
-    /// <paramref name="rule"/> takes the id the store holds, so the caller's list matches it.</summary>
     public async Task UpdateAsync(MuteRule rule)
     {
         using var writeLock = _dbInitializer.AcquireWriteLock();
@@ -116,9 +114,8 @@ public sealed class DuckDbMuteRuleStore : IMuteRuleStore
                         expires_at_utc = $2, reason = $3,
                         server_name = $4, metric_name = $5, database_pattern = $6,
                         query_text_pattern = $7, wait_type_pattern = $8, job_name_pattern = $9, client_app_pattern = $10,
-                        server_id = CASE WHEN lower(server_name) IS NOT DISTINCT FROM lower(CAST($4 AS VARCHAR)) THEN server_id END
-                    WHERE id = $1
-                    RETURNING server_id";
+                        server_id = $11
+                    WHERE id = $1";
         cmd.Parameters.Add(new DuckDBParameter { Value = rule.Id });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.ExpiresAtUtc ?? System.DBNull.Value });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.Reason ?? System.DBNull.Value });
@@ -129,7 +126,8 @@ public sealed class DuckDbMuteRuleStore : IMuteRuleStore
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.WaitTypePattern ?? System.DBNull.Value });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.JobNamePattern ?? System.DBNull.Value });
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.ClientAppPattern ?? System.DBNull.Value });
-        rule.ServerId = await cmd.ExecuteScalarAsync() is int serverId ? serverId : null;
+        cmd.Parameters.Add(new DuckDBParameter { Value = (object?)rule.ServerId ?? System.DBNull.Value });
+        await cmd.ExecuteNonQueryAsync();
     }
 
     public async Task SetEnabledAsync(string ruleId, bool enabled)

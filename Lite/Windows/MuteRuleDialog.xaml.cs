@@ -32,7 +32,7 @@ public partial class MuteRuleDialog : Window
     /// <summary>The rule being edited, as stored: a pattern it already holds stays savable (#12952).</summary>
     private readonly MuteRule? _stored;
 
-    /// <summary>The alert the dialog opened from, or null. Its server id goes to the rule only while the name stays that server's.</summary>
+    /// <summary>The alert the dialog opened from, or null.</summary>
     private readonly AlertMuteContext? _alert;
 
     public MuteRuleDialog(MuteRule? existingRule = null)
@@ -216,10 +216,10 @@ public partial class MuteRuleDialog : Window
         _saver.ClearRefusal();
         Rule.Reason = string.IsNullOrWhiteSpace(ReasonBox.Text) ? null : ReasonBox.Text.Trim();
         Rule.ServerName = string.IsNullOrWhiteSpace(ServerNameBox.Text) ? null : ServerNameBox.Text.Trim();
-        if (_alert is not null)
-        {
-            Rule.ServerId = string.Equals(Rule.ServerName, _alert.ServerName?.Trim(), StringComparison.OrdinalIgnoreCase) ? _alert.ServerId : null;
-        }
+        /* The server id of the alert or the stored rule stays only while the name does. */
+        var openedName = _alert is null ? _stored?.ServerName : _alert.ServerName;
+        var openedId = _alert is null ? _stored?.ServerId : _alert.ServerId;
+        Rule.ServerId = string.Equals(Rule.ServerName, openedName?.Trim(), StringComparison.OrdinalIgnoreCase) ? openedId : null;
 
         Rule.DatabasePattern = !string.IsNullOrWhiteSpace(DatabasePatternBox.Text)
             ? DatabasePatternBox.Text.Trim() : null;
