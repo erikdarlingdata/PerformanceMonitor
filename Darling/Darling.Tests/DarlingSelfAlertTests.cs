@@ -627,16 +627,14 @@ public sealed class DarlingSelfAlertTests
     /* ---------------- collection-stopped across a service restart (#4757) ---------------- */
 
     /// <summary>
-    /// One collection-stopped pass minus the store read: the judgement and the edge apply that
-    /// <c>EvaluateStoreAlertsAsync</c> runs on the signals it read, fed those signals directly. The default
-    /// recent-run window is ten runs of which nine succeeded, so only the staleness arm can decide it.
+    /// One collection-stopped pass minus the store read, fed the signals <c>EvaluateStoreAlertsAsync</c> reads.
+    /// Returns the judgement, which the same clock and signals give again. The default recent-run window is ten runs of which nine succeeded, so only the staleness arm can decide it.
     /// </summary>
     private static async Task<bool> CollectionStoppedPassAsync(
         DarlingSelfAlertEvaluator evaluator, DateTime? lastSuccess, int recentRuns = 10, int recentSuccess = 9)
     {
-        var stopped = evaluator.JudgeCollectionStopped(ServerId, lastSuccess, recentRuns, recentSuccess, out var reason);
-        await evaluator.ApplyCollectionStoppedAsync(ServerId, Name, stopped, reason, Ct);
-        return stopped;
+        await evaluator.JudgeAndApplyCollectionStoppedAsync(ServerId, Name, lastSuccess, recentRuns, recentSuccess, Ct);
+        return evaluator.JudgeCollectionStopped(ServerId, lastSuccess, recentRuns, recentSuccess, out _);
     }
 
     private static AlertOutcome SingleCollectionStopped(Harness h) =>

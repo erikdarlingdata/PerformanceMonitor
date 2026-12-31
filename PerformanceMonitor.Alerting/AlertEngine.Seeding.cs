@@ -33,11 +33,15 @@ public sealed partial class AlertEngine
 
     /// <summary>
     /// #7068: the fire row of an incident open when this engine started, for the first sweep that finds the condition. Without
-    /// it a restart mid-condition would write a fresh history row and send again. Null when no reader is wired, no open fire
-    /// exists, or the read failed. The caller applies it only when it names the volume or database being judged.
+    /// it a restart mid-condition would write a fresh history row and send again. <c>Fire</c> is null when no open fire is known, and
+    /// <c>Read</c> is false when the read failed. The caller applies it only when it names the volume or database being judged.
     /// </summary>
-    private async Task<AlertHistoryFire?> ReadStandingFireAsync(string key, string metric, string resolutionTitle, CancellationToken ct) =>
-        (await ReadStandingAsync(key, metric, resolutionTitle, ct))?.NewestOpen();
+    private async Task<(bool Read, AlertHistoryFire? Fire)> ReadStandingFireAsync(
+        string key, string metric, string resolutionTitle, CancellationToken ct)
+    {
+        var standing = await ReadStandingAsync(key, metric, resolutionTitle, ct);
+        return (standing is not null || _openFireReader is null, standing?.NewestOpen());
+    }
 
     /// <summary>#7068: the same read as <see cref="ReadStandingFireAsync"/> with every fire and clear row, for the alerts that judge
     /// each file or plan by its own row (<see cref="AlertHistoryStanding.OpenFor"/>). Null on no reader or a failed read.</summary>
@@ -211,6 +215,7 @@ public sealed partial class AlertEngine
                 if (growthFitPersistence.Value.State.Firing)
                 {
                     _lastTempDbGrowthFitAlert[key] = _utcNow();
+                    _restoredOpen[(key, TempDbGrowthFitPersistenceMetric)] = true;
                 }
             }
         }, ct);
@@ -229,6 +234,7 @@ public sealed partial class AlertEngine
                     _openEventSources[(key, BlockingWaitPersistenceMetric)] =
                         [new AlertEventSource([], 1, DateTime.MinValue, _utcNow(), WorstWaitMs: long.MaxValue, Unknown: true)];
                     _lastBlockingWaitAlert[key] = _utcNow();
+                    _restoredOpen[(key, BlockingWaitPersistenceMetric)] = true;
                 }
             }
         }, ct);

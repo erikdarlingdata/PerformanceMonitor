@@ -33,7 +33,7 @@ public sealed class TempDbAlertSequenceModelTests
     }
 
     /// <summary>3 collections in a row at or over the limit open the alert, and the first one under it ends it.</summary>
-    private sealed class Model(TimeSpan cooldown)
+    private sealed class Model(TimeSpan cooldown, bool lite)
     {
         private int _streak, _failures;
         private bool _open, _told;
@@ -69,7 +69,8 @@ public sealed class TempDbAlertSequenceModelTests
             }
 
             Sent(w.Now, w.SendResult == "failed");
-            _told |= w.SendResult == "told";
+            /* Lite shows a toast beside a failed send. */
+            _told |= w.SendResult == "told" || (lite && w.SendResult == "failed");
             return w.SendResult;
         }
 
@@ -148,7 +149,7 @@ public sealed class TempDbAlertSequenceModelTests
     }
 
     /// <summary>Runs both and returns the first difference, or null.</summary>
-    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, bool log, int cooldownMinutes)
+    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, bool log, int cooldownMinutes, bool lite)
     {
         var h = new Harness();
         var w = new World { Now = h.Now };
@@ -156,19 +157,15 @@ public sealed class TempDbAlertSequenceModelTests
         h.Settings.TempDbSpaceEnabled = !log;
         h.Settings.TempDbLogSpaceEnabled = log;
         h.IsMuted = _ => w.Muted;
-        h.Deliverer.Report = o => w.Failing && !o.Muted && o.Hold is null ? Failed : null;
+        h.Deliverer.Report = o => w.Failing && !o.Muted && o.Hold is null ? Failed with { ReachedSomebody = lite } : null;
         h.LiveAdapter = DispatchProxy.Create<IAlertReadAdapter, FailingTempDbRead>();
         var adapter = (FailingTempDbRead)(object)h.LiveAdapter;
         adapter.Inner = h.Adapter;
 
-        var fires = new List<(DateTime At, string Result)>();
-        var clears = new List<DateTime>();
-        h.OpenFireReader = (q, _) => Task.FromResult(new AlertHistoryStanding(
-            fires.Where(f => f.At < q.UntilUtc && (f.Result == "told" || (!q.OnlyReached && (f.Result == "failed" || q.CountMuted))))
-                .Reverse().Select(f => new AlertHistoryFire(f.At, 90, null)).ToList(),
-            clears.Where(c => c < q.UntilUtc).Reverse().Select(c => new AlertHistoryClear(c, null, null)).ToList()));
+        var history = new SequenceAlertHistory(lite);
+        h.OpenFireReader = (q, _) => Task.FromResult(history.Answer(q));
 
-        var model = new Model(TimeSpan.FromMinutes(cooldownMinutes));
+        var model = new Model(TimeSpan.FromMinutes(cooldownMinutes), lite);
         var engine = h.Build();
         TempDbSpaceInfo? last = null;
         int? lastReading = null;
@@ -209,7 +206,7 @@ public sealed class TempDbAlertSequenceModelTests
             var got = new List<string>();
             foreach (var clear in h.Resolutions.Skip(resolutions))
             {
-                clears.Add(w.Now);
+                history.Clears.Add(w.Now);
                 if (!clear.ReachedNobody)
                 {
                     got.Add("clear");
@@ -221,7 +218,7 @@ public sealed class TempDbAlertSequenceModelTests
                 var result = o.Muted ? "muted" : w.Failing ? "failed" : "told";
                 got.Add(result);
                 /* A row after the clear of the same pass, as in the stores. */
-                fires.Add((w.Now.AddMilliseconds(1), result));
+                history.Fire(w.Now.AddMilliseconds(1), result, 90);
             }
 
             var expected = model.Check(w, what is "norow" or "readfails" ? null : lastReading, fresh);
@@ -258,7 +255,7 @@ public sealed class TempDbAlertSequenceModelTests
             WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
         muted: false, trayChannelPresent: false);
 
-    private static async Task<string> ShrinkAsync(List<Step> steps, bool log, int cooldown)
+    private static async Task<string> ShrinkAsync(List<Step> steps, bool log, int cooldown, bool lite)
     {
         for (var size = steps.Count / 2; size > 0;)
         {
@@ -266,7 +263,7 @@ public sealed class TempDbAlertSequenceModelTests
             for (var at = 0; at + size <= steps.Count; at++)
             {
                 var shorter = steps.Take(at).Concat(steps.Skip(at + size)).ToList();
-                if (await RunAsync(shorter, log, cooldown) is not null)
+                if (await RunAsync(shorter, log, cooldown, lite) is not null)
                 {
                     (steps, cut) = (shorter, true);
                     at--;
@@ -276,7 +273,7 @@ public sealed class TempDbAlertSequenceModelTests
             size = cut ? Math.Min(size, steps.Count) : size / 2;
         }
 
-        return $"cooldown {cooldown}: {string.Join(' ', steps)} => {await RunAsync(steps, log, cooldown)}";
+        return $"cooldown {cooldown}: {string.Join(' ', steps)} => {await RunAsync(steps, log, cooldown, lite)}";
     }
 
     [Theory]
@@ -289,9 +286,12 @@ public sealed class TempDbAlertSequenceModelTests
         {
             var steps = Generate(seed, log);
             var cooldown = seed % 2 == 0 ? 5 : 30;
-            if (await RunAsync(steps, log, cooldown) is not null)
+            foreach (var lite in new[] { false, true })
             {
-                differences.Add($"seed {seed}, {await ShrinkAsync(steps, log, cooldown)}");
+                if (await RunAsync(steps, log, cooldown, lite) is not null)
+                {
+                    differences.Add($"seed {seed}, lite {lite}, {await ShrinkAsync(steps, log, cooldown, lite)}");
+                }
             }
         }
 
@@ -309,6 +309,9 @@ public sealed class TempDbAlertSequenceModelTests
     [InlineData(true, "suppress read:95 read:95 read:95 restart suppress read:95")]
     [InlineData(false, "read:95 read:95 read:95 suppress read:40 read:95 read:95 read:95 restart suppress read:95")]
     [InlineData(true, "read:95 read:95 read:95 suppress read:40 read:95 read:95 read:95 restart suppress read:95")]
-    public async Task AnOpenAlertThatReachedNobody_IsSentRightAfterARestart(bool log, string steps) =>
-        Assert.Null(await RunAsync(Parse(steps), log, cooldownMinutes: 30));
+    public async Task AnOpenAlertThatReachedNobody_IsSentRightAfterARestart(bool log, string steps)
+    {
+        Assert.Null(await RunAsync(Parse(steps), log, cooldownMinutes: 30, lite: false));
+        Assert.Null(await RunAsync(Parse(steps), log, cooldownMinutes: 30, lite: true));
+    }
 }
