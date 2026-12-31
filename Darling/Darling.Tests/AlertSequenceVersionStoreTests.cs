@@ -93,7 +93,7 @@ public sealed class AlertSequenceVersionStoreTests
                     return null;
                 }
 
-                _restarted = false;
+                (_restarted, _told, _databases) = (false, [], []);
             }
             else if (_restarted)
             {
@@ -378,17 +378,17 @@ public sealed class AlertSequenceVersionStoreTests
     private static List<Step> Parse(string steps) =>
         steps.Split(' ').Select(s => s.Split(':')).Select(p => new Step(p[0], p.Length > 1 ? int.Parse(p[1]) : 0)).ToList();
 
-    /* 8 is a run that did not read the database, and restart:0 has no run yet. */
+    /* 8 is a run that did not read the database. restart:0 has no run yet, and restart:2 fails its first read. */
     [Theory]
-    [InlineData("database:3 restart:1 healthy")]
-    [InlineData("database:3 suppress restart:1 healthy suppress pass:1 pass:1")]
-    [InlineData("database:3 restart:1 norows pass:1")]
+    [InlineData("database:3 restart:2 healthy")]
+    [InlineData("database:3 suppress restart:2 healthy suppress pass:1 pass:1")]
+    [InlineData("database:3 restart:2 norows pass:1")]
     [InlineData("database:3 database:8 restart:0 pass:1 pass:120 pass:120")]
     public async Task AnAlertThatEndsOverARestart_ClearsOnce(string steps) => Assert.Null(await RunAsync(Parse(steps), 5));
 
     [Theory]
     [InlineData("database:3 database:13 database:18 database:0 pass:6 database:3")]
-    [InlineData("database:3 suppress healthy restart:1 database:3 suppress pass:6")]
-    [InlineData("database:3 suppress healthy suppress restart:1 database:3 pass:6")]
+    [InlineData("database:3 suppress healthy restart:2 database:3 suppress pass:6")]
+    [InlineData("database:3 suppress healthy suppress restart:2 database:3 pass:6")]
     public async Task ADatabaseThatRecovered_IsToldWhenItComesBack(string steps) => Assert.Null(await RunAsync(Parse(steps), 5));
 }
