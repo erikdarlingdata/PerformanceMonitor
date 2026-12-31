@@ -735,9 +735,9 @@ public sealed class NotificationChannelFailingTests
         Assert.Single(strayHealthy.Bodies);
 
         var counts = webhooks.GetChannelFailureCounts();
-        Assert.Equal(5, counts.Count);
-        Assert.All(counts, c => Assert.Null(c.RouteId));
-        var slack = counts.Single(c => c.Channel == NotificationRouter.SlackChannel);
+        var route = Assert.Single(counts, c => c.RouteId is not null);
+        Assert.Equal((0, false), (route.ConsecutiveFailures, route.Delivered));
+        var slack = counts.Single(c => c.Channel == NotificationRouter.SlackChannel && c.RouteId is null);
         Assert.True(slack.Configured);
         Assert.Equal(2, slack.ConsecutiveFailures);
         Assert.Equal(2, webhooks.GetSlackHealth().ConsecutiveFailures);
