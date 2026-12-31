@@ -318,7 +318,9 @@ public sealed class ExternalAlertDrainLifecycleLiveTests
             /* A later fire of "cpu" is still waiting: its subject is left to it. */
             var later = await rig.SubmitAsync("fire", "cpu", server: "WEB 02");
             await rig.ExecAsync($"UPDATE config.external_alert_pending SET next_attempt_at = now() + interval '5 minutes' WHERE pending_id = {later}");
+            /* The clear of "mail" is sent before its next fire, so that fire does not keep the subject for it. */
             var clear = await rig.SubmitAsync("clear", "mail", server: "SQL01");
+            await rig.SubmitAsync("fire", "mail", server: "SQL01");
 
             Assert.Equal(4, (await rig.Drain.RunPassAsync(rig.Ct)).Expired);
             Assert.Equal("ignored", await rig.StatusAsync(clear));

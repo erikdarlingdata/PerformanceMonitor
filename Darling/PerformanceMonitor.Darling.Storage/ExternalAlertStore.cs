@@ -192,12 +192,21 @@ WHERE status = 'pending'
   AND expires_at <= now()
 RETURNING source_id, alert_key, server_name";
 
-    /// <summary>The subjects that still have a fire waiting or in flight. A waiting clear keeps no subject firing. No parameters.</summary>
+    /// <summary>The subjects whose next row, waiting or in flight, is a fire. A waiting clear, or a fire behind one, keeps no subject firing. No parameters.</summary>
     public const string LiveSubjectsSql = @"
-SELECT DISTINCT source_id, alert_key, server_name
-FROM config.external_alert_pending
-WHERE status IN ('pending', 'claimed')
-  AND kind = 'fire'";
+SELECT DISTINCT f.source_id, f.alert_key, f.server_name
+FROM config.external_alert_pending f
+WHERE f.status IN ('pending', 'claimed')
+  AND f.kind = 'fire'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM config.external_alert_pending c
+      WHERE c.source_id = f.source_id
+        AND c.alert_key = f.alert_key
+        AND lower(c.server_name) IS NOT DISTINCT FROM lower(f.server_name)
+        AND c.kind = 'clear'
+        AND c.pending_id < f.pending_id
+        AND c.status IN ('pending', 'claimed'))";
 
     /// <summary>
     /// Marks every row a dead run left claimed interrupted, and never sends it. $1 the instant a claim must predate (UTC now minus the
