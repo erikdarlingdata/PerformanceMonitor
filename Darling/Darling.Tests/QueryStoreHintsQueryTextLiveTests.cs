@@ -209,7 +209,7 @@ FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
                     $"UPDATE collect.query_store_text SET first_compiled = timestamp '{Ts(end.AddMinutes(-compiledMinutesBeforeEnd))}' WHERE query_id = {query}"), ct);
             }
 
-            /* Query 1 has two hints, and only the older one was captured before the first compile. */
+            /* Both queries' hints were captured two hours before the end: before query 1's first compile and after query 2's. */
             var captured = end.AddMinutes(-120);
             QueryStoreHintFact Hint(long query, DateTime lastSeen) => new("A", query, query, "OPTION (MAXDOP 1)", null, 0, "User", captured, lastSeen);
             var connectionString = new NpgsqlConnectionStringBuilder(ScratchConnectionString.Value) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;

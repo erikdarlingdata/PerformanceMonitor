@@ -218,6 +218,7 @@ public sealed class ObjectReferencesLiveTests
         var ran = now.AddDays(-4);
         await PlantStatementAsync(connection, day, Db, 1, 40, "SELECT a FROM dbo.vReused", ran, ct);
         await PlantStatementAsync(connection, day, Db, 2, 7, "SELECT a FROM dbo.vLiving", ran, ct);
+        await ExecuteAsync(connection, "UPDATE collect.query_store_top_daily SET query_hash = '0x01'", ct);
         /* Query 2 also ran before its first compile. Its newest run of the day decides, so all its runs count. */
         await PlantStatementAsync(connection, day, Db, 2, 5, null, ran.AddHours(-3), ct);
         await DarlingMcpTestData.ExecAsync(connection, ct,
