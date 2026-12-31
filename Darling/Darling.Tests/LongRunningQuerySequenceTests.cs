@@ -367,6 +367,25 @@ public sealed class LongRunningQuerySequenceTests
     private static List<Step> Parse(string steps) =>
         steps.Split(' ').Select(s => s.Split(':')).Select(p => new Step(p[0], p.Length > 1 ? int.Parse(p[1]) : 0)).ToList();
 
+    /// <summary>A PostgreSQL server's own check writes the same alert under the same key. The engine must not end it.</summary>
+    [Fact]
+    public async Task AnOpenAlertOfAPostgreSqlServer_IsLeftToItsOwnCheck()
+    {
+        var h = new Harness();
+        h.Settings.LongRunningQueryEnabled = true;
+        var history = new SequenceAlertHistory(lite: false);
+        history.Fire(h.Now, "told", 45);
+        h.OpenFireReader = (q, _) => Task.FromResult(q.MetricName == "Long-Running Query" ? history.Answer(q) : AlertHistoryStanding.Empty);
+        var engine = h.Build();
+        foreach (var minutes in new[] { 1, 31, 31 })
+        {
+            h.Now = h.Now.AddMinutes(minutes);
+            await engine.EvaluateServerAsync(Harness.Snapshot() with { IsPostgreSql = true });
+        }
+
+        Assert.Empty(h.Resolutions);
+    }
+
     [Theory]
     /* The alert ends after a restart: a later snapshot, or no snapshot for 30 minutes. */
     [InlineData("longA:45 pass:12 restart quiet")]

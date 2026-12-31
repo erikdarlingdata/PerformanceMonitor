@@ -703,7 +703,12 @@ public sealed partial class AlertEngine
         await CheckRunnableQueueAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckWaitPileupAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckAttentionAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
-        await CheckLongRunningQueriesAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
+        /* A PostgreSQL server's own check writes the same alert under the same key, so its open alert is not this one's to end. */
+        if (!snapshot.IsPostgreSql)
+        {
+            await CheckLongRunningQueriesAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
+        }
+
         await CheckTempDbSpaceAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckTempDbLogSpaceAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckTempDbGrowthFitAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
