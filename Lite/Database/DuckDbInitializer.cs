@@ -441,7 +441,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// Current schema version. Increment this when schema changes require table rebuilds.
     /// </summary>
-    internal const int CurrentSchemaVersion = 99;
+    internal const int CurrentSchemaVersion = 100;
 
     /* #9425: what this instance's start did to the schema, for the build history row. The version stamp the file carried before
        the first open (0 for a fresh file), the stamp after the last one, and the milliseconds the migration steps took. A start
@@ -2797,6 +2797,13 @@ public partial class DuckDbInitializer : IDisposable
         {
             await AddObjectUsageTextHashesAsync(connection);
         }
+
+        if (fromVersion < 100)
+        {
+            /* v100 (#14263): config_mute_rules.server_id. NULL on a stored rule keeps its match by name. */
+            _logger?.LogInformation("Running migration to v100: adding config_mute_rules.server_id");
+            await AddMissingColumnsAsync(connection, AddedColumnsForVersion(100));
+        }
     }
 
     /// <summary>
@@ -3019,6 +3026,7 @@ public partial class DuckDbInitializer : IDisposable
         (84, "database_size_stats", "is_autogrow_all_files", "BOOLEAN"),
         (92, "database_states", "log_reuse_wait_desc", "VARCHAR"),
         (93, "query_snapshots", "command", "VARCHAR"),
+        (100, "config_mute_rules", "server_id", "INTEGER"),
     };
 
     internal static IEnumerable<(int Version, string Table, string Column, string Type)> AddedColumnsForVersion(int version) =>

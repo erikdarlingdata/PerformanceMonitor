@@ -514,7 +514,7 @@ public sealed class McpServerAdminTools
         var changed = EditKeys
             .Where(k => before.ContainsKey(k) && !JsonNode.DeepEquals(before[k], after[k]))
             .ToList();
-        /* A typed password is always a change: the call never compares it with the stored one, so the answer does not depend on what is opened. */
+        /* A typed password is always a change: the call never compares it with the stored one, so the answer does not depend on what is stored. */
         var passwordChanged = typedPassword is not null;
         if (changed.Count == 0 && !passwordChanged)
         {

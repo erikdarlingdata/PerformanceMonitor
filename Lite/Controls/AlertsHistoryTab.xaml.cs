@@ -754,14 +754,20 @@ public partial class AlertsHistoryTab : UserControl
         var dataGrid = FindParentDataGrid(menuItem);
         if (dataGrid?.SelectedItem is not AlertHistoryRow item) return;
 
+        await CreateMuteRuleAsync(MuteContextFor(item));
+    }
+
+    /// <summary>What "Mute this alert" opens the dialog with.</summary>
+    internal static AlertMuteContext MuteContextFor(AlertHistoryRow item)
+    {
         var context = new AlertMuteContext
         {
             ServerName = string.IsNullOrEmpty(item.StoredServerName) ? item.ServerName : item.StoredServerName,
+            ServerId = item.ServerId == 0 ? null : item.ServerId,
             MetricName = item.MetricName
         };
         context.PopulateFromDetailText(item.DetailText);
-
-        await CreateMuteRuleAsync(context);
+        return context;
     }
 
     private async void MuteSimilarAlerts_Click(object sender, RoutedEventArgs e)
