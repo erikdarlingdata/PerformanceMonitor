@@ -112,19 +112,15 @@ SELECT CASE WHEN coalesce(sum(seconds) FILTER (WHERE seconds > 0), 0) > 0
        count(*)::bigint
 FROM e";
 
-    /* Average CPU over the samples whose own instant is in the window (#6234): the ring-buffer collector ingests a backlog of up to hours of
-       samples under the post-gap collection_time, so the window rides sample_time_utc (collection_time on a row from before V134 that has
-       none). collection_time only bounds the scan: a sample is never collected before it was taken. The ring buffer holds one sample per
-       minute, so the covered seconds are the distinct minutes seen times 60. Columns: the average, the seconds covered, the samples read. */
-    private const string CpuSql = @"
-SELECT coalesce(avg(sqlserver_cpu_utilization), 0)::double precision,
-       (count(DISTINCT date_trunc('minute', coalesce(sample_time_utc, collection_time))) * 60)::double precision,
+    /* Average CPU over the samples measured in ($2, $3], whatever the server's clock and however late they were collected (CpuSampleTimeSql).
+       The ring buffer holds one sample per minute, so the covered seconds are the distinct minutes seen times 60. Columns: the average, the
+       seconds covered, the samples read. */
+    private static readonly string CpuSql = @"
+SELECT coalesce(avg(measured.sqlserver_cpu_utilization), 0)::double precision,
+       (count(DISTINCT date_trunc('minute', measured.sample_time)) * 60)::double precision,
        count(*)::bigint
-FROM v_cpu_utilization_stats
-WHERE server_id = $1
-  AND collection_time > $2 AND collection_time <= $3 + interval '1 day'
-  AND coalesce(sample_time_utc, collection_time) > $2 AND coalesce(sample_time_utc, collection_time) <= $3
-  AND sqlserver_cpu_utilization IS NOT NULL";
+FROM (" + CpuSampleTimeSql.Samples("$2", "$3") + @") AS measured
+WHERE measured.sqlserver_cpu_utilization IS NOT NULL";
 
     /* $4 is the query-hash list (text[]) or NULL for the top-N read; $5 the databases (text[]) or NULL; $6 the row cap; $7 and $8 are parallel arrays of
        (database, query hash) pairs left out (#10246: the queries automatic plan correction acted on, empty arrays for none; a NULL database_name is never

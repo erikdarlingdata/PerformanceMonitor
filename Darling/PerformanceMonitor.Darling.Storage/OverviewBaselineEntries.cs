@@ -31,7 +31,7 @@ public static class OverviewBaselineEntries
     /// The compute a row holds: the arm text, the robust tier scaffold and the reader's column contract as this build has them. A change to
     /// any of them that can change a tier's numbers bumps this, so rows the older compute wrote are skipped until the writer replaces them.
     /// </summary>
-    public const short ComputeVersion = 1;
+    public const short ComputeVersion = 2;
 
     /// <summary>
     /// Key days kept. The Viewer reads only today's key, so yesterday's row is the most a reader can still want (a Viewer open across
