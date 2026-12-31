@@ -163,11 +163,13 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
 
     /// <summary>#14214: a lost connection ends the run ahead of a missing grant.</summary>
     [Theory]
-    [InlineData("lack", "reset")]
-    [InlineData("reset", "lack")]
-    public async Task ALostConnection_EndsTheRunAheadOfAMissingGrant(string alphaAnswer, string zetaAnswer)
+    [InlineData("lack", "lack", "reset")]
+    [InlineData("lack", "reset", "lack")]
+    [InlineData("grant", "lack", "reset")]
+    [InlineData("reset", "lack", "lack")]
+    public async Task ALostConnection_EndsTheRunAheadOfAMissingGrant(string masterAnswer, string alphaAnswer, string zetaAnswer)
     {
-        var (service, server, _) = await BuildAsync(new() { ["master"] = "lack", ["alpha"] = alphaAnswer, ["zeta"] = zetaAnswer });
+        var (service, server, _) = await BuildAsync(new() { ["master"] = masterAnswer, ["alpha"] = alphaAnswer, ["zeta"] = zetaAnswer });
 
         var ex = await Assert.ThrowsAsync<SqlException>(
             () => service.RunCollectorDefinitionAsync(IndexObjectStatsCollector.Instance, server, CancellationToken.None));

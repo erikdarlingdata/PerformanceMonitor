@@ -193,6 +193,8 @@ public sealed class IndexObjectStatsGrantPreconditionLiveTests
     [Theory]
     [InlineData("alpha:lack,zeta:reset,master:lack")]
     [InlineData("alpha:reset,zeta:lack,master:lack")]
+    [InlineData("alpha:lack,zeta:reset,master:grant")]
+    [InlineData("alpha:lack,zeta:lack,master:reset")]
     public async Task ALostConnection_EndsTheRunAheadOfAMissingGrant(string answers)
     {
         var cs = ConnectionString;
