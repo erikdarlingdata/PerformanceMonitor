@@ -879,6 +879,27 @@ VALUES (987654322, $3::timestamp - interval '30 minutes', $1, $2, 'db', '0x02', 
         });
     }
 
+    /// <summary>#14205: 0x01's newest row holds only the size of a plan over the capture cap, above its older stored plan. It shows no
+    /// missing_index link, and links_note says the plan is too large to store, not that the window holds none.</summary>
+    [Fact]
+    public async Task AConsumerWhoseNewestPlanIsOverTheCap_HasNoLink_AndTheNoteSaysItIsTooLarge()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds, query_plan_xml_bytes)
+VALUES (987654399, $3::timestamp - interval '5 minutes', $1, $2, 'db', '0x01', '0x0F', NULL, NULL, 0, 3600, 524289)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf));
+        }, async (postgres, ct) =>
+        {
+            var ceilings = (await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings");
+            Assert.Empty(Sources(Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x01")));
+            Assert.Equal(DarlingMcpHeadroomCeilings.PlanTooLargeNote(1), ceilings.GetProperty("links_note").GetString());
+            Assert.Contains("over 512 KB", DarlingMcpHeadroomCeilings.PlanTooLargeNote(1), StringComparison.Ordinal);
+        });
+    }
+
     /// <summary>#11159: the stored plans of every listed query are read in one statement, the same one for 1 listed query as for 10, not
     /// one per consumer. A control command counted once first, so a counter that cannot see the text fails loudly instead of counting 0.</summary>
     [Fact]

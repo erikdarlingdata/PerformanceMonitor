@@ -198,6 +198,19 @@ internal static class DarlingMcpHeadroomCeilings
         _ => string.Create(Inv, $"{withoutPlan} listed queries have no stored plan in the section's window, so they cannot show a missing_index link, and the lack of one does not mean their plans ask for no index."),
     };
 
+    /// <summary>The links_note sentence when <paramref name="planTooLarge"/> listed query consumers have no stored plan in reach and a newest plan
+    /// over the capture cap (#14205). Their older plans are not looked for, so this does not say the window holds none. Null when there is none.</summary>
+    internal static string? PlanTooLargeNote(int planTooLarge)
+    {
+        const int capKb = QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes / 1024;
+        return planTooLarge switch
+        {
+            <= 0 => null,
+            1 => string.Create(Inv, $"The newest plan of 1 listed query is over {capKb} KB, too large to store with its statistics, so it cannot show a missing_index link, and the lack of one does not mean its plan asks for no index."),
+            _ => string.Create(Inv, $"The newest plans of {planTooLarge} listed queries are over {capKb} KB, too large to store with their statistics, so they cannot show a missing_index link, and the lack of one does not mean their plans ask for no index."),
+        };
+    }
+
     /// <summary>The links_note sentence when <paramref name="notSearched"/> listed query hashes have a pair the missing_index read did not
     /// finish (#11191, #11385). The count includes a hash that still shows a link from a sibling database, so the sentence says those queries may
     /// lack a link from a stored plan the search did not reach. The reason is <paramref name="end"/>: the older-plan search ran out of time, or
@@ -272,7 +285,7 @@ internal static class DarlingMcpHeadroomCeilings
                     .ToList(),
                 StringComparer.Ordinal);
             return new(result, links,
-                LinksNote(SpillReachNote(spillFloor, start, end), NoStoredPlanNote(missingIndex?.WithoutPlan ?? 0),
+                LinksNote(SpillReachNote(spillFloor, start, end), NoStoredPlanNote(missingIndex?.WithoutPlan ?? 0), PlanTooLargeNote(missingIndex?.PlanTooLarge ?? 0),
                     NotSearchedNote(missingIndex?.NotSearched ?? 0, missingIndex?.NotSearchedEnd ?? OlderPlanEnd.None), missingIndexNote),
                 AsOfUtc: end, ServerName: serverName);
         }

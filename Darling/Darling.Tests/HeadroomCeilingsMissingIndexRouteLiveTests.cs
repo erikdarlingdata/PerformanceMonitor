@@ -583,6 +583,101 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
         });
     }
 
+    /// <summary>A row like <see cref="RowAsync"/>'s with no plan and the size its plan had when it was measured.</summary>
+    private static async Task SizedRowAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string database, string hash, long bytes)
+    {
+        await RowAsync(c, ct, at, database, hash, 60);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "UPDATE collect.query_stats SET query_plan_xml_bytes = $4 WHERE server_id = $1 AND query_hash = $2 AND collection_time = $3",
+            BoxId, hash, DarlingMcpTestData.Naive(at), bytes);
+    }
+
+    /* Rows above the rollup's ceiling, which are raw only: 0x61's newest plan is over the capture cap, with a stored plan 5 hours older. 0x62's
+       newest row holds no plan and no size, with a stored plan 5 hours older. */
+    private static async Task SeedOverCapAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await RowAsync(c, ct, At(29, 15, 30), "Sales", "0x61", 60, "b");
+        await SizedRowAsync(c, ct, At(29, 20, 30), "Sales", "0x61", QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes + 1L);
+        await RowAsync(c, ct, At(29, 15, 30), "Sales", "0x62", 60, "c");
+        await RowAsync(c, ct, At(29, 20, 30), "Sales", "0x62", 60);
+    }
+
+    /// <summary>
+    /// #14205: 0x61's newest plan is over the capture cap, so its older stored plan is not the one it runs with. The older-plan statement is
+    /// not sent, no link shows, and the hash counts as too large and not as having no stored plan, on the routed and on the raw read.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APairWhoseNewestPlanIsOverTheCap_IsNotSearchedForAnOlderOne_AndCountsAsTooLarge(bool routed)
+    {
+        await WithStoreAsync(async (postgres, c, ct) =>
+        {
+            await SeedOverCapAsync(c, ct);
+            var sends = 0;
+            DarlingHeadroomReader.TestOnlyBeforeOlderPlansRead.Value = _ =>
+            {
+                sends++;
+                return Task.CompletedTask;
+            };
+            try
+            {
+                var read = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
+                    postgres, BoxId, StartInsideAnHour, End, ["0x61"], 30, routed ? Measured(RollupFloor, RollupCeiling, OldestRaw) : Unmeasured, ct);
+                Assert.Equal(0, sends);
+                Assert.Empty(read.Links["0x61"]);
+                Assert.Equal((0, 0, 1), (read.WithoutPlan, read.NotSearched, read.PlanTooLarge));
+            }
+            finally
+            {
+                DarlingHeadroomReader.TestOnlyBeforeOlderPlansRead.Value = null;
+            }
+        });
+    }
+
+    /// <summary>
+    /// #14205: beside an over-cap pair, a pair whose newest row holds no plan and no size is still searched, alone. A second database of the
+    /// over-cap hash that holds a plan keeps its link, and the hash then counts nowhere. The raw read answers the same.
+    /// </summary>
+    [Fact]
+    public async Task BesideAnOverCapPair_APairWithNoPlanAndNoSize_IsStillSearched_AndASiblingDatabaseKeepsItsLink()
+    {
+        await WithStoreAsync(async (postgres, c, ct) =>
+        {
+            await SeedOverCapAsync(c, ct);
+            var sends = 0;
+            DarlingHeadroomReader.TestOnlyBeforeOlderPlansRead.Value = _ =>
+            {
+                sends++;
+                return Task.CompletedTask;
+            };
+            try
+            {
+                async Task<string> AnswerAsync(Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf)
+                {
+                    var read = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
+                        postgres, BoxId, StartInsideAnHour, End, ["0x61", "0x62"], 30, coverageOf, ct);
+                    var links = read.Links.OrderBy(p => p.Key, StringComparer.Ordinal).SelectMany(p => p.Value.Select(l => $"{p.Key} {l.DatabaseName}"));
+                    return FormattableString.Invariant($"{string.Join(", ", links)} | without {read.WithoutPlan} | too large {read.PlanTooLarge} | not searched {read.NotSearched}");
+                }
+
+                const string Before = "0x62 Sales | without 0 | too large 1 | not searched 0";
+                Assert.Equal(Before, await AnswerAsync(Measured(RollupFloor, RollupCeiling, OldestRaw)));
+                Assert.Equal(1, sends);
+                Assert.Equal(Before, await AnswerAsync(Unmeasured));
+
+                await RowAsync(c, ct, At(29, 20, 10), "App", "0x61", 60, "f_app");
+                const string WithSibling = "0x61 App, 0x62 Sales | without 0 | too large 0 | not searched 0";
+                Assert.Equal(WithSibling, await AnswerAsync(Measured(RollupFloor, RollupCeiling, OldestRaw)));
+                Assert.Equal(WithSibling, await AnswerAsync(Unmeasured));
+            }
+            finally
+            {
+                DarlingHeadroomReader.TestOnlyBeforeOlderPlansRead.Value = null;
+            }
+        });
+    }
+
     /// <summary>
     /// #11191: the older-plan statement fails, or stalls until the read's bound cancels it (a 2 s bound the read owns, the caller's own
     /// token untouched). The first statement's links stand: 0xB2's, and 0x32's App link answered in its newest hour. 0x31 and 0x32 are counted
