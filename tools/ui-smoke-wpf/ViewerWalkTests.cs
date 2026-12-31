@@ -1,3 +1,4 @@
+#pragma warning disable IDE0051
 using System;
 using System.IO;
 using System.Threading.Tasks;
