@@ -22,6 +22,7 @@ public sealed class CredentialResolver
     private readonly CredentialService _credentialService;
     private readonly IProfileLookup? _profileLookup;
     private readonly ServerHostBindings? _hostBindings;
+    private readonly LeftHostConnections? _leftHosts;
 
     /// <param name="hostBindings">This user's confirmed hosts. When set, every connection string is refused for a server
     /// whose host (or Query Store replica) is not the one this user confirmed. <see cref="ServerManager.CredentialResolver"/>
@@ -32,6 +33,10 @@ public sealed class CredentialResolver
         _profileLookup = profileLookup;
         _hostBindings = hostBindings;
     }
+
+    /// <param name="leftHosts">The connections <see cref="GetConnectionString"/> answers for a host a server was edited away from.</param>
+    internal CredentialResolver(CredentialService credentialService, IProfileLookup? profileLookup, ServerHostBindings hostBindings, LeftHostConnections leftHosts)
+        : this(credentialService, profileLookup, hostBindings) => _leftHosts = leftHosts;
 
     /// <summary>
     /// Throws <see cref="ServerHostNotConfirmedException"/> when this user has not confirmed the host the server names now,
@@ -50,10 +55,14 @@ public sealed class CredentialResolver
 
     /// <summary>
     /// Resolves a connection string for the server (profile-or-self, fail-closed). Throws
-    /// "credential profile '{id}' not found" if the server references a missing profile.
+    /// "credential profile '{id}' not found" if the server references a missing profile. A definition taken from
+    /// <see cref="LeftHostConnections"/> answers the string that passed the check before the edit, and reads no saved password.
     /// </summary>
     public string GetConnectionString(ServerConnection server)
     {
+        if (_leftHosts?.ConnectionStringOf(server) is { } leftHostConnection)
+            return leftHostConnection;
+
         RequireConfirmedHost(server);
         return ServerConnection.ResolveConnectionString(server, _credentialService, _profileLookup);
     }

@@ -665,7 +665,7 @@ public partial class RemoteCollectorService
                due-collector loop and regardless of whether it is due — a disabled collector is never
                dispatched, so the DROP-on-disable (#1496) has nowhere else to run. Cheap when nothing
                changed (state-tracked); creates on enable, drops on disable. */
-            await ReconcileLongQueryCompletionsXeSessionAsync(server, cancellationToken);
+            await ReconcileOwnXeSessionsAsync(server, cancellationToken);
 
             /* #4938: the last runs and the server's clock are read once before the first due check, so a restart does not
                make a daily collector due and a run time reads the server's clock. */
@@ -804,7 +804,7 @@ public partial class RemoteCollectorService
         /* Reconcile the opt-in long-query completion XE session (#1496) on tab-open too, so enabling it
            takes effect promptly rather than waiting for the next scheduled sweep. Unconditional — the
            DROP-on-disable path must run even though a disabled collector is absent from enabledSchedules. */
-        await ReconcileLongQueryCompletionsXeSessionAsync(server, cancellationToken);
+        await ReconcileOwnXeSessionsAsync(server, cancellationToken);
 
         await RunTabCollectorsAsync(server, enabledSchedules, cancellationToken);
     }

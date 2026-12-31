@@ -29,6 +29,7 @@ public class ServerManager
     private readonly string _configFilePath;
     private readonly CredentialService _credentialService;
     private readonly ServerHostBindings _hostBindings;
+    private readonly LeftHostConnections _leftHosts = new();
     private readonly ILogger<ServerManager>? _logger;
     private List<ServerConnection> _servers;
     private readonly object _serversLock = new();
@@ -177,7 +178,38 @@ public class ServerManager
     /// A resolver bound to this manager's credential service and profile lookup, so every connection-string consumer resolves
     /// through the same profile-or-self, fail-closed path.
     /// </summary>
-    public CredentialResolver CredentialResolver => new(_credentialService, ProfileLookup, _hostBindings);
+    public CredentialResolver CredentialResolver => new(_credentialService, ProfileLookup, _hostBindings, _leftHosts);
+
+    /// <summary>
+    /// Before a save that moves a server to another host: keeps the connection to the host it leaves (#14258), so the next pass can
+    /// drop this install's sessions there. Null when the host stays, or when Lite may not connect to the old one.
+    /// </summary>
+    internal ServerConnection? KeepConnectionToLeftHost(ServerConnection edited)
+    {
+        if (GetServerById(edited.Id) is not { } listed || LeftHostConnections.IsSameHost(listed.ServerName, edited.ServerName))
+            return null;
+
+        try
+        {
+            return _leftHosts.Keep(listed, CredentialResolver);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("XeSession", $"[{listed.DisplayName}] This install's XE sessions on {listed.ServerName} will not be dropped after the edit: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>Drops what <see cref="KeepConnectionToLeftHost"/> kept for a save that failed.</summary>
+    internal void DiscardConnectionToLeftHost(ServerConnection? kept)
+    {
+        if (kept is not null)
+            _leftHosts.Discard(kept);
+    }
+
+    /// <summary>The definition to drop sessions with on the host a pass last saw, for one use, or null (<see cref="LeftHostConnections.Take"/>).</summary>
+    internal ServerConnection? TakeLeftHostDefinition(string serverId, string? leftHost, string currentHost) =>
+        _leftHosts.Take(serverId, leftHost, currentHost);
 
     /// <summary>
     /// The hash ids (the ids the alert path and server_tag_map use) of every configured server, enabled or not. What the
@@ -713,6 +745,7 @@ public class ServerManager
             }
 
             _hostBindings.Forget(id);
+            _leftHosts.Forget(id);
             _connectionStatuses.TryRemove(id, out _);
             _logger?.LogInformation("Deleted server '{DisplayName}' ({ServerName})", server.DisplayName, server.ServerName);
         }

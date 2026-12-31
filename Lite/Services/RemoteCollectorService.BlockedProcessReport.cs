@@ -322,6 +322,27 @@ WHERE ses.name = @session_name;", connection))
     internal Func<ServerConnection, string, CancellationToken, Task>? XeSessionServerEnsureOverrideForTests { get; set; }
 
     /// <summary>
+    /// A test holds the open of a server-scoped ensure here, before the ensure it replaced runs. Null in production.
+    /// </summary>
+    internal Func<ServerConnection, Task>? XeSessionServerOpenForTests { get; set; }
+
+    /// <summary>The connection of a server-scoped ensure. Null when a test replaces the ensure.</summary>
+    private async Task<SqlConnection?> OpenForServerEnsureAsync(ServerConnection server, bool replacedByTest, CancellationToken cancellationToken)
+    {
+        if (!replacedByTest)
+        {
+            return await CreateConnectionAsync(server, cancellationToken);
+        }
+
+        if (XeSessionServerOpenForTests is { } open)
+        {
+            await open(server);
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// The server-scoped arm of the deadlock and blocked-process ensures (on-prem, Azure MI, AWS RDS). A refusing server raises
     /// <see cref="XeSessionEnsureException"/>, so the run records the failure (#1086) instead of a zero-row SUCCESS.
     /// </summary>
@@ -330,7 +351,8 @@ WHERE ses.name = @session_name;", connection))
         string captureName,
         string sessionName,
         Func<SqlConnection, CancellationToken, Task> ensureAsync,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool droppedOnRemoval = false)
     {
         /* #4964: the same rule as the Azure ensure, from the same per-server, per-session state. The first failing cycle logs at
            Warning or Error; the cycles after it log the same line at Debug, until a cycle of this session on this server
@@ -342,14 +364,22 @@ WHERE ses.name = @session_name;", connection))
         try
         {
             /* A test replaces the open and the ensure. Null in production. */
-            if (XeSessionServerEnsureOverrideForTests is { } ensureOnServer)
+            var ensureOnServer = XeSessionServerEnsureOverrideForTests;
+            using var connection = await OpenForServerEnsureAsync(server, ensureOnServer is not null, cancellationToken);
+
+            /* A removal that ran during the open found no session to drop. */
+            if (droppedOnRemoval && IsRemovalBegun(server))
+            {
+                return;
+            }
+
+            if (ensureOnServer is not null)
             {
                 await ensureOnServer(server, sessionName, cancellationToken);
             }
             else
             {
-                using var connection = await CreateConnectionAsync(server, cancellationToken);
-                await ensureAsync(connection, cancellationToken);
+                await ensureAsync(connection!, cancellationToken);
             }
         }
         catch (SqlException ex) when (IsBenignXeSessionAlreadyPresent(ex))

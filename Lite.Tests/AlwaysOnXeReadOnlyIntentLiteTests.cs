@@ -250,6 +250,8 @@ public sealed class AlwaysOnXeReadOnlyIntentLiteTests : IDisposable
         var schedules = new ScheduleManager(_configDir);
         schedules.UpdateSchedule("deadlocks", enabled: true);
         schedules.UpdateSchedule("blocked_process_report", enabled: true);
+        schedules.UpdateSchedule("attention", enabled: false);
+        schedules.UpdateSchedule("long_query_completions", enabled: false);
 
         var service = new RemoteCollectorService(
             duckDb, servers, schedules, installIdStore: new InstallIdStore(_configDir, "test-machine", null));
@@ -370,6 +372,43 @@ public sealed class AlwaysOnXeReadOnlyIntentLiteTests : IDisposable
         await rig.Service.DropAlwaysOnOwnSessionsOfRemovedServerAsync(rig.Server, CancellationToken.None);
 
         Assert.Equal(new[] { (ApplicationIntent.ReadWrite, "DROP") }, rig.Alpha.Statements(own));
+    }
+
+    /// <summary>
+    /// With its collector off, the client timeout session is dropped by the statements the shared builders make for its own
+    /// name (#14258), once, and only where it exists.
+    /// </summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task TheClientTimeoutCollectorTurnedOff_DropsItsOwnSessionWhereItExists(bool readOnlyIntent, bool exists)
+    {
+        var rig = await BuildRigAsync(readOnlyIntent);
+        var own = rig.Own(AlwaysOnXeSessionKind.Attention);
+        var shared = Shared(AlwaysOnXeSessionKind.Attention);
+        rig.Alpha.Definitions.Add(shared);
+        if (exists)
+        {
+            rig.Alpha.Definitions.Add(own);
+            (readOnlyIntent ? rig.Alpha.RunningOnReplica : rig.Alpha.RunningOnPrimary).Add(own);
+        }
+
+        rig.Service.LongQueryTraceListOverrideForTests = (_, _, _) => Task.FromResult(new List<string> { "alpha" });
+        rig.Service.LongQueryTraceDatabaseOverrideForTests = (_, _, _, _, _) => Task.CompletedTask;
+
+        await rig.Service.ReconcileOwnXeSessionsAsync(rig.Server, CancellationToken.None);
+        await rig.Service.ReconcileOwnXeSessionsAsync(rig.Server, CancellationToken.None);
+
+        var expected = !exists
+            ? Array.Empty<(ApplicationIntent, string)>()
+            : readOnlyIntent
+                ? new[] { (ApplicationIntent.ReadOnly, "STOP"), (ApplicationIntent.ReadWrite, "DROP") }
+                : new[] { (ApplicationIntent.ReadWrite, "DROP") };
+        Assert.Equal(expected, rig.Alpha.Statements(own));
+        Assert.Single(rig.Alpha.Log, entry => entry.What == "catalog " + own);
+        Assert.Equal(shared, Assert.Single(rig.Alpha.Definitions));
+        Assert.Empty(rig.Alpha.Statements(shared));
     }
 
     [Fact]

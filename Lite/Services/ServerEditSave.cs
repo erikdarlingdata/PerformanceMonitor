@@ -35,27 +35,38 @@ internal static class ServerEditSave
     {
         /* Read first: the update puts the saved settings on opened. */
         var oldId = RemoteCollectorService.GetServerId(opened);
-        Task<bool> muteRulesMove;
-        if (useProfile)
-        {
-            server.AzureClientId = null;
-            server.AzureTenantId = null;
-            server.ManagedIdentityClientId = null;
-            manager.UpdateServer(server, null, null, opened);
-            muteRulesMove = MoveMuteRules(manager, oldId, RemoteCollectorService.GetServerId(server));
-            if (ServerCredentialIds.Allows(server.Id, server.DisplayName))
-            {
-                manager.CredentialService.DeleteCredential(server.Id);
-            }
-        }
-        else
-        {
-            manager.UpdateServer(server, username, password, opened);
-            muteRulesMove = MoveMuteRules(manager, oldId, RemoteCollectorService.GetServerId(server));
-        }
 
-        manager.ConfirmHost(server);
-        return muteRulesMove;
+        /* Before the first write: the old host is still the confirmed one, with its own password stored (#14258). */
+        var leftHost = manager.KeepConnectionToLeftHost(server);
+        try
+        {
+            Task<bool> muteRulesMove;
+            if (useProfile)
+            {
+                server.AzureClientId = null;
+                server.AzureTenantId = null;
+                server.ManagedIdentityClientId = null;
+                manager.UpdateServer(server, null, null, opened);
+                muteRulesMove = MoveMuteRules(manager, oldId, RemoteCollectorService.GetServerId(server));
+                if (ServerCredentialIds.Allows(server.Id, server.DisplayName))
+                {
+                    manager.CredentialService.DeleteCredential(server.Id);
+                }
+            }
+            else
+            {
+                manager.UpdateServer(server, username, password, opened);
+                muteRulesMove = MoveMuteRules(manager, oldId, RemoteCollectorService.GetServerId(server));
+            }
+
+            manager.ConfirmHost(server);
+            return muteRulesMove;
+        }
+        catch
+        {
+            manager.DiscardConnectionToLeftHost(leftHost);
+            throw;
+        }
     }
 
     private static Task<bool> MoveMuteRules(ServerManager manager, int oldId, int newId)
