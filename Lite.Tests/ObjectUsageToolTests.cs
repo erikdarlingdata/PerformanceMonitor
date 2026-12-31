@@ -84,18 +84,19 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
     }
 
     /// <summary>#10250: one logged run of <paramref name="collector"/>, so a miss reads as a collector that ran and found nothing.</summary>
-    private async Task LogRunAsync(string collector, long logId)
+    private async Task LogRunAsync(string collector, long logId, string status = "SUCCESS")
     {
         using var readLock = _duckDb.AcquireReadLock();
         var conn = await SeedConnectionAsync();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
-            VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 0)";
+            VALUES ($1, $2, $3, $4, $5, $6, 0)";
         cmd.Parameters.Add(new DuckDBParameter { Value = logId });
         cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
         cmd.Parameters.Add(new DuckDBParameter { Value = collector });
         cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-2), DateTimeKind.Unspecified) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = status });
         await cmd.ExecuteNonQueryAsync();
     }
 
@@ -490,6 +491,19 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
                 "SELECT 5 FROM dbo.own",
             }.OrderBy(t => t, StringComparer.Ordinal),
             texts.OrderBy(t => t, StringComparer.Ordinal));
+    }
+
+    /// <summary>A collector whose every run failed looked at nothing, so neither read may call it a clean result.</summary>
+    [Fact]
+    public async Task OnlyFailedRuns_IsUnavailable_ForObjectUsageAndPvs()
+    {
+        await LogRunAsync("index_object_stats", 9_000_102L, "ERROR");
+        await LogRunAsync("pvs_stats", 9_000_103L, "ERROR");
+
+        Assert.Equal("unavailable", (await CallAsync(database: "NoSuchDatabase")).GetProperty("status").GetString());
+
+        using var pvs = JsonDocument.Parse(await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName));
+        Assert.Equal("unavailable", pvs.RootElement.GetProperty("status").GetString());
     }
 
     [Fact]
