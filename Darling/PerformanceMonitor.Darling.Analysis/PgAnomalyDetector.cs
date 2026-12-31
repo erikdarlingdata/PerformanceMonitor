@@ -50,8 +50,7 @@ public class PgAnomalyDetector : IAnomalyDetector
     internal PgBaselineProvider Baselines => _baselineProvider;
 
     /// <summary>
-    /// The most detectors at once (#9879). Each holds one pooled connection, except I/O whose baseline cache miss opens a
-    /// second. A kept baseline compute holds its connection past the pass (<see cref="KeptBaselineComputes"/>).
+    /// The most detectors at once (#9879). Each holds one pooled connection at a time. A kept baseline compute holds its connection past the pass (<see cref="KeptBaselineComputes"/>).
     /// </summary>
     internal const int MaxDetectorParallelism = 4;
 
@@ -1293,14 +1292,14 @@ ORDER BY ms_delta DESC LIMIT 1";
             var readMap = await _baselineProvider.GetBucketMapAsync(
                 context.ServerId, MetricNames.IoLatency, context.TimeRangeStart, context.TimeRangeEnd, context.CancellationToken);
 
-            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisAnomaly, context.CancellationToken);
-
             // #3653 A8 option B: ONE tiled read feeds both gates — each
             // family builds its own WindowTile list from the same rows (0 local_hour, 1 peak_read,
             // 2 avg_read, 3 read_sample_count, 4 peak_write, 5 avg_write, 6 write_sample_count - #4731).
             var readTiles = new List<WindowTile>();
             var writeTiles = new List<WindowTile>();
             long windowReads = 0, windowWrites = 0;
+            /* This connection closes before the write baseline is fetched: a cache miss there opens its own (#7588, #14245). */
+            await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisAnomaly, context.CancellationToken))
             using (var cmd = new NpgsqlCommand(IoTileWindowSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds })
             {
                 BindTiledWindow(cmd, context, readMap);
