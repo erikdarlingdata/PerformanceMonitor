@@ -14,7 +14,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
-using PerformanceMonitorLite.Services;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
@@ -115,13 +114,12 @@ public sealed class ObjectUsageDayBuilderTests : IDisposable
 
         Assert.Equal(default, await PassAsync());
 
+        /* The archive pass moves two more days and merges its new file into the one that is there. */
+        long[] ArchiveSizes() => [.. new DirectoryInfo(Store.ArchivePath).GetFiles("*query_store_stats*.parquet").Select(f => f.Length)];
+        var before = ArchiveSizes();
         await _seed.ArchiveAsync(DateTime.UtcNow.Date.AddDays(-4).AddHours(2), hotDataHours: 3 * 24);
-        Assert.Equal(default, await PassAsync());
-
-        int ArchiveFiles() => Directory.GetFiles(Store.ArchivePath, "*query_store_stats*.parquet").Length;
-        var before = ArchiveFiles();
-        new ArchiveService(Store, Store.ArchivePath).CompactParquetFiles(cancellationToken: Token);
-        Assert.True(ArchiveFiles() < before, "the merge left as many files as it found");
+        Assert.Equal(before.Length, ArchiveSizes().Length);
+        Assert.NotEqual(before, ArchiveSizes());
         Assert.Equal(default, await PassAsync());
         Assert.Equal(built, Files());
     }
