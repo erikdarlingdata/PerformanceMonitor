@@ -724,6 +724,93 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
     }
 
 
+    /* ── #14257: the client timeout session of a collector that is off, and of an entry that moved ── */
+
+    private static ServerRuntime RuntimeOf(MonitoredServer config, string? connectionString = null) => new()
+    {
+        Config = config,
+        ConnectionString = connectionString ?? MonitoredServerConnection.BuildConnectionString(config),
+        Target = new CollectorTargetInfo(),
+        StorageName = config.StorageName,
+        ServerId = config.ServerId,
+    };
+
+    /// <summary>A server-scoped server that refuses the ensure's own connection at once, so only the drop seam answers.</summary>
+    private static DarlingWorker.ServerLoopState UnreachableState(Rig rig) => new()
+    {
+        Config = rig.Config,
+        Runtime = RuntimeOf(rig.Config, "Server=tcp:127.0.0.1,1;Connect Timeout=1;Encrypt=False;User ID=unused;Password=unused"),
+    };
+
+    [Fact]
+    public async Task ACollectorThatIsOff_OnPremises_DropsThisInstallsOwnAttentionSession_OncePerEnsure()
+    {
+        var rig = BuildRig(azureSqlDatabase: false);
+        var state = UnreachableState(rig);
+        var now = DateTime.UtcNow;
+
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(state, rig.Runner, now, rig.Logger, CancellationToken.None, attentionEnabled: false);
+        state.XeSessionsEnsuredAtUtc = now;
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(state, rig.Runner, now.AddMinutes(1), rig.Logger, CancellationToken.None, attentionEnabled: false);
+
+        Assert.Equal(OwnAttentionSession, Assert.Single(rig.AttentionDrops));
+    }
+
+    [Fact]
+    public async Task ACollectorThatIsOff_OnAzure_DropsItsOwnAttentionSessionInEachDatabase()
+    {
+        var rig = BuildRig();
+        rig.Runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "beta" });
+
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(
+            StateOf(rig, applied: false), rig.Runner, DateTime.UtcNow, rig.Logger, CancellationToken.None, attentionEnabled: false);
+
+        Assert.Contains(Drop(rig, AlwaysOnXeSessionKind.Attention), rig.Statements["alpha"]);
+        Assert.Contains(Drop(rig, AlwaysOnXeSessionKind.Attention), rig.Statements["beta"]);
+    }
+
+    private static MonitoredServer Entry(string host = "old-sql", int port = 1433, bool readOnlyIntent = false, string name = "entry") =>
+        new() { StoredServerId = 77, Name = name, Host = host, Port = port, ReadOnlyIntent = readOnlyIntent };
+
+    [Theory]
+    [InlineData("new-sql", 1433, false)]
+    [InlineData("old-sql", 1444, false)]
+    [InlineData("old-sql", 1433, true)]
+    public async Task AnEntryThatMoved_DropsItsSessionsOverTheOldConnection(string host, int port, bool readOnlyIntent)
+    {
+        var rig = BuildRig(azureSqlDatabase: false);
+        var held = Entry();
+        var runtime = RuntimeOf(held);
+        var opened = new List<string>();
+        rig.Runner.AttentionSessionDropForTests = (connectionString, _, _) =>
+        {
+            opened.Add(connectionString);
+            return Task.CompletedTask;
+        };
+        rig.Runner.AgentActivityDropConnectionForTests = new AgentActivityReadLiveTests.DropConnections().OpenAsync;
+
+        var moved = Assert.Single(DarlingRemovedServerSessions.Capture(
+            new[] { new DarlingWorker.ServerLoopState { Config = held, Runtime = runtime } }, new[] { Entry(host, port, readOnlyIntent) }, rig.Runner));
+        Assert.Same(held, moved.Config);
+
+        await DarlingRemovedServerSessions.DropAsync(
+            moved, rig.Runner, rig.Remaining, _ => false, _ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers), rig.Logger, CancellationToken.None);
+
+        Assert.Equal(runtime.ConnectionString, Assert.Single(opened));
+    }
+
+    [Fact]
+    public void AnEntryWithAnotherNameOrLogin_IsNotTaken()
+    {
+        var rig = BuildRig(azureSqlDatabase: false);
+        var held = Entry();
+        var edited = Entry(host: " OLD-SQL ", name: "renamed");
+        edited.Username = "another_login";
+
+        Assert.Empty(DarlingRemovedServerSessions.Capture(
+            new[] { new DarlingWorker.ServerLoopState { Config = held, Runtime = RuntimeOf(held) } }, new[] { edited }, rig.Runner));
+    }
+
     /* ── no session after the drop ── */
 
     /// <summary>

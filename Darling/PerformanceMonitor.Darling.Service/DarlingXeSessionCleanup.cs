@@ -889,12 +889,10 @@ internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
     {
         if (!_server.Target.IsAzureSqlDb)
         {
-            using var connection = new SqlConnection(_server.ConnectionString);
-            await connection.OpenAsync(cancellationToken);
-            var foundNames = await ReadNamesAsync(connection, FindServerSql, cancellationToken);
+            var foundNames = await ReadServerNamesAsync(FindServerSql, cancellationToken);
             var otherNames = FindOthersServerSql is null
                 ? new List<string>()
-                : await ReadNamesAsync(connection, FindOthersServerSql, cancellationToken);
+                : await ReadServerNamesAsync(FindOthersServerSql, cancellationToken);
             return await ServerScopeSearchAsync(foundNames, otherNames);
         }
 
@@ -1066,6 +1064,24 @@ internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
         }
 
         return new DarlingAlwaysOnXeSessions.Database(connection, ownsConnection: true);
+    }
+
+    /// <summary>A test's stand-in for one server-scoped search: the connection string it would open and its statement. Null in production.</summary>
+    internal Func<string, string, CancellationToken, Task<List<string>>>? ReadServerNamesForTests { get; set; }
+
+    private Task<List<string>> ReadServerNamesAsync(string sql, CancellationToken cancellationToken) =>
+        ReadServerNamesAsync(_server.ConnectionString, sql, cancellationToken);
+
+    private async Task<List<string>> ReadServerNamesAsync(string connectionString, string sql, CancellationToken cancellationToken)
+    {
+        if (ReadServerNamesForTests is { } read)
+        {
+            return await read(connectionString, sql, cancellationToken);
+        }
+
+        using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        return await ReadNamesAsync(connection, sql, cancellationToken);
     }
 
     private static async Task<List<string>> ReadNamesAsync(SqlConnection connection, string sql, CancellationToken cancellationToken)
