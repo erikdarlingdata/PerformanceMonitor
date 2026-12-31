@@ -303,6 +303,7 @@ Do not publish before the build is green and these tests pass:
 If a test fails, do not publish. Fix the fault on `release/<version>` as step 10 describes. Then delete the draft and the tag, and start step 11 again:
 ```
 gh release delete v{version} --cleanup-tag
+git tag -d v{version}
 ```
 
 Publish the draft with your own account, not from a workflow. An event that a workflow's own token causes starts no other workflow:
@@ -316,7 +317,7 @@ Publishing starts `build.yml` a second time. That run checks the files again and
 
 SignPath can refuse a build that was started by hand. Then release through a prerelease. The current `build.yml` does not build when a release is published, so the older file must come back first.
 
-1. Delete the draft and the tag with the `gh release delete` command above.
+1. Delete the draft and the tag with the two commands above.
 2. Put the older workflow and its test back on `release/<version>` by PR. This also removes every later change to the two files, so read the diff before you merge:
 ```
 git checkout 9148dee07e -- .github/workflows/build.yml Darling/Darling.Tests/LinuxReleasePublishOrderTests.cs
