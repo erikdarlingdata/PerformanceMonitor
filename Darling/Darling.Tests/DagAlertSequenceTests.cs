@@ -75,7 +75,8 @@ public sealed class DagAlertSequenceTests
 
     [Fact]
     public Task Lag_EndsWhenTheLaggingSideBecomesTheGlobalPrimary() =>
-        DagAlertSequences.AssertAgreesAsync("both:1:1 failover both:0:1 failover both:1:1", DagAlertPolicy.LagMetric, new App());
+        DagAlertSequences.AssertAgreesAsync(
+            "both:0:1 both:1:1 failover both:0:1 failover both:0:1 both:1:1", DagAlertPolicy.LagMetric, new App());
 
     [Fact]
     public Task AnAlertThatReachedNobody_IsSentAgain_WhenTheLinkGetsItsEndpoint() =>
