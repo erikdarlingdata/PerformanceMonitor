@@ -686,25 +686,28 @@ AND   c.day < CAST($3 AS DATE)";
     private readonly record struct SummedDay(long Rows, double Weight);
 
     /// <summary>The weight a day of a server is expected to have, from the weight per source row of that server's days with sums (#14207). A server
-    /// with none takes the ratio of all servers, at most <paramref name="unknownCap"/>, so its newest day gets its try.</summary>
+    /// with none takes the ratio of all servers, for a day from <paramref name="cappedFrom"/> on at most <paramref name="unknownCap"/>, so its newest
+    /// needed day gets its try.</summary>
     private sealed class DaySizes
     {
         private readonly double _unknownCap;
+        private readonly DateTime _cappedFrom;
         private readonly Dictionary<int, SummedDay> _servers = [];
         private SummedDay _all;
 
-        internal DaySizes(Dictionary<(int ServerId, DateTime Day), SummedDay> cataloged, double unknownCap)
+        internal DaySizes(Dictionary<(int ServerId, DateTime Day), SummedDay> cataloged, double unknownCap, DateTime cappedFrom)
         {
             _unknownCap = unknownCap;
+            _cappedFrom = cappedFrom;
             foreach (var (key, day) in cataloged)
             {
                 Learn(key.ServerId, default, day);
             }
         }
 
-        internal double Of(int serverId, long rows) =>
+        internal double Of(int serverId, DateTime day, long rows) =>
             _servers.TryGetValue(serverId, out var server) && server.Rows > 0 ? rows * (server.Weight / server.Rows)
-            : Math.Min(_unknownCap, _all.Rows > 0 ? rows * (_all.Weight / _all.Rows) : rows);
+            : Math.Min(day >= _cappedFrom ? _unknownCap : double.PositiveInfinity, _all.Rows > 0 ? rows * (_all.Weight / _all.Rows) : rows);
 
         /// <summary>Counts a day that was built, in place of <paramref name="before"/> (default: it had no sums).</summary>
         internal void Learn(int serverId, SummedDay before, SummedDay now)
@@ -918,12 +921,12 @@ WHERE c.usable";
         var asked = AskedServers(duckDb, nowUtc);
         bool IsRemoved(int serverId, DateTime day) => boundState.Removed.TryGetValue(serverId, out var last) && last.On == today && day <= last.Day;
         var roomWeight = bound.PerWeight is { } unitBytes ? target / unitBytes : double.PositiveInfinity;
-        var sizes = new DaySizes(cataloged, roomWeight * NewestDayShare);
+        var sizes = new DaySizes(cataloged, roomWeight * NewestDayShare, neededFrom);
         var neededDays = cataloged.Where(c => asked.ContainsKey(c.Key.ServerId) && c.Key.Day >= neededFrom).ToDictionary(c => c.Key, c => c.Value.Weight);
         foreach (var (serverId, day, rows) in due.Where(d => asked.ContainsKey(d.ServerId) && d.Day >= neededFrom))
         {
             var before = cataloged.GetValueOrDefault((serverId, day));
-            neededDays[(serverId, day)] = before.Weight + sizes.Of(serverId, Math.Max(0, rows - before.Rows));
+            neededDays[(serverId, day)] = before.Weight + sizes.Of(serverId, day, Math.Max(0, rows - before.Rows));
         }
 
         foreach (var key in neededDays.Keys.Where(k => IsRemoved(k.ServerId, k.Day)).ToList())
@@ -987,7 +990,7 @@ WHERE c.usable";
                only while they equal its rows. A rebuild counts only its rows' growth; a day cataloged unusable has no sums, so it is new. */
             var isNew = !cataloged.TryGetValue((serverId, day), out var before);
             var growth = dayRows - before.Rows;
-            var addedWeight = sizes.Of(serverId, Math.Max(0, growth));
+            var addedWeight = sizes.Of(serverId, day, Math.Max(0, growth));
 
             /* A pass tries no more new days than the last full measure held usable days (#12655), so a low bytes per unit cannot build many
                days before a measure corrects it (#12575). With no size to project from, it tries one new day or one grown rebuild.

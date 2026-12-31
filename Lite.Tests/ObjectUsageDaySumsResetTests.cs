@@ -1861,6 +1861,12 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         Assert.Equal(settled, CatalogDays());
     }
 
+    private static void Keep(string line)
+    {
+        using var raw = Console.OpenStandardOutput();
+        raw.Write(System.Text.Encoding.UTF8.GetBytes(line + "\n"));
+    }
+
     private const int CheapStatements = 250;
 
     /// <summary>The last 17 days of a server with 24,000 snapshots of <see cref="CheapStatements"/> statements on each.</summary>
@@ -1896,7 +1902,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         await PassesAsync(LimitWithTarget(target), 8);
 
         var bytes = CheckpointedSumsBytes();
-        Console.WriteLine($"KEEP: cheap second: cheap days {DaysOf(ServerId).Length}, others {DaysOf(OtherServerId).Length} and {DaysOf(ThirdServerId).Length}, bytes {bytes} of target {target}");
+        Keep($"KEEP: cheap second: cheap days {DaysOf(ServerId).Length}, others {DaysOf(OtherServerId).Length} and {DaysOf(ThirdServerId).Length}, bytes {bytes} of target {target}");
         var needed = Enumerable.Range(1, ObjectUsageDaySums.NeededDays).ToArray();
         Assert.All(others.Prepend(ServerId), s => Assert.Equal(needed, DaysOf(s)));
         Assert.True(bytes <= target, $"the sums take {bytes} bytes of a target of {target}");
@@ -1921,7 +1927,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         {
             await PassesAsync(LimitWithTarget(target), 1);
             var bytes = CheckpointedSumsBytes();
-            Console.WriteLine($"KEEP: costly second: pass {pass}, cheap days {DaysOf(ServerId).Length}, costly days {DaysOf(OtherServerId).Length}, bytes {bytes} of target {target}, costly day {costlyDay:F0}");
+            Keep($"KEEP: costly second: pass {pass}, cheap days {DaysOf(ServerId).Length}, costly days {DaysOf(OtherServerId).Length}, bytes {bytes} of target {target}, costly day {costlyDay:F0}");
             Assert.True(bytes <= target + costlyDay, $"after pass {pass} the sums take {bytes} bytes of a target of {target}, a day taking {costlyDay}");
         }
 
