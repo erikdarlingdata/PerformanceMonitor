@@ -646,7 +646,8 @@ CREATE FUNCTION public.test_refuse_moved_row() RETURNS trigger LANGUAGE plpgsql 
 BEGIN
     RAISE EXCEPTION 'An UPDATE may not change the time column of %.%: a hypertable row cannot move to another chunk. Use {nameof(DarlingMcpTestData)}.{nameof(DarlingMcpTestData.MoveRowsAsync)}.', TG_TABLE_SCHEMA, TG_TABLE_NAME;
 END
-$body$;");
+$body$;
+REVOKE EXECUTE ON FUNCTION public.test_refuse_moved_row() FROM PUBLIC;");
         foreach (var (table, time) in PerformanceMonitor.Darling.Storage.TimescaleSupport.HypertableTables
             .Select(t => (Name: t.TargetTable, Time: t.PrefixTimeColumnName)).Append((Name: "collection_log", Time: "collection_time")))
         {
