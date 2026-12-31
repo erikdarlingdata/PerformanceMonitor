@@ -1094,8 +1094,8 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
-    /// The first check with rows of this process: an open fire row in the history is an alert from before the restart. A fire over
-    /// the bar gives its time to the cooldown and to the reported collection. False means that the read failed. <see cref="EnsureEscalationSeededAsync"/> restores the tier.
+    /// The first check with rows of this process: an open fire row in the history is an alert from before the restart. Its
+    /// time counts for the cooldown, also when this check ends the alert, and for the reported collection. False: the read failed. <see cref="EnsureEscalationSeededAsync"/> restores the tier.
     /// </summary>
     private async Task<bool> TakeOverPoisonWaitAlertAsync(string key, bool over, CancellationToken ct)
     {
@@ -1105,6 +1105,11 @@ public sealed partial class AlertEngine
         if (!EndedBeforeThisSweep(key, metric))
         {
             (read, standing) = await ReadStandingFireAsync(key, metric, EscalationSeed.PoisonWaitsClearedTitle, ct);
+            if (standing is not null)
+            {
+                _lastPoisonWaitAlert[key] = standing.FireAtUtc;
+                _lastPoisonWaitCollectionTime[key] = standing.FireAtUtc;
+            }
 
             /* A failed send that Lite showed as a toast is not a standing fire, but its end is still news. */
             if (read && standing is null && !over && _openFireReader is not null)
@@ -1112,12 +1117,6 @@ public sealed partial class AlertEngine
                 var reached = await ReadStandingAsync(key, metric, EscalationSeed.PoisonWaitsClearedTitle, ct, countMuted: false, onlyReached: true);
                 (read, standing) = (reached is not null, reached?.NewestOpen());
             }
-        }
-
-        if (over && standing is not null)
-        {
-            _lastPoisonWaitAlert[key] = standing.FireAtUtc;
-            _lastPoisonWaitCollectionTime[key] = standing.FireAtUtc;
         }
 
         if (read)
