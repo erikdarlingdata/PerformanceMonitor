@@ -41,13 +41,14 @@ public partial class WebhookAlertService
         DateTime nowUtc,
         string? displayName = null,
         TimeSpan postSpacing = default,
+        DetailsShown? detailsShown = null,
         CancellationToken cancellationToken = default)
     {
         var entries = EntriesNaming(settings, NotificationRouter.SlackChannel, webhookUrl);
         try
         {
             var payload = BuildSlackPayload(metricName, serverName, currentValue, thresholdValue, _branding, context: context, triageUrl: triageUrl,
-                detailText: detailText, displayName: displayName, nowUtc: nowUtc);
+                detailText: detailText, displayName: displayName, nowUtc: nowUtc, detailsShown: detailsShown);
             var error = await PostPacedAsync(
                 NotificationRouter.SlackChannel, webhookUrl, webhookUrl, payload, settings.SlackProxyAddress, headers: null, signing: null, postSpacing, cancellationToken);
 
@@ -336,13 +337,13 @@ public partial class WebhookAlertService
     /// <summary>
     /// Appends <paramref name="details"/> inside <paramref name="blockBudget"/> (#3493, #3612). Details are most essential
     /// first, so the longest fitting prefix is kept and none is skipped for a later one. Dropped ones are named in a final
-    /// section (<see cref="SlackOmissionPointer"/>) whose cost is charged first.
+    /// section (<see cref="SlackOmissionPointer"/>) whose cost is charged first. Returns how many were kept.
     /// </summary>
-    private static void AddSlackDetailBlocks(List<object> blocks, List<AlertDetailItem> details, int blockBudget)
+    private static int AddSlackDetailBlocks(List<object> blocks, List<AlertDetailItem> details, int blockBudget)
     {
         if (details.Count == 0)
         {
-            return;
+            return 0;
         }
 
         /* First pass: every detail rendered whole, each body free to take as many sections as it needs.
@@ -363,7 +364,7 @@ public partial class WebhookAlertService
                 blocks.AddRange(run);
             }
 
-            return;
+            return details.Count;
         }
 
         /* Over budget: keep the longest prefix whose runs fit beside the omission item. A body detail at
@@ -414,7 +415,7 @@ public partial class WebhookAlertService
         var dropped = details.Count - kept;
         if (dropped == 0 || omissionCost == 0)
         {
-            return;
+            return kept;
         }
 
         var list = new StringBuilder();
@@ -440,6 +441,7 @@ public partial class WebhookAlertService
         }
 
         blocks.Add(new { type = "section", text = new { type = "mrkdwn", text = omission } });
+        return kept;
     }
 
     /// <summary>
@@ -764,7 +766,8 @@ public partial class WebhookAlertService
         string? triageUrl = null,
         string? detailText = null,
         string? displayName = null,
-        DateTime? nowUtc = null)
+        DateTime? nowUtc = null,
+        DetailsShown? detailsShown = null)
     {
         var (hexColor, badgeText, emoji) = AlertSeverity.ForMetric(metricName, context?.SeverityOverride);
         var prose = AlertDetailText.ProseForDelivery(detailText, context);
@@ -885,8 +888,8 @@ public partial class WebhookAlertService
         if (context?.Details is { Count: > 0 } details)
         {
             var proseReserve = prose is not null ? 1 : 0;
-            AddSlackDetailBlocks(detailBlocks, details,
-                blockBudget: SlackMessageBlockLimit - blocks.Count - footerBlocks.Count - proseReserve);
+            detailsShown?.Set(AddSlackDetailBlocks(detailBlocks, details,
+                blockBudget: SlackMessageBlockLimit - blocks.Count - footerBlocks.Count - proseReserve));
         }
 
         /* #3297: the prose detail, before the per-incident dividers; #3493: split across as many section
