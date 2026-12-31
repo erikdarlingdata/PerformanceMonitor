@@ -163,7 +163,8 @@ public partial class ServerTab : UserControl
         var rows = SystemHealthEntryRow.NewestFirst(data);
         ShowSystemHealthEntries(rows);
         await ShowPanelNoteAsync(SystemHealthEntriesNoDataMessage, SystemHealthEntriesWindowTruncatedBanner,
-            () => RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, SystemHealthEntriesWindowTruncatedBanner, hoursBack, fromDate, toDate, rows.Count));
+            () => RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, SystemHealthEntriesWindowTruncatedBanner, hoursBack, fromDate, toDate, rows.Count),
+            EventLoss(SystemHealthEntriesNoDataMessage, "system_health_events", LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate)));
     }
 
     internal const string SystemHealthEntriesEmptyText = "No system_health entries in this window.";
@@ -239,15 +240,28 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// An event grid's empty state (#12948), hidden until all its reads are in: the engine gap, then a skipped run, then how much of the
-    /// range was watched, then the grid's own text.
+    /// range was watched, then a cut-off ring buffer (#14230), then the grid's own text.
     /// </summary>
     private async System.Threading.Tasks.Task ShowEventPanelAsync(
         TextBlock message, TextBlock banner, QueryWindowRelation relation, string collectorName, int rowCount, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         message.Visibility = Visibility.Collapsed;
-        await ShowSkipNoteAsync(message, collectorName, rowCount, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate));
+        var range = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+        await ShowSkipNoteAsync(message, collectorName, rowCount, range);
         ShowEventEmptyState(message, rowCount, collectorName);
-        await ShowPanelNoteAsync(message, banner, () => RefreshStoredWindowBannerAsync(relation, banner, hoursBack, fromDate, toDate, rowCount));
+        await ShowPanelNoteAsync(message, banner, () => RefreshStoredWindowBannerAsync(relation, banner, hoursBack, fromDate, toDate, rowCount),
+            EventLoss(message, collectorName, range));
+    }
+
+    /// <summary>The loss read of an event grid, or null for a collector that logs no cut-off ring buffer. It takes the grid's own text
+    /// now, before the judge blanks the element.</summary>
+    private Func<System.Threading.Tasks.Task<string?>>? EventLoss(TextBlock message, string collectorName, (DateTime StartUtc, DateTime EndUtc) range)
+    {
+        if (collectorName != "system_health_events")
+            return null;
+
+        var ownText = message.Tag as string ?? message.Text;
+        return () => LossSentenceAsync(collectorName, ownText, range.StartUtc, range.EndUtc);
     }
 
     /// <summary>An event grid's text for no rows. Where its collector does not run on this engine it says that.</summary>

@@ -71,16 +71,17 @@ public partial class ViewerServerTab
         var (startUtc, endUtc) = GetWindowUtc();
         /* #9112: the read is named on the load's clock, and the eight chart draws are one named client step. */
         var data = await Timed(timer, "System Health read", _dataService.GetSystemHealthAsync(_server.ServerId, startUtc, endUtc));
-        /* #13043: eight empty charts read as an all-clear, so a range that was not watched to its end says so instead. */
-        var unwatched = data.Count > 0 ? null : await EmptyRangeNoteAsync("system_health_events", startUtc, endUtc);
+        /* Eight empty charts read as an all-clear, so a range that was not watched to its end (#13043) or whose runs read a cut-off
+           ring buffer (#14230) says so instead. */
+        var emptyNote = data.Count > 0 ? null : await EmptyCaptureNoteAsync("system_health_events", SystemHealthEntriesEmptyText, startUtc, endUtc);
 
         double xMin = ChartXStart(startUtc, endUtc);
         double xMax = endUtc.ToOADate();
 
-        ClientStep(timer, "System Health chart draw", () => DrawSystemHealthCharts(data, startUtc, endUtc, xMin, xMax, unwatched));
+        ClientStep(timer, "System Health chart draw", () => DrawSystemHealthCharts(data, startUtc, endUtc, xMin, xMax, emptyNote));
     }
 
-    private void DrawSystemHealthCharts(List<SystemHealthRecord> data, DateTime startUtc, DateTime endUtc, double xMin, double xMax, string? unwatched)
+    private void DrawSystemHealthCharts(List<SystemHealthRecord> data, DateTime startUtc, DateTime endUtc, double xMin, double xMax, string? emptyNote)
     {
         // Corruption Events (2x2).
         SysHealthRenderer.RenderCounterChart(BadPagesChart, _badPagesHover, data, d => d.BadPagesDetected, "Bad Pages",
@@ -117,17 +118,17 @@ public partial class ViewerServerTab
         KeepPlottedInView(SickSpinlocksChart, startUtc, endUtc);
         KeepPlottedInView(CpuComparisonChart, startUtc, endUtc);
 
-        ShowSystemHealthChartsNote(unwatched);
+        ShowSystemHealthChartsNote(emptyNote);
     }
 
     /// <summary>
-    /// Where system_health_events cannot run (an Azure SQL Database), or where an empty range was not watched to its end
-    /// (<paramref name="unwatched"/>, #13043), hides the two chart sub-tabs' charts and shows the note instead. Elsewhere the
+    /// Where system_health_events cannot run (an Azure SQL Database), or where an empty range is no all-clear
+    /// (<paramref name="emptyNote"/>, #13043, #14230), hides the two chart sub-tabs' charts and shows the note instead. Elsewhere the
     /// charts show and the note stays hidden.
     /// </summary>
-    private void ShowSystemHealthChartsNote(string? unwatched)
+    private void ShowSystemHealthChartsNote(string? emptyNote)
     {
-        var note = SystemHealthGapNote(_server.DisplayName, _server.EngineEdition, _server.EngineKind) ?? unwatched;
+        var note = SystemHealthGapNote(_server.DisplayName, _server.EngineEdition, _server.EngineKind) ?? emptyNote;
         foreach (var (message, charts) in new (System.Windows.Controls.TextBlock, System.Windows.Controls.Grid)[]
                  {
                      (CorruptionEventsNoDataMessage, CorruptionEventsCharts),

@@ -80,11 +80,11 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary><see cref="ShowEmptyPanelWatchedAsync"/> for a panel whose rows are drawn: a failure costs only the note.</summary>
-    private async Task ShowPanelNoteAsync(TextBlock message, TextBlock banner, Func<Task<WatchVerdict?>> judge)
+    private async Task ShowPanelNoteAsync(TextBlock message, TextBlock banner, Func<Task<WatchVerdict?>> judge, Func<Task<string?>>? loss = null)
     {
         try
         {
-            await ShowEmptyPanelWatchedAsync(message, banner, judge);
+            await ShowEmptyPanelWatchedAsync(message, banner, judge, loss);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {

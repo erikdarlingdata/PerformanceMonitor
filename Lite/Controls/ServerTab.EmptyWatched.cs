@@ -197,9 +197,9 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// Words a panel's <c>NoDataMessage</c>. Any other text already in it (an engine gap, a skipped run, a collector that never ran,
-    /// nothing collected) says more and stays.
+    /// nothing collected) says more and stays. <paramref name="loss"/> is as in <see cref="WordWhenJudgedAsync"/>.
     /// </summary>
-    internal static Task ShowEmptyPanelWatchedAsync(TextBlock message, TextBlock banner, Func<Task<WatchVerdict?>> judge)
+    internal static Task ShowEmptyPanelWatchedAsync(TextBlock message, TextBlock banner, Func<Task<WatchVerdict?>> judge, Func<Task<string?>>? loss = null)
     {
         if (message.Tag is not string ownText)
         {
@@ -207,7 +207,7 @@ public partial class ServerTab : UserControl
         }
 
         return WordWhenJudgedAsync(message, banner, message.Visibility == Visibility.Visible && Says(message, ownText), judge,
-            sentence => EmptyState.SetMessage(message, sentence ?? ownText));
+            sentence => EmptyState.SetMessage(message, sentence ?? ownText), loss);
     }
 
     /// <summary>
