@@ -1526,7 +1526,7 @@ public sealed partial class DarlingWorker : BackgroundService
     private readonly ConcurrentDictionary<string, DateTime> _lastPostgresAlert = new(StringComparer.Ordinal);
 
     /* Long-Running Query is a LIVE-STATE check ("is one running right now"), not a rolling event count like
-       Deadlocks/Blocking above — so it needs only a cooldown timestamp and an active flag, the same shape
+       PgDeadlockAlert and PgBlockingAlert, so it needs only a cooldown timestamp and an active flag, the same shape
        AlertEngine itself uses for its own SQL Server Long-Running Query check, not RollingCountAlertGate. */
     private readonly ConcurrentDictionary<string, DateTime> _lastPgLongRunningQueryAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _activePgLongRunningQueryAlert = new(StringComparer.Ordinal);
