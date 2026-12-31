@@ -52,7 +52,7 @@ public sealed class LiteAlertStateStore : IAlertStateStore
         return Task.Run(() => _store.SaveEdgeTriggerWatermarkAsync(serverId, metricName, watermark));
     }
 
-    public Task<DateTime?> LoadFailedJobWatermarkAsync(string serverKey)
+    public Task<FailedJobWatermark?> LoadFailedJobWatermarkAsync(string serverKey)
     {
         var serverId = ParseServerKey(serverKey);
         return Task.Run(async () =>
@@ -63,14 +63,14 @@ public sealed class LiteAlertStateStore : IAlertStateStore
                 if (rowServerId == serverId)
                 {
                     /* Server-local basis preserved end-to-end — see the store's doc comment. */
-                    return (DateTime?)watermark;
+                    return (FailedJobWatermark?)watermark;
                 }
             }
             return null;
         });
     }
 
-    public Task SaveFailedJobWatermarkAsync(string serverKey, DateTime watermark)
+    public Task SaveFailedJobWatermarkAsync(string serverKey, FailedJobWatermark watermark)
     {
         var serverId = ParseServerKey(serverKey);
         return Task.Run(() => _store.SaveFailedJobWatermarkAsync(serverId, watermark));

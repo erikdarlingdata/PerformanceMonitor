@@ -77,24 +77,24 @@ WHERE NOT EXISTS
       )
 ON CONFLICT (server_id, metric_name) DO UPDATE SET updated_at = EXCLUDED.updated_at";
 
-    /// <summary>The failed-job watermark upsert: <c>$1</c> server_id, <c>$2</c> the reserved metric, <c>$3</c> the server-local run time,
-    /// <c>$4</c> the naive-UTC stamp. The <c>watermark</c> column is the constant 0 of this row shape.</summary>
+    /// <summary>The failed-job watermark upsert: <c>$1</c> server_id, <c>$2</c> the reserved metric, <c>$3</c> the server-local failure end,
+    /// <c>$4</c> the naive-UTC stamp, <c>$5</c> the msdb history row id, held in the <c>watermark</c> column (0 = not known).</summary>
     internal static readonly string SaveFailedJobWatermarkSql = @"
 INSERT INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
-SELECT $1, $2, 0, $3, $4
+SELECT $1, $2, $5, $3, $4
 WHERE NOT EXISTS
       (
           SELECT 1
           FROM config_edge_trigger_watermarks AS w
           WHERE w.server_id = $1
           AND   w.metric_name = $2
-          AND   w.watermark = 0
+          AND   w.watermark = $5
           AND   w.watermark_time = $3
           AND   w.updated_at >= $4 - interval '" + StampRefreshSeconds + @" seconds'
           OFFSET 0
       )
 ON CONFLICT (server_id, metric_name) DO UPDATE SET
-    watermark = 0,
+    watermark = EXCLUDED.watermark,
     watermark_time = EXCLUDED.watermark_time,
     updated_at = EXCLUDED.updated_at";
 
@@ -273,11 +273,11 @@ AND   starts_with(metric_name, $2)", connection) { CommandTimeout = DarlingAlert
     /// The saved failed-job watermark, or null when the store was read and has no row (#7295). A store that cannot be read throws, and
     /// the caller logs it: null for both left the watermark empty after a restart, and jobs a page had already carried were paged again.
     /// </summary>
-    public async Task<DateTime?> LoadFailedJobWatermarkAsync(string serverKey)
+    public async Task<FailedJobWatermark?> LoadFailedJobWatermarkAsync(string serverKey)
     {
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
         using var command = new NpgsqlCommand(@"
-SELECT watermark_time
+SELECT watermark_time, watermark
 FROM config_edge_trigger_watermarks
 WHERE server_id = $1
 AND   metric_name = $2
@@ -285,36 +285,30 @@ AND   watermark_time IS NOT NULL", connection) { CommandTimeout = DarlingAlertRe
         command.Parameters.AddWithValue(ParseServerKey(serverKey));
         command.Parameters.AddWithValue(FailedJobWatermarkMetric);
 
-        var result = await command.ExecuteScalarAsync();
-        if (result == null || result == DBNull.Value)
+        await using var reader = await command.ExecuteReaderAsync();
+        if (!await reader.ReadAsync())
         {
             return null;
         }
 
-        /* Returned in its native server-local basis — NEVER coerced to UTC (the
+        /* The time stays in its native server-local basis, NEVER coerced to UTC (the
            IAlertStateStore contract; it compares against FailedJobInfo.FailureInstant, the failure end). */
-        return Convert.ToDateTime(result, CultureInfo.InvariantCulture);
+        return new FailedJobWatermark(reader.GetDateTime(0), reader.GetInt32(1));
     }
 
-    public async Task SaveFailedJobWatermarkAsync(string serverKey, DateTime watermark)
+    public async Task SaveFailedJobWatermarkAsync(string serverKey, FailedJobWatermark watermark)
     {
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
-            /* watermark (the INTEGER count column) is unused for the time-based failed-job row;
-               it is non-nullable, so write 0 — Lite's exact shape. The value is server-local;
-               only the Kind flag is normalized. The Kind matters, but not the way this comment
-               used to claim: Npgsql does NOT reject Kind=Utc against `timestamp` on this version
-               — it infers timestamptz and PostgreSQL casts into the SERVER'S zone, silently
-               storing a value offset from every naive-UTC timestamp in the store (measured at
-               exactly the server's UTC offset during #1969's review). The false 'it throws'
-               claim here misled two reviewers in one night; the real failure mode is quiet
-               zone-shift, which only a read-back value assertion catches. */
+            /* The time is server-local, so only its Kind is normalized: Npgsql sends Kind=Utc as timestamptz, and
+               PostgreSQL then casts it into the session's zone and stores a shifted value without an error (#1969). */
             using var command = new NpgsqlCommand(SaveFailedJobWatermarkSql, connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
             command.Parameters.AddWithValue(ParseServerKey(serverKey));
             command.Parameters.AddWithValue(FailedJobWatermarkMetric);
-            command.Parameters.AddWithValue(DateTime.SpecifyKind(watermark, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(watermark.FailureEnd, DateTimeKind.Unspecified));
             command.Parameters.AddWithValue(NaiveUtcNow());
+            command.Parameters.AddWithValue(watermark.InstanceId);
 
             await command.ExecuteNonQueryAsync();
         }

@@ -14,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
@@ -394,25 +395,31 @@ ON CONFLICT (server_id, collection_time, database_name) DO UPDATE SET
         const string metric = "Failed Agent Job";
         var runTime = Naive(BaseTime);
 
-        await store.SaveFailedJobWatermarkAsync(AlertServerKey, runTime);
+        await store.SaveFailedJobWatermarkAsync(AlertServerKey, new FailedJobWatermark(runTime));
         var first = await WatermarkRowsAsync(source, ct);
-        await store.SaveFailedJobWatermarkAsync(AlertServerKey, runTime);
+        await store.SaveFailedJobWatermarkAsync(AlertServerKey, new FailedJobWatermark(runTime));
         Assert.Equal(first, await WatermarkRowsAsync(source, ct));
-        Assert.Equal(runTime, (await store.LoadFailedJobWatermarkAsync(AlertServerKey))!.Value);
+        Assert.Equal(new FailedJobWatermark(runTime), (await store.LoadFailedJobWatermarkAsync(AlertServerKey))!.Value);
 
         await ExecAsync(source, DevFailedJobSql, ct, Int(serverId), Text(metric), Stamp(runTime), Stamp(DateTime.UtcNow));
         var afterDev = await WatermarkRowsAsync(source, ct);
         AssertNewVersion(first[metric], afterDev[metric]);
 
-        await store.SaveFailedJobWatermarkAsync(AlertServerKey, runTime.AddMinutes(7));
+        await store.SaveFailedJobWatermarkAsync(AlertServerKey, new FailedJobWatermark(runTime.AddMinutes(7), 42));
         var changed = await WatermarkRowsAsync(source, ct);
         AssertNewVersion(afterDev[metric], changed[metric]);
-        Assert.Equal(runTime.AddMinutes(7), (await store.LoadFailedJobWatermarkAsync(AlertServerKey))!.Value);
+        Assert.Equal(new FailedJobWatermark(runTime.AddMinutes(7), 42), (await store.LoadFailedJobWatermarkAsync(AlertServerKey))!.Value);
 
         await AgeAsync(source, "config_edge_trigger_watermarks", $"server_id = {serverId}", PastWidth, ct);
         var stale = await WatermarkRowsAsync(source, ct);
-        await store.SaveFailedJobWatermarkAsync(AlertServerKey, runTime.AddMinutes(7));
-        AssertNewVersion(stale[metric], (await WatermarkRowsAsync(source, ct))[metric]);
+        await store.SaveFailedJobWatermarkAsync(AlertServerKey, new FailedJobWatermark(runTime.AddMinutes(7), 42));
+        var restamped = await WatermarkRowsAsync(source, ct);
+        AssertNewVersion(stale[metric], restamped[metric]);
+
+        /* The same time with another row id is a changed row. */
+        await store.SaveFailedJobWatermarkAsync(AlertServerKey, new FailedJobWatermark(runTime.AddMinutes(7), 43));
+        AssertNewVersion(restamped[metric], (await WatermarkRowsAsync(source, ct))[metric]);
+        Assert.Equal(43, (await store.LoadFailedJobWatermarkAsync(AlertServerKey))!.Value.InstanceId);
     }
 
     /* ---------------- unannounced pairs: a name that is in the set twice ---------------- */

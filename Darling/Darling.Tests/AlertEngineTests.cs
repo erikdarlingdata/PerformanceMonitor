@@ -479,8 +479,8 @@ public sealed class AlertEngineTests
 
         public Task<int?> LoadEdgeTriggerWatermarkAsync(string serverKey, string metricName) => _inner.LoadEdgeTriggerWatermarkAsync(serverKey, metricName);
         public Task SaveEdgeTriggerWatermarkAsync(string serverKey, string metricName, int watermark) => _inner.SaveEdgeTriggerWatermarkAsync(serverKey, metricName, watermark);
-        public Task<DateTime?> LoadFailedJobWatermarkAsync(string serverKey) => _inner.LoadFailedJobWatermarkAsync(serverKey);
-        public Task SaveFailedJobWatermarkAsync(string serverKey, DateTime watermark) => _inner.SaveFailedJobWatermarkAsync(serverKey, watermark);
+        public Task<FailedJobWatermark?> LoadFailedJobWatermarkAsync(string serverKey) => _inner.LoadFailedJobWatermarkAsync(serverKey);
+        public Task SaveFailedJobWatermarkAsync(string serverKey, FailedJobWatermark watermark) => _inner.SaveFailedJobWatermarkAsync(serverKey, watermark);
         public Task SaveDatabaseStateAlertedAsync(string serverKey, string databaseName, string effectiveState) => _inner.SaveDatabaseStateAlertedAsync(serverKey, databaseName, effectiveState);
         public Task ClearDatabaseStateAlertedAsync(string serverKey, string databaseName) => _inner.ClearDatabaseStateAlertedAsync(serverKey, databaseName);
         public Task<IReadOnlyDictionary<string, IncidentOccurrenceState>> LoadIncidentOccurrencesAsync(string serverKey, string metricName) => _inner.LoadIncidentOccurrencesAsync(serverKey, metricName);
@@ -500,6 +500,7 @@ public sealed class AlertEngineTests
     {
         public Dictionary<(string Key, string Metric), int> EdgeWatermarks { get; } = new();
         public Dictionary<string, DateTime> FailedJobWatermarks { get; } = new();
+        public Dictionary<string, int> FailedJobInstanceIds { get; } = new();
         public List<(string Key, string Metric, int Watermark)> SavedEdge { get; } = new();
         public List<(string Key, DateTime Watermark)> SavedFailedJob { get; } = new();
 
@@ -538,7 +539,7 @@ public sealed class AlertEngineTests
         /* #7295: how many of the next failed-job watermark loads throw, as a store that cannot be read does. */
         public int FailFailedJobLoads { get; set; }
 
-        public Task<DateTime?> LoadFailedJobWatermarkAsync(string serverKey)
+        public Task<FailedJobWatermark?> LoadFailedJobWatermarkAsync(string serverKey)
         {
             if (FailFailedJobLoads > 0)
             {
@@ -546,13 +547,16 @@ public sealed class AlertEngineTests
                 throw new InvalidOperationException("failed-job watermark store read failed");
             }
 
-            return Task.FromResult(FailedJobWatermarks.TryGetValue(serverKey, out var w) ? (DateTime?)w : null);
+            return Task.FromResult(FailedJobWatermarks.TryGetValue(serverKey, out var w)
+                ? (FailedJobWatermark?)new FailedJobWatermark(w, FailedJobInstanceIds.GetValueOrDefault(serverKey))
+                : null);
         }
 
-        public Task SaveFailedJobWatermarkAsync(string serverKey, DateTime watermark)
+        public Task SaveFailedJobWatermarkAsync(string serverKey, FailedJobWatermark watermark)
         {
-            FailedJobWatermarks[serverKey] = watermark;
-            SavedFailedJob.Add((serverKey, watermark));
+            FailedJobWatermarks[serverKey] = watermark.FailureEnd;
+            FailedJobInstanceIds[serverKey] = watermark.InstanceId;
+            SavedFailedJob.Add((serverKey, watermark.FailureEnd));
             return Task.CompletedTask;
         }
 
@@ -6377,6 +6381,62 @@ public sealed class AlertEngineTests
         await engine.EvaluateServerAsync(Harness.Snapshot());
         Assert.Equal(1, h.FailedJobFetches);
         Assert.Equal("Failed Agent Job", Assert.Single(h.Deliverer.Outcomes).MetricName);
+    }
+
+    /// <summary>
+    /// #14340: a failure in the repeated hour ends "before" the reported one on the server's clock and has a higher history row id. An
+    /// undelivered report puts back the time and the id, so the retry still sees it. A delivered one is saved and never repeats.
+    /// </summary>
+    [Fact]
+    public async Task FailedJobs_FailureInTheRepeatedHour_IsReportedOnce_AndSurvivesAFailedDelivery()
+    {
+        var h = new Harness { Now = new DateTime(2026, 11, 1, 6, 15, 0, DateTimeKind.Utc) };
+        h.Settings.FailedJobEnabled = true;
+        h.Settings.CooldownMinutes = 5;
+        h.StateStore.FailedJobWatermarks[Key] = new DateTime(2026, 11, 1, 1, 50, 0);
+        h.StateStore.FailedJobInstanceIds[Key] = 10;
+        h.FailedJobs.Add(new FailedJobInfo { JobName = "First.Pass", JobId = "j1", RunDateTime = new DateTime(2026, 11, 1, 1, 50, 0), InstanceId = 10, UtcOffsetMinutes = -300 });
+        h.FailedJobs.Add(new FailedJobInfo { JobName = "Second.Pass", JobId = "j2", RunDateTime = new DateTime(2026, 11, 1, 1, 10, 0), InstanceId = 11, UtcOffsetMinutes = -300 });
+        var engine = h.Build(withFailedJobsFetcher: true);
+
+        h.Deliverer.Report = _ => FailedByWebhook();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(1, Assert.Single(h.Deliverer.Outcomes).NumericCurrentValue);
+        Assert.Contains("Second.Pass", h.Deliverer.Outcomes[0].CurrentValue, StringComparison.Ordinal);
+        Assert.Equal(10, h.StateStore.FailedJobInstanceIds[Key]);
+
+        h.Deliverer.Report = null;
+        h.Now = h.Now.AddMinutes(6);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Contains("Second.Pass", h.Deliverer.Outcomes[1].CurrentValue, StringComparison.Ordinal);
+        Assert.Equal(11, h.StateStore.FailedJobInstanceIds[Key]);
+
+        h.Now = h.Now.AddMinutes(6);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        await h.Build(withFailedJobsFetcher: true).EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
+    /// <summary>#14340: which failure counts as new against a saved end of 01:50. Minutes are relative to that end.</summary>
+    [Theory]
+    [InlineData(10, 11, -40, true)]    /* the repeated hour */
+    [InlineData(10, 10, 0, false)]     /* the reported row */
+    [InlineData(10, 9, -5, false)]     /* an older row */
+    [InlineData(10, 11, -60, true)]
+    [InlineData(10, 11, -61, false)]   /* another server's old failure after a failover */
+    [InlineData(1000, 3, 10, true)]    /* row ids started again */
+    [InlineData(0, 11, -40, false)]    /* no id saved: the time alone decides */
+    [InlineData(0, 11, 1, true)]
+    [InlineData(10, 0, -40, false)]    /* no id read */
+    public void FailedJobWatermark_IsNew(int savedId, int rowId, int minutes, bool expected)
+    {
+        var saved = new FailedJobWatermark(new DateTime(2026, 11, 1, 1, 50, 0), savedId);
+        var job = new FailedJobInfo { RunDateTime = saved.FailureEnd.AddMinutes(minutes), InstanceId = rowId };
+
+        Assert.Equal(expected, saved.IsNew(job));
+        /* Whatever was read is reported or already known, so the next pass finds none of it new. */
+        Assert.False(FailedJobWatermark.After(saved, [job]).IsNew(job));
     }
 
     [Fact]
