@@ -164,10 +164,10 @@ internal static class QueryStoreTopHourlyEdges
         """;
     }
 
-    private static string SummaryArm() => $"""
+    private static string SummaryArm(Plan plan) => $"""
             FROM query_store_top_hourly
             WHERE server_id = $1
-            AND   hour = ANY(${HoursParameter}::timestamp[])
+            AND   {PeriodRuns.Predicate("hour", HoursParameter, plan.SummaryHours, TimeSpan.FromHours(1))}
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
         """;
 
@@ -191,7 +191,7 @@ internal static class QueryStoreTopHourlyEdges
 
             if (withSummary)
             {
-                arms.Add((SummaryColumns, SummaryArm()));
+                arms.Add((SummaryColumns, SummaryArm(plan)));
             }
 
             /* The slot opens after the template's raw select list, so its first arm is a raw one: a slot with no raw range opens with an
@@ -218,9 +218,9 @@ internal static class QueryStoreTopHourlyEdges
             .Replace(DarlingDataReader.QueryStoreTopDailyTrailingEdgeSql, trail, StringComparison.Ordinal);
     }
 
-    /// <summary>The summary hours as the <c>timestamp[]</c> parameter's values (<see cref="HoursParameter"/>).</summary>
+    /// <summary>The summary hours as the <c>timestamp[]</c> parameter's values (<see cref="HoursParameter"/>), in the form <see cref="PeriodRuns"/> binds.</summary>
     internal static DateTime[] HourValues(Plan plan) =>
-        plan.SummaryHours.Select(h => DateTime.SpecifyKind(h, DateTimeKind.Unspecified)).ToArray();
+        PeriodRuns.Values(plan.SummaryHours, TimeSpan.FromHours(1));
 
     /// <summary>The range bounds after <see cref="HoursParameter"/>, in parameter order: each range's start then its end, lead ranges first.</summary>
     internal static IEnumerable<DateTime> RangeValues(Plan plan)

@@ -249,7 +249,7 @@ ORDER BY h.hour";
                 parameters.Add(new NpgsqlParameter
                 {
                     NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp,
-                    Value = plan.SummaryHours.Select(h => DateTime.SpecifyKind(h, DateTimeKind.Unspecified)).ToArray(),
+                    Value = PeriodRuns.Values(plan.SummaryHours, TimeSpan.FromHours(1)),
                 });
             }
 
@@ -260,7 +260,7 @@ ORDER BY h.hour";
                 parameters.Add(new NpgsqlParameter
                 {
                     NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp,
-                    Value = summaryDays.Select(d => DateTime.SpecifyKind(d, DateTimeKind.Unspecified)).ToArray(),
+                    Value = PeriodRuns.Values(summaryDays, TimeSpan.FromDays(1)),
                 });
             }
 
@@ -285,7 +285,7 @@ ORDER BY h.hour";
                 times.Add((string.Join(" AND ", new[] { range.StartInclusive ? $"collection_time >= {start}" : null, range.EndInclusive ? null : $"collection_time < {end}" }.OfType<string>()), start, range.EndInclusive ? null : end));
             }
 
-            return (ComparisonWideWindowCte(name, lo, hi, margin, splitSpan, times), ComparisonHourlyIdsCte(idsName, name, hoursParameter, daysParameter));
+            return (ComparisonWideWindowCte(name, lo, hi, margin, splitSpan, times), ComparisonHourlyIdsCte(idsName, name, plan, hoursParameter, daysParameter));
         }
 
         var rawCurrent = dev[currentAt..baselineAt].TrimEnd().TrimEnd(',');
@@ -307,11 +307,11 @@ ORDER BY h.hour";
     /// <c>current_ids</c> takes them) plus the rollup's partials, summed per (database, hash, query id).
     /// The rollup is aliased <c>query_store_stats</c> so the self-statement key test applies.
     /// </summary>
-    private static string ComparisonHourlyIdsCte(string idsName, string dedupedName, int? hoursParameter, int? daysParameter)
+    private static string ComparisonHourlyIdsCte(string idsName, string dedupedName, QueryStoreComparisonHourlyEdges.Plan plan, int? hoursParameter, int? daysParameter)
     {
         /* The rollup arms are one SELECT each over the same columns: the hourly rollup for the hours, the daily table (#11493) for the whole days. Each is aliased query_store_stats so the self-statement key test applies. */
         /* #14177: a rollup row keeps no last execution time, so its hour or day end stands for it. */
-        string Arm(string table, string column, string width, int parameter) => $$"""
+        string Arm(string table, string column, string width, string periods) => $$"""
                 UNION ALL
                 SELECT query_store_stats.database_name, query_store_stats.query_hash, query_store_stats.query_id,
                        query_store_stats.exec_count, query_store_stats.duration_weight, query_store_stats.cpu_weight, query_store_stats.reads_weight,
@@ -319,14 +319,14 @@ ORDER BY h.hour";
                        query_store_stats.inline_text
                 FROM {{table}} AS query_store_stats
                 WHERE query_store_stats.server_id = $1
-                AND   query_store_stats.{{column}} = ANY(${{parameter}}::timestamp[])
+                AND   {{periods}}
                 AND   ($6::text[] IS NULL OR query_store_stats.database_name = ANY($6))
                 /*TAG:hash:query_store_stats.query_hash*/
                 /*SELFKEY:stats*/
 """;
 
-        var hourArm = hoursParameter is { } h ? Arm("collect.query_store_comparison_hourly", "hour", "1 hour", h) : string.Empty;
-        var dayArm = daysParameter is { } d ? Arm("collect.query_store_comparison_daily", "day", "1 day", d) : string.Empty;
+        var hourArm = hoursParameter is { } h ? Arm("collect.query_store_comparison_hourly", "hour", "1 hour", PeriodRuns.Predicate("query_store_stats.hour", h, plan.SummaryHours, TimeSpan.FromHours(1))) : string.Empty;
+        var dayArm = daysParameter is { } d ? Arm("collect.query_store_comparison_daily", "day", "1 day", PeriodRuns.Predicate("query_store_stats.day", d, plan.SummaryDays!, TimeSpan.FromDays(1))) : string.Empty;
         return $$"""
         {{idsName}} AS (
             /* #11493: the whole days of the window come from the per-id daily table, the other whole hours from the per-id hourly rollup, the rest from the wide table's rows. All are (database, hash, query id) partials, so the sums

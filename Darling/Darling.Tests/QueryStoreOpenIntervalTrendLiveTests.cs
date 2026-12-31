@@ -533,7 +533,7 @@ ON CONFLICT DO NOTHING", ServerId);
             CheckDuration(points.Select(p => p.Value));
         }
 
-        await using (var hourly = postgres.CreateCommand(QueryStoreTrendHourlyRead.PointsSql))
+        await using (var hourly = postgres.CreateCommand(QueryStoreTrendHourlyRead.PointsSql([])))
         {
             ViewerDataService.AddServerWindowParameters(hourly, ServerId, start, end);
             hourly.Parameters.Add(ViewerDataService.DatabaseFilterParameter(databases));

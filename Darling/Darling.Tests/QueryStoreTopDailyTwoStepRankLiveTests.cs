@@ -405,6 +405,42 @@ INSERT INTO collect.query_store_self_keys (server_id, database_name, query_id) V
         });
     }
 
+    private static IEnumerable<string> ScansOf(JsonElement node, string table)
+    {
+        if (node.TryGetProperty("Relation Name", out var relation) && relation.GetString() == table)
+        {
+            yield return node.GetProperty("Node Type").GetString()!;
+        }
+
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var scan in children.EnumerateArray().SelectMany(child => ScansOf(child, table)))
+            {
+                yield return scan;
+            }
+        }
+    }
+
+    /// <summary>
+    /// #14229: the edge hours are read by a bitmap scan, which fetches the heap pages ahead, where the planner's costs favour an index scan,
+    /// which waits for one page after the other.
+    /// </summary>
+    [Fact]
+    public async Task TheEdgeHours_AreReadByABitmapScan_WhereAnIndexScanIsCheaper()
+    {
+        await RunLiveAsync(async (connection, _, ct) =>
+        {
+            await QueryStoreTopDailyReadLiveTests.ExecAsync(connection, "SET enable_seqscan = off; SET seq_page_cost = 0.01; SET random_page_cost = 0.01;", ct);
+            var plan = EdgePlan("some unbuilt");
+            await using var command = Bind(connection, "EXPLAIN (FORMAT JSON) " + Statement(plan), plan, null, null, null, 3, 100);
+            using var document = JsonDocument.Parse(Convert.ToString(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture)!);
+
+            var scans = ScansOf(document.RootElement[0].GetProperty("Plan"), "query_store_top_hourly").ToList();
+            Assert.NotEmpty(scans);
+            Assert.All(scans, scan => Assert.Equal("Bitmap Heap Scan", scan));
+        });
+    }
+
     public static IEnumerable<object?[]> Filters()
     {
         for (var bits = 0; bits < 8; bits++)
