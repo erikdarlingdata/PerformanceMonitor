@@ -49,6 +49,9 @@ public partial class RemoteCollectorService
             return;
         }
 
+        /* The session may exist from here on, so turning the collector off drops it again (#14258). */
+        _attentionDroppedWhileOff.TryRemove(server.Id, out _);
+
         if (engineEdition == 5)
         {
             await EnsureDatabaseScopedXeSessionsAsync(

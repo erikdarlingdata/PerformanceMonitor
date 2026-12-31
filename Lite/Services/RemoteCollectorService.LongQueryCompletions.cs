@@ -1193,9 +1193,9 @@ END;", connection);
 
     /// <summary>
     /// The registrations of this server's logical server, for <see cref="LongQueryTraceDatabases.KeptElsewhere"/>: each configured
-    /// server with the same server name, with whether its long-query trace is on and its exclusions. Lite has no database scope.
+    /// server with the same server name, with whether the session's collector is on and its exclusions. Lite has no database scope.
     /// </summary>
-    private List<LongQueryTraceRegistration> LongQueryTraceRegistrationsFor(ServerConnection server)
+    private List<LongQueryTraceRegistration> LongQueryTraceRegistrationsFor(ServerConnection server, string collectorName = "long_query_completions")
     {
         var hostKey = server.ServerName.Trim();
         return _serverManager.GetAllServers()
@@ -1205,7 +1205,7 @@ END;", connection);
                 other.ServerName,
                 other.DatabaseName,
                 other.IsEnabled,
-                TraceOn: _scheduleManager.GetScheduleForServer(other.Id, "long_query_completions")?.Enabled ?? false,
+                TraceOn: _scheduleManager.GetScheduleForServer(other.Id, collectorName)?.Enabled ?? false,
                 other.ExcludedDatabases.ToList(),
                 DatabaseScope: null))
             .ToList();
@@ -1264,13 +1264,13 @@ END;", connection);
     /// Drops the session in each database, tries every one, and logs a warning naming each database where the drop failed
     /// (<see cref="LongQueryTraceDatabases.DropEachAsync"/>). The hourly attempt after the cap logs at Debug instead.
     /// </summary>
-    private Task DropLongQueryTraceInEachAsync(ServerConnection server, string sessionName, IReadOnlyList<string> databases, bool afterTheCap, CancellationToken cancellationToken) =>
+    private Task DropLongQueryTraceInEachAsync(ServerConnection server, string sessionName, IReadOnlyList<string> databases, bool afterTheCap, CancellationToken cancellationToken, string label = "long-query completion") =>
         LongQueryTraceDatabases.DropEachAsync(
             databases,
             (databaseName, token) => DropLongQueryTraceInDatabaseAsync(server, sessionName, databaseName, token),
             (databaseName, ex) =>
             {
-                var line = $"[{server.DisplayName}] [{databaseName}] Could not drop the long-query completion XE session: {ex.Message}";
+                var line = $"[{server.DisplayName}] [{databaseName}] Could not drop the {label} XE session: {ex.Message}";
                 if (afterTheCap)
                 {
                     AppLogger.Debug("XeSession", line);
@@ -1324,14 +1324,20 @@ END;", connection);
     public async Task DropLongQueryTraceOfRemovedServerAsync(ServerConnection server, CancellationToken cancellationToken)
     {
         _longQueryTraceRemoved[server.Id] = true;
+        _lastPassDefinitions.TryRemove(server.Id, out _);
+        await DropOwnXeSessionsOfLeftServerAsync(server, cancellationToken);
+    }
 
+    /// <summary>The drops for a server this install no longer monitors under this definition: removed, or edited to another host.</summary>
+    private async Task DropOwnXeSessionsOfLeftServerAsync(ServerConnection server, CancellationToken cancellationToken)
+    {
         await DropLongQuerySessionOfRemovedServerAsync(server, cancellationToken);
         await DropAlwaysOnOwnSessionsOfRemovedServerAsync(server, cancellationToken);
         await DropAttentionSessionOfRemovedServerAsync(server, cancellationToken);
     }
 
     /// <summary>
-    /// Replaces the connection a removal opens to drop this install's own client-timeout session on a server-scoped server (#9895):
+    /// Replaces the connection that drops this install's own client-timeout session on a server-scoped server (#9895):
     /// called with the server and the session name. Null in production.
     /// </summary>
     internal Func<ServerConnection, string, CancellationToken, Task>? AttentionSessionDropOverrideForTests { get; set; }
@@ -1346,7 +1352,7 @@ END;", connection);
         try
         {
             var sessionName = AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.Attention);
-            if (sessionName is null || _engineEditions.IsAzureSqlDatabase(server, _serverManager.GetConnectionStatus(server.Id).SqlEngineEdition))
+            if (sessionName is null || _engineEditions.IsAzureSqlDatabase(server, LiveEngineEditionFor(server)))
             {
                 return;
             }
@@ -1358,18 +1364,7 @@ END;", connection);
                 return;
             }
 
-            if (AttentionSessionDropOverrideForTests is { } drop)
-            {
-                await drop(server, sessionName, cancellationToken);
-            }
-            else
-            {
-                using var connection = await CreateConnectionAsync(server, cancellationToken);
-                using var command = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerDropIfExistsSql(sessionName), connection);
-                command.CommandTimeout = CommandTimeoutSeconds;
-                await command.ExecuteNonQueryAsync(cancellationToken);
-            }
-
+            await DropAttentionSessionOnServerAsync(server, sessionName, cancellationToken);
             AppLogger.Info("XeSession", $"[{server.DisplayName}] Dropped this install's client timeout XE session of the removed server");
         }
         catch (OperationCanceledException)
@@ -1457,7 +1452,7 @@ END;", connection);
                 return;
             }
 
-            var isAzureSqlDatabase = _engineEditions.IsAzureSqlDatabase(server, _serverManager.GetConnectionStatus(server.Id).SqlEngineEdition);
+            var isAzureSqlDatabase = _engineEditions.IsAzureSqlDatabase(server, LiveEngineEditionFor(server));
             if (!isAzureSqlDatabase)
             {
                 var skipReason = (await LongQueryTraceInstanceGuardFor(server, cancellationToken)).RemovalSkipReason();
@@ -1504,23 +1499,30 @@ END;", connection);
     /// <summary>
     /// #4961: where the session is the server's own (not Azure SQL Database), this registration's last-known
     /// <c>@@SERVERNAME</c> beside the other tracing registrations (<see cref="LongQueryTraceInstanceGuard"/>), using their
-    /// effective setting. Also guards the client-timeout session on removal (#9895).
+    /// effective setting. Also guards the client-timeout session (#9895). For the definition a server had before an edit, the
+    /// server's own new definition counts too, once its instance name is known to match (#14258).
     /// </summary>
     private async Task<LongQueryTraceInstanceGuard> LongQueryTraceInstanceGuardFor(
         ServerConnection server, CancellationToken cancellationToken, string collectorName = "long_query_completions")
     {
         var candidates = _serverManager.GetAllServers()
-            .Where(other => other.Id != server.Id
-                && other.IsEnabled
-                && (_scheduleManager.GetScheduleForServer(other.Id, collectorName)?.Enabled ?? false))
+            .Where(other => other.Id != server.Id && UsesSession(other))
             .ToList();
-        if (candidates.Count == 0)
+        var movedTo = MovedDefinitionOf(server) is { } current && UsesSession(current) ? current : null;
+        if (candidates.Count == 0 && movedTo is null)
         {
             return LongQueryTraceInstanceGuard.NoKeepers;
         }
 
         var ownName = await LastKnownInstanceNameAsync(server, cancellationToken);
-        var keepers = new List<LongQueryTraceInstance>(candidates.Count);
+        var keepers = new List<LongQueryTraceInstance>(candidates.Count + 1);
+
+        /* An unknown name is no keeper here: if it is the same instance after all, this pass creates the session again. */
+        if (movedTo is not null && await LastKnownInstanceNameAsync(movedTo, cancellationToken) is { } movedName)
+        {
+            keepers.Add(new LongQueryTraceInstance(Enabled: true, TraceOn: true, movedName));
+        }
+
         foreach (var other in candidates)
         {
             /* With no name of its own, this registration matches nothing, so the others' names are not read. */
@@ -1529,6 +1531,9 @@ END;", connection);
         }
 
         return new LongQueryTraceInstanceGuard(ownName, keepers);
+
+        bool UsesSession(ServerConnection entry) =>
+            entry.IsEnabled && (_scheduleManager.GetScheduleForServer(entry.Id, collectorName)?.Enabled ?? false);
     }
 
     private Task<string?> LastKnownInstanceNameAsync(ServerConnection server, CancellationToken cancellationToken)
