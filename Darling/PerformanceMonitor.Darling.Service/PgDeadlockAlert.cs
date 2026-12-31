@@ -179,7 +179,7 @@ internal sealed class PgDeadlockAlert
         {
             await _resolveWhenRechecked(
                 _activePgDeadlockAlert, _newestPgDeadlockReading, snapshot, serverId,
-                $"{snapshot.ServerName}: No deadlocks in the last hour", now, cancellationToken);
+                AlertEngine.DeadlocksClearedText(snapshot.ServerName, count, threshold), now, cancellationToken);
             restartReadClock();
         }
 

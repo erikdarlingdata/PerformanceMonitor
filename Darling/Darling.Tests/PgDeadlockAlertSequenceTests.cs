@@ -42,7 +42,7 @@ public sealed class PgDeadlockAlertSequenceTests
         public bool Failing, Muted;
         public int CountBar = 1;
         private readonly List<Report> _reports = [];
-        public List<Report> Window => [.. _reports.Where(r => r.At >= Now.AddMinutes(-WindowMinutes))];
+        public List<Report> Window => [.. _reports.Where(r => r.At > Now.AddMinutes(-WindowMinutes))];
         public string SendResult => Muted ? "muted" : Failing ? "failed" : "told";
 
         /* A new pair is one that no earlier report holds. */
@@ -202,7 +202,8 @@ public sealed class PgDeadlockAlertSequenceTests
             {
                 active[server.ServerKey] = false;
                 newestReading.TryRemove(server.ServerKey, out _);
-                got.Add("clear");
+                /* The text names the reports that are still in the hour. */
+                got.Add(w.Window.Count == 0 || message.Contains($" {w.Window.Count} ", StringComparison.Ordinal) ? "clear" : $"clear, wrong count: {message}");
             }
 
             return Task.CompletedTask;
@@ -336,6 +337,11 @@ public sealed class PgDeadlockAlertSequenceTests
     [Fact]
     public async Task AnAlertThatIsOpenAtARestart_StillClears() =>
         Assert.Null(await RunAsync([new("newpair"), new("restart"), new("pass", 61), new("clean")], 5));
+
+    [Fact]
+    public async Task AClearBelowTheThreshold_NamesTheReportsStillInTheHour() =>
+        Assert.Null(await RunAsync(
+            [new("countbar", 3), new("newpair"), new("pass", 31), new("newpair"), new("newpair"), new("pass", 31), new("clean")], 5));
 
     [Fact]
     public async Task AClearThatWaitsForACollectorRun_IsSentAfterARestart() =>
