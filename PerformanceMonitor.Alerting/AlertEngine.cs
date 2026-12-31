@@ -403,9 +403,8 @@ public sealed partial class AlertEngine
        fire when it elapses). A file that leaves the breached set loses its entry, and the server's recovery
        clears the map, so a later episode starts with no memory exactly as the cooldown clock does.
 
-       In-memory only, like the forced-plan memory it copies: a restart empties it, so the first pass after
-       one may re-fire once for an observation still in the window — which is exactly what the cooldown
-       clock, also emptied, already did before #3636, so the guard never makes a restart noisier than it was. */
+       In memory. After a restart the first pass fills it from the alert history (#7068), so an observation is sent
+       a second time only when that history cannot be read. */
     private readonly ConcurrentDictionary<string, Dictionary<string, DateTime>> _lastAlertedFileGrowthObservation = new();
 
     /* #13788: per server, the databases of the files that breached at the newest check, so the resolution can tell a

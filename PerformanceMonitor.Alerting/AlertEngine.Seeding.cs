@@ -74,8 +74,8 @@ public sealed partial class AlertEngine
     private readonly ConcurrentDictionary<string, bool> _observationGuardSeeded = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// #7068: the open fire of a per-observation alert (Force Plan Failures, Database File Growth) for the first sweep of this
-    /// process that finds the condition, else null. Without it a restart reads every standing plan or file as news. Each is
+    /// #7068: the open fire of a per-observation alert (Force Plan Failures) for the first sweep of this
+    /// process that finds the condition, else null. Without it a restart reads every standing plan as news. Each is
     /// judged by the newest open row that names it (<see cref="AlertHistoryStanding.OpenFor"/>).
     /// </summary>
     private async Task<AlertHistoryStanding?> ReadFirstStandingAsync(string key, string metric, string resolutionTitle, CancellationToken ct) =>
@@ -103,12 +103,9 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>#7068: the condition did not stand on this sweep, so a row left open in the history from before this process
-    /// is not its own (a clear while the service was down writes none). Returns true so it can lead the clear branch's condition.</summary>
-    private bool NoteObservationClear(string key, string metric)
-    {
+    /// is not its own (a clear while the service was down writes none).</summary>
+    private void NoteObservationClear(string key, string metric) =>
         _observationGuardSeeded.TryAdd(metric + "|" + key, true);
-        return true;
-    }
 
     /// <summary>#7068: true when the fire row's context carries the dedup key of the volume or database now being judged.</summary>
     private static bool FireNamesIncident(AlertHistoryFire fire, IReadOnlyList<AlertIncident> incidents) =>

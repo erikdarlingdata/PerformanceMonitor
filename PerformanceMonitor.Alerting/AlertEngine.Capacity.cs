@@ -1174,15 +1174,10 @@ public sealed partial class AlertEngine
 
             /* #7068: the first sizes this process reads decide about the incident the history shows open. A read
                without rows decides nothing, and neither does a failed history read. */
-            var standing = files.Count == 0
+            var standing = files.Count == 0 || HistoryIsOfAnEndedIncident(key, FileGrowthWatermarkMetric)
                 ? null
                 : await ReadFirstAnsweredStandingAsync(key, FileGrowthWatermarkMetric, FileGrowthResolvedTitle, ct);
             readClock.Restart();
-            if (HistoryIsOfAnEndedIncident(key, FileGrowthWatermarkMetric))
-            {
-                standing = null;
-            }
-
             if (standing?.NewestOpen() is { } openFire)
             {
                 _activeFileGrowthAlert[key] = true;
