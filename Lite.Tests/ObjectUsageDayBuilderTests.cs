@@ -14,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
@@ -329,5 +330,17 @@ WHERE d.has_text AND NOT EXISTS (SELECT 1 FROM read_parquet({Paths(texts)}) AS t
 
         await PassAsync(now: later.AddDays(40));
         Assert.False(Directory.Exists(ObjectUsageDayFiles.FolderFor(Store.ArchivePath, ServerId)));
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    public void OnlyAPassWithDaysLeftAndNoFailure_IsDueAgainAtOnce(bool moreDue, bool failed, bool atOnce)
+    {
+        var now = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        var next = CollectionBackgroundService.NextObjectUsageDaySumsUtc(new ObjectUsageDayPass(1, 0, moreDue, failed), now);
+        Assert.Equal(atOnce ? now : now + CollectionBackgroundService.ObjectUsageDaySumsInterval, next);
     }
 }

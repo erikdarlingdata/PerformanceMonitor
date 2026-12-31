@@ -545,8 +545,8 @@ public class CollectionBackgroundService : BackgroundService
             /* #9885: after the chain's first pass, the statement parse cache get_object_usage reads is filled once per start. */
             new HousekeepingStep("object_usage_warm", token => RunObjectUsageWarmOnceAsync(token)),
         ]),
-        /* #12402: the per-day sums get_object_usage takes in place of reading every snapshot. Its own loop, because a chain backfill or a
-           cache fill of several minutes must not hold back the next pass of a store that still has days to build (#12772). */
+        /* The day files get_object_usage reads in place of every snapshot (#14293). Its own loop, because a chain backfill or a cache fill of
+           several minutes must not hold back the next pass of a store that still has days to build (#12772). */
         new HousekeepingLoop("object_usage_day_sums",
         [
             new HousekeepingStep("object_usage_day_sums", token => RunObjectUsageDaySumsIfDueAsync(token)),
@@ -1071,43 +1071,36 @@ public class CollectionBackgroundService : BackgroundService
     private DateTime _lastObjectUsageChainTime = DateTime.MinValue;
     private ObjectUsageChainBuilder? _objectUsageChainBuilder;
 
-    /// <summary>#12402: how often the per-day sums pass looks for closed days with no sums. Each day is built in short holds of the read lock
-    /// (#12495), the last 30 days first (#12565), so a store from an earlier version fills its days over the passes while reads take the raw rows. A pass tries days
-    /// until it has used the budget or tried the cap, whichever comes first (#12496). A pass the budget alone ended is due again at the next tick (#12565).
-    /// A pass the day cap alone ended is due again as soon as a CHECKPOINT has written the sums, and after this interval at the latest (#12772).</summary>
+    /// <summary>How long the object usage day files wait for their next pass when no due day is left, or when a pass failed (#14293).</summary>
     internal static readonly TimeSpan ObjectUsageDaySumsInterval = TimeSpan.FromMinutes(10);
 
+    /// <summary>How long one pass goes on starting days.</summary>
     internal static readonly TimeSpan ObjectUsageDaySumsPassBudget = TimeSpan.FromSeconds(20);
 
-    internal const int ObjectUsageDaySumsDaysPerPass = 100;
+    private DateTime _nextObjectUsageDaySumsTime = DateTime.MinValue;
 
-    private DateTime _lastObjectUsageDaySumsTime = DateTime.MinValue;
-    private bool _objectUsageDaySumsAfterMeasure;
+    /// <summary>Kept for the life of the service: it remembers the days that failed.</summary>
+    private ObjectUsageDayBuilder? _objectUsageDayBuilder;
 
-    /// <summary>Whether the day sums pass is due: by its interval, or because the day cap ended the last pass and every row of the sums is in the file (#12772).</summary>
-    internal static async Task<bool> ObjectUsageDaySumsIsDueAsync(
-        DuckDbInitializer duckDb, ILogger? logger, DateTime lastRunUtc, bool afterMeasure, DateTime nowUtc, CancellationToken cancellationToken) =>
-        HousekeepingIsDue(lastRunUtc, ObjectUsageDaySumsInterval, nowUtc)
-        || (afterMeasure && await ObjectUsageDaySums.SumsAreInFileAsync(duckDb, logger, cancellationToken));
+    /// <summary>When the next pass is due: at once while days are left to build, else after <see cref="ObjectUsageDaySumsInterval"/>.</summary>
+    internal static DateTime NextObjectUsageDaySumsUtc(ObjectUsageDayPass pass, DateTime nowUtc) =>
+        pass is { MoreDue: true, Failed: false } ? nowUtc : nowUtc + ObjectUsageDaySumsInterval;
 
-    /// <summary>#12402: builds the sums of the closed days whose rows have no equal fingerprint in the catalog. Never throws but for a stop: a failed pass is logged and the next one retries.</summary>
+    /// <summary>Builds the Parquet files of the closed days of object usage that have none for the rows they hold now (#14293). Never throws but
+    /// for a stop: a failed pass is logged and waits the interval.</summary>
     private async Task RunObjectUsageDaySumsIfDueAsync(CancellationToken stoppingToken)
     {
-        if (_duckDb == null || !await ObjectUsageDaySumsIsDueAsync(
-                _duckDb, _logger, _lastObjectUsageDaySumsTime, _objectUsageDaySumsAfterMeasure, DateTime.UtcNow, stoppingToken))
+        var startUtc = DateTime.UtcNow;
+        if (_duckDb == null || CollectorCadence.ClampDue(_nextObjectUsageDaySumsTime, startUtc, ObjectUsageDaySumsInterval) > startUtc)
         {
             return;
         }
 
+        var pass = new ObjectUsageDayPass(Built: 0, Marked: 0, MoreDue: false, Failed: true);
         try
         {
-            var moreDue = false;
-            _objectUsageDaySumsAfterMeasure = false;
-            await ObjectUsageDaySums.BuildAsync(
-                _duckDb, _logger, ObjectUsageDaySumsDaysPerPass, DateTime.UtcNow, stoppingToken, budget: ObjectUsageDaySumsPassBudget, resetPoint: HotStoreReset,
-                moreDueNow: () => moreDue = true, moreDueAfterMeasure: () => _objectUsageDaySumsAfterMeasure = true);
-            /* #12565: with days left for the budget alone, the pass is due again at the loop's next tick. */
-            _lastObjectUsageDaySumsTime = moreDue ? DateTime.MinValue : DateTime.UtcNow;
+            _objectUsageDayBuilder ??= new ObjectUsageDayBuilder(_duckDb, _duckDb.ArchivePath, _logger);
+            pass = await _objectUsageDayBuilder.RunAsync(startUtc, ObjectUsageDaySumsPassBudget, stoppingToken);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -1115,8 +1108,10 @@ public class CollectionBackgroundService : BackgroundService
         }
         catch (Exception ex)
         {
-            _logger?.LogWarning(ex, "Object usage day sums pass failed; the next pass retries");
+            _logger?.LogWarning(ex, "Object usage day files pass failed; the next pass retries");
         }
+
+        _nextObjectUsageDaySumsTime = NextObjectUsageDaySumsUtc(pass, DateTime.UtcNow);
     }
 
     /// <summary>
