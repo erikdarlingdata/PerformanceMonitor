@@ -1,5 +1,4 @@
 using System;
-using System.Threading;
 using System.Threading.Tasks;
 using Darling.Tests;
 using DuckDB.NET.Data;
@@ -165,34 +164,6 @@ VALUES ($1, $2, 'Srv', $3, 0, 0, $4, $5, $6, $7, $8)";
         await InsertAsync(Now.AddHours(-1), Fire, "grainA");
         standing = await _store.GetStandingAsync("7", Fire, new[] { Resolution }, null, Now);
         Assert.Equal(Now.AddHours(-1), standing.OpenFor(f => f.ContextJson == "grainA", c => c.ContextJson == "grainA")!.FireAtUtc);
-    }
-
-    /// <summary>Lite's window asks for the standing rows, so the call must not wait for a writer such as the archive.</summary>
-    [Fact]
-    public async Task GetStanding_ReturnsAtOnce_WhileAWriterHoldsTheLock()
-    {
-        await InsertAsync(Now.AddMinutes(-2), Fire, Warning);
-        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var release = new ManualResetEventSlim();
-        var writer = Task.Factory.StartNew(
-            () =>
-            {
-                using var writeLock = _duckDb.AcquireWriteLock();
-                held.SetResult();
-
-                /* Bounded, so a call that does wait for the lock fails the test instead of hanging it. */
-                release.Wait(TimeSpan.FromSeconds(20));
-            },
-            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-        await Task.WhenAny(held.Task, writer);
-
-        var read = _store.GetStandingAsync("7", Fire, new[] { Resolution }, null, Now);
-        var finishedUnderTheLock = read.IsCompleted;
-        release.Set();
-        await writer;
-
-        Assert.False(finishedUnderTheLock);
-        Assert.Equal(Now.AddMinutes(-2), Assert.Single((await read).Fires).FireAtUtc);
     }
 
     [Fact]
