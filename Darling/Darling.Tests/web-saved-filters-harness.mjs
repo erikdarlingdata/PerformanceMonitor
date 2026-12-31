@@ -281,7 +281,7 @@ for (const r of routes) {
     const on = drawn.filter((n) => n.classList.contains("grid-filter-chip")).map((n) => n.textContent);
     for (const s of saved) if (routeOf(s.key) === r.split("?")[0]) for (const c of s.columns) c.on ||= on.some((t) => t.includes(c.text));
   }
-  if (verbose) console.error("route " + r + ": " + buttons.length + " filter buttons, tables " + new Set(drawn.filter((n) => n.tagName === "TABLE")).size);
+  if (verbose) console.error("route " + r + ": " + buttons.length + " filter buttons, tables " + new Set(drawn.filter((n) => n.tagName === "TABLE")).size + (buttons.length ? "" : ", says " + [...new Set(drawn.filter((n) => /strip|error|empty/.test(n.className)).map((n) => n.textContent.slice(0, 160)))].join(" / ").slice(0, 400)));
 }
 if (verbose) for (const e of pageErrors) console.error("page error " + e);
 
