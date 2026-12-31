@@ -514,6 +514,7 @@ jobs:
           path: publish/DarlingExport/
 
       # A rerun keeps the run's artifacts, so requests that an earlier attempt got signed are not asked for again.
+      # After a failed signature check, delete the matching signed-* artifact first, or the same files come back.
       - name: Download what an earlier attempt signed
         if: github.event_name == 'release' && github.run_attempt > 1
         uses: actions/download-artifact@v8
