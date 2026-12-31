@@ -1484,9 +1484,9 @@ public sealed partial class DarlingCollectorRunner
                 passRows = mayStore ? [.. passRows, .. remembered] : [];
             }
 
-            /* #10202: a run that ends as a missing grant below stores nothing, master's rows included. */
-            var missingGrant = grantFanout.MissingGrant(passStopped: azureStoppedAfter is not null);
-            if (passRows is { Count: > 0 } && missingGrant is null)
+            /* #10202: a run that read no user database and met a missing grant stores nothing, master's rows included. */
+            var grantRunFailure = grantFanout.RunFailure(passStopped: azureStoppedAfter is not null);
+            if (passRows is { Count: > 0 } && grantRunFailure is null)
             {
                 passRows = definition.MergePassRows(passRows);
                 var passStorage = Stopwatch.StartNew();
@@ -1528,7 +1528,7 @@ public sealed partial class DarlingCollectorRunner
                first failure so RunOneAsync classifies it. Mirrors Lite's definition runner. */
             /* #10202: or no USER database was read and one lacks the grant, whatever master answered. */
             /* #13661: a pass its budget stopped did not ask every database, so its notes tell it and the next pass goes on. */
-            var allFailed = missingGrant ?? (attempted > 0 && failed == attempted && azureStoppedAfter is null ? firstFailure : null);
+            var allFailed = grantRunFailure ?? (attempted > 0 && failed == attempted && azureStoppedAfter is null ? firstFailure : null);
             if (allFailed is not null)
             {
                 LogFailedInAllDatabases(server, definition.Name, attempted, allFailed);
