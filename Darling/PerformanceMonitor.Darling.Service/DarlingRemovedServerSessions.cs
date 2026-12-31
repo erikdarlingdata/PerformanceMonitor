@@ -79,7 +79,7 @@ internal static class DarlingRemovedServerSessions
             }
 
             /* The read-only intent reaches a replica of the same Azure SQL Database, whose sessions are the database's own (#14257). */
-            if (runtime.Target.IsAzureSqlDb && editedTo is not null && state.LongQueryTraceApplied is null && SameAddress(state.Config, editedTo))
+            if (runtime.Target.IsAzureSqlDb && editedTo is not null && SameAddress(state.Config, editedTo))
             {
                 continue;
             }
@@ -93,7 +93,7 @@ internal static class DarlingRemovedServerSessions
                 continue;
             }
 
-            removed.Add(new RemovedLongQueryServer(state.Config, runtime, applied, schemaSession, null));
+            removed.Add(new RemovedLongQueryServer(state.Config, runtime, applied, schemaSession, editedTo));
         }
 
         return removed;
@@ -449,7 +449,7 @@ internal static class DarlingRemovedServerSessions
                 dropped = await command.ExecuteScalarAsync(cancellationToken) is not null;
             }
 
-            if (dropped || name.Length > 0)
+            if (dropped)
             {
                 logger?.LogInformation("[{Server}] This install's client timeout XE session of the {Owner} is dropped", name, owner);
             }

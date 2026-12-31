@@ -215,7 +215,8 @@ public sealed partial class DarlingWorker
     private bool AttentionOn(int serverId) => StoreConfigProvider.ResolveSchedule("attention", serverId, _scheduleOverrides).Enabled;
 
     private DarlingXeSessions.AttentionKeepers AttentionKeepersFor(ServerLoopState server, DarlingCollectorRunner runner) =>
-        AttentionKeepersFor(server.Config, _registryState.Read()?.Servers, AttentionOn, runner, runner.GetCollectorStateAsync);
+        AttentionKeepersFor(server.Config, _registryState.Read()?.Servers, AttentionOn, runner,
+            (id, carrier, token) => runner.GetCollectorStateAsync(id, carrier, token)); // a PostgreSQL server's sweep never asks for a keeper
 
     /// <summary>
     /// The other registrations with the client-timeout collector on that use this install's session where <paramref name="config"/>
