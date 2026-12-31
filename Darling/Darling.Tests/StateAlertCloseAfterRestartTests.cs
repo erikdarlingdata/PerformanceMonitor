@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
@@ -21,6 +22,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>A self-alert whose condition ended while the service was down gets its closing notice from the first clean look after the start.</summary>
+/* #1776 own-store: each live fact mints its own scratch store database through ScratchPostgres. */
 public sealed class StateAlertCloseAfterRestartTests
 {
     private const int ServerId = 424244;
@@ -285,5 +287,147 @@ public sealed class StateAlertCloseAfterRestartTests
         await restarted.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, null, Ct);
         await restarted.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, null, Ct);
         Assert.Equal(1, Restored());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AServerRestoredAfterARestart_DoesNotEndACollectionStoppedThatStillStands(bool firstConnectFails)
+    {
+        var h = NewHarness();
+        int Sent(string metric) => h.Deliverer.Outcomes.Count(o => o.MetricName == metric);
+        var fires = h.History.StandingFor!;
+        h.History.StandingFor = (server, metric) => new AlertHistoryStanding(
+            fires(server, metric).Fires,
+            Enumerable.Repeat(new AlertHistoryClear(T0.AddHours(1), null, null), Sent("Server Restored")).ToList());
+        Task CollectionAsync(DarlingSelfAlertEvaluator e, bool runs) =>
+            e.JudgeAndApplyCollectionStoppedAsync(ServerId, Name, runs ? h.Now : T0.AddHours(-3), 10, runs ? 1 : 0, Ct);
+
+        var first = h.Build();
+        await first.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, null, Ct);
+        await CollectionAsync(first, runs: false);
+        await first.ApplyConnectionOutcomeAsync(ServerId, Name, online: false, "refused", Ct);
+        Assert.Equal((1, 1), (Sent("Collection Stopped"), Sent("Server Unreachable")));
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        if (firstConnectFails)
+        {
+            await restarted.ApplyConnectionOutcomeAsync(ServerId, Name, online: false, "refused", Ct);
+        }
+
+        await restarted.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, null, Ct);
+        await CollectionAsync(restarted, runs: false);
+        Assert.Equal((1, 1), (Sent("Collection Stopped"), Sent("Server Restored")));
+        Assert.Empty(h.History.Records);
+
+        h.Now = h.Now.AddMinutes(5);
+        await CollectionAsync(restarted, runs: true);
+        await CollectionAsync(restarted, runs: true);
+        Assert.Equal("Collection Resumed", Assert.Single(h.History.Records).MetricName);
+        Assert.Equal((1, 1), (Sent("Collection Stopped"), Sent("Server Restored")));
+    }
+
+    private static readonly (int, string)[] Monitored = { (1, "host-a") };
+
+    private static string CpuRule(string scope) =>
+        "{\"metric\":{\"source\":\"cpu_utilization_stats\",\"measure\":\"sqlserver_cpu_utilization\",\"aggregate\":\"avg\",\"hours\":0.25},"
+        + "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":99},\"scope\":" + scope + "}";
+
+    private static async Task<CustomAlertRule> AddRuleAsync(CustomAlertRuleStore rules, string name, string scope) =>
+        Assert.IsType<CustomAlertRuleResult.Ok>(await rules.CreateAsync(name, null, CpuRule(scope), true, "test", Ct)).Rule!;
+
+    private static CustomAlertEvaluator NewRules(NpgsqlDataSource source) => new(
+        new CustomAlertRuleStore(source, StorageCommandDeadlines.McpReadSeconds),
+        new CustomAlertStateStore(source, StorageCommandDeadlines.McpReadSeconds), source, new DarlingSelfAlertTests.RecordingDeliverer(),
+        isAlertMuted: _ => false, alertsEnabled: static () => true,
+        new PgAlertHistoryStore(source, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds),
+        defaultIntervalSeconds: 60, cacheTtl: TimeSpan.Zero, new CapturingTestLogger());
+
+    private static async Task CheckRulesAsync(DarlingSelfAlertEvaluator alerts, CustomAlertEvaluator rules) =>
+        await alerts.ApplyCustomRuleHealthAsync((await rules.BuildHealthReportAsync(Monitored, Ct))!, Ct);
+
+    private static string RequireStore()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to a Postgres connection string (owner/superuser) to run this test.");
+        return connectionString!;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARuleWithoutData_KeepsItsAlertOpenAfterARestart_UntilItBringsAValue(bool valueAtFirstRun)
+    {
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireStore(), Ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var server = source.CreateCommand("INSERT INTO servers (server_id, server_name, display_name) VALUES (1, 'host-a', 'host-a')"))
+        {
+            await server.ExecuteNonQueryAsync(Ct);
+        }
+
+        var rule = await AddRuleAsync(new CustomAlertRuleStore(source, StorageCommandDeadlines.McpReadSeconds), "no data", "{\"mode\":\"all\"}");
+        var h = NewHarness();
+        await h.Build().ApplyCustomRuleHealthAsync(new CustomAlertHealthReport(
+            Array.Empty<CustomAlertRuleHealthIssue>(), new[] { new CustomAlertRuleHealthIssue(rule.Id, rule.Name, "no data") }), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddHours(1);
+        var restarted = h.Build();
+        var rules = NewRules(source);
+        await CheckRulesAsync(restarted, rules);
+        Assert.Empty(h.History.Records);
+        if (!valueAtFirstRun)
+        {
+            await rules.EvaluateServerAsync(1, "host-a", "host-a", Ct);
+            Assert.NotNull(rules.NoDataSince(rule.Id));
+            await CheckRulesAsync(restarted, rules);
+            Assert.Empty(h.History.Records);
+            await new CustomAlertStateStore(source, StorageCommandDeadlines.McpReadSeconds).DeleteAsync(rule.Id, 1, Ct);
+        }
+
+        await using (var sample = source.CreateCommand(
+            "INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, "
+            + "sqlserver_cpu_utilization, other_process_cpu_utilization, sample_time_utc) "
+            + "SELECT 1, t, 1, 'host-a', t, 10, 0, t FROM (SELECT (now() AT TIME ZONE 'UTC') - interval '1 minute' AS t) AS s"))
+        {
+            await sample.ExecuteNonQueryAsync(Ct);
+        }
+
+        await rules.EvaluateServerAsync(1, "host-a", "host-a", Ct);
+        await CheckRulesAsync(restarted, rules);
+        await CheckRulesAsync(restarted, rules);
+        Assert.Equal(DarlingSelfAlertEvaluator.CustomRuleHealthResolvedMetric, Assert.Single(h.History.Records).MetricName);
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnjudgedRule_HoldsOnlyAnAlertFromBeforeTheRestart(bool restart)
+    {
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireStore(), Ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var store = new CustomAlertRuleStore(source, StorageCommandDeadlines.McpReadSeconds);
+        await AddRuleAsync(store, "unjudged", "{\"mode\":\"all\"}");
+        var broken = await AddRuleAsync(store, "nowhere", "{\"mode\":\"servers\",\"servers\":[\"NOT_MONITORED\"]}");
+
+        var h = NewHarness();
+        var alerts = h.Build();
+        var rules = NewRules(source);
+        await CheckRulesAsync(alerts, rules);
+        if (restart)
+        {
+            h.Now = h.Now.AddHours(1);
+            alerts = h.Build();
+            rules = NewRules(source);
+            await CheckRulesAsync(alerts, rules);
+        }
+
+        Assert.Single(h.Deliverer.Outcomes);
+        await store.DeleteAsync(broken.Id, Ct);
+        await CheckRulesAsync(alerts, rules);
+        Assert.Equal(restart ? 0 : 1, h.History.Records.Count);
+        Assert.Single(h.Deliverer.Outcomes);
     }
 }
