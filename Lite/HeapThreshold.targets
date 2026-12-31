@@ -1,0 +1,65 @@
+<Project>
+  <!-- VirtualMemoryThreshold: the Windows heap sends each block above this size straight to VirtualAlloc and gives it back
+       to Windows when it is freed, so the heap under DuckDB does not fragment (#14347).
+       The SDK copies this intermediate exe to both the build and the publish output. -->
+  <Target Name="SetHeapThreshold" AfterTargets="_CreateAppHost" Condition="Exists('$(AppHostIntermediatePath)')">
+    <SetVirtualMemoryThreshold ExePath="$(AppHostIntermediatePath)" Threshold="65536" />
+  </Target>
+
+  <UsingTask TaskName="SetVirtualMemoryThreshold" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <ExePath ParameterType="System.String" Required="true" />
+      <Threshold ParameterType="System.Int64" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        byte[] exe = File.ReadAllBytes(ExePath);
+        int pe = BitConverter.ToInt32(exe, 60), optional = pe + 24, config = 0;
+        if (BitConverter.ToUInt32(exe, pe) != 0x4550 || BitConverter.ToUInt16(exe, optional) != 0x20B)
+        {
+            Log.LogError("Cannot set the heap threshold (#14347): {0} is not a 64-bit (PE32+) program file.", ExePath);
+            return false;
+        }
+
+        // Data directory 10 is the load configuration. The section table maps its address to a place in the file.
+        uint rva = BitConverter.ToUInt32(exe, optional + 108) > 10 ? BitConverter.ToUInt32(exe, optional + 112 + 10 * 8) : 0;
+        int sections = optional + BitConverter.ToUInt16(exe, pe + 20);
+        for (int s = sections; s < sections + 40 * BitConverter.ToUInt16(exe, pe + 6); s += 40)
+        {
+            uint start = BitConverter.ToUInt32(exe, s + 12), length = BitConverter.ToUInt32(exe, s + 16);
+            if (rva >= start && rva + 64L <= (long)start + length)
+                config = (int)(rva - start + BitConverter.ToUInt32(exe, s + 20));
+        }
+
+        // IMAGE_LOAD_CONFIG_DIRECTORY64: Size is at 0 and VirtualMemoryThreshold is the 8 bytes at 56.
+        if (rva == 0 || config == 0 || BitConverter.ToUInt32(exe, config) < 64)
+        {
+            Log.LogError("Cannot set the heap threshold (#14347): {0} has no load configuration that holds VirtualMemoryThreshold.", ExePath);
+            return false;
+        }
+
+        if (BitConverter.ToInt64(exe, config + 56) == Threshold)
+            return true;
+        BitConverter.GetBytes(Threshold).CopyTo(exe, config + 56);
+
+        // The PE checksum: the 16-bit words added with the carry folded in, plus the file length.
+        int checksum = optional + 64;
+        if (BitConverter.ToUInt32(exe, checksum) != 0)
+        {
+            new byte[4].CopyTo(exe, checksum);
+            uint sum = 0;
+            for (int i = 0; i < exe.Length; i += 2)
+            {
+                sum += (uint)(exe[i] | (i + 1 < exe.Length ? exe[i + 1] << 8 : 0));
+                sum = (sum & 0xFFFF) + (sum >> 16);
+            }
+            BitConverter.GetBytes(sum + (uint)exe.Length).CopyTo(exe, checksum);
+        }
+
+        File.WriteAllBytes(ExePath, exe);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+</Project>

@@ -31,7 +31,6 @@ using PerformanceMonitor.Ui;
 /* Type alias (not a namespace import) so PerformanceMonitor.Alerting's CpuAlertMode enum can never
    collide with this app's own CpuAlertMode. */
 using AlertEngine = PerformanceMonitor.Alerting.AlertEngine;
-using FailedSendRetryTracker = PerformanceMonitor.Alerting.FailedSendRetryTracker;
 using AlertReadFailureCounter = PerformanceMonitor.Alerting.AlertReadFailureCounter;
 using PerformanceMonitor.Collectors;
 
@@ -161,24 +160,8 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, bool> _badgeLowDisk = new();
     private readonly Dictionary<string, bool> _badgeFailedJob = new();
     private readonly Dictionary<string, (int Blocking, int Deadlock, DateTime? LatestEvent)> _lastBadgeCounts = new();
-    private readonly Dictionary<string, bool> _previousConnectionStates = new();
-
-    /// <summary>When the last down alert (Lost / AlreadyDownAtFirstSight / StillDown) fired per server —
-    /// the re-fire clock for <see cref="PerformanceMonitor.Common.ConnectionAlertPolicy"/> (#1659).
-    /// Stamped when a down alert is sent, whatever the send then reports, and cleared on Restored.</summary>
-    private readonly Dictionary<string, DateTime> _lastConnectionDownAlertUtc = new();
-
-    /// <summary>When a "Server Unreachable" that no channel delivered is due again, per server (#4795). Passed
-    /// to <see cref="PerformanceMonitor.Common.ConnectionAlertPolicy.Decide"/> through
-    /// <see cref="_connectionAlertSends"/>, recorded from the send's answer, and cleared on a restore or when the
-    /// server is removed.</summary>
-    private readonly FailedSendRetryTracker _connectionAlertRetries = new();
-
-    /// <summary>The servers whose "Server Unreachable" send has not answered yet (#4795). While a server is in
-    /// here its retry is not offered to the policy, so a slow send is not followed by a second copy of itself on the
-    /// next tick. Added right before the send is handed to <see cref="NoteConnectionAlertSentAsync"/>, removed in
-    /// that step's <c>finally</c>.</summary>
-    private readonly ConnectionAlertSendsInFlight _connectionAlertSends = new();
+    /// <summary>Decides the "Server Unreachable" and "Server Restored" notices, and keeps their per-server state.</summary>
+    private readonly ConnectionAlertEvaluator _connectionAlerts;
     private readonly Dictionary<string, bool> _previousCollectorErrorStates = new();
     private readonly Dictionary<string, bool> _previousXeSessionFailureStates = new();
     private readonly DispatcherTimer _statusTimer;
@@ -214,7 +197,7 @@ public partial class MainWindow : Window
     private Services.AgentIdentityAlertEvaluator? _agentIdentityAlerts;
 
     /// <summary>#5642: when the current connection to each server began collecting, the alert snapshot's
-    /// <c>WatchingSinceUtc</c>. Keyed by the connection's id, the key <see cref="_previousConnectionStates"/> uses.</summary>
+    /// <c>WatchingSinceUtc</c>. Keyed by the connection's id, the key <see cref="_connectionAlerts"/> uses.</summary>
     private readonly Services.WatchingSinceTracker _watchingSince = new();
     private McpHostService? _mcpService;
     private readonly AlertStateService _alertStateService = new();
@@ -247,7 +230,7 @@ public partial class MainWindow : Window
     private readonly WebhookAlertService _webhookAlertService;
 
     /// <summary>Which webhook channels are currently announced as failing (#4750), by channel name — the edge
-    /// state for <see cref="CheckWebhookChannelsAndNotify"/>, the <see cref="_previousConnectionStates"/> idiom.</summary>
+    /// state for <see cref="CheckWebhookChannelsAndNotify"/>, the <see cref="_previousXeSessionFailureStates"/> idiom.</summary>
     private readonly Dictionary<string, bool> _webhookChannelFailing = new(StringComparer.Ordinal);
     /* Held so the engine's edge-trigger watermark seed/persist (#1145, via LiteAlertStateStore)
        shares one store with the webhook cooldown seeding below. */
@@ -276,6 +259,8 @@ public partial class MainWindow : Window
         _alertHistoryStore = new DuckDbAlertHistoryStore(_databaseInitializer);
         /* #7068: the AG Sync Fell Behind seed reads the same history, so a standing lag is not announced again after a restart. */
         _agAlertEvaluator = new Services.AgAlertEvaluator(history: _alertHistoryStore);
+        _connectionAlerts = new ConnectionAlertEvaluator(
+            _alertHistoryStore, () => TimeSpan.FromMinutes(App.AlertCooldownMinutes));
         _webhookAlertService = new WebhookAlertService(
             _alertSettings, EmailAlertService.Branding, new AppLoggerAdapter<WebhookAlertService>(), _alertHistoryStore);
         /* #5820: the investigation store is built before the email service, which opens requests in it through the shared
@@ -2983,15 +2968,9 @@ public partial class MainWindow : Window
         _agentIdentityAlerts?.Forget(removedServerId);
         _watchingSince.Forget(server.Id);
         _alertStateService.RemoveServerState(server.Id);
-        /* #4795: the connection alert keeps its own per-server state, keyed by the connection's id rather than the
-           storage-name hash. The pending retry goes with the server, and so do the two marks a send still in
-           flight would read when its answer arrives: without the previous-state mark, that answer would find the
-           server down and record a retry for a server that is gone, which nothing would ever clear. The tick's
-           collector-error and XE-session marks are keyed the same way and go too, so a re-add starts from no mark
-           rather than comparing its first readings against the removed server's. */
-        _connectionAlertRetries.Clear(server.Id);
-        _previousConnectionStates.Remove(server.Id);
-        _lastConnectionDownAlertUtc.Remove(server.Id);
+        /* #4795: these are keyed by the connection's id rather than the storage-name hash. They go with the server, so a
+           re-add starts from no mark rather than comparing its first readings against the removed server's. */
+        _connectionAlerts.Forget(server.Id);
         _previousCollectorErrorStates.Remove(server.Id);
         _previousXeSessionFailureStates.Remove(server.Id);
         /* #3540 A4: the delta baselines and pass window too. The tab-close path already drops them, but a
@@ -3173,84 +3152,39 @@ public partial class MainWindow : Window
                 bool hasErrors = healthSummary?.ErroringCollectors > 0;
                 server.HasCollectorErrors = hasErrors;
 
-                /* null = never observed: a silent baseline (no edge, but a refresh). */
-                bool? previouslyOnline = _previousConnectionStates.TryGetValue(server.Id, out var prev) ? prev : null;
-                /* #4732: one clock reading is the policy's "now" and the "now" the retry's due time is clamped against. */
-                var nowUtc = DateTime.UtcNow;
-                var connectionDecision = ConnectionAlertPolicy.Decide(
-                    previouslyOnline,
-                    isOnline,
-                    App.NotifyConnectionDownAtStartup,
-                    App.ConnectionRefireMinutes > 0 ? TimeSpan.FromMinutes(App.ConnectionRefireMinutes) : null,
-                    /* #4732: a stamp ahead of the clock (it stepped back) is replaced by this reading, not waited out. */
-                    LastFiredStamp.TryGet(_lastConnectionDownAlertUtc, server.Id, nowUtc, out var lastDown) ? lastDown : null,
-                    nowUtc,
-                    /* #4795: none while this server's last send is still running. The due time only moves when the
-                       send's answer is recorded, which can be a whole SMTP timeout after the send began, and until
-                       then every tick would find the retry due and send it again. */
-                    _connectionAlertSends.RetryDueUtc(server.Id, _connectionAlertRetries, nowUtc));
+                var historyServerId = ConnectionAlertServerId(server);
+                var check = _connectionAlerts.Judge(
+                    server.Id, historyServerId, isOnline, status.ErrorMessage,
+                    new ConnectionAlertSettings(
+                        App.AlertsEnabled && App.NotifyConnectionChanges, App.NotifyConnectionDownAtStartup, App.ConnectionRefireMinutes));
 
-                /* #4795: a restore ends the outage and any retry still pending for it, whether or not the
-                   notify toggles below let the notice out. */
-                if (connectionDecision == ConnectionAlertDecision.Restored)
+                /* Each notice goes out by email and webhook with a config_alert_log row (#1506), beside its tray balloon. */
+                if (check.Notice is { IsRestored: false } down)
                 {
-                    _connectionAlertRetries.Clear(server.Id);
+                    _trayService?.ShowNotification(
+                        "Server Offline",
+                        $"{server.DisplayNameWithIntent} is unreachable: {down.CurrentValue}",
+                        Hardcodet.Wpf.TaskbarNotification.BalloonIcon.Error);
+
+                    _ = _connectionAlerts.NoteUnreachableSentAsync(server.Id, SendConnectionAlert(server, down));
+                }
+                else if (check.Notice is { } restored)
+                {
+                    _trayService?.ShowNotification(
+                        "Server Online",
+                        $"{server.DisplayNameWithIntent} is back online",
+                        Hardcodet.Wpf.TaskbarNotification.BalloonIcon.Info);
+
+                    SendConnectionAlert(server, restored);
                 }
 
-                if (App.AlertsEnabled && App.NotifyConnectionChanges)
+                if (check.AskHistory)
                 {
-                    /* Each announcement routes through Lite's alert path — email + webhook + a
-                       config_alert_log row (#1506) — alongside the tray balloon it always showed. The shared
-                       policy is the trigger: edge-only by default (one "Server Unreachable" per outage), with
-                       the two #1659 opt-ins — announce a server already down at first sight, and re-announce
-                       a standing outage every N minutes. Every down flavor delivers under the SAME
-                       "Server Unreachable" metric name, because downstream automation (the webhook-driven
-                       auto-heal loop this exists for) matches on it. */
-                    if (connectionDecision is ConnectionAlertDecision.Lost
-                        or ConnectionAlertDecision.AlreadyDownAtFirstSight
-                        or ConnectionAlertDecision.StillDown)
-                    {
-                        var reason = status.ErrorMessage ?? "unknown error";
-                        var detail = connectionDecision switch
-                        {
-                            ConnectionAlertDecision.AlreadyDownAtFirstSight =>
-                                $"Already unreachable when monitoring started: {reason}",
-                            /* #4795: with re-fire off a StillDown can only be the retry of an alert no channel
-                               delivered. With re-fire on the text stays as it was. */
-                            ConnectionAlertDecision.StillDown when App.ConnectionRefireMinutes <= 0 =>
-                                $"Still unreachable (the previous alert reached no channel, so it is sent again): {reason}",
-                            ConnectionAlertDecision.StillDown =>
-                                $"Still unreachable (re-alerting every {App.ConnectionRefireMinutes} min): {reason}",
-                            _ => reason
-                        };
-
-                        _trayService?.ShowNotification(
-                            "Server Offline",
-                            $"{server.DisplayNameWithIntent} is unreachable: {reason}",
-                            Hardcodet.Wpf.TaskbarNotification.BalloonIcon.Error);
-
-                        var send = SendConnectionAlert(server, "Server Unreachable", reason, detail);
-                        _lastConnectionDownAlertUtc[server.Id] = DateTime.UtcNow;
-                        /* #4795: marked running here and unmarked in the note's finally. The retry tracker is NOT
-                           cleared at dispatch: that would end the failed-send streak, and a lasting failure would
-                           be retried at a minute every time instead of doubling. */
-                        _connectionAlertSends.Begin(server.Id);
-                        _ = NoteConnectionAlertSentAsync(server.Id, send);
-                    }
-                    else if (connectionDecision == ConnectionAlertDecision.Restored)
-                    {
-                        _trayService?.ShowNotification(
-                            "Server Online",
-                            $"{server.DisplayNameWithIntent} is back online",
-                            Hardcodet.Wpf.TaskbarNotification.BalloonIcon.Info);
-
-                        SendConnectionAlert(server, "Server Restored", "Online", "Connection restored");
-                        _lastConnectionDownAlertUtc.Remove(server.Id);
-                    }
+                    _ = SendRestoredOfEarlierRunAsync(server.Id, historyServerId);
                 }
 
                 /* Refresh on a genuine change, and on the first sighting of this server. */
-                if (previouslyOnline is null || previouslyOnline != isOnline)
+                if (check.StateChanged)
                 {
                     needsRefresh = true;
                 }
@@ -3277,7 +3211,7 @@ public partial class MainWindow : Window
                 }
 
                 _previousXeSessionFailureStates[server.Id] = xeSessionDown;
-                _previousConnectionStates[server.Id] = isOnline;
+                _connectionAlerts.Store(server.Id, isOnline);
                 _previousCollectorErrorStates[server.Id] = hasErrors;
             }
 

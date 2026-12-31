@@ -435,8 +435,8 @@ public sealed partial class DarlingWorker
                connection is established and BEFORE the on-load collectors run, using the captured serverId.
                The connect succeeded regardless of what the on-load collectors do next, so this is the correct
                point to record "online" (and it can't NRE on a Runtime the on-load loop might drop). Fires only
-               if the server was previously seen offline; the first-ever connect is a silent baseline (the
-               state machine mirrors the Dashboard's skip-first-check). */
+               if the server was seen offline, or if an earlier process left its "Server Unreachable" open in the
+               history. Any other first connect is a silent baseline. */
             await _selfAlerts!.ApplyConnectionOutcomeAsync(
                 serverId, server.Config.DisplayName, online: true, error: null, cancellationToken);
 

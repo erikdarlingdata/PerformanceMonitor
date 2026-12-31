@@ -791,7 +791,7 @@ public sealed partial class DarlingWorker
     /// #4732: reads the fleet gate's last-hour counts, hands them to the "Collection Falling Behind" self-alert and writes the one-line
     /// summary to the service log once an hour and at once when the behind state changes (Warning while behind). Behind means the alert is
     /// standing or the last hour meets its fire threshold, so the line says so with the alert engine absent or the master alerts switch
-    /// off. Failure-isolated inside the evaluator, and nothing here reads the store.
+    /// off. Failure-isolated inside the evaluator, which reads the alert history for an alert left open before the start.
     /// </summary>
     private async Task CheckFleetGateAsync(CancellationToken cancellationToken)
     {

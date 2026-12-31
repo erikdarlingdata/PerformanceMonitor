@@ -165,7 +165,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <see cref="SeedStandingStateAsync"/> for an alert with one state per server. When the server was forgotten during the
     /// history read, the seed is taken back, and the caller sends nothing and writes no state.
     /// </summary>
-    private async Task<(bool Seeded, bool Forgotten)> SeedServerStateAsync(
+    private async Task<(AlertHistoryFire? Seeded, bool Forgotten)> SeedServerStateAsync(
         ConcurrentDictionary<string, DateTime> stamps, string stampKey, int serverId, string metric, int? sweepGeneration,
         CancellationToken cancellationToken, bool ranked = false)
     {
@@ -177,7 +177,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         /* Only its own seed: a stamp it did not write belongs to the server's next registration. */
-        if (seeded)
+        if (seeded is not null)
         {
             stamps.TryRemove(stampKey, out _);
             if (ranked)
@@ -186,7 +186,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
         }
 
-        return (false, true);
+        return (null, true);
     }
 
     /// <summary>
@@ -217,7 +217,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        if (seeded)
+        if (seeded is not null)
         {
             _activeCollectionStopped[key] = true;
         }
@@ -790,7 +790,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 NoteStateSend(AgentDownMetric, key, delivery);
             }
         }
-        else if (SawStateClear(AgentDownMetric, key) && _activeAgentDown.TryRemove(key, out var was) && was)
+        else if (SawStateClear(AgentDownMetric, key)
+            && await EpisodeEndedAsync(_activeAgentDown, key, AgentDownMetric, key, cancellationToken, (serverId, sweepGeneration)))
         {
             EndStateAlert(_lastAgentDownAlert, key, AgentDownMetric, key);
             await RecordResolutionAsync(new AlertResolution(
@@ -871,7 +872,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 NoteStateSend(AgentAlertSetupMetric, key, delivery);
             }
         }
-        else if (SawStateClear(AgentAlertSetupMetric, key) && _activeAgentAlertGaps.TryRemove(key, out var was) && was)
+        else if (SawStateClear(AgentAlertSetupMetric, key)
+            && await EpisodeEndedAsync(_activeAgentAlertGaps, key, AgentAlertSetupMetric, key, cancellationToken, (serverId, sweepGeneration)))
         {
             EndStateAlert(_lastAgentAlertGapAlert, key, AgentAlertSetupMetric, key);
             await RecordResolutionAsync(new AlertResolution(
@@ -946,6 +948,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private static HashSet<string> StillWaiting(ConcurrentDictionary<string, IReadOnlySet<string>> active, string key, Func<string, bool> unread) =>
         active.TryGetValue(key, out var alerted) ? alerted.Where(unread).ToHashSet(StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
 
+    /// <summary>The databases the open alert row <paramref name="fire"/> named that this read did not judge. A row that stores no names has none.</summary>
+    private static IEnumerable<string> NamedAndUnread(AlertHistoryFire fire, IReadOnlySet<string> unread) =>
+        (AlertContextSerializer.TryReadStandingFor(fire.ContextJson) ?? Array.Empty<string>()).Where(unread.Contains);
+
     private async Task ApplyOverdueMetricAsync(
         int serverId, string serverName, string metric, string kind, IReadOnlyList<DatabaseProtectionOverdue> overdue, IReadOnlySet<string> unread,
         string factName, string consequence, int? sweepGeneration, CancellationToken cancellationToken)
@@ -967,10 +973,16 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             waiting.UnionWith(items.Select(i => i.Database));
             _activeDatabaseProtection[stateKey] = waiting;
-            if ((await SeedServerStateAsync(
-                    _lastDatabaseProtectionAlert, stateKey, serverId, metric, sweepGeneration, cancellationToken)).Forgotten)
+            var seed = await SeedServerStateAsync(
+                _lastDatabaseProtectionAlert, stateKey, serverId, metric, sweepGeneration, cancellationToken);
+            if (seed.Forgotten)
             {
                 return;
+            }
+
+            if (seed.Seeded is { } seededFrom)
+            {
+                waiting.UnionWith(NamedAndUnread(seededFrom, unread));
             }
 
             var decision = DecideStateAlert(_lastDatabaseProtectionAlert, stateKey, metric, key, now, out var refire);
@@ -1001,7 +1013,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     shortMessage: string.Create(CultureInfo.InvariantCulture, $"{metric}: {CountText.Plural(items.Count, "database")}") + " - " + string.Join(", ", items.Take(5).Select(i => i.Database)) +
                         (items.Count > 5 ? ", ..." : string.Empty),
                     numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
-                    cancellationToken);
+                    cancellationToken,
+                    context: new AlertContext { StandingFor = waiting.Order(StringComparer.Ordinal).ToList() });
                 if (IsStaleSweep(serverId, sweepGeneration))
                 {
                     return;
@@ -1014,8 +1027,41 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             _activeDatabaseProtection[stateKey] = waiting;
         }
-        else if (SawStateClear(metric, stateKey) && _activeDatabaseProtection.TryRemove(stateKey, out _))
+        else
         {
+            var standing = _activeDatabaseProtection.TryRemove(stateKey, out _);
+            if (standing || unread.Count == 0)
+            {
+                SawStateClear(metric, stateKey);
+            }
+
+            if (standing)
+            {
+                _endedEpisodeChecked[stateKey] = true;
+            }
+            else
+            {
+                if (await ReadFireLeftOpenAsync(key, metric, key, cancellationToken, (serverId, sweepGeneration)) is not { } leftOpen)
+                {
+                    return;
+                }
+
+                /* An alert from before the restart stands while a database it named is not judged. It counts as sent, unless this
+                   process already saw the condition clear. */
+                var named = NamedAndUnread(leftOpen, unread).ToHashSet(StringComparer.Ordinal);
+                var firstLook = _standingSeedDone.TryAdd(StateRetryKey(metric, stateKey), true);
+                if (named.Count > 0)
+                {
+                    _activeDatabaseProtection[stateKey] = named;
+                    if (firstLook)
+                    {
+                        _lastDatabaseProtectionAlert.TryAdd(stateKey, leftOpen.FireAtUtc);
+                    }
+
+                    return;
+                }
+            }
+
             EndStateAlert(_lastDatabaseProtectionAlert, stateKey, metric, key);
             await RecordResolutionAsync(new AlertResolution(
                 key, serverName, metric,
@@ -1167,7 +1213,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             _activeIdentityCapacity[key] = waiting;
         }
-        else if (SawStateClear(IdentityCapacityMetric, key) && _activeIdentityCapacity.TryRemove(key, out _))
+        else if (SawStateClear(IdentityCapacityMetric, key)
+            && await EpisodeEndedAsync(_activeIdentityCapacity.TryRemove(key, out _), key, IdentityCapacityMetric, key, cancellationToken, (serverId, sweepGeneration)))
         {
             EndStateAlert(_lastIdentityCapacityAlert, key, IdentityCapacityMetric, key);
             await RecordResolutionAsync(new AlertResolution(
@@ -1178,9 +1225,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
     /* ---------------- connection lost / restored (connect-edge driven) ---------------- */
 
+    internal const string ServerUnreachableMetric = "Server Unreachable";
+
     /// <summary>
     /// Applies one connect outcome and fires the edge: "Server Unreachable" only online to offline, "Server Restored" only
-    /// offline to online, and the first outcome is a silent baseline. State is tracked even with alerts off, and only
+    /// offline to online, and the first outcome is a silent baseline unless it is online and an earlier process left a
+    /// "Server Unreachable" open in the history, which sends the one "Server Restored". State is tracked even with alerts off, and only
     /// delivery is gated (master switch and <see cref="DarlingAlertSettings.NotifyConnectionChanges"/>).
     /// Delivery is failure-isolated so a throw cannot stop the fleet sweep. State advances first.
     /// </summary>
@@ -1209,6 +1259,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
                that no channel delivered. Cleared here rather than inside the delivery gate below so a restore
                seen while alerts were off cannot leave the old outage's due time to fire a StillDown in the next. */
             _connectionRetries.Clear(key);
+        }
+        else
+        {
+            /* This process saw the outage itself, so its own offline-to-online edge reports the end. */
+            _endedEpisodeChecked[StateRetryKey(ServerUnreachableMetric, key)] = true;
         }
 
         /* The shared policy (#1659) replaces the inline edge machine: same edge-only semantics by default,
@@ -1252,8 +1307,27 @@ internal sealed partial class DarlingSelfAlertEvaluator
            Cancellation still propagates. */
         try
         {
-            if (decision == ConnectionAlertDecision.Restored)
+            var endedWhileDown = online && decision != ConnectionAlertDecision.Restored
+                && await EpisodeEndedAsync(false, key, ServerUnreachableMetric, key, cancellationToken, (serverId, generation));
+            if (decision == ConnectionAlertDecision.Restored || endedWhileDown)
             {
+                /* "Server Restored" also closes "Collection Stopped" in the history. One left open by an earlier process is taken over
+                   before the row is written, so it keeps standing until collection runs. */
+                var (stoppedSeeded, forgotten) = await SeedServerStateAsync(
+                    _lastCollectionStoppedAlert, key, serverId, "Collection Stopped", generation, cancellationToken);
+                if (forgotten)
+                {
+                    /* Nothing was sent: the server's next registration looks for both ends again. */
+                    _endedEpisodeChecked.TryRemove(StateRetryKey(ServerUnreachableMetric, key), out _);
+                    _standingSeedDone.TryRemove(StateRetryKey("Collection Stopped", key), out _);
+                    return;
+                }
+
+                if (stoppedSeeded is not null)
+                {
+                    _activeCollectionStopped[key] = true;
+                }
+
                 /* Severity null → the shared AlertSeverity map renders "Server Restored" green/RESOLVED. */
                 await FireAsync(
                     key, serverName, "Server Restored", "Online", "Online",
@@ -1293,7 +1367,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     _ => reason,
                 };
                 var delivery = await FireAsync(
-                    key, serverName, "Server Unreachable", reason, "Online",
+                    key, serverName, ServerUnreachableMetric, reason, "Online",
                     detail: detail,
                     severity: AlertSeverityLevel.Critical,
                     shortMessage: reason,
@@ -1313,7 +1387,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 }
 
                 _lastConnectionDownAlertUtc[key] = _utcNow();
-                NoteRetrySend(_connectionRetries, key, "Server Unreachable", delivery);
+                NoteRetrySend(_connectionRetries, key, ServerUnreachableMetric, delivery);
             }
             /* None → steady state or silent baseline. */
         }
@@ -1670,7 +1744,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 if (!seen && await SeedStandingStateAsync(
                         new ConcurrentDictionary<string, DateTime>(), key, key, Key(serverId), AgDatabaseSuspendedMetric, cancellationToken,
                         ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
-                        ownsClear: clear => AgAlertContexts.OwnsResumedClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)))
+                        ownsClear: clear => AgAlertContexts.OwnsResumedClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)) is not null)
                 {
                     (seen, wasSuspended) = (true, true);
                     _openAlertServers.Fired(AgDatabaseSuspendedMetric, key, serverId, serverName);
@@ -1751,7 +1825,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 if (await SeedStandingStateAsync(
                         _lastAgSyncBehindAlert, key, key, Key(serverId), AgSyncFellBehindMetric, cancellationToken,
                         ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
-                        ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)))
+                        ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)) is not null)
                 {
                     _openAlertServers.Fired(AgSyncFellBehindMetric, key, serverId, serverName);
                 }
@@ -1804,7 +1878,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             if (await SeedStandingStateAsync(
                     _lastAgSyncBehindAlert, key, key, Key(serverId), AgSyncFellBehindMetric, cancellationToken,
                     ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
-                    ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)))
+                    ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)) is not null)
             {
                 _activeAgSyncBehind[key] = true;
             }
@@ -1937,6 +2011,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         DagAlertPolicy.HealthyAgainDetail(link.DagName, link.MemberAgName), subject, cancellationToken);
                 }
             }
+
+            if (DagAlertPolicy.IsOwnGlobalPrimary(link))
+            {
+                await EndDagLagAsync(key, serverId, serverName, link.DagName, link.MemberAgName, subject, cancellationToken);
+            }
         }
     }
 
@@ -2001,15 +2080,22 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
             else if (judgement == AgSyncJudgement.CaughtUp)
             {
-                SawStateClear(DagLagMetric, key);
-                EndStateAlert(_lastDagLagAlert, key, DagLagMetric, key);
-                if (_activeDagLag.TryRemove(key, out _))
-                {
-                    await RecordRecoveryAsync(
-                        DagLagMetric, key, serverId, serverName, DagAlertPolicy.LagRecoveredMetric,
-                        DagAlertPolicy.LagRecoveredDetail(first.DagName, first.MemberAgName), subject, cancellationToken);
-                }
+                await EndDagLagAsync(key, serverId, serverName, first.DagName, first.MemberAgName, subject, cancellationToken);
             }
+        }
+    }
+
+    /// <summary>Ends a link's lag alert, with its recovery when one is open.</summary>
+    private async Task EndDagLagAsync(
+        string key, int serverId, string serverName, string dagName, string memberAgName, string subject, CancellationToken cancellationToken)
+    {
+        SawStateClear(DagLagMetric, key);
+        EndStateAlert(_lastDagLagAlert, key, DagLagMetric, key);
+        if (_activeDagLag.TryRemove(key, out _))
+        {
+            await RecordRecoveryAsync(
+                DagLagMetric, key, serverId, serverName, DagAlertPolicy.LagRecoveredMetric,
+                DagAlertPolicy.LagRecoveredDetail(dagName, memberAgName), subject, cancellationToken);
         }
     }
 
@@ -2088,7 +2174,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
             active[to] = true;
         }
 
-        if (stamps.TryGetValue(from, out var sent))
+        /* The stamp of an alert that reached nobody stays behind with its retry, so the alert is sent under the new key. */
+        if (stamps.TryGetValue(from, out var sent) && _stateRetries.StampedDueUtc(StateRetryKey(metric, from)) is null)
         {
             stamps.TryAdd(to, sent);
         }

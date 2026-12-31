@@ -24,7 +24,7 @@ public sealed class ConnectionAndCollectionSequenceTests
     private sealed class Model(int refireMinutes)
     {
         private readonly AlertSequences.RetryClock _retry = new(TimeSpan.FromMinutes(CooldownMinutes));
-        private bool _open, _handled;
+        private bool _open, _handled, _leftOpen;
         private DateTime? _lastSend, _lastHandled;
 
         /// <param name="silentStart">The problem was there at the first look, which announces nothing.</param>
@@ -32,10 +32,10 @@ public sealed class ConnectionAndCollectionSequenceTests
         {
             if (!bad)
             {
-                var (open, handled) = (_open, _handled);
-                (_open, _handled, _lastSend, _lastHandled) = (false, false, null, null);
+                var (open, handled, leftOpen) = (_open, _handled, _leftOpen);
+                (_open, _handled, _leftOpen, _lastSend, _lastHandled) = (false, false, false, null, null);
                 _retry.Clear();
-                return !open ? null : handled ? "clear" : UntoldClear;
+                return !open ? (leftOpen ? "clear" : null) : handled ? "clear" : UntoldClear;
             }
 
             var starts = !_open;
@@ -66,9 +66,11 @@ public sealed class ConnectionAndCollectionSequenceTests
             return sendResult;
         }
 
-        /// <param name="kept">The alert history brings a problem back that was announced.</param>
+        /// <param name="kept">The alert history brings a problem back that was announced. Without it, an announced problem still gets its
+        /// clear from the first good look.</param>
         public void Restart(bool kept)
         {
+            _leftOpen = !kept && (_handled || _leftOpen);
             _open = _handled = kept && _handled;
             _lastSend = _open ? _lastHandled : null;
             _lastHandled = _lastSend;

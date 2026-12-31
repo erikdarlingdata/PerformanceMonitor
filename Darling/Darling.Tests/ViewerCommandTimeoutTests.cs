@@ -222,6 +222,7 @@ public sealed class ViewerCommandTimeoutTests
     [Fact]
     public void TheFanOutDeadline_IsMonotonicAndClampedAtThePool()
     {
+        using var shippedPool = ViewerStorePool.Use(ViewerSettings.ManagedMaxPoolSize);
         var measured = ViewerCommandDeadlines.MeasuredFanOutWidth;
         var pools = new[]
         {
@@ -270,8 +271,8 @@ public sealed class ViewerCommandTimeoutTests
             "a three-permit pool is priced the same as a ten-permit one, so the deadline is not reading the "
             + "pool size at all — it is reading a constant that only describes the managed derivation");
 
-        /* The overload the 187 command sites actually reach must agree with the pure one at the pool this
-           process published; otherwise the derivation above is pinned on a path nothing calls. */
+        /* The overload the 187 command sites actually reach must agree with the pure one at the pool in
+           effect; otherwise the derivation above is pinned on a path nothing calls. */
         for (var width = -3; width <= measured * 4; width++)
         {
             Assert.Equal(
@@ -296,6 +297,7 @@ public sealed class ViewerCommandTimeoutTests
     [Fact]
     public void TheFanOutWidth_DefaultsToOne_AndNestsByMultiplying()
     {
+        using var shippedPool = ViewerStorePool.Use(ViewerSettings.ManagedMaxPoolSize);
         Assert.Equal(1, ViewerReadFanOut.CurrentWidth);
 
         using (ViewerReadFanOut.Of(3))
@@ -323,8 +325,7 @@ public sealed class ViewerCommandTimeoutTests
             Assert.Equal(1, ViewerReadFanOut.CurrentWidth);
         }
 
-        /* The bound the clamp above uses, at pool sizes no test can publish without racing another class:
-           BELOW the measured width the pool wins, AT or ABOVE it the measurement does, and a nonsense pool
+        /* The bound the clamp above uses, at other pool sizes: BELOW the measured width the pool wins, AT or ABOVE it the measurement does, and a nonsense pool
            still leaves one lane rather than zero. */
         Assert.Equal(
             ViewerReadFanOut.ConcurrentReadsFor(ViewerStorePool.MaxPoolSize),
@@ -347,6 +348,34 @@ public sealed class ViewerCommandTimeoutTests
 
         Assert.Equal(1, ViewerReadFanOut.ConcurrentReadsFor(0));
         Assert.Equal(1, ViewerReadFanOut.ConcurrentReadsFor(-7));
+    }
+
+    /// <summary>A viewer opened earlier with a pool of one does not reach a test that sets its own pool size.</summary>
+    [Fact]
+    public void AScopedPoolSize_HoldsAgainstAPublishedPoolOfOne_AndNests()
+    {
+        var published = ViewerStorePool.MaxPoolSize;
+        ViewerStorePool.Publish("Host=127.0.0.1;Database=darling;Maximum Pool Size=1");
+        try
+        {
+            using var shippedPool = ViewerStorePool.Use(ViewerSettings.ManagedMaxPoolSize);
+
+            using (ViewerReadFanOut.Of(3))
+            {
+                Assert.Equal(3, ViewerReadFanOut.CurrentWidth);
+            }
+
+            using (ViewerStorePool.Use(2))
+            {
+                Assert.Equal(2, ViewerReadFanOut.MaxConcurrentReads);
+            }
+
+            Assert.Equal(ViewerSettings.ManagedMaxPoolSize, ViewerStorePool.MaxPoolSize);
+        }
+        finally
+        {
+            ViewerStorePool.Publish($"Host=127.0.0.1;Database=darling;Maximum Pool Size={published}");
+        }
     }
 
     /// <summary>
@@ -427,6 +456,7 @@ public sealed class ViewerCommandTimeoutTests
     [Fact]
     public void TheLaneSplit_PartitionsInOrder_AndNeverExceedsThePermits()
     {
+        using var shippedPool = ViewerStorePool.Use(ViewerSettings.ManagedMaxPoolSize);
         var cap = ViewerReadFanOut.MaxConcurrentReads;
 
         Assert.True(cap >= 1, $"the concurrency bound is {cap}; a fan-out cannot have fewer than one lane");
