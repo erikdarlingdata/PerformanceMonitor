@@ -37,7 +37,7 @@ internal static class DarlingMcpPerfCastGuardrail
     internal static object Node(PerfCastGuardrailResult guardrail, bool bandMeasured) => new
     {
         tripped = guardrail.Tripped,
-        missed_of_last_5 = guardrail.MissedOfLast5,
+        missed = guardrail.Missed,
         checks = guardrail.Checks,
         tolerance_cpu_points = guardrail.ToleranceCpuPoints,
         band_shown = PerfCastGuardrail.BandShown(guardrail, bandMeasured),

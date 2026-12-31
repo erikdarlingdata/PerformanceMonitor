@@ -210,6 +210,11 @@ public sealed partial class AlertEngine
         where TKey : notnull =>
         !LastFiredStamp.TryGet(lastFired, key, now, out var last) || now - last >= cooldown;
 
+    public static string DeadlocksClearedText(string serverName, int count, int threshold) =>
+        count == 0
+            ? $"{serverName}: No deadlocks in the last hour"
+            : $"{serverName}: {count} {(count == 1 ? "deadlock" : "deadlocks")} in the last hour, below the threshold of {threshold}";
+
     /// <summary>
     /// The tier a "Deadlocks Detected" fire wears (#3653): Critical when the window's deadlock rate reaches the deadlock health
     /// band's Critical tier (<see cref="IAlertEngineSettings.DeadlockRateThresholds"/>), Warning otherwise. The window is one

@@ -239,7 +239,9 @@ public sealed class PgAlertClearNeedsARunLiveTests
         private ConcurrentDictionary<string, T> Field<T>(string name) =>
             (ConcurrentDictionary<string, T>)(typeof(DarlingWorker).GetField(name, Flags) is { } own
                 ? own.GetValue(_worker)!
-                : typeof(PgBlockingAlert).GetField(name, Flags)!.GetValue(_worker.PgBlockingAlertForTests)!);
+                : typeof(PgDeadlockAlert).GetField(name, Flags) is { } deadlock
+                    ? deadlock.GetValue(_worker.PgDeadlockAlertForTests)!
+                    : typeof(PgBlockingAlert).GetField(name, Flags)!.GetValue(_worker.PgBlockingAlertForTests)!);
 
         private Task LogRunAtAsync(DateTime at, string status, int rows) => ExecAsync(
             """

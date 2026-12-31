@@ -28,7 +28,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #10653: the Viewer's PerfCast tab and <c>get_headroom_projection</c> read the same saved projection guardrail
 /// (<see cref="PerfCastGuardrailRead"/>), so for the same server at the same as-of they give the same quiet answer and the same confidence. A
-/// server at a steady 10%, quiet on its own, has a saved projection whose 80% band its next five hours miss: as of after the check pass the
+/// server at a steady 10%, quiet on its own, has a saved projection whose 80% band its next six hours miss: as of after the check pass the
 /// guardrail is tripped, as of the save it is clear. Each case reads the tool's reply and the tab's read over one scratch store, and renders
 /// the tab's read (STA).
 /// </summary>
@@ -49,7 +49,7 @@ public sealed class PerfCastGuardrailParityLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the PerfCast guardrail parity live test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
         var saveAt = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
-        var afterPass = saveAt.AddHours(7);
+        var afterPass = saveAt.AddHours(8);
 
         await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
         await SeedQuietServerAsync(scratch, saveAt, afterPass, ct);
@@ -61,18 +61,18 @@ public sealed class PerfCastGuardrailParityLiveTests
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
 
             /* A saved projection with a decision whose 80% band (40 to 48.5) the steady 10% misses by far more than the tolerance in each of
-               its five hours. CPU never changes, so the server is quiet unless the guardrail turns quiet off. */
+               its six hours. CPU never changes, so the server is quiet unless the guardrail turns quiet off. */
             const string detail = "{\"cpu_count_changes\": [], \"decision\": {\"metric\": \"cpu_p95\", \"limit\": 80, \"crosses\": false, \"by_utc\": \"2026-12-20T00:00:00Z\", \"weekday\": \"Sunday\", \"sentence\": \"test decision\"}}";
             await PerfCastSavedProjectionStore.SaveAsync(
                 postgres, ServerId, saveAt, "mcp:test",
                 new PerfCastProjectionInputs("hour_of_week_median", 28, 28, "keep_both", 1, 8, 65536, Detail: detail),
-                Enumerable.Range(0, 5).Select(i => new PerfCastProjectionHour("cpu_p95", saveAt.AddHours(i), 44.25, 40, 48.5, 30, 58.5)).ToList(),
+                Enumerable.Range(0, 6).Select(i => new PerfCastProjectionHour("cpu_p95", saveAt.AddHours(i), 44.25, 40, 48.5, 30, 58.5)).ToList(),
                 [], [], 30, ct);
             var pass = await PerfCastProjectionCheckStore.RunPassAsync(
                 postgres, afterPass, PerfCastProjectionCheckRules.DefaultToleranceCpuPoints, TimeSpan.FromSeconds(60), TimeProvider.System, NullLogger.Instance, ct);
-            Assert.Equal(5, pass.Missed);
+            Assert.Equal(6, pass.Missed);
 
-            /* Tripped: as of after the pass, the five misses are known. */
+            /* Tripped: as of after the pass, the six misses are known. */
             var trippedTool = await ToolAsync(postgres, afterPass, ct);
             Assert.True(trippedTool.GetProperty("guardrail").GetProperty("tripped").GetBoolean());
             Assert.NotEqual("quiet", trippedTool.GetProperty("state").GetString());
