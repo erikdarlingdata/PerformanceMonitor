@@ -27,7 +27,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #11408: a pass anchored at an instant takes a built plan-regression day from its totals when the day closed by the end minus the read's
 /// own measured edge margin (<see cref="QueryStoreRegressionBaseline.WholeMarginFor"/>), the margin its late set floors by, and not only when
-/// it closed by the end minus <see cref="PlanRegressionDaily.AsOfWholeMargin"/> (27 hours 10 minutes). A server whose Query Store intervals are
+/// it closed by the end minus <see cref="PlanRegressionDaily.AsOfWholeMargin"/> (27 hours 15 minutes). A server whose Query Store intervals are
 /// sixty minutes long measures about four hours, so the day before the end's day, which closed twelve hours before an end at noon, is read
 /// from its totals.
 ///
@@ -294,7 +294,7 @@ FROM generate_series(@from::timestamp, @to::timestamp, interval '6 hours') AS c(
 
     /// <summary>
     /// The server reports sixty-minute intervals, so the measured margin is about four hours and day D, which closed twelve hours before the
-    /// end, is a whole built day: the first day read live is the end's own day, one interval below its midnight. With the fixed 27 hours 10 minutes
+    /// end, is a whole built day: the first day read live is the end's own day, one interval below its midnight. With the fixed 27 hours 15 minutes
     /// D is the first unbuilt one.
     /// </summary>
     [Fact]
@@ -346,7 +346,7 @@ FROM generate_series(@from::timestamp, @to::timestamp, interval '6 hours') AS c(
 
         var (fact, row, floor) = await RunAsync(rig);
 
-        /* The first unbuilt day under the fixed margin is the first one whose end is past the end less 27 hours 10 minutes: here D, which
+        /* The first unbuilt day under the fixed margin is the first one whose end is past the end less 27 hours 15 minutes: here D, which
            closed at the midnight twelve hours before the end. */
         var wholeBy = rig.End - PlanRegressionDaily.AsOfWholeMargin;
         Assert.True(rig.Day.AddDays(1) > wholeBy);

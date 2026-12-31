@@ -27,7 +27,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #11416: a pass anchored at an instant takes a built plan-regression day from its totals only when the day closed by the end minus
-/// <see cref="PlanRegressionDaily.AsOfWholeMargin"/> (27 hours 10 minutes), where the fact and its drill-down took one day. A server whose
+/// <see cref="PlanRegressionDaily.AsOfWholeMargin"/> (27 hours 15 minutes), where the fact and its drill-down took one day. A server whose
 /// Query Store interval is a full day collects a row after the end whose first execution is as early as that margin before it, so a day
 /// that closed a day before the end can hold the interval, and its totals carry the snapshot stored after the end.
 ///

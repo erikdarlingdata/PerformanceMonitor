@@ -270,6 +270,26 @@ SELECT COALESCE(MAX(log_id), 0) + 1, @server_id, '{ServerName}', 'query_store_in
         Assert.Equal("cost", cost.GetProperty("regression_reason").GetString());
     }
 
+    /// <summary>#14311: a young server's own floor on latest is its first interval, so the cost baseline starts a margin after the whole
+    /// table's floor.</summary>
+    [Fact]
+    public async Task At168Hours_AYoungServersLatestFloor_IsNotTakenAsAPurgeEdge()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        var added = rig.Now.AddDays(-9);
+        var olderServer = DateTime.SpecifyKind(rig.Now.AddDays(-9.5), DateTimeKind.Unspecified);
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection,
+            "DELETE FROM collect.query_store_interval_latest WHERE server_id = @server_id AND first_execution_time < @cutoff", added, ct);
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection,
+            "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @cutoff WHERE server_id = @server_id", added, ct);
+        await QueryStoreIntervalWideBelowFloorLiveTests.SeedOlderServerAsync(rig.Connection, "query_store_interval_latest", olderServer, ct);
+
+        var hit = JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(rig.Postgres, ServerName, 168)).RootElement;
+        var start = Instant(hit, "cost_baseline_start");
+        Assert.True((start - (olderServer + QueryStoreIntervalWide.PurgeEdgeMargin)).Duration() < TimeSpan.FromSeconds(1), $"the cost baseline starts at {start:o}");
+    }
+
     /// <summary>The Viewer's grid binds the same per-arm starts through the shared SQL, and carries the cost start for its banner.</summary>
     [Fact]
     public async Task At168Hours_TheViewerRead_FlagsCost_AndCarriesTheCostStart()

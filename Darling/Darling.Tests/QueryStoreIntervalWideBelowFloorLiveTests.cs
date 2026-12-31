@@ -327,6 +327,51 @@ AND   hypertable_name = 'query_store_stats';";
         Assert.True(wrong.AOnly > 0, "reading from the window start must miss the intervals the purge deleted");
     }
 
+    /// <summary>One row of another server, copied from this one's, that started before this server was added.</summary>
+    internal static Task SeedOlderServerAsync(NpgsqlConnection connection, string table, DateTime firstExecution, CancellationToken ct) =>
+        ExecAsync(connection, $@"
+INSERT INTO collect.{table}
+SELECT (jsonb_populate_record(t, jsonb_build_object('server_id', @server_id - 1, 'first_execution_time', @cutoff::timestamp))).*
+FROM (SELECT * FROM collect.{table} WHERE server_id = @server_id LIMIT 1) AS t", firstExecution, ct);
+
+    /// <summary>#14311: a young server's first interval is not a purge edge, so the read loses nothing of its first day.</summary>
+    [Fact]
+    public async Task AYoungServersFirstDay_IsRead_WhenTheTableHoldsAnOlderServer()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(timescale: true, ct);
+        await SeedOlderServerAsync(rig.Connection, "query_store_interval_wide", S.AddDays(-3), ct);
+        await SnapshotAsync(rig, "snap_raw", DarlingDataReader.QueryStoreTopSql, S, ct);
+        await DropRawChunksOlderThanAsync(rig, S.AddDays(2), ct);
+
+        var plan = await ResolveAsync(rig, ct);
+        Assert.True(plan.UseTable);
+        Assert.Equal(S, plan.ReadStart);
+
+        await SnapshotAsync(rig, "snap_table", DarlingDataReader.QueryStoreTopTableSql, plan.ReadStart, ct);
+        var d = await DiffAsync(rig.Connection, "snap_raw", "snap_table", ct);
+        Assert.Equal(0, d.AOnly);
+        Assert.Equal(0, d.BOnly);
+    }
+
+    /// <summary>#14311: a server added at noon has no collections that morning, and that is no gap.</summary>
+    [Fact]
+    public async Task AServerAddedAtNoon_IsReadFromTheTimeItWasAdded()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(timescale: true, ct);
+        var added = S.AddHours(12);
+        await SeedOlderServerAsync(rig.Connection, "query_store_interval_wide", S.AddDays(-3), ct);
+        await ForceFilledSinceAsync(rig.Connection, added, ct);
+        await ExecAsync(rig.Connection, "DELETE FROM collect.collection_log WHERE server_id = @server_id AND collection_time < @cutoff", added, ct);
+        await DropRawChunksOlderThanAsync(rig, S.AddDays(2), ct);
+
+        var plan = await ResolveAsync(rig, ct);
+        Assert.True(plan.UseTable);
+        Assert.Equal(added, plan.ReadStart);
+        Assert.Equal(QueryStoreIntervalWide.WideStartBound.FilledSince, plan.StartBound);
+    }
+
     [Fact]
     public async Task SlowCadence_StaysClamped_WithTheReason()
     {

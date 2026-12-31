@@ -92,7 +92,7 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
     /// before it is still inside <see cref="PlanRegressionDaily.AsOfWholeMargin"/>, and seeds a full-day interval collected twice around it.</param>
     /// <param name="asOfTimeOfDay">#11358: puts the end at this time of day, two days back, so the day before it closes that long before the end.</param>
     /// <param name="measuredInterval">#11358: stores the server's own interval length (60 minutes), so the read measures an edge margin of four hours ten minutes
-    /// and not the full 27 hours 10 minutes.</param>
+    /// and not the full 27 hours 15 minutes.</param>
     /// <param name="blockAligned">#11220: starts the window at the block start (<see cref="PlanRegressionBlock.BlockStart"/>) of the day seven days back, so
     /// that day lies seven to ten days back, inside the builder's 14 days, and ends the read six days and four hours later. The baseline arm then holds the whole block that
     /// ends the day before the window, and the recent arm the whole block that starts the window plus one loose day, on any calendar day. A second database carries one more
@@ -171,7 +171,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         var rows = new List<QueryStoreCollector.Row>();
         /* #11620: the first row starts 20 days back. A block-aligned rig's baseline starts as far back as 17 days (its window start is up to ten days
            back, its baseline seven more), and the read takes the baseline's built days only when the earliest first execution in the table lies
-           QueryStoreIntervalWide.PurgeEdgeMargin (27 hours 10 minutes) before that start, at 20:50 on the day 19 days back. A first row at 19 days plus
+           QueryStoreIntervalWide.PurgeEdgeMargin (27 hours 15 minutes) before that start, at 20:50 on the day 19 days back. A first row at 19 days plus
            the clock's time of day has its first execution 2 hours 10 minutes after that time of day, so from 18:41 UTC on a day whose window start is ten
            days back it fell inside the margin: the read took no baseline block and the tests found none. The grid is the same six hour grid as before. */
         for (var t = rig.Now.AddDays(-20).AddHours(3); t < rig.Now.AddHours(-1); t = t.AddHours(6))
@@ -375,7 +375,7 @@ FROM generate_series(@from::timestamp, @to::timestamp, interval '6 hours') AS c(
     /// #11358: a server whose Query Store interval is a full day. Its interval's last execution is on day D, and its later snapshot is collected
     /// two days after D, after the end (end = D + 2 days, 00:30). One skew day would take D, which closes 24 hours before the end, and its totals
     /// carry that later snapshot, so the answer would hold 700 executions where raw at the end holds 300. <see cref="PlanRegressionDaily.AsOfWholeMargin"/>
-    /// (27 hours 10 minutes) puts the end's cut at D 21:20, so D is read live, where the late set gives the snapshot the end asks for.
+    /// (27 hours 15 minutes) puts the end's cut at D 21:15, so D is read live, where the late set gives the snapshot the end asks for.
     /// </summary>
     [Fact]
     public async Task AnAnchoredRead_WithAFullDayInterval_LeavesOutADayItsLateSnapshotLandsOn()
@@ -408,7 +408,7 @@ FROM generate_series(@from::timestamp, @to::timestamp, interval '6 hours') AS c(
 
     /// <summary>
     /// #11358: the whole-day cut is the read's measured edge margin, the one its <c>asof_late</c> is bounded by, so the day before a noon end is
-    /// taken from the totals. At the full margin (27 hours 10 minutes) that day, closed 12 hours before the end, stayed on the live arm.
+    /// taken from the totals. At the full margin (27 hours 15 minutes) that day, closed 12 hours before the end, stayed on the live arm.
     /// The day's totals are changed after the first read: the answer moves by exactly that change only when the totals are what the read used,
     /// and the first read, before the change, equals raw at the end.
     /// </summary>
