@@ -458,7 +458,7 @@ public partial class ViewerServerTab
 
     /* Counts the picker's reads, so one that ends after a newer read, a failed refresh or the tab's close writes nothing. */
     private int _pickerDataStartGeneration;
-    private readonly System.Threading.CancellationTokenSource _pickerDataStartClosed = new();
+    private readonly BackgroundCancelSource _pickerDataStartClosed = new();
 
     private void StartPickerDataStartRead(DateTime? start)
     {
@@ -508,11 +508,8 @@ public partial class ViewerServerTab
     private void DisposePickerDataStartRead()
     {
         _pickerDataStartGeneration++;
-        if (!_pickerDataStartClosed.IsCancellationRequested)
-        {
-            _pickerDataStartClosed.Cancel();
-            _pickerDataStartClosed.Dispose();
-        }
+        _pickerDataStartClosed.Cancel();
+        _pickerDataStartClosed.Dispose();
     }
 
     /// <summary>The X axis start of a time chart over [start, end] (#7386), in the charts' OLE automation dates.</summary>
