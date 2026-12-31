@@ -492,13 +492,14 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
     }
 
     /// <summary>#14176: the empty Overview Blocking lane says that events were lost, whichever of its two capture sessions lost them, also when
-    /// the other session's lost-events read fails.</summary>
+    /// the other session's lost-events read fails. A failed read without a known loss is no plain all-clear (#14235).</summary>
     [Theory]
     [InlineData("", "", false)]
     [InlineData("deadlocks", "", true)]
     [InlineData("blocked_process_report,deadlocks", "", true)]
     [InlineData("blocked_process_report", "deadlocks", true)]
     [InlineData("deadlocks", "blocked_process_report", true)]
+    [InlineData("", "deadlocks", false)]
     public async Task TheEmptyBlockingLane_SaysTheLoss_OnlyWhenEventsWereLost(string lossy, string failing, bool saysLoss)
     {
         await _duckDb.InitializeFromTemplateAsync();
@@ -519,7 +520,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
         {
             if (failing.Length > 0)
             {
-                await Assert.ThrowsAnyAsync<Exception>(() => Service().GetLossRunsInWindowAsync(_serverId, failing, Naive(_end.AddHours(-24)), Naive(_end)));
+                Assert.True((await Service().GetLossRunsInWindowAsync(_serverId, failing, Naive(_end.AddHours(-24)), Naive(_end)))!.Value.NotRead);
             }
 
             var lanes = (CorrelatedTimelineLanesControl)tab.FindName("CorrelatedLanes");
@@ -528,7 +529,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
             var chart = (ScottPlot.WPF.WpfPlot)lanes.FindName("BlockingChart");
             var said = Assert.Single(chart.Plot.GetPlottables<ScottPlot.Plottables.Annotation>()).LabelText.Replace('\n', ' ');
             Assert.Equal(saysLoss, said.Contains("lost events", StringComparison.Ordinal));
-            Assert.Equal(!saysLoss, said.EndsWith("data in this window", StringComparison.Ordinal));
+            Assert.Equal(!saysLoss && failing.Length == 0, said.EndsWith("data in this window", StringComparison.Ordinal));
             Assert.Equal(saysLoss ? 2 : 1, said.Split("lost events").Length);
         });
     }

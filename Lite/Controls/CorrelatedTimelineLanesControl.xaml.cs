@@ -514,7 +514,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             ShowUnwatchedLane(chart, sentence);
     }
 
-    /// <summary>The empty blocking lane's sentence when either capture session it draws lost events, else null. A failed read is logged, and the other session's loss still shows (#14176).</summary>
+    /// <summary>The empty blocking lane's sentence when either capture session it draws lost events (#14176) or could not be checked for them (#14235), else null.</summary>
     private async Task<string?> BlockingLaneLossSentenceAsync(string ownText, DateTime startUtc, DateTime endUtc, TimeZoneInfo zone)
     {
         var loss = RingBufferLossAnswer.Combine(await ReadAsync("blocked_process_report"), await ReadAsync("deadlocks"));
@@ -522,18 +522,8 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             ? RingBufferLossAnswer.EmptyText(ownText, window, t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"))
             : null;
 
-        async Task<RingBufferLossNote.LossWindow?> ReadAsync(string collectorName)
-        {
-            try
-            {
-                return await Task.Run(() => _dataService!.GetLossRunsInWindowAsync(_serverId, collectorName, startUtc, endUtc));
-            }
-            catch (Exception ex) when (!ReadScope.IsCancelled)
-            {
-                AppLogger.Warn("CorrelatedLanes", $"The blocking lane's {collectorName} lost-events read failed: {ex.Message}");
-                return null;
-            }
-        }
+        Task<RingBufferLossNote.LossWindow?> ReadAsync(string collectorName) =>
+            Task.Run(() => _dataService!.GetLossRunsInWindowAsync(_serverId, collectorName, startUtc, endUtc));
     }
 
     internal void UpdateBlockingLane(List<(double Time, double Value)> blockingData,

@@ -369,6 +369,11 @@ public sealed class ViewerEmptyClaimsLiveTests
 
         await PlantAsync("ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000");
         Assert.StartsWith($"Nothing here, but the collector run at <{end.AddMinutes(-40):HH:mm}> found", await SaidAsync(Watched), StringComparison.Ordinal);
+
+        /* #14235: a failed lost-events read is no all-clear. */
+        await DarlingMcpLossReadFailedLiveTests.BreakNotesAsync(connection, ct);
+        Assert.NotNull(await SaidAsync(Watched));
+        Assert.Equal(unwatched, await SaidAsync(Stopped));
     }
 
     /// <summary>#14230: an empty System Events grid or chart over a watched range says that a run read a cut-off ring buffer. Without such a run

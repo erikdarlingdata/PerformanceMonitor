@@ -158,17 +158,19 @@ public sealed class DarlingMcpLongQueryTools
                 /* #7684 item 1: and only when the schedule says it is off (read above). */
                 var collectorMayBeOff = !collectorEnabled
                     && ((databaseFilter.IsAll && !tagFilter.Active) || probed is (true, null));
+                /* #8146: the long-query session's ring-buffer loss. The sentence says it as well, so an empty answer is no plain all-clear (#14235). */
+                var loss = await DarlingSystemHealthReader.GetLossRunsInWindowAsync(
+                    postgres, resolved.ServerId, LongQueryCompletionsCollector.Instance.Name, windowStart, now, cancellationToken);
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase("empty",
                     emptyNotice.QuietUnlessCut(
                         factual: "No long-running query completions found in the specified time range" + DarlingMcpBlockingTools.ForChosenDatabases(databaseFilter)
                             + (tagFilter.Active ? $" for query tag '{tagFilter.Requested}'" : ""),
-                        coveredClaim: ".")
+                        coveredClaim: loss is { } claimed ? ", but " + RingBufferLossAnswer.Claim(claimed) + "." : ".",
+                        tail: emptyNotice.WindowTruncated && loss is { } cutLoss ? " Also, " + RingBufferLossAnswer.Claim(cutLoss) + "." : "")
                         + (collectorMayBeOff ? " The long_query_completions collector is opt-in (default OFF): enable it in the collector schedule to capture data." : "")
                         + (include_monitor ? "" : " The monitor's own statements are left out. Pass include_monitor=true to include them."),
                     databaseFilter.Describe(), /* #5244 review L2: the echo rides on an empty answer too */
-                    /* #8146: the long-query session's ring-buffer loss rides beside the window keys. */
-                    RingBufferLossAnswer.WithLoss(emptyNotice.AsHints(),
-                        await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, LongQueryCompletionsCollector.Instance.Name, windowStart, now, cancellationToken), !databaseFilter.IsAll)), cancellationToken, windowStart);
+                    RingBufferLossAnswer.WithLoss(emptyNotice.AsHints(), loss, !databaseFilter.IsAll)), cancellationToken, windowStart);
             }
 
             var truncated = rows.Count > limit;

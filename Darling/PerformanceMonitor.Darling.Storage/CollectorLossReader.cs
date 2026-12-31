@@ -48,26 +48,36 @@ public static class CollectorLossReader
         ORDER BY collection_time
         """;
 
-    /// <summary>Runs <see cref="LossRunsInWindowSql"/>: null when no run that read the window logged lost events or a cut-off ring buffer.</summary>
+    /// <summary>Runs <see cref="LossRunsInWindowSql"/>: null when no run that read the window logged lost events or a cut-off ring buffer.
+    /// A failure goes to <paramref name="onFailure"/> and gives <see cref="RingBufferLossNote.LossWindow.Unread"/>. A requested cancellation is thrown.</summary>
     public static async Task<RingBufferLossNote.LossWindow?> ReadAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc,
-        int timeoutSeconds, CancellationToken cancellationToken = default)
+        Action<Exception> onFailure, int timeoutSeconds, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(onFailure);
 
-        await using var command = postgres.CreateCommand(LossRunsInWindowSql);
-        command.CommandTimeout = timeoutSeconds;
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = collectorName });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        var runs = new List<(DateTime CollectionTime, string? Note)>();
-        while (await reader.ReadAsync(cancellationToken))
+        try
         {
-            runs.Add((reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
-        }
+            await using var command = postgres.CreateCommand(LossRunsInWindowSql);
+            command.CommandTimeout = timeoutSeconds;
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = collectorName });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            var runs = new List<(DateTime CollectionTime, string? Note)>();
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                runs.Add((reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
+            }
 
-        return RingBufferLossNote.LossWindow.FromRuns(runs);
+            return RingBufferLossNote.LossWindow.FromRuns(runs);
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+        {
+            onFailure(ex);
+            return RingBufferLossNote.LossWindow.Unread(startUtc, endUtc);
+        }
     }
 }
