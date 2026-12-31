@@ -305,8 +305,12 @@ public sealed partial class AlertEngine
             _openWaitPileup.TryRemove(key, out _);
             _lastWaitPileupEvaluation.TryRemove(key, out _);
             _lastWaitPileupRunTime.TryRemove(key, out _);
+            _waitPileupFromBefore.TryRemove(key, out _);
+            NoteObservationClear(key, WaitPileupEvaluator.MetricName);
             return;
         }
+
+        await SeedWaitPileupAsync(key, now, ct);
 
         var readClock = Stopwatch.StartNew();
         try
@@ -321,18 +325,20 @@ public sealed partial class AlertEngine
             {
                 /* Not an observation: no fire and no clear, except a standing alert that has gone unevaluated for the stale limit
                    (the collector was disabled, slowed past the window or keeps failing), which resolves with the reason stated. */
-                if (_openWaitPileup.TryGetValue(key, out var standing)
-                    && _lastWaitPileupEvaluation.TryGetValue(key, out var lastEvaluated)
-                    && !WaitPileupEvaluator.StaysOpen(standing, null, 0, now))
+                var stale = _openWaitPileup.TryGetValue(key, out var standing)
+                    ? !WaitPileupEvaluator.StaysOpen(standing, null, 0, now)
+                    : WaitPileupFromBeforeIsStale(key, now);
+                if (stale)
                 {
                     _openWaitPileup.TryRemove(key, out _);
-                    _lastWaitPileupEvaluation.TryRemove(key, out _);
+                    _waitPileupFromBefore.TryRemove(key, out _);
                     /* Runs evaluated inside the limit did not read the database, so the missing snapshots are not the whole reason. */
-                    var noSnapshots = now - lastEvaluated >= TimeSpan.FromMinutes(WaitPileupEvaluator.StaleIncidentMinutes);
+                    var noSnapshots = !_lastWaitPileupEvaluation.TryRemove(key, out var lastEvaluated)
+                        || now - lastEvaluated >= TimeSpan.FromMinutes(WaitPileupEvaluator.StaleIncidentMinutes);
                     await ClearAsync(new AlertResolution(
                         key, serverName, WaitPileupEvaluator.MetricName,
                         WaitPileupEvaluator.ClearedTitle,
-                        !noSnapshots ? UnreadWaitPileupMessage(serverName, standing, now) : string.Create(CultureInfo.InvariantCulture,
+                        !noSnapshots ? UnreadWaitPileupMessage(serverName, standing ?? [], now) : string.Create(CultureInfo.InvariantCulture,
                             $"{serverName}: Wait Pile-up alert resolved - no fresh active query snapshots for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits could not be re-checked (the query_snapshots collector may be disabled, slow or failing)"),
                         NotRechecked: true), suppressed, now, ct);
                     readClock.Restart();
@@ -353,6 +359,7 @@ public sealed partial class AlertEngine
             if (findings.Count > 0)
             {
                 _openWaitPileup[key] = open;
+                _waitPileupFromBefore.TryRemove(key, out _);
 
                 /* A cooldown-elapsed re-ask against an unrefreshed store hands back the same newest run: a fire waits for a newer one. */
                 bool hasFreshRun = !_lastWaitPileupRunTime.TryGetValue(key, out var lastRunTime) || reading.NewestRunTime > lastRunTime;
@@ -406,15 +413,18 @@ public sealed partial class AlertEngine
                 /* #13775: the pile-up was in a database these runs could not read, so nobody saw it end. */
                 _openWaitPileup[key] = open;
             }
-            else if (wasOpen)
+            else if (wasOpen || (_waitPileupFromBefore.ContainsKey(key) && (reading.UnreadDatabases.Count == 0 || WaitPileupFromBeforeIsStale(key, now))))
             {
+                /* An alert from before this process does not say which databases it was about, so any unread one can still hold it. */
+                var unread = wasOpen ? open.Count > 0 : reading.UnreadDatabases.Count > 0;
                 _openWaitPileup.TryRemove(key, out _);
+                _waitPileupFromBefore.TryRemove(key, out _);
                 await ClearAsync(new AlertResolution(
                     key, serverName, WaitPileupEvaluator.MetricName,
                     WaitPileupEvaluator.ClearedTitle,
-                    open.Count > 0 ? UnreadWaitPileupMessage(serverName, open, now) : string.Create(CultureInfo.InvariantCulture,
+                    unread ? UnreadWaitPileupMessage(serverName, open, now) : string.Create(CultureInfo.InvariantCulture,
                         $"{serverName}: No wait type held the Wait Pile-up bar in every one of the last {reading.RunCount} collections"),
-                    NotRechecked: open.Count > 0), suppressed, now, ct);
+                    NotRechecked: unread), suppressed, now, ct);
                 readClock.Restart();
             }
 
@@ -432,6 +442,29 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
+    /// Takes over an alert that the history shows open from before this process: its cooldown goes on, and a later window clears it.
+    /// Only an alert that reached somebody counts, so one whose send failed is tried again at once.
+    /// </summary>
+    private async Task SeedWaitPileupAsync(string key, DateTime now, CancellationToken ct)
+    {
+        var standing = await ReadFirstStandingAsync(key, WaitPileupEvaluator.MetricName, WaitPileupEvaluator.ClearedTitle, ct, onlyReached: true);
+        /* A clear that is owed, or was sent at this start, is not in what the history says about the time before it. */
+        if (standing?.NewestOpen() is not { } fire
+            || _clearedSinceStart.ContainsKey((key, WaitPileupEvaluator.MetricName, null))
+            || (_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == WaitPileupEvaluator.MetricName)))
+        {
+            return;
+        }
+
+        _waitPileupFromBefore[key] = now;
+        _lastWaitPileupAlert.TryAdd(key, fire.FireAtUtc);
+        _lastWaitPileupRunTime.TryAdd(key, fire.FireAtUtc);
+    }
+
+    private bool WaitPileupFromBeforeIsStale(string key, DateTime now) =>
+        _waitPileupFromBefore.TryGetValue(key, out var since) && now - since >= TimeSpan.FromMinutes(WaitPileupEvaluator.StaleIncidentMinutes);
+
+    /// <summary>
     /// The resolution text of an alert that unread databases held open up to the stale limit (#13775). It names those unread for all of it,
     /// and none when they took turns.
     /// </summary>
@@ -443,6 +476,12 @@ public sealed partial class AlertEngine
             var more = all.Count - WaitPileupEvaluator.DetailTopCount;
             return string.Join(", ", all.Take(WaitPileupEvaluator.DetailTopCount))
                 + (more > 0 ? string.Create(CultureInfo.InvariantCulture, $" and {more} more") : "");
+        }
+
+        if (shares.Count == 0)
+        {
+            return string.Create(CultureInfo.InvariantCulture,
+                $"{serverName}: Wait Pile-up alert resolved - too few active query snapshots read every database for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits could not be re-checked");
         }
 
         var largest = shares.OrderByDescending(s => s.Requests).ToList();
