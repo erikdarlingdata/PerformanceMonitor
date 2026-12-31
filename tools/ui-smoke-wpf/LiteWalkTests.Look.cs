@@ -1,4 +1,4 @@
-#pragma warning disable IDE0051
+#pragma warning disable IDE0051, IDE0052, CA1823
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
