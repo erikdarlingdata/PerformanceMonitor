@@ -335,6 +335,7 @@ public partial class WebhookAlertService
         bool resolveIncident = false,
         string? dedupKeyOverride = null,
         TimeSpan postSpacing = default,
+        DetailsShown? detailsShown = null,
         CancellationToken cancellationToken = default)
     {
         var entries = EntriesNaming(settings, NotificationRouter.PagerDutyChannel, routingKey);
@@ -352,7 +353,7 @@ public partial class WebhookAlertService
                 metricName, serverName, currentValue, thresholdValue, _branding,
                 routingKey, context: context, dedupKey: dedupKey, triageUrl: triageUrl,
                 detailText: detailText, displayName: displayName, nowUtc: nowUtc,
-                autoResolve: autoResolve, resolveIncident: resolveIncident);
+                autoResolve: autoResolve, resolveIncident: resolveIncident, detailsShown: detailsShown);
 
             /* #4752: test-only override for the PagerDuty send above (below). A test funneling an
                alert THROUGH the service must read the payload the wire saw — which a real post won't let
@@ -412,7 +413,8 @@ public partial class WebhookAlertService
         string? displayName = null,
         DateTime? nowUtc = null,
         bool autoResolve = false,
-        bool resolveIncident = false)
+        bool resolveIncident = false,
+        DetailsShown? detailsShown = null)
     {
         var (_, badgeText, _) = AlertSeverity.ForMetric(metricName, context?.SeverityOverride);
         var severity = MapToPagerDutySeverity(badgeText);
@@ -488,9 +490,9 @@ public partial class WebhookAlertService
         }
 
         var json = JsonSerializer.Serialize(payload, s_jsonOptions);
-        return DropPagerDutyDetails(customDetails, detailKeys, Encoding.UTF8.GetByteCount(json))
-            ? JsonSerializer.Serialize(payload, s_jsonOptions)
-            : json;
+        var dropped = DropPagerDutyDetails(customDetails, detailKeys, Encoding.UTF8.GetByteCount(json));
+        detailsShown?.Set(detailKeys.Count - dropped);
+        return dropped > 0 ? JsonSerializer.Serialize(payload, s_jsonOptions) : json;
     }
 
     /// <summary>
@@ -614,13 +616,13 @@ public partial class WebhookAlertService
     /// <summary>
     /// Drops whole detail items from the end of <paramref name="details"/> until the event, now
     /// <paramref name="payloadBytes"/> long, fits <see cref="PagerDutyPayloadMaxBytes"/>, and says how many were left out.
-    /// False when it already fits or there is no detail item to drop.
+    /// Returns that number, 0 when it already fits or there is no detail item to drop.
     /// </summary>
-    private static bool DropPagerDutyDetails(Dictionary<string, object> details, List<List<string>> detailKeys, int payloadBytes)
+    private static int DropPagerDutyDetails(Dictionary<string, object> details, List<List<string>> detailKeys, int payloadBytes)
     {
         if (payloadBytes <= PagerDutyPayloadMaxBytes || detailKeys.Count == 0)
         {
-            return false;
+            return 0;
         }
 
         /* Room for the "left out" entry added below. */
@@ -640,7 +642,7 @@ public partial class WebhookAlertService
 
         details["Left out"] = string.Create(CultureInfo.InvariantCulture,
             $"{dropped} more detail{(dropped == 1 ? " is" : "s are")} left out to fit PagerDuty's size limit.");
-        return true;
+        return dropped;
     }
 
     /// <summary>

@@ -318,6 +318,42 @@ public class GenericWebhookTests
         Assert.Equal("bb22", roundTripped.Incidents[1].DedupKey);
     }
 
+    /// <summary>#14309: the context a post carries is the caller's own, a filtered copy, a copy with a roster or one message of a split.</summary>
+    [Theory]
+    [InlineData("whole")]
+    [InlineData("filtered")]
+    [InlineData("roster")]
+    [InlineData("split")]
+    public void ContextJsonToken_CarriesWhatTheAlertIsAbout_ButNotItsRouting(string copy)
+    {
+        var external = new AlertExternalOrigin("bill\"ing\\", "line one\r\nline \"two\"\", \"Route\": \"x", 7);
+        var context = TwoIncidentContext();
+        context.SeverityOverride = AlertSeverityLevel.Critical;
+        context.WaitType = "IPC:BtreePage";
+        context.CollectorName = "wait_stats";
+        context.External = external;
+        context.Routing = new AlertRoutingDto("page", "internal-reason");
+
+        var sent = copy switch
+        {
+            "filtered" => IncidentDeliveryFilter.ForDelivery(context, null, new[] { "aa11" }).Context!,
+            "roster" => IncidentDeliveryFilter.ForDelivery(context, null, null, new AlertDetailItem { Heading = "roster" }).Context!,
+            "split" => PerEventNotification.Split(context, 10)[0].Context,
+            _ => context
+        };
+        var payload = WebhookAlertService.BuildGenericPayload(
+            "Poison Wait", "SRV", "2", "0", Branding, context: sent, bodyTemplate: """{"context": {{context_json}}}""");
+
+        using var body = JsonDocument.Parse(payload);
+        Assert.True(AlertContextSerializer.TryDeserialize(body.RootElement.GetProperty("context").GetRawText(), out var received));
+        Assert.Equal(AlertSeverityLevel.Critical, received.SeverityOverride);
+        Assert.Equal("IPC:BtreePage", received.WaitType);
+        Assert.Equal("wait_stats", received.CollectorName);
+        Assert.Equal(external, received.External);
+        Assert.Null(received.Route);
+        Assert.DoesNotContain("internal-reason", payload, System.StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ContextJsonToken_IsAnEmptyObject_WhenTheAlertCarriesNoContext()
     {
