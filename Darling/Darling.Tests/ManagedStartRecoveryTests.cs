@@ -160,7 +160,7 @@ public sealed class ManagedStartRecoveryTests
     public async Task Start_ThatNoLaterStartRepairs_StaysFinal(int exitCode, bool runtimeUpdateUnfinished)
     {
         using var host = new Host();
-        host.ScriptPgCtl($"start|99|{exitCode}|");
+        host.ScriptPgCtl($"-D |99|{exitCode}|");
         if (runtimeUpdateUnfinished)
         {
             host.LeaveRuntimeUpdateUnfinished();
