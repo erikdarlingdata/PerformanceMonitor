@@ -407,6 +407,11 @@ public sealed class DarlingWebHostService : BackgroundService
 
             await RunPersonalTickAsync(DarlingMcpHostService.PersonalTokensFor(config), _app is not null, stoppingToken);
 
+            if (ListenerTlsCertificateState.SettlesWhenDisabled(_app is not null, toggle))
+            {
+                _certState.MarkSettled();
+            }
+
             lastEnabled = toggle.Enabled;
 
             try
@@ -1408,6 +1413,7 @@ public sealed class DarlingWebHostService : BackgroundService
             }
 
             _runningPort = effectivePort;
+            _certState.MarkSettled();
             return true;
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

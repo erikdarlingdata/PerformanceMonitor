@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
@@ -99,8 +100,19 @@ public sealed class StateAlertCloseAfterRestartTests
             broken ? new CustomAlertHealthReport(new[] { new CustomAlertRuleHealthIssue(1, "rule", "invalid metric") }, Array.Empty<CustomAlertRuleHealthIssue>()) : CustomAlertHealthReport.Empty, Ct),
         DarlingSelfAlertEvaluator.ExternalAlertsUndeliveredMetric => e.ApplyExternalAlertsAsync(new DarlingSelfAlertEvaluator.ExternalAlertsReport(
             broken ? new[] { new ExternalAlertUndeliveredCount("etl", "failed", 1) } : Array.Empty<ExternalAlertUndeliveredCount>()), Ct),
+        DarlingSelfAlertEvaluator.StoreSettingsMetric => e.ApplyStoreSettingsAsync(
+            new DarlingSelfAlertEvaluator.StoreSettingsReport(true, false, HandEdited: broken, Array.Empty<string>()), Ct),
+        DarlingSelfAlertEvaluator.StaleMuteMetric => e.ApplyStaleMuteRulesAsync(
+            broken ? new[] { new MuteRule { Id = "old", Enabled = true, MetricName = "High CPU", CreatedAtUtc = T0.AddDays(-30) } } : Array.Empty<MuteRule>(), Ct),
+        DarlingSelfAlertEvaluator.WebTlsCertExpiryMetric => e.ApplyWebTlsCertificateAsync(Certificate(now, expiring: broken), Ct),
+        DarlingSelfAlertEvaluator.McpTlsCertExpiryMetric => e.ApplyMcpTlsCertificateAsync(Certificate(now, expiring: broken), Ct),
         _ => throw new ArgumentOutOfRangeException(nameof(metric), metric, null),
     };
+
+    private static DarlingSelfAlertEvaluator.WebTlsCertReport Certificate(DateTime now, bool expiring, string? loadRefusal = null) =>
+        loadRefusal is null
+            ? new(true, now.AddDays(-30), now.AddDays(expiring ? 3 : 300), "CN=test", "AB", RefusedNotYetValid: false)
+            : new(true, default, default, "", "", RefusedNotYetValid: false, loadRefusal);
 
     [Theory]
     [InlineData(DarlingSelfAlertEvaluator.AgentDownMetric, "Agent Restarted")]
@@ -111,6 +123,10 @@ public sealed class StateAlertCloseAfterRestartTests
     [InlineData(DarlingSelfAlertEvaluator.IdentityCapacityMetric, "Identity Capacity Cleared")]
     [InlineData(DarlingSelfAlertEvaluator.CustomRuleHealthMetric, DarlingSelfAlertEvaluator.CustomRuleHealthResolvedMetric)]
     [InlineData(DarlingSelfAlertEvaluator.ExternalAlertsUndeliveredMetric, DarlingSelfAlertEvaluator.ExternalAlertsDeliveredAgainMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.StoreSettingsMetric, DarlingSelfAlertEvaluator.StoreSettingsResolvedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.StaleMuteMetric, DarlingSelfAlertEvaluator.StaleMuteResolvedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.WebTlsCertExpiryMetric, DarlingSelfAlertEvaluator.WebTlsCertRenewedMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.McpTlsCertExpiryMetric, DarlingSelfAlertEvaluator.McpTlsCertRenewedMetric)]
     public async Task AnAlertThatEndedWhileTheServiceWasDown_IsClosedOnce_AndOnlyWhenOneIsOpen(string metric, string closing)
     {
         var h = NewHarness();
@@ -128,6 +144,177 @@ public sealed class StateAlertCloseAfterRestartTests
         await LookAsync(restarted, metric, h.Now, broken: false);
         Assert.Single(h.History.Records);
         Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    [Theory]
+    [InlineData(DarlingSelfAlertEvaluator.StoreSettingsMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.StaleMuteMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.WebTlsCertExpiryMetric)]
+    [InlineData(DarlingSelfAlertEvaluator.McpTlsCertExpiryMetric)]
+    public async Task ADailyAlertStillBrokenAfterARestart_IsSentAgainOnlyWhenItsIntervalHasPassed(string metric)
+    {
+        var h = NewHarness();
+        await LookAsync(h.Build(), metric, h.Now, broken: true);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = T0.AddHours(1);
+        var restarted = h.Build();
+        await LookAsync(restarted, metric, h.Now, broken: true);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = T0.AddDays(1).AddMinutes(1);
+        await LookAsync(restarted, metric, h.Now, broken: true);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Empty(h.History.Records);
+    }
+
+    [Fact]
+    public async Task ACertificateThatFailsToLoadAfterARestart_IsAnnouncedAtOnce_AndTheEarlierWarningKeepsItsInterval()
+    {
+        var h = NewHarness();
+        await h.Build().ApplyWebTlsCertificateAsync(Certificate(h.Now, expiring: true), Ct);
+        Assert.Equal(AlertSeverityLevel.Warning, Assert.Single(h.Deliverer.Outcomes).Severity);
+
+        h.Now = T0.AddHours(1);
+        var restarted = h.Build();
+        await restarted.ApplyWebTlsCertificateAsync(Certificate(h.Now, expiring: true, loadRefusal: "the key cannot be read"), Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Equal(AlertSeverityLevel.Critical, h.Deliverer.Outcomes[1].Severity);
+
+        await restarted.ApplyWebTlsCertificateAsync(Certificate(h.Now, expiring: true), Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+    }
+
+    /// <summary>The history row the deliverer stores for a sent alert.</summary>
+    private static async Task<AlertHistoryFire> StoredRowAsync(AlertOutcome sent, DateTime at)
+    {
+        var settings = new DarlingAlertSettings(new DarlingConfig());
+        var history = new DarlingSelfAlertTests.FakeHistoryStore();
+        var webhooks = new WebhookAlertService(
+            settings, DarlingAlertDeliverer.Branding, Microsoft.Extensions.Logging.Abstractions.NullLogger<WebhookAlertService>.Instance, history);
+        await new DarlingAlertDeliverer(settings, history, webhooks, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance)
+            .DeliverAndReportAsync(sent, Ct);
+        return new AlertHistoryFire(at, 1, Assert.Single(history.Records).ContextJson);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACertificateRefusedAfterARestart_IsAnnouncedAtOnce_AfterOnlyAWarning_AndNotRepeatedByTheNextStart(bool notYetValid)
+    {
+        var h = NewHarness();
+        var rows = new List<AlertHistoryFire>();
+        h.History.StandingFor = (_, _) => new AlertHistoryStanding(rows.ToList(), Array.Empty<AlertHistoryClear>());
+
+        await h.Build().ApplyWebTlsCertificateAsync(Certificate(h.Now, expiring: true), Ct);
+        rows.Insert(0, await StoredRowAsync(Assert.Single(h.Deliverer.Outcomes), h.Now));
+        Assert.Equal(AlertSeverityLevel.Warning, AlertContextSerializer.TryReadSeverity(rows[0].ContextJson));
+
+        h.Now = T0.AddHours(1);
+        var refused = notYetValid
+            ? new DarlingSelfAlertEvaluator.WebTlsCertReport(true, T0.AddDays(2), T0.AddDays(300), "CN=test", "AB", RefusedNotYetValid: true)
+            : new DarlingSelfAlertEvaluator.WebTlsCertReport(true, T0.AddDays(-30), T0.AddMinutes(30), "CN=test", "AB", RefusedNotYetValid: false);
+        await h.Build().ApplyWebTlsCertificateAsync(refused, Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        rows.Insert(0, await StoredRowAsync(h.Deliverer.Outcomes[1], h.Now));
+        Assert.Equal(AlertSeverityLevel.Critical, AlertContextSerializer.TryReadSeverity(rows[0].ContextJson));
+
+        h.Now = T0.AddHours(2);
+        var restarted = h.Build();
+        await restarted.ApplyWebTlsCertificateAsync(refused, Ct);
+        await h.Build().ApplyWebTlsCertificateAsync(Certificate(h.Now, expiring: true), Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+
+        await restarted.ApplyWebTlsCertificateAsync(Certificate(h.Now, expiring: false), Ct);
+        await restarted.ApplyWebTlsCertificateAsync(Certificate(h.Now, expiring: false), Ct);
+        Assert.Equal(DarlingSelfAlertEvaluator.WebTlsCertRenewedMetric, Assert.Single(h.History.Records).MetricName);
+    }
+
+    [Fact]
+    public async Task AFailedSettingsMigration_IsClosedAfterARestart_OnlyByAVerificationThatSucceeded()
+    {
+        var h = NewHarness();
+        DarlingSelfAlertEvaluator.StoreSettingsReport Report(ManagedConfVerificationStatus? status, params string[] rejected) => new(
+            true, false, false, rejected,
+            status is { } known ? new ManagedConfMigrationOutcome(known, Array.Empty<string>(), "backup", ManagedConfMigrationStep.A) : null,
+            ConfWriteRan: false);
+
+        await h.Build().ApplyStoreSettingsAsync(Report(ManagedConfVerificationStatus.Failed), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = T0.AddHours(1);
+        foreach (var unproven in new ManagedConfVerificationStatus?[] { null, ManagedConfVerificationStatus.Unknown, ManagedConfVerificationStatus.Failed })
+        {
+            await h.Build().ApplyStoreSettingsAsync(Report(unproven), Ct);
+            Assert.Empty(h.History.Records);
+        }
+
+        /* A rejected setting that comes and goes says nothing about what the earlier alert was sent for. */
+        var adopted = h.Build();
+        await adopted.ApplyStoreSettingsAsync(Report(null, "work_mem"), Ct);
+        await adopted.ApplyStoreSettingsAsync(Report(null), Ct);
+        Assert.Empty(h.History.Records);
+
+        var restarted = h.Build();
+        await restarted.ApplyStoreSettingsAsync(Report(ManagedConfVerificationStatus.Verified), Ct);
+        await restarted.ApplyStoreSettingsAsync(Report(ManagedConfVerificationStatus.Verified), Ct);
+        Assert.Equal(DarlingSelfAlertEvaluator.StoreSettingsResolvedMetric, Assert.Single(h.History.Records).MetricName);
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    [Fact]
+    public async Task ADailyAlertLeftOpen_StaysOpenAfterARestart_UntilTheClearStateIsProven()
+    {
+        var h = NewHarness();
+        var before = h.Build();
+        await LookAsync(before, DarlingSelfAlertEvaluator.StoreSettingsMetric, h.Now, broken: true);
+        await LookAsync(before, DarlingSelfAlertEvaluator.StaleMuteMetric, h.Now, broken: true);
+        await LookAsync(before, DarlingSelfAlertEvaluator.WebTlsCertExpiryMetric, h.Now, broken: true);
+        await LookAsync(before, DarlingSelfAlertEvaluator.McpTlsCertExpiryMetric, h.Now, broken: true);
+        Assert.Equal(4, h.Deliverer.Outcomes.Count);
+
+        h.Now = T0.AddHours(1);
+        var restarted = h.Build();
+        var settings = new DarlingSelfAlertEvaluator.StoreSettingsReport(true, false, false, Array.Empty<string>(), ConfWriteRan: false);
+        var rules = new MuteRuleService(
+            new ScriptedMuteRuleStore().Failing().Returning(), Microsoft.Extensions.Logging.Abstractions.NullLogger<MuteRuleService>.Instance);
+        await Assert.ThrowsAsync<InvalidOperationException>(rules.LoadAsync);
+        var certificate = new PerformanceMonitor.Darling.Service.Mcp.WebTlsCertificateState();
+        /* A start that published its certificate and then failed says nothing about the certificate either. */
+        certificate.Publish(h.Now.AddDays(-1), h.Now.AddDays(3), "CN=test", "AB", refusedNotYetValid: false);
+        certificate.ClearUnlessRefusal(h.Now);
+
+        await restarted.ApplyStoreSettingsAsync(settings, Ct);
+        await restarted.EvaluateStaleMuteRulesAsync(rules, Ct);
+        await restarted.ApplyWebTlsCertificateAsync(DarlingWorker.ReadWebTlsCertReport(certificate), Ct);
+        Assert.Empty(h.History.Records);
+
+        /* A renewed certificate is loaded before the listener starts, and that start can still fail. */
+        var renewed = new PerformanceMonitor.Darling.Service.Mcp.McpTlsCertificateState();
+        renewed.Publish(h.Now.AddDays(-1), h.Now.AddDays(300), "CN=test", "CD", refusedNotYetValid: false);
+        await restarted.ApplyMcpTlsCertificateAsync(DarlingWorker.ReadWebTlsCertReport(renewed), Ct);
+        Assert.Empty(h.History.Records);
+
+        /* The same for a start that saw the earlier alert's certificate still expiring and then failed. */
+        var retried = h.Build();
+        await LookAsync(retried, DarlingSelfAlertEvaluator.McpTlsCertExpiryMetric, h.Now, broken: true);
+        await retried.ApplyMcpTlsCertificateAsync(DarlingWorker.ReadWebTlsCertReport(renewed), Ct);
+        Assert.Empty(h.History.Records);
+
+        await rules.LoadAsync();
+        certificate.MarkSettled();
+        renewed.MarkSettled();
+        await restarted.ApplyStoreSettingsAsync(settings with { ConfWriteRan = true }, Ct);
+        await restarted.EvaluateStaleMuteRulesAsync(rules, Ct);
+        await restarted.ApplyWebTlsCertificateAsync(DarlingWorker.ReadWebTlsCertReport(certificate), Ct);
+        await restarted.ApplyMcpTlsCertificateAsync(DarlingWorker.ReadWebTlsCertReport(renewed), Ct);
+        Assert.Equal(
+            new[]
+            {
+                DarlingSelfAlertEvaluator.StoreSettingsResolvedMetric, DarlingSelfAlertEvaluator.StaleMuteResolvedMetric,
+                DarlingSelfAlertEvaluator.WebTlsCertRenewedMetric, DarlingSelfAlertEvaluator.McpTlsCertRenewedMetric,
+            },
+            h.History.Records.Select(r => r.MetricName));
     }
 
     [Fact]
