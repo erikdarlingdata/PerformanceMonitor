@@ -205,7 +205,7 @@ public partial class LocalDataService
             command.Parameters.Add(new DuckDBParameter { Value = excluded });
 
         var rows = new List<QueryStoreRegressionRow>();
-        var textKeys = new List<(long? Id, DateTime? Time)>();
+        var textKeys = new List<(long? Id, DateTime? Time, string? QueryHash)>();
         var hasBaseline = false;
         var hasRecent = false;
 
@@ -225,7 +225,7 @@ public partial class LocalDataService
                     if (reader.IsDBNull(39))
                         continue;
 
-                    textKeys.Add((reader.IsDBNull(14) ? null : reader.GetInt64(14), reader.IsDBNull(16) ? null : reader.GetDateTime(16)));
+                    textKeys.Add((reader.IsDBNull(14) ? null : reader.GetInt64(14), reader.IsDBNull(16) ? null : reader.GetDateTime(16), reader.IsDBNull(42) ? null : reader.GetString(42)));
                     rows.Add(ReadRegressionRow(reader));
                 }
 
@@ -240,7 +240,7 @@ public partial class LocalDataService
             connection, serverId,
             textKeys.Where(k => k.Id.HasValue && k.Time.HasValue).Select(k => (k.Id!.Value, k.Time!.Value)), relation, _duckDb);
         var sampleTexts = new string?[rows.Count];
-        var needWindowText = new List<(string DatabaseName, long QueryId)>();
+        var needWindowText = new List<(string DatabaseName, long QueryId, string? QueryHash)>();
         for (var i = 0; i < rows.Count; i++)
         {
             if (textKeys[i].Id.HasValue && textKeys[i].Time.HasValue)
@@ -248,20 +248,20 @@ public partial class LocalDataService
                 texts.TryGetValue((textKeys[i].Id!.Value, textKeys[i].Time!.Value), out var text);
                 sampleTexts[i] = text;
                 if (text is null)
-                    needWindowText.Add((rows[i].DatabaseName, rows[i].QueryId));
+                    needWindowText.Add((rows[i].DatabaseName, rows[i].QueryId, textKeys[i].QueryHash));
             }
         }
 
-        /* The latest row carried no text: the old MAX skipped NULLs, so take any text the query has in the window. #11659: one read for
+        /* The latest row carried no text: take any text the query has in the window under the same hash. #11659: one read for
            all such rows, not one per row. */
-        Dictionary<(string DatabaseName, long QueryId), string> windowTexts = needWindowText.Count == 0
+        Dictionary<(string DatabaseName, long QueryId, string? QueryHash), string> windowTexts = needWindowText.Count == 0
             ? new()
             : await ReadQueryStoreWindowTextsAsync(connection, serverId, needWindowText, startTime, endTime);
         for (var i = 0; i < rows.Count; i++)
         {
             var text = sampleTexts[i];
             if (text is null && textKeys[i].Id.HasValue && textKeys[i].Time.HasValue)
-                windowTexts.TryGetValue((rows[i].DatabaseName, rows[i].QueryId), out text);
+                windowTexts.TryGetValue((rows[i].DatabaseName, rows[i].QueryId, textKeys[i].QueryHash), out text);
 
             rows[i].QueryTextSample = text ?? "";
         }
@@ -292,6 +292,7 @@ WITH latest AS (
         collection_time,
         database_name,
         query_id,
+        query_hash,
         plan_id,
         execution_type_desc,
         execution_count,
@@ -312,6 +313,7 @@ deduped_baseline AS (
     SELECT
         database_name,
         query_id,
+        query_hash,
         plan_id,
         execution_type_desc,
         execution_count,
@@ -329,6 +331,7 @@ deduped_recent AS (
         collection_time,
         database_name,
         query_id,
+        query_hash,
         plan_id,
         execution_type_desc,
         execution_count,
@@ -344,6 +347,8 @@ baseline_performance AS (
     SELECT
         database_name,
         query_id,
+        MIN(query_hash) AS min_query_hash,
+        MAX(query_hash) AS max_query_hash,
         SUM(CAST(avg_duration_us AS DOUBLE PRECISION) * execution_count) FILTER (WHERE execution_type_desc = 'Regular')
             / NULLIF(SUM(execution_count) FILTER (WHERE execution_type_desc = 'Regular'), 0) / 1000.0 AS avg_duration_ms,
         SUM(CAST(avg_cpu_time_us AS DOUBLE PRECISION) * execution_count) FILTER (WHERE execution_type_desc = 'Regular')
@@ -364,6 +369,8 @@ recent_performance AS (
     SELECT
         database_name,
         query_id,
+        MIN(query_hash) AS min_query_hash,
+        MAX(query_hash) AS max_query_hash,
         SUM(CAST(avg_duration_us AS DOUBLE PRECISION) * execution_count) FILTER (WHERE execution_type_desc = 'Regular')
             / NULLIF(SUM(execution_count) FILTER (WHERE execution_type_desc = 'Regular'), 0) / 1000.0 AS avg_duration_ms,
         SUM(CAST(avg_cpu_time_us AS DOUBLE PRECISION) * execution_count) FILTER (WHERE execution_type_desc = 'Regular')
@@ -381,9 +388,8 @@ recent_performance AS (
     WHERE rn = 1
     GROUP BY database_name, query_id
 ),
-/* #5381: query_text is not carried through the windows above. The sample used to be MAX(query_text) over the
-   query's kept recent rows; it is read afterwards, by key, for the rows this statement returns, from the latest kept
-   row of each query: a query_id has one text for life in Query Store, so that is the same text. */
+/* #5381: query_text is not carried through the windows above. The sample is read afterwards, by key, for the rows
+   this statement returns, from the latest kept row of each query. */
 recent_winner AS (
     /* #9362: the newest kept row of each query in one aggregate instead of a ROW_NUMBER window. The struct key orders by
        collection_time then collection_id, the order the window had (both descending), and both columns are NOT NULL. */
@@ -391,13 +397,14 @@ recent_winner AS (
         database_name,
         query_id,
         newest.collection_id AS collection_id,
-        newest.collection_time AS collection_time
+        newest.collection_time AS collection_time,
+        newest.query_hash AS query_hash
     FROM
     (
         SELECT
             database_name,
             query_id,
-            arg_max({'collection_id': collection_id, 'collection_time': collection_time}, (collection_time, collection_id)) AS newest
+            arg_max({'collection_id': collection_id, 'collection_time': collection_time, 'query_hash': query_hash}, (collection_time, collection_id)) AS newest
         FROM deduped_recent
         WHERE rn = 1
         GROUP BY database_name, query_id
@@ -438,7 +445,12 @@ joined AS (
         r.exception_dur_us AS recent_exception_dur_us
     FROM candidates AS k
     JOIN recent_performance AS r ON r.database_name = k.database_name AND r.query_id = k.query_id
-    LEFT JOIN baseline_performance AS b ON b.database_name = k.database_name AND b.query_id = k.query_id
+    /* #14177: a cleared Query Store gives a query_id to another statement. A baseline with a known hash counts only when it and the
+       recent rows hold that one hash. A side that stored no hash is compared by the id alone. */
+    LEFT JOIN baseline_performance AS b
+      ON  b.database_name = k.database_name
+      AND b.query_id = k.query_id
+      AND NOT COALESCE(LEAST(b.min_query_hash, r.min_query_hash) <> GREATEST(b.max_query_hash, r.max_query_hash) AND b.min_query_hash IS NOT NULL, FALSE)
 ),
 flagged AS (
     SELECT
@@ -559,7 +571,8 @@ SELECT
                  r.recent_aborted_execs + r.recent_exception_execs DESC,
                  r.database_name,
                  r.query_id
-    ) AS page_ord
+    ) AS page_ord,
+    w.query_hash AS text_query_hash
 FROM ranked AS r
 CROSS JOIN slots AS s
 LEFT JOIN recent_winner AS w
@@ -584,7 +597,7 @@ coverage AS (
     FROM latest
     WHERE rn = 1
 )
-SELECT p.*, c.has_baseline, c.has_recent
+SELECT p.* EXCLUDE (text_query_hash), c.has_baseline, c.has_recent, p.text_query_hash
 FROM coverage AS c
 LEFT JOIN page AS p ON TRUE
 ORDER BY p.page_ord";
