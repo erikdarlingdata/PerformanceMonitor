@@ -27,6 +27,8 @@ public sealed class CpuCatchUpWindowTests : IDisposable
     private static readonly DateTime End = new(2026, 6, 10, 12, 0, 0);
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "LiteTests_" + Guid.NewGuid().ToString("N")[..8]);
 
+    private string DbPath => Path.Combine(_tempDir, "test.duckdb");
+
     public CpuCatchUpWindowTests() => Directory.CreateDirectory(_tempDir);
 
     public void Dispose()
@@ -44,7 +46,8 @@ public sealed class CpuCatchUpWindowTests : IDisposable
     [Fact]
     public async Task TheCpuShare_AveragesOnlyTheWindowsOwnSamples()
     {
-        using var store = await SeedAsync();
+        using var store = new DuckDbInitializer(DbPath);
+        await SeedAsync(store);
 
         var cpu = await new LocalDataService(store).GetCpuWindowAggregateAsync(ServerId, End.AddHours(-1), End);
 
@@ -61,7 +64,8 @@ public sealed class CpuCatchUpWindowTests : IDisposable
     [Fact]
     public async Task TheCpuFact_AveragesOnlyTheWindowsOwnSamples()
     {
-        using var store = await SeedAsync();
+        using var store = new DuckDbInitializer(DbPath);
+        await SeedAsync(store);
 
         var facts = await new DuckDbFactCollector(store).CollectFactsAsync(new AnalysisContext
         {
@@ -79,12 +83,10 @@ public sealed class CpuCatchUpWindowTests : IDisposable
     }
 
     /// <summary>One collection at 12:00 of a sample a minute from 08:40: 90 percent before 11:00, 10 percent from then on.</summary>
-    private async Task<DuckDbInitializer> SeedAsync()
+    private async Task SeedAsync(DuckDbInitializer store)
     {
-        var path = Path.Combine(_tempDir, "test.duckdb");
-        var store = new DuckDbInitializer(path);
         await store.InitializeFromTemplateAsync();
-        using var connection = new DuckDBConnection($"Data Source={path}");
+        using var connection = new DuckDBConnection($"Data Source={DbPath}");
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         using var command = connection.CreateCommand();
         command.CommandText = @"
@@ -95,6 +97,5 @@ FROM range(0, 201) AS r(g)";
         command.Parameters.Add(new DuckDBParameter { Value = End });
         command.Parameters.Add(new DuckDBParameter { Value = ServerId });
         await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-        return store;
     }
 }
