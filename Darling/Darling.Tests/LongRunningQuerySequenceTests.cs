@@ -34,7 +34,7 @@ public sealed class LongRunningQuerySequenceTests
 
     private sealed class Model(TimeSpan cooldown)
     {
-        private bool _open, _told, _openInHistory, _historyRead = true, _endedBeforeStart;
+        private bool _open, _told, _openInHistory, _openAtStart, _historyRead = true, _endedBeforeStart;
         private DateTime _openedAt, _lastFire, _nextSend, _lastFailure;
         private int _failures;
 
@@ -58,7 +58,7 @@ public sealed class LongRunningQuerySequenceTests
                 }
 
                 _historyRead = true;
-                if (_openInHistory && !_endedBeforeStart && !w.HistoryFails)
+                if (_openAtStart && !_endedBeforeStart && !w.HistoryFails)
                 {
                     (_open, _openedAt, _nextSend) = (true, _lastFire, _lastFire + cooldown);
                 }
@@ -92,7 +92,7 @@ public sealed class LongRunningQuerySequenceTests
 
         public void Restart(bool clearOwed)
         {
-            (_open, _historyRead, _endedBeforeStart) = (false, false, clearOwed);
+            (_open, _historyRead, _openAtStart, _endedBeforeStart) = (false, false, _openInHistory, clearOwed);
             (_failures, _nextSend) = (0, default);
         }
 
