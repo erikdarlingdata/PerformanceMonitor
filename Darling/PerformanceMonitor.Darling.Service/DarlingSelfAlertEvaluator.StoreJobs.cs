@@ -2145,7 +2145,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, AlertHistoryStanding> _standingReads = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// #7068: on the first sweep that finds a condition standing, seeds its announced stamp (and band, when
+    /// #7068: on the first sweep that asks (one that finds the condition standing, or for Collection Stopped also one that
+    /// finds collection running), seeds its announced stamp (and band, when
     /// <paramref name="ranked"/>) from the open fire row (<see cref="IAlertHistoryStore.GetOpenFireAsync"/>), so a restart
     /// does not re-announce. Skips a grain <paramref name="ownsRow"/> rejects, one this process saw clear
     /// (<see cref="SawStateClear"/>), and a failed read.

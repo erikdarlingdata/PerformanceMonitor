@@ -64,11 +64,19 @@ public sealed class StandingStateAlertRestartSeedTests
         LastRowStatuses = new[] { "deadlocks", "blocked_process_report", "attention" }.ToDictionary(c => c, _ => "SUCCESS"),
     };
 
-    private static string MetricOf(Case c) => c == Case.CollectionStopped ? "Collection Stopped" : DarlingSelfAlertEvaluator.AgentDownMetric;
+    private static string MetricOf(Case c) => c switch
+    {
+        Case.CollectionStopped => "Collection Stopped",
+        Case.CaptureDown => "Capture Down",
+        _ => DarlingSelfAlertEvaluator.AgentDownMetric,
+    };
 
-    private static string[] ResolutionsOf(Case c) => c == Case.CollectionStopped
-        ? new[] { "Collection Resumed", "Server Restored" }
-        : new[] { "Agent Restarted" };
+    private static string[] ResolutionsOf(Case c) => c switch
+    {
+        Case.CollectionStopped => new[] { "Collection Resumed", "Server Restored" },
+        Case.CaptureDown => new[] { "Capture Restored", "Capture Cleared" },
+        _ => new[] { "Agent Restarted" },
+    };
 
     private static Task DownAsync(Rig rig, Case c, int serverId = ServerId, int? generation = null) => c switch
     {
