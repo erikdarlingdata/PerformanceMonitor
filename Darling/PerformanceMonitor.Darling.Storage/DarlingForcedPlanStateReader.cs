@@ -628,7 +628,7 @@ GROUP BY plan_id, COALESCE(first_execution_time < $4, TRUE)";
                     counts[countReader.GetString(0)] = checked((int)countReader.GetInt64(1));
             }
 
-            /* #8570: the force list runs in a short read-only transaction with nested loops off. SET LOCAL ends with the transaction, which is
+            /* #8570: the force list runs in a short read-only transaction with hash joins only. SET LOCAL ends with the transaction, which is
                disposed with this block, so the pooled connection goes back to its own settings. See NoNestLoopRead. */
             await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
             await using var transaction = await NoNestLoopRead.BeginAsync(connection, commandTimeoutSeconds, cancellationToken);

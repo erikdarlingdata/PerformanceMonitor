@@ -359,7 +359,7 @@ public static class DarlingPgBlockingReader
     {
         var rows = new List<PgBlockingChainRow>();
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-        /* Rows newer than the last ANALYZE are estimated at one, which plans the joins between the CTEs as nested loops. */
+        /* Rows newer than the last ANALYZE are estimated at one, which plans the joins between the CTEs as nested loops or as merge joins on a part of the key. */
         await using var transaction = await NoNestLoopRead.BeginAsync(connection, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;

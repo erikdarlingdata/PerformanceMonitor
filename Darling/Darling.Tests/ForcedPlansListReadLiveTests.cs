@@ -228,7 +228,7 @@ LIMIT 2001";
         });
 
     /// <summary>
-    /// #8570, the field cause: the force list is planned with nested loops off, so stale statistics on the window (a window past the end of the
+    /// #8570, the field cause: the force list is planned with nested loops and merge joins off, so stale statistics on the window (a window past the end of the
     /// <c>collection_time</c> histogram is estimated at one row) cannot send it into nested loops over the window rows (33.5 s in the field, 45 ms with
     /// nested loops off). The setting is <c>SET LOCAL</c> in a read-only transaction of the read's own, so the pooled connection must come back as it was.
     /// The pool is held to ONE connection, so the check after the read runs on the very connection the read used.
@@ -240,9 +240,9 @@ LIMIT 2001";
             var builder = new NpgsqlConnectionStringBuilder(connectionString) { MaxPoolSize = 1 };
             await using var dataSource = NpgsqlDataSource.Create(builder.ConnectionString);
 
-            async Task<(string NestLoop, string ReadOnly)> SettingsAsync(NpgsqlConnection onConnection, NpgsqlTransaction? transaction)
+            async Task<(string Joins, string ReadOnly)> SettingsAsync(NpgsqlConnection onConnection, NpgsqlTransaction? transaction)
             {
-                await using var command = new NpgsqlCommand("SELECT current_setting('enable_nestloop'), current_setting('transaction_read_only')", onConnection, transaction);
+                await using var command = new NpgsqlCommand("SELECT current_setting('enable_nestloop') || ' ' || current_setting('enable_mergejoin'), current_setting('transaction_read_only')", onConnection, transaction);
                 await using var reader = await command.ExecuteReaderAsync(ct);
                 Assert.True(await reader.ReadAsync(ct));
                 return (reader.GetString(0), reader.GetString(1));
@@ -252,17 +252,17 @@ LIMIT 2001";
             {
                 await using (var transaction = await NoNestLoopRead.BeginAsync(inside, 30, ct))
                 {
-                    Assert.Equal(("off", "on"), await SettingsAsync(inside, transaction));
+                    Assert.Equal(("off off", "on"), await SettingsAsync(inside, transaction));
                 }
 
-                Assert.Equal(("on", "off"), await SettingsAsync(inside, null));
+                Assert.Equal(("on on", "off"), await SettingsAsync(inside, null));
             }
 
             var read = await DarlingForcedPlanStateReader.ReadAsync(dataSource, serverId, DatabaseFilter.All, null, from, to, cancellationToken: ct);
             Assert.Equal(Forces, read.Plans.Count);
 
             await using var after = await dataSource.OpenConnectionAsync(ct);
-            Assert.Equal(("on", "off"), await SettingsAsync(after, null));
+            Assert.Equal(("on on", "off"), await SettingsAsync(after, null));
         });
 
     private static async Task<List<string>> RowsAsync(NpgsqlConnection connection, string sql, int serverId, DateTime from, DateTime to, long? queryId, long? planId, CancellationToken ct)
