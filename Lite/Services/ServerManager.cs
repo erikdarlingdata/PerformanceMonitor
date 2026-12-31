@@ -157,6 +157,9 @@ public class ServerManager
     /// </summary>
     public CredentialService CredentialService => _credentialService;
 
+    /// <summary>The mute rules that follow a server when an edit gives it a new id. Null where no mute service runs.</summary>
+    public PerformanceMonitor.Notifications.MuteRuleService? MuteRules { get; set; }
+
     /// <summary>
     /// Full path to this manager's servers.json. Used by <see cref="ProfileManager"/> to colocate
     /// profiles.json in the same (shared) config directory.
@@ -524,11 +527,19 @@ public class ServerManager
     /// </summary>
     /// <remarks>#6352: the host check compares against the manager's own copy of the last saved host, never the live list
     /// object, which a caller can pass here already changed.</remarks>
-    public void UpdateServer(ServerConnection server, string? username = null, string? password = null)
+    /// <param name="opened">A copy of the entry the edit was made on. When the listed entry no longer has its edited settings, or
+    /// is gone, nothing is written and <see cref="ServerChangedException"/> is thrown. Null skips the check.</param>
+    public void UpdateServer(ServerConnection server, string? username = null, string? password = null, ServerConnection? opened = null)
     {
         lock (_serversLock)
         {
             var existing = _servers.FirstOrDefault(s => s.Id == server.Id);
+            /* The edit was made on the entry as it was opened: writing it would undo a change made since. */
+            if (opened != null && (existing == null || !existing.HasSameEditedSettings(opened)))
+            {
+                throw new ServerChangedException();
+            }
+
             if (existing == null)
             {
                 throw new InvalidOperationException($"Server with ID {server.Id} not found");
@@ -587,6 +598,9 @@ public class ServerManager
             RememberSavedText(server);
             _savedReplicas[server.Id] = server.QueryStoreReplica ?? "";
             NotificationRouteCache.Invalidate();
+
+            /* A later step of the same save can still fail, and its retry must not count this write as someone else's. */
+            opened?.CopySettingsFrom(server);
         }
 
         _logger?.LogInformation("Updated server '{DisplayName}' ({ServerName})", server.DisplayName, server.ServerName);

@@ -221,8 +221,9 @@ public sealed partial class McpAlertTools
         }
     }
 
+    /// <summary>With an id set, the server name is only a label, and a rename changes it.</summary>
     private static bool SameScope(MuteRule a, MuteRule b) =>
-        a.ServerId == b.ServerId && Same(a.ServerName, b.ServerName) && Same(a.MetricName, b.MetricName) && Same(a.DatabasePattern, b.DatabasePattern)
+        a.ServerId == b.ServerId && (a.ServerId is not null || Same(a.ServerName, b.ServerName)) && Same(a.MetricName, b.MetricName) && Same(a.DatabasePattern, b.DatabasePattern)
         && Same(a.QueryTextPattern, b.QueryTextPattern) && Same(a.WaitTypePattern, b.WaitTypePattern) && Same(a.JobNamePattern, b.JobNamePattern)
         && Same(a.ClientAppPattern, b.ClientAppPattern) && a.ExpiresAtUtc == b.ExpiresAtUtc;
 
@@ -350,7 +351,7 @@ public sealed partial class McpAlertTools
         "Write: edits an existing alert mute rule IN PLACE by its id, the Edit button in Manage Mute Rules. PARTIAL update: send only the fields to change, in the shape get_mute_rules returns; a field you do not send stays as stored, and an explicit JSON null CLEARS it. " +
         "Editable fields: server_name, server_id (a listed server's id, null scopes by name again; a changed server_name sent without it takes that server's id when the rule had one), metric_name, database_pattern, query_text_pattern, wait_type_pattern, job_name_pattern, client_app_pattern, reason, expires_at_utc (null makes the rule permanent; create_mute_rule's expires_at is accepted as an alias, send only one). " +
         "enabled is not editable here (use set_mute_rule_enabled) and created_at_utc never moves. Clearing scope fields WIDENS the rule: one left with none mutes EVERY alert. A pattern the (resulting) metric's alerts never carry is refused. " +
-        "Served only when mcp_allow_writes is true. Returns {status:\"updated\", updated_fields, mute_rule as stored, previous (the sent fields as they were), undo (the update_mute_rule call that sets them back)}, {status:\"unchanged\"} when nothing differs (writes nothing), {status:\"not_found\"}, {status:\"invalid\"} with nothing written, or {status:\"unavailable\"} while an earlier database reset's saved-settings restore is pending. " +
+        "Served only when mcp_allow_writes is true. Returns {status:\"updated\", updated_fields, mute_rule as stored, previous (the sent fields as they were), undo (the update_mute_rule call that sets them back)}, {status:\"unchanged\"} when nothing differs (writes nothing), {status:\"not_found\"}, {status:\"invalid\"} with nothing written, {status:\"refused\"} when the rule changed while the call ran (nothing written), or {status:\"unavailable\"} while an earlier database reset's saved-settings restore is pending. " +
         "Lite has no start time, repeat schedule, digest action or external_source for a rule, so those fields are refused.")]
     public static Task<string> UpdateMuteRule(
         LocalDataService dataService,
@@ -535,19 +536,27 @@ public sealed partial class McpAlertTools
 
             var previous = MutePreviousFields(existing, changes.Select(c => c.Field));
             var undo = UndoCall("update_mute_rule", new { rule_id, changes_json = previous.ToJsonString() });
-            if (SameEditable(existing, merged))
+            if (MuteRuleService.SameSettings(existing, merged))
             {
                 return JsonSerializer.Serialize(new { status = "unchanged", mute_rule = MutePayload(existing), previous, undo }, McpHelpers.JsonOptions);
             }
 
-            if (PreservedTableRestore.IsRestorePendingFor(archivePath, MuteRulesTable) || !await service.UpdateRuleAsync(merged))
+            var result = PreservedTableRestore.IsRestorePendingFor(archivePath, MuteRulesTable)
+                ? MuteRuleEditResult.NotSaved
+                : await service.UpdateRuleAsync(merged, existing);
+            if (result == MuteRuleEditResult.NotSaved)
             {
                 return MuteUnavailable(archivePath);
             }
 
+            if (result == MuteRuleEditResult.Changed && FindMute(service, rule_id) is not null)
+            {
+                return McpHelpers.Status("refused", $"Nothing was saved. Mute rule '{rule_id}' changed while the call ran. Read the rule again and call again.");
+            }
+
             var stored = FindMute(service, rule_id);
             return stored is null
-                ? McpHelpers.Status("not_found", $"Mute rule '{rule_id}' was updated but is no longer in the store: it was deleted concurrently.")
+                ? McpHelpers.Status("not_found", $"Mute rule '{rule_id}' is no longer in the store: it was deleted while the call ran.")
                 : JsonSerializer.Serialize(new
                 {
                     status = "updated",
@@ -562,18 +571,6 @@ public sealed partial class McpAlertTools
             return McpHelpers.FormatError("update_mute_rule", ex);
         }
     }
-
-    private static bool SameEditable(MuteRule a, MuteRule b) =>
-        a.ServerId == b.ServerId
-        && string.Equals(a.ServerName, b.ServerName, StringComparison.Ordinal)
-        && string.Equals(a.MetricName, b.MetricName, StringComparison.Ordinal)
-        && string.Equals(a.DatabasePattern, b.DatabasePattern, StringComparison.Ordinal)
-        && string.Equals(a.QueryTextPattern, b.QueryTextPattern, StringComparison.Ordinal)
-        && string.Equals(a.WaitTypePattern, b.WaitTypePattern, StringComparison.Ordinal)
-        && string.Equals(a.JobNamePattern, b.JobNamePattern, StringComparison.Ordinal)
-        && string.Equals(a.ClientAppPattern, b.ClientAppPattern, StringComparison.Ordinal)
-        && string.Equals(a.Reason, b.Reason, StringComparison.Ordinal)
-        && a.ExpiresAtUtc == b.ExpiresAtUtc;
 
     /// <summary>The fields an update took charge of, as the rule held them before it, a field that was empty as an explicit null (which clears it again).</summary>
     private static JsonObject MutePreviousFields(MuteRule before, IEnumerable<string> fields)

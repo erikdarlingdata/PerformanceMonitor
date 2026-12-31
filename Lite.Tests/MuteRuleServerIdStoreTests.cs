@@ -69,13 +69,15 @@ public sealed class MuteRuleServerIdStoreTests : IDisposable
         await service.AddRuleAsync(new MuteRule { Id = "r", ServerName = SharedName, ServerId = ServerB, MetricName = Metric });
         Assert.Equal(ServerB, (await store.LoadAllAsync()).Single().ServerId);
 
-        var edited = SaveFrom(() => new MuteRuleDialog(service.GetRules().Single()), SharedName.ToUpperInvariant());
-        Assert.True(await service.UpdateRuleAsync(edited));
+        var opened = service.GetRules().Single();
+        var edited = SaveFrom(() => new MuteRuleDialog(opened), SharedName.ToUpperInvariant());
+        Assert.Equal(MuteRuleEditResult.Saved, await service.UpdateRuleAsync(edited, opened));
         Assert.Equal((SharedName.ToUpperInvariant(), (int?)ServerB), await StoredServerAsync(store));
         Assert.Equal(ServerB, service.GetRules().Single().ServerId);
 
-        var renamed = SaveFrom(() => new MuteRuleDialog(service.GetRules().Single()), "another-server");
-        Assert.True(await service.UpdateRuleAsync(renamed));
+        opened = service.GetRules().Single();
+        var renamed = SaveFrom(() => new MuteRuleDialog(opened), "another-server");
+        Assert.Equal(MuteRuleEditResult.Saved, await service.UpdateRuleAsync(renamed, opened));
         Assert.Equal(("another-server", (int?)null), await StoredServerAsync(store));
         Assert.Null(service.GetRules().Single().ServerId);
     }

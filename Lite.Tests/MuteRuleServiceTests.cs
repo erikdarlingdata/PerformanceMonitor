@@ -97,7 +97,7 @@ public class MuteRuleServiceTests
         var service = new MuteRuleService(store, new AppLoggerAdapter<MuteRuleService>());
 
         Assert.True(await service.AddRuleAsync(NewRule("rule-1")));
-        Assert.True(await service.UpdateRuleAsync(NewRule("rule-1")));
+        Assert.Equal(MuteRuleEditResult.Saved, await service.UpdateRuleAsync(NewRule("rule-1"), service.GetRules()[0]));
         Assert.True(await service.SetRuleEnabledAsync("rule-1", false));
         Assert.True(await service.RemoveRuleAsync("rule-1"));
     }
@@ -126,8 +126,7 @@ public class MuteRuleServiceTests
         var (_, service) = await SeededAsync();
         var edited = NewRule("rule-1");
         edited.MetricName = "Memory";
-        var saved = await service.UpdateRuleAsync(edited);
-        Assert.False(saved);
+        Assert.Equal(MuteRuleEditResult.NotSaved, await service.UpdateRuleAsync(edited, service.GetRules()[0]));
         Assert.Equal("CPU", Assert.Single(service.GetRules()).MetricName);
     }
 

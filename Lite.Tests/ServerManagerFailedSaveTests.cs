@@ -136,6 +136,76 @@ public sealed class ServerManagerFailedSaveTests : IDisposable
         }));
     }
 
+    /// <summary>#14260: the edit window refuses to save over a change made while it was open, and a window opened afterwards saves.</summary>
+    [Fact]
+    public void TheEditWindow_RefusesAServerThatChangedWhileItWasOpen()
+    {
+        var manager = new ServerManager(_dir);
+        var live = new ServerConnection { ServerName = "sql01", DisplayName = "sql01", IsEnabled = false };
+        manager.AddServer(live);
+
+        InEditWindow(manager, live, dialog =>
+        {
+            var second = live.CopyForEdit();
+            second.MonthlyCostUsd = 12m;
+            manager.UpdateServer(second);
+
+            dialog.DescriptionTextBox.Text = "typed";
+            dialog.SaveButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+
+            Assert.Equal(12m, live.MonthlyCostUsd);
+            Assert.NotEqual("typed", live.Description);
+            Assert.NotEqual("", dialog.StatusText.Text);
+            Assert.Equal("typed", dialog.DescriptionTextBox.Text);
+        });
+
+        InEditWindow(manager, live, dialog =>
+        {
+            dialog.DescriptionTextBox.Text = "typed";
+            dialog.SaveButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        });
+        Assert.Equal((12m, "typed"), (live.MonthlyCostUsd, live.Description));
+    }
+
+    /// <summary>#14260: what Lite itself writes to an entry, and lists the window does not show, do not make the open edit stale.</summary>
+    [Fact]
+    public void TheEditWindow_SavesWhenOnlySettingsItDoesNotEditChanged()
+    {
+        var manager = new ServerManager(_dir);
+        var live = new ServerConnection { ServerName = "sql01", DisplayName = "sql01", IsEnabled = false };
+        manager.AddServer(live);
+
+        InEditWindow(manager, live, dialog =>
+        {
+            manager.UpdateLastConnected(live.Id);
+            var second = live.CopyForEdit();
+            second.ExcludedDatabases = ["db1"];
+            manager.UpdateServer(second);
+
+            dialog.DescriptionTextBox.Text = "typed";
+            dialog.SaveButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        });
+
+        Assert.Equal("typed", live.Description);
+        Assert.Equal(new[] { "db1" }, live.ExcludedDatabases);
+    }
+
+    private static void InEditWindow(ServerManager manager, ServerConnection live, Action<AddServerDialog> act) =>
+        StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
+        {
+            var dialog = new AddServerDialog(manager, new ProfileManager(manager), live);
+            try
+            {
+                act(dialog);
+            }
+            finally
+            {
+                dialog.Close();
+            }
+
+            return true;
+        }));
+
     [Fact]
     public void ADeleteTheFileRefuses_KeepsTheServer()
     {

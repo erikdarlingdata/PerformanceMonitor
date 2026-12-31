@@ -39,13 +39,28 @@ internal static class PendingRestoreNotice
     internal static async Task<string?> MuteSaveRefusalAsync(Func<Task<bool>> write, string? archiveDirectory = null) =>
         RefusalText("config_mute_rules", archiveDirectory ?? App.ArchiveDirectory) ?? (await write() ? null : SaveFailedText);
 
+    /// <summary><see cref="MuteSaveRefusalAsync"/> for an edit: a rule that changed since <paramref name="opened"/> is refused too (#14260).</summary>
+    internal static async Task<string?> MuteEditRefusalAsync(MuteRuleService service, MuteRule edited, MuteRule opened)
+    {
+        var result = MuteRuleEditResult.NotSaved;
+        var refusal = await MuteSaveRefusalAsync(async () =>
+            (result = await service.UpdateRuleAsync(edited, opened)) == MuteRuleEditResult.Saved);
+        return result == MuteRuleEditResult.Changed ? MuteRuleChangedText : refusal;
+    }
+
     /// <summary><see cref="MuteSaveRefusalAsync"/> for a new rule: one that repeats a rule in force is refused too (#12952).</summary>
     internal static async Task<string?> MuteAddRefusalAsync(MuteRuleService service, MuteRule rule) =>
         MuteRuleDuplicates.Find(service.GetRules(), rule, DateTime.UtcNow) is null
             ? await MuteSaveRefusalAsync(() => service.AddRuleAsync(rule))
             : MuteRuleDuplicates.Notice;
 
+    internal const string MuteRuleChangedText = "This mute rule changed while it was open. Close this window and open it again.";
+
     internal const string SaveFailedText = "The mute rule change couldn't be saved, so it wasn't applied. The log has the reason.";
+
+    internal const string MuteMoveFailedText =
+        "The server was saved, but not all of its mute rules could follow it to its new id, so those rules don't mute its alerts. " +
+        "Delete them and create them again for this server. The log has the reason.";
 
     /// <summary>Tells the user a mute-rule write the store refused was not applied (the service returned false).</summary>
     internal static void SaveFailed(Window? owner = null) => Show(owner, SaveFailedText, "Mute rule not saved");
