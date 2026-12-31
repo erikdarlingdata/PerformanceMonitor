@@ -63,7 +63,7 @@ public sealed class AdminConfirmedWritesBehaviourTests
             case "override":
                 Assert.True(body.GetProperty("clear").GetBoolean());
                 Assert.Equal("cpu_percent", body.GetProperty("key").GetString());
-                Assert.Equal("alpha", body.GetProperty("server_name").GetString());
+                Assert.Equal(1, body.GetProperty("server_id").GetInt32());
                 break;
             case "switchOff":
                 Assert.False(body.GetProperty("enabled").GetBoolean());

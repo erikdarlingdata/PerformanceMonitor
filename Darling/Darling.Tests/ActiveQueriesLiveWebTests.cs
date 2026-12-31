@@ -90,7 +90,7 @@ public sealed class ActiveQueriesLiveWebTests
         });
         DarlingWebEndpoints.MapActiveQueriesLive(
             app, store, NullLogger.Instance,
-            (name, _) => Task.FromResult(name == "known" ? (ServerId, (string?)null) : (0, "No server matches.")), managedStore: true,
+            (_, name, _) => Task.FromResult(name == "known" ? (ServerId, (string?)null) : (0, "No server matches.")), managedStore: true,
             readAdmission: admission);
         await app.StartAsync(TestContext.Current.CancellationToken);
         return app;
