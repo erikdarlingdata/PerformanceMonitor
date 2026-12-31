@@ -102,7 +102,7 @@ public sealed class CpuUtilizationCollectorDefinitionTests
 
     /// <summary>The TOP numbers of a ring buffer query: the rows it returns, then the records it converts.</summary>
     private static int[] Tops(CollectorQuery query) =>
-        Regex.Matches(query.Text, @"TOP \((\d+)\)").Select(m => int.Parse(m.Groups[1].Value)).ToArray();
+        Regex.Matches(query.Text, @"TOP \((\d+)\)\r?\n").Select(m => int.Parse(m.Groups[1].Value)).ToArray();
 
     /// <summary>#14261: only a UTC watermark that the small read may not reach gets the whole ring.</summary>
     [Theory]
