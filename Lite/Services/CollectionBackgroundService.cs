@@ -1108,7 +1108,11 @@ public class CollectionBackgroundService : BackgroundService
                 return pass;
             }
 
-            return pass;
+            await delay(ObjectUsageDaySumsPause, stoppingToken);
+            if (!canRun())
+            {
+                return pass;
+            }
         }
     }
 
