@@ -70,10 +70,10 @@ public sealed class QueryStoreHintsStaleStatisticsLiveTests
             });
 
             await using var after = await dataSource.OpenConnectionAsync(ct);
-            await using var settings = new NpgsqlCommand("SELECT current_setting('enable_nestloop'), current_setting('transaction_read_only')", after);
+            await using var settings = new NpgsqlCommand("SELECT current_setting('enable_nestloop') || ' ' || current_setting('enable_mergejoin'), current_setting('transaction_read_only')", after);
             await using var reader = await settings.ExecuteReaderAsync(ct);
             Assert.True(await reader.ReadAsync(ct));
-            Assert.Equal(("on", "off"), (reader.GetString(0), reader.GetString(1)));
+            Assert.Equal(("on on", "off"), (reader.GetString(0), reader.GetString(1)));
             succeeded = true;
         }
         finally

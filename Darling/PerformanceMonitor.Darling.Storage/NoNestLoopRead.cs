@@ -14,11 +14,9 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// A short read-only transaction with nested loops and merge joins off, for readers that read a window of a plain table that grows by appends and join it
-/// in memory on equalities (#8570 the forced plan list, #8909 the Query Store hints list). Autoanalyze waits for 10 percent of the table to change, so the
-/// newest hours often lie past the end of the <c>collection_time</c> histogram and the planner estimates a few rows for many. It then picks nested loops that
-/// rerun an index scan per row, or a merge join on a part of the key that tests the rest on every pair (#14246). A hash join uses every equality of the join,
-/// so it is right at every size. Both settings are a cost only: a join that cannot hash still runs.
+/// A short read-only transaction with hash joins only, for reads that join a window of an append-only table in memory on equalities. Rows past the statistics are
+/// estimated at a few, which picks nested loops with an index scan per row (#8570, #8909) or a merge join on a part of the key that tests the rest on every
+/// pair (#14246). A hash join uses every equality, so it is right at every size. Both settings are a cost only: a join that cannot hash still runs.
 /// </summary>
 internal static class NoNestLoopRead
 {
