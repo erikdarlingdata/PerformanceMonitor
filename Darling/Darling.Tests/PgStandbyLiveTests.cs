@@ -353,65 +353,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.NotEmpty(ran);
     }
 
-    /// <summary>The recovery functions answer only on a standby, so their values are put in the statement and the server runs the rest of it.</summary>
-    [Theory]
-    [InlineData("0/2000000", "0/3000000", null)]
-    [InlineData("0/3000000", "0/2000000", 16777216L)]
-    [InlineData("0/3000000", "0/3000000", 0L)]
-    public async Task TheCollectorQuery_ReadsUnknownBytes_WhenReplayIsPastTheReceivedPosition(string received, string replayed, long? expected)
-    {
-        var ct = TestContext.Current.CancellationToken;
-        await using var connection = new NpgsqlConnection(RequireStore());
-        await connection.OpenAsync(ct);
-
-        var sql = PgStandbyStatsCollector.BuildQueryText(connection.PostgreSqlVersion.Major)
-            .Replace("pg_catalog.pg_last_wal_receive_lsn()", $"'{received}'::pg_catalog.pg_lsn", StringComparison.Ordinal)
-            .Replace("pg_catalog.pg_last_wal_replay_lsn()", $"'{replayed}'::pg_catalog.pg_lsn", StringComparison.Ordinal)
-            .Replace("pg_catalog.pg_get_wal_replay_pause_state()", "'not paused'", StringComparison.Ordinal)
-            .Replace("pg_catalog.pg_is_wal_replay_paused()", "false", StringComparison.Ordinal)
-            .Replace("pg_catalog.pg_is_in_recovery()", "true", StringComparison.Ordinal);
-        await using var command = new NpgsqlCommand(sql, connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        var row = Assert.Single(await PgStandbyStatsCollector.Instance.ReadAsync(reader, null!, ct));
-
-        Assert.Equal(replayed, row.ReplayLsn);
-        Assert.Equal(expected, row.ReplayLagBytes);
-    }
-
-    [Fact]
-    public async Task AStoredNegativeLag_ReadsUnknown_AsLatestWorstAndRecent()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(RequireStore(), ct);
-        await using var store = new NpgsqlConnection(scratch.ConnectionString);
-        await store.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(store, ct);
-        await DarlingMcpTestData.RegisterServerAsync(store, 912099, "standby-srv", ct);
-
-        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
-        for (var minutesAgo = 3; minutesAgo >= 1; minutesAgo--)
-        {
-            await StoreAsync(store, 912099, "standby-srv", Sampled(null, "paused", -4096 * minutesAgo, 900, 0), now.AddMinutes(-minutesAgo), ct);
-        }
-
-        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var row = await DarlingPgStandbyStatsReader.GetPgStandbyStatsAsync(dataSource, 912099, now.AddHours(-1), now, ct);
-        Assert.NotNull(row);
-        Assert.Null(row.ReplayLagBytes);
-        Assert.Null(row.WorstReplayLagBytes);
-        Assert.Equal(3, row.Recent.Count);
-        Assert.All(row.Recent, s => Assert.Null(s.ReplayLagBytes));
-        /* The pause is still a stall: the unknown bytes hide nothing else. */
-        Assert.True(StandbyStalledFinding.Decide(row.Recent)?.ReplayPaused);
-
-        /* A real lag earlier in the window is the worst value, and the newest one stays unknown. */
-        await StoreAsync(store, 912099, "standby-srv", Sampled("streaming", "not paused", 8192, 1, 0), now.AddMinutes(-10), ct);
-        using var doc = await ReadToolAsync(scratch.ConnectionString, "standby-srv", ct);
-        var standby = doc.RootElement.GetProperty("standby");
-        Assert.Equal(JsonValueKind.Null, standby.GetProperty("replay_lag_bytes").ValueKind);
-        Assert.Equal(8192, standby.GetProperty("worst_replay_lag_bytes").GetInt64());
-    }
-
     [Fact]
     public async Task ADelayedStandby_IsNotStalled_UntilPastTheThresholdPlusItsDelay_AndOneStalledSampleDoesNotFire()
     {

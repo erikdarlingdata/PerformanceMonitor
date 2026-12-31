@@ -102,7 +102,6 @@ public sealed class PgStandbyStatsCollector : PostgresCollectorDefinitionBase<Pg
         var flushed = major >= 13 ? "w.flushed_lsn::text" : "w.received_lsn::text";
         var sender = major >= 11 ? "w.sender_host::text" : "NULL::text";
 
-        /* A standby that restores from the archive replays past the last position it received, so the difference is negative and the lag is unknown. */
         return @"
 SELECT
     w.status::text                                                                          AS receiver_status,
@@ -115,11 +114,11 @@ SELECT
     (w.latest_end_time AT TIME ZONE 'UTC')                                                  AS latest_end_time,
     (pg_catalog.pg_last_xact_replay_timestamp() AT TIME ZONE 'UTC')                         AS last_replay_time,
     " + pause + @"                                                                         AS replay_pause_state,
-    CASE WHEN base.lag_bytes >= 0 THEN base.lag_bytes END                                  AS replay_lag_bytes,
+    pg_catalog.pg_wal_lsn_diff(pg_catalog.pg_last_wal_receive_lsn(), pg_catalog.pg_last_wal_replay_lsn())::bigint AS replay_lag_bytes,
     EXTRACT(EPOCH FROM (pg_catalog.now() - pg_catalog.pg_last_xact_replay_timestamp()))::float8 AS replay_lag_seconds,
     c.confl_tablespace, c.confl_lock, c.confl_snapshot, c.confl_bufferpin, c.confl_deadlock, c.confl_logicalslot,
     (SELECT s.setting::float8 / 1000.0 FROM pg_catalog.pg_settings AS s WHERE s.name = 'recovery_min_apply_delay') AS apply_delay_seconds
-FROM (SELECT pg_catalog.pg_wal_lsn_diff(pg_catalog.pg_last_wal_receive_lsn(), pg_catalog.pg_last_wal_replay_lsn())::bigint AS lag_bytes) AS base
+FROM (SELECT 1) AS base
 LEFT JOIN pg_catalog.pg_stat_wal_receiver AS w
   ON true
 CROSS JOIN

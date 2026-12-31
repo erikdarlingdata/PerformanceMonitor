@@ -65,10 +65,9 @@ public static class DarlingPgStandbyStatsReader
     /// same consecutive-sample count the alert persistence gate uses, so one sample that catches a few bytes of in-flight WAL on an idle primary does not fire it.</summary>
     public const int RecentSamples = PerformanceMonitor.Analysis.PostgresOutagePredictorThresholds.StandbyPersistSamples;
 
-    /* $1 server_id, $2 window start, $3 window end, the same bounds as below. The newest samples, newest first. A stored negative lag is
-       a standby that replayed past what it received, and reads as unknown here and below. */
+    /* $1 server_id, $2 window start, $3 window end, the same bounds as below. The newest samples, newest first. */
     public const string PgStandbyRecentSql = """
-        SELECT receiver_status, replay_pause_state, CASE WHEN replay_lag_bytes >= 0 THEN replay_lag_bytes END, replay_lag_seconds, apply_delay_seconds
+        SELECT receiver_status, replay_pause_state, replay_lag_bytes, replay_lag_seconds, apply_delay_seconds
         FROM pg_standby_stats
         WHERE server_id = $1
         AND   collection_time > $2
@@ -109,7 +108,7 @@ public static class DarlingPgStandbyStatsReader
         ),
         agg AS (
             SELECT count(*)                                                            AS samples,
-                   max(replay_lag_bytes) FILTER (WHERE replay_lag_bytes >= 0)          AS worst_bytes,
+                   max(replay_lag_bytes)                                               AS worst_bytes,
                    max(replay_lag_seconds)                                             AS worst_seconds,
                    count(*) FILTER (WHERE receiver_status IS DISTINCT FROM 'streaming') AS not_streaming,
                    count(*) FILTER (WHERE replay_pause_state IN ('paused', 'pause requested')) AS paused
@@ -123,7 +122,7 @@ public static class DarlingPgStandbyStatsReader
         )
         SELECT l.collection_time, l.receiver_status, l.sender_host, l.slot_name, l.written_lsn, l.flushed_lsn, l.replay_lsn,
                l.last_msg_receipt_time, l.latest_end_time, l.last_replay_time, l.replay_pause_state,
-               CASE WHEN l.replay_lag_bytes >= 0 THEN l.replay_lag_bytes END, l.replay_lag_seconds, a.worst_bytes, a.worst_seconds,
+               l.replay_lag_bytes, l.replay_lag_seconds, a.worst_bytes, a.worst_seconds,
                a.samples, a.not_streaming, a.paused,
                c.c_tablespace, c.c_lock, c.c_snapshot, c.c_bufferpin, c.c_deadlock, c.c_logicalslot,
                l.apply_delay_seconds
