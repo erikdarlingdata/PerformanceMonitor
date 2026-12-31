@@ -40,6 +40,13 @@ export function createAccessibilityScan() {
       }
       ms += Date.now() - started;
     },
-    result: () => ({ width: WIDTH, tags: TAGS, seconds: Number((ms / 1000).toFixed(1)), pages }),
+    /* A page the layout pass never handed over (it did not settle, or the pass stopped) is a row with the reason. */
+    result(names, layoutFailures) {
+      const missing = names.filter((name) => !pages.some((p) => p.page === name)).map((name) => {
+        const failure = layoutFailures.find((f) => f.page === name && f.width === WIDTH && f.check === "did-not-settle");
+        return { page: name, rules: [], error: failure ? `did not settle: ${failure.detail}` : "the layout pass did not reach it" };
+      });
+      return { width: WIDTH, tags: TAGS, seconds: Number((ms / 1000).toFixed(1)), pages: [...pages, ...missing] };
+    },
   };
 }

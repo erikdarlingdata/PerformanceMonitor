@@ -255,6 +255,7 @@ writeFileSync(join(outDir, "report.json"), JSON.stringify({ pages: results, scre
 let layout = { failures: [], rows: [], seconds: 0 };
 /* The accessibility scan (#14303) runs on the layout pass's pages at 1280 px. It is a report and never changes the exit code. */
 const accessibility = createAccessibilityScan();
+const accessibilityResult = () => accessibility.result(config.pages.map((p) => p.name).filter((n) => !only.length || only.includes(n)), layout.failures);
 if ((process.env.UI_SMOKE_LAYOUT || "on").toLowerCase() !== "off") {
   try {
     layout = await runLayout({ config, baseUrl, outDir, only, settle, browser, sessionCookie: process.env.UI_SMOKE_SESSION_COOKIE, onPage: accessibility.onPage });
@@ -264,9 +265,9 @@ if ((process.env.UI_SMOKE_LAYOUT || "on").toLowerCase() !== "off") {
   for (const f of layout.failures) console.log(`LAYOUT ${f.page} @${f.width} ${f.check} ${f.selector} : ${f.detail}`);
   for (const f of layout.exempted || []) console.log(`LAYOUT-EXEMPT ${f.page} @${f.width} ${f.check}: ${f.detail} (exempt: ${f.reason})`);
   console.log(`layout: ${layout.rows.length} page/width loads in ${layout.seconds}s, ${layout.failures.length} failures`);
-  const a11y = accessibility.result();
+  const a11y = accessibilityResult();
   for (const p of a11y.pages.filter((x) => x.error)) console.log(`ACCESSIBILITY ${p.page} was not scanned: ${p.error}`);
-  console.log(`accessibility: ${a11y.pages.length} pages in ${a11y.seconds}s, ${new Set(a11y.pages.flatMap((p) => p.rules.map((r) => r.rule))).size} rules with findings (report only)`);
+  console.log(`accessibility: ${a11y.pages.filter((x) => !x.error).length} of ${a11y.pages.length} pages scanned in ${a11y.seconds}s, ${new Set(a11y.pages.flatMap((p) => p.rules.map((r) => r.rule))).size} rules with findings (report only)`);
 }
 /* Trend plot alignment (#7543): the two Blocking trend plots sit side by side and must start at the same y, as they are, when the
    source label beside the window label wraps, and when the other heading wraps. The layout pass above has no such check, and a stand-in
@@ -370,7 +371,7 @@ if ((process.env.UI_SMOKE_SHOTS || "compare").toLowerCase() === "compare" && (sh
   console.log(`screenshots: ${shots.length - differ} matched, ${differ} differ (advisory), ${shotProblems.length} problems`);
 }
 
-writeFileSync(join(outDir, "report.json"), JSON.stringify({ pages: results, screenshotProblems: shotProblems, screenshots: shots, layout, accessibility: accessibility.result(), memory }, null, 2));
+writeFileSync(join(outDir, "report.json"), JSON.stringify({ pages: results, screenshotProblems: shotProblems, screenshots: shots, layout, accessibility: accessibilityResult(), memory }, null, 2));
 const failed = results.filter((r) => r.problems.length);
 console.log(`\nui-smoke: ${results.length - failed.length}/${results.length} pages clean, ${results.filter((r) => r.flaked).length} flaked`);
 if (results.length === 0) {

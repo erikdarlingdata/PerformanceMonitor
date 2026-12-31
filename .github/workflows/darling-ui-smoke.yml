@@ -9,7 +9,7 @@ name: Darling UI smoke
 # the darling-ui-smoke artifact and does not fail the job. Real breakage still does.
 #
 # Triggers: the nightly (workflow_call), a manual dispatch, and a pull request that changes web pages or this check (#14303).
-# On a pull request it is there for the pictures and the report: a smoke check that fails is a warning and a line in the
+# On a pull request it is there for the pictures and the report: a check that fails is a warning and a line in the
 # summary, and the job stays green, because merges stop at every red check. The nightly and a manual run still fail.
 #
 # Not a required check; the job name is left free of the names the required checks use.
@@ -136,8 +136,8 @@ jobs:
           if ($env:UPDATE_BASELINES -eq 'true') { $update.UpdateBaselines = $true }
           ./tools/ui-smoke/run-ui-smoke.ps1 -PgBin "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime\pgsql\bin" -PgPort 5541 -WorkDir "$env:RUNNER_TEMP\ui-smoke" -NoBuild -Channel chrome @update
 
-      # #14303: the layout pass's full-page pictures for the reviewer of a pull request. These two steps come before every
-      # other step that writes to the summary, so the link is its first line.
+      # #14303: the layout pass's full-page pictures for the reviewer of a pull request. The summary step below comes before
+      # every other step that writes to the summary, so the link is its first line.
       - name: Upload web page pictures
         id: pictures
         if: always() && github.event_name == 'pull_request'
@@ -150,30 +150,39 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-      - name: Pictures and smoke result summary
-        if: always() && github.event_name == 'pull_request'
-        shell: pwsh
-        env:
-          PICTURES_URL: ${{ steps.pictures.outputs.artifact-url }}
-          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
-        run: |
-          $lines = @(if ($env:PICTURES_URL) { "[Pictures of every web page at 1280 and 600 px]($env:PICTURES_URL)" } else { 'No web page pictures: the run stopped before the layout pass.' })
-          if ($env:SMOKE_OUTCOME -eq 'failure') {
-            $lines += '', '**The web UI smoke check failed.** The job stays green on a pull request. The step log names each problem.'
-            Write-Output '::warning::The web UI smoke check failed. The step log names each problem.'
-          }
-          ($lines + '') -join "`n" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
-
       # #12019: the Queries tab's layout checks (tools/ui-smoke/layout-stability.mjs): the grid's offset and the lower panels' heights are the same before
       # and after their answers arrive. It serves the checkout's wwwroot with a fixed stub API, so it needs no service or store, only the npm packages the step
       # above installed.
       - name: Queries tab layout stability
+        id: stability
         if: steps.smoke.outcome == 'success'
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         shell: pwsh
         working-directory: tools/ui-smoke
         env:
           UI_SMOKE_CHANNEL: chrome
         run: node layout-stability.mjs
+
+      - name: Pictures and check result summary
+        if: always() && github.event_name == 'pull_request'
+        shell: pwsh
+        env:
+          PICTURES_URL: ${{ steps.pictures.outputs.artifact-url }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          STABILITY_OUTCOME: ${{ steps.stability.outcome }}
+        run: |
+          $wanted = 2 * @((Get-Content tools/ui-smoke/pages.json -Raw | ConvertFrom-Json).pages).Count
+          $taken = @(Get-ChildItem "$env:RUNNER_TEMP\ui-smoke\out\layout\*" -Include '*@1280.png', '*@600.png' -ErrorAction Ignore).Count
+          $lines = @(if ($env:PICTURES_URL) { "[Pictures of the web pages at 1280 and 600 px]($env:PICTURES_URL): $taken of $wanted" } else { "No web page pictures (0 of $wanted uploaded)." })
+          $failed = @(
+            if ($env:SMOKE_OUTCOME -eq 'failure') { 'web UI smoke check' }
+            if ($env:STABILITY_OUTCOME -eq 'failure') { 'Queries tab layout stability check' }
+          )
+          foreach ($name in $failed) {
+            $lines += '', "**The $name failed.** The job stays green on a pull request. The step log names each problem."
+            Write-Output "::warning::The $name failed. The step log names each problem."
+          }
+          ($lines + '') -join "`n" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
 
       # #7479: the layout pass (tools/ui-smoke/layout.mjs) fails the job; this lists each failure (page, width, check, selector, numbers) in
       # the job summary. The full-page PNG of every page at 600, 1280 and 2560 px is in the darling-ui-smoke artifact, ui-smoke/out/layout.
@@ -204,18 +213,21 @@ jobs:
           $scan = (Get-Content $report -Raw | ConvertFrom-Json).accessibility
           if (-not $scan) { return }
           $order = @{ critical = 0; serious = 1; moderate = 2; minor = 3 }
-          $rules = @($scan.pages | ForEach-Object { $_.rules } | Group-Object rule | ForEach-Object {
+          $found = foreach ($p in $scan.pages) { foreach ($r in $p.rules) { $r | Add-Member page $p.page -PassThru } }
+          $rules = @($found | Group-Object rule | ForEach-Object {
             [pscustomobject]@{
-              Rule = $_.Name; Impact = $_.Group[0].impact; Pages = $_.Count
+              Rule = $_.Name; Impact = $_.Group[0].impact
+              Pages = (@($_.Group.page | Select-Object -First 5) -join ', ') + $(if ($_.Count -gt 5) { " and $($_.Count - 5) more" })
               Elements = ($_.Group | Measure-Object elements -Sum).Sum
               Example = "$(@($_.Group[0].selectors)[0])" -replace '\|', '\|' -replace '`', "'"
             }
           } | Sort-Object { $order[$_.Impact] ?? 4 }, @{ Expression = 'Elements'; Descending = $true })
           $elements = [int]($rules | Measure-Object Elements -Sum).Sum
-          $lines = @("### Accessibility: $($rules.Count) rules with findings, $elements elements on $(@($scan.pages).Count) pages (report only)", '')
+          $scanned = @($scan.pages | Where-Object { -not $_.error }).Count
+          $lines = @("### Accessibility: $($rules.Count) rules with findings, $elements elements, $scanned of $(@($scan.pages).Count) pages scanned (report only)", '')
           if ($rules.Count -gt 0) {
             $lines += '| Rule | Impact | Elements | Pages | Example |'
-            $lines += '| --- | --- | ---: | ---: | --- |'
+            $lines += '| --- | --- | ---: | --- | --- |'
             foreach ($r in $rules | Select-Object -First 40) { $lines += "| $($r.Rule) | $($r.Impact) | $($r.Elements) | $($r.Pages) | ``$($r.Example)`` |" }
             $lines += ''
           }
