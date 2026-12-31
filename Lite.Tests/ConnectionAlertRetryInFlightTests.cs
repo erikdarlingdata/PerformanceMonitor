@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
@@ -25,10 +24,8 @@ namespace Lite.Tests;
 /// send then got through, both did. <see cref="ConnectionAlertSendsInFlight"/> holds the retry back for a server
 /// while its send is running.
 /// <para>
-/// The loop that sends lives in <c>MainWindow</c> and cannot be built in a test, so the rig below runs the same
-/// steps with the real <see cref="ConnectionAlertPolicy"/>, the real <see cref="FailedSendRetryTracker"/> and the
-/// real guard, with each send left pending on a <see cref="TaskCompletionSource{TResult}"/> until the test
-/// completes it. The source pins at the end hold <c>MainWindow</c> to those steps.
+/// The rig below drives the real <see cref="ConnectionAlertEvaluator"/> the way the window does, with each send left
+/// pending on a <see cref="TaskCompletionSource{TResult}"/> until the test completes it.
 /// </para>
 /// </summary>
 public sealed class ConnectionAlertRetryInFlightTests
@@ -50,16 +47,14 @@ public sealed class ConnectionAlertRetryInFlightTests
             WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
         muted: false, trayChannelPresent: false);
 
-    /// <summary>The connection loop's per-server steps, in the order <c>CheckConnectionsAndNotify</c> takes them.</summary>
+    /// <summary>The window's part of one check: judge the reading, start the send, store the reading.</summary>
     private sealed class Rig
     {
-        private readonly Dictionary<string, bool> _previousStates = new();
-        private readonly Dictionary<string, DateTime> _lastDownAlert = new();
         private readonly List<Task> _notes = new();
 
-        public FailedSendRetryTracker Retries { get; } = new();
+        public Rig() => Alerts = new ConnectionAlertEvaluator(history: null, () => Cooldown, () => Now);
 
-        public ConnectionAlertSendsInFlight Sends { get; } = new();
+        public ConnectionAlertEvaluator Alerts { get; }
 
         public DateTime Now { get; set; } = Start;
 
@@ -68,59 +63,26 @@ public sealed class ConnectionAlertRetryInFlightTests
 
         public int SendCount => Pending.Count;
 
-        public ConnectionAlertDecision Tick(string serverId, bool online, int refireMinutes = 0)
+        public ConnectionAlertDecision Tick(string serverId, bool online)
         {
-            bool? previouslyOnline = _previousStates.TryGetValue(serverId, out var prev) ? prev : null;
-            var decision = ConnectionAlertPolicy.Decide(
-                previouslyOnline,
-                online,
-                alertWhenAlreadyDownAtFirstSight: false,
-                refireMinutes > 0 ? TimeSpan.FromMinutes(refireMinutes) : null,
-                _lastDownAlert.TryGetValue(serverId, out var lastDown) ? lastDown : null,
-                Now,
-                Sends.RetryDueUtc(serverId, Retries, Now));
-
-            if (decision == ConnectionAlertDecision.Restored)
-            {
-                Retries.Clear(serverId);
-            }
-
-            if (decision is ConnectionAlertDecision.Lost
-                or ConnectionAlertDecision.AlreadyDownAtFirstSight
-                or ConnectionAlertDecision.StillDown)
+            var check = Alerts.Judge(
+                serverId, historyServerId: 7, online, "down", new ConnectionAlertSettings(true, false, 0));
+            if (check.Notice is { IsRestored: false })
             {
                 var send = new TaskCompletionSource<AlertDelivery?>(TaskCreationOptions.RunContinuationsAsynchronously);
                 Pending.Add(send);
-                _lastDownAlert[serverId] = Now;
-                Sends.Begin(serverId);
-                _notes.Add(NoteSentAsync(serverId, send.Task));
-            }
-            else if (decision == ConnectionAlertDecision.Restored)
-            {
-                _lastDownAlert.Remove(serverId);
+                _notes.Add(Alerts.NoteUnreachableSentAsync(serverId, send.Task));
             }
 
-            _previousStates[serverId] = online;
-            return decision;
+            Alerts.Store(serverId, online);
+            return check.Decision;
         }
 
-        /// <summary>What <c>NoteConnectionAlertSentAsync</c> does with a send's answer.</summary>
-        private async Task NoteSentAsync(string serverId, Task<AlertDelivery?> send)
+        /// <summary>Fails one pending send with an exception and waits for the note of it.</summary>
+        public async Task ThrowAsync(int sendIndex)
         {
-            try
-            {
-                var delivery = await send;
-                if (!_previousStates.TryGetValue(serverId, out var onlineNow) || onlineNow)
-                {
-                    return;
-                }
-
-                Retries.Record(serverId, delivery, Now, Cooldown);
-            }
-            finally
-            {
-                Sends.End(serverId);
-            }
+            Pending[sendIndex].SetException(new InvalidOperationException("send broke"));
+            await _notes[sendIndex];
         }
 
         /// <summary>Answers one pending send and waits for the loop's note of that answer, and only that one.</summary>
@@ -142,7 +104,7 @@ public sealed class ConnectionAlertRetryInFlightTests
         rig.At(TimeSpan.FromSeconds(30));
         Assert.Equal(ConnectionAlertDecision.Lost, rig.Tick(ServerId, online: false));
         await rig.CompleteAsync(0, Failed());
-        Assert.Equal(Start.AddSeconds(90), rig.Retries.StampedDueUtc(ServerId));
+        Assert.Equal(Start.AddSeconds(90), rig.Alerts.RetryStampUtc(ServerId));
         return rig;
     }
 
@@ -185,7 +147,7 @@ public sealed class ConnectionAlertRetryInFlightTests
            from now. Clearing the tracker when the retry was sent would have started the streak over at a minute. */
         rig.At(TimeSpan.FromSeconds(160));
         await rig.CompleteAsync(1, Failed());
-        Assert.Equal(Start.AddSeconds(160).AddMinutes(2), rig.Retries.StampedDueUtc(ServerId));
+        Assert.Equal(Start.AddSeconds(160).AddMinutes(2), rig.Alerts.RetryStampUtc(ServerId));
 
         rig.At(TimeSpan.FromSeconds(220));
         Assert.Equal(ConnectionAlertDecision.None, rig.Tick(ServerId, online: false));
@@ -209,7 +171,7 @@ public sealed class ConnectionAlertRetryInFlightTests
         Assert.Equal(ConnectionAlertDecision.None, rig.Tick(ServerId, online: false));
 
         await rig.CompleteAsync(1, Delivered());
-        Assert.Null(rig.Retries.StampedDueUtc(ServerId));
+        Assert.Null(rig.Alerts.RetryStampUtc(ServerId));
 
         rig.At(TimeSpan.FromHours(3));
         Assert.Equal(ConnectionAlertDecision.None, rig.Tick(ServerId, online: false));
@@ -229,7 +191,7 @@ public sealed class ConnectionAlertRetryInFlightTests
 
         /* The retry send finally reports that no channel got it. The outage it would retry is over. */
         await rig.CompleteAsync(1, Failed());
-        Assert.Null(rig.Retries.StampedDueUtc(ServerId));
+        Assert.Null(rig.Alerts.RetryStampUtc(ServerId));
 
         rig.At(TimeSpan.FromSeconds(150));
         Assert.Equal(ConnectionAlertDecision.Lost, rig.Tick(ServerId, online: false));
@@ -327,72 +289,31 @@ public sealed class ConnectionAlertRetryInFlightTests
         Assert.Null(sends.RetryDueUtc(ServerId, retries, steppedBack));
     }
 
-    /* ---------------- MainWindow is held to the same steps ---------------- */
-
-    private static string Squash(string source) => Regex.Replace(source, @"\s+", " ");
-
-    private static string WindowSource() => ParitySource.ReadFile("Lite/MainWindow.xaml.cs");
-
-    private static string AlertEngineSource() => ParitySource.ReadFile("Lite/MainWindow.AlertEngine.cs");
-
-    /// <summary>The text of one member, whitespace squashed: from its signature to the first line that closes a
-    /// member (four spaces, then a brace), found before the squash.</summary>
-    private static string Member(string rawSource, string signature)
+    [Fact]
+    public async Task ASendThatThrows_ReleasesTheHold_SoALaterFailureIsStillRetried()
     {
-        var start = rawSource.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"the source has no member starting {signature}");
-        var end = rawSource.IndexOf("\n    }", start, StringComparison.Ordinal);
-        Assert.True(end > start, $"the member starting {signature} has no closing brace");
-        return Squash(rawSource[start..end]);
+        var rig = await RigWithAFirstSendThatFailedAsync();
+        rig.At(TimeSpan.FromSeconds(90));
+        Assert.Equal(ConnectionAlertDecision.StillDown, rig.Tick(ServerId, online: false));
+
+        await rig.ThrowAsync(1);
+
+        rig.At(TimeSpan.FromSeconds(120));
+        Assert.Equal(ConnectionAlertDecision.StillDown, rig.Tick(ServerId, online: false));
     }
 
     [Fact]
-    public void TheTick_AsksTheGuardForTheRetryTime_NotTheTrackerDirectly()
+    public async Task ARemovedServer_DropsItsRetry_AndTheAnswerOfASendStillRunning()
     {
-        var tick = Member(WindowSource(), "private void CheckConnectionsAndNotify()");
+        var rig = await RigWithAFirstSendThatFailedAsync();
+        rig.At(TimeSpan.FromSeconds(90));
+        Assert.Equal(ConnectionAlertDecision.StillDown, rig.Tick(ServerId, online: false));
 
-        Assert.Contains(
-            "_connectionAlertSends.RetryDueUtc(server.Id, _connectionAlertRetries, nowUtc));", tick, StringComparison.Ordinal);
-        Assert.DoesNotContain("_connectionAlertRetries.DueUtc(", tick, StringComparison.Ordinal);
-        Assert.DoesNotContain("_connectionAlertRetries.StampedDueUtc(", tick, StringComparison.Ordinal);
-    }
+        rig.Alerts.Forget(ServerId);
+        Assert.Null(rig.Alerts.RetryStampUtc(ServerId));
+        await rig.CompleteAsync(1, Failed());
 
-    [Fact]
-    public void TheServer_IsMarkedRunning_RightBeforeTheSendIsHandedToTheNote()
-    {
-        var tick = Member(WindowSource(), "private void CheckConnectionsAndNotify()");
-
-        Assert.Contains(
-            "_connectionAlertSends.Begin(server.Id); _ = NoteConnectionAlertSentAsync(server.Id, send);",
-            tick, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheMark_IsReleasedInAFinally_OfTheNote()
-    {
-        var note = Member(
-            AlertEngineSource(),
-            "private async Task NoteConnectionAlertSentAsync(string serverId, Task<PerformanceMonitor.Notifications.AlertDelivery?> send)");
-
-        var caught = note.IndexOf("catch (Exception ex)", StringComparison.Ordinal);
-        var finallyBlock = note.IndexOf("finally { _connectionAlertSends.End(serverId); }", StringComparison.Ordinal);
-        Assert.True(caught >= 0, "the note has lost its catch");
-        Assert.True(finallyBlock > caught, "the guard's End must sit in a finally after the catch, so no exit skips it");
-    }
-
-    [Fact]
-    public void ARemovedServer_DropsItsPendingRetry_ItsConnectionMarks_AndItsCollectorErrorAndXeSessionMarks()
-    {
-        var forget = Member(WindowSource(), "private async Task<bool> RemoveServerAsync(ServerConnection server)");
-
-        Assert.Contains("_connectionAlertRetries.Clear(server.Id);", forget, StringComparison.Ordinal);
-        Assert.Contains("_previousConnectionStates.Remove(server.Id);", forget, StringComparison.Ordinal);
-        Assert.Contains("_lastConnectionDownAlertUtc.Remove(server.Id);", forget, StringComparison.Ordinal);
-
-        /* #4795: the two marks the tick keeps beside the connection state, keyed the same way. Left behind they
-           are never read again for a server that is gone and are inherited by a re-add, whose first tick would
-           then compare its first collector-error and XE-session readings against the removed server's. */
-        Assert.Contains("_previousCollectorErrorStates.Remove(server.Id);", forget, StringComparison.Ordinal);
-        Assert.Contains("_previousXeSessionFailureStates.Remove(server.Id);", forget, StringComparison.Ordinal);
+        Assert.Null(rig.Alerts.RetryStampUtc(ServerId));
+        Assert.Equal(ConnectionAlertDecision.None, rig.Tick(ServerId, online: false));
     }
 }
