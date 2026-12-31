@@ -100,6 +100,7 @@ public sealed class TimeSlicerBehaviourTests
     public void PickingARow_OverlaysThatRowsTrend()
     {
         var overlay = Page().GetProperty("overlay");
+        Assert.Equal("true", overlay.GetProperty("pressed").GetString());
         var ask = overlay.GetProperty("ask");
         Assert.Equal("0x1", ask.GetProperty("hash").GetString());
         Assert.Equal(("24", null), Ask(ask));

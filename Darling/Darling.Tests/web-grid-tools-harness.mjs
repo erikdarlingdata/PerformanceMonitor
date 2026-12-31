@@ -12,6 +12,8 @@ class FakeNode {
   get parentNode() { return this.parent; }
   closest(tag) { for (let n = this; n; n = n.parent) if (n.tag === tag) return n; return null; }
   click() { this.fire("click", { target: this }); }
+  get tagName() { return this.tag.toUpperCase(); }
+  insertBefore(c, before) { this.appendChild(c); if (before) { this.children.pop(); this.children.splice(this.children.indexOf(before), 0, c); } return c; }
   get firstChild() { return this.children[0] || null; }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
   set textContent(v) { this._text = String(v); this.children = []; }
@@ -116,6 +118,29 @@ const scenarios = {
     const s = build({ rowClass: "flag", tools: false });
     out.stringClass = tbodyOf(s).children.map((tr) => tr.className);
     out.noTools = s.tag; // the bare table-wrap, no strip
+  },
+  async pickableRows() {
+    /* Row 1 names itself in a plain cell, in row 2 every cell holds a control, so its button stands alone. */
+    const { el, makeRowPickable } = await import(pathToFileURL(root + "/util.js").href);
+    const texts = [];
+    setNav({ clipboard: { writeText: async (t) => { texts.push(t); } } });
+    const prows = [{ id: 2, name: "beta", plain: true }, { id: 1, name: "alpha", plain: false }];
+    const word = (key) => (r) => (r.plain ? el("span", { text: String(r[key]) }) : el("button", { type: "button", text: String(r[key]) }));
+    const pcols = [{ key: "id", label: "Id", render: word("id") }, { key: "name", label: "Name", pin: true, render: word("name") }];
+    const run = async (onRow) => {
+      const w = VIZ.table({ rows: prows }, { rowsKey: "rows", columns: pcols, title: "Pick", id: onRow ? "pick" : "plain", onRow });
+      btn(w, "Copy all").click(); await flush();
+      ths(w)[1].fire("click");
+      btn(w, "Copy all").click(); await flush();
+      return w;
+    };
+    await run(undefined);
+    const w = await run((row, tr, columns) => { tr.setAttribute("title", "Show " + row.name); makeRowPickable(tr, () => {}, columns); });
+    out.plain = texts.slice(0, 2);
+    out.pickable = texts.slice(2);
+    const picks = (n) => (/(^| )row-pick( |$)/.test(n.className) ? [n] : n.children.flatMap(picks));
+    out.picks = tbodyOf(w).children.map((tr) => picks(tr).map((b) => ({ cell: tr.children.indexOf(b.closest("td")), text: b.textContent, label: b.getAttribute("aria-label") ?? null })))
+      .sort((a, b) => a[0].cell - b[0].cell);
   },
   async columnOptions() {
     setNav({ clipboard: { writeText: async (t) => { texts.push(t); } } });

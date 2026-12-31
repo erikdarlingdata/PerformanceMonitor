@@ -101,6 +101,21 @@ public sealed class GridToolsBehaviourTests
     }
 
     [Fact]
+    public void APickableRow_HasOneButtonOutsideOtherControls_AndCopiesAndSortsLikeAPlainRow()
+    {
+        var r = Run("pickableRows");
+        string[] Texts(string name) => r.GetProperty(name).EnumerateArray().Select(e => e.GetString()!).ToArray();
+        Assert.Equal(2, Texts("plain").Length);
+        Assert.Equal(Texts("plain"), Texts("pickable"));
+
+        var picks = r.GetProperty("picks").EnumerateArray().Select(e => Assert.Single(e.EnumerateArray())).ToArray();
+        Assert.Equal(0, picks[0].GetProperty("cell").GetInt32());
+        Assert.Contains("alpha", Str(picks[0], "label"), StringComparison.Ordinal);
+        Assert.Equal(1, picks[1].GetProperty("cell").GetInt32());
+        Assert.Equal("beta", Str(picks[1], "text"));
+    }
+
+    [Fact]
     public void TheHelpers_QuoteNeutraliseAndNameFiles()
     {
         var r = Run("helpers");
