@@ -663,6 +663,13 @@ ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_text";
     ORDER BY q.collection_time DESC, q.collection_id DESC
     LIMIT 1";
 
+        var nearText = TextLookup(lastHour);
+        var farText = TextLookup("near.query_text IS NULL" + before);
+        var nearPlan = PlanLookup(lastHour);
+        var farPlan = PlanLookup("np.query_plan_xml IS NULL AND np.query_plan_gz IS NULL" + before);
+
+        /* The last arm of parts holds the restart rows (interval 0). They only move until_at, so a newer text or plan is found:
+           their figures are 0 and their first_at is NULL. */
         return $@"
 WITH parts AS (
     SELECT f.database_name, f.sql_handle, f.query_hash, f.bucket AS first_at, f.bucket + interval '1 hour' AS until_at,
@@ -688,6 +695,14 @@ WITH parts AS (
     WHERE server_id = $1
     AND   collection_time >= {trailing}
     AND   {TimescaleSupport.IntervalHonestSourceFilter}
+
+    UNION ALL
+
+    SELECT database_name, sql_handle, query_hash, NULL::timestamp, collection_time + interval '1 microsecond', 0, 0, 0
+    FROM query_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   sample_interval_seconds = 0
 ),
 top AS (
     SELECT database_name, sql_handle, query_hash,
@@ -703,9 +718,9 @@ top AS (
 named AS (
     SELECT t.*, tx.query_text
     FROM top AS t
-    LEFT JOIN LATERAL ({TextLookup(lastHour)}
+    LEFT JOIN LATERAL ({nearText}
     ) AS near ON TRUE
-    LEFT JOIN LATERAL ({TextLookup("near.query_text IS NULL" + before)}
+    LEFT JOIN LATERAL ({farText}
     ) AS far ON TRUE
     CROSS JOIN LATERAL (SELECT COALESCE(near.query_text, far.query_text) AS query_text) AS tx
     WHERE tx.query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}tx.query_text{PerformanceMonitor.Common.WaitForText.After}
@@ -733,9 +748,9 @@ SELECT
               AND   l.status = 'SUCCESS'
               AND   l.collection_time >= $2), t.first_sample) AS read_from
 FROM named AS t
-LEFT JOIN LATERAL ({PlanLookup(lastHour)}
+LEFT JOIN LATERAL ({nearPlan}
 ) AS np ON TRUE
-LEFT JOIN LATERAL ({PlanLookup("np.query_plan_xml IS NULL AND np.query_plan_gz IS NULL" + before)}
+LEFT JOIN LATERAL ({farPlan}
 ) AS fp ON TRUE
 CROSS JOIN LATERAL (SELECT COALESCE(np.query_plan_xml, fp.query_plan_xml) AS query_plan_xml, COALESCE(np.query_plan_gz, fp.query_plan_gz) AS query_plan_gz) AS pl
 ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_hash";

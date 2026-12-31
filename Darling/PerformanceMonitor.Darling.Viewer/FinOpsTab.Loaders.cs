@@ -952,7 +952,8 @@ public partial class FinOpsTab
 
     private async Task<List<ServerPropertyRow>> ReadServerInventoryAsync(bool includeRemoved, ViewerLoadTimer? timer)
     {
-        using var readFanOut = ViewerReadFanOut.Of(2);
+        /* Five statements at once: the list, and the four the metrics read starts together. */
+        using var readFanOut = ViewerReadFanOut.Of(5);
         var serversRead = ViewerServerTab.Timed(timer, "server inventory read", _dataService.GetServerInventoryAsync(includeRemoved, ViewerReadScope.Current));
 
         /* Overlay each server's collected metrics + health score (mirrors Lite's LoadServerInventoryAsync minus the live query).
