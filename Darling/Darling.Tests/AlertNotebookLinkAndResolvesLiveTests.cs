@@ -211,23 +211,32 @@ VALUES ($1, $2, $3, $4, 1, 1, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL, $
         }
     }
 
-    /// <summary>#14199: a disabled server is found by its id, not taken for the monitored server that has its name.</summary>
-    [Fact]
-    public async Task ASentLink_OfADisabledServer_OpensItsOwnAlert_WhenAMonitoredServerHasTheName()
+    /// <summary>#14199: a disabled server is found by its id, not taken for the monitored server that has its name, or whose display
+    /// name is the text of that id. A server the store knows no more shows no alert.</summary>
+    [Theory]
+    [InlineData("Same Name", true)]
+    [InlineData("-1262701", true)]
+    [InlineData("-1262701", false)]
+    public async Task ASentLink_OfADisabledServer_OpensItsOwnAlert_WhenAMonitoredServerHasTheName(string otherName, bool stored)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var store = await OpenAsync(ct);
         var anchor = HoursAgo(3);
         var own = anchor.AddMinutes(-5);
-        await RegisterAsync(store, Mine, "box-a", "Same Name", false, ct);
-        await RegisterAsync(store, Other, "box-b", "Same Name", true, ct);
-        await FireAsync(store, own, Mine, "Same Name", "High CPU", ct);
-        await FireAsync(store, anchor, Other, "Same Name", "High CPU", ct);
+        if (stored)
+        {
+            await RegisterAsync(store, Mine, "box-a", "Same Name", false, ct);
+            await FireAsync(store, own, Mine, "Same Name", "High CPU", ct);
+        }
+
+        await RegisterAsync(store, Other, "box-b", otherName, true, ct);
+        await FireAsync(store, anchor, Other, otherName, "High CPU", ct);
 
         foreach (var route in LinkRoutes)
         {
             using var sent = await OpenSentLinkAsync(store, route, SentQuery("Same Name", "High CPU", anchor, Mine), ct);
-            Assert.Equal(own, AlertTimeOf(sent.RootElement.GetProperty("alert")));
+            var alert = sent.RootElement.GetProperty("alert");
+            Assert.Equal(stored ? own : null, alert.ValueKind == JsonValueKind.Null ? null : AlertTimeOf(alert));
             Assert.DoesNotContain("box-b", sent.RootElement.GetRawText(), StringComparison.Ordinal);
         }
     }
