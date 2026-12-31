@@ -160,27 +160,35 @@ AND   i.collection_time =
 
     /// <summary>
     /// One (server, day)'s statements: each query's executions summed over the day, its newest execution and its stored text (NULL where none
-    /// is stored). The hashes are not compared: SQL Server gives one living statement several <c>query_hash</c> values over time (#14188).
+    /// is stored for the statement that ran, <see cref="QueryStoreTextStore.OfThisStatement(string, string)"/>). The hashes are not compared: SQL Server gives one living statement several <c>query_hash</c> values over time (#14188).
     /// $1 server_id, $2 day.
     /// </summary>
-    internal const string StatementsSql = @"
+    internal static readonly string StatementsSql = $@"
 SELECT
-    t.database_name,
-    COALESCE(sum(t.execution_count_sum), 0),
-    max(t.last_execution_time_max),
+    d.database_name,
+    d.executions,
+    d.last_execution_time,
     q.query_sql_text
-FROM collect.query_store_top_daily AS t
+FROM
+(
+    SELECT
+        t.database_name,
+        t.query_id,
+        COALESCE(sum(t.execution_count_sum), 0) AS executions,
+        max(t.last_execution_time_max) AS last_execution_time
+    FROM collect.query_store_top_daily AS t
+    WHERE t.server_id = $1
+    AND   t.day = $2
+    AND   t.database_name IS NOT NULL
+    GROUP BY
+        t.database_name,
+        t.query_id
+) AS d
 LEFT JOIN collect.query_store_text AS q
-  ON  q.server_id = t.server_id
-  AND q.database_name = t.database_name
-  AND q.query_id = t.query_id
-WHERE t.server_id = $1
-AND   t.day = $2
-AND   t.database_name IS NOT NULL
-GROUP BY
-    t.database_name,
-    t.query_id,
-    q.query_sql_text;";
+  ON  q.server_id = $1
+  AND q.database_name = d.database_name
+  AND q.query_id = d.query_id
+  AND {QueryStoreTextStore.OfThisStatement("q", "d.last_execution_time")};";
 
     /// <summary>
     /// Upserts one (server, day)'s referenced names. $1 server_id, $2 day, $3..$13 the columns. A stored name keeps the larger

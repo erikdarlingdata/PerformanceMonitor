@@ -104,7 +104,7 @@ FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
     {
         var connectionString = new NpgsqlConnectionStringBuilder(ScratchConnectionString.Value) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
         await using var dataSource = NpgsqlDataSource.Create(connectionString);
-        var read = await DarlingQueryStoreHintReader.ReadQueryTextsAsync(dataSource, ServerId, keys, end.AddHours(-hours), end, 120, ct);
+        var read = await DarlingQueryStoreHintReader.ReadQueryTextsAsync(dataSource, ServerId, keys.Select(k => (k.Db, k.Query, end)).ToList(), end.AddHours(-hours), end, 120, ct);
         return keys.Select(k => k.Db + "|" + k.Query.ToString(CultureInfo.InvariantCulture) + "|" + (read.GetValueOrDefault(k) ?? "<null>"))
             .OrderBy(r => r, StringComparer.Ordinal).ToList();
     }

@@ -192,10 +192,10 @@ public sealed class DarlingMcpPlanForcePrecheckTools
         """ + " " + DarlingMcpQueryStoreHistoryTools.HistoryOrder;
     }
 
-    /// <summary>$1 server, $2 database, $3 query, $4 window start, $5 window end. The statement text, the text dimension first and the newest inline text second, as the grid resolves it.</summary>
-    internal const string QueryTextSql = """
+    /// <summary>$1 server, $2 database, $3 query, $4 window start, $5 window end, $6 the query's newest execution (<see cref="QueryStoreTextStore.TextFor"/>). The statement text, the text dimension first and the newest inline text second, as the grid resolves it.</summary>
+    internal static readonly string QueryTextSql = $"""
         SELECT COALESCE(
-            (SELECT x.query_sql_text FROM query_store_text AS x WHERE x.server_id = $1 AND x.database_name = $2 AND x.query_id = $3),
+            (SELECT {QueryStoreTextStore.TextFor("x", "$6")} FROM query_store_text AS x WHERE x.server_id = $1 AND x.database_name = $2 AND x.query_id = $3),
             (SELECT s.query_text FROM query_store_stats AS s
               WHERE s.server_id = $1 AND s.database_name = $2 AND s.query_id = $3
               AND s.collection_time > $4 AND s.collection_time <= $5 AND s.query_text IS NOT NULL
@@ -497,11 +497,13 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                 textCommand.Parameters.AddWithValue(query_id);
                 textCommand.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
                 textCommand.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified));
+                textCommand.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp,
+                    queryLastExecution is { } lastExecution ? (object)DateTime.SpecifyKind(lastExecution, DateTimeKind.Unspecified) : DBNull.Value);
                 text = await textCommand.ExecuteScalarAsync(cancellationToken) as string;
             }
 
-            if (string.IsNullOrWhiteSpace(text) || WithheldStatementMarker.IsMarker(text))
-                unknown.Add(new Unknown(CodeRecompileHint, "the statement text is not stored for this query, or is withheld by the statement filter"));
+            if (string.IsNullOrWhiteSpace(text) || text == QueryStoreTextStore.TextNotKept || WithheldStatementMarker.IsMarker(text))
+                unknown.Add(new Unknown(CodeRecompileHint, "the statement text is not stored for this query, is withheld by the statement filter, or was not kept because Query Store gave this query id to another statement"));
             else if (PlanInputComparison.HasRecompileHint(text))
                 warnings.Add(new Finding(CodeRecompileHint, "The statement has OPTION (RECOMPILE), so every call gets its own plan and a forced plan is not what runs.", new { has_recompile_hint = true }));
 

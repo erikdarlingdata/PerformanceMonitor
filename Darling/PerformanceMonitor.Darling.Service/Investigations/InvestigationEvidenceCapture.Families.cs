@@ -106,7 +106,7 @@ ORDER BY q.sql_handle, q.statement_start_offset, q.statement_end_offset, q.colle
     /// other hash holds. A target not run since the window start keeps <c>window_executions</c> 0 and is marked <c>stopped_running</c>.
     /// $1 server, $2 the lookback start, $3 the window start, $4 the window end, $5 the factor, $6 the row cap.
     /// </summary>
-    internal const string RegressionTargetsSql = @"
+    internal static readonly string RegressionTargetsSql = @"
 WITH deduped AS (
     SELECT database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time,
            (array_agg(query_plan_hash ORDER BY collection_time DESC, execution_count DESC))[1] AS query_plan_hash,
@@ -209,6 +209,8 @@ WHERE p.good_plan_hash IS NOT NULL
                   WHERE x.server_id = $1
                     AND x.database_name = p.database_name
                     AND x.query_id = p.query_id
+                    -- a text first compiled after the query's last run is another statement's
+                    AND " + PerformanceMonitor.Darling.Storage.QueryStoreTextStore.OfThisStatement("x", "p.query_last_execution") + @"
                     AND (lower(x.query_sql_text) ~ '" + InternalStatements.LowerTextPattern + @"'
                           -- #6665: or the monitor's own statement (its collector-side drop never fires on Darling)
                           OR " + PerformanceMonitor.Darling.Storage.QueryStoreSelfStatement.SelfOfStoredText + @"))

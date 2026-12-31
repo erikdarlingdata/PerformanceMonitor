@@ -240,7 +240,8 @@ GROUP BY change_class
 ORDER BY change_class";
 
     /* The server's plan forces captured in ($2, $3]. The query hash comes through collect.query_store_text on (server_id, database_name,
-       query_id), the join the ceilings links read uses; a NULL hash is a text row not filled yet, or no row. Every filter runs in forces,
+       query_id), the join the ceilings links read uses; a NULL hash is a text row not filled yet, one first
+       compiled after the force (another statement's), or no row. first_compiled is naive UTC, change_time is not. Every filter runs in forces,
        before any LIMIT (#11185):
        - The forcing type rides in the description, read with ChangeWatchPlanForcing.Parse's rule: the run of ASCII letters after the
          last ' [forcing type ' (the greedy .* takes the last marker, and [A-Za-z] keeps it ASCII whatever the store's locale), upper-cased.
@@ -252,7 +253,7 @@ ORDER BY change_class";
        counts takes both totals over forces, the whole window: offerable, the forces with a hash, and without_hash. The page is the
        newest $5 offerable forces. The LEFT JOIN LATERAL from the one counts row answers the totals with a NULL page row when no force is
        offerable. */
-    private const string PlanForceSuggestionsSql = @"
+    private static readonly string PlanForceSuggestionsSql = $@"
 WITH forces AS
 (
     SELECT c.change_key,
@@ -268,6 +269,7 @@ WITH forces AS
       ON  t.server_id = c.server_id
       AND t.database_name = c.database_name
       AND t.query_id = c.query_id
+      AND {QueryStoreTextStore.OfThisStatement("t", "(c.change_time AT TIME ZONE 'UTC')")}
     WHERE c.server_id = $1
       AND c.change_kind = 'plan_force'
       AND c.change_time > $2
