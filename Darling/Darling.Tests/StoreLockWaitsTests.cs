@@ -197,7 +197,7 @@ public sealed class StoreLockWaitsLiveTests
     }
 
     /// <summary>Several log files, oldest first, each a fixed set of bytes. The sweep's listing order is the order given here.</summary>
-    private sealed class FixedLogs(params (string Name, byte[] Bytes)[] files) : StoreLogSweep.IStoreLogFiles
+    internal sealed class FixedLogs(params (string Name, byte[] Bytes)[] files) : StoreLogSweep.IStoreLogFiles
     {
         public Task<IReadOnlyList<(string Name, long Size)>> ListAsync(CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<(string Name, long Size)>>(files.Select(f => (f.Name, (long)f.Bytes.Length)).ToList());
@@ -341,7 +341,7 @@ public sealed class StoreLockWaitsLiveTests
         $"process {s.WaiterPid} still waiting for AccessShareLock on relation {s.RelationOid} of database {s.DatabaseOid} after {ms.ToString("0.000", CultureInfo.InvariantCulture)} ms";
 
     /// <summary>Filler the classifier and the lock wait parser both skip: tab-led continuation lines with no entry before them. Past one 4 MiB slab.</summary>
-    private static string Padding()
+    internal static string Padding()
     {
         var line = "\t" + new string('p', 98) + "\n";
         return string.Concat(Enumerable.Repeat(line, (StoreLogSlab.MaxBytesPerRead / line.Length) + 2000));
@@ -535,6 +535,66 @@ public sealed class StoreLockWaitsLiveTests
             Assert.Equal(9000, rows[0].DurationMs);
             Assert.Equal(7000, rows[1].DurationMs);
             Assert.InRange((rows[1].StartedUtc - rows[0].StartedUtc).TotalMilliseconds, 8990, 9010);
+        });
+    }
+
+    [Fact]
+    public async Task AnErrorAfterTheWaitWasGranted_LeavesTheWaitGranted_AndAddsNoRow()
+    {
+        await WithScenarioAsync(holderEndsBeforeTheSweep: false, async (s, ct) =>
+        {
+            var first = await OpeningLinesAsync(s, ct);
+            await StoreLogSweep.SweepAsync(s.Owner, DateTime.UtcNow, null, new FixedLog(first), s.Map, ct);
+
+            /* The error has the stamp of the grant, so only the order of the lines tells them apart. */
+            var granted = await WaiterLineAsync(s, 6200, Acquired(s, 6200), ct);
+            var second = await WaiterLineAsync(s, 5600, StillWaiting(s, 5600), ct) + granted
+                + (await WaiterLineAsync(s, 6200, "division by zero", ct)).Replace(" LOG:  ", " ERROR:  ", StringComparison.Ordinal);
+            await StoreLogSweep.SweepAsync(s.Owner, DateTime.UtcNow, null, new FixedLog(first + second), s.Map, ct);
+
+            var row = Assert.Single(await RawRowsAsync(s, ct));
+            Assert.Equal((StoreLockWaits.Granted, 6200L), (row.Outcome, row.DurationMs));
+        });
+    }
+
+    [Fact]
+    public async Task TheSameLinesReadTwice_AddNoRow_AndASecondWaitOnTheSameLockKeepsItsOwn()
+    {
+        await WithScenarioAsync(holderEndsBeforeTheSweep: false, async (s, ct) =>
+        {
+            var log = Encoding.UTF8.GetBytes(
+                await OpeningLinesAsync(s, ct) + await WaiterLineAsync(s, 6200, Acquired(s, 6200), ct)
+                + await WaiterLineAsync(s, 7300, StillWaiting(s, 1000), ct) + await WaiterLineAsync(s, 13300, Acquired(s, 7000), ct));
+            await StoreLogSweep.SweepAsync(s.Owner, DateTime.UtcNow, null, new FixedLogs(("postgresql-Mon.log", log)), s.Map, ct);
+            var once = await RawRowsAsync(s, ct);
+            Assert.Equal(new long[] { 6200, 7000 }, once.Select(r => r.DurationMs).ToArray());
+
+            await StoreLogSweep.SweepAsync(s.Owner, DateTime.UtcNow, null, new FixedLogs(("postgresql-Tue.log", log)), s.Map, ct);
+
+            Assert.Equal(once, await RawRowsAsync(s, ct));
+        });
+    }
+
+    [Fact]
+    public async Task OpenRowsOutsideTheDayBeforeAWait_NeitherHideIt_NorKeepItsEndFromClosingIt()
+    {
+        await WithScenarioAsync(holderEndsBeforeTheSweep: false, async (s, ct) =>
+        {
+            foreach (var hours in new[] { -72, 72 })
+            {
+                await ExecAsync(s.Owner, string.Create(CultureInfo.InvariantCulture,
+                    $"INSERT INTO collect.store_lock_waits (wait_started_at, captured_at, waiter_pid, waiter_role, waiter_application, holder_pids, holder_roles, holder_applications, lock_mode, lock_object, relation_name, duration_ms, outcome) VALUES ('{s.SeenUtc.AddHours(hours):yyyy-MM-dd HH:mm:ss}', '{s.SeenUtc:yyyy-MM-dd HH:mm:ss}', {s.WaiterPid}, 'r', 'a', '{{1}}', '{{r}}', '{{a}}', 'AccessShareLock', 'relation {s.RelationOid} of database {s.DatabaseOid}', NULL, 1000, 'waiting')"), ct);
+            }
+
+            /* The end is read before the opening, and the later open row names the same process. */
+            var older = Padding() + await OpeningLinesAsync(s, ct);
+            var newer = await WaiterLineAsync(s, 6200, Acquired(s, 6200), ct);
+            await StoreLogSweep.SweepAsync(s.Owner, DateTime.UtcNow, null,
+                new FixedLogs(("postgresql-Mon.log", Encoding.UTF8.GetBytes(older)), ("postgresql-Tue.log", Encoding.UTF8.GetBytes(newer))), s.Map, ct);
+
+            var rows = await RawRowsAsync(s, ct);
+            Assert.Equal(new[] { StoreLockWaits.Waiting, StoreLockWaits.Waiting, StoreLockWaits.Granted }, rows.Select(r => r.Outcome).ToArray());
+            Assert.Equal(6200, rows[2].DurationMs);
         });
     }
 
