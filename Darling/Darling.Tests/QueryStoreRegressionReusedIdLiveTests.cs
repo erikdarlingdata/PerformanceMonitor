@@ -49,6 +49,12 @@ public sealed class QueryStoreRegressionReusedIdLiveTests
     /// <summary>First compiled after the window's end, so both sides are of the earlier statement.</summary>
     private const long ReusedAfterTheWindow = 26;
 
+    /// <summary>The earlier statement ran in the baseline and in the window's first two days. The one first compiled after them only fails.</summary>
+    private const long ReusedInsideTheWindowAndFailing = 10;
+
+    /// <summary>As <see cref="ReusedInsideTheWindowAndFailing"/>, with no run in the baseline.</summary>
+    private const long NewInTheWindowReusedAndFailing = 15;
+
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private const string SkipReason = "Set DARLING_TEST_PG to a Postgres connection string to run the #14177 live tests.";
@@ -85,6 +91,7 @@ public sealed class QueryStoreRegressionReusedIdLiveTests
             IntervalMinutes = seeded.IntervalMinutes,
         };
 
+        var reusedInside = Stamp(start.AddDays(2));
         var isRecent = $"last_execution_time >= TIMESTAMP '{Stamp(start)}'";
         await ExecAsync(s.Connection, $@"
 UPDATE collect.query_store_interval_latest
@@ -103,14 +110,23 @@ SELECT l.collection_time, l.server_id, l.database_name, l.query_id, l.plan_id, o
 FROM collect.query_store_interval_latest AS l
 CROSS JOIN (VALUES ('Regular'), ('Aborted'), ('Exception')) AS o(outcome)
 WHERE l.server_id = {ServerId}
-AND   (o.outcome = 'Regular' OR l.query_id = {ReusedAndFailing});
+AND   (o.outcome = 'Regular' OR l.query_id = {ReusedAndFailing}
+       OR (l.query_id IN ({ReusedInsideTheWindowAndFailing}, {NewInTheWindowReusedAndFailing}) AND l.last_execution_time >= TIMESTAMP '{reusedInside}'));
 
 DELETE FROM collect.query_store_interval_wide
 WHERE server_id = {ServerId} AND query_id = {ReusedAndFailing} AND execution_type_desc = 'Regular';
 DELETE FROM collect.query_store_interval_latest
 WHERE server_id = {ServerId} AND query_id = {ReusedAndFailing};
 
-DELETE FROM collect.query_store_text WHERE server_id = {ServerId} AND query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing}, {ReusedAfterTheWindow});
+DELETE FROM collect.query_store_interval_wide
+WHERE server_id = {ServerId} AND query_id IN ({ReusedInsideTheWindowAndFailing}, {NewInTheWindowReusedAndFailing}) AND execution_type_desc = 'Regular'
+AND   (last_execution_time >= TIMESTAMP '{reusedInside}' OR (query_id = {NewInTheWindowReusedAndFailing} AND NOT {isRecent}));
+DELETE FROM collect.query_store_interval_latest
+WHERE server_id = {ServerId} AND query_id IN ({ReusedInsideTheWindowAndFailing}, {NewInTheWindowReusedAndFailing})
+AND   (last_execution_time >= TIMESTAMP '{reusedInside}' OR (query_id = {NewInTheWindowReusedAndFailing} AND NOT {isRecent}));
+
+DELETE FROM collect.query_store_text
+WHERE server_id = {ServerId} AND query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing}, {ReusedAfterTheWindow}, {ReusedInsideTheWindowAndFailing}, {NewInTheWindowReusedAndFailing});
 INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen, first_compiled)
 SELECT DISTINCT w.server_id, w.database_name, w.query_id, 'SELECT ' || w.query_id, TIMESTAMP '{Stamp(s.Now)}',
        CASE w.query_id
@@ -118,9 +134,12 @@ SELECT DISTINCT w.server_id, w.database_name, w.query_id, 'SELECT ' || w.query_i
            WHEN {LivingStatement} THEN TIMESTAMP '{Stamp(s.BaselineStart.AddDays(-1))}'
            WHEN {UnknownFirstCompile} THEN NULL
            WHEN {ReusedAfterTheWindow} THEN TIMESTAMP '{Stamp(s.Now.AddDays(1))}'
+           WHEN {ReusedInsideTheWindowAndFailing} THEN TIMESTAMP '{reusedInside}'
+           WHEN {NewInTheWindowReusedAndFailing} THEN TIMESTAMP '{reusedInside}'
            ELSE TIMESTAMP '{Stamp(start)}' END
 FROM collect.query_store_interval_wide AS w
-WHERE w.server_id = {ServerId} AND w.query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing}, {ReusedAfterTheWindow});
+WHERE w.server_id = {ServerId}
+AND   w.query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing}, {ReusedAfterTheWindow}, {ReusedInsideTheWindowAndFailing}, {NewInTheWindowReusedAndFailing});
 
 /* The raw fallback reads the same rows from query_store_stats. */
 INSERT INTO collect.query_store_stats
@@ -203,7 +222,7 @@ DELETE FROM collect.plan_regression_daily_built WHERE server_id = {ServerId};", 
         var wrong = new List<string>();
         foreach (var (form, rows) in await ReadEveryFormAsync(s, ct))
         {
-            foreach (var id in new[] { Reused, ReusedInsideBaseline, ReusedAndFailing })
+            foreach (var id in new[] { Reused, ReusedInsideBaseline, ReusedAndFailing, ReusedInsideTheWindowAndFailing })
             {
                 if (rows.SingleOrDefault(r => r.QueryId == id) is { } row)
                 {
@@ -221,6 +240,13 @@ DELETE FROM collect.plan_regression_daily_built WHERE server_id = {ServerId};", 
                 {
                     wrong.Add($"{form}: id {id} should be a cost regression from 100 to 400 ms with the text '{text}', got {row?.ToString() ?? "no row"}");
                 }
+            }
+
+            /* The failures are the current statement's, so the row carries its text although the last Regular run is the earlier one's. */
+            var failing = rows.SingleOrDefault(r => r.QueryId == NewInTheWindowReusedAndFailing);
+            if (failing is not { RegressionReason: "timeouts,errors", BaselineExecCount: 0, RecentExecCount: > 0, QueryTextSample: "SELECT 15" })
+            {
+                wrong.Add($"{form}: id {NewInTheWindowReusedAndFailing} should be listed for timeouts and errors with its current text, got {failing?.ToString() ?? "no row"}");
             }
 
             if (rows.Any(r => r.TotalCount != rows.Count))
