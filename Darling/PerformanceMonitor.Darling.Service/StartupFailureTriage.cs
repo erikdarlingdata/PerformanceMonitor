@@ -77,6 +77,12 @@ internal static class StartupFailureTriage
 
     private const int ErrorSharingViolation = 32;
 
+    /// <summary>The HRESULTs of a sharing violation, a lock violation and the two "disk full" errors.</summary>
+    private static readonly HashSet<int> s_passingFileErrors =
+    [
+        unchecked((int)0x80070020), unchecked((int)0x80070021), unchecked((int)0x80070027), unchecked((int)0x80070070),
+    ];
+
     /// <summary>
     /// <c>SqlState</c>s that mean "not yet" rather than "no". An allowlist: an absent state is terminal, so a rung
     /// that can never apply is not retried into silence.
@@ -107,6 +113,34 @@ internal static class StartupFailureTriage
            three stay terminal. */
         PostgresErrorCodes.TooManyConnections,
     };
+
+    /// <summary><c>Process.Start</c> on a held exe. The exact type, because SocketException derives from Win32Exception.</summary>
+    private static bool IsHeldProgram(Exception exception)
+        => exception.GetType() == typeof(Win32Exception)
+            && ((Win32Exception)exception).NativeErrorCode == ErrorSharingViolation;
+
+    /// <summary>
+    /// Whether a failure is a held file or a full disk, which pass by themselves (#14277). Narrower than
+    /// <see cref="IsRetryable"/>: a timeout or a lost connection in a store upgrade can be the package's own fault.
+    /// </summary>
+    internal static bool IsHeldFileOrFullDisk(Exception failure)
+    {
+        for (Exception? current = failure; current is not null; current = current.InnerException)
+        {
+            if (current is ManagedStoreStartException start)
+            {
+                return start.MayPass;
+            }
+
+            if (IsHeldProgram(current)
+                || (current is IOException && s_passingFileErrors.Contains(current.HResult)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Whether the triaged startup step that raised this should be tried again. One predicate for all three sites,
@@ -148,9 +182,7 @@ internal static class StartupFailureTriage
                 return start.MayPass;
             }
 
-            /* Process.Start on a held exe. The exact type, because SocketException derives from Win32Exception. */
-            if (current.GetType() == typeof(Win32Exception)
-                && ((Win32Exception)current).NativeErrorCode == ErrorSharingViolation)
+            if (IsHeldProgram(current))
             {
                 return true;
             }

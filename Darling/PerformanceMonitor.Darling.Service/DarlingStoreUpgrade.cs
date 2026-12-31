@@ -29,7 +29,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// The in-place upgrade of an existing managed store (#1706, #1705), triggered by a changed zip hash in
 /// <see cref="RuntimeStampFileName"/>. The old runtime is rescued to <c>pg-runtime-prev\pgsql</c> BEFORE the new zip
 /// is extracted (pg_upgrade needs both). TimescaleDB is updated on the OLD cluster first, since the new runtime ships
-/// one versioned library. A failure records the hash in <see cref="RuntimeBlockedFileName"/> to stop retries (#3927).
+/// one versioned library. A failure of the package itself records the hash in <see cref="RuntimeBlockedFileName"/> to stop retries (#3927).
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal sealed partial class DarlingStoreUpgrade
@@ -605,9 +605,19 @@ internal sealed partial class DarlingStoreUpgrade
         /* The new runtime has the store's major (or there is no store), so no in-place upgrade follows and
            pgsql opens the store. A different or unreadable major keeps the marker: the in-place upgrade still
            has to run, and until it commits the rescued copy is the runtime that opens the store. */
-        if (await LiveRuntimeOpensStoreAsync(binDirectory, dataDirectory, cancellationToken))
+        try
         {
-            TryDeleteFile(markerPath);
+            if (await LiveRuntimeOpensStoreAsync(binDirectory, dataDirectory, cancellationToken))
+            {
+                TryDeleteFile(markerPath);
+            }
+        }
+        catch (Exception ex) when (StartupFailureTriage.IsHeldFileOrFullDisk(ex))
+        {
+            /* The swap is done and stamped. The marker stays, and the next start removes it. */
+            _logger.LogWarning(
+                "Could not ask the new Postgres runtime at {Runtime} for its version ({Message}). The rescue marker at {Marker} stays until a later start can.",
+                pgsqlDirectory, ex.Message, markerPath);
         }
 
         return new RuntimeAdvance(true, Path.Combine(previousPgsql, "bin"), zipHash);
@@ -1171,8 +1181,9 @@ internal sealed partial class DarlingStoreUpgrade
 
             if (mode == FileTransferMode.Abort)
             {
-                throw new InvalidOperationException(
-                    $"not enough disk space to upgrade safely: {decision.Reason}. Free space on the store volume and restart the service.");
+                throw new ManagedStoreStartException(
+                    $"not enough disk space to upgrade safely: {decision.Reason}. Free space on the store volume and restart the service.",
+                    mayPass: true);
             }
 
             if (mode == FileTransferMode.Link)
@@ -1238,7 +1249,7 @@ internal sealed partial class DarlingStoreUpgrade
             step = "initdb-new-cluster";
             await InitializeNewClusterAsync(
                 context, newDataDirectory, passwordFile, identity,
-                (exePath, arguments, timeout, token) => DarlingManagedPostgres.RunToolAsync(exePath, arguments, timeout, token),
+                DarlingManagedPostgres.RunBootstrapToolAsync,
                 tightenItem: null, cancellationToken);
 
             step = "conf-new-cluster";
@@ -1268,12 +1279,13 @@ internal sealed partial class DarlingStoreUpgrade
                    A Windows status means pg_upgrade never ran, so the compatibility claim would be invented
                    (#2186) — the same wrong-blame the pg_ctl status message carried. */
                 var checkDiagnosis = DarlingToolExitCode.Diagnose(checkExit, pgUpgrade);
-                throw new InvalidOperationException(
+                throw new ManagedStoreStartException(
                     $"pg_upgrade --check failed (exit {DarlingToolExitCode.Describe(checkExit)})" +
                     (checkDiagnosis.Length == 0
                         ? " — the clusters are not compatible and NOTHING has been changed."
                         : ". NOTHING has been changed." + checkDiagnosis) +
-                    $"\n{ReadPgUpgradeLogTail(newDataDirectory)}");
+                    $"\n{ReadPgUpgradeLogTail(newDataDirectory)}",
+                    mayPass: DarlingToolExitCode.IsFileHeld(checkExit));
             }
 
             step = "pg_upgrade";
@@ -1296,10 +1308,11 @@ internal sealed partial class DarlingStoreUpgrade
                 parent);
             if (upgradeExit != 0)
             {
-                throw new InvalidOperationException(
+                throw new ManagedStoreStartException(
                     $"pg_upgrade failed (exit {DarlingToolExitCode.Describe(upgradeExit)})." +
                     DarlingToolExitCode.Diagnose(upgradeExit, pgUpgrade) +
-                    $"\n{ReadPgUpgradeLogTail(newDataDirectory)}");
+                    $"\n{ReadPgUpgradeLogTail(newDataDirectory)}",
+                    mayPass: DarlingToolExitCode.IsFileHeld(upgradeExit));
             }
 
             /* ---- 7. swap the directories so the configured path holds the upgraded cluster. The
@@ -1593,12 +1606,8 @@ internal sealed partial class DarlingStoreUpgrade
 
     private bool RevertRuntimeForCancel(UpgradeContext context)
     {
-        /* A cancelled upgrade is not a BAD package, so revert the binaries without recording the block —
-           the next start should try again. */
-        var blockedPath = Path.Combine(context.RuntimeRoot, RuntimeBlockedFileName);
-        var reverted = RevertRuntime(context.RuntimeRoot, context.ZipHash, context.DataDirectory, context.OldMajor);
-        TryDeleteFile(blockedPath);
-        return reverted;
+        /* A cancelled upgrade is not a BAD package: the next start should try again. */
+        return RevertRuntime(context.RuntimeRoot, context.ZipHash, context.DataDirectory, context.OldMajor, blockPackage: false);
     }
 
     /// <summary>What a failure before the commit point left of the pre-upgrade data directory (#3927).</summary>
@@ -1640,13 +1649,15 @@ internal sealed partial class DarlingStoreUpgrade
         await TryStopAsync(context, oldStarted);
         TryDeleteDirectory(newDataDirectory);
         var preUpgradeData = PutBackPreUpgradeDataDirectory(context, mode);
-        var reverted = RevertRuntime(context.RuntimeRoot, context.ZipHash, context.DataDirectory, context.OldMajor);
-        ReportRecoveryBeforeCommit(context, preUpgradeData, reverted);
+        var mayPass = StartupFailureTriage.IsHeldFileOrFullDisk(failure);
+        var reverted = RevertRuntime(
+            context.RuntimeRoot, context.ZipHash, context.DataDirectory, context.OldMajor, blockPackage: !mayPass);
+        ReportRecoveryBeforeCommit(context, preUpgradeData, reverted, mayPass);
 
         return new StoreUpgradeOutcome(
             StoreUpgradeStatus.Failed, context.OldMajor, context.NewMajor,
             fromTimescale, context.BundledTimescaleVersion, step, failure.Message, mode == FileTransferMode.Link,
-            preUpgradeData, reverted);
+            preUpgradeData, reverted, TriesAgain: mayPass && reverted);
     }
 
     /// <summary>
@@ -1776,7 +1787,7 @@ internal sealed partial class DarlingStoreUpgrade
     /// The last word on a failure before the commit point (#3927), said only from what happened. Only a store with its data
     /// directory back and runtime reverted is described as back. Every other shape is CRITICAL because it needs a person.
     /// </summary>
-    private void ReportRecoveryBeforeCommit(UpgradeContext context, PreUpgradeDataDirectory preUpgradeData, bool runtimeReverted)
+    private void ReportRecoveryBeforeCommit(UpgradeContext context, PreUpgradeDataDirectory preUpgradeData, bool runtimeReverted, bool triesAgain)
     {
         if (preUpgradeData == PreUpgradeDataDirectory.NotRestored)
         {
@@ -1795,11 +1806,14 @@ internal sealed partial class DarlingStoreUpgrade
         }
 
         _logger.LogWarning(
-            "The store is back on PostgreSQL {Old}, and NO data has been lost: {Reason}.",
+            "The store is back on PostgreSQL {Old}, and NO data has been lost: {Reason}. {Next}",
             context.OldMajor,
             preUpgradeData == PreUpgradeDataDirectory.ControlFileRestored
                 ? "hard-link mode had begun linking, and pg_upgrade's rename of global\\pg_control has been undone; the new cluster that shared the old cluster's files was never started outside pg_upgrade"
-                : "the pre-upgrade data directory was never modified");
+                : "the pre-upgrade data directory was never modified",
+            triesAgain
+                ? "The next service start tries the upgrade again."
+                : "This package is blocked, so no later start tries the upgrade again.");
     }
 
     /// <summary>
@@ -1886,10 +1900,11 @@ internal sealed partial class DarlingStoreUpgrade
                 return;
             }
 
-            throw new InvalidOperationException(
+            throw new ManagedStoreStartException(
                 $"could not start the cluster in {dataDirectory} with the runtime at {binDirectory} (pg_ctl exit {DarlingToolExitCode.Describe(exitCode)})" +
                 DarlingToolExitCode.Diagnose(exitCode, pgCtl) +
-                $"\nServer log tail:\n{ReadLogTail(DarlingManagedPostgres.PickNewestServerLog(serverLog, dataDirectory) ?? serverLog)}");
+                $"\nServer log tail:\n{ReadLogTail(DarlingManagedPostgres.PickNewestServerLog(serverLog, dataDirectory) ?? serverLog)}",
+                mayPass: DarlingToolExitCode.IsFileHeld(exitCode));
         }
     }
 
@@ -1924,9 +1939,10 @@ internal sealed partial class DarlingStoreUpgrade
 
         if (exitCode != 0)
         {
-            throw new InvalidOperationException(
+            throw new ManagedStoreStartException(
                 $"could not cleanly stop the cluster in {dataDirectory} (pg_ctl exit {DarlingToolExitCode.Describe(exitCode)}): {DarlingToolExitCode.FormatOutput(output, exitCode)}" +
-                DarlingToolExitCode.Diagnose(exitCode, pgCtl));
+                DarlingToolExitCode.Diagnose(exitCode, pgCtl),
+                mayPass: DarlingToolExitCode.IsFileHeld(exitCode));
         }
     }
 

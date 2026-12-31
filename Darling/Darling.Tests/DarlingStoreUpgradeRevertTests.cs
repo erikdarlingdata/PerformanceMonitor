@@ -600,7 +600,7 @@ public sealed class DarlingStoreUpgradeRevertTests
             WritePostmasterPid(host.DataDirectory, postmaster.Pid);
 
             var log = new DarlingSelfAlertTests.CapturingLogger();
-            var reverted = new DarlingStoreUpgrade(log).RevertRuntime(host.RuntimeRoot, PackageHash, host.DataDirectory, OldMajor);
+            var reverted = new DarlingStoreUpgrade(log).RevertRuntime(host.RuntimeRoot, PackageHash, host.DataDirectory, OldMajor, blockPackage: true);
 
             Assert.False(reverted);
             Assert.Equal(NewRuntime, host.RuntimeInPlace());
@@ -648,7 +648,7 @@ public sealed class DarlingStoreUpgradeRevertTests
             File.WriteAllText(Path.Combine(host.DataDirectory, "postmaster.pid"), firstLine + "\n" + host.DataDirectory + "\n");
 
             var log = new DarlingSelfAlertTests.CapturingLogger();
-            var reverted = new DarlingStoreUpgrade(log).RevertRuntime(host.RuntimeRoot, PackageHash, host.DataDirectory, OldMajor);
+            var reverted = new DarlingStoreUpgrade(log).RevertRuntime(host.RuntimeRoot, PackageHash, host.DataDirectory, OldMajor, blockPackage: true);
 
             Assert.True(reverted, Describe(log));
             Assert.Equal(OldRuntime, host.RuntimeInPlace());
@@ -705,7 +705,7 @@ public sealed class DarlingStoreUpgradeRevertTests
             bool reverted;
             using (new FileStream(rescuedMarker, FileMode.Open, FileAccess.Read, FileShare.None))
             {
-                reverted = new DarlingStoreUpgrade(log).RevertRuntime(host.RuntimeRoot, PackageHash, host.DataDirectory, OldMajor);
+                reverted = new DarlingStoreUpgrade(log).RevertRuntime(host.RuntimeRoot, PackageHash, host.DataDirectory, OldMajor, blockPackage: true);
             }
 
             Assert.False(reverted);
@@ -745,7 +745,7 @@ public sealed class DarlingStoreUpgradeRevertTests
             Directory.CreateDirectory(host.BlockedMarker);
 
             var log = new DarlingSelfAlertTests.CapturingLogger();
-            var reverted = new DarlingStoreUpgrade(log).RevertRuntime(host.RuntimeRoot, PackageHash, host.DataDirectory, OldMajor);
+            var reverted = new DarlingStoreUpgrade(log).RevertRuntime(host.RuntimeRoot, PackageHash, host.DataDirectory, OldMajor, blockPackage: true);
 
             Assert.True(reverted, Describe(log));
             Assert.Equal(OldRuntime, host.RuntimeInPlace());
@@ -770,7 +770,7 @@ public sealed class DarlingStoreUpgradeRevertTests
             var host = PlantFailedUpgrade(root.FullName);
 
             var log = new DarlingSelfAlertTests.CapturingLogger();
-            var reverted = new DarlingStoreUpgrade(log).RevertRuntime(host.RuntimeRoot, PackageHash, host.DataDirectory, OldMajor);
+            var reverted = new DarlingStoreUpgrade(log).RevertRuntime(host.RuntimeRoot, PackageHash, host.DataDirectory, OldMajor, blockPackage: true);
 
             Assert.True(reverted, Describe(log));
             Assert.Equal(OldRuntime, host.RuntimeInPlace());

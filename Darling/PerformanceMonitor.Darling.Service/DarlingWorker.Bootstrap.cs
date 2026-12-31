@@ -713,7 +713,8 @@ public sealed partial class DarlingWorker
                 outcome.FailedStep, outcome.Message, false,
                 RuntimeReverted: outcome.RuntimeReverted,
                 ControlFileRestored: outcome.PreUpgradeData == DarlingStoreUpgrade.PreUpgradeDataDirectory.ControlFileRestored,
-                DataDirectoryNotRestored: outcome.PreUpgradeData == DarlingStoreUpgrade.PreUpgradeDataDirectory.NotRestored),
+                DataDirectoryNotRestored: outcome.PreUpgradeData == DarlingStoreUpgrade.PreUpgradeDataDirectory.NotRestored,
+                TriesAgain: outcome.TriesAgain),
             _ => null,
         };
 

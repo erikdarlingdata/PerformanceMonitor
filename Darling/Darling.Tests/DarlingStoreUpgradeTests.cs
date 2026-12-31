@@ -2831,7 +2831,7 @@ public sealed class DarlingStoreUpgradeTests
             File.WriteAllText(Path.Combine(dataDirectory, "PG_VERSION"), "18\n");
 
             var log = new CapturingLogger();
-            new DarlingStoreUpgrade(log).RevertRuntime(runtimeRoot, "deadbeef", dataDirectory, expectedDataMajor: 17);
+            new DarlingStoreUpgrade(log).RevertRuntime(runtimeRoot, "deadbeef", dataDirectory, expectedDataMajor: 17, blockPackage: true);
 
             /* Refused: the rescued copy is still where it was, and the live runtime was not replaced. */
             Assert.True(Directory.Exists(Path.Combine(
@@ -2863,7 +2863,7 @@ public sealed class DarlingStoreUpgradeTests
             File.WriteAllText(Path.Combine(dataDirectory, "PG_VERSION"), "17\n");
 
             var log = new CapturingLogger();
-            new DarlingStoreUpgrade(log).RevertRuntime(runtimeRoot, "deadbeef", dataDirectory, expectedDataMajor: 17);
+            new DarlingStoreUpgrade(log).RevertRuntime(runtimeRoot, "deadbeef", dataDirectory, expectedDataMajor: 17, blockPackage: true);
 
             /* The rescued tree moved back over the live path, marker and all. */
             Assert.True(File.Exists(Path.Combine(runtimeRoot, "pgsql", "bin", "marker.txt")));
@@ -4931,7 +4931,7 @@ public sealed class DarlingStoreUpgradeTests
         try
         {
             var host = PlantHostAwaitingARuntimeSwap(root.FullName, storeMajor: 17, rescued: true);
-            var reverted = new DarlingStoreUpgrade(new CapturingLogger()).RevertRuntime(host.RuntimeRoot, "deadbeef", host.DataDirectory, expectedDataMajor: 17);
+            var reverted = new DarlingStoreUpgrade(new CapturingLogger()).RevertRuntime(host.RuntimeRoot, "deadbeef", host.DataDirectory, expectedDataMajor: 17, blockPackage: true);
 
             Assert.True(reverted);
             Assert.Equal("rescued", File.ReadAllText(Path.Combine(host.RuntimeRoot, "pgsql", "bin", "runtime.txt")));
