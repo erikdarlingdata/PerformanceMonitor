@@ -960,9 +960,20 @@ public sealed partial class AlertEngine
 
             var findings = PoisonWaitEvaluator.EvaluateSqlServer(accumulated);
 
+            var stateKnown = _activePoisonWaitAlert.ContainsKey(key);
+            if (accumulated.Count > 0 && !stateKnown)
+            {
+                stateKnown = await TakeOverPoisonWaitAlertAsync(key, over: findings.Count > 0, ct);
+                readClock.Restart();
+            }
+
             if (findings.Count > 0)
             {
-                _activePoisonWaitAlert[key] = true;                                 /* :282 */
+                /* An unread history is asked again on the next check, unless this one sends. */
+                if (stateKnown)
+                {
+                    _activePoisonWaitAlert[key] = true;                             /* :282 */
+                }
 
                 /* The read adapter's window can hand back the SAME newest row across multiple sweeps when
                    the collector lags the cooldown — see the field's own doc comment. Only a collection_time
@@ -971,8 +982,8 @@ public sealed partial class AlertEngine
                    a sum it already reported. Taken over the FIRING types only, as before: a quiet type's
                    newer row is not a new observation of the type that is over the bar. */
                 var newestCollectionTime = findings.Max(f => f.NewestCollectionTime);
-                bool hasFreshCollection = !_lastPoisonWaitCollectionTime.TryGetValue(key, out var lastCollectionTime)
-                    || newestCollectionTime > lastCollectionTime;
+                bool hadCollection = _lastPoisonWaitCollectionTime.TryGetValue(key, out var lastCollectionTime);
+                bool hasFreshCollection = !hadCollection || newestCollectionTime > lastCollectionTime;
 
                 /* #5715: the worst finding's tier (findings[0], worst-first from the evaluator) is read before the gate and is
                    the fire's tier. A Warning incident now graded Critical is delivered past the cooldown; the fresh-collection
@@ -991,6 +1002,7 @@ public sealed partial class AlertEngine
                     var mute = JudgeMute(muteCtx);
                     _lastPoisonWaitAlert[key] = now;                                /* :294 */
                     _lastPoisonWaitCollectionTime[key] = newestCollectionTime;
+                    _activePoisonWaitAlert[key] = true;
                     var priorTier = _poisonWaitEscalation.Highest(key);
                     _poisonWaitEscalation.Record(key, worst.Severity);
 
@@ -1038,12 +1050,19 @@ public sealed partial class AlertEngine
                         ShortMessage: worst.ShortMessage), ct);
                     AfterFire("Poison Wait", _lastPoisonWaitAlert, key, now, alertCooldown, delivery);
 
-                    /* #4752: the newest-collection marker was written before delivery too, and the retry
-                       sweep would see the same collection as already reported. A fire nobody received
-                       forgets it, so the retry counts the window as fresh. */
+                    /* #4752: the retry must see this collection as fresh. The one that an earlier fire reported stays
+                       reported, because the type that failed to send can fall under the bar before the retry. */
                     if (EveryChannelFailed(delivery))
                     {
-                        _lastPoisonWaitCollectionTime.TryRemove(key, out _);
+                        if (hadCollection)
+                        {
+                            _lastPoisonWaitCollectionTime[key] = lastCollectionTime;
+                        }
+                        else
+                        {
+                            _lastPoisonWaitCollectionTime.TryRemove(key, out _);
+                        }
+
                         _poisonWaitEscalation.Restore(key, priorTier);
                     }
                     readClock.Restart();
@@ -1072,5 +1091,40 @@ public sealed partial class AlertEngine
             LogCheckFailure(key, "poison waits", ex, "Failed to check poison waits for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message); /* :337 */
             _readFailures?.RecordReadFailure(key, "poison waits", readClock.ElapsedMilliseconds);
         }
+    }
+
+    /// <summary>
+    /// The first check with rows of this process: an open fire row in the history is an alert from before the restart. A fire over
+    /// the bar gives its time to the cooldown and to the reported collection. False means that the read failed. <see cref="EnsureEscalationSeededAsync"/> restores the tier.
+    /// </summary>
+    private async Task<bool> TakeOverPoisonWaitAlertAsync(string key, bool over, CancellationToken ct)
+    {
+        const string metric = "Poison Wait";
+        var read = true;
+        AlertHistoryFire? standing = null;
+        if (!EndedBeforeThisSweep(key, metric))
+        {
+            (read, standing) = await ReadStandingFireAsync(key, metric, EscalationSeed.PoisonWaitsClearedTitle, ct);
+
+            /* A failed send that Lite showed as a toast is not a standing fire, but its end is still news. */
+            if (read && standing is null && !over && _openFireReader is not null)
+            {
+                var reached = await ReadStandingAsync(key, metric, EscalationSeed.PoisonWaitsClearedTitle, ct, countMuted: false, onlyReached: true);
+                (read, standing) = (reached is not null, reached?.NewestOpen());
+            }
+        }
+
+        if (over && standing is not null)
+        {
+            _lastPoisonWaitAlert[key] = standing.FireAtUtc;
+            _lastPoisonWaitCollectionTime[key] = standing.FireAtUtc;
+        }
+
+        if (read)
+        {
+            _activePoisonWaitAlert[key] = over || standing is not null;
+        }
+
+        return read;
     }
 }
