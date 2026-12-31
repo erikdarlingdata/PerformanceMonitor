@@ -443,11 +443,11 @@ public sealed partial class AlertEngine
 
     /// <summary>
     /// Takes over an alert that the history shows open from before this process: its cooldown goes on, and a later window clears it.
-    /// Only an alert that reached somebody counts, so one whose send failed is tried again at once.
+    /// A muted alert does not count, nor does one whose send failed, so that one is tried again at once.
     /// </summary>
     private async Task SeedWaitPileupAsync(string key, DateTime now, CancellationToken ct)
     {
-        var standing = await ReadFirstStandingAsync(key, WaitPileupEvaluator.MetricName, WaitPileupEvaluator.ClearedTitle, ct, onlyReached: true);
+        var standing = await ReadFirstStandingAsync(key, WaitPileupEvaluator.MetricName, WaitPileupEvaluator.ClearedTitle, ct, countMuted: false);
         /* A clear that is owed, or was sent at this start, is not in what the history says about the time before it. */
         if (standing?.NewestOpen() is not { } fire
             || _clearedSinceStart.ContainsKey((key, WaitPileupEvaluator.MetricName, null))
