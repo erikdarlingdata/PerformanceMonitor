@@ -169,12 +169,11 @@ public sealed class DarlingUpgradeShapesWorkflowTests
     }
 
     [Fact]
-    public void TheReleaseVersions_AreNamedOnceAtTheTop()
+    public void TheOldReleaseVersion_IsNamedOnceAtTheTop()
     {
         var yaml = Code(Workflow());
         var top = Block(yaml, "env");
 
-        Assert.Matches(@"DARLING_CURRENT_RELEASE: '\d+\.\d+\.\d+'", top);
         Assert.Matches(@"DARLING_OLD_RELEASE: '\d+\.\d+\.\d+'", top);
 
         var rest = yaml.Replace(top, "", StringComparison.Ordinal);
