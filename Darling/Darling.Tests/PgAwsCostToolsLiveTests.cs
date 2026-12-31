@@ -180,13 +180,16 @@ public sealed class PgAwsCostToolsLiveTests
         Assert.Equal(0, root.GetProperty("recommendations").GetArrayLength());
     }
 
-    [Fact]
-    public async Task AnAuroraInstanceEndpoint_ShowsTheClusterChecksAsUnavailable()
+    [Theory]
+    [InlineData("instance")]
+    [InlineData("writer")]
+    [InlineData("reader")]
+    public async Task AnAuroraInstanceEndpoint_ShowsTheClusterChecksAsUnavailable(string role)
     {
         var root = await AnswerAsync("aurora-postgres", async (connection, now, ct) =>
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, ServerlessCpu, DarlingMcpTestData.Naive(now), ServerId, ServerName, 25.0);
-            await MemberAsync(connection, now, "solo", "instance", 4, 32, ct);
+            await MemberAsync(connection, now, "solo", role, 4, 32, ct);
         });
 
         Assert.Equal(["io:unavailable", "serverless:ok", "readers:unavailable"], Checks(root));

@@ -120,6 +120,25 @@ public class RdsCpuIngestorTests
         Assert.False(ex.IsAuthorizationFailure);
     }
 
+    /// <summary>A store that does not answer the watermark read is not an AWS fault (#14314).</summary>
+    [Theory]
+    [InlineData("cpu")]
+    [InlineData("waits")]
+    [InlineData("events")]
+    public async Task AStoreFaultInTheWatermarkRead_IsNotReportedAsAnAwsFault(string source)
+    {
+        const string host = "solo.abc123.us-east-1.rds.amazonaws.com";
+        await using var postgres = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=none;Database=none;Timeout=3");
+        var verifier = RdsEndpointVerifier.ForTests(enforce: false);
+
+        await Assert.ThrowsAnyAsync<NpgsqlException>(() => source switch
+        {
+            "cpu" => new RdsCpuIngestor(postgres, rdsClientFactory: _ => new FakeRds(), verifier: verifier).IngestAsync(1, "s", host),
+            "waits" => new RdsWaitInsightsIngestor(postgres, rdsClientFactory: _ => new FakeRds(), verifier: verifier).IngestAsync(1, "s", host),
+            _ => new RdsInstanceEventsIngestor(postgres, rdsClientFactory: _ => new FakeRds(), verifier: verifier).IngestAsync(1, "s", host),
+        });
+    }
+
     /* Only the RDS half is faked: every case above throws inside ResolveWriterAsync or
        ResolveDbiResourceIdAsync, both of which run before the watermark read, so no PI client and no store
        connection are ever reached. The PI leg (an omitted MetricList, which means "no sample in this
