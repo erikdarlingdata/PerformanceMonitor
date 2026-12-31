@@ -1095,6 +1095,7 @@ cancel_log AS (
        key names no relation is left out here; the settings read counts every cancel. */
     SELECT
         pg_catalog.regexp_match(e.message_text, '^{StoreLogClassifier.AutovacuumCancelKeyPattern}(.+)\.([^.]+)\.([^.]+)$') AS p,
+        pg_catalog.starts_with(e.message_text, '{StoreLogClassifier.AutoanalyzeCancelKeyPrefix}') AS is_analyze,
         e.occurrences,
         e.capture_time
     FROM collect.store_log_events AS e
@@ -1107,6 +1108,7 @@ cancel_rel AS (
     SELECT
         COALESCE(owner.oid, c.oid) AS rel_oid,
         sum(l.occurrences)::bigint AS cancels,
+        sum(l.occurrences) FILTER (WHERE l.is_analyze) AS analyze_cancels,
         max(l.capture_time) AS last_cancel
     FROM cancel_log AS l
     JOIN pg_catalog.pg_namespace AS n ON n.nspname = l.p[2]
@@ -1121,6 +1123,7 @@ rel AS (
         m.obj_name,
         m.kind,
         cr.cancels,
+        cr.analyze_cancels,
         cr.last_cancel,
         GREATEST(st.last_vacuum, st.last_autovacuum) AS last_done,
         COALESCE(m.member_role = 'heap' AND NOT {AutovacuumDisabledSql}
@@ -1142,7 +1145,8 @@ SELECT
     (count(*) FILTER (WHERE r.is_past))::int AS rel_past,
     (count(*) FILTER (WHERE r.is_past AND r.last_done IS NULL))::int AS rel_past_never,
     (min(r.last_done) FILTER (WHERE r.is_past) AT TIME ZONE 'UTC') AS oldest_done,
-    (SELECT si.since AT TIME ZONE 'UTC' FROM statsinfo AS si) AS stats_since
+    (SELECT si.since AT TIME ZONE 'UTC' FROM statsinfo AS si) AS stats_since,
+    COALESCE(sum(r.analyze_cancels), 0)::bigint AS analyze_cancels
 FROM rel AS r
 GROUP BY r.obj_schema, r.obj_name, r.kind
 HAVING sum(r.cancels) > 0 OR bool_or(r.is_past)";
@@ -1188,7 +1192,8 @@ HAVING sum(r.cancels) > 0 OR bool_or(r.is_past)";
                 RelationsPast: reader.GetInt32(5),
                 RelationsPastNeverVacuumed: reader.GetInt32(6),
                 OldestVacuumWhilePast: Utc(reader, 7),
-                StatsSince: Utc(reader, 8)));
+                StatsSince: Utc(reader, 8),
+                AnalyzeCancels: reader.GetInt64(9)));
         }
 
         return rows;

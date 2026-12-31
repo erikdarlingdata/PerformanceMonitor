@@ -148,9 +148,9 @@ AND   ($13 <> 'waiting'
 
     /// <summary>
     /// Closes one process's open waits, opened in an earlier read. $1 pid, $2 outcome, $3 duration ms or null, $4 end (naive UTC), $5 lock
-    /// or null for any. Only a row opened within <see cref="OpenWaitMaxAge"/> before the end closes, so a pid reused
-    /// after a store crash cannot close
-    /// an orphan row. Returns each closed id and duration so the caller can drop those under the threshold.
+    /// or null for any. With a duration, only a row that started that long before the end closes, within the half second of
+    /// <see cref="InsertSql"/>: another end is of another wait. Only a row opened within <see cref="OpenWaitMaxAge"/> before the end
+    /// closes, so a pid reused after a store crash cannot close an orphan row. Returns each closed id and duration so the caller can drop those under the threshold.
     /// </summary>
     public const string CloseSql = @"
 UPDATE collect.store_lock_waits AS w
@@ -162,6 +162,9 @@ AND   w.outcome = 'waiting'
 AND   w.wait_started_at <= $4::timestamp
 AND   w.wait_started_at >= $4::timestamp - interval '1 day'
 AND   ($5::text IS NULL OR w.lock_object = $5)
+AND   ($3::bigint IS NULL
+       OR w.wait_started_at BETWEEN $4::timestamp - $3::bigint * interval '1 millisecond' - interval '500 milliseconds'
+                                AND $4::timestamp - $3::bigint * interval '1 millisecond' + interval '500 milliseconds')
 RETURNING w.wait_id, w.duration_ms";
 
     /// <summary>The longest an open wait can stay open and still be closed by a later end line.</summary>
@@ -341,8 +344,9 @@ AND   a.backend_start IS NOT NULL";
     /// <param name="Outcome">How it ended.</param>
     /// <param name="Stamp">The stamp of the line that ended it.</param>
     /// <param name="AfterMs">The wait's whole length when the line gives it, else null.</param>
+    /// <param name="LockObject">The lock the line names, as the opening line stores it, else null.</param>
     /// <param name="WaitsBefore">How many of the slab's waits ended before this line: its place in the log among <see cref="ParseResult.Waits"/>.</param>
-    public readonly record struct ParsedClose(int Pid, string Outcome, DateTime Stamp, double? AfterMs, int WaitsBefore);
+    public readonly record struct ParsedClose(int Pid, string Outcome, DateTime Stamp, double? AfterMs, string? LockObject, int WaitsBefore);
 
     /// <summary>An end the store held no open wait for when its slab was written, with its end time as naive UTC. The sweep retries it after it has read on, because the wait it ends may be opened by a slab it reads later.</summary>
     internal readonly record struct UnmatchedClose(ParsedClose Close, DateTime EndUtc);
@@ -584,14 +588,14 @@ AND   a.backend_start IS NOT NULL";
             m = s_acquiredLine.Match(e.Message);
             if (m.Success && int.Parse(m.Groups["pid"].Value, CultureInfo.InvariantCulture) == e.Pid)
             {
-                End(e, Granted, double.Parse(m.Groups["ms"].Value, CultureInfo.InvariantCulture), open, waits, closes);
+                End(e, Granted, double.Parse(m.Groups["ms"].Value, CultureInfo.InvariantCulture), m.Groups["obj"].Value, open, waits, closes);
                 return;
             }
 
             m = s_deadlockLine.Match(e.Message);
             if (m.Success && int.Parse(m.Groups["pid"].Value, CultureInfo.InvariantCulture) == e.Pid)
             {
-                End(e, Deadlock, double.Parse(m.Groups["ms"].Value, CultureInfo.InvariantCulture), open, waits, closes);
+                End(e, Deadlock, double.Parse(m.Groups["ms"].Value, CultureInfo.InvariantCulture), m.Groups["obj"].Value, open, waits, closes);
                 return;
             }
 
@@ -609,17 +613,17 @@ AND   a.backend_start IS NOT NULL";
 
             if (open.ContainsKey(e.Pid))
             {
-                End(e, outcome, null, open, waits, closes);
+                End(e, outcome, null, null, open, waits, closes);
             }
             else
             {
                 /* The opening line may be in an earlier read. WriteAsync checks the store for an open wait of this process first. */
-                closes.Add(new ParsedClose(e.Pid, outcome, e.Stamp, null, waits.Count));
+                closes.Add(new ParsedClose(e.Pid, outcome, e.Stamp, null, null, waits.Count));
             }
         }
     }
 
-    private static void End(Entry e, string outcome, double? afterMs, Dictionary<int, OpenWait> open, List<ParsedWait> waits, List<ParsedClose> closes)
+    private static void End(Entry e, string outcome, double? afterMs, string? lockObject, Dictionary<int, OpenWait> open, List<ParsedWait> waits, List<ParsedClose> closes)
     {
         if (open.Remove(e.Pid, out var w))
         {
@@ -627,7 +631,7 @@ AND   a.backend_start IS NOT NULL";
         }
         else
         {
-            closes.Add(new ParsedClose(e.Pid, outcome, e.Stamp, afterMs, waits.Count));
+            closes.Add(new ParsedClose(e.Pid, outcome, e.Stamp, afterMs, lockObject, waits.Count));
         }
     }
 
@@ -695,7 +699,7 @@ AND   a.backend_start IS NOT NULL";
             {
                 var c = parsed.Closes[nextClose];
                 var (closed, kept) = openPids.Contains(c.Pid)
-                    ? await CloseAsync(connection, transaction, c.Pid, c.Outcome, c.AfterMs is { } ms ? (long)Math.Round(ms) : null, closeUtc[nextClose], null, shortIds, cancellationToken)
+                    ? await CloseAsync(connection, transaction, c.Pid, c.Outcome, c.AfterMs is { } ms ? (long)Math.Round(ms) : null, closeUtc[nextClose], c.LockObject, shortIds, cancellationToken)
                     : (0, 0);
                 written += kept;
                 if (closed == 0)
@@ -859,7 +863,7 @@ AND   a.backend_start IS NOT NULL";
             }
 
             written += (await CloseAsync(connection, transaction, u.Close.Pid, u.Close.Outcome,
-                u.Close.AfterMs is { } ms ? (long)Math.Round(ms) : null, u.EndUtc, null, shortIds, cancellationToken)).Kept;
+                u.Close.AfterMs is { } ms ? (long)Math.Round(ms) : null, u.EndUtc, u.Close.LockObject, shortIds, cancellationToken)).Kept;
         }
 
         if (shortIds.Count > 0)

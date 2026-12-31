@@ -97,7 +97,7 @@ public static class StoreLogClassifier
     private const string AutovacuumCancelKeyPrefix = "canceling autovacuum task: ";
 
     /// <summary>The same for a cancelled automatic analyze, so a relation's analyzes and vacuums are separate rows.</summary>
-    private const string AutoanalyzeCancelKeyPrefix = "canceling autovacuum analyze: ";
+    internal const string AutoanalyzeCancelKeyPrefix = "canceling autovacuum analyze: ";
 
     /// <summary>Both cancel key prefixes as one PostgreSQL regular expression with no capturing group. The relation follows it.</summary>
     internal const string AutovacuumCancelKeyPattern = "(?:" + AutovacuumCancelKeyPrefix + "|" + AutoanalyzeCancelKeyPrefix + ")";

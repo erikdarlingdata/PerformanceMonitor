@@ -974,6 +974,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
             text.Append(CultureInfo.InvariantCulture,
                 $"{StalledTables(reading.TablesRepeatedlyCancelled)} had autovacuum cancelled {DarlingStoreTableHealthReader.RepeatedCancelMinimum} or more times in 24 hours. ");
             text.Append(CultureInfo.InvariantCulture, $"The worst is {cancelled}, cancelled {StalledTimes(reading.WorstCancels)}");
+            if (reading.WorstAnalyzeCancels > 0)
+            {
+                text.Append(CultureInfo.InvariantCulture, $" ({reading.WorstAnalyzeCancels} of them automatic analyzes)");
+            }
+
             text.Append(reading.WorstLastCancel is DateTime last
                 ? string.Create(CultureInfo.InvariantCulture, $", last at {last:yyyy-MM-dd HH:mm} UTC. ")
                 : ". ");
@@ -983,7 +988,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         text.Append("Store Health in the Viewer and on the web page, and the get_store_table_health tool, list these tables first, with the store's autovacuum settings and write budget. ");
         if (reading.TablesRepeatedlyCancelled > 0)
         {
-            text.Append("Move the job that takes the lock away from the times autovacuum works on the table, or run VACUUM on the table after the job. ");
+            text.Append(CultureInfo.InvariantCulture,
+                $"Move the job that takes the lock away from the times autovacuum works on the table, or run {reading.WorstCancelledCommand} on the table after the job. ");
         }
 
         if (reading.TablesBehind > 0)
