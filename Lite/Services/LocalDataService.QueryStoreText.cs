@@ -24,7 +24,7 @@ namespace PerformanceMonitorLite.Services;
  */
 public partial class LocalDataService
 {
-    /// <summary>Most row keys one by-key text statement carries; the statement's IN list is built from numbers only.</summary>
+    /// <summary>Most row keys one by-key text statement carries.</summary>
     internal const int QueryStoreTextKeyChunk = 4000;
 
     /// <summary>Test seam: when set, every by-key text statement adds its SQL here. Null in the shipped app.</summary>
@@ -65,32 +65,50 @@ public partial class LocalDataService
     {
         var result = new Dictionary<(long, DateTime), string?>();
         /* In time order, so each statement's time range is short and the scan skips the row groups outside it. */
-        foreach (var chunk in rows.Distinct().OrderBy(r => r.CollectionTime).Chunk(QueryStoreTextKeyChunk))
+        var chunks = new Queue<(long CollectionId, DateTime CollectionTime)[]>(
+            rows.Distinct().OrderBy(r => r.CollectionTime).Chunk(QueryStoreTextKeyChunk));
+        while (chunks.TryDequeue(out var chunk))
         {
-            var asked = chunk.ToHashSet();
-            using var command = connection.CreateCommand();
-            /* Streamed, so DuckDB does not hold every text of the statement beside the copy this read keeps. */
-            command.UseStreamingMode = true;
-            /* #7256: the rows were found in the window's relation, so their text is read from it too. */
-            command.CommandText = SwapArchiveView(TextByRowSql(chunk.Select(r => r.CollectionId)), "query_store_stats", relation);
-            QueryStoreTextStatements.Value?.Add(command.CommandText);
-            command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = chunk[0].CollectionTime });
-            command.Parameters.Add(new DuckDBParameter { Value = chunk[^1].CollectionTime });
-            using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-text-by-row", cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            try
             {
-                /* The statement filters on ids and one time range, so a row with an asked id and another time is dropped here. */
-                var key = (reader.GetInt64(0), reader.GetDateTime(1));
-                if (!asked.Contains(key))
-                    continue;
-                /* A row held twice (a hot row with no text and the same row archived with its text) keeps the text. */
-                if (!reader.IsDBNull(2) || !result.ContainsKey(key))
-                    result[key] = reader.IsDBNull(2) ? null : reader.GetString(2);
+                await ReadQueryStoreTextChunkAsync(connection, serverId, chunk, relation, result, cancellationToken);
+            }
+            catch (DuckDBException ex) when (chunk.Length > 1 && DuckDbMemoryLimitSetting.IsOutOfMemory(ex))
+            {
+                /* DuckDB holds the texts of a statement at once, and very long ones can pass its memory limit: read them in halves. */
+                var half = chunk.Length / 2;
+                chunks.Enqueue(chunk[..half]);
+                chunks.Enqueue(chunk[half..]);
             }
         }
 
         return result;
+    }
+
+    /// <summary>Runs one by-key text statement for <paramref name="chunk"/>, which is in time order, and adds what it finds to <paramref name="result"/>.</summary>
+    private static async Task ReadQueryStoreTextChunkAsync(
+        LockedConnection connection, int serverId, (long CollectionId, DateTime CollectionTime)[] chunk, string relation,
+        Dictionary<(long, DateTime), string?> result, CancellationToken cancellationToken)
+    {
+        var asked = chunk.ToHashSet();
+        using var command = connection.CreateCommand();
+        /* #7256: the rows were found in the window's relation, so their text is read from it too. */
+        command.CommandText = SwapArchiveView(TextByRowSql(chunk.Select(r => r.CollectionId)), "query_store_stats", relation);
+        QueryStoreTextStatements.Value?.Add(command.CommandText);
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = chunk[0].CollectionTime });
+        command.Parameters.Add(new DuckDBParameter { Value = chunk[^1].CollectionTime });
+        using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-text-by-row", cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            /* The statement filters on ids and one time range, so a row with an asked id and another time is dropped here. */
+            var key = (reader.GetInt64(0), reader.GetDateTime(1));
+            if (!asked.Contains(key))
+                continue;
+            /* A row held twice (a hot row with no text and the same row archived with its text) keeps the text. */
+            if (!reader.IsDBNull(2) || !result.ContainsKey(key))
+                result[key] = reader.IsDBNull(2) ? null : reader.GetString(2);
+        }
     }
 
     /// <summary>
