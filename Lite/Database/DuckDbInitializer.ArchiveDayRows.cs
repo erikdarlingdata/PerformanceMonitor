@@ -51,6 +51,19 @@ internal sealed class ArchiveDayRows(IReadOnlyList<(ArchiveFileStamp File, IRead
             .ToList();
     }
 
+    /// <summary>The servers with a row in a listed file.</summary>
+    internal IEnumerable<int> ServerIds() => files.SelectMany(f => f.Rows).Select(r => r.ServerId).Distinct();
+
+    /// <summary>The files that hold a row of the server on <paramref name="day"/> collected at most a day before it.</summary>
+    internal List<ArchiveFileStamp> FilesHoldingDay(int serverId, DateOnly day)
+    {
+        var start = day.ToDateTime(TimeOnly.MinValue);
+        return files
+            .Where(f => f.Rows.Any(r => r.ServerId == serverId && r.Day == start && r.NewestCollected >= start.AddDays(-1)))
+            .Select(f => f.File)
+            .ToList();
+    }
+
     /// <summary>The midnights that cut the archived days read raw into slices of one day each (#12739). Days only in the hot table are in the last slice.</summary>
     internal List<DateTime> SliceCuts(
         int serverId, DateTime windowStartUtc, DateTime? throughUtc, IReadOnlyCollection<DateOnly> summedDays, string? database) =>

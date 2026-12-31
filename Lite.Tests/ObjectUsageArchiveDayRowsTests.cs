@@ -121,7 +121,7 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
     private async Task BuildSumsAsync()
     {
         await _store.CreateArchiveViewsAsync();
-        await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: Today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        await ObjectUsageDayBuilderTests.BuildAllAsync(_store, Today.AddHours(12));
     }
 
     /// <summary>The seed over two files and the hot table, the sums built, and day -4 changed since, so it is read raw between summed days.</summary>
@@ -162,11 +162,14 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
     private static string Canon<T>(T value) => CanonNode(JsonSerializer.SerializeToNode(value, typeof(T)));
 
     /// <summary>One window's executions and references with its plan. On a caller's connection (<paramref name="open"/>) the statements stay over the view.</summary>
-    private async Task<string> AnswerAsync(ObjectUsagePlanRead planned, int serverId, string database, DateTime start, DateTime? through, LockedConnection? open)
+    private async Task<string> AnswerAsync(ObjectUsageDayPlan plan, int serverId, string database, DateTime start, DateTime? through, LockedConnection? open)
     {
-        var executions = await _service.GetObjectExecutionsAsync(serverId, database, start, null, planned.Plan, open, through);
-        var references = await _service.GetObjectReferencesAsync(serverId, database, start, executions, null, null, planned.Plan, open, through);
-        return Canon(planned.Days) + Canon(executions) + Canon(references);
+        var executions = await _service.GetObjectExecutionsAsync(serverId, database, start, null, plan, open, through);
+        var references = await _service.GetObjectReferencesAsync(serverId, database, start, executions, null, null, plan, open, through);
+        /* The plan holds its summed days in the order the engine returned them. */
+        var days = string.Join(",", plan.SummedDays.Order().Select(d => d.ToString("O", System.Globalization.CultureInfo.InvariantCulture)));
+        var raw = string.Join(",", plan.RawRanges.Select(r => $"{r.Item1:O}/{r.Item2:O}"));
+        return $"{plan.WindowDays} [{days}] [{raw}] " + Canon(executions) + Canon(references);
     }
 
     /// <summary>One server and database from every day's midnight and from inside every day. <paramref name="widely"/> adds window ends, another database and another server.</summary>
@@ -201,7 +204,7 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
         foreach (var (serverId, database, start, through) in windows)
         {
             using var open = await OpenLockedAsync();
-            expected.Add(await AnswerAsync(await _service.PlanObjectUsageDaysWithFingerprintsAsync(serverId, start, open), serverId, database, start, through, open));
+            expected.Add(await AnswerAsync(await _service.PlanObjectUsageDaysAsync(serverId, start, open), serverId, database, start, through, open));
         }
 
         if (fromKept && !tiedDays)
@@ -209,11 +212,13 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
             Run("DROP VIEW v_query_store_stats");
         }
 
-        var plans = new List<ObjectUsagePlanRead>();
+        var plans = new List<ObjectUsageDayPlan>();
         foreach (var (serverId, _, start, _) in windows)
         {
-            plans.Add(await _service.PlanObjectUsageDaysWithFingerprintsAsync(serverId, start));
+            plans.Add(await _service.PlanObjectUsageDaysAsync(serverId, start));
         }
+
+        Assert.Contains(plans, p => p.UsesSums);
 
         if (fromKept && tiedDays)
         {

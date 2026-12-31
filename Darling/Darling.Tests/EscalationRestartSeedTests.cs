@@ -447,6 +447,22 @@ public sealed class EscalationRestartSeedTests
     }
 
     [Fact]
+    public async Task ACriticalIncidentAfterASilencedClear_StillPassesTheChannelCooldownsOfTheOldWarning()
+    {
+        var h = Armed("High CPU");
+        h.Settings.CooldownMinutes = 30;
+        var warning = T0.AddMinutes(-20);
+        const string context = "{\"Severity\":\"Warning\"}";
+        var store = new RowsStore();
+        store.Rows.Add((warning, "High CPU", context));
+        h.EscalationSeedReader = EscalationSeed.ReaderFor(store);
+        h.OpenFireReader = (_, _) => Task.FromResult(new AlertHistoryStanding([new AlertHistoryFire(warning, 90, context)], []));
+
+        Assert.Equal(1, await StepAsync("High CPU", h, h.Build(), T0.AddMinutes(1), Level.Critical, 0));
+        Assert.True(Last("High CPU", h).Context!.EscalationBypassesCooldown);
+    }
+
+    [Fact]
     public async Task ARead_ThatFailsAtFirst_ButSucceedsAfterThisProcessClosedAnIncident_SeedsNothing()
     {
         /* Deadlocks Detected closes its incident on every sweep that has none, so the first healthy sweep after a restart is

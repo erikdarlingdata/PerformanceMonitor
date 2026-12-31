@@ -213,6 +213,10 @@ public sealed partial class AlertEngine
        retry delay while the family and key have an open failure streak. */
     private readonly TierEscalation _cpuEscalation = new();
 
+    /* The tier an earlier High CPU incident paged before this process started. The email and webhook cooldowns can still run from that
+       page, so the open incident's first page goes past them when its tier is higher. */
+    private readonly ConcurrentDictionary<string, AlertSeverityLevel> _cpuEarlierPage = new();
+
     /* #7085: the sample instant that began the current run of samples under the High CPU bar, per server. In memory only: a restart
        begins a new run at the next clear sample, which can only hold an open incident longer, never close it early. */
     private readonly ConcurrentDictionary<string, DateTime> _cpuClearRunStart = new();
@@ -359,8 +363,9 @@ public sealed partial class AlertEngine
     /* #13667: the last snapshot over the bar that the Blocking Wait Time streak counted, and its blocked databases, on Azure SQL Database. */
     private readonly ConcurrentDictionary<string, (DateTime SnapshotTime, IReadOnlyList<string> Databases)> _lastBlockingWaitBreach = new();
 
-    /* A blocking alert whose clear waited, and that has seen only short or paged waits since. The next new wait is a new page. */
-    private readonly ConcurrentDictionary<string, bool> _unpagedBlockingEpisode = new();
+    /* An open alert whose clear waited, with events since that no page carried. It counts from 0 until its page goes out, and its saved
+       watermark stays above 0, so a restart opens the alert again. */
+    private readonly ConcurrentDictionary<(string Key, string Metric), bool> _unpagedEpisode = new();
 
     /* The stored value of the two "clear waiting" rows, by (server, row name). */
     private readonly ConcurrentDictionary<(string Key, string Metric), bool> _savedClearWaiting = new();
