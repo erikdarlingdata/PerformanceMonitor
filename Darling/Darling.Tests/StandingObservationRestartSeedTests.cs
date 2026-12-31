@@ -291,6 +291,8 @@ public sealed class StandingObservationRestartSeedTests
     public async Task AFailedHistoryRead_FallsBackToFiring(Alert alert)
     {
         var h = Armed();
+        /* The reads of one alert are counted. */
+        h.Settings.ForcePlanFailureEnabled = alert == Alert.ForcePlan;
         var history = new History(h);
         var before = await FirstLifeAsync(alert, h, h.Build(), history);
 

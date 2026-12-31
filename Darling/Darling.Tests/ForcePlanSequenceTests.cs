@@ -168,10 +168,11 @@ public sealed class ForcePlanSequenceTests
                 return;
             }
 
-            /* The docs do not say it: a page older than the 24 hours of the plan's memory opens nothing for a plan that is quiet. */
+            /* The docs do not say it: a page older than the 24 hours of the plan's memory opens nothing for a plan that is quiet.
+               Somebody was told of it, so the clear of the plan's next alert is sent. */
             if (plan.Row is null && w.Now - page > TimeSpan.FromHours(24))
             {
-                (_page, _told) = (null, false);
+                _page = null;
                 return;
             }
 
