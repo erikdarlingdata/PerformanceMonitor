@@ -86,4 +86,9 @@ public sealed class AgAlertSequenceTests
     [InlineData(false)]
     public Task TheAlertsAgreeWithTheRules_OverLongSequences(bool replicas) =>
         AgAlertSequenceModel.AssertAgreesAsync(replicas, w => new App(w));
+
+    [Theory]
+    [InlineData(false, "NODE2:Lln NODE2:Lls restart NODE2:Lln")]
+    public async Task AnAlertThatEndsWhileTheServiceIsDown_StillSendsItsEnd(bool replicas, string steps) =>
+        Assert.Null(await AgAlertSequenceModel.DifferenceAsync(steps, replicas, w => new App(w)));
 }

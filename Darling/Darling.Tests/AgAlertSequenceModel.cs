@@ -154,6 +154,12 @@ internal static class AgAlertSequenceModel
                 : !_handled || (refireMinutes > 0 && (_sentAt is not { } at || w.Now - at >= TimeSpan.FromMinutes(refireMinutes)));
             if (!due || w.Silenced)
             {
+                /* With the re-alert setting on, a problem first seen under silence is told when the silence ends. */
+                if (due && first && silentFirst)
+                {
+                    (_seen, _handled) = (false, false);
+                }
+
                 return null;
             }
 
@@ -209,10 +215,17 @@ internal static class AgAlertSequenceModel
             }
 
             /* A failover under silence is a past event: it is not sent when the silence ends. */
-            if (w.Silenced || !w.SendFails)
+            if (w.Silenced)
             {
                 _role = role;
-                return w.Silenced ? null : Failover;
+                return null;
+            }
+
+            if (!w.SendFails)
+            {
+                _role = role;
+                _retry.Forget();
+                return Failover;
             }
 
             _retry.Failed(w.Now);
