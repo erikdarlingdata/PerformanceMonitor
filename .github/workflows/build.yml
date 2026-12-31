@@ -236,6 +236,9 @@ jobs:
               # runs the full suite (#5614).
               - 'tools/changelog/archive-census.txt'
               - 'docs/**/*.{md,svg,png,jpg,jpeg,gif}'
+              - 'mkdocs.yml'
+              - 'docs/overrides/**'
+              - 'docs/stylesheets/**'
               - 'Screenshots/**/*.{md,svg,png,jpg,jpeg,gif}'
             # Catch-all COUNTER, not a boolean gate: the classify step below decides
             # "documentation-only" by comparing all_count to docs_count — they are equal

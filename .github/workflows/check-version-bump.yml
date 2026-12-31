@@ -41,6 +41,9 @@ jobs:
               - '.gitignore'
               - '.gitattributes'
               - 'docs/**/*.{md,svg,png,jpg,jpeg,gif}'
+              - 'mkdocs.yml'
+              - 'docs/overrides/**'
+              - 'docs/stylesheets/**'
               - 'Screenshots/**/*.{md,svg,png,jpg,jpeg,gif}'
             all:
               - '**'
