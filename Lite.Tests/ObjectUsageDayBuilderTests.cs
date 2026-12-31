@@ -126,7 +126,7 @@ public sealed class ObjectUsageDayBuilderTests : IDisposable
     public async Task EveryClosedDayGetsAFileOnce_AndNeitherAnArchivePassNorAMergeMakesOneDue()
     {
         await SeedNineDaysAsync();
-        Assert.Equal(new ObjectUsageDayPass(9, 0, false, false), await PassAsync());
+        Assert.Equal(new ObjectUsageDayPass(9, 0, 0, false), await PassAsync());
         Assert.Equal([1, 2, 3, 4, 5, 6, 7, 8, 9], DaysAgo());
 
         var built = Files();
@@ -176,7 +176,7 @@ public sealed class ObjectUsageDayBuilderTests : IDisposable
             Row(c, Day(9).AddHours(1), Day(7).AddHours(2), 4);
         });
 
-        Assert.Equal(new ObjectUsageDayPass(1, 3, false, false), await PassAsync());
+        Assert.Equal(new ObjectUsageDayPass(1, 3, 0, false), await PassAsync());
         Assert.Equal([7], DaysAgo());
         Assert.Equal([2, 3, 5], DaysAgo(markers: true));
         Assert.Equal(1, Number($"SELECT count(*) FROM read_parquet({Paths(Files().Where(f => !f.IsMarker).Select(f => f.Path))}) WHERE module_name IS NULL"));
@@ -241,9 +241,9 @@ public sealed class ObjectUsageDayBuilderTests : IDisposable
     {
         await SeedNineDaysAsync();
         var slow = await PassAsync(time: new ObjectUsageDaySumsTests.SteppedTime(TimeSpan.FromSeconds(30)), budget: TimeSpan.FromSeconds(20));
-        Assert.Equal(new ObjectUsageDayPass(1, 0, true, false), slow);
+        Assert.Equal(new ObjectUsageDayPass(1, 0, 8, false), slow);
         Assert.Equal([1], DaysAgo());
-        Assert.Equal(new ObjectUsageDayPass(8, 0, false, false), await PassAsync());
+        Assert.Equal(new ObjectUsageDayPass(8, 0, 0, false), await PassAsync());
     }
 
     [Fact]
@@ -259,9 +259,9 @@ public sealed class ObjectUsageDayBuilderTests : IDisposable
             }
         });
 
-        Assert.Equal(new ObjectUsageDayPass(0, 0, false, true), failed);
+        Assert.Equal(new ObjectUsageDayPass(0, 0, 9, true), failed);
         Assert.Empty(Files());
-        Assert.Equal(new ObjectUsageDayPass(9, 0, false, false), await PassAsync());
+        Assert.Equal(new ObjectUsageDayPass(9, 0, 0, false), await PassAsync());
     }
 
     [Fact]
@@ -277,7 +277,7 @@ public sealed class ObjectUsageDayBuilderTests : IDisposable
             }
         });
 
-        Assert.Equal(new ObjectUsageDayPass(8, 0, false, false), pass);
+        Assert.Equal(new ObjectUsageDayPass(8, 0, 0, false), pass);
         Assert.Equal([2, 3, 4, 5, 6, 7, 8, 9], DaysAgo());
         Assert.Empty(Directory.GetFiles(ObjectUsageDayFiles.FolderFor(Store.ArchivePath, ServerId), "*" + ObjectUsageDayFiles.TempSuffix));
         Assert.Equal(default, await PassAsync());
@@ -331,7 +331,7 @@ WHERE d.has_text AND NOT EXISTS (SELECT 1 FROM read_parquet({Paths(texts)}) AS t
             }
         });
 
-        Assert.Equal(new ObjectUsageDayPass(0, 0, true, false), pass);
+        Assert.Equal(new ObjectUsageDayPass(0, 0, 1, false), pass);
         Assert.Equal(valid, Files());
         Assert.Equal(default, await PassAsync());
     }
@@ -355,15 +355,43 @@ WHERE d.has_text AND NOT EXISTS (SELECT 1 FROM read_parquet({Paths(texts)}) AS t
         Assert.False(Directory.Exists(ObjectUsageDayFiles.FolderFor(Store.ArchivePath, ServerId)));
     }
 
-    [Theory]
-    [InlineData(true, false, true)]
-    [InlineData(false, false, false)]
-    [InlineData(false, true, false)]
-    [InlineData(true, true, false)]
-    public void OnlyAPassWithDaysLeftAndNoFailure_IsDueAgainAtOnce(bool moreDue, bool failed, bool atOnce)
+    /// <summary>Runs the passes, each with the result the script gives it, and returns the last result and the pauses between the passes.</summary>
+    private static async Task<(ObjectUsageDayPass Last, List<TimeSpan> Pauses)> RunPassesAsync(Queue<ObjectUsageDayPass> script, Func<bool> canRun)
     {
+        var pauses = new List<TimeSpan>();
+        var last = await CollectionBackgroundService.RunObjectUsageDayPassesAsync(
+            _ => Task.FromResult(script.Dequeue()),
+            canRun,
+            (wait, _) =>
+            {
+                pauses.Add(wait);
+                return Task.CompletedTask;
+            },
+            Token);
+        return (last, pauses);
+    }
+
+    [Fact]
+    public async Task PassesFollowEachOtherAfterAShortPause_UntilNoDayIsLeft()
+    {
+        var script = new Queue<ObjectUsageDayPass>([new(3, 0, 4, false), new(0, 2, 2, false), new(2, 0, 0, false)]);
+        var (last, pauses) = await RunPassesAsync(script, () => true);
+        Assert.Empty(script);
+        Assert.Equal(0, last.Left);
+        Assert.Equal([TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5)], pauses);
+    }
+
+    [Theory]
+    [InlineData(1, true, true, false)] /* The second pass failed. */
+    [InlineData(0, false, true, false)] /* The second pass finished no day. */
+    [InlineData(1, false, false, true)] /* The service was paused, or its database went down. */
+    public async Task ThePassesEndWithDaysLeft_AfterAFailureNoProgressOrAClosedGate(int built, bool failed, bool open, bool dueAtOnce)
+    {
+        var script = new Queue<ObjectUsageDayPass>([new(1, 0, 9, false), new(built, 0, 8, failed), new(8, 0, 0, false)]);
+        var (last, _) = await RunPassesAsync(script, () => open || script.Count > 1);
+        Assert.Single(script);
+
         var now = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
-        var next = CollectionBackgroundService.NextObjectUsageDaySumsUtc(new ObjectUsageDayPass(1, 0, moreDue, failed), now);
-        Assert.Equal(atOnce ? now : now + CollectionBackgroundService.ObjectUsageDaySumsInterval, next);
+        Assert.Equal(dueAtOnce ? now : now + CollectionBackgroundService.ObjectUsageDaySumsInterval, CollectionBackgroundService.NextObjectUsageDaySumsUtc(last, now));
     }
 }
