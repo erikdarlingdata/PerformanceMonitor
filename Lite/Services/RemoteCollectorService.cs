@@ -893,7 +893,7 @@ public partial class RemoteCollectorService
     public async Task RunCollectorAsync(ServerConnection server, string collectorName, DateTime? scheduledAtUtc, CancellationToken cancellationToken)
     {
         /* #14274: the pass, a tab's run and a refresh all reach here, and each lists its collectors before the removal began. */
-        if (_removalBegun.ContainsKey(server.Id))
+        if (IsRemovalBegun(server))
         {
             return;
         }
@@ -1287,7 +1287,7 @@ public partial class RemoteCollectorService
         bool healthRecorded;
         lock (_healthLock)
         {
-            healthRecorded = !_removalBegun.ContainsKey(server.Id);
+            healthRecorded = !IsRemovalBegun(server);
             if (healthRecorded)
             {
                 RecordCollectorResult(GetServerId(server), collectorName, status, errorMessage, xeSessionUnavailable, timedOut);

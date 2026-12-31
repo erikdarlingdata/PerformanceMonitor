@@ -32,7 +32,7 @@ public partial class RemoteCollectorService
     public async Task EnsureBlockedProcessXeSessionAsync(ServerConnection server, int engineEdition = 0, CancellationToken cancellationToken = default)
     {
         /* #14274: a session created after the removal began would outlive the server. */
-        if (_removalBegun.ContainsKey(server.Id))
+        if (IsRemovalBegun(server))
         {
             return;
         }
@@ -510,6 +510,11 @@ WHERE ses.name = @session_name;", connection))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            if (IsRemovalBegun(server))
+            {
+                break;
+            }
+
             /* Logical master can't host database-scoped event sessions. */
             if (string.Equals(databaseName, "master", StringComparison.OrdinalIgnoreCase))
             {
@@ -551,6 +556,11 @@ WHERE ses.name = @session_name;", connection))
                 }
 
                 using var connection = await OpenAzureDatabaseConnectionAsync(server, databaseName, cancellationToken);
+                if (IsRemovalBegun(server))
+                {
+                    break;
+                }
+
                 var readable = true;
 
                 try

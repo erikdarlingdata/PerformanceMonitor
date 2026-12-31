@@ -28,7 +28,7 @@ public partial class RemoteCollectorService
     public async Task EnsureDeadlockXeSessionAsync(ServerConnection server, int engineEdition = 0, CancellationToken cancellationToken = default)
     {
         /* #14274: a session created after the removal began would outlive the server. */
-        if (_removalBegun.ContainsKey(server.Id))
+        if (IsRemovalBegun(server))
         {
             return;
         }
