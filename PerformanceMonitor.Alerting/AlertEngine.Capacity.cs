@@ -881,28 +881,21 @@ public sealed partial class AlertEngine
             ? LowDiskAlertGate.ShouldAlertOnFreeGb(volume.FreeGb, told?.FreeGb)
             : LowDiskAlertGate.ShouldAlert(volume.FreePercent, told?.Percent);
 
-    /// <summary>The levels an open fire row told each volume at: <see cref="ToldLevels"/>, and the free GB: that percent of
-    /// the total size, or for a drive without a known size the GB in its heading, which is rounded to a tenth.</summary>
+    /// <summary>The levels an open fire row told each volume at: <see cref="ToldLevels"/>, and the free GB its card
+    /// shows. That is rounded to a tenth, so a level within that rounding is the current one, as is one the card does not show.</summary>
     private static Dictionary<string, (double Percent, double FreeGb)> ToldVolumeLevels(
         AlertHistoryFire fire, List<VolumeFreeSpaceInfo> breached, string fingerprintServer)
     {
         var percents = ToldLevels(fire, breached, v => v.MountPoint, v => v.FreePercent,
             v => AlertContextBuilders.VolumeFreeSpaceIncidents(fingerprintServer, new[] { v }), StringComparer.OrdinalIgnoreCase);
-        var headings = AlertContextSerializer.ReadDetailHeadings(fire.ContextJson);
+        var details = AlertContextSerializer.ReadDetails(fire.ContextJson);
         var levels = new Dictionary<string, (double Percent, double FreeGb)>(StringComparer.OrdinalIgnoreCase);
         foreach (var volume in breached)
         {
             if (percents.TryGetValue(volume.MountPoint, out var percent))
             {
-                var freeGb = volume.SizeUnknown || percent.Equals(volume.FreePercent)
-                    ? volume.FreeGb
-                    : percent / 100 * volume.TotalMb / 1024;
-                if (AlertContextBuilders.TryReadHeadingFreeGb(headings, volume.MountPoint, out var shown) && Math.Abs(shown - volume.FreeGb) > 0.05)
-                {
-                    freeGb = shown;
-                }
-
-                levels[volume.MountPoint] = (percent, freeGb);
+                var useShown = AlertContextBuilders.TryReadFreeGb(details, volume.MountPoint, out var shown) && Math.Abs(shown - volume.FreeGb) > 0.05;
+                levels[volume.MountPoint] = (percent, useShown ? shown : volume.FreeGb);
             }
         }
 
