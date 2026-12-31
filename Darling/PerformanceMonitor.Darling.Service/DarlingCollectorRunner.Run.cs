@@ -1492,8 +1492,8 @@ public sealed partial class DarlingCollectorRunner
                 storageMs += passStorage.ElapsedMilliseconds;
             }
 
-            /* An empty list is no read at all for an event collector. */
-            if (passRows is not null || databases.Count > 0)
+            /* An empty list is no read for an event collector, except the two that sample what runs now. */
+            if (databases.Count > 0 || definition.Name is "query_snapshots" or "dmv_blocking_snapshot")
             {
                 reach?.PassEnded(server.ServerId, databases, passReached, collectionTime, storedRows: passRows is { Count: > 0 });
             }

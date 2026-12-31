@@ -1477,8 +1477,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// <summary>
     /// #12052: the newest <c>collection_time</c> in the sequence headroom window and the row count stored at it, or null. Two
     /// index reads, so the 30 second alert sweep can tell whether the daily collector stored anything new. The row count is
-    /// part of the answer because one run takes one time for every database but commits each database's batch separately, so the
-    /// time alone stays put while later databases land and a sweep between commits would keep the partial capture.
+    /// part of the answer, so rows that land later at the same time are read too.
     /// </summary>
     public async Task<(DateTime Newest, long Rows)?> GetSequenceNewestCaptureAsync(int serverId, CancellationToken cancellationToken = default)
     {
