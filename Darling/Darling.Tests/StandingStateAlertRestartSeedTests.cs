@@ -56,7 +56,13 @@ public sealed class StandingStateAlertRestartSeedTests
     {
         CollectionStopped,
         AgentNotRunning,
+        CaptureDown,
     }
+
+    private static readonly CaptureSessionEnsureReport CapturesRunning = CaptureSessionEnsureReport.Empty with
+    {
+        LastRowStatuses = new[] { "deadlocks", "blocked_process_report", "attention" }.ToDictionary(c => c, _ => "SUCCESS"),
+    };
 
     private static string MetricOf(Case c) => c == Case.CollectionStopped ? "Collection Stopped" : DarlingSelfAlertEvaluator.AgentDownMetric;
 
@@ -64,13 +70,19 @@ public sealed class StandingStateAlertRestartSeedTests
         ? new[] { "Collection Resumed", "Server Restored" }
         : new[] { "Agent Restarted" };
 
-    private static Task DownAsync(Rig rig, Case c, int serverId = ServerId, int? generation = null) => c == Case.CollectionStopped
-        ? rig.Evaluator.ApplyCollectionStoppedAsync(serverId, Name, true, "No successful collection in 21 hours", Ct, generation)
-        : rig.Evaluator.ApplyAgentNotRunningAsync(serverId, Name, false, true, Ct, generation);
+    private static Task DownAsync(Rig rig, Case c, int serverId = ServerId, int? generation = null) => c switch
+    {
+        Case.CollectionStopped => rig.Evaluator.ApplyCollectionStoppedAsync(serverId, Name, true, "No successful collection in 21 hours", Ct, generation),
+        Case.CaptureDown => rig.Evaluator.ApplyCaptureDownAsync(serverId, Name, new[] { "Blocking" }, Array.Empty<string>(), Ct, generation),
+        _ => rig.Evaluator.ApplyAgentNotRunningAsync(serverId, Name, false, true, Ct, generation),
+    };
 
-    private static Task UpAsync(Rig rig, Case c, int serverId = ServerId, int? generation = null) => c == Case.CollectionStopped
-        ? rig.Evaluator.ApplyCollectionStoppedAsync(serverId, Name, false, string.Empty, Ct, generation)
-        : rig.Evaluator.ApplyAgentNotRunningAsync(serverId, Name, true, true, Ct, generation);
+    private static Task UpAsync(Rig rig, Case c, int serverId = ServerId, int? generation = null) => c switch
+    {
+        Case.CollectionStopped => rig.Evaluator.ApplyCollectionStoppedAsync(serverId, Name, false, string.Empty, Ct, generation),
+        Case.CaptureDown => rig.Evaluator.ApplyCaptureDownAsync(serverId, Name, Array.Empty<string>(), Array.Empty<string>(), Ct, generation, CapturesRunning),
+        _ => rig.Evaluator.ApplyAgentNotRunningAsync(serverId, Name, true, true, Ct, generation),
+    };
 
     [Theory]
     [InlineData(Case.CollectionStopped)]
@@ -152,6 +164,8 @@ public sealed class StandingStateAlertRestartSeedTests
     [InlineData(Case.CollectionStopped, true)]
     [InlineData(Case.CollectionStopped, false)]
     [InlineData(Case.AgentNotRunning, true)]
+    [InlineData(Case.CaptureDown, true)]
+    [InlineData(Case.CaptureDown, false)]
     public async Task AServerRemovedDuringTheHistoryRead_GetsNoNotice_AndLeavesNoState(Case c, bool down)
     {
         var rig = new Rig();

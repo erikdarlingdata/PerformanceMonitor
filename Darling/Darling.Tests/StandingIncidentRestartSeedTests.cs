@@ -419,7 +419,71 @@ public sealed class StandingCaptureDownRestartSeedTests
 
         public Task DownAsync() => Evaluator.ApplyCaptureDownAsync(ServerId, Name, new[] { "Blocking" }, Array.Empty<string>(), Ct);
 
-        public Task UpAsync() => Evaluator.ApplyCaptureDownAsync(ServerId, Name, Array.Empty<string>(), Array.Empty<string>(), Ct);
+        /// <summary>A look that finds no session missing. The deadlock collector's newest run in this process ended with
+        /// <paramref name="deadlocks"/> (null: it has not run yet), and the other captures were read running.</summary>
+        public Task UpAsync(string? deadlocks = "SUCCESS", bool deadlocksOff = false, bool sessionAwaitsRead = false, params string[] notRunOnEngine)
+        {
+            var statuses = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["blocked_process_report"] = "SUCCESS", ["attention"] = "SUCCESS" };
+            if (deadlocks is not null)
+            {
+                statuses["deadlocks"] = deadlocks;
+            }
+
+            var capture = new[] { "deadlocks" };
+            var ensure = PerformanceMonitor.Darling.Service.CaptureSessionEnsureReport.Empty with
+            {
+                LastRowStatuses = statuses,
+                NotCollecting = deadlocksOff ? capture : Array.Empty<string>(),
+                RestartedAwaitingRead = sessionAwaitsRead ? capture : Array.Empty<string>(),
+            };
+            return Evaluator.ApplyCaptureDownAsync(ServerId, Name, Array.Empty<string>(), notRunOnEngine, Ct, ensure: ensure);
+        }
+    }
+
+    [Theory]
+    [InlineData("SUCCESS", false, false, "Capture Restored")]
+    [InlineData("PERMISSIONS", false, false, "Capture Cleared")]
+    [InlineData(null, true, false, "Capture Cleared")]
+    [InlineData(null, false, true, "Capture Cleared")]
+    public async Task ACaptureBackDuringARestart_ClosesItsAlertOnce_AlsoAfterAFailedHistoryRead(
+        string? deadlocks, bool deadlocksOff, bool notRunOnEngine, string closing)
+    {
+        var rig = new Rig();
+        rig.History.OpenFire = new AlertHistoryFire(Start.AddDays(-2), 0, null);
+        Task LookAsync() => rig.UpAsync(deadlocks, deadlocksOff, notRunOnEngine: notRunOnEngine ? new[] { "Deadlock" } : Array.Empty<string>());
+
+        rig.History.OpenFireThrows = true;
+        await LookAsync();
+        Assert.Empty(rig.History.Records);
+
+        rig.History.OpenFireThrows = false;
+        await LookAsync();
+        await LookAsync();
+
+        Assert.Equal(closing, Assert.Single(rig.History.Records).MetricName);
+        Assert.Equal(0, rig.Fires);
+    }
+
+    [Theory]
+    [InlineData("ERROR", false)]
+    [InlineData("SESSION_MISSING", false)]
+    [InlineData(null, false)]
+    [InlineData("SUCCESS", true)]
+    public async Task AnAlertFromBeforeARestart_StaysOpen_UntilEveryCaptureWasReadRunning(string? deadlocks, bool sessionAwaitsRead)
+    {
+        var rig = new Rig();
+        rig.History.OpenFire = new AlertHistoryFire(Start.AddDays(-2), 0, null);
+
+        await rig.UpAsync(deadlocks, sessionAwaitsRead: sessionAwaitsRead);
+        Assert.Empty(rig.History.Records);
+
+        /* The capture is still down: the same alert, so nothing is announced. */
+        await rig.DownAsync();
+        Assert.Equal(0, rig.Fires);
+
+        await rig.UpAsync();
+        await rig.UpAsync();
+        Assert.Equal("Capture Restored", Assert.Single(rig.History.Records).MetricName);
     }
 
     [Fact]
@@ -449,7 +513,7 @@ public sealed class StandingCaptureDownRestartSeedTests
     [Fact]
     public async Task ACaptureSeenRunningFirst_AndDownLater_IsAnnounced_WhateverTheHistoryHolds()
     {
-        /* An open row nobody resolved (the service was down when the capture came back) is not this condition's. */
+        /* The open row is closed by the look that finds the captures running, so the later outage is a new one. */
         var rig = new Rig();
         rig.History.OpenFire = new AlertHistoryFire(Start.AddDays(-2), 0, null);
 
