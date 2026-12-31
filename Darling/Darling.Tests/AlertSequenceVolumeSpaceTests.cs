@@ -391,6 +391,11 @@ public sealed class AlertSequenceVolumeSpaceTests
         var told = Assert.Single(await ToldAfterARestartAsync(
             [Volume("D:\\", 100, 1), Volume("E:\\", 40, 2.16)], [Volume("D:\\", 100, 1), Volume("E:\\", 40, 1.84)]));
         Assert.Equal(AlertSeverityLevel.Critical, told.Severity);
+
+        /* The card lists five volumes. A sixth is new after a full card, unless the alert before the restart held it too. */
+        VolumeFreeSpaceInfo[] six = [.. "DEFGHI".Select(d => Volume($"{d}:\\", 100, 1))];
+        Assert.Single(await ToldAfterARestartAsync(six[..5], six));
+        Assert.Empty(await ToldAfterARestartAsync(six, six));
     }
 
     private static VolumeFreeSpaceInfo Volume(string mount, double totalGb, double freeGb) =>

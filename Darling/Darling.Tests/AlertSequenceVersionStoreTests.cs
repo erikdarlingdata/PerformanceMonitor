@@ -21,8 +21,12 @@ public sealed class AlertSequenceVersionStoreTests
     private const int Unread = 8;
     private const int Gone = 9;
 
+    /// <summary>The random sequences move these databases. The others are for more databases than the alert card lists.</summary>
+    private const int Moving = 2;
+
     /* Level 0 is healthy. The levels of "ledger" are on both sides of the 1 GB floor. */
-    private static readonly (string Name, double DataMb)[] s_databases = [("shop", 10_240), ("ledger", 2048)];
+    private static readonly (string Name, double DataMb)[] s_databases =
+        [("shop", 10_240), ("ledger", 2048), ("other1", 10_240), ("other2", 10_240), ("other3", 10_240), ("other4", 10_240), ("other5", 10_240)];
     private static readonly double[] s_percents = [5, 45, 48, 52.4, 57.2, 70];
 
     /* Percent, then GB floor. A floor of 0 is off. */
@@ -80,7 +84,7 @@ public sealed class AlertSequenceVersionStoreTests
         private bool _open, _reached, _restarted;
         private DateTime _nextUtc, _lastFailure;
         private int _failures;
-        private (DateTime At, Dictionary<int, Level> Databases)? _row;    /* the newest alert row of the open alert */
+        private (DateTime At, Dictionary<int, Level> Databases, List<int> All)? _row;    /* the newest alert row of the open alert */
 
         public string? Check(World w, bool historyFails)
         {
@@ -146,14 +150,14 @@ public sealed class AlertSequenceVersionStoreTests
                 _told[database] = level.Percent;
             }
 
-            _row = (w.Now, low);
+            _row = (w.Now, low, _databases.Keys.ToList());
             return w.SendResult;
         }
 
         public void Restart() => (_restarted, _failures, _nextUtc) = (true, 0, default);
 
-        /* Not documented: after a restart the newest alert row is all that is known. It holds whole percents and only the
-           databases that were over then, and the cooldown goes on when it names every database that is over now. */
+        /* Not documented: after a restart the newest alert row is all that is known. It names every
+           database of the alert, with whole percents for those that were over then, and the cooldown goes on when it names every database that is over now. */
         private void Resume(Dictionary<int, Level> low)
         {
             (_restarted, _open, _told, _databases) = (false, _row is not null, [], []);
@@ -162,7 +166,7 @@ public sealed class AlertSequenceVersionStoreTests
                 return;
             }
 
-            _databases = row.Databases.ToDictionary(d => d.Key, _ => (row.At, (DateTime?)null, (Level?)null));
+            _databases = row.All.ToDictionary(d => d, _ => (row.At, (DateTime?)null, (Level?)null));
             foreach (var (database, level) in row.Databases)
             {
                 var shown = Math.Round(level.Percent);
@@ -187,7 +191,7 @@ public sealed class AlertSequenceVersionStoreTests
         {
             steps.Add(random.Next(20) switch
             {
-                < 7 => new Step("database", (random.Next(s_databases.Length) * 10) + Pick(0, 0, 1, 2, 3, 4, 5, Unread, Unread, Gone)),
+                < 7 => new Step("database", (random.Next(Moving) * 10) + Pick(0, 0, 1, 2, 3, 4, 5, Unread, Unread, Gone)),
                 7 => new Step("healthy"),
                 < 11 => new Step("pass", Pick(1, 1, 2, 4, 6, 29, 31, 120)),
                 11 => new Step("norun", Pick(1, 4, 31, 120)),
@@ -244,6 +248,7 @@ public sealed class AlertSequenceVersionStoreTests
                     w.Limits = s_limits[arg];
                     (h.Settings.PvsThresholdPercent, h.Settings.PvsFloorGb) = w.Limits;
                     continue;
+                case "others": Array.Fill(w.Levels, arg, Moving, w.Levels.Length - Moving); continue;
                 case "database": w.Levels[arg / 10] = arg % 10; break;
                 case "healthy": Array.Clear(w.Levels); break;
                 case "restart":
@@ -378,18 +383,22 @@ public sealed class AlertSequenceVersionStoreTests
     private static List<Step> Parse(string steps) =>
         steps.Split(' ').Select(s => s.Split(':')).Select(p => new Step(p[0], p.Length > 1 ? int.Parse(p[1]) : 0)).ToList();
 
-    /* 8 is a run that did not read the database. restart:0 has no run yet, and restart:2 fails its first read. */
+    /* 8 is a run that did not read the database. restart:0 has no run yet, and restart:2 fails its first read.
+       "others" sets five more databases, which is as many as the card lists. */
     [Theory]
     [InlineData("database:3 restart:2 healthy")]
     [InlineData("database:3 suppress restart:2 healthy suppress pass:1 pass:1")]
     [InlineData("database:3 restart:2 norows pass:1")]
     [InlineData("database:3 readfails healthy restart:3 pass:1")]
     [InlineData("database:3 database:8 restart:0 pass:1 pass:120 pass:120")]
+    [InlineData("others:5 database:1 others:0 database:8 restart:1 pass:1 pass:31")]
+    [InlineData("others:5 database:1 others:0 database:8 restart:1 database:1 pass:6 healthy")]
     public async Task AnAlertThatEndsOverARestart_ClearsOnce(string steps) => Assert.Null(await RunAsync(Parse(steps), 5));
 
     [Theory]
     [InlineData("database:3 database:13 database:18 database:0 pass:6 database:3")]
     [InlineData("database:3 suppress healthy restart:2 database:3 suppress pass:6")]
     [InlineData("database:3 suppress healthy suppress restart:2 database:3 pass:6")]
-    public async Task ADatabaseThatRecovered_IsToldWhenItComesBack(string steps) => Assert.Null(await RunAsync(Parse(steps), 5));
+    [InlineData("others:1 pass:1 restart:2 database:1 pass:6")]
+    public async Task ADatabaseThatIsNotInTheAlert_IsTold(string steps) => Assert.Null(await RunAsync(Parse(steps), 5));
 }
