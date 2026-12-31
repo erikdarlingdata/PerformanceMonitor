@@ -318,9 +318,6 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             _activeCaptureDown[key] = true;
             var list = string.Join(" and ", missing);
-            _standingCaptureDown.TryGetValue(key, out var before);
-            var standing = CaptureDownAfterLook(before, missing, awaitingRead, ensure);
-            _standingCaptureDown[key] = standing;
             /* #7068: an open Capture Down fire in the history is this same condition, announced before the restart. */
             var seed = await SeedServerStateAsync(
                 _lastCaptureDownAlert, key, serverId, CaptureDownMetric, sweepGeneration, cancellationToken);
@@ -329,10 +326,18 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 return;
             }
 
+            _standingCaptureDown.TryGetValue(key, out var before);
             if (seed.Seeded is { } seededFrom)
             {
-                standing = CaptureDownAfterLook(CaptureDownFromBeforeRestart(seededFrom), missing, awaitingRead, ensure);
-                _standingCaptureDown[key] = standing;
+                before = CaptureDownFromBeforeRestart(seededFrom);
+            }
+
+            var standing = CaptureDownAfterLook(before, missing, ensure);
+            _standingCaptureDown[key] = standing;
+            if (before?.Names is { } alerted && standing.Names is { } current && !alerted.Intersect(current).Any())
+            {
+                /* #14374: every capture the alert named is settled, so the captures down now are a new outage with its own alert. */
+                EndStateAlert(_lastCaptureDownAlert, key, CaptureDownMetric, key);
             }
 
             /* #5493: a state alert, the same policy as "Collection Stopped" (#5489): one alert on entry, a repeat
@@ -476,17 +481,14 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// while its state is unknown, so another capture coming back does not end the alert.
     /// </summary>
     private static StandingCaptureDown CaptureDownAfterLook(
-        StandingCaptureDown? before, IReadOnlyList<string> missing, IReadOnlyList<string> awaitingRead, CaptureSessionEnsureReport ensure)
+        StandingCaptureDown? before, IReadOnlyList<string> missing, CaptureSessionEnsureReport ensure)
     {
         if (before is null)
         {
             return new StandingCaptureDown(missing, Array.Empty<string>());
         }
 
-        var waiting = (before.Names ?? AllCaptures).Intersect(awaitingRead)
-            .Union(UnsettledCaptures(before, ensure))
-            .Except(missing)
-            .ToArray();
+        var waiting = (before.Names ?? AllCaptures).Except(missing).Where(capture => !IsCaptureProven(capture, ensure)).ToArray();
         return new StandingCaptureDown(
             before.Names is null && waiting.Length > 0 ? null : missing.Concat(waiting).ToArray(),
             before.Unproven.Intersect(waiting).ToArray());
