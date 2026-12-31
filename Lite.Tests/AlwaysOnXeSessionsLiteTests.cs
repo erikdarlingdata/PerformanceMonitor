@@ -84,6 +84,9 @@ public sealed class AlwaysOnXeSessionsLiteTests : IDisposable
         public Exception? CreateFailure { get; set; }
         public Exception? StartFailure { get; set; }
 
+        /* Runs as a create arrives, before the session exists. */
+        public Func<Task>? BeforeCreate { get; set; }
+
         /* #8146: a create whose text names max_events_limit is refused, as an engine that does not know the option would. */
         public bool RefuseLimit { get; set; }
 
@@ -102,13 +105,18 @@ public sealed class AlwaysOnXeSessionsLiteTests : IDisposable
         public Task<bool> IsStartedAsync(string sessionName, CancellationToken cancellationToken) =>
             Task.FromResult(Started.TryGetValue(sessionName, out var started) && started && !HiddenFromDmv.Contains(sessionName));
 
-        public Task ExecuteAsync(string statement, CancellationToken cancellationToken)
+        public async Task ExecuteAsync(string statement, CancellationToken cancellationToken)
         {
             Statements.Add(statement);
             var name = statement[(statement.IndexOf('[') + 1)..statement.IndexOf(']')];
 
             if (statement.TrimStart().StartsWith("CREATE EVENT SESSION", StringComparison.Ordinal))
             {
+                if (BeforeCreate is not null)
+                {
+                    await BeforeCreate();
+                }
+
                 if (CreateFailure is not null)
                 {
                     throw CreateFailure;
@@ -149,8 +157,6 @@ public sealed class AlwaysOnXeSessionsLiteTests : IDisposable
             {
                 Started.Remove(name);
             }
-
-            return Task.CompletedTask;
         }
 
         public bool IsAlreadyPresent(Exception exception) => exception is AlreadyThere;
@@ -428,6 +434,66 @@ public sealed class AlwaysOnXeSessionsLiteTests : IDisposable
         Assert.Equal(shared, rig.Service.AlwaysOnReadSessionName(rig.Server, "alpha", AlwaysOnXeSessionKind.Deadlock));
         Assert.False(rig.Alpha.Started.ContainsKey(ownName));
     }
+
+    /* The removal begins, and its own drop finds no session to drop (#14274). */
+    private static async Task BeginRemovalAsync(Rig rig)
+    {
+        using var spent = new CancellationTokenSource();
+        spent.Cancel();
+        await rig.Service.DropLongQueryTraceOfRemovedServerAsync(rig.Server, spent.Token);
+    }
+
+    [Theory]
+    [InlineData(AlwaysOnXeSessionKind.Deadlock)]
+    [InlineData(AlwaysOnXeSessionKind.BlockedProcess)]
+    public async Task ARemovalThatBeginsWhileTheEnsureOpensADatabase_LeavesNoSession(AlwaysOnXeSessionKind kind)
+    {
+        var rig = await BuildRigAsync();
+        var opened = new List<string>();
+        rig.Service.AlwaysOnXeDatabaseForTests = async (_, database, _) =>
+        {
+            opened.Add(database);
+            await BeginRemovalAsync(rig);
+            return database == "alpha" ? rig.Alpha : rig.Beta;
+        };
+
+        await EnsureAsync(rig, kind);
+
+        Assert.Equal(["alpha"], opened);
+        Assert.Empty(rig.Alpha.Started);
+    }
+
+    [Theory]
+    [InlineData(AlwaysOnXeSessionKind.Deadlock)]
+    [InlineData(AlwaysOnXeSessionKind.BlockedProcess)]
+    public async Task ARemovalThatBeginsWhileTheEnsureCreatesTheOwnSession_LeavesNoOwnSession(AlwaysOnXeSessionKind kind)
+    {
+        var rig = await BuildRigAsync();
+        var shared = AlwaysOnXeSessions.SharedNameFor(kind);
+        var ownName = AlwaysOnXeSessions.OwnNameFor(LongQueryCompletionsCollector.LiteProduct, rig.Service.GetInstallId(), kind)!;
+        rig.Alpha.Started[shared] = true;
+        rig.Alpha.HiddenFromCatalog.Add(shared);
+        rig.Alpha.HiddenFromDmv.Add(shared);
+        var ownCreated = false;
+        rig.Alpha.BeforeCreate = async () =>
+        {
+            if (rig.Alpha.Sent("CREATE EVENT SESSION", ownName))
+            {
+                ownCreated = true;
+                await BeginRemovalAsync(rig);
+            }
+        };
+
+        await EnsureAsync(rig, kind);
+
+        Assert.True(ownCreated);
+        Assert.Equal([shared], rig.Alpha.Started.Keys);
+        Assert.Empty(rig.Beta.Statements);
+    }
+
+    private static Task EnsureAsync(Rig rig, AlwaysOnXeSessionKind kind) => kind == AlwaysOnXeSessionKind.Deadlock
+        ? rig.Service.EnsureDeadlockXeSessionAsync(rig.Server, engineEdition: 5, CancellationToken.None)
+        : rig.Service.EnsureBlockedProcessXeSessionAsync(rig.Server, engineEdition: 5, CancellationToken.None);
 
     [Fact]
     public async Task TheEnsureOfABlockedProcessSession_AStoppedSharedSessionIsStartedByName_NotReplaced()

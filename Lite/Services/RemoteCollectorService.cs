@@ -892,6 +892,12 @@ public partial class RemoteCollectorService
     /// at (#4640), or null to record the time the run started.</summary>
     public async Task RunCollectorAsync(ServerConnection server, string collectorName, DateTime? scheduledAtUtc, CancellationToken cancellationToken)
     {
+        /* #14274: the pass, a tab's run and a refresh all reach here, and each lists its collectors before the removal began. */
+        if (IsRemovalBegun(server))
+        {
+            return;
+        }
+
         /* Every way in reaches here, so a run that starts while the database is down skips, writes no
            collection_log row and stays due. */
         if (LocalDatabaseIsDown())
@@ -1276,9 +1282,20 @@ public partial class RemoteCollectorService
             _duckDb.ReportFailure(ex);
         }
 
-        // Track collector health
-        RecordCollectorResult(GetServerId(server), collectorName, status, errorMessage, xeSessionUnavailable, timedOut);
-        if (timedOut
+        /* #14274: checked under the lock that ClearHealthForServer takes, so a result is either recorded before the
+           removal's clear or not at all. */
+        bool healthRecorded;
+        lock (_healthLock)
+        {
+            healthRecorded = !IsRemovalBegun(server);
+            if (healthRecorded)
+            {
+                RecordCollectorResult(GetServerId(server), collectorName, status, errorMessage, xeSessionUnavailable, timedOut);
+            }
+        }
+
+        if (healthRecorded
+            && timedOut
             && status == "ERROR"
             && GetRefusedBackoff(GetServerId(server)).Streak(collectorName) is var timeoutStreak
             && timeoutStreak == RefusedCollectorBackoff.FreeRefusals + 1)

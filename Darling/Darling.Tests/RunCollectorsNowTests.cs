@@ -358,7 +358,7 @@ public sealed class RunCollectorsNowTests
     // ------------------------------------------------------------------ web
 
     private static async Task<WebApplication> StartAsync(
-        FakeStore store, bool canEdit, ManualTime clock, Func<string, CancellationToken, Task<(int ServerId, string? Error)>>? resolver = null)
+        FakeStore store, bool canEdit, ManualTime clock, Func<int?, string, CancellationToken, Task<(int ServerId, string? Error)>>? resolver = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -372,7 +372,7 @@ public sealed class RunCollectorsNowTests
         });
         DarlingWebEndpoints.MapCollectorRuns(
             app, store, NullLogger.Instance,
-            resolver ?? ((name, _) => Task.FromResult(name == "known" ? (7, (string?)null) : (0, "No server matches."))), clock);
+            resolver ?? ((_, name, _) => Task.FromResult(name == "known" ? (7, (string?)null) : (0, "No server matches."))), clock);
         await app.StartAsync(TestContext.Current.CancellationToken);
         return app;
     }
@@ -437,7 +437,7 @@ public sealed class RunCollectorsNowTests
 
         await using (var app = await StartAsync(
             store, canEdit: true, new ManualTime(),
-            (name, _) =>
+            (_, name, _) =>
             {
                 var (resolved, error) = DarlingServerResolver.ResolveOrError(registry, name);
                 return Task.FromResult((resolved.ServerId, error));
@@ -462,7 +462,7 @@ public sealed class RunCollectorsNowTests
         await using var unreachable = new NpgsqlDataSourceBuilder("Host=127.0.0.1;Port=1;Username=x;Database=x;Timeout=3;Command Timeout=3").Build();
         await using (var faultApp = await StartAsync(
             store, canEdit: true, new ManualTime(),
-            async (name, token) =>
+            async (_, name, token) =>
             {
                 var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(unreachable, name, token);
                 return (resolved.ServerId, error);

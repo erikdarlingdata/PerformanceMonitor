@@ -35,6 +35,26 @@ namespace PerformanceMonitor.Darling.Service;
 
 public static partial class DarlingWebEndpoints
 {
+    internal const string ServerIdNotIntegerText = "server_id must be an integer.";
+
+    /// <summary>Reads the optional <c>server_id</c> of a request body. False when it is there and is no whole number.</summary>
+    internal static bool TryReadServerId(JsonObject? body, out int? serverId)
+    {
+        serverId = null;
+        if (body?["server_id"] is not { } node)
+        {
+            return true;
+        }
+
+        if (node is not JsonValue value || !value.TryGetValue<int>(out var id))
+        {
+            return false;
+        }
+
+        serverId = id;
+        return true;
+    }
+
     /// <summary>The most request-body bytes the run-collectors route reads (a list of collector names).</summary>
     internal const int MaxCollectorRunBodyBytes = 16 * 1024;
 
@@ -45,7 +65,7 @@ public static partial class DarlingWebEndpoints
     /// </summary>
     internal static void MapCollectorRuns(
         WebApplication app, ISnapshotNowStore store, ILogger logger,
-        Func<string, CancellationToken, Task<(int ServerId, string? Error)>> resolveServer, TimeProvider? clock = null)
+        Func<int?, string, CancellationToken, Task<(int ServerId, string? Error)>> resolveServer, TimeProvider? clock = null)
     {
         var requests = new SnapshotNowRequests(store, clock);
 
@@ -73,11 +93,17 @@ public static partial class DarlingWebEndpoints
             }
 
             string? serverName;
+            int? serverId;
             IReadOnlyList<string>? collectors = null;
             try
             {
                 var parsedBody = JsonNode.Parse(body) as JsonObject;
                 serverName = parsedBody?["server"]?.GetValue<string>();
+                if (!TryReadServerId(parsedBody, out serverId))
+                {
+                    return ErrorResult(ServerIdNotIntegerText, StatusCodes.Status400BadRequest);
+                }
+
                 if (parsedBody?["collectors"] is JsonNode list)
                 {
                     if (!SnapshotNowArgs.TryParse(new JsonObject { ["collectors"] = list.DeepClone() }.ToJsonString(), out var parsed, out var parseError))
@@ -93,7 +119,7 @@ public static partial class DarlingWebEndpoints
                 return ErrorResult("The body must be a JSON object with a \"server\" name and an optional \"collectors\" list.", StatusCodes.Status400BadRequest);
             }
 
-            if (string.IsNullOrWhiteSpace(serverName))
+            if (serverId is null && string.IsNullOrWhiteSpace(serverName))
             {
                 return ErrorResult("The body must name the server.", StatusCodes.Status400BadRequest);
             }
@@ -103,7 +129,7 @@ public static partial class DarlingWebEndpoints
             int id;
             try
             {
-                var (resolvedId, resolveError) = await resolveServer(serverName, context.RequestAborted);
+                var (resolvedId, resolveError) = await resolveServer(serverId, serverName ?? "", context.RequestAborted);
                 if (resolveError is not null)
                 {
                     return CollectorRunResolveFailure(resolveError, logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
@@ -195,7 +221,7 @@ public static partial class DarlingWebEndpoints
     /// </summary>
     internal static void MapActiveQueriesLive(
         WebApplication app, IActiveQueriesLiveStore store, ILogger logger,
-        Func<string, CancellationToken, Task<(int ServerId, string? Error)>> resolveServer, bool managedStore, TimeProvider? clock = null,
+        Func<int?, string, CancellationToken, Task<(int ServerId, string? Error)>> resolveServer, bool managedStore, TimeProvider? clock = null,
         ReadAdmission? readAdmission = null, ReadLatencyRecorder? readLatencyRecorder = null)
     {
         app.MapGet("/api/active-queries/live/available", async (HttpContext context) =>
@@ -238,16 +264,22 @@ public static partial class DarlingWebEndpoints
             }
 
             string? serverName;
+            int? serverId;
             try
             {
-                serverName = (JsonNode.Parse(body) as JsonObject)?["server"]?.GetValue<string>();
+                var parsedBody = JsonNode.Parse(body) as JsonObject;
+                serverName = parsedBody?["server"]?.GetValue<string>();
+                if (!TryReadServerId(parsedBody, out serverId))
+                {
+                    return ErrorResult(ServerIdNotIntegerText, StatusCodes.Status400BadRequest);
+                }
             }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
             {
                 return ErrorResult("The body must be a JSON object with a \"server\" name.", StatusCodes.Status400BadRequest);
             }
 
-            if (string.IsNullOrWhiteSpace(serverName))
+            if (serverId is null && string.IsNullOrWhiteSpace(serverName))
             {
                 return ErrorResult("The body must name the server.", StatusCodes.Status400BadRequest);
             }
@@ -257,7 +289,7 @@ public static partial class DarlingWebEndpoints
             SnapshotRequestOutcome outcome;
             try
             {
-                var (resolvedId, resolveError) = await resolveServer(serverName, context.RequestAborted);
+                var (resolvedId, resolveError) = await resolveServer(serverId, serverName ?? "", context.RequestAborted);
                 if (resolveError is not null)
                 {
                     return CollectorRunResolveFailure(resolveError, logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
@@ -360,7 +392,7 @@ public static partial class DarlingWebEndpoints
     /// </summary>
     internal static void MapAnalyzeNow(
         WebApplication app, IAnalyzeNowStore store, NpgsqlDataSource postgres, ILogger logger,
-        Func<string, CancellationToken, Task<(int ServerId, string? Error)>> resolveServer, bool managedStore, TimeProvider? clock = null)
+        Func<int?, string, CancellationToken, Task<(int ServerId, string? Error)>> resolveServer, bool managedStore, TimeProvider? clock = null)
     {
         app.MapGet("/api/analyze-now/available", async (HttpContext context) =>
         {
@@ -402,16 +434,22 @@ public static partial class DarlingWebEndpoints
             }
 
             string? serverName;
+            int? serverId;
             try
             {
-                serverName = (JsonNode.Parse(body) as JsonObject)?["server"]?.GetValue<string>();
+                var parsedBody = JsonNode.Parse(body) as JsonObject;
+                serverName = parsedBody?["server"]?.GetValue<string>();
+                if (!TryReadServerId(parsedBody, out serverId))
+                {
+                    return ErrorResult(ServerIdNotIntegerText, StatusCodes.Status400BadRequest);
+                }
             }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
             {
                 return ErrorResult("The body must be a JSON object with a \"server\" name.", StatusCodes.Status400BadRequest);
             }
 
-            if (string.IsNullOrWhiteSpace(serverName))
+            if (serverId is null && string.IsNullOrWhiteSpace(serverName))
             {
                 return ErrorResult("The body must name the server.", StatusCodes.Status400BadRequest);
             }
@@ -421,7 +459,7 @@ public static partial class DarlingWebEndpoints
             SnapshotRequestOutcome outcome;
             try
             {
-                var (resolvedId, resolveError) = await resolveServer(serverName, context.RequestAborted);
+                var (resolvedId, resolveError) = await resolveServer(serverId, serverName ?? "", context.RequestAborted);
                 if (resolveError is not null)
                 {
                     return CollectorRunResolveFailure(resolveError, logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
@@ -516,7 +554,7 @@ public static partial class DarlingWebEndpoints
 
             try
             {
-                var (serverId, resolveError) = await resolveServer(server, context.RequestAborted);
+                var (serverId, resolveError) = await resolveServer(null, server, context.RequestAborted);
                 if (resolveError is not null)
                 {
                     return CollectorRunResolveFailure(resolveError, logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);

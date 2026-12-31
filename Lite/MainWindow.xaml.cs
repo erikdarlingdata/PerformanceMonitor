@@ -2999,7 +2999,15 @@ public partial class MainWindow : Window
            the gap policy's hour subtracted the new server's counters from the old one's — a fabricated
            delta against a different identity. Same deterministic id, same one deep-cleanup. */
         _collectorService?.DeltaCalculator?.ClearServer(removedServerId);
-        _serverManager.DeleteServer(server.Id);
+        if (_collectorService != null)
+        {
+            _collectorService.DeleteRemovedServer(server);
+        }
+        else
+        {
+            _serverManager.DeleteServer(server.Id);
+        }
+
         return statusIsClean;
     }
 

@@ -104,7 +104,7 @@ public partial class RemoteCollectorService
     {
         /* #4961: a server whose removal has begun is not reconciled: its removal is dropping the session, and a create on
            this cycle would bring it back. */
-        if (_longQueryTraceRemoved.ContainsKey(server.Id))
+        if (IsRemovalBegun(server))
         {
             return;
         }
@@ -1310,11 +1310,64 @@ END;", connection);
     /// <summary>How long a server's removal waits for the drop of its long-query session, for the whole step (#4961).</summary>
     internal static readonly TimeSpan LongQueryTraceRemovalTimeout = TimeSpan.FromSeconds(15);
 
-    /* #4961: the servers whose removal has begun, by connection id. The reconcile runs on the collection loop's own timer
-       while the removal waits for its drop, and with the trace on it creates the session again on every cycle, so a
-       server in here is left alone: a session created after the drop would outlive the server. A re-added server has a new
-       connection id, so it is not held back. */
-    private readonly ConcurrentDictionary<string, bool> _longQueryTraceRemoved = new();
+    /* The servers whose removal has begun, by connection id: no collector starts, no health is recorded and no session is
+       created for them (#4961, #14274). True once the delete has finished. */
+    private readonly ConcurrentDictionary<string, bool> _removalBegun = new();
+
+    /* The deleted servers' own objects, which a queued pass can still hold after an import brings the same id back (#14274). */
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ServerConnection, object> _deletedServers = new();
+
+    /// <summary>
+    /// Whether this server's removal has begun. Import Settings keeps a server's id, so a deleted id that is listed again is
+    /// collected again, while the deleted object itself stays stopped (#14274).
+    /// </summary>
+    private bool IsRemovalBegun(ServerConnection server)
+    {
+        var isListed = ReferenceEquals(_serverManager.GetServerById(server.Id), server);
+        if (!_removalBegun.TryGetValue(server.Id, out var deleted))
+        {
+            return !isListed && _deletedServers.TryGetValue(server, out _);
+        }
+
+        if (!deleted || !isListed)
+        {
+            return true;
+        }
+
+        /* Only the finished removal's mark is taken away: a second removal can begin meanwhile, and its mark stays. */
+        return !_removalBegun.TryRemove(KeyValuePair.Create(server.Id, true)) && _removalBegun.ContainsKey(server.Id);
+    }
+
+    /// <summary>
+    /// The removal's last step: deletes the server's registration. When the delete fails and the server stays registered,
+    /// its collection goes on (#14274).
+    /// </summary>
+    public void DeleteRemovedServer(ServerConnection server)
+    {
+        var listed = _serverManager.GetServerById(server.Id);
+        try
+        {
+            _serverManager.DeleteServer(server.Id);
+        }
+        finally
+        {
+            /* The delete can also throw after the server has left the list, when its credential cannot be deleted. */
+            if (_serverManager.GetServerById(server.Id) is not null)
+            {
+                _removalBegun.TryRemove(server.Id, out _);
+            }
+            else
+            {
+                _deletedServers.AddOrUpdate(server, server.Id);
+                if (listed is not null)
+                {
+                    _deletedServers.AddOrUpdate(listed, server.Id);
+                }
+
+                _removalBegun[server.Id] = true;
+            }
+        }
+    }
 
     /// <summary>
     /// A removed server drops this install's long-query session (#4961), unless another registration keeps it. An unknown
@@ -1323,7 +1376,7 @@ END;", connection);
     /// </summary>
     public async Task DropLongQueryTraceOfRemovedServerAsync(ServerConnection server, CancellationToken cancellationToken)
     {
-        _longQueryTraceRemoved[server.Id] = true;
+        _removalBegun[server.Id] = false;
         _lastPassDefinitions.TryRemove(server.Id, out _);
         await DropOwnXeSessionsOfLeftServerAsync(server, cancellationToken);
     }
@@ -1387,13 +1440,6 @@ END;", connection);
     {
         try
         {
-            /* A database of the same name on another logical server is another database, so only a registration of this
-               server's own logical server can hold one back: the same host, ignoring case and padding, then the database. */
-            var hostKey = server.ServerName.Trim();
-            var others = _serverManager.GetAllServers()
-                .Where(other => other.Id != server.Id && string.Equals(other.ServerName.Trim(), hostKey, StringComparison.OrdinalIgnoreCase))
-                .Select(other => other.Id)
-                .ToList();
             foreach (var kind in new[] { AlwaysOnXeSessionKind.Deadlock, AlwaysOnXeSessionKind.BlockedProcess, AlwaysOnXeSessionKind.Attention })
             {
                 var ownName = AlwaysOnOwnSessionName(kind);
@@ -1402,7 +1448,7 @@ END;", connection);
                     continue;
                 }
 
-                var keptByOthers = new HashSet<string>(others.SelectMany(id => _alwaysOnChoices.OwnDatabases(id, kind)), StringComparer.OrdinalIgnoreCase);
+                var keptByOthers = OwnDatabasesOfOtherRegistrations(server, kind);
                 foreach (var databaseName in _alwaysOnChoices.OwnDatabases(server.Id, kind).Where(database => !keptByOthers.Contains(database)))
                 {
                     try
@@ -1439,6 +1485,19 @@ END;", connection);
             _alwaysOnChoices.Forget(server.Id);
             ForgetAlwaysOnReadOnlyRefusals(server.Id);
         }
+    }
+
+    /// <summary>
+    /// The databases where another registration of the same logical server reads this install's own session. A database of the
+    /// same name on another logical server is another database.
+    /// </summary>
+    private HashSet<string> OwnDatabasesOfOtherRegistrations(ServerConnection server, AlwaysOnXeSessionKind kind)
+    {
+        var hostKey = server.ServerName.Trim();
+        return _serverManager.GetAllServers()
+            .Where(other => other.Id != server.Id && string.Equals(other.ServerName.Trim(), hostKey, StringComparison.OrdinalIgnoreCase))
+            .SelectMany(other => _alwaysOnChoices.OwnDatabases(other.Id, kind))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     private async Task DropLongQuerySessionOfRemovedServerAsync(ServerConnection server, CancellationToken cancellationToken)

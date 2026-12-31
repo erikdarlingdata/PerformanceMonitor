@@ -67,7 +67,7 @@ public partial class RemoteCollectorService
     /// </summary>
     private async Task DropOwnXeSessionsOfMovedServerAsync(ServerConnection server, CancellationToken cancellationToken)
     {
-        if (_longQueryTraceRemoved.ContainsKey(server.Id))
+        if (IsRemovalBegun(server))
         {
             return;
         }
@@ -118,7 +118,7 @@ public partial class RemoteCollectorService
     /// </summary>
     private async Task DropAttentionSessionWhileOffAsync(ServerConnection server, CancellationToken cancellationToken)
     {
-        if (_longQueryTraceRemoved.ContainsKey(server.Id)
+        if (IsRemovalBegun(server)
             || _attentionDroppedWhileOff.ContainsKey(server.Id)
             || _serverManager.GetConnectionStatus(server.Id).IsAwsRdsWebOrExpress
             || (_scheduleManager.GetScheduleForServer(server.Id, "attention")?.Enabled ?? false)
