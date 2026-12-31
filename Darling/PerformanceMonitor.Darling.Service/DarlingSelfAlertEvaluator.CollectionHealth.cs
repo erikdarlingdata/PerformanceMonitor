@@ -144,6 +144,51 @@ internal sealed partial class DarlingSelfAlertEvaluator
             : _collectionWatchStart.AddOrUpdate(key, now, (_, current) => current == Unstamped ? now : current);
     }
 
+    /// <summary>Judges the collection signals of one sweep and applies the answer.</summary>
+    /// <param name="sweepGeneration">As on <see cref="ApplyCollectionStoppedAsync"/>.</param>
+    internal async Task JudgeAndApplyCollectionStoppedAsync(
+        int serverId, string serverName, DateTime? lastSuccessUtc, int recentRunCount, int recentSuccessCount,
+        CancellationToken cancellationToken, int? sweepGeneration = null)
+    {
+        var stopped = JudgeCollectionStopped(serverId, lastSuccessUtc, recentRunCount, recentSuccessCount, out var reason);
+        /* Until a run succeeds after the service began watching, "not stopped" only means that the stale window is still open. It
+           neither ends an outage nor proves that one is over, so an alert from before a restart stays open. */
+        if (!stopped && !(lastSuccessUtc >= WatchStartFor(Key(serverId), _utcNow())))
+        {
+            return;
+        }
+
+        await ApplyCollectionStoppedAsync(serverId, serverName, stopped, reason, cancellationToken, sweepGeneration);
+    }
+
+    /// <summary>
+    /// <see cref="SeedStandingStateAsync"/> for an alert with one state per server. When the server was forgotten during the
+    /// history read, the seed is taken back, and the caller sends nothing and writes no state.
+    /// </summary>
+    private async Task<(bool Seeded, bool Forgotten)> SeedServerStateAsync(
+        ConcurrentDictionary<string, DateTime> stamps, string stampKey, int serverId, string metric, int? sweepGeneration,
+        CancellationToken cancellationToken, bool ranked = false)
+    {
+        var key = Key(serverId);
+        var seeded = await SeedStandingStateAsync(stamps, stampKey, key, key, metric, cancellationToken, ranked);
+        if (!IsStaleSweep(serverId, sweepGeneration))
+        {
+            return (seeded, false);
+        }
+
+        /* Only its own seed: a stamp it did not write belongs to the server's next registration. */
+        if (seeded)
+        {
+            stamps.TryRemove(stampKey, out _);
+            if (ranked)
+            {
+                _stateSeverityRank.TryRemove(StateRetryKey(metric, key), out _);
+            }
+        }
+
+        return (false, true);
+    }
+
     /// <summary>
     /// Edge-applies the collection-stopped state alert (#5489): fires on entry, repeats only if
     /// <c>connection_refire_minutes</c> is above 0 or no channel took it (#4795), and writes one recovery row.
@@ -163,6 +208,20 @@ internal sealed partial class DarlingSelfAlertEvaluator
         var key = Key(serverId);
         var now = _utcNow();
 
+        /* #7068: an open "Collection Stopped" fire in the history is an outage announced before the restart. While it lasts only
+           the repeat interval announces it again, and when collection runs again it gets its recovery row. */
+        var (seeded, forgotten) = await SeedServerStateAsync(
+            _lastCollectionStoppedAlert, key, serverId, "Collection Stopped", sweepGeneration, cancellationToken);
+        if (forgotten)
+        {
+            return;
+        }
+
+        if (seeded)
+        {
+            _activeCollectionStopped[key] = true;
+        }
+
         if (stopped)
         {
             /* #5489: a state alert, decided by the same shared policy "Server Unreachable" uses. A server never
@@ -170,13 +229,6 @@ internal sealed partial class DarlingSelfAlertEvaluator
                which loses this in-memory state) is the entry and sends ONE alert. While the outage stands it
                repeats only when connection_refire_minutes > 0 and that interval passed, or to send again an
                alert that reached no channel (#4795). It no longer repeats every cooldown. */
-            /* #7068: an open "Collection Stopped" fire in the history is this outage, announced before the restart: it counts
-               as already standing, and only the repeat interval can announce it again. */
-            if (await SeedStandingStateAsync(_lastCollectionStoppedAlert, key, key, key, "Collection Stopped", cancellationToken))
-            {
-                _activeCollectionStopped[key] = true;
-            }
-
             var wasStopped = _activeCollectionStopped.TryGetValue(key, out var standing) && standing;
             _activeCollectionStopped[key] = true;
             var refire = _connectionRefireMinutes();
@@ -221,7 +273,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 NoteRetrySend(_collectionStoppedRetries, key, "Collection Stopped", delivery);
             }
         }
-        else if (SawStateClear("Collection Stopped", key) && _activeCollectionStopped.TryRemove(key, out var was) && was)
+        else if (_activeCollectionStopped.TryRemove(key, out var was) && was)
         {
             /* #5489: the outage is over; the next one is a new entry with its own alert. */
             _lastCollectionStoppedAlert.TryRemove(key, out _);
@@ -708,7 +760,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
         if (!running)
         {
             _activeAgentDown[key] = true;
-            await SeedStandingStateAsync(_lastAgentDownAlert, key, key, key, AgentDownMetric, cancellationToken);
+            if ((await SeedServerStateAsync(
+                    _lastAgentDownAlert, key, serverId, AgentDownMetric, sweepGeneration, cancellationToken)).Forgotten)
+            {
+                return;
+            }
+
             /* #5493: a state alert (see ApplyCaptureDownAsync). */
             var decision = DecideStateAlert(_lastAgentDownAlert, key, AgentDownMetric, key, now, out var refire);
             if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
@@ -787,7 +844,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
         if (status.Gaps.Count > 0)
         {
             _activeAgentAlertGaps[key] = true;
-            await SeedStandingStateAsync(_lastAgentAlertGapAlert, key, key, key, AgentAlertSetupMetric, cancellationToken);
+            if ((await SeedServerStateAsync(
+                    _lastAgentAlertGapAlert, key, serverId, AgentAlertSetupMetric, sweepGeneration, cancellationToken)).Forgotten)
+            {
+                return;
+            }
+
             var decision = DecideStateAlert(_lastAgentAlertGapAlert, key, AgentAlertSetupMetric, key, now, out var refire);
             if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
             {
@@ -888,6 +950,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
         int serverId, string serverName, string metric, string kind, IReadOnlyList<DatabaseProtectionOverdue> overdue, IReadOnlySet<string> unread,
         string factName, string consequence, int? sweepGeneration, CancellationToken cancellationToken)
     {
+        /* The server can be forgotten while the metric before this one was read or sent. */
+        if (IsStaleSweep(serverId, sweepGeneration))
+        {
+            return;
+        }
+
         var key = Key(serverId);
         var stateKey = StateRetryKey(metric, key);
         var now = _utcNow();
@@ -899,7 +967,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             waiting.UnionWith(items.Select(i => i.Database));
             _activeDatabaseProtection[stateKey] = waiting;
-            await SeedStandingStateAsync(_lastDatabaseProtectionAlert, stateKey, key, key, metric, cancellationToken);
+            if ((await SeedServerStateAsync(
+                    _lastDatabaseProtectionAlert, stateKey, serverId, metric, sweepGeneration, cancellationToken)).Forgotten)
+            {
+                return;
+            }
+
             var decision = DecideStateAlert(_lastDatabaseProtectionAlert, stateKey, metric, key, now, out var refire);
             if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
             {
@@ -1049,7 +1122,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
             var isCritical = hits.Any(h => h.Band == IdentityCapacityMath.BandCritical);
             waiting.UnionWith(hits.Select(h => h.Column.DatabaseName));
             _activeIdentityCapacity[key] = waiting;
-            await SeedStandingStateAsync(_lastIdentityCapacityAlert, key, key, key, IdentityCapacityMetric, cancellationToken, ranked: true);
+            if ((await SeedServerStateAsync(
+                    _lastIdentityCapacityAlert, key, serverId, IdentityCapacityMetric, sweepGeneration, cancellationToken, ranked: true)).Forgotten)
+            {
+                return;
+            }
+
             var decision = DecideStateAlert(_lastIdentityCapacityAlert, key, IdentityCapacityMetric, key, now, out var refire, severityRank: isCritical ? 2 : 1);
             if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
             {

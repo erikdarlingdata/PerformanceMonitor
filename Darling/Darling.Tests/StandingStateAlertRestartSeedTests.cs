@@ -64,13 +64,13 @@ public sealed class StandingStateAlertRestartSeedTests
         ? new[] { "Collection Resumed", "Server Restored" }
         : new[] { "Agent Restarted" };
 
-    private static Task DownAsync(Rig rig, Case c, int serverId = ServerId) => c == Case.CollectionStopped
-        ? rig.Evaluator.ApplyCollectionStoppedAsync(serverId, Name, true, "No successful collection in 21 hours", Ct)
-        : rig.Evaluator.ApplyAgentNotRunningAsync(serverId, Name, false, true, Ct);
+    private static Task DownAsync(Rig rig, Case c, int serverId = ServerId, int? generation = null) => c == Case.CollectionStopped
+        ? rig.Evaluator.ApplyCollectionStoppedAsync(serverId, Name, true, "No successful collection in 21 hours", Ct, generation)
+        : rig.Evaluator.ApplyAgentNotRunningAsync(serverId, Name, false, true, Ct, generation);
 
-    private static Task UpAsync(Rig rig, Case c, int serverId = ServerId) => c == Case.CollectionStopped
-        ? rig.Evaluator.ApplyCollectionStoppedAsync(serverId, Name, false, string.Empty, Ct)
-        : rig.Evaluator.ApplyAgentNotRunningAsync(serverId, Name, true, true, Ct);
+    private static Task UpAsync(Rig rig, Case c, int serverId = ServerId, int? generation = null) => c == Case.CollectionStopped
+        ? rig.Evaluator.ApplyCollectionStoppedAsync(serverId, Name, false, string.Empty, Ct, generation)
+        : rig.Evaluator.ApplyAgentNotRunningAsync(serverId, Name, true, true, Ct, generation);
 
     [Theory]
     [InlineData(Case.CollectionStopped)]
@@ -145,6 +145,33 @@ public sealed class StandingStateAlertRestartSeedTests
 
         await DownAsync(rig, c, serverId: ServerId + 1);
 
+        Assert.Equal(1, rig.Fires);
+    }
+
+    [Theory]
+    [InlineData(Case.CollectionStopped, true)]
+    [InlineData(Case.CollectionStopped, false)]
+    [InlineData(Case.AgentNotRunning, true)]
+    public async Task AServerRemovedDuringTheHistoryRead_GetsNoNotice_AndLeavesNoState(Case c, bool down)
+    {
+        var rig = new Rig();
+        var generation = rig.Evaluator.GenerationOf(ServerId);
+        rig.History.OpenFireFor = (_, _) =>
+        {
+            rig.Evaluator.Forget(ServerId);
+            return new AlertHistoryFire(Start.AddHours(-21), 0, null);
+        };
+
+        await (down ? DownAsync(rig, c, generation: generation) : UpAsync(rig, c, generation: generation));
+
+        Assert.Single(rig.History.OpenFireQuestions);
+        Assert.Equal(0, rig.Fires);
+        Assert.Empty(rig.History.Records);
+
+        /* The server is added again: it has no open alert to close, and its own first outage is announced. */
+        await UpAsync(rig, c, generation: rig.Evaluator.GenerationOf(ServerId));
+        Assert.Empty(rig.History.Records);
+        await DownAsync(rig, c, generation: rig.Evaluator.GenerationOf(ServerId));
         Assert.Equal(1, rig.Fires);
     }
 

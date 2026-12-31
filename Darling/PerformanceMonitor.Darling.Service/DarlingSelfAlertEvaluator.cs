@@ -1280,8 +1280,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
             var (lastSuccess, recentRuns, recentSuccess) =
                 await ReadCollectionSignalsAsync(postgres, serverId, _settings.CollectionFailureThreshold, cancellationToken);
             collectionReadClock.Restart();
-            bool stopped = JudgeCollectionStopped(serverId, lastSuccess, recentRuns, recentSuccess, out var reason);
-            await ApplyCollectionStoppedAsync(serverId, serverName, stopped, reason, cancellationToken, sweepGeneration: generation);
+            await JudgeAndApplyCollectionStoppedAsync(
+                serverId, serverName, lastSuccess, recentRuns, recentSuccess, cancellationToken, sweepGeneration: generation);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
