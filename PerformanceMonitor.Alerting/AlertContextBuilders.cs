@@ -1226,6 +1226,12 @@ public static class AlertContextBuilders
             .Where(h => h.EndsWith(VolumeHeadingEnd, StringComparison.Ordinal) || h.EndsWith(SizeUnknownHeadingEnd, StringComparison.Ordinal))
             .Select(h => h.LastIndexOf(": ", StringComparison.Ordinal) is var end and > 0 ? h[..end] : h);
 
+    /// <summary>The databases that a Version Store (PVS) card lists.</summary>
+    public static IEnumerable<string> ReadHeadingDatabases(IReadOnlyList<string> headings) =>
+        headings
+            .Where(h => h.EndsWith(PvsHeadingEnd, StringComparison.Ordinal) && h.LastIndexOf(": PVS ", StringComparison.Ordinal) > 0)
+            .Select(h => h[..h.LastIndexOf(": PVS ", StringComparison.Ordinal)]);
+
     /* Returns the volumes whose free space is under the configured % or GB threshold (a 0 threshold
        disables that dimension), worst (lowest free %) first, so the alert names the tightest volume.
        #13309: a drive without a known size has no percent, so it goes before the first volume with more free GB. */

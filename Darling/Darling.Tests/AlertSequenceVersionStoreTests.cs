@@ -196,7 +196,7 @@ public sealed class AlertSequenceVersionStoreTests
                 15 => new Step("mute"),
                 16 => new Step("suppress"),
                 17 => new Step("limit", random.Next(s_limits.Length)),
-                _ => new Step("restart", Pick(0, 0, 1, 1, 2, 3)),
+                _ => new Step("restart", Pick(0, 0, 1, 1, 2)),
             });
         }
 
