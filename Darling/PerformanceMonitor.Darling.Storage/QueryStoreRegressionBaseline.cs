@@ -196,11 +196,20 @@ public static class QueryStoreRegressionBaseline
 
         var regularStart = clamp;
         var regularBound = QueryStoreIntervalWide.WideStartBound.RawFloor;
+        var ownFloor = latestFloor;
+        if (ownFloor is DateTime own && QueryStoreIntervalWide.OwnFloorRaisesYoungStart(clamp, baselineStart.Date, f, own))
+        {
+            await using var shared = new NpgsqlCommand(QueryStoreIntervalLatest.PlainTableFloorAllServersSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+            await using var reader = await shared.ExecuteReaderAsync(cancellationToken);
+            await reader.ReadAsync(cancellationToken);
+            latestFloor = QueryStoreIntervalWide.PurgeCutoffBound(f, own, reader.IsDBNull(0) ? null : reader.GetDateTime(0), reader.GetDateTime(1));
+        }
+
         var below = QueryStoreIntervalWide.ExactBelowFloorStart(clamp, baselineStart.Date, f, latestFloor);
-        if (below is { } b && latestFloor is DateTime lf)
+        if (below is { } b && ownFloor is DateTime lf)
         {
             var verdict = await QueryStoreIntervalWide.CadenceAllowsAsync(
-                connection, serverId, lf, commandTimeoutSeconds, logger, cancellationToken, QueryStoreIntervalLatest.TableName, inTransaction: true);
+                connection, serverId, lf, f, commandTimeoutSeconds, logger, cancellationToken, QueryStoreIntervalLatest.TableName, inTransaction: true);
             if (verdict == QueryStoreIntervalWide.BelowFloorVerdict.Allowed)
             {
                 regularStart = b.Start;

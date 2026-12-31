@@ -627,22 +627,25 @@ SELECT EXISTS
     /// </summary>
     public static readonly TimeSpan IntervalSpanMargin = TimeSpan.FromDays(1);
 
-    /// <summary>The slowest Query Store collection cadence (and the longest gap between two collections near the
-    /// purge edge) for which a read may go below raw's floor.</summary>
+    /// <summary>The slowest Query Store collection cadence for which a read may go below raw's floor.</summary>
     public static readonly TimeSpan MaxBelowFloorCadence = TimeSpan.FromMinutes(60);
+
+    /// <summary>The longest gap between two collections near the purge edge for which a read may go below raw's floor:
+    /// <see cref="MaxBelowFloorCadence"/> and five minutes for a run that starts late (#14311).</summary>
+    public static readonly TimeSpan MaxBelowFloorGap = MaxBelowFloorCadence + TimeSpan.FromMinutes(5);
 
     /// <summary>How far past <c>first_execution_time</c> a deleted interval's last snapshot can still land in raw: one interval
     /// length, the collector's catch-up cap, its replica look-back (<see cref="QueryStoreReplicaRouting.MaxLookBack"/>, #11207) and
-    /// <see cref="MaxBelowFloorCadence"/> of slack. The per-server reads of the table use it as their <c>first_execution_time</c> floor
+    /// <see cref="MaxBelowFloorGap"/> of slack. The per-server reads of the table use it as their <c>first_execution_time</c> floor
     /// (<see cref="PurgeEdgeMarginSql"/>, #4605).</summary>
     public static readonly TimeSpan PurgeEdgeMargin =
-        IntervalSpanMargin + WatermarkPolicy.MaxCatchup + QueryStoreReplicaRouting.MaxLookBack + MaxBelowFloorCadence;
+        IntervalSpanMargin + WatermarkPolicy.MaxCatchup + QueryStoreReplicaRouting.MaxLookBack + MaxBelowFloorGap;
 
     /// <summary>
     /// <see cref="PurgeEdgeMargin"/> as an interval literal, rounded up, for the <c>first_execution_time</c> floor
     /// (#4605): no btree serves a filter on <c>collection_time</c> alone. No row is lost (#11207): the collector
     /// keeps intervals ending after a cutoff at most <see cref="WatermarkPolicy.MaxCatchup"/> or
-    /// <see cref="QueryStoreReplicaRouting.MaxLookBack"/> back. The <see cref="MaxBelowFloorCadence"/> slack is for
+    /// <see cref="QueryStoreReplicaRouting.MaxLookBack"/> back. The <see cref="MaxBelowFloorGap"/> slack is for
     /// upserts landing after their row's <c>collection_time</c>.
     /// </summary>
     public static readonly string PurgeEdgeMarginSql =
@@ -651,12 +654,12 @@ SELECT EXISTS
     /// <summary>
     /// <see cref="PurgeEdgeMargin"/> with <see cref="IntervalSpanMargin"/> replaced by the server's longest interval (#5882), by the
     /// argument in <see cref="PurgeEdgeMarginSql"/> (#11207): <c>longestSpan + <see cref="WatermarkPolicy.MaxCatchup"/> +
-    /// <see cref="QueryStoreReplicaRouting.MaxLookBack"/> + <see cref="MaxBelowFloorCadence"/></c>, never longer than
+    /// <see cref="QueryStoreReplicaRouting.MaxLookBack"/> + <see cref="MaxBelowFloorGap"/></c>, never longer than
     /// <see cref="PurgeEdgeMargin"/>.
     /// </summary>
     public static TimeSpan EdgeMarginFor(TimeSpan longestSpan)
     {
-        var margin = longestSpan + WatermarkPolicy.MaxCatchup + QueryStoreReplicaRouting.MaxLookBack + MaxBelowFloorCadence;
+        var margin = longestSpan + WatermarkPolicy.MaxCatchup + QueryStoreReplicaRouting.MaxLookBack + MaxBelowFloorGap;
         return margin > PurgeEdgeMargin ? PurgeEdgeMargin : margin;
     }
 
@@ -940,12 +943,12 @@ SELECT EXISTS
     public const string CollectionCeilingSql = "interval '" + QueryStoreCollectionCeiling.Hours + " hours'";
 
     /// <summary>True when the server's effective <c>query_store</c> cadence (null: the default) is at most
-    /// <see cref="MaxBelowFloorCadence"/> and the largest gap between successive collections near the purge edge is
-    /// too. An unknown gap (no collection-log rows there) is not allowed.</summary>
+    /// <see cref="MaxBelowFloorCadence"/> and the largest gap between successive collections near the purge edge is at
+    /// most <see cref="MaxBelowFloorGap"/>. An unknown gap (no collection-log rows there) is not allowed.</summary>
     public static bool CadenceAllowsBelowFloor(int? effectiveQueryStoreCadenceMinutes, TimeSpan? maxObservedGap) =>
         TimeSpan.FromMinutes(CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
             effectiveQueryStoreCadenceMinutes ?? CollectorScheduleDefaults.All["query_store"].FrequencyMinutes)) <= MaxBelowFloorCadence
-        && maxObservedGap is TimeSpan g && g <= MaxBelowFloorCadence;
+        && maxObservedGap is TimeSpan g && g <= MaxBelowFloorGap;
 
     /// <summary>The per-server and fleet-wide <c>query_store</c> frequency overrides. $1 server_id.</summary>
     public const string CadenceOverridesSql = @"
@@ -991,6 +994,29 @@ FROM (
     /// in <see cref="UseTable"/>, so a mature server never pays for the read nor passes on another server's row.</summary>
     public static bool IsYoungFloor(DateTime filledSince, DateTime tableFloor) =>
         (tableFloor >= filledSince ? tableFloor - filledSince : filledSince - tableFloor) <= YoungFloorSpan;
+
+    /// <summary>A bound at or above the last cutoff the purge applied to one server's rows. For a young server
+    /// (<see cref="IsYoungFloor"/>) it is the lower of its own floor and the higher of the whole table's floor and the purge's
+    /// horizon at <paramref name="utcNow"/>. For any other server it is its own floor.</summary>
+    public static DateTime PurgeCutoffBound(DateTime filledSince, DateTime ownFloor, DateTime? tableFloorAllServers, DateTime? utcNow)
+    {
+        if (tableFloorAllServers is not DateTime all || utcNow is not DateTime now || !IsYoungFloor(filledSince, ownFloor))
+        {
+            return ownFloor;
+        }
+
+        var horizon = TimeSpan.FromDays(QueryStoreIntervalPartitions.WideHorizonDays);
+        var purgeHorizon = now - DateTime.MinValue >= horizon ? now - horizon : DateTime.MinValue;
+        var shared = all < purgeHorizon ? purgeHorizon : all;
+        return shared < ownFloor ? shared : ownFloor;
+    }
+
+    /// <summary>Whether a young server's own floor, taken as a purge edge, would raise the start of a read below raw's floor, so the
+    /// whole table's floor is worth a read (#14311).</summary>
+    public static bool OwnFloorRaisesYoungStart(DateTime? rawFloor, DateTime windowStart, DateTime filledSince, DateTime ownFloor) =>
+        rawFloor is DateTime r && r > windowStart && filledSince < r
+        && IsYoungFloor(filledSince, ownFloor)
+        && ownFloor + PurgeEdgeMargin > (filledSince > windowStart ? filledSince : windowStart);
 
     /// <summary>
     /// Read <c>query_store_interval_wide</c> only if all five hold, else raw. The caller adds the schema version (145+)
@@ -1052,20 +1078,7 @@ FROM (
            stops where this server's batches stopped while the purge keeps cutting, and a horizon taken from it sits below the purge's.
            A skewed row can lower H to the horizon and no further, and the clamp only ever raises the whole-table floor. A mature server
            keeps its own floor: another server's row cannot show the purge dropped nothing of its own. */
-        if (tableFloorAllServers is DateTime all && utcNow is DateTime now && IsYoungFloor(f, h))
-        {
-            var horizon = TimeSpan.FromDays(QueryStoreIntervalPartitions.WideHorizonDays);
-            var purgeHorizon = now - DateTime.MinValue >= horizon ? now - horizon : DateTime.MinValue;
-            if (all < purgeHorizon)
-            {
-                all = purgeHorizon;
-            }
-
-            if (all < h)
-            {
-                h = all;
-            }
-        }
+        h = PurgeCutoffBound(f, h, tableFloorAllServers, utcNow);
 
         var edgeFloor = windowStart - PurgeEdgeMargin;
         if (!((rawFloor is DateTime floor && floor >= h + PurgeEdgeMargin) || edgeFloor >= h))
@@ -1277,7 +1290,7 @@ FROM (
             WideStartBound.TablePurgeEdge =>
                 "The interval table keeps 10 days, and intervals that began before its purge edge are not read.",
             WideStartBound.RawFloorSlowCadence =>
-                $"{(!manyServers ? "This server's" : settingServer is null ? "A server's" : settingServer + "'s")} Query Store collection cadence is over 60 minutes, or its collection log shows a longer gap, so older intervals are not read from the interval table.",
+                $"{(!manyServers ? "This server's" : settingServer is null ? "A server's" : settingServer + "'s")} Query Store collection cadence is over 60 minutes, or its collection log shows a gap over 65 minutes, so older intervals are not read from the interval table.",
             WideStartBound.RawFloorLogNotYetCovering =>
                 "The collection log does not yet cover the interval table's purge edge, so older intervals are not read from the interval table.",
             _ =>
@@ -1313,7 +1326,7 @@ FROM (
     internal static bool GapWindowSettled(DateTime floorDay) =>
         floorDay.AddDays(GapCacheWindowDays) <= GapCacheClock() - WatermarkPolicy.MaxCatchup - GapSettleMargin;
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string StoreKey, int ServerId, string Table, DateTime FloorDay, int CadenceMinutes), TimeSpan?> GapCache = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string StoreKey, int ServerId, string Table, DateTime From, int CadenceMinutes), TimeSpan?> GapCache = new();
 
     private static int _gapReads;
 
@@ -1347,11 +1360,15 @@ FROM (
     /// </summary>
     internal static async Task<TimeSpan?> MaxCollectionGapCachedAsync(
         NpgsqlConnection connection, int serverId, DateTime tableFloor, int frequencyMinutes, int commandTimeoutSeconds, CancellationToken cancellationToken,
-        string table = TableName)
+        string table = TableName, DateTime? filledSince = null)
     {
         var floorDay = DateTime.SpecifyKind(tableFloor.Date, DateTimeKind.Unspecified);
+        var windowEnd = floorDay.AddDays(GapCacheWindowDays);
+
+        /* No read starts before filled_since, and a server has no collections before it was added. */
+        var from = filledSince is DateTime f && f > floorDay && f < windowEnd ? DateTime.SpecifyKind(f, DateTimeKind.Unspecified) : floorDay;
         var storeKey = GapStoreKey(connection);
-        var key = (storeKey, serverId, table, floorDay, frequencyMinutes);
+        var key = (storeKey, serverId, table, from, frequencyMinutes);
         if (GapCache.TryGetValue(key, out var cached))
         {
             return cached;
@@ -1361,8 +1378,8 @@ FROM (
         await using (var gapCommand = new NpgsqlCommand(MaxCollectionGapSql, connection) { CommandTimeout = commandTimeoutSeconds })
         {
             gapCommand.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
-            gapCommand.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = floorDay });
-            gapCommand.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = floorDay.AddDays(GapCacheWindowDays) });
+            gapCommand.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = from });
+            gapCommand.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = windowEnd });
             Interlocked.Increment(ref _gapReads);
             GapReadsByStore.AddOrUpdate(storeKey, 1, (_, n) => n + 1);
             if (await gapCommand.ExecuteScalarAsync(cancellationToken) is double seconds)
@@ -1401,7 +1418,7 @@ FROM (
     /// server-side error aborts the caller's transaction with 25P02. The gap read's fault propagates to
     /// <see cref="ResolveReadAsync"/>, which answers <c>DecisionFailed</c>.</para></summary>
     internal static async Task<BelowFloorVerdict> CadenceAllowsAsync(
-        NpgsqlConnection connection, int serverId, DateTime tableFloor, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken,
+        NpgsqlConnection connection, int serverId, DateTime tableFloor, DateTime filledSince, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken,
         string table = TableName, bool inTransaction = false)
     {
         int? perServer = null;
@@ -1473,15 +1490,15 @@ FROM (
             return BelowFloorVerdict.LogNotYetCovering;
         }
 
-        var gap = await MaxCollectionGapCachedAsync(connection, serverId, tableFloor, frequency, commandTimeoutSeconds, cancellationToken, table);
+        var gap = await MaxCollectionGapCachedAsync(connection, serverId, tableFloor, frequency, commandTimeoutSeconds, cancellationToken, table, filledSince);
 
         return CadenceAllowsBelowFloor(frequency, gap) ? BelowFloorVerdict.Allowed : BelowFloorVerdict.SlowCadence;
     }
 
     /// <summary>
     /// The lowest instant below raw's floor from which the table provably equals what raw said before its purge, else
-    /// NULL. Bounded by <paramref name="filledSince"/>, the table floor plus <see cref="PurgeEdgeMargin"/> (the purge
-    /// deletes by <c>first_execution_time</c>) and the window start. Also used for
+    /// NULL. Bounded by <paramref name="filledSince"/>, <paramref name="tableFloor"/> (<see cref="PurgeCutoffBound"/>) plus
+    /// <see cref="PurgeEdgeMargin"/> (the purge deletes by <c>first_execution_time</c>) and the window start. Also used for
     /// <c>query_store_interval_latest</c> (#6750).
     /// </summary>
     public static (DateTime Start, WideStartBound Bound)? ExactBelowFloorStart(
@@ -1845,6 +1862,7 @@ FROM (
             }
 
             var useTable = UseTable(filledSince, hasPending, rawFloor, windowStart, windowEnd, literalWindowEnd, appliedThrough, tableFloor, minWindow, utcNow: storeNow, splitAtEnd: splitAtLiteralEnd);
+            DateTime? allServersFloor = null;
             if (!useTable && tableFloor is DateTime ownFloor && IsYoungFloor(filledSince.Value, ownFloor))
             {
                 /* #7746: clauses 1, 2, 4 and 5 were checked above, so this refusal is clause 3's, on the server's own floor, and the server is
@@ -1853,7 +1871,7 @@ FROM (
                    minus the horizon. A server it refuses again reads raw, as before, and a mature server never reaches this read. A fault
                    here is the decision's, and reads raw; through storeWide the statement is tried once per check, and inside a transaction
                    it runs under a savepoint. */
-                var allServersFloor = await ReadTableFloorAllServersAsync(connection, storeWide, commandTimeoutSeconds, logger, cancellationToken);
+                allServersFloor = await ReadTableFloorAllServersAsync(connection, storeWide, commandTimeoutSeconds, logger, cancellationToken);
                 useTable = UseTable(filledSince, hasPending, rawFloor, windowStart, windowEnd, literalWindowEnd, appliedThrough, tableFloor, minWindow, allServersFloor, storeNow, splitAtLiteralEnd);
             }
 
@@ -1880,14 +1898,22 @@ FROM (
                 }
             }
 
+            var purgeBound = tableFloor;
+            if (useTable && tableFloor is DateTime edge && OwnFloorRaisesYoungStart(rawFloor, windowStart, filledSince.Value, edge))
+            {
+                /* #14311: the gate can pass on the server's own floor, and the start still needs the bound the gate uses for a young server. */
+                allServersFloor ??= await ReadTableFloorAllServersAsync(connection, storeWide, commandTimeoutSeconds, logger, cancellationToken);
+                purgeBound = PurgeCutoffBound(filledSince.Value, edge, allServersFloor, storeNow);
+            }
+
             var below = useTable
-                ? ExactBelowFloorStart(rawFloor, windowStart, filledSince.Value, tableFloor)
+                ? ExactBelowFloorStart(rawFloor, windowStart, filledSince.Value, purgeBound)
                 : null;
             var clampReason = (WideStartBound?)null;
             if (below is not null && tableFloor is DateTime tf)
             {
                 var verdict = await CadenceAllowsAsync(
-                    connection, serverId, tf, commandTimeoutSeconds, logger, cancellationToken, inTransaction: inTransaction || storeWide is { InTransaction: true });
+                    connection, serverId, tf, filledSince!.Value, commandTimeoutSeconds, logger, cancellationToken, inTransaction: inTransaction || storeWide is { InTransaction: true });
                 if (verdict != BelowFloorVerdict.Allowed)
                 {
                     below = null;
