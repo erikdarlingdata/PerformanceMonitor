@@ -2225,7 +2225,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         catch (Exception ex)
         {
             _logger?.LogWarning("Could not read the open {Metric} incidents for {Key} from alert history after {ElapsedMs} ms. A standing one may be announced again after this restart, and the read is tried again at the next check: {Message}", metric, Key(serverId), readClock.ElapsedMilliseconds, ex.Message);
-            _readFailures?.RecordReadFailure(Key(serverId), "standing incident seed self-alert", readClock.ElapsedMilliseconds);
+            _readFailures?.RecordReadFailure(Key(serverId), "distributed AG standing incident self-alert", readClock.ElapsedMilliseconds);
             return null;
         }
     }
