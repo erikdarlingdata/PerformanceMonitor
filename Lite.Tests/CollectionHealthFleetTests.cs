@@ -312,4 +312,36 @@ public sealed class CollectionHealthFleetTests : IDisposable
         Assert.Equal(0, resting.GetProperty("servers_stopped_producing").GetInt32());
         Assert.Null((await service.GetCollectorFleetLivenessAsync("deadlocks", now.AddHours(-24), now)).Single(r => r.ServerId == storedId).EmptySuccessStreak);
     }
+
+    [Fact]
+    public async Task YieldedOrCancelledRunsOnly_ReadNoCompletedRun_NotFailingAndNotNoRun()
+    {
+        using var initializer = new DuckDbInitializer(_dbPath);
+        await initializer.InitializeFromTemplateAsync();
+        var configDir = Path.Combine(_tempDir, "config");
+        Directory.CreateDirectory(configDir);
+        var serverManager = new ServerManager(configDir);
+        var yielded = new ServerConnection { ServerName = "fl-yielded", DisplayName = "Yielded" };
+        var cancelled = new ServerConnection { ServerName = "fl-cancelled", DisplayName = "Cancelled" };
+        var absent = new ServerConnection { ServerName = "fl-absent", DisplayName = "Absent" };
+        serverManager.AddServer(yielded);
+        serverManager.AddServer(cancelled);
+        serverManager.AddServer(absent);
+
+        /* yielded: its success is older than the 24 hours. */
+        await RunAsync(yielded, "wait_stats", "SUCCESS", TimeSpan.FromHours(30), rows: 5);
+        await RunAsync(yielded, "wait_stats", "YIELDED", TimeSpan.FromHours(2));
+        await RunAsync(yielded, "wait_stats", "YIELDED", TimeSpan.FromHours(1));
+        await RunAsync(cancelled, "wait_stats", "CANCELLED", TimeSpan.FromHours(1));
+
+        var root = JsonDocument.Parse(await McpHealthTools.GetCollectionHealth(new LocalDataService(initializer), serverManager, "*", collector_name: "wait_stats")).RootElement;
+        var rows = root.GetProperty("servers").EnumerateArray().ToDictionary(x => x.GetProperty("server_name").GetString()!);
+
+        Assert.Equal("no_completed_run", rows["fl-yielded"].GetProperty("outcome").GetString());
+        Assert.Equal("no_completed_run", rows["fl-cancelled"].GetProperty("outcome").GetString());
+        Assert.Equal("no_run_in_window", rows["fl-absent"].GetProperty("outcome").GetString());
+        Assert.Equal(0, root.GetProperty("servers_failing").GetInt32());
+        Assert.Equal(2, root.GetProperty("servers_with_no_completed_run").GetInt32());
+        Assert.Equal(1, root.GetProperty("servers_with_no_run").GetInt32());
+    }
 }

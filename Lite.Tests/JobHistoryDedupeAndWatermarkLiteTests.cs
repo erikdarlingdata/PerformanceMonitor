@@ -63,8 +63,9 @@ public sealed class JobHistoryDedupeAndWatermarkLiteTests : IClassFixture<Shared
             null, new object?[] { duckConnection, definition, rows, serverId, serverName, collectionTime, context })!;
     }
 
-    private static CollectorContext MakeContext(DateTime collectionTime) => new()
+    private static CollectorContext MakeContext(DateTime collectionTime, long? numericWatermark = null) => new()
     {
+        NumericWatermark = numericWatermark,
         ServerId = 1,
         ServerName = "S1",
         CollectionTime = collectionTime,
@@ -172,5 +173,60 @@ public sealed class JobHistoryDedupeAndWatermarkLiteTests : IClassFixture<Shared
             "GROUP BY instance_id, job_id, step_id, run_datetime HAVING COUNT(*) > 1)";
         var duplicateKeyCount = (long)(await dupCmd.ExecuteScalarAsync(TestContext.Current.CancellationToken))!;
         Assert.Equal(0, duplicateKeyCount);
+    }
+
+    /// <summary>What the collector reads for these ids: one run of one job per id.</summary>
+    private static async Task<List<JobHistoryCollector.Row>> ReadIdsAsync(CollectorContext context, DateTime runDateTime, params long[] ids)
+    {
+        using var table = new System.Data.DataTable();
+        foreach (var type in new[]
+        {
+            typeof(long), typeof(string), typeof(string), typeof(bool), typeof(string), typeof(int), typeof(string),
+            typeof(int), typeof(string), typeof(DateTime), typeof(long), typeof(int), typeof(string),
+        })
+        {
+            table.Columns.Add(null, type);
+        }
+
+        foreach (var id in ids)
+        {
+            table.Rows.Add(id, "job-a", "j1", true, null, 0, null, 1, "Succeeded", runDateTime, 1L, 0, null);
+        }
+
+        await using var reader = table.CreateDataReader();
+        return await JobHistoryCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+    }
+
+    private static long? Measured(CollectorContext context, string label) =>
+        context.Measurements.Where(m => m.Label == label).Select(m => (long?)m.Value).SingleOrDefault();
+
+    /// <summary>#14316: stored rows at or below the watermark are deleted newest rows at the target, not a regression. An unstored one is.</summary>
+    [Fact]
+    public async Task WriteBatch_DeletedNewestRows_AreNoRegression_AndALaterUnstoredLowerIdStillIs()
+    {
+        const int serverId = 14316;
+        var now = new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc);
+        var ran = new DateTime(2026, 7, 1, 9, 0, 0);
+
+        async Task<(int Written, CollectorContext Context)> PassAsync(DateTime at, params long[] ids)
+        {
+            var context = MakeContext(at, await _watermark.LastInstanceIdAsync(serverId));
+            var rows = await ReadIdsAsync(context, ran, ids);
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            return (WriteBatch(connection, JobHistoryCollector.Instance, rows, serverId, "S1", at, context), context);
+        }
+
+        Assert.Equal(6, (await PassAsync(now, 100, 101, 102, 103, 104, 105)).Written);
+
+        var deleted = await PassAsync(now.AddMinutes(5), 100, 101, 102, 103);
+        Assert.Equal(0, deleted.Written);
+        Assert.Null(Measured(deleted.Context, JobHistoryCollector.IdentityRegressionsMeasurement));
+
+        var restarted = await PassAsync(now.AddMinutes(10), 100, 101, 102, 103, 50);
+        Assert.Equal(1, restarted.Written);
+        Assert.Equal(1L, Measured(restarted.Context, JobHistoryCollector.IdentityRegressionsMeasurement));
+        Assert.Equal(50L, Measured(restarted.Context, JobHistoryCollector.IdentityTargetRowMeasurement));
+        Assert.Equal(50L, await _watermark.LastInstanceIdAsync(serverId));
     }
 }

@@ -1002,6 +1002,34 @@ public sealed class DatabaseProtectionCollectorTests
         }
     }
 
+    [Theory]
+    [InlineData(229, "The EXECUTE permission was denied on the object 'sp_readerrorlog', database 'mssqlsystemresource', schema 'sys'.", "EXECUTE ON sys.sp_readerrorlog")]
+    [InlineData(229, "The EXECUTE permission was denied on the object 'xp_readerrorlog', database 'mssqlsystemresource', schema 'sys'.", "EXECUTE ON sys.xp_readerrorlog")]
+    [InlineData(229, null, "EXECUTE ON sys.sp_readerrorlog")]
+    [InlineData(15003, "Only members of the securityadmin role can execute this stored procedure.", "securityadmin")]
+    [InlineData(300, "VIEW SERVER STATE permission was denied on object 'server', database 'master'.", "VIEW SERVER STATE")]
+    [InlineData(27219, "Caller does not have permissions to execute the stored procedure.", "VIEW SERVER STATE")]
+    public async Task ARefusedCurrentLog_NamesTheRightThatItsOwnErrorIsAbout(int number, string? text, string right)
+    {
+        var table = Shape();
+        Add(table, "A", "FULL", null, Full, Log);
+        var context = ContextWith(SettledState());
+        var rows = await ReadWithAsync(context, table, Logs(2));
+        var status = StatusShape();
+        status.Rows.Add(0, false, number, (object?)text ?? DBNull.Value);
+        /* An archive refused for another reason does not decide the advice. */
+        status.Rows.Add(1, false, number == 229 ? 27219 : 229, "denied");
+
+        await ApplyAsync(context, rows, status, LineShape());
+
+        var row = Assert.Single(rows);
+        Assert.Equal(DatabaseProtectionCollector.ErrorLogRefused, row.ErrorLogState);
+        Assert.Contains(right, row.ErrorLogGrant, StringComparison.Ordinal);
+        Assert.Contains(right, row.ErrorLogMessage, StringComparison.Ordinal);
+        Assert.Equal(number == 229, row.ErrorLogGrant!.Contains("EXECUTE", StringComparison.Ordinal));
+        Assert.Equal(number != 229, row.ErrorLogGrant.Contains("VIEW SERVER STATE", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task AnArchiveWithAPermissionError_KeepsItsLoadedAttempts_AndOtherFailuresStillCount()
     {
