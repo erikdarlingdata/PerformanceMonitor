@@ -283,7 +283,8 @@ CREATE TABLE IF NOT EXISTS config_mute_rules (
     query_text_pattern VARCHAR,
     wait_type_pattern VARCHAR,
     job_name_pattern VARCHAR,
-    client_app_pattern VARCHAR
+    client_app_pattern VARCHAR,
+    server_id INTEGER
 )";
 
     public const string CreateDismissedArchiveAlertsTable = @"

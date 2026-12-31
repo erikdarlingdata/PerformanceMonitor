@@ -316,6 +316,66 @@ const scenarios = {
     tick(findItem(w2, "job_svc"), false);
     out.noStorageShown = shownIx(w2);
   },
+  /* #14264: the kept filters of a table whose columns an update changed. */
+  async keptChangedColumns() {
+    const values = ["sa", "app", "job_svc", ""];
+    const four = [...cols, { key: "a", label: "Alpha" }, { key: "b", label: "Beta" }];
+    const renamed = (label) => four.map((c) => (c.key === "u" ? { ...c, label } : c));
+    const hideJob = (w) => { open(w, 0); tick(findItem(w, "job_svc"), false); };
+    const grids = () => (stored() || { grids: [] }).grids.filter((g) => g[0].startsWith(globalThis.location.hash + "|"));
+
+    newRoute();
+    hideJob(build(values, four));
+    await reload();
+    out.renamed = shownIx(build(values, renamed("Login name")));
+    out.renamedEntries = grids().length;
+    await reload();
+    out.renamedAgain = shownIx(build(values, renamed("Login name")));
+
+    newRoute();
+    let w = build(values, four);
+    hideJob(w);
+    open(w, 3);
+    type(w, "zz");
+    out.bothFilters = shownIx(w);
+    await reload();
+    w = build(values, four.slice(0, 3));
+    out.columnGone = shownIx(w);
+    out.columnGoneChips = chips(w).length;
+
+    newRoute();
+    hideJob(build(values, four));
+    hideJob(build(values, renamed("Second")));
+    out.twoStored = grids().length;
+    await reload();
+    out.twoEntries = shownIx(build(values, renamed("Third")));
+    out.twoStillStored = grids().length;
+
+    // another table of the same page and id, which shares two columns, leaves the entry to its owner
+    newRoute();
+    hideJob(build(values, four));
+    await reload();
+    out.otherTable = shownIx(build(values, [...cols, { key: "x", label: "X" }, { key: "y", label: "Y" }]));
+    out.owner = shownIx(build(values, four));
+  },
+  /* #14264: the comparison tables of Top Queries and Top Procedures stand on one page with one id and the same column keys. */
+  async keptCompareTables() {
+    const { compareTable } = await import(pathToFileURL(root + "/pages/top-compare.js").href);
+    const rows = ["sales", "hr", "sales"].map((database_name, i) => ({ status: "", _group: 0, database_name, name: "n" + i, execution_count: 1 }));
+    const draw = (kind) => compareTable(VIZ, kind, rows, (t) => document.createTextNode(t));
+    const names = (w) => tbodyOf(w).children.filter((t) => t.style.display !== "none").map((t) => t.children[2].textContent);
+
+    newRoute();
+    const w = draw("procedures");
+    open(w, 1);
+    tick(findItem(w, "hr"), false);
+    out.filtered = names(w);
+    await reload();
+    out.queries = names(draw("queries"));
+    out.procedures = names(draw("procedures"));
+    await reload();
+    out.proceduresAgain = names(draw("procedures"));
+  },
   async keptBounds() {
     // 250 stored grids: only the newest 200 are kept once the page writes
     const grids = Array.from({ length: 250 }, (_, i) => ["#/server/a/g" + i + "|VF|" + "k", { c: { op: "contains", text: "t" + i } }]);

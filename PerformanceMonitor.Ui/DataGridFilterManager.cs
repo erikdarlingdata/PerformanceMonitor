@@ -207,6 +207,13 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
             /* A Server column can be bound to ServerLabel, and a filter stored by 3.16.0 or earlier names it ServerName. */
             if (filter.ColumnName == "ServerName" && !known.Contains("ServerName") && known.Contains("ServerLabel"))
                 filter.ColumnName = "ServerLabel";
+            /* The blocking grid's Source column shows words, and 3.16.0 stored its filter under Source with the raw tags (#14264). */
+            if (filter.ColumnName == "Source" && !known.Contains("Source") && known.Contains("SourceLabel"))
+            {
+                filter.ColumnName = "SourceLabel";
+                filter.Value = BlockingSourceLabel.WordsForPart(filter.Value);
+                filter.Values = new HashSet<string>(filter.Values.Select(v => BlockingSourceLabel.Words(v)!), StringComparer.OrdinalIgnoreCase);
+            }
             if (known.Contains(filter.ColumnName) && !_filters.ContainsKey(filter.ColumnName))
                 _filters[filter.ColumnName] = filter;
         }

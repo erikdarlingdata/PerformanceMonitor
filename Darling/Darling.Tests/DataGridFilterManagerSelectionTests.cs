@@ -11,6 +11,7 @@ using System.Linq;
 using System.Windows.Controls;
 using System.Windows.Data;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using Xunit;
 
@@ -217,6 +218,58 @@ public sealed class DataGridFilterManagerSelectionTests
 
             Assert.Equal(1, shown);
             Assert.Equal("\uE16E", mark);
+        }
+        finally
+        {
+            ColumnFilterStore.Current = before;
+            System.IO.File.Delete(path);
+        }
+    }
+
+    /// <summary>#14264: 3.16.0 stored the Blocked Process Reports grid's Source filter under the raw property and its raw words.</summary>
+    [Theory]
+    [InlineData(true, "")]
+    [InlineData(false, "blocked-process-report")]
+    [InlineData(false, "blocked-process")]
+    public void AStoredSourceFilter_IsActiveOnSourceLabel_AndFindsTheSameRow(bool picked, string text)
+    {
+        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "darling-source-" + System.Guid.NewGuid().ToString("N") + ".json");
+        var before = ColumnFilterStore.Current;
+        using var store = new ColumnFilterStore(path, debounce: System.TimeSpan.FromHours(1));
+        var filter = new ColumnFilterState { ColumnName = "Source", Operator = FilterOperator.Contains, Value = text };
+        if (picked)
+        {
+            filter.ValueMode = ColumnValueMode.ShowOnly;
+            filter.Values.Add(BlockingSourceLabel.BlockedProcessReport);
+        }
+
+        store.Save("srv-14264", "BlockedProcessReportGrid", new[] { filter });
+        ColumnFilterStore.Current = store;
+        try
+        {
+            var (active, shown, hasList) = StaTestThread.Run(() =>
+            {
+                var button = new Button { Tag = "SourceLabel" };
+                var header = new StackPanel();
+                header.Children.Add(button);
+                var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, Name = "BlockedProcessReportGrid" };
+                grid.Columns.Add(new DataGridTextColumn { Header = header, Binding = new Binding("SourceLabel") });
+                ColumnFilterScope.SetServer(grid, "srv-14264");
+
+                var manager = new DataGridFilterManager<ViewerBlockedProcessRow>(grid);
+                manager.UpdateData(new List<ViewerBlockedProcessRow>
+                {
+                    new() { Source = BlockingSourceLabel.DmvSnapshot },
+                    new() { Source = BlockingSourceLabel.BlockedProcessReport },
+                });
+                return (manager.Filters.TryGetValue("SourceLabel", out var f) && f.IsActive,
+                    grid.Items.Cast<ViewerBlockedProcessRow>().Select(r => r.Source).ToArray(),
+                    manager.GetValueCatalog("SourceLabel") is not null);
+            });
+
+            Assert.True(active);
+            Assert.Equal(new[] { BlockingSourceLabel.BlockedProcessReport }, shown);
+            Assert.True(hasList);
         }
         finally
         {

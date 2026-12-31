@@ -105,6 +105,7 @@ export function interpretWrite(status, body) {
   if (status === 401) return { kind: "expired", message: "Your session has expired. Sign in again." };
   if (status === 403) return { kind: "readonly", message: "This session is read-only, so the change was not made." };
   if (status === 404) return { kind: "notfound", message: "That known pattern is gone. It may have been deleted elsewhere." };
+  if (status === 409) return { kind: "conflict", message };
   if (status === 400) return { kind: "invalid", message };
   if (status >= 200 && status < 300) return { kind: "ok", id: b.id == null ? null : b.id };
   return { kind: "error", message };
@@ -253,7 +254,7 @@ function entryRow(e, canEdit) {
   ];
   if (canEdit) {
     cells.push(el("td", { class: "mute-actions" }, [
-      el("button", { class: "btn", type: "button", text: "Edit", onClick: () => openForm({ mode: "edit", id: e.id, storedExpiry: e.expires_at_utc, values: valuesOf(e) }) }),
+      el("button", { class: "btn", type: "button", text: "Edit", onClick: () => openForm({ mode: "edit", id: e.id, version: e.version, storedExpiry: e.expires_at_utc, values: valuesOf(e) }) }),
       el("button", { class: "btn", type: "button", text: "Delete", onClick: () => remove(e) }),
     ]));
   }
@@ -384,7 +385,7 @@ async function submit() {
   let res;
   try {
     const body = formToBody(f.values, f.storedExpiry);
-    res = f.mode === "create" ? await createEntry(body) : await replaceEntry(f.id, body);
+    res = f.mode === "create" ? await createEntry(body) : await replaceEntry(f.id, { ...body, expected_version: f.version });
   } finally {
     busy = false;
     if (saveButton) saveButton.disabled = false;
@@ -398,4 +399,6 @@ async function submit() {
   if (form !== f) return;
   f.banner = res.message;
   drawRefused();
+  /* The list is behind the store: without a new read, opening the entry again would be refused again. */
+  if (res.kind === "conflict") return refreshList(live);
 }
