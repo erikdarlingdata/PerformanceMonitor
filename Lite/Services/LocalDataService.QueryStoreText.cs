@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using DuckDB.NET.Native;
 using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
@@ -65,20 +66,21 @@ public partial class LocalDataService
     {
         var result = new Dictionary<(long, DateTime), string?>();
         /* In time order, so each statement's time range is short and the scan skips the row groups outside it. */
-        var chunks = new Queue<(long CollectionId, DateTime CollectionTime)[]>(
-            rows.Distinct().OrderBy(r => r.CollectionTime).Chunk(QueryStoreTextKeyChunk));
-        while (chunks.TryDequeue(out var chunk))
+        var ordered = rows.Distinct().OrderBy(r => r.CollectionTime).ToArray();
+        var size = QueryStoreTextKeyChunk;
+        for (var next = 0; next < ordered.Length;)
         {
+            var chunk = ordered[next..Math.Min(next + size, ordered.Length)];
             try
             {
                 await ReadQueryStoreTextChunkAsync(connection, serverId, chunk, relation, result, cancellationToken);
+                next += chunk.Length;
             }
-            catch (DuckDBException ex) when (chunk.Length > 1 && DuckDbMemoryLimitSetting.IsOutOfMemory(ex))
+            catch (DuckDBException ex) when (chunk.Length > 1 && ex.ErrorType == DuckDBErrorType.OutOfMemory)
             {
-                /* DuckDB holds the texts of a statement at once, and very long ones can pass its memory limit: read them in halves. */
-                var half = chunk.Length / 2;
-                chunks.Enqueue(chunk[..half]);
-                chunks.Enqueue(chunk[half..]);
+                /* DuckDB holds the texts of a statement at once, and very long ones can pass its memory limit. The rows are
+                   read again at half the size, which the rest of this read keeps. The result is keyed, so no row counts twice. */
+                size = chunk.Length / 2;
             }
         }
 
