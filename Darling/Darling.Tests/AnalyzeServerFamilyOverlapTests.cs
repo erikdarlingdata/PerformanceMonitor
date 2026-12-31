@@ -225,8 +225,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)", connection);
             foreach (var cpuPercent in new[] { 80, 90 })
             {
                 using var plant = new NpgsqlCommand(@"
-INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sqlserver_cpu_utilization, other_process_cpu_utilization)
-VALUES ($1, $2, $3, $4, $5, $6)", connection);
+INSERT INTO cpu_utilization_stats (collection_id, collection_time, sample_time, server_id, server_name, sqlserver_cpu_utilization, other_process_cpu_utilization)
+VALUES ($1, $2, $2, $3, $4, $5, $6)", connection);
                 plant.Parameters.AddWithValue(CollectionIdGenerator.Next());
                 plant.Parameters.AddWithValue(windowStart.AddMinutes(30));
                 plant.Parameters.AddWithValue(ServerId);
@@ -252,6 +252,7 @@ VALUES ($1, $2, $3, $4, $5, $6)", connection);
             var parallel = await collector.CollectFactsAsync(parallelContext);
 
             Assert.True(serial.Count >= 4, $"the fixture should give the passes several facts to compare, got {serial.Count}");
+            Assert.Contains(serial, f => f.Key == "CPU_SQL_PERCENT");
             Assert.Equal(JsonSerializer.Serialize(serial), JsonSerializer.Serialize(parallel));
             Assert.Equal(
                 serialContext.CollectionFailures.Select(f => (f.Family, f.Outcome)),
