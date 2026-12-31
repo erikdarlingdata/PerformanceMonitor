@@ -54,7 +54,10 @@ public partial class ManageMuteRulesWindow : Window
         var opened = selected.Clone();
         var dialog = new MuteRuleDialog(selected) { Owner = this };
         dialog.Save = () => PendingRestoreNotice.MuteEditRefusalAsync(_muteRuleService, dialog.Rule, opened);
-        if (dialog.ShowDialog() == true) RefreshList();
+        dialog.ShowDialog();
+        /* After a refused save too: the list still holds the rule as it was, and a second try on it would be refused again. */
+        RefreshList();
+        RulesGrid.SelectedItem = _rules.FirstOrDefault(r => r.Id == selected.Id);
     }
 
     private async void ToggleRule_Click(object sender, RoutedEventArgs e)
