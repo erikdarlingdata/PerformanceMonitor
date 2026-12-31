@@ -13,6 +13,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -234,25 +235,27 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
         Assert.Equal(without, await ListsAsync());
     }
 
-    /// <summary>#14177: a living statement can change its hash (its table was made again). The same text (21), a text that was not stored (22)
-    /// or a hash that was not stored (23) is the same statement, so its regression stays listed.</summary>
+    /// <summary>#14177: a living statement can change its hash (its table was made again). The same text (21), a text that was not stored (22),
+    /// a hash that was not stored (23) or a withheld text on either side (24, 25) is the same statement, so its regression stays listed.</summary>
     [Fact]
     public async Task AStatementWhoseHashChanged_IsStillCompared()
     {
         var baseNow = Truncate(DateTime.UtcNow);
-        async Task PairAsync(long id, string? baselineHash, string? baselineText)
+        async Task PairAsync(long id, string? baselineHash, string? baselineText, string recentText = "SELECT living")
         {
             await SeedAsync(baseNow.AddHours(-40), 100, 1_000, 1_000, 3, id, queryHash: baselineHash, queryText: baselineText);
-            await SeedAsync(baseNow.AddMinutes(-30), 500, 10_000, 10_000, 5, id, queryHash: "0xB", queryText: "SELECT living");
+            await SeedAsync(baseNow.AddMinutes(-30), 500, 10_000, 10_000, 5, id, queryHash: "0xB", queryText: recentText);
         }
 
         await PairAsync(21, "0xA", "SELECT living");
         await PairAsync(22, "0xA", null);
         await PairAsync(23, null, "SELECT other");
+        await PairAsync(24, "0xA", SensitiveStatements.PlaceholderText);
+        await PairAsync(25, "0xA", "SELECT living", SensitiveStatements.PlaceholderText);
 
         var rows = await new LocalDataService(_duckDb).GetQueryStoreRegressionsAsync(_serverId, hoursBack: 24);
 
-        Assert.Equal("21,22,23", string.Join(",", rows.Select(r => r.QueryId).Order()));
+        Assert.Equal("21,22,23,24,25", string.Join(",", rows.Select(r => r.QueryId).Order()));
         Assert.All(rows, r => Assert.Equal((1.0, 10.0), (Math.Round(r.BaselineDurationMs, 6), Math.Round(r.RecentDurationMs, 6))));
     }
 
