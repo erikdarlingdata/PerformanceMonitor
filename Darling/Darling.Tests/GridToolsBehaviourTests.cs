@@ -110,7 +110,7 @@ public sealed class GridToolsBehaviourTests
 
         var picks = r.GetProperty("picks").EnumerateArray().Select(e => Assert.Single(e.EnumerateArray())).ToArray();
         Assert.Equal(0, picks[0].GetProperty("cell").GetInt32());
-        Assert.Contains("alpha", Str(picks[0], "label"), StringComparison.Ordinal);
+        Assert.Contains("alpha", Str(picks[0], "label"), System.StringComparison.Ordinal);
         Assert.Equal(1, picks[1].GetProperty("cell").GetInt32());
         Assert.Equal("beta", Str(picks[1], "text"));
     }
