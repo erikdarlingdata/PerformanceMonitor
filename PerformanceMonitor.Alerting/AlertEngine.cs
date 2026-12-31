@@ -207,6 +207,9 @@ public sealed partial class AlertEngine
 
     private readonly ConcurrentDictionary<string, DateTime> _lastWaitPileupEvaluation = new();
 
+    /* The first check of this process for an alert the history shows open from before it, until a reading judges it. */
+    private readonly ConcurrentDictionary<string, DateTime> _waitPileupFromBefore = new();
+
     /* #5715: the same Warning-to-Critical escalation for the four older two-tier alerts, one instance each, keyed like the
        alert's own cooldown dictionary (per server; Volume Free Space is one alert per server, for its worst volume, so its escalation
        is keyed per server too). A failed escalation (#4752) backs off like any failed send: EscalationOpensGate holds it for the

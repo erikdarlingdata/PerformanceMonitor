@@ -461,7 +461,7 @@ public sealed class WaitPileupSequenceTests
         steps.Split(' ').Select(s => s.Split(':')).Select(p => new Step(p[0], p.Length > 1 ? int.Parse(p[1]) : 0)).ToList();
 
     [Theory]
-    [InlineData("snap:1 snap:1 snap:1 restart snap:0")]
+    [InlineData("snap:1 snap:1 snap:1 pass:15 restart snap:0 snap:0 snap:0")]
     [InlineData("snap:1 snap:1 snap:1 restart snap:1 pass:1")]
     [InlineData("snap:1 snap:1 snap:1 restart snap:10 snap:10 snap:10 snap:10 snap:10 snap:10 snap:0 snap:0 snap:0")]
     [InlineData("snap:1 snap:1 snap:1 restart pass:15 pass:31")]

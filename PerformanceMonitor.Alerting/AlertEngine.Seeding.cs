@@ -74,9 +74,10 @@ public sealed partial class AlertEngine
     /// process that finds the condition, else null. Without it a restart reads every standing plan or file as news. Each is
     /// judged by the newest open row that names it (<see cref="AlertHistoryStanding.OpenFor"/>).
     /// </summary>
-    private async Task<AlertHistoryStanding?> ReadFirstStandingAsync(string key, string metric, string resolutionTitle, CancellationToken ct) =>
+    private async Task<AlertHistoryStanding?> ReadFirstStandingAsync(
+        string key, string metric, string resolutionTitle, CancellationToken ct, bool onlyReached = false) =>
         _observationGuardSeeded.TryAdd(metric + "|" + key, true)
-            ? await ReadStandingAsync(key, metric, resolutionTitle, ct)
+            ? await ReadStandingAsync(key, metric, resolutionTitle, ct, countMuted: !onlyReached, onlyReached: onlyReached)
             : null;
 
     /// <summary>#7068: the condition did not stand on this sweep, so a row left open in the history from before this process
