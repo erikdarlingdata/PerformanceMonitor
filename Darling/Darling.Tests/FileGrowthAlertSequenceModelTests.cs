@@ -54,7 +54,7 @@ public sealed class FileGrowthAlertSequenceModelTests
     /// <summary>A growing file is told once for each newer collection, a file over its share again after each cooldown.</summary>
     private sealed class Model(TimeSpan cooldown)
     {
-        private readonly Dictionary<int, DateTime> _handled = [], _toldAt = [];
+        private readonly Dictionary<int, DateTime> _handled = [], _rows = [];
         private int _failures;
         private bool _told, _restarted;
         private DateTime _next, _lastFailure;
@@ -71,11 +71,11 @@ public sealed class FileGrowthAlertSequenceModelTests
             var over = Enumerable.Range(0, kinds.Length).Where(f => w.Over(kinds[f])).ToList();
             if (_restarted)
             {
-                /* The cooldown goes on for a file that was told. One that reached nobody has no reason to wait. */
-                var told = over.Where(_toldAt.ContainsKey).Select(f => _toldAt[f]).ToList();
-                (_restarted, _failures, _next) = (false, 0, told.Count == 0 ? default : told.Max() + cooldown);
+                /* The cooldown goes on for a file that was told or muted. One that reached nobody has no reason to wait. */
+                var handled = over.Where(_rows.ContainsKey).Select(f => _rows[f]).ToList();
+                (_restarted, _failures, _next) = (false, 0, handled.Count == 0 ? default : handled.Max() + cooldown);
                 _handled.Clear();
-                foreach (var (file, at) in _toldAt)
+                foreach (var (file, at) in _rows)
                 {
                     _handled[file] = at;
                 }
@@ -91,7 +91,12 @@ public sealed class FileGrowthAlertSequenceModelTests
             {
                 var told = _told;
                 _told = false;
-                _toldAt.Clear();
+                /* A silenced server writes no end for an alert that reached nobody, so its rows stay open. */
+                if (told || !w.Suppressed)
+                {
+                    _rows.Clear();
+                }
+
                 return told ? "clear" : null;
             }
 
@@ -107,15 +112,11 @@ public sealed class FileGrowthAlertSequenceModelTests
             {
                 if (result != "failed")
                 {
-                    _handled[file] = w.Now;
-                }
-
-                if (result == "told")
-                {
-                    (_told, _toldAt[file]) = (true, w.Now);
+                    _handled[file] = _rows[file] = w.Now;
                 }
             }
 
+            _told |= result == "told";
             return result;
         }
 
@@ -167,7 +168,7 @@ public sealed class FileGrowthAlertSequenceModelTests
                 case 19: steps.Add(new Step("switch")); break;
                 case 20: steps.Add(new Step("ratelimit")); break;
                 case 21: steps.Add(new Step("sharelimit")); break;
-                default: steps.Add(new Step("restart")); break;
+                default: steps.Add(new Step("restart", random.Next(3))); break;
             }
         }
 
@@ -198,8 +199,9 @@ public sealed class FileGrowthAlertSequenceModelTests
 
         var fires = new List<(AlertHistoryFire Row, string Result)>();
         var clears = new List<DateTime>();
+        /* As in Darling's store: a fire whose every channel failed is in no read, a muted one only where muted fires count. */
         h.OpenFireReader = (q, _) => Task.FromResult(new AlertHistoryStanding(
-            fires.Where(f => f.Row.FireAtUtc < q.UntilUtc && (f.Result == "told" || (!q.OnlyReached && (f.Result == "failed" || q.CountMuted))))
+            fires.Where(f => f.Row.FireAtUtc < q.UntilUtc && (f.Result == "told" || (f.Result == "muted" && !q.OnlyReached && q.CountMuted)))
                 .Reverse().Select(f => f.Row).ToList(),
             clears.Where(c => c < q.UntilUtc).Reverse().Select(c => new AlertHistoryClear(c, null, null)).ToList()));
 
@@ -229,12 +231,13 @@ public sealed class FileGrowthAlertSequenceModelTests
                 default: h.Now = w.Now = w.Now.AddMinutes(what == "again" ? arg : 1); break;
             }
 
-            if (what == "files")
+            /* The first check after a restart reads the same sizes (0), no rows (1) or a collection where both files are quiet (2). */
+            if (what == "files" || (what == "restart" && arg == 2))
             {
-                (last, collectedAt) = (KindsOf(arg), w.Now);
+                (last, collectedAt) = (KindsOf(what == "files" ? arg : 0), w.Now);
             }
 
-            var kinds = what == "norow" || last is null ? [] : last;
+            var kinds = what == "norow" || (what == "restart" && arg == 1) || last is null ? [] : last;
             adapter.Fails = what == "readfails";
             h.Adapter.Files.Clear();
             h.Adapter.Files.AddRange(kinds.Select((kind, f) => File(f == 0 ? "A" : "B", kind, collectedAt)));
@@ -336,11 +339,11 @@ public sealed class FileGrowthAlertSequenceModelTests
 
     [Theory]
     [InlineData("sendfails files:1 sendfails restart")]
-    [InlineData("sendfails files:2 sendfails restart")]
-    [InlineData("files:1 again:61 sendfails files:1 sendfails restart")]
-    [InlineData("files:1 restart files:0")]
-    [InlineData("files:1 files:0 restart files:0")]
-    [InlineData("files:1 restart norow again:1 files:0")]
+    [InlineData("mute files:1 mute restart again:61")]
+    [InlineData("files:1 restart:2")]
+    [InlineData("files:2 restart:1 files:0")]
+    [InlineData("files:1 restart:1 again:61")]
+    [InlineData("files:1 files:0 restart:2")]
     [InlineData("files:1 suppress files:0 restart suppress files:1")]
     public async Task AfterARestart_NoAlertAndNoClearIsLostOrRepeated(string steps) =>
         Assert.Null(await RunAsync(Parse(steps), cooldownMinutes: 30));
@@ -349,15 +352,15 @@ public sealed class FileGrowthAlertSequenceModelTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AnAlertWhoseDatabaseIsNotReadAfterARestart_EndsAsNotRechecked(bool failed)
+    public async Task AnAlertWhoseDatabaseIsNotReadAfterARestart_EndsAsNotRechecked(bool muted)
     {
         var h = NewHarness(cooldownMinutes: 30);
-        h.Deliverer.Report = _ => failed ? Failed : null;
+        h.IsMuted = _ => muted;
         h.Adapter.Files.Add(File("A", Kind.Growing, h.Now));
         await h.Build().EvaluateServerAsync(Harness.Snapshot());
         var row = Row(h.Now, Assert.Single(h.Deliverer.Outcomes));
 
-        h.OpenFireReader = (q, _) => Task.FromResult(new AlertHistoryStanding(failed && q.OnlyReached ? [] : [row], []));
+        h.OpenFireReader = (q, _) => Task.FromResult(new AlertHistoryStanding(muted && q.OnlyReached ? [] : [row], []));
         h.Now = h.Now.AddMinutes(1);
         h.Adapter.Files.Clear();
         h.Adapter.Files.Add(File("B", Kind.Quiet, h.Now));
@@ -365,6 +368,6 @@ public sealed class FileGrowthAlertSequenceModelTests
 
         var end = Assert.Single(h.Resolutions);
         Assert.True(end.NotRechecked);
-        Assert.Equal(failed, end.ReachedNobody);
+        Assert.Equal(muted, end.ReachedNobody);
     }
 }
