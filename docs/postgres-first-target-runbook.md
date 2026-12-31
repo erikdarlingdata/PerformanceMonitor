@@ -779,7 +779,8 @@ the bloat estimate reports `estimate_unavailable`, and every other collector is 
 
 ## 9. Alerting
 
-Eight alert families fire on a PostgreSQL target, in two groups that are tuned differently.
+The alerts on a PostgreSQL target are in three groups that are tuned differently. The
+[alert table](darling/alerts-and-notifications.md#which-engine-each-built-in-alert-and-health-band-covers) has the full list.
 
 **The three Tier 0 outage predictors** — `PostgreSQL Wraparound Risk`, `PostgreSQL Vacuum Horizon
 Blocked` and `PostgreSQL Replication Slot Retention`, reading `pg_wraparound_stats`, `pg_xmin_horizon`
@@ -797,9 +798,9 @@ and `pg_replication_slots`:
   of that decision. Do not widen it into "PostgreSQL alert thresholds are not configurable"; the next
   group's are.
 
-**The five that ride alongside** carry the SAME alert names a SQL Server target raises — deliberately, so
-a mute rule, a history filter or a dashboard built against `Deadlocks Detected` does not have to know
-which engine a server runs. They are switched and tuned through the shared `alerts` settings, and the
+**The shared-settings group** is the six alerts in the table below. `Capacity at ceiling` is PostgreSQL-only.
+The other five carry the same alert names that a SQL Server target raises. A mute rule, a history filter
+or a dashboard built against `Deadlocks Detected` therefore works for both engines. All six are switched and tuned through the shared `alerts` settings, and the
 same seed-once rule as step 2 applies: the `alerts` section of `darling.json` seeds
 `config.config_alert_settings` when that table is empty, and after that the store is authoritative —
 tune through `get_alert_settings` / `update_alert_settings` over MCP or the Viewer's alert settings, and
@@ -822,11 +823,19 @@ blocking count is distinct roots in a periodic SAMPLE of `pg_stat_activity` (ste
 sample, not an event log). Moving one does not move the other; the `enabled` switch in each pair governs
 both engines; both PostgreSQL keys are inert on a store with no PostgreSQL targets.
 
+**The other PostgreSQL alerts** cover sequence exhaustion, failed pg_cron jobs, failing WAL archiving,
+connection saturation and sessions idle in transaction. They also cover replication lag, low storage, a
+Patroni cluster without a leader or with a member down, and PgBouncer clients waiting. `PostgreSQL pg_cron Job Failed` follows the
+failed job settings, and `PostgreSQL Low Storage` follows the low disk settings. The
+[alert table](darling/alerts-and-notifications.md#which-engine-each-built-in-alert-and-health-band-covers)
+gives the source, the severity bars and the settings of each one.
+
 **Where they land.** Every alert above goes to every channel configured in the Viewer's Settings →
 Notifications by default. Since V131 (#3598) that is the *parent* channel set, and a sparse routes table
 layered over it (Settings → Notifications → Manage Notification Routes…, read back by
-`get_notification_routes`) can send an alert *family* somewhere else: all eight PostgreSQL alerts are
-`performance` — the pages family — so a route on `performance` moves them together with their SQL Server
+`get_notification_routes`) can send an alert *family* somewhere else: the PostgreSQL alerts are
+`performance`, the pages family, except `PostgreSQL pg_cron Job Failed`, which is `agent-jobs`. So a
+route on `performance` moves them together with their SQL Server
 namesakes, an exact-metric route on `PostgreSQL Wraparound Risk` moves that one alone, and an empty
 channel on a route inherits the parent's. The pre-routes workaround — a generic-webhook template branching
 on `{{metric}}` in an external router — still works. The Darling README's
