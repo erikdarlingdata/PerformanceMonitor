@@ -352,7 +352,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
         var rankKey = StateRetryKey(metric, grainKey);
         if (!known)
         {
+            /* A new occurrence, also of a server that was removed and added again: nothing of it was delivered yet. */
             _stateSeverityRank[rankKey] = severityRank;
+            _stateDeliveredRank.TryRemove(rankKey, out _);
         }
         else if (severityRank > _stateSeverityRank.GetValueOrDefault(rankKey))
         {

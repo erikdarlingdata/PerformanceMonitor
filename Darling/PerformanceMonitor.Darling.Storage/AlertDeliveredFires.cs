@@ -29,7 +29,8 @@ public interface IDeliveredFireReader
     /// <summary>The delivered, unmuted fire rows of <paramref name="metricName"/> on <paramref name="serverKey"/> written
     /// after the alert's last resolution row (stored under <paramref name="resolutionTitle"/>), newest first and at most
     /// <see cref="PgAlertHistoryStore.OpenDeliveredFireRowCap"/>; null when there are none or the key does not
-    /// identify its rows (a store-wide alert is found by its metric or its <c>alert_key</c>). With a <paramref name="subject"/> only that subject's fires and the fires that name none count, and another
+    /// identify its rows (a store-wide alert is found by its metric or its <c>alert_key</c>).
+    /// With a <paramref name="subject"/> only that subject's fires and the fires that name none count, and another
     /// subject's resolution row does not close them (#13440). With <paramref name="firedBeforeUtc"/> only the fires before
     /// that time count, toward the cap and the first fire alike (#13586). Throws on a read failure.</summary>
     Task<DeliveredFireHistory?> GetOpenDeliveredFiresAsync(
