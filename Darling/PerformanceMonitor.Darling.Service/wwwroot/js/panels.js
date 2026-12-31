@@ -984,7 +984,8 @@ function filterPasses(op, kind, term, c, raw, text, whole) {
 
 /* #14264: an update that adds, renames or drops a column changes the table's key. The one kept entry of the same route
    and grid id then moves to the new key, with the filters whose column key still exists. Tables of one page can share an
-   id ("rows"), so the entry must also hold two thirds of the same columns and not belong to a table already drawn. */
+   id ("rows"), so the entry must also hold two thirds of the same columns and not belong to a table already drawn.
+   A table whose descriptor says `sharedId` has a near twin on its page, so it takes no entry but its own. */
 function adoptGridFilters(desc, cols, idx, key) {
   const prefix = gridKeyPrefix(desc);
   const same = [...gridFilters.keys()].filter((k) => k.startsWith(prefix) && !k.slice(prefix.length).split("\u0001")[0].includes("|"));
@@ -1015,7 +1016,7 @@ function gridFilter(desc, cols, head, tbody) {
   if (!idx.length) return null;
   loadGridFilters();
   if (!gridFilterDrawn.has(key)) {
-    if (!gridFilters.has(key)) adoptGridFilters(desc, cols, idx, key);
+    if (!desc.sharedId && !gridFilters.has(key)) adoptGridFilters(desc, cols, idx, key);
     gridFilterDrawn.add(key);
   }
   /* Drawing a grid uses it: the one the reader came back to is the last the store lets go of. */

@@ -565,9 +565,10 @@ function deltaColumns(kind, statement) {
   ].map((c) => ({ ...c, wrapHead: true }));
 }
 
-/** The table of one comparison: `viz` is VIZ, `rows` the matched rows, `statement` draws a query's text. */
+/** The table of one comparison: `viz` is VIZ, `rows` the matched rows, `statement` draws a query's text.
+ *  `sharedId`: Top Queries and Top Procedures draw it on one page with one id and the same column keys. */
 export function compareTable(viz, kind, rows, statement) {
-  return viz.table({ rows }, { rowsKey: "rows", columns: deltaColumns(kind, statement), emptyText: NO_COMPARISON_DATA + "." });
+  return viz.table({ rows }, { rowsKey: "rows", sharedId: true, columns: deltaColumns(kind, statement), emptyText: NO_COMPARISON_DATA + "." });
 }
 
 /**
