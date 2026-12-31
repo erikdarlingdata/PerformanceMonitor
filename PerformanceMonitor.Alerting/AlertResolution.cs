@@ -6,6 +6,9 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
+using System.Collections.Generic;
+
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
@@ -32,6 +35,12 @@ public sealed record AlertResolution(
 {
     /// <summary>No alert of this incident reached anyone, so the clear is recorded and shown to nobody.</summary>
     public bool ReachedNobody { get; init; }
+
+    /// <summary>When the alert ended, for a clear that was held while the server was silenced.</summary>
+    public DateTime? EndedUtc { get; init; }
+
+    /// <summary>All the held clears that go out in the same pass, in order and with their plain messages. Null for a single one.</summary>
+    public IReadOnlyList<AlertResolution>? SentTogether { get; init; }
 
     /// <summary>What a channel or a toast shows. <see cref="Title"/> stays the name that the history row is matched by.</summary>
     public string Headline => NotRechecked ? $"{MetricName} Ended, Not Re-checked" : Title;

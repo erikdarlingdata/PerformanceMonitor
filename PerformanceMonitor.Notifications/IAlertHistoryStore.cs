@@ -101,6 +101,15 @@ public interface IAlertHistoryStore
         AlertHistoryStanding.Of(await GetOpenFireAsync(serverId, metricName, resolutionMetricNames, sinceUtc, untilUtc, countMuted));
 
     /// <summary>
+    /// The standing read behind "did this alert reach anyone": only fires that a remote channel sent, or in Lite that a toast
+    /// showed or may have shown. Muted and held fires never count. A failed read throws.
+    /// </summary>
+    Task<AlertHistoryStanding> GetReachedStandingAsync(
+        string serverId, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
+        DateTime? untilUtc) =>
+        GetStandingAsync(serverId, metricName, resolutionMetricNames, null, untilUtc, countMuted: false);
+
+    /// <summary>
     /// #7076: <see cref="GetStandingAsync"/> for a store-wide alert keyed by job or policy: the fire and resolution rows written under
     /// <c>server_id</c> 0 whose <c>alert_key</c> is <paramref name="alertKey"/>. Rows written before the column carry no key and are
     /// not matched. The default body wraps <see cref="GetOpenFireAsync"/> with the key as the server key: a store that does not

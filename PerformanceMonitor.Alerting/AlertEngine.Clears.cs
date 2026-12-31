@@ -52,11 +52,7 @@ public sealed partial class AlertEngine
             return;
         }
 
-        owed.Add(resolution with
-        {
-            Message = string.Create(CultureInfo.InvariantCulture,
-                $"{resolution.Message} (ended at {now:yyyy-MM-dd HH:mm} UTC, while this server was silenced)"),
-        });
+        owed.Add(resolution with { EndedUtc = now });
         await SaveOccurrencesAsync(resolution.ServerKey, OwedClearsMetric,
             owed.ToDictionary(o => JsonSerializer.Serialize(o), _ => new IncidentOccurrenceState(1, 1, now, now), StringComparer.Ordinal));
     }
@@ -81,7 +77,17 @@ public sealed partial class AlertEngine
         foreach (var resolution in owed)
         {
             _clearedSinceStart[(key, resolution.MetricName, resolution.Subject)] = true;
-            await NotifyResolutionAsync(resolution, ct);
+            if (resolution.MetricName == CpuPersistenceMetric)
+            {
+                _cpuEarlierPage.TryRemove(key, out _);
+            }
+
+            await NotifyResolutionAsync(resolution with
+            {
+                Message = string.Create(CultureInfo.InvariantCulture,
+                    $"{resolution.Message} (ended at {resolution.EndedUtc:yyyy-MM-dd HH:mm} UTC, while this server was silenced)"),
+                SentTogether = owed.Count > 1 ? owed : null,
+            }, ct);
         }
 
         await ClearOccurrencesAsync(key, OwedClearsMetric);
@@ -105,7 +111,8 @@ public sealed partial class AlertEngine
             return false;
         }
 
-        var standing = await ReadStandingAsync(resolution.ServerKey, resolution.MetricName, resolution.Title, ct, countMuted: false);
+        var standing = await ReadStandingAsync(
+            resolution.ServerKey, resolution.MetricName, resolution.Title, ct, countMuted: false, onlyReached: true);
         return standing is null || standing.OpenFor(
             fire => IsAbout(AlertResolutionRecords.ReadFiredSubject(fire.ContextJson)),
             clear => IsAbout(AlertResolutionRecords.ReadResolvesSubject(clear.ContextJson))) is not null;

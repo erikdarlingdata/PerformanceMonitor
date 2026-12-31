@@ -268,7 +268,7 @@ public sealed partial class AlertEngine
         }
 
         var delivery = await _deliverer.DeliverAndReportAsync(outcome, ct);
-        if (!outcome.Muted && outcome.Hold is null && !EveryChannelFailed(delivery))
+        if (!outcome.Muted && outcome.Hold is null && (delivery is null || delivery.ReachedSomebody))
         {
             _reachedSomebody[(outcome.ServerKey, outcome.MetricName, outcome.Subject)] = true;
         }

@@ -213,6 +213,10 @@ public sealed partial class AlertEngine
        retry delay while the family and key have an open failure streak. */
     private readonly TierEscalation _cpuEscalation = new();
 
+    /* The tier an earlier High CPU incident paged before this process started. The email and webhook cooldowns can still run from that
+       page, so the open incident's first page goes past them when its tier is higher. */
+    private readonly ConcurrentDictionary<string, AlertSeverityLevel> _cpuEarlierPage = new();
+
     /* #7085: the sample instant that began the current run of samples under the High CPU bar, per server. In memory only: a restart
        begins a new run at the next clear sample, which can only hold an open incident longer, never close it early. */
     private readonly ConcurrentDictionary<string, DateTime> _cpuClearRunStart = new();

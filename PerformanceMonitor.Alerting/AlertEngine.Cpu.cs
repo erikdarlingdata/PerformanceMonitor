@@ -155,13 +155,13 @@ public sealed partial class AlertEngine
                    previous incident's last fire row is at least the 15 minute clear hold older than this edge. */
                 var openedAt = now;
                 /* An incident that ended under suppression wrote no clear row, so the start-up seed can hold its tier. Its last page is
-                   at least the clear hold old. A rise above that tier keeps it: it goes past the channel cooldowns of the old page. */
-                if (!_cpuEscalation.IsTouched(key) && _cpuEscalation.Highest(key) is { } seeded
-                    && GradeCpuFire(sampleValue.Value) <= seeded
+                   at least the clear hold old. */
+                if (!_cpuEscalation.IsTouched(key) && _cpuEscalation.Highest(key) is { } earlier
                     && await ReadStandingAsync(key, CpuPersistenceMetric, EscalationSeed.CpuResolvedTitle, ct, countMuted: false) is { } standing
                     && standing.Fires.All(f => f.FireAtUtc <= now - SqlCpuClearHold))
                 {
                     _cpuEscalation.Close(key);
+                    _cpuEarlierPage[key] = earlier;
                 }
 
                 _cpuIncidentOpenedUtc[key] = openedAt;
@@ -223,6 +223,11 @@ public sealed partial class AlertEngine
                 /* The cooldown stamp belongs to the incident that just closed: a new incident in this same batch, or any time after,
                    is an opening page and must not wait out a cooldown the old incident's last page started. */
                 _lastCpuAlert.TryRemove(key, out _);
+                if (!suppressed)
+                {
+                    _cpuEarlierPage.TryRemove(key, out _);
+                }
+
                 /* The FALLING EDGE comes from the gate rather than from a single sample dropping under the
                    bar, which is the other half of #3282: the pre-gate code resolved on the first clear sample,
                    so a 93%-for-two-minutes excursion produced a fire and a resolve 147 seconds apart and an
@@ -358,9 +363,15 @@ public sealed partial class AlertEngine
         }
 
         /* This read is bounded to the incident. The start-up seed is not, so its tier never outranks this one. */
+        var seeded = _cpuEscalation.Highest(key);
         _cpuEscalation.Restore(key, highest);
         if (highest is null)
         {
+            if (seeded is { } earlier)
+            {
+                _cpuEarlierPage[key] = earlier;
+            }
+
             _lastCpuAlert.TryRemove(key, out _);
         }
     }
@@ -502,7 +513,11 @@ public sealed partial class AlertEngine
                BOTH the context and the outcome for the reason the deadlock and Poison Wait sites give:
                Lite's deliverer persists only the context, Darling's folds the outcome in. */
             var cpuContext = AlertSampleAge.Stamp(
-                new AlertContext { SeverityOverride = cpuGrade, EscalationBypassesCooldown = escalation }, CpuReadingSource, readingUtc, now);
+                new AlertContext
+                {
+                    SeverityOverride = cpuGrade,
+                    EscalationBypassesCooldown = escalation || (_cpuEarlierPage.TryGetValue(key, out var earlierPage) && cpuGrade > earlierPage),
+                }, CpuReadingSource, readingUtc, now);
             /* #5642: the context holds no Details, so the typed field alone would not reach a text channel; the
                hand-built text carries the age line (AlertDetailText.SampleAgeLine, appended once), and the
                channel renderers print the typed field only when the prose does not already carry it. */
@@ -521,6 +536,10 @@ public sealed partial class AlertEngine
             if (EveryChannelFailed(delivery))
             {
                 _cpuEscalation.Restore(key, priorTier);
+            }
+            else if (!mute.Silenced)
+            {
+                _cpuEarlierPage.TryRemove(key, out _);
             }
         }
     }
