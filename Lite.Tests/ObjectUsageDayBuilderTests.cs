@@ -110,8 +110,8 @@ public sealed class ObjectUsageDayBuilderTests : IDisposable
         await ObjectUsageDaySums.BuildAsync(Store, logger: null, maxDays: 100, nowUtc: _seed.Today.AddHours(12), cancellationToken: Token);
         var files = Paths(built.Select(f => f.Path));
         Assert.Equal(
-            (Number("SELECT sum(executions) FROM object_usage_day_statements"), Number("SELECT sum(executions) FROM object_usage_day_modules")),
-            (Number($"SELECT sum(executions) FROM read_parquet({files}) WHERE module_name IS NULL"), Number($"SELECT sum(executions) FROM read_parquet({files}) WHERE module_name IS NOT NULL")));
+            (Number("SELECT CAST(sum(executions) AS BIGINT) FROM object_usage_day_statements"), Number("SELECT CAST(sum(executions) AS BIGINT) FROM object_usage_day_modules")),
+            (Number($"SELECT CAST(sum(executions) AS BIGINT) FROM read_parquet({files}) WHERE module_name IS NULL"), Number($"SELECT CAST(sum(executions) AS BIGINT) FROM read_parquet({files}) WHERE module_name IS NOT NULL")));
 
         Assert.Equal(default, await PassAsync());
 
