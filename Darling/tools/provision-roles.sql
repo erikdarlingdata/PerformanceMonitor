@@ -2008,7 +2008,8 @@ BEGIN
       SET server_id = p_server_id, metric_name = p_metric_name, time_of_day = p_time_of_day, time_zone = p_time_zone,
           window_minutes = p_window_minutes, note = p_note, expires_at_utc = p_expires_at_utc,
           updated_by = p_updated_by, updated_at_utc = pg_catalog.now() AT TIME ZONE 'UTC'
-    WHERE id = p_id;
+    WHERE id = p_id
+      AND (p_expected_updated_at IS NULL OR coalesce(updated_at_utc, created_at_utc) IS NOT DISTINCT FROM p_expected_updated_at);
    GET DIAGNOSTICS v_rows = ROW_COUNT;
    RETURN v_rows > 0;
 END;

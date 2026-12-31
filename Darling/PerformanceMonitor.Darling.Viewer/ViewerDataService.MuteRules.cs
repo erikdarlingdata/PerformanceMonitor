@@ -531,7 +531,8 @@ WHERE id = $1";
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = opened.Id });
             await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-            if (!await reader.ReadAsync(cancellationToken))
+            if (!await reader.ReadAsync(cancellationToken)
+                || !EditedFields(ReadMuteRule(reader, hasRecurrence, hasAction)).Equals(EditedFields(opened)))
             {
                 throw new MuteRuleChangedException();
             }
@@ -541,6 +542,31 @@ WHERE id = $1";
             throw new ViewerReadOnlyException(ex);
         }
     }
+
+    /// <summary>What an edit writes, comparable by value. <see cref="MuteRule.Enabled"/> is left out: a pause does not make an open edit stale.</summary>
+    private static object EditedFields(MuteRule rule) => new
+    {
+        Expires = Microseconds(rule.ExpiresAtUtc),
+        Starts = Microseconds(rule.StartsAtUtc),
+        rule.Reason,
+        rule.ServerName,
+        rule.ServerId,
+        rule.MetricName,
+        rule.DatabasePattern,
+        rule.QueryTextPattern,
+        rule.WaitTypePattern,
+        rule.JobNamePattern,
+        rule.ClientAppPattern,
+        rule.ExternalSource,
+        rule.RecurDays,
+        rule.RecurStartTime,
+        rule.RecurEndTime,
+        rule.RecurTimeZone,
+        Action = MuteRuleActions.Normalize(rule.Action),
+    };
+
+    /// <summary>PostgreSQL keeps microseconds, a <see cref="DateTime"/> tenths of one.</summary>
+    private static long? Microseconds(DateTime? value) => value?.Ticks / TimeSpan.TicksPerMicrosecond;
 
     /// <summary>Toggles a rule's enabled flag without rewriting its other columns.</summary>
     public async Task SetMuteRuleEnabledAsync(string ruleId, bool enabled, CancellationToken cancellationToken = default)
