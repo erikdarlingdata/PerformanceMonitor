@@ -891,19 +891,18 @@ ON CONFLICT (server_id, metric_name) DO UPDATE SET
         }
     }
 
-    /* The failed-Agent-job watermark shares the edge-trigger table but is time-based, not a count:
-       it holds the newest already-alerted failure's server-local run time (stored in watermark_time,
-       not the INTEGER watermark column). One reserved metric_name row per server. */
+    /* The failed-Agent-job watermark shares the edge-trigger table: watermark_time holds the server-local failure end and
+       the INTEGER watermark column the msdb history row id (0 = not known). One reserved metric_name row per server. */
     private const string FailedJobWatermarkMetric = "Failed Agent Job";
 
     /// <summary>
-    /// Loads the failed-job watermarks (#1145) so a restart does not re-toast failures. Values are the server-local failure
+    /// Loads the failed-job watermarks (#1145) so a restart does not re-toast failures. The times are the server-local failure
     /// end, not UTC, to compare directly against <c>FailedJobInfo.FailureInstant</c>.
     /// <para>#7295: a failed read is logged and thrown. An empty list means the table holds no row.</para>
     /// </summary>
-    public async Task<List<(int ServerId, DateTime Watermark)>> LoadFailedJobWatermarksAsync()
+    public async Task<List<(int ServerId, FailedJobWatermark Watermark)>> LoadFailedJobWatermarksAsync()
     {
-        var result = new List<(int, DateTime)>();
+        var result = new List<(int, FailedJobWatermark)>();
         try
         {
             var duckDb = _duckDb;
@@ -920,7 +919,7 @@ ON CONFLICT (server_id, metric_name) DO UPDATE SET
 
             using var command = connection.CreateCommand();
             command.CommandText = @"
-SELECT server_id, watermark_time
+SELECT server_id, watermark_time, watermark
 FROM config_edge_trigger_watermarks
 WHERE metric_name = $1
 AND   watermark_time IS NOT NULL";
@@ -929,7 +928,7 @@ AND   watermark_time IS NOT NULL";
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                result.Add((Convert.ToInt32(reader.GetValue(0)), Convert.ToDateTime(reader.GetValue(1))));
+                result.Add((Convert.ToInt32(reader.GetValue(0)), new FailedJobWatermark(Convert.ToDateTime(reader.GetValue(1)), Convert.ToInt32(reader.GetValue(2)))));
             }
         }
         catch (Exception ex)
@@ -941,11 +940,11 @@ AND   watermark_time IS NOT NULL";
     }
 
     /// <summary>
-    /// Upserts one failed-job watermark: the server-local instant the newest already-alerted failure ENDED (#10162).
+    /// Upserts one failed-job watermark (<see cref="FailedJobWatermark"/>).
     /// On-change only (when a failed-job toast fires), a low-frequency write that piggybacks on the alert-store write
     /// lock, mirroring <see cref="SaveEdgeTriggerWatermarkAsync"/>.
     /// </summary>
-    public async Task SaveFailedJobWatermarkAsync(int serverId, DateTime watermark)
+    public async Task SaveFailedJobWatermarkAsync(int serverId, FailedJobWatermark watermark)
     {
         try
         {
@@ -962,14 +961,13 @@ AND   watermark_time IS NOT NULL";
             await connection.OpenAsync();
 
             using var command = connection.CreateCommand();
-            /* watermark (the INTEGER count column) is unused for the time-based failed-job row;
-               it is non-nullable, so write 0. The meaningful value lives in watermark_time. */
             command.CommandText = @"
 INSERT OR REPLACE INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
-VALUES ($1, $2, 0, $3, $4)";
+VALUES ($1, $2, $3, $4, $5)";
             command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = FailedJobWatermarkMetric });
-            command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = watermark });
+            command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = watermark.InstanceId });
+            command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = watermark.FailureEnd });
             command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = DateTime.UtcNow });
 
             await command.ExecuteNonQueryAsync();

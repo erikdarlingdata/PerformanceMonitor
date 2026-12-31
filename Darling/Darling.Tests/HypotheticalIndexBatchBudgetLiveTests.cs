@@ -121,7 +121,7 @@ public sealed class HypotheticalIndexBatchBudgetLiveTests
         await using (var connection = new NpgsqlConnection(app))
         {
             await connection.OpenAsync(ct);
-            results = await HypotheticalIndexBatch.RunAsync(connection, candidates, 16, clock, ct);
+            results = await HypotheticalIndexBatch.RunAsync(connection, candidates, 16, clock, cancellationToken: ct);
         }
 
         Assert.Equal(2, results.Count);

@@ -1582,6 +1582,21 @@ public static partial class DarlingWebEndpoints
     private sealed record ViewWriteRequest(
         string Name, string? Description, string DefinitionJson, int? Version, bool FolderGiven = false, string? Folder = null, bool? Personal = null);
 
+    /// <summary>Whether the object itself has a key twice. The parse accepts that and the first read of the object throws. A repeat inside
+    /// the definition is left for <see cref="ValidateDefinition"/>.</summary>
+    private static bool HasRepeatedKey(JsonObject obj)
+    {
+        try
+        {
+            _ = obj.Count;
+            return false;
+        }
+        catch (ArgumentException)
+        {
+            return true;
+        }
+    }
+
     /// <summary>Parses the request body into a <see cref="ViewWriteRequest"/>, or returns a caller-facing error
     /// (the definition's STRUCTURE is validated separately by <see cref="ValidateDefinition"/>).</summary>
     private static async Task<(ViewWriteRequest? Request, string? Error)> ParseViewBodyAsync(HttpContext context)
@@ -1599,6 +1614,11 @@ public static partial class DarlingWebEndpoints
         if (root is not JsonObject obj)
         {
             return (null, "Request body must be a JSON object.");
+        }
+
+        if (HasRepeatedKey(obj))
+        {
+            return (null, "Request body has the same key twice. Keep one of them.");
         }
 
         var name = TryGetString(obj, "name");
@@ -1730,6 +1750,11 @@ public static partial class DarlingWebEndpoints
         if (root is not JsonObject obj)
         {
             return (null, "Request body must be a JSON object.");
+        }
+
+        if (HasRepeatedKey(obj))
+        {
+            return (null, "Request body has the same key twice. Keep one of them.");
         }
 
         var name = TryGetString(obj, "name");

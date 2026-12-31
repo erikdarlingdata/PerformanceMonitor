@@ -333,6 +333,10 @@ public sealed class CollectorContext
         _measurements.Add(new CollectorMeasurement(label, value));
     }
 
+    /// <summary>Takes back what this run recorded under <paramref name="label"/>, for a finding the host's store read refuted.</summary>
+    public void WithdrawMeasurement(string label) =>
+        _measurements.RemoveAll(m => string.Equals(m.Label, label, StringComparison.Ordinal));
+
     /// <summary>
     /// Records <paramref name="value"/> under <paramref name="label"/>, keeping the LARGER of it and any value already recorded.
     /// For a span or a level rather than a count (#8146: the loss window and the event limit across the databases of one run), where <see cref="Measure"/>'s sum would report a span nobody waited.

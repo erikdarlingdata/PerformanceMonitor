@@ -84,6 +84,22 @@ FROM range(0, {count}) AS m");
 
     private static JsonElement Root(string json) => JsonDocument.Parse(json).RootElement.Clone();
 
+    /// <summary>#14310: a renewed certificate is a recovery, so the day counts only the fire.</summary>
+    [Fact]
+    public async Task ARenewedCertificate_IsNotCountedAsAnAlert()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var day = _today.AddDays(-3);
+        foreach (var metric in new[] { "High CPU", "MCP TLS Certificate Renewed" })
+        {
+            await ExecAsync($@"
+INSERT INTO config_alert_log (alert_time, server_id, server_name, metric_name, current_value, threshold_value)
+VALUES (TIMESTAMP '{day:yyyy-MM-dd} 03:00:00', {_serverId}, '{ServerName}', '{metric}', 1, 1)");
+        }
+
+        Assert.Equal(1L, (long)(await new LocalDataService(_duckDb).GetDailySummaryAsync(_serverId, day))!.AlertCount);
+    }
+
     [Fact]
     public async Task ADayWatchedInPart_SaysSo_AndUnderAnHourIsNeverHealthy()
     {

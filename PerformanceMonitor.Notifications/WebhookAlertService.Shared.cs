@@ -25,6 +25,21 @@ namespace PerformanceMonitor.Notifications;
 
 public partial class WebhookAlertService
 {
+    /// <summary>Set by a payload builder: how many of the context's detail items, from the first, its message holds. A channel leaves
+    /// whole items out from the end to fit its size limit.</summary>
+    internal sealed class DetailsShown
+    {
+        private int _count;
+
+        public void Set(int count) => _count = count;
+
+        /// <summary>Whether the message holds <paramref name="item"/> of <paramref name="context"/>.</summary>
+        public bool Includes(AlertContext? context, AlertDetailItem? item) =>
+            item is not null
+            && context?.Details.FindIndex(detail => ReferenceEquals(detail, item)) is int index and >= 0
+            && index < _count;
+    }
+
     /// <summary>
     /// Splits a synthesized advice paragraph ("Investigation: ..." / "Remediation: ...") into a (label, value) pair on the
     /// first ": ", or ("Detail", paragraph) when there is no leading label. Assumes advice prose has no interior blank-line

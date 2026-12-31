@@ -184,6 +184,11 @@ public sealed class RetentionHoldAndCadenceRawRedirectLiveTests
             var readings = await TimescaleSupport.ReadJobCadenceReadingsAsync(connection, null, default);
             Assert.DoesNotContain(readings, r => r.JobId == jobId);
 
+            /* #14333: the list that shows a dropped job holds it, and a failed read is no list. */
+            Assert.Contains(jobId, (await TimescaleSupport.ReadStoreJobIdsAsync(connection, null, default))!);
+            await using var closed = new NpgsqlConnection(scratch.ConnectionString);
+            Assert.Null(await TimescaleSupport.ReadStoreJobIdsAsync(closed, null, default));
+
             bodySucceeded = true;
         }
         finally

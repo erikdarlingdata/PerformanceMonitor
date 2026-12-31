@@ -1494,6 +1494,23 @@ public class StoreLogClassifierTests
         Assert.Equal(census.Groups[0].MessageText, key);
     }
 
+    /// <summary>A cancelled automatic analyze names its table in the entry too: it is a row of its own, beside the table's cancelled vacuum.</summary>
+    [Fact]
+    public void ACancelledAnalyze_IsARowOfItsOwn_WithItsTable()
+    {
+        static string Cancel(string kind, string relation) =>
+            DefaultPrefix + "ERROR:  canceling autovacuum task\n"
+            + DefaultPrefix + "CONTEXT:  automatic " + kind + " of table \"" + relation + "\"\n";
+
+        var census = StoreLogClassifier.Classify(
+            Cancel("vacuum", "darling.collect.orders") + Cancel("analyze", "darling.collect.orders")
+            + Cancel("analyze", "darling.collect.orders") + Cancel("analyze", "darling.collect.customers"));
+
+        Assert.Equal(new long[] { 1, 1, 2 }, census.Groups.Select(g => (long)g.Occurrences).Order().ToArray());
+        Assert.Equal(2, census.Groups.Count(g => g.MessageText!.EndsWith("darling.collect.orders", StringComparison.Ordinal)));
+        Assert.Single(census.Groups, g => g.MessageText!.EndsWith("darling.collect.customers", StringComparison.Ordinal));
+    }
+
     /// <summary>
     /// A <c>STATEMENT:</c> continuation echoing SQL that contains the characters of an <c>ERROR:  </c> line
     /// stays a continuation. The classifier takes the FIRST field token in the line, so the

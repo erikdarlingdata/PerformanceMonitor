@@ -222,22 +222,7 @@ public static class DailySummarySql
             GROUP BY ev.d
         ),
         alerts AS (
-            /* Actionable alerts only: exclude dismissed rows and resolution/good-news notices, mirroring
-               AlertMetricClassifier.IsResolution. The suffix list must match that method exactly — it is a
-               hand-maintained SQL copy, so widening one without the other silently counts recoveries
-               ("Collection Resumed", "Agent Restarted", "AG Sync Recovered") as actionable alerts. */
-            SELECT date_trunc('day', alert_time) AS d, COUNT(*) AS c
-            FROM config_alert_log
-            WHERE server_id = $1 AND alert_time >= $2 AND alert_time < $3
-              AND dismissed = FALSE
-              AND metric_name NOT LIKE '%Cleared%'
-              AND metric_name NOT LIKE '%Resolved%'
-              AND metric_name NOT LIKE '%Restored%'
-              AND metric_name NOT LIKE '%Resumed%'
-              AND (metric_name NOT LIKE '%Restarted%' OR metric_name = 'Instance Restarted')
-              AND metric_name NOT LIKE '%Recovered%'
-              AND metric_name NOT LIKE '%Reconnected%'
-            GROUP BY 1
+            /*alert-counts*/
         ),
         day_spine AS (
             SELECT d FROM waits
@@ -327,6 +312,7 @@ public static class DailySummarySql
     /// blocked-process report rows, which repeat per wait (<see cref="BlockingWaits.WaitsCteSql"/>, #7028).
     /// </summary>
     public static readonly string RangeSql = RangeSqlTemplate.Replace(
+        "/*alert-counts*/", DailySummaryAlertCounts.CountsSql, StringComparison.Ordinal).Replace(
         "/*cpu-samples*/",
         /* #13645: a sample belongs to the day it was measured. Samples reads (start, end], and the day window is [$2, $3). */
         CpuSampleTimeSql.Samples("($2::timestamp - INTERVAL '1 microsecond')", "($3::timestamp - INTERVAL '1 microsecond')"),

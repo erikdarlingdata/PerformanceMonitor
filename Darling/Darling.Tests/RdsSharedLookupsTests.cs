@@ -474,10 +474,7 @@ public sealed class RdsSharedLookupsTests
             var ingestor = new RdsCpuIngestor(
                 store, rdsClientFactory: _ => rds, verifier: RdsEndpointVerifier.ForTests(enforce: false), lookups: lookups);
 
-            var refused = await Assert.ThrowsAsync<PiMetricsUnavailableException>(
-                () => ingestor.IngestAsync(1, "target-a", ClusterHost));
-
-            Assert.IsAssignableFrom<NpgsqlException>(refused.InnerException);
+            await Assert.ThrowsAnyAsync<NpgsqlException>(() => ingestor.IngestAsync(1, "target-a", ClusterHost));
         }
 
         var alone = new CountingRds();
@@ -550,9 +547,8 @@ public sealed class RdsSharedLookupsTests
         Assert.IsType<DBInstanceNotFoundException>(failed.InnerException);
         Assert.Equal(1, rds.ClusterCalls);
 
-        var next = await Assert.ThrowsAsync<PiMetricsUnavailableException>(() => Cpu().IngestAsync(1, "target-a", ClusterHost));
+        await Assert.ThrowsAnyAsync<NpgsqlException>(() => Cpu().IngestAsync(1, "target-a", ClusterHost));
 
-        Assert.IsAssignableFrom<NpgsqlException>(next.InnerException);
         Assert.Equal(2, rds.ClusterCalls);
         Assert.Equal(new[] { "writer-1", "writer-2" }, rds.InstancesDescribed);
     }

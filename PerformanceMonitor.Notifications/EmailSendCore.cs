@@ -197,7 +197,7 @@ public sealed class EmailSendCore
                    on each IncidentCooldown), so an email that failed to send last cycle left its key
                    unstamped and its incident is still owed a delivery even where the webhook's is not. */
                 var render = IncidentDeliveryFilter.ForDelivery(
-                    context, detailText, decision.DeliverableDedupKeys, budget.Roster);
+                    context, detailText, decision.DeliverableDedupKeys, budget.Roster, budget.OwnRoster);
 
                 var titleName = string.IsNullOrEmpty(displayName) ? metricName : displayName;
                 var subject = $"[SQL Monitor Alert] {WebhookAlertService.ExternalTitle(titleName, context)} on {serverName}";
@@ -273,7 +273,7 @@ public sealed class EmailSendCore
                         if (budget.RosterEntryCount > 0)
                         {
                             _logger.LogInformation(
-                                $"Alert email for {metricName} on {serverName} carried {budget.RosterEntryCount} already-reported incident(s) from other servers");
+                                $"Alert email for {metricName} on {serverName} carried {budget.RosterEntryCount} folded incident(s) from this and other servers");
                         }
 
                         if (_consecutiveFailures > 0)

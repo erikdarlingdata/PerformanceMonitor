@@ -49,7 +49,7 @@ public static class PgAwsCostFigures
     public const string NoFindingsText = "No cost findings.";
     public const string NoEstimateText = "This check gives no estimate";
 
-    /// <summary>The I/O and readers checks on Aurora when the target is an instance endpoint, which stores no cluster roles.</summary>
+    /// <summary>The I/O and readers checks on Aurora when the target is an instance endpoint, which stores no cluster signals.</summary>
     public const string NeedsClusterText = "Add the cluster writer endpoint as a server to get this check.";
 
     public static string CheckLabel(string check) => check switch

@@ -156,7 +156,7 @@ public sealed class MonitorOwnBlockingAlertReadTests : IClassFixture<SharedDuckD
         }
     }
 
-    private sealed class RecordingDeliverer : IAlertDeliverer
+    internal sealed class RecordingDeliverer : IAlertDeliverer
     {
         public List<AlertOutcome> Outcomes { get; } = new();
 

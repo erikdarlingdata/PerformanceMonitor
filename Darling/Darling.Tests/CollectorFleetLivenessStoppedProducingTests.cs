@@ -129,4 +129,29 @@ public sealed class CollectorFleetLivenessStoppedProducingTests
         Assert.False(fullRows["clean"].GetProperty("regressed_from_productive").GetBoolean());
         Assert.Equal(0, fullRoot.GetProperty("servers_compacted").GetInt32());
     }
+
+    [Fact]
+    public void AWindowOfYieldedRunsOnly_ReadsNoCompletedRun_AndIsNotCountedAsFailing()
+    {
+        /* "yielded" succeeded three days ago, outside the 24 hours. "refused" failed inside them. "setup" has only runs that found no extension. */
+        var servers = new[] { Server(1, "yielded"), Server(2, "refused"), Server(3, "setup"), Server(4, "absent") };
+        var newest = Now.AddMinutes(-5);
+        var runs = new[]
+        {
+            new CollectorFleetLiveness.RunFacts(1, null, null, 40, 0, null, null, SuccessRuns: 1, LastRunUtc: newest, LastNonSkipUtc: newest, LastProductiveUtc: Now.AddDays(-3), BandRuns: 41),
+            new CollectorFleetLiveness.RunFacts(2, null, newest, 40, 1, "ERROR", "boom", ErrorRuns: 1, LastRunUtc: newest, LastNonSkipUtc: newest),
+            new CollectorFleetLiveness.RunFacts(3, null, newest, 40, 40, "EXTENSION_MISSING", "absent", ExtensionMissingRuns: 40, LastRunUtc: newest),
+        };
+
+        var (root, rows) = Build("wait_stats", servers, runs);
+
+        Assert.Equal("no_completed_run", rows["yielded"].GetProperty("outcome").GetString());
+        Assert.Equal(40, rows["yielded"].GetProperty("runs").GetInt64());
+        Assert.Equal("failing", rows["refused"].GetProperty("outcome").GetString());
+        Assert.Equal("needs_setup", rows["setup"].GetProperty("outcome").GetString());
+        Assert.Equal("no_run_in_window", rows["absent"].GetProperty("outcome").GetString());
+        Assert.Equal(1, root.GetProperty("servers_failing").GetInt32());
+        Assert.Equal(1, root.GetProperty("servers_with_no_completed_run").GetInt32());
+        Assert.Equal(1, root.GetProperty("servers_with_no_run").GetInt32());
+    }
 }

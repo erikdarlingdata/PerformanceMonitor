@@ -57,7 +57,7 @@ public sealed class GooglePostgresTargetTests
     }
 
     /// <summary>
-    /// The per-database list leaves out Google's databases and keeps the operator's. A temporary table stands in for the shared catalog, so
+    /// The per-database list leaves out Google's databases and an invalid one (datconnlimit -2, an interrupted DROP DATABASE), and keeps the operator's. A temporary table stands in for the shared catalog, so
     /// no cluster-wide database is created and two runs cannot meet.
     /// </summary>
     [Fact]
@@ -66,9 +66,9 @@ public sealed class GooglePostgresTargetTests
         var ct = TestContext.Current.CancellationToken;
         await using var connection = await OpenAsync(ct);
         await ExecAsync(connection, "SET search_path TO pg_temp, pg_catalog", ct);
-        await ExecAsync(connection, "CREATE TEMPORARY TABLE pg_database (datname name, datallowconn boolean, datistemplate boolean)", ct);
+        await ExecAsync(connection, "CREATE TEMPORARY TABLE pg_database (datname name, datallowconn boolean, datistemplate boolean, datconnlimit integer)", ct);
         await ExecAsync(connection,
-            "INSERT INTO pg_database SELECT n, true, false FROM unnest(ARRAY['appdb', 'postgres', 'cloudsqladmin', 'alloydbadmin', 'alloydbmetadata']) AS u(n)", ct);
+            "INSERT INTO pg_database SELECT n, true, false, CASE WHEN n = 'halfdropped' THEN -2 ELSE -1 END FROM unnest(ARRAY['appdb', 'postgres', 'halfdropped', 'cloudsqladmin', 'alloydbadmin', 'alloydbmetadata']) AS u(n)", ct);
 
         var (_, query) = PostgresTargetProvider.Instance.BuildDatabaseListPlan("Host=unused", null, null);
         var names = new List<string>();

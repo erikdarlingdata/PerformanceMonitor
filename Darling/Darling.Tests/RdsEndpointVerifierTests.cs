@@ -55,6 +55,9 @@ public partial class RdsEndpointVerifierTests
         public string? ReaderEndpoint { get; init; } = ReaderHost;
         public List<string>? CustomEndpoints { get; init; } = [CustomHost];
         public Exception? DescribeFailure { get; init; }
+        public Exception? ClusterFailure { get; init; }
+        public DBInstance? Instance { get; init; }
+        public List<DBClusterMember> Members { get; init; } = [new DBClusterMember { DBInstanceIdentifier = "writer-1", IsClusterWriter = true }];
 
         /// <summary>Describe answers with an empty list.</summary>
         public bool NoResults { get; init; }
@@ -81,7 +84,7 @@ public partial class RdsEndpointVerifierTests
 
             return Task.FromResult(new DescribeDBInstancesResponse
             {
-                DBInstances = [new DBInstance { Endpoint = new Endpoint { Address = InstanceAddress }, DbiResourceId = "db-EXAMPLE" }],
+                DBInstances = [Instance ?? new DBInstance { Endpoint = new Endpoint { Address = InstanceAddress }, DbiResourceId = "db-EXAMPLE" }],
             });
         }
 
@@ -90,9 +93,9 @@ public partial class RdsEndpointVerifierTests
         {
             ClusterDescribes++;
 
-            if (DescribeFailure is not null)
+            if ((DescribeFailure ?? ClusterFailure) is { } failure)
             {
-                throw DescribeFailure;
+                throw failure;
             }
 
             if (NoResults)
@@ -109,7 +112,7 @@ public partial class RdsEndpointVerifierTests
                         Endpoint = ClusterEndpoint,
                         ReaderEndpoint = ReaderEndpoint,
                         CustomEndpoints = CustomEndpoints,
-                        DBClusterMembers = [new DBClusterMember { DBInstanceIdentifier = "writer-1", IsClusterWriter = true }],
+                        DBClusterMembers = Members,
                     },
                 ],
             });
@@ -151,6 +154,37 @@ public partial class RdsEndpointVerifierTests
         Assert.False(RdsEndpointVerifier.Matches(InstanceHost, [null, string.Empty, "  ", "."]));
         Assert.False(RdsEndpointVerifier.Matches(string.Empty, [string.Empty]));
         Assert.False(RdsEndpointVerifier.Matches(InstanceHost, []));
+    }
+
+    /// <summary>A cluster member added by its own endpoint has the cluster's role, and only Aurora has no allocated storage of its own (#14314).</summary>
+    [Theory]
+    [InlineData("aurora-postgresql", true, false, "writer", null)]
+    [InlineData("aurora-postgresql", false, false, "reader", null)]
+    [InlineData("postgres", false, false, "reader", 400)]
+    [InlineData("aurora-postgresql", false, true, "instance", null)]
+    public async Task AClusterMemberAddedByItsInstanceEndpoint_HasTheClustersRole_AndOnlyAuroraHasNoStorage(
+        string engine, bool writer, bool clusterRefused, string role, int? storage)
+    {
+        using var rds = new FakeRds
+        {
+            Instance = new DBInstance
+            {
+                DBInstanceIdentifier = "solo", Engine = engine, DBClusterIdentifier = "shared", AllocatedStorage = storage ?? 1,
+                MaxAllocatedStorage = storage ?? 1, Endpoint = new Endpoint { Address = InstanceHost },
+            },
+            Members =
+            [
+                new DBClusterMember { DBInstanceIdentifier = "other", IsClusterWriter = !writer },
+                new DBClusterMember { DBInstanceIdentifier = "solo", IsClusterWriter = writer },
+            ],
+            ClusterFailure = clusterRefused ? new AmazonRDSException("refused") : null,
+        };
+        var verifier = Enforcing();
+
+        await verifier.EnsureAsync(rds, Parse(InstanceHost), InstanceHost, 1, CancellationToken.None, ConnectionString);
+
+        var member = Assert.Single(verifier.ShapeOf(Parse(InstanceHost), InstanceHost, 1)!.Members);
+        Assert.Equal((role, storage, storage), (member.Role, member.AllocatedStorageGb, member.MaxAllocatedStorageGb));
     }
 
     [Fact]

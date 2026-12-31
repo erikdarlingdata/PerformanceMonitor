@@ -107,7 +107,7 @@ public sealed partial class AlertEngine
             var failedJob = await _stateStore.LoadFailedJobWatermarkAsync(key);
             if (failedJob.HasValue)
             {
-                _lastAlertedFailedJobTime[key] = failedJob.Value;
+                _lastAlertedFailedJob[key] = failedJob.Value;
             }
         }, ct);
 

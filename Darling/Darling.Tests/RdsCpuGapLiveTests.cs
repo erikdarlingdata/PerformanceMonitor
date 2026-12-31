@@ -46,6 +46,9 @@ public sealed class RdsCpuGapLiveTests
         /// <summary>The second event of the failover, once AWS has published it.</summary>
         public DateTime? Ended { get; set; }
 
+        /// <summary>AWS does not accept the credential when the old writer is described.</summary>
+        public bool Refused { get; init; }
+
         public override Task<DescribeDBClustersResponse> DescribeDBClustersAsync(
             DescribeDBClustersRequest request, CancellationToken cancellationToken = default)
             => Task.FromResult(new DescribeDBClustersResponse
@@ -64,7 +67,12 @@ public sealed class RdsCpuGapLiveTests
 
         public override Task<DescribeDBInstancesResponse> DescribeDBInstancesAsync(
             DescribeDBInstancesRequest request, CancellationToken cancellationToken = default)
-            => oldWriterDeleted && request.DBInstanceIdentifier == "node-a"
+            => Refused && request.DBInstanceIdentifier == "node-a"
+            ? Task.FromException<DescribeDBInstancesResponse>(new AmazonRDSException("signed-request-text")
+            {
+                ErrorCode = "SignatureDoesNotMatch", StatusCode = System.Net.HttpStatusCode.Forbidden,
+            })
+            : oldWriterDeleted && request.DBInstanceIdentifier == "node-a"
             ? Task.FromException<DescribeDBInstancesResponse>(new DBInstanceNotFoundException("gone") { StatusCode = System.Net.HttpStatusCode.NotFound })
             : Task.FromResult(new DescribeDBInstancesResponse
             {
@@ -212,10 +220,11 @@ public sealed class RdsCpuGapLiveTests
 
     /// <summary>#13408: after a failover the minutes before it are the old writer's, and the new writer's CPU as a reader is not stored.</summary>
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    public async Task AFailover_StoresEachWritersCpuForItsOwnTimeOnly(bool timeKnown, bool oldWriterDeleted)
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public async Task AFailover_StoresEachWritersCpuForItsOwnTimeOnly(bool timeKnown, bool oldWriterDeleted, bool refusedFirst)
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the CPU failover test.");
@@ -245,6 +254,17 @@ public sealed class RdsCpuGapLiveTests
             seed.Parameters.AddWithValue(PgCpuUtilizationCollector.Instance.Name);
             seed.Parameters.AddWithValue(System.Text.Json.JsonSerializer.Serialize(new RdsWaitInsightsIngestor.WriterSpan("node-a", DateTime.MinValue, seen)));
             await seed.ExecuteNonQueryAsync(ct);
+        }
+
+        if (refusedFirst)
+        {
+            /* The next run reads the same minutes: a rejected credential says nothing about the old writer. */
+            var log = new CapturingTestLogger();
+            var refused = new RdsCpuIngestor(
+                store, rdsClientFactory: _ => new FailedOverRds(failover, oldWriterDeleted) { Refused = true }, piClientFactory: _ => new PagedPi(),
+                logger: log, verifier: RdsEndpointVerifier.ForTests(enforce: false));
+            var failure = await Record.ExceptionAsync(() => refused.IngestAsync(1, "s", "duo.cluster-abc123.us-east-1.rds.amazonaws.com", cancellationToken: ct));
+            Assert.DoesNotContain("signed-request-text", log.Joined + failure?.Message, StringComparison.Ordinal);
         }
 
         var ingestor = new RdsCpuIngestor(

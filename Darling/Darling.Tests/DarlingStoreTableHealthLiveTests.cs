@@ -195,6 +195,42 @@ INSERT INTO collect.zz_part SELECT date '2026-01-01' + (g % 85), repeat('p', 100
     }
 
     [Fact]
+    public async Task CancelledVacuumsAndAnalyzes_BothCountForTheirTable_AndNoneIsUnresolved()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #14312 live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await ExecAsync(connection, "CREATE TABLE collect.zz_cancel (id integer)", ct);
+
+        var asOf = DateTime.SpecifyKind(LiveClock.NowNotAfterReal(), DateTimeKind.Utc);
+        string Cancel(string kind) =>
+            "2026-09-05 14:05:40.132 UTC [5302] ERROR:  canceling autovacuum task\n"
+            + $"2026-09-05 14:05:40.132 UTC [5302] CONTEXT:  automatic {kind} of table \"{connection.Database}.collect.zz_cancel\"\n";
+        foreach (var group in StoreLogClassifier.Classify(Cancel("vacuum") + Cancel("analyze") + Cancel("analyze")).Groups)
+        {
+            await using var insert = new NpgsqlCommand(
+                "INSERT INTO collect.store_log_events (capture_time, event_class, severity, occurrences, message_text, sample_line) VALUES ($1, $2, 'ERROR', $3, $4, $5)", connection);
+            insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(asOf.AddHours(-1), DateTimeKind.Unspecified));
+            insert.Parameters.AddWithValue(group.EventClass);
+            insert.Parameters.AddWithValue(group.Occurrences);
+            insert.Parameters.AddWithValue(group.MessageText!);
+            insert.Parameters.AddWithValue(group.SampleLine!);
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+
+        var table = Assert.Single(await DarlingStoreTableHealthReader.GetVacuumAsync(dataSource, asOf, ct), r => r.TableName == "zz_cancel");
+        Assert.Equal(3, table.Cancels);
+        Assert.Equal(2, table.AnalyzeCancels);
+        var settings = await DarlingStoreTableHealthReader.GetAutovacuumSettingsAsync(dataSource, asOf, ct);
+        Assert.Equal(3, settings.CancelsInWindow);
+        Assert.Equal(0, settings.CancelsUnresolved);
+    }
+
+    [Fact]
     public async Task VisibilityMap_ReadsHighAfterVacuum_AndLowAfterEveryRowIsUpdated()
     {
         var baseCs = BaseConnectionString;
