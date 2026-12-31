@@ -441,7 +441,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// Current schema version. Increment this when schema changes require table rebuilds.
     /// </summary>
-    internal const int CurrentSchemaVersion = 100;
+    internal const int CurrentSchemaVersion = 101;
 
     /* #9425: what this instance's start did to the schema, for the build history row. The version stamp the file carried before
        the first open (0 for a fresh file), the stamp after the last one, and the milliseconds the migration steps took. A start
@@ -915,7 +915,6 @@ public partial class DuckDbInitializer : IDisposable
             {
                 /* An existing file also reads as 0 when its version row is missing or unreadable, and CREATE IF NOT EXISTS keeps its old CHECK (#14048). */
                 await AcceptSecurityFamilyAsync(connection);
-                await AddObjectUsageTextHashesAsync(connection);
             }
 
             /* #9994 part 2: the newest-row tables are created after the columns below are healed, not here: their statements copy the column
@@ -2736,24 +2735,6 @@ public partial class DuckDbInitializer : IDisposable
             await AddMissingColumnsAsync(connection, LiteOnlyColumns.Where(c => c.Version == 94));
         }
 
-        if (fromVersion < 95)
-        {
-            /* v95 (#12402): five empty tables for the per-day sums get_object_usage reads (ObjectUsageDaySums). The housekeeping
-               tick fills them, so this step reads no rows. Non-fatal: a store without the tables reads every row. */
-            _logger?.LogInformation("Running migration to v95: adding the object usage day sums tables");
-            try
-            {
-                foreach (var statement in ObjectUsageDaySums.TableStatements())
-                {
-                    await ExecuteNonQueryAsync(connection, statement);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogWarning("Migration to v95 encountered an error (non-fatal): {Error}", ex.Message);
-            }
-        }
-
         if (fromVersion < 96)
         {
             await AcceptSecurityFamilyAsync(connection);
@@ -2792,47 +2773,30 @@ public partial class DuckDbInitializer : IDisposable
             }
         }
 
-        if (fromVersion < 99)
-        {
-            await AddObjectUsageTextHashesAsync(connection);
-        }
-
         if (fromVersion < 100)
         {
             /* v100 (#14263): config_mute_rules.server_id. NULL on a stored rule keeps its match by name. */
             _logger?.LogInformation("Running migration to v100: adding config_mute_rules.server_id");
             await AddMissingColumnsAsync(connection, AddedColumnsForVersion(100));
         }
-    }
 
-    /// <summary>
-    /// v99 (#14155, Lite only): object_usage_day_statements gains text_hash, so a reused query id keeps each statement's own executions.
-    /// The sums are derived from the snapshots, so a failure drops them, the table statements create them empty and the passes build them again.
-    /// </summary>
-    private async Task AddObjectUsageTextHashesAsync(DuckDBConnection connection)
-    {
-        try
+        if (fromVersion < 101)
         {
-            if (!await TableExistsAsync(connection, ObjectUsageDaySums.StatementsTable))
+            /* v101 (#14293, Lite only): the object usage day sums are Parquet files beside the archive (ObjectUsageDayFiles), so their tables and
+               the state of their old builder go. Non-fatal: nothing reads a table that stays. */
+            _logger?.LogInformation("Running migration to v101: dropping the object usage day sums tables");
+            try
             {
-                return;
-            }
+                foreach (var table in PreservedTableRestore.RetiredTables)
+                {
+                    await ExecuteNonQueryAsync(connection, $"DROP TABLE IF EXISTS {table}");
+                }
 
-            _logger?.LogInformation("Running migration to v99: adding object_usage_day_statements.text_hash");
-            /* A file that holds only some of the sums tables gets the others empty. */
-            foreach (var statement in ObjectUsageDaySums.TableStatements())
-            {
-                await ExecuteNonQueryAsync(connection, statement);
+                await ExecuteNonQueryAsync(connection, "DELETE FROM collector_state WHERE collector_name = 'object_usage_day_sums'");
             }
-
-            ObjectUsageDaySums.AddTextHashes(connection, UtcNow());
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogWarning("Migration to v99 encountered an error (non-fatal; the object usage day sums are built again): {Error}", ex.Message);
-            foreach (var table in ObjectUsageDaySums.AllTables)
+            catch (Exception ex)
             {
-                await ExecuteNonQueryAsync(connection, $"DROP TABLE IF EXISTS {table}");
+                _logger?.LogWarning("Migration to v101 encountered an error (non-fatal): {Error}", ex.Message);
             }
         }
     }

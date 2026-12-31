@@ -154,6 +154,16 @@ public sealed partial class AlertEngine
                    rows (SeedRestoredCpuIncidentAsync). Whole minutes in the watermark's int, rounded down, which is safe because the
                    previous incident's last fire row is at least the 15 minute clear hold older than this edge. */
                 var openedAt = now;
+                /* An incident that ended under suppression wrote no clear row, so the start-up seed can hold its tier. Its last page is
+                   at least the clear hold old. */
+                if (!_cpuEscalation.IsTouched(key) && _cpuEscalation.Highest(key) is { } earlier
+                    && await ReadStandingAsync(key, CpuPersistenceMetric, EscalationSeed.CpuResolvedTitle, ct, countMuted: false) is { } standing
+                    && standing.Fires.All(f => f.FireAtUtc <= now - SqlCpuClearHold))
+                {
+                    _cpuEscalation.Close(key);
+                    _cpuEarlierPage[key] = earlier;
+                }
+
                 _cpuIncidentOpenedUtc[key] = openedAt;
                 try
                 {
@@ -217,6 +227,8 @@ public sealed partial class AlertEngine
                 {
                     continue;
                 }
+
+                _cpuEarlierPage.TryRemove(key, out _);
 
                 /* The FALLING EDGE comes from the gate rather than from a single sample dropping under the
                    bar, which is the other half of #3282: the pre-gate code resolved on the first clear sample,
@@ -309,7 +321,8 @@ public sealed partial class AlertEngine
     /// <item>An open delivered fire: paged. Its highest tier, however old, is restored (a tierless legacy row counts as Warning), so
     /// only a rise above it pages. The one-cooldown seed (<see cref="EnsureEscalationSeededAsync"/>) misses a Warning older than the
     /// cooldown.</item>
-    /// <item>No open delivered fire: nothing paged. The restart's cooldown stamp is dropped and the fire is an opening page.</item>
+    /// <item>No open delivered fire: nothing paged. The restart's cooldown stamp and any seeded tier are dropped and the fire is an
+    /// opening page.</item>
     /// <item>No reader, or the read failed (logged and counted): unknown. The stamp stays, so the opening page comes one cooldown
     /// after the restart rather than never.</item>
     /// </list>
@@ -351,14 +364,18 @@ public sealed partial class AlertEngine
             }
         }
 
+        /* This read is bounded to the incident. The start-up seed is not, so its tier never outranks this one. */
+        var seeded = _cpuEscalation.Highest(key);
+        _cpuEscalation.Restore(key, highest);
         if (highest is null)
         {
-            _lastCpuAlert.TryRemove(key, out _);
-            return;
-        }
+            if (seeded is { } earlier)
+            {
+                _cpuEarlierPage[key] = earlier;
+            }
 
-        var current = _cpuEscalation.Highest(key);
-        _cpuEscalation.Restore(key, current is { } seeded && seeded > highest ? seeded : highest);
+            _lastCpuAlert.TryRemove(key, out _);
+        }
     }
 
     private async Task FireCpuAsync(
@@ -498,7 +515,11 @@ public sealed partial class AlertEngine
                BOTH the context and the outcome for the reason the deadlock and Poison Wait sites give:
                Lite's deliverer persists only the context, Darling's folds the outcome in. */
             var cpuContext = AlertSampleAge.Stamp(
-                new AlertContext { SeverityOverride = cpuGrade, EscalationBypassesCooldown = escalation }, CpuReadingSource, readingUtc, now);
+                new AlertContext
+                {
+                    SeverityOverride = cpuGrade,
+                    EscalationBypassesCooldown = escalation || (_cpuEarlierPage.TryGetValue(key, out var earlierPage) && cpuGrade > earlierPage),
+                }, CpuReadingSource, readingUtc, now);
             /* #5642: the context holds no Details, so the typed field alone would not reach a text channel; the
                hand-built text carries the age line (AlertDetailText.SampleAgeLine, appended once), and the
                channel renderers print the typed field only when the prose does not already carry it. */
@@ -517,6 +538,10 @@ public sealed partial class AlertEngine
             if (EveryChannelFailed(delivery))
             {
                 _cpuEscalation.Restore(key, priorTier);
+            }
+            else if (!mute.Silenced)
+            {
+                _cpuEarlierPage.TryRemove(key, out _);
             }
         }
     }

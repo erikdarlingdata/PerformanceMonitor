@@ -238,21 +238,15 @@ public partial class DuckDbInitializer
                     try
                     {
                         await connection.OpenAsync();
-                        /* The day-sums catalog vouches for the other sums tables (#12496): it is restored last, and only when each of them is back. */
-                        var sumsBack = true;
-                        foreach (var table in PreservedTableRestore.CatalogLast(tables))
+                        foreach (var table in tables)
                         {
-                            if (!sumsBack && table == ObjectUsageDaySums.CatalogTable)
-                            {
-                                _logger?.LogError("Preserved table {Table} is not restored while a day-sums table it vouches for is missing; the next start retries", table);
-                                continue;
-                            }
+                            /* A reset by an older build lists tables this schema no longer has: they count as done. */
+                            if (PreservedTableRestore.RetiredTables.Contains(table)) continue;
 
                             var parquet = Path.Combine(dirPath, table + ".parquet");
                             if (!File.Exists(parquet))
                             {
                                 failed = true;
-                                sumsBack &= !PreservedTableRestore.IsCatalogSource(table);
                                 _logger?.LogError("Preserved table {Table} is listed in the restore marker but its copy {File} is missing", table, parquet);
                                 continue;
                             }
@@ -260,18 +254,11 @@ public partial class DuckDbInitializer
                             {
                                 if (!IsPlainIdentifier(table)) throw new InvalidDataException($"Not a table name: {table}");
                                 await PreservedTableRestore.RestoreTableAsync(connection, table, parquet);
-                                if (table == ObjectUsageDaySums.CatalogTable)
-                                {
-                                    /* A copy taken before v99 has no text_hash (#14155). */
-                                    ObjectUsageDaySums.FillRestoredTextHashes(connection, UtcNow());
-                                }
-
                                 restored++;
                             }
                             catch (Exception ex)
                             {
                                 failed = true;
-                                sumsBack &= !PreservedTableRestore.IsCatalogSource(table);
                                 _logger?.LogError(ex, "Could not restore preserved table {Table} from {File}", table, parquet);
                             }
                         }

@@ -254,11 +254,6 @@ public class ArchiveService
                                           a person's choices. They reference each other by request_id only (a correction by its report_id), and all
                                           seven are kept together, so the verbatim restore keeps them consistent; their
                                           max + 1 ids continue from the restored rows.
-         object_usage_day_* / object_usage_text_dim : the per-day sums of get_object_usage (#12496). They are derived from
-                                          archived rows, which the reset keeps, so the restored sums still equal their days. The
-                                          catalog goes last and only after the sums tables it vouches for are back. The sums tables
-                                          and their catalog (ObjectUsageDaySums.AllTables) are kept unless they pass
-                                          ObjectUsageSumsResetShare of the reset point (#12526).
          agent_identities / agent_permission_changes / agent_alert_marks : the user's marks, the grant changes with what was
                                           announced, and when each standing alert went out (#14085).
        The restore is BY NAME: ALTER-added columns (watermark_time, v31) sit last on old stores while the fresh
@@ -280,11 +275,6 @@ public class ArchiveService
         "query_tags",
         "query_tag_assignments",
         "query_tag_rules",
-        ObjectUsageDaySums.StatementsTable,
-        ObjectUsageDaySums.ModulesTable,
-        ObjectUsageDaySums.TextsTable,
-        ObjectUsageDaySums.TextDimTable,
-        ObjectUsageDaySums.CatalogTable,
         "investigation_requests",
         "investigation_request_alerts",
         "investigation_reports",
@@ -315,13 +305,6 @@ public class ArchiveService
         await reader.ReadAsync(CancellationToken.None);
         return (Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture));
     }
-
-    /* #12526: the share of the hot store reset point that the object usage sums tables may take, measured in the store's own blocks
-       as the reset point is. Past it the reset copies none of them or their catalog. The builder stops at ObjectUsageDaySums.BuilderHeadroom of it (#12536). */
-    internal const double ObjectUsageSumsResetShare = 0.2;
-
-    /* The reset point the share is taken of; the process-wide limit unless a test sets another. */
-    internal HotStoreResetLimit HotStoreReset { get; set; } = HotStoreResetLimit.Current;
 
     /* Tables eligible for archival with their time column. Catalog-driven: every collector table
        (from CollectorCatalog, with its prefix time column — collection_time everywhere except the
@@ -3097,35 +3080,6 @@ COPY (
             DateTime.UtcNow, StoreHousekeepingHistory.KindSizeReset, outcome, rows, files, usedMb, message));
 
     /// <summary>
-    /// #12526: true when the sums tables and their catalog (<see cref="ObjectUsageDaySums.AllTables"/>) take no more than
-    /// <see cref="ObjectUsageSumsResetShare"/> of the reset point, measured by <see cref="ObjectUsageDaySums.UsedBytes"/>. Run after a CHECKPOINT,
-    /// since a segment not yet in the file has no block. A measure that cannot be taken answers false: the sums rebuild, a reset that never runs does not.
-    /// </summary>
-    private bool ObjectUsageSumsWithinResetShare(DuckDBConnection connection)
-    {
-        long usedBytes;
-        try
-        {
-            usedBytes = ObjectUsageDaySums.UsedBytes(connection);
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogWarning(ex, "The object usage day sums could not be measured, so the reset does not keep them. Later passes rebuild their days from the rows");
-            return false;
-        }
-
-        if (ObjectUsageDaySums.WithinResetShare(usedBytes, HotStoreReset.Mb))
-        {
-            return true;
-        }
-
-        _logger?.LogInformation(
-            "The object usage day sums take {SumsMb:F1} MB of the store, past {Share:P0} of the {ResetMb:F0} MB reset point, so the reset does not keep them. Later passes rebuild their days from the rows",
-            usedBytes / (1024.0 * 1024.0), ObjectUsageSumsResetShare, HotStoreReset.Mb);
-        return false;
-    }
-
-    /// <summary>
     /// Archives ALL data to parquet, then deletes and reinitializes the database, when it exceeds the size threshold.
     /// Data stays queryable through archive views.
     /// <para>#9188: <paramref name="cancellationToken"/> is the shutdown, reaching only the compaction.</para>
@@ -3390,20 +3344,16 @@ COPY (
                     {
                         await copyConnection.OpenAsync(CancellationToken.None);
 
-                        /* Flush the WAL into the database file: the sums below are measured in the blocks the file holds, and the
-                           WAL then holds nothing the file lacks, which is what lets the reset delete the WAL first. */
+                        /* Flush the WAL into the database file: it then holds nothing the file lacks,
+                           which is what lets the reset delete the WAL first. */
                         using (var checkpointCmd = copyConnection.CreateCommand())
                         {
                             checkpointCmd.CommandText = "CHECKPOINT";
                             await checkpointCmd.ExecuteNonQueryAsync(CancellationToken.None);
                         }
 
-                        /* #12526: measured before any copy is written. */
-                        var keepSums = ObjectUsageSumsWithinResetShare(copyConnection);
                         foreach (var table in PreservedConfigTables)
                         {
-                            if (!keepSums && ObjectUsageDaySums.AllTables.Contains(table)) continue;
-
                             using var countCmd = copyConnection.CreateCommand();
                             countCmd.CommandText = $"SELECT COUNT(*) FROM {table}";
                             var rowCount = Convert.ToInt64(await countCmd.ExecuteScalarAsync(CancellationToken.None));
@@ -3475,18 +3425,8 @@ COPY (
                     {
                         using var connection = _duckDb.CreateConnection();
                         await connection.OpenAsync(CancellationToken.None);
-                        var sumsBack = true;
-                        foreach (var table in PreservedTableRestore.CatalogLast(preservedFiles.Keys))
+                        foreach (var (table, path) in preservedFiles)
                         {
-                            var path = preservedFiles[table];
-
-                            /* The catalog vouches for the other sums tables (#12496): it is restored last, and only when each of them is back. */
-                            if (!sumsBack && table == ObjectUsageDaySums.CatalogTable)
-                            {
-                                _logger?.LogError("Preserved table {Table} is not restored while a day-sums table it vouches for is not back; the next start retries", table);
-                                continue;
-                            }
-
                             try
                             {
                                 BeforePreservedTableRestoreForTests?.Invoke(table);
@@ -3497,7 +3437,6 @@ COPY (
                             catch (Exception ex) when (ex is not SimulatedKillException)
                             {
                                 allRestoresSucceeded = false;
-                                sumsBack &= !PreservedTableRestore.IsCatalogSource(table);
                                 _logger?.LogError(ex, "Failed to restore {Table} from {Path}; the preserved copy is kept and the next start retries", table, path);
                             }
                         }
