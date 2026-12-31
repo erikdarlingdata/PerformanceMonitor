@@ -154,6 +154,8 @@ public sealed partial class AlertEngine
                    rows (SeedRestoredCpuIncidentAsync). Whole minutes in the watermark's int, rounded down, which is safe because the
                    previous incident's last fire row is at least the 15 minute clear hold older than this edge. */
                 var openedAt = now;
+                /* A tier the start-up seed read belongs to an earlier incident: one that ended under suppression wrote no clear row. */
+                _cpuEscalation.Close(key);
                 _cpuIncidentOpenedUtc[key] = openedAt;
                 try
                 {

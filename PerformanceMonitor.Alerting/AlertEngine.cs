@@ -359,8 +359,9 @@ public sealed partial class AlertEngine
     /* #13667: the last snapshot over the bar that the Blocking Wait Time streak counted, and its blocked databases, on Azure SQL Database. */
     private readonly ConcurrentDictionary<string, (DateTime SnapshotTime, IReadOnlyList<string> Databases)> _lastBlockingWaitBreach = new();
 
-    /* A blocking alert whose clear waited, and that has seen only short or paged waits since. The next new wait is a new page. */
-    private readonly ConcurrentDictionary<string, bool> _unpagedBlockingEpisode = new();
+    /* An open alert whose clear waited, with events since that no page carried. It counts from 0 until its page goes out, and its saved
+       watermark stays above 0, so a restart opens the alert again. */
+    private readonly ConcurrentDictionary<(string Key, string Metric), bool> _unpagedEpisode = new();
 
     /* The stored value of the two "clear waiting" rows, by (server, row name). */
     private readonly ConcurrentDictionary<(string Key, string Metric), bool> _savedClearWaiting = new();
