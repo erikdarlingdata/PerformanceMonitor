@@ -90,9 +90,10 @@ public sealed partial class AlertEngine
                    repeating a CPU incident that had already paged, and the 4 real pages were all Critical. A Warning is held:
                    recorded as a digest row with the reason, sent nowhere. */
                 bool holdWarning = finding.Severity != AlertSeverityLevel.Critical;
-                if (holdWarning && !suppressed)
+                if (holdWarning && !suppressed && _lastRunnableQueueAlert.ContainsKey(key))
                 {
-                    /* The tier a later Critical rises from, also when the cooldown of an ended alert still runs. */
+                    /* An earlier page may still hold the cooldowns, and a Critical that rises from this Warning passes them.
+                       With no earlier page, the Critical is an ordinary first page. */
                     _runnableQueueEscalation.Record(key, finding.Severity);
                 }
 
