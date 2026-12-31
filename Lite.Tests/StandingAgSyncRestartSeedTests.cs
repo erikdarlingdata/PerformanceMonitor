@@ -47,6 +47,12 @@ public sealed class StandingAgSyncRestartSeedTests : IClassFixture<SharedDuckDbF
         public Task<AlertHistoryStanding> GetStandingAsync(
             string serverId, string metricName, IReadOnlyList<string> resolutionMetricNames, DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true)
         {
+            /* These rows are lag and disconnect alerts, so the read of suspended databases finds none. */
+            if (metricName == AgAlertPolicy.DatabaseSuspendedMetric)
+            {
+                return Task.FromResult(AlertHistoryStanding.Empty);
+            }
+
             Reads++;
             if (Throws)
             {
@@ -341,8 +347,8 @@ VALUES ($1, $2, $3, $4, 0, 0, true, 'email', NULL, false, $5, $6)";
 
         var standing = await store.GetStandingAsync("7", "AG Sync Fell Behind", titles, null, Start);
         Assert.Equal(2, standing.Fires.Count);
-        bool OwnsA(AlertHistoryFire f) => AgAlertContexts.OwnsSyncFire(f.ContextJson, Ag, "SalesA", Replica);
-        bool OwnsB(AlertHistoryFire f) => AgAlertContexts.OwnsSyncFire(f.ContextJson, Ag, "SalesB", Replica);
+        bool OwnsA(AlertHistoryFire f) => AgAlertContexts.OwnsDatabaseFire(f.ContextJson, Ag, "SalesA", Replica);
+        bool OwnsB(AlertHistoryFire f) => AgAlertContexts.OwnsDatabaseFire(f.ContextJson, Ag, "SalesB", Replica);
         Assert.NotNull(standing.OpenFor(OwnsA));
         Assert.NotNull(standing.OpenFor(OwnsB));
         Assert.Equal(Start.AddHours(-5), (await store.GetOpenFireAsync("7", "AG Sync Fell Behind", titles, null, Start))!.FireAtUtc);

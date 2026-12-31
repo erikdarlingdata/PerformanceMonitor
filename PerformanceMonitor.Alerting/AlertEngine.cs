@@ -231,7 +231,7 @@ public sealed partial class AlertEngine
     private readonly ConcurrentDictionary<string, (AlertSeverityLevel Tier, DateTime At)> _cpuMutedFire = new();
 
     /* #7085: when the open High CPU incident began, per server, restored from the store after a restart. The alert history cannot say
-       it: an earlier incident that ended while alerts were suppressed leaves a fire row with no clear row behind it, and the restart
+       it: an earlier incident's clear row can be missing (a failed history write), and the restart
        seed would count that row for the incident now open. */
     private readonly ConcurrentDictionary<string, DateTime> _cpuIncidentOpenedUtc = new();
 
@@ -681,6 +681,12 @@ public sealed partial class AlertEngine
         }
 
         await EnsureWatermarksSeededAsync(key, ct);
+        await SeedOwedClearsAsync(key, ct);
+        if (!suppressed)
+        {
+            /* Before every check, so an old incident closes before a new one of the same alert opens. */
+            await SendOwedClearsAsync(key, ct);
+        }
 
         await CheckCpuAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         /* On an Azure SQL Database master target, blocking and deadlock events for databases monitored as

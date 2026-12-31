@@ -129,6 +129,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         if (pressure)
         {
             _activeDiskPressure[DiskKey] = true;
+            await SeedStandingDiskPressureAsync(cancellationToken);
 
             /* #2101: a standing breach at an UNCHANGED level must not re-notify every cooldown — a
                store volume parked at 7% free is one condition, not a condition per 15 minutes. The
@@ -186,12 +187,26 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 }
             }
         }
-        else if (_activeDiskPressure.TryRemove(DiskKey, out var was) && was)
+        else if (SawStateClear(DiskPressureMetric, DiskKey) && await EpisodeEndedAsync(
+            _activeDiskPressure, DiskKey, DiskPressureMetric, StoreKey(DiskKey), cancellationToken))
         {
             _lastAlertedDiskPressurePercent.TryRemove(DiskKey, out _);
             await RecordResolutionAsync(new AlertResolution(
                 StoreKey(DiskKey), _storeLabel, DiskPressureMetric,
                 DiskPressureResolvedMetric, "Monitor store volume free space recovered"), cancellationToken);
+        }
+    }
+
+    /// <summary>Takes over a disk alert that an earlier process sent and nothing has resolved: its time for the cooldown, and its
+    /// percent free as the level a new alert must be worse than.</summary>
+    private async Task SeedStandingDiskPressureAsync(CancellationToken cancellationToken)
+    {
+        if (await SeedStandingStateAsync(
+                _lastDiskPressureAlert, DiskKey, DiskKey, StoreKey(DiskKey), DiskPressureMetric, cancellationToken)
+            && _standingReads.TryGetValue(StateRetryKey(DiskPressureMetric, StoreKey(DiskKey)), out var rows)
+            && rows.OpenFor(_ => true, null) is { } standing)
+        {
+            _lastAlertedDiskPressurePercent[DiskKey] = standing.CurrentValue;
         }
     }
 

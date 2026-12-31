@@ -50,10 +50,10 @@ public static class AgAlertContexts
     /// <summary>What a distributed AG link alert is about, lag included (see <see cref="DatabaseSubject"/>).</summary>
     public static string LinkSubject(string dagName, string memberAgName) => string.Join(SubjectSeparator, dagName, memberAgName);
 
-    /// <summary>#7068: true when a "AG Sync Fell Behind" fire row's context carries this availability group, database and replica
+    /// <summary>#7068: true when an "AG Sync Fell Behind" or "AG Database Suspended" fire row's context carries this availability group, database and replica
     /// as the exact field values <see cref="ForDatabase"/> wrote. Equality on each field, so database <c>Sales</c> does not
     /// own a row written for <c>Sales2</c>.</summary>
-    public static bool OwnsSyncFire(string? contextJson, string agName, string database, string replica) =>
+    public static bool OwnsDatabaseFire(string? contextJson, string agName, string database, string replica) =>
         AlertContextSerializer.ContextJsonHasDetailFields(
             contextJson, ("Database", database), ("Availability Group", agName), ("Replica", replica));
 
@@ -63,6 +63,14 @@ public static class AgAlertContexts
     public static bool OwnsSyncClear(string? detailText, string agName, string database, string replica) =>
         detailText is { } text
         && text.Contains($"database {database} in AG {agName} on replica {replica} has caught up with the primary", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True when an "AG Data Movement Resumed" row's message is this database's. Darling names the group after the database,
+    /// Lite before it.</summary>
+    public static bool OwnsResumedClear(string? detailText, string agName, string database, string replica) =>
+        detailText is { } text
+        && (text.Contains($"data movement for {database} in AG {agName} on replica {replica} has resumed", StringComparison.OrdinalIgnoreCase)
+            || text.Contains(
+                $"Availability Group '{agName}': data movement for {database} on replica {replica} has resumed", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>#12592: how far before the start a replica's open disconnect is looked for. 30 days covers a monitor that stayed
     /// stopped through a long maintenance window, without answering an incident too old to still be anybody's.</summary>

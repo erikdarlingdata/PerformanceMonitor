@@ -102,8 +102,8 @@ public sealed class AgAlertEvaluator
     /// <summary>#7068: when this evaluator was built. Rows at or after it are this process's own, so the seed reads only earlier ones.</summary>
     private readonly DateTime _startUtc;
 
-    /// <summary>#7068: the history read of each server, taken once per process start (a failed read is kept as empty, so it is not retried every sweep).</summary>
-    private readonly Dictionary<int, AlertHistoryStanding> _standing = new();
+    /// <summary>#7068: the history read of each server and alert, taken once per process start (a failed read is kept as empty, so it is not retried every sweep).</summary>
+    private readonly Dictionary<(int ServerId, string Metric), AlertHistoryStanding> _standing = new();
 
     /// <summary>#7068: the database grains whose seed has been decided this process: seeded from an open row, or seen caught up first.</summary>
     private readonly HashSet<string> _seeded = new(StringComparer.Ordinal);
@@ -126,8 +126,8 @@ public sealed class AgAlertEvaluator
     }
 
     /// <summary>
-    /// Seeds "already announced" from the history's open "AG Sync Fell Behind" rows, so a restart does not re-announce a
-    /// standing lag (#7068). Call before <see cref="EvaluateDatabases"/> each sweep. A failed read is not retried.
+    /// Seeds "already announced" from the history's open "AG Sync Fell Behind" and "AG Database Suspended" rows, so a restart does
+    /// not re-announce a standing lag (#7068), and data movement that resumed while Lite was closed still gets its end. Call before <see cref="EvaluateDatabases"/> each sweep. A failed read is not retried.
     /// </summary>
     public async Task SeedStandingAsync(
         int serverId,
@@ -141,6 +141,8 @@ public sealed class AgAlertEvaluator
         {
             return;
         }
+
+        await SeedSuspendedAsync(serverId, databases, sweepGeneration, cancellationToken);
 
         var undecided = new List<(string Key, AgDatabaseReading Database, AgSyncJudgement Judgement)>();
         foreach (var database in databases)
@@ -163,31 +165,10 @@ public sealed class AgAlertEvaluator
             return;
         }
 
-        if (!_standing.TryGetValue(serverId, out var standing))
+        if (await StandingAsync(
+                serverId, AgAlertPolicy.SyncFellBehindMetric, SyncRecoveredMetric, sweepGeneration, cancellationToken) is not { } standing)
         {
-            try
-            {
-                standing = await _history.GetStandingAsync(
-                    serverId.ToString(CultureInfo.InvariantCulture), AgAlertPolicy.SyncFellBehindMetric,
-                    new[] { SyncRecoveredMetric }, null, _startUtc);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn("AgAlerts", $"Could not read the open AG Sync Fell Behind incidents for server {serverId} from alert history; a standing lag may be announced again after this restart: {ex.Message}");
-                standing = AlertHistoryStanding.Empty;
-            }
-
-            /* The server was removed while the read ran: keep nothing for it. */
-            if (sweepGeneration.HasValue && sweepGeneration.Value != GenerationOf(serverId))
-            {
-                return;
-            }
-
-            _standing[serverId] = standing;
+            return;
         }
 
         foreach (var (key, database, judgement) in undecided)
@@ -198,7 +179,7 @@ public sealed class AgAlertEvaluator
             }
 
             var open = standing.OpenFor(
-                fire => AgAlertContexts.OwnsSyncFire(fire.ContextJson, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                fire => AgAlertContexts.OwnsDatabaseFire(fire.ContextJson, database.AgName, database.DatabaseName, database.ReplicaServerName),
                 clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName));
             if (open is null)
             {
@@ -213,6 +194,67 @@ public sealed class AgAlertEvaluator
             /* #12638: the history holds an open row, so a recovery is owed whenever the database catches up. */
             _activeSyncBehind.Add(key);
         }
+    }
+
+    private async Task SeedSuspendedAsync(
+        int serverId, IReadOnlyList<AgDatabaseReading> databases, int? sweepGeneration, CancellationToken cancellationToken)
+    {
+        foreach (var database in databases)
+        {
+            var key = DatabaseKey(serverId, database.AgName, database.DatabaseName, database.ReplicaServerName);
+            if (database.IsSuspended is null || _databaseSuspended.ContainsKey(key))
+            {
+                continue;
+            }
+
+            if (await StandingAsync(
+                    serverId, AgAlertPolicy.DatabaseSuspendedMetric, DataMovementResumedMetric, sweepGeneration, cancellationToken) is not { } standing)
+            {
+                return;
+            }
+
+            if (standing.OpenFor(
+                    fire => AgAlertContexts.OwnsDatabaseFire(fire.ContextJson, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                    clear => AgAlertContexts.OwnsResumedClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName))
+                is not null)
+            {
+                _databaseSuspended[key] = true;
+            }
+        }
+    }
+
+    /// <summary>The history's rows of one alert before this start, read once per server and start. A failed read is kept as empty.
+    /// Null when the server was removed while the read ran.</summary>
+    private async Task<AlertHistoryStanding?> StandingAsync(
+        int serverId, string metric, string endMetric, int? sweepGeneration, CancellationToken cancellationToken)
+    {
+        if (_standing.TryGetValue((serverId, metric), out var standing))
+        {
+            return standing;
+        }
+
+        try
+        {
+            standing = await _history!.GetStandingAsync(
+                serverId.ToString(CultureInfo.InvariantCulture), metric, new[] { endMetric }, null, _startUtc);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("AgAlerts", $"Could not read the open {metric} incidents for server {serverId} from alert history. After this restart a standing one may be announced again, and one that ended while Lite was closed is not announced: {ex.Message}");
+            standing = AlertHistoryStanding.Empty;
+        }
+
+        if (sweepGeneration.HasValue && sweepGeneration.Value != GenerationOf(serverId))
+        {
+            return null;
+        }
+
+        _standing[(serverId, metric)] = standing;
+        return standing;
     }
 
     /// <summary>
@@ -406,13 +448,14 @@ public sealed class AgAlertEvaluator
                             _openDisconnectIdentity.Remove(key);
                         }
 
-                        if (previousState is null)
-                        {
-                            _replicaConnectedState.Remove(key);
-                        }
-                        else
+                        if (previousState is not null)
                         {
                             _replicaConnectedState[key] = previousState;
+                        }
+                        else if (!incidentOpen)
+                        {
+                            /* With an open incident from before this start the state stays, so its reconnect is still told. */
+                            _replicaConnectedState.Remove(key);
                         }
                     };
 
@@ -607,7 +650,16 @@ public sealed class AgAlertEvaluator
                     _lastSyncBehindAlert[key] = now;
                     _unannounce[syncRetryKey] = () =>
                     {
-                        _lastSyncBehindAlert.Remove(key);
+                        /* The time of the alert that was sent stays, or the end of the silence would repeat it. */
+                        if (hadStamp)
+                        {
+                            _lastSyncBehindAlert[key] = last;
+                        }
+                        else
+                        {
+                            _lastSyncBehindAlert.Remove(key);
+                        }
+
                         if (markedActive)
                         {
                             _activeSyncBehind.Remove(key);
@@ -739,7 +791,8 @@ public sealed class AgAlertEvaluator
         ForgetByPrefix(_replicaConnectedState, prefix);
         ForgetByPrefix(_databaseSuspended, prefix);
         ForgetByPrefix(_lastSyncBehindAlert, prefix);
-        _standing.Remove(serverId);
+        _standing.Remove((serverId, AgAlertPolicy.SyncFellBehindMetric));
+        _standing.Remove((serverId, AgAlertPolicy.DatabaseSuspendedMetric));
         _seeded.RemoveWhere(k => k.StartsWith(prefix, StringComparison.Ordinal));
         ForgetByPrefix(_lastDisconnectAlert, prefix);
         ForgetByPrefix(_openDisconnectIdentity, prefix);

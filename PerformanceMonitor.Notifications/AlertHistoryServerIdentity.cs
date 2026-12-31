@@ -47,6 +47,7 @@ public static class AlertHistoryServerIdentity
     public static readonly System.Collections.Generic.IReadOnlySet<string> FleetSingleKeyMetrics =
         new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal)
         {
+            "Store Disk Pressure",
             "Custom Alert Rules Unhealthy",
             "External Alerts Undelivered",
             "Collection Falling Behind",
