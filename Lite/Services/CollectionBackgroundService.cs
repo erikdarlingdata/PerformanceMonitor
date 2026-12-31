@@ -296,7 +296,7 @@ public class CollectionBackgroundService : BackgroundService
            loop's two gates (a paused service and a down local database) and ends with the stopping token. */
         var pileupLoop = RunPileupCadenceAsync(
             PileupInterval,
-            () => !IsPaused && !_collectorService.LocalDatabaseIsDown(),
+            CanRunBesideCollection,
             token => RunExclusiveAsync(_pileupPassGate, () => RunPileupSweepAsync(token)),
             (wait, token) => Task.Delay(wait, token),
             ex => _logger?.LogWarning("Same-statement pileup pass faulted — the next pass re-evaluates: {Message}", ex.Message),
@@ -309,7 +309,7 @@ public class CollectionBackgroundService : BackgroundService
         var housekeepingLoops = StartHousekeepingLoops(
             BuildHousekeepingLoops(),
             HousekeepingInterval,
-            () => !IsPaused && !_collectorService.LocalDatabaseIsDown(),
+            CanRunBesideCollection,
             firstRound.Task,
             (wait, token) => Task.Delay(wait, token),
             (loop, step, ex) => _logger?.LogWarning("Housekeeping step {Loop}/{Step} faulted — the next tick re-evaluates: {Message}",
@@ -1071,23 +1071,53 @@ public class CollectionBackgroundService : BackgroundService
     private DateTime _lastObjectUsageChainTime = DateTime.MinValue;
     private ObjectUsageChainBuilder? _objectUsageChainBuilder;
 
-    /// <summary>How long the object usage day files wait for their next pass when no due day is left, or when a pass failed (#14293).</summary>
+    /// <summary>How long the object usage day files wait for their next pass when no due day is left, or when a pass failed or finished no day (#14293).</summary>
     internal static readonly TimeSpan ObjectUsageDaySumsInterval = TimeSpan.FromMinutes(10);
 
     /// <summary>How long one pass goes on starting days.</summary>
     internal static readonly TimeSpan ObjectUsageDaySumsPassBudget = TimeSpan.FromSeconds(20);
+
+    /// <summary>The pause between two passes while days are left, so other work gets the store in between.</summary>
+    internal static readonly TimeSpan ObjectUsageDaySumsPause = TimeSpan.FromSeconds(5);
 
     private DateTime _nextObjectUsageDaySumsTime = DateTime.MinValue;
 
     /// <summary>Kept for the life of the service: it remembers the days that failed.</summary>
     private ObjectUsageDayBuilder? _objectUsageDayBuilder;
 
-    /// <summary>When the next pass is due: at once while days are left to build, else after <see cref="ObjectUsageDaySumsInterval"/>.</summary>
+    /// <summary>When the next pass is due: at once while the passes can go on, else after <see cref="ObjectUsageDaySumsInterval"/>.</summary>
     internal static DateTime NextObjectUsageDaySumsUtc(ObjectUsageDayPass pass, DateTime nowUtc) =>
-        pass is { MoreDue: true, Failed: false } ? nowUtc : nowUtc + ObjectUsageDaySumsInterval;
+        pass.GoesOn ? nowUtc : nowUtc + ObjectUsageDaySumsInterval;
 
-    /// <summary>Builds the Parquet files of the closed days of object usage that have none for the rows they hold now (#14293). Never throws but
-    /// for a stop: a failed pass is logged and waits the interval.</summary>
+    /// <summary>True while neither a pause nor a down local database holds back the loops beside the collection loop.</summary>
+    private bool CanRunBesideCollection() => !IsPaused && !_collectorService.LocalDatabaseIsDown();
+
+    /// <summary>Runs pass after pass while days are left, with <see cref="ObjectUsageDaySumsPause"/> between them, and returns the last pass.
+    /// Ends when a pass failed or finished no day, or when <paramref name="canRun"/> says no after a pause. A stop throws.</summary>
+    internal static async Task<ObjectUsageDayPass> RunObjectUsageDayPassesAsync(
+        Func<CancellationToken, Task<ObjectUsageDayPass>> runPass,
+        Func<bool> canRun,
+        Func<TimeSpan, CancellationToken, Task> delay,
+        CancellationToken stoppingToken)
+    {
+        while (true)
+        {
+            var pass = await runPass(stoppingToken);
+            if (!pass.GoesOn)
+            {
+                return pass;
+            }
+
+            await delay(ObjectUsageDaySumsPause, stoppingToken);
+            if (!canRun())
+            {
+                return pass;
+            }
+        }
+    }
+
+    /// <summary>Builds the Parquet files of the closed days of object usage that have none for the rows they hold now (#14293), until none is
+    /// left. Never throws but for a stop.</summary>
     private async Task RunObjectUsageDaySumsIfDueAsync(CancellationToken stoppingToken)
     {
         var startUtc = DateTime.UtcNow;
@@ -1096,11 +1126,29 @@ public class CollectionBackgroundService : BackgroundService
             return;
         }
 
-        var pass = new ObjectUsageDayPass(Built: 0, Marked: 0, MoreDue: false, Failed: true);
+        var builder = _objectUsageDayBuilder ??= new ObjectUsageDayBuilder(_duckDb, _duckDb.ArchivePath, _logger);
+        var last = await RunObjectUsageDayPassesAsync(
+            token => RunObjectUsageDayPassAsync(builder, token),
+            CanRunBesideCollection,
+            (wait, token) => Task.Delay(wait, token),
+            stoppingToken);
+        _nextObjectUsageDaySumsTime = NextObjectUsageDaySumsUtc(last, DateTime.UtcNow);
+    }
+
+    /// <summary>One pass, with a log line when it built files. An error is logged and returned as a failed pass.</summary>
+    private async Task<ObjectUsageDayPass> RunObjectUsageDayPassAsync(ObjectUsageDayBuilder builder, CancellationToken stoppingToken)
+    {
         try
         {
-            _objectUsageDayBuilder ??= new ObjectUsageDayBuilder(_duckDb, _duckDb.ArchivePath, _logger);
-            pass = await _objectUsageDayBuilder.RunAsync(startUtc, ObjectUsageDaySumsPassBudget, stoppingToken);
+            var watch = Stopwatch.StartNew();
+            var pass = await builder.RunAsync(DateTime.UtcNow, ObjectUsageDaySumsPassBudget, stoppingToken);
+            if (pass.Built > 0)
+            {
+                _logger?.LogInformation("Object usage day files: {Built} days built, {Left} days left, {Seconds:F1} seconds",
+                    pass.Built, pass.Left, watch.Elapsed.TotalSeconds);
+            }
+
+            return pass;
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -1109,9 +1157,8 @@ public class CollectionBackgroundService : BackgroundService
         catch (Exception ex)
         {
             _logger?.LogWarning(ex, "Object usage day files pass failed; the next pass retries");
+            return new ObjectUsageDayPass(Built: 0, Marked: 0, Left: 0, Failed: true);
         }
-
-        _nextObjectUsageDaySumsTime = NextObjectUsageDaySumsUtc(pass, DateTime.UtcNow);
     }
 
     /// <summary>
