@@ -369,12 +369,13 @@ FROM (
     internal const string InsertKnownPatternSignature = "integer, text, time, text, integer, text, text, timestamp";
 
     /// <summary>The argument types of <c>config.update_known_pattern</c> (#6334), in order.</summary>
-    internal const string UpdateKnownPatternSignature = "bigint, integer, text, time, text, integer, text, timestamp, text";
+    internal const string UpdateKnownPatternSignature = "bigint, integer, text, time, text, integer, text, timestamp, text, timestamp";
 
     /// <summary>
     /// The <c>SECURITY DEFINER</c> functions (#6334) that write <c>config.config_known_patterns</c>, which no reader role may write directly.
     /// The caller adds the <c>GRANT EXECUTE</c> (#6398). The body runs as the owner, so the <c>config_version</c> trigger needs no caller grant
-    /// on <c>config_service</c>. A server_id naming no registered server is refused (DL404).
+    /// on <c>config_service</c>. A server_id naming no registered server is refused (DL404). An update given <c>p_expected_updated_at</c>
+    /// writes nothing once the entry's last edit (its add, when never edited) is another time. NULL checks nothing.
     /// </summary>
     internal static string BuildKnownPatternFunctionsSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.insert_known_pattern(
@@ -412,6 +413,7 @@ END;
 $fn$;
 REVOKE ALL ON FUNCTION {config}.insert_known_pattern({InsertKnownPatternSignature}) FROM PUBLIC;
 DROP FUNCTION IF EXISTS {config}.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp);
+DROP FUNCTION IF EXISTS {config}.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text);
 CREATE OR REPLACE FUNCTION {config}.update_known_pattern(
    p_id bigint,
    p_server_id integer,
@@ -421,7 +423,8 @@ CREATE OR REPLACE FUNCTION {config}.update_known_pattern(
    p_window_minutes integer,
    p_note text,
    p_expires_at_utc timestamp,
-   p_updated_by text)
+   p_updated_by text,
+   p_expected_updated_at timestamp DEFAULT NULL)
 RETURNS boolean
 LANGUAGE plpgsql
 SECURITY DEFINER

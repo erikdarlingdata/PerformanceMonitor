@@ -182,6 +182,7 @@ public sealed class KnownPatternsPageBehaviourTests
         Assert.Equal("/api/known-patterns/5", write.GetProperty("url").GetString());
         var body = write.GetProperty("req");
         Assert.Equal("Nightly backup, moved.", body.GetProperty("note").GetString());
+        Assert.Equal("2026-05-01T00:00:00.123456Z", body.GetProperty("expected_version").GetString());
         Assert.Equal(7, body.GetProperty("server_id").GetInt32());
         Assert.Equal(45, body.GetProperty("window_minutes").GetInt32());
         /* The stored expiry (UTC, no suffix) goes through the local-time box and back as the same instant. */

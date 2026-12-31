@@ -57,8 +57,9 @@ public sealed class MuteRuleEditServerAndStateLiveTests
         async Task<int?> SaveNameAsync(string id, string? name)
         {
             var edited = await ReadAsync(viewer, id, ct);
+            var before = edited.Clone();
             edited.ServerName = name;
-            await viewer.UpdateMuteRuleAsync(edited, ct);
+            await viewer.UpdateMuteRuleAsync(edited, before, ct);
             var saved = await ReadAsync(viewer, id, ct);
             Assert.Equal(name, saved.ServerName);
             return saved.ServerId;
@@ -77,6 +78,40 @@ public sealed class MuteRuleEditServerAndStateLiveTests
     }
 
     [Fact]
+    public async Task AnEditOfARuleThatChangedSinceItOpened_IsRefused_AndAFreshReadSaves()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        await using var first = new ViewerDataService(ViewerConnection(scratch));
+        await using var second = new ViewerDataService(ViewerConnection(scratch));
+        await first.InsertMuteRuleAsync(Rule("r", 7, "Seven"), ct);
+        var opened = await ReadAsync(first, "r", ct);
+        var mine = opened.Clone();
+        mine.Reason = "mine";
+
+        /* The second person changes only the end time, by the smallest step the store keeps. */
+        var expires = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        foreach (var end in new[] { expires, expires.AddTicks(10) })
+        {
+            opened = await ReadAsync(first, "r", ct);
+            var theirs = opened.Clone();
+            theirs.ExpiresAtUtc = end;
+            await second.UpdateMuteRuleAsync(theirs, opened, ct);
+            await Assert.ThrowsAsync<MuteRuleChangedException>(() => first.UpdateMuteRuleAsync(mine, opened, ct));
+            var kept = await ReadAsync(first, "r", ct);
+            Assert.Equal(("noisy", end), (kept.Reason, kept.ExpiresAtUtc));
+        }
+
+        opened = await ReadAsync(first, "r", ct);
+        await first.UpdateMuteRuleAsync(mine, opened, ct);
+        Assert.Equal("mine", (await ReadAsync(first, "r", ct)).Reason);
+
+        opened = await ReadAsync(first, "r", ct);
+        await second.DeleteMuteRuleAsync("r", ct);
+        await Assert.ThrowsAsync<MuteRuleChangedException>(() => first.UpdateMuteRuleAsync(mine, opened, ct));
+    }
+
+    [Fact]
     public async Task AnEditOpenedBeforeAPause_KeepsTheRulePaused_AndPauseAndResumeStillWrite()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -87,8 +122,9 @@ public sealed class MuteRuleEditServerAndStateLiveTests
         var opened = await ReadAsync(viewer, "r", ct);
 
         await viewer.SetMuteRuleEnabledAsync("r", false, ct);
+        var before = opened.Clone();
         opened.Reason = "from the viewer";
-        await viewer.UpdateMuteRuleAsync(opened, ct);
+        await viewer.UpdateMuteRuleAsync(opened, before, ct);
         var saved = await ReadAsync(viewer, "r", ct);
         Assert.Equal(("from the viewer", false), (saved.Reason, saved.Enabled));
 

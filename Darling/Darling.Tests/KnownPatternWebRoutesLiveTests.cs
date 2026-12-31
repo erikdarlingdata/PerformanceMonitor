@@ -19,8 +19,11 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Common.KnownPatterns;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Hosting;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -193,6 +196,38 @@ public sealed class KnownPatternWebRoutesLiveTests
 
             Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(client, HttpMethod.Delete, $"/api/known-patterns/{id}", null)).Status);
             Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(client, HttpMethod.Put, $"/api/known-patterns/{id}", "{\"note\":\"x\"}")).Status);
+        });
+    }
+
+    [Fact]
+    public async Task AnEditOfAnEntryThatChangedSinceItOpened_Is409_AndTheListsVersionSaves()
+    {
+        await WithRoutesAsync(new DarlingWebSeat("alice@example.com", true), async (client, store, ct) =>
+        {
+            var id = await store.InsertAsync(new KnownPatternInput(null, null, null, null, null, "as added", null), "alice", ct);
+            var url = $"/api/known-patterns/{id}";
+            async Task<string> VersionAsync()
+            {
+                using var list = JsonDocument.Parse(DarlingMcpKnownPatternTools.Reply(await store.LoadAllAsync(ct), DateTime.UtcNow, McpDataDetailMasker.ForAnswer(McpDataDetail.Full)));
+                return list.RootElement.GetProperty("known_patterns")[0].GetProperty("version").GetString()!;
+            }
+
+            async Task<HttpStatusCode> SaveAsync(string note, string version) =>
+                (await SendAsync(client, HttpMethod.Put, url, $"{{\"note\":\"{note}\",\"expected_version\":\"{version}\"}}")).Status;
+
+            foreach (var theirs in new[] { "theirs", "theirs again" })
+            {
+                var opened = await VersionAsync();
+                Assert.Equal(HttpStatusCode.OK, await SaveAsync(theirs, opened));
+                Assert.Equal(HttpStatusCode.Conflict, await SaveAsync("mine", opened));
+                Assert.Equal(theirs, Assert.Single(await store.LoadAllAsync(ct)).Note);
+            }
+
+            var last = await VersionAsync();
+            Assert.Equal(HttpStatusCode.OK, await SaveAsync("mine", last));
+            Assert.Equal(HttpStatusCode.BadRequest, await SaveAsync("mine", "yesterday"));
+            Assert.True(await store.DeleteAsync(id, ct));
+            Assert.Equal(HttpStatusCode.NotFound, await SaveAsync("mine", last));
         });
     }
 
