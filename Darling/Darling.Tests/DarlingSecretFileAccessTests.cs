@@ -182,10 +182,15 @@ public sealed class DarlingSecretFileAccessTests
                 File.WriteAllText(path, "an earlier and longer line");
             }
 
+            /* Somebody else's file beside it. */
+            var other = path + ".tmp";
+            File.WriteAllText(other, "not ours");
+
             DarlingCliCommands.WriteOwnerOnlyFile(path, "new line");
 
             Assert.Equal("new line", File.ReadAllText(path));
-            Assert.Equal(path, Assert.Single(Directory.GetFiles(folder)));
+            Assert.Equal("not ours", File.ReadAllText(other));
+            Assert.Equal(2, Directory.GetFiles(folder).Length);
             if (OperatingSystem.IsWindows())
             {
                 Assert.False(DarlingFileSecurity.IsReadableByOrdinaryUsers(path));
