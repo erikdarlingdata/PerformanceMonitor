@@ -366,10 +366,10 @@ public sealed class LongRunningQuerySequenceTests
 
     [Theory]
     /* The alert ends after a restart: a later snapshot, or no snapshot for 30 minutes. */
-    [InlineData("longA:45 restart quiet")]
-    [InlineData("longA:45 restart pass:31")]
+    [InlineData("longA:45 pass:12 restart quiet")]
+    [InlineData("longA:45 pass:12 restart pass:20")]
     /* The first history read after the restart fails. */
-    [InlineData("longA:45 historyfails restart quiet historyfails quiet")]
+    [InlineData("longA:45 pass:12 historyfails restart historyfails quiet")]
     /* The query still runs after the restart, inside the cooldown. */
     [InlineData("longA:45 restart longA:45 quiet")]
     public async Task AnAlertFromBeforeTheRestart_AgreesWithTheRules(string steps)
