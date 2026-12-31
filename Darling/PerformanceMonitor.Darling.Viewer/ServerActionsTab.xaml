@@ -15,11 +15,11 @@
             <DataGrid.Columns>
                 <DataGridTextColumn Header="Server" Binding="{Binding ServerName}" Width="160"/>
                 <DataGridTextColumn Header="Engine" Binding="{Binding EngineDisplay}" Width="Auto" MinWidth="100"/>
-                <DataGridTextColumn Header="Action" Binding="{Binding ActionDisplay}" Width="Auto" MinWidth="220"/>
+                <DataGridTextColumn Header="Action" Binding="{Binding ActionDisplay}" Width="*"/>
                 <DataGridTextColumn Header="Switch" Binding="{Binding StateDisplay}" Width="70"/>
                 <DataGridTextColumn Header="Changed by" Binding="{Binding ChangedBy}" Width="170"/>
                 <DataGridTextColumn Header="Changed" Binding="{Binding ChangedDisplay}" Width="190" SortMemberPath="ChangedAtUtc"/>
-                <DataGridTextColumn Header="Note" Binding="{Binding Note}" Width="*" MinWidth="180">
+                <DataGridTextColumn Header="Note" Binding="{Binding Note}" Width="260">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="TextWrapping" Value="Wrap"/>
