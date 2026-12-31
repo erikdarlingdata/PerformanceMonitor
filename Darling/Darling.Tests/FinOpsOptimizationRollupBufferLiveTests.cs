@@ -51,14 +51,7 @@ public sealed class FinOpsOptimizationRollupBufferLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live Optimization rollup buffer test.");
         var ct = TestContext.Current.CancellationToken;
 
-        await using (var probe = new NpgsqlConnection(baseConnectionString))
-        {
-            await probe.OpenAsync(ct);
-            await using var preloadCmd = new NpgsqlCommand("SELECT current_setting('shared_preload_libraries')", probe);
-            var preload = (string)(await preloadCmd.ExecuteScalarAsync(ct))!;
-            Assert.SkipWhen(!preload.Split(',').Select(s => s.Trim()).Contains("pg_stat_statements"),
-                $"pg_stat_statements is not in shared_preload_libraries ('{preload}'): the buffer count reads it.");
-        }
+        await RequireStatementCountsAsync(baseConnectionString!, ct);
 
         await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
         var end = new DateTime(DateTime.UtcNow.Ticks - DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute, DateTimeKind.Unspecified);
@@ -71,31 +64,11 @@ public sealed class FinOpsOptimizationRollupBufferLiveTests
             await setup.OpenAsync(ct);
             await Exec(setup, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements", ct);
 
-            foreach (var server in new[] { ServerA, ServerB })
-            {
-                await using var register = new NpgsqlCommand(
-                    "INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date) VALUES ($1, $2, $2, TRUE, 15, $3, $3)", setup);
-                register.Parameters.AddWithValue(server);
-                register.Parameters.AddWithValue("rollup-buffers-8552-" + server);
-                register.Parameters.AddWithValue(end);
-                await register.ExecuteNonQueryAsync(ct);
-            }
-
+            await RegisterAsync(setup, ServerA, end, ct);
+            await RegisterAsync(setup, ServerB, end, ct);
             await SeedAsync(setup, end, ct);
 
-            /* The whole hours before the current one are materialized, as the store's refresh policy keeps them. */
-            var wholeHours = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
-            await using (var refresh = new NpgsqlCommand(
-                $"CALL refresh_continuous_aggregate('collect.{TimescaleSupport.QueryStatsIoHourlyView}'::regclass, $1::timestamp, $2::timestamp)", setup))
-            {
-                refresh.Parameters.AddWithValue(end.AddHours(-HoursSeeded - 24));
-                refresh.Parameters.AddWithValue(wholeHours);
-                await refresh.ExecuteNonQueryAsync(ct);
-            }
-
-            /* The index the service's tuning pass creates: the read's text and plan lookups probe it, and a store without it reads raw. */
-            await Exec(setup, "CREATE INDEX IF NOT EXISTS idx_query_stats_server_hash_time ON collect.query_stats (server_id, query_hash, collection_time DESC)", ct);
-            await Exec(setup, "ANALYZE collect.query_stats", ct);
+            await MaterializeAsync(setup, end, HoursSeeded, ct);
             await using (var size = new NpgsqlCommand("SELECT hypertable_size('collect.query_stats') / 8192.0, (SELECT oid FROM pg_database WHERE datname = current_database())::bigint", setup))
             await using (var reader = await size.ExecuteReaderAsync(ct))
             {
@@ -111,32 +84,7 @@ public sealed class FinOpsOptimizationRollupBufferLiveTests
             await using var counter = new NpgsqlConnection(scratch.ConnectionString);
             await counter.OpenAsync(ct);
 
-            List<ExpensiveQuery> rows = new();
-            long buffers = 0;
-            var run = await PgStatementTable.RunAsync(counter, ct, async pass =>
-            {
-                /* The rollup availability and coverage probe is cached per data source for the life of the service, so only a service's first read pays
-                   its catalog statements (thousands of buffer hits across the store's aggregates). One read warms it and the read that is counted is
-                   the steady one, whose buffers are the statement's own. */
-                await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
-                await DarlingFinOpsOptimizationReader.GetExpensiveQueriesAsync(dataSource, ServerA, cutoff, 1, 120, ct);
-
-                await using (var reset = new NpgsqlCommand("SELECT pg_stat_statements_reset(0, $1, 0)", counter))
-                {
-                    reset.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Oid, Value = (uint)dbId });
-                    await reset.ExecuteNonQueryAsync(ct);
-                }
-
-                rows = await DarlingFinOpsOptimizationReader.GetExpensiveQueriesAsync(dataSource, ServerA, cutoff, TopN, 120, ct);
-
-                await pass.BeforeReadAsync(ct);
-
-                await using var sum = new NpgsqlCommand(
-                    "SELECT COALESCE(SUM(shared_blks_hit + shared_blks_read), 0)::bigint FROM pg_stat_statements WHERE dbid = $1 AND query NOT LIKE '%pg_stat_statements%'", counter);
-                sum.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Oid, Value = (uint)dbId });
-                buffers = (long)(await sum.ExecuteScalarAsync(ct))!;
-            });
-            PgStatementTable.AssertNoPassInside(run);
+            var (rows, buffers) = await ReadCountingBuffersAsync(counter, scratch.ConnectionString, dbId, cutoff, TopN, ct);
 
             Assert.Equal(TopN, rows.Count);
             Assert.True(
@@ -194,6 +142,185 @@ WHERE server_id = $1 AND collection_time >= $2 AND sample_interval_seconds IS DI
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
         }
+    }
+
+    /// <summary>#14283: two statements share a hash and a database. The one that stopped days ago is answered without reading the newer rows of the other.</summary>
+    [Fact]
+    public async Task AStatementThatStoppedDaysAgo_IsReadWithoutTheNewerRowsOfAnotherWithItsHash()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live Optimization last-hour test.");
+        var ct = TestContext.Current.CancellationToken;
+        await RequireStatementCountsAsync(baseConnectionString!, ct);
+
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
+        var end = new DateTime(DateTime.UtcNow.Ticks - DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute, DateTimeKind.Unspecified);
+        var cutoff = end.AddDays(-7);
+        var stopped = cutoff.AddDays(2);
+        const string oldText = "SELECT 1 AS stopped";
+        const string oldPlan = "<ShowPlanXML>stopped</ShowPlanXML>";
+        var runningText = "SELECT 2 AS running /* " + new string('x', 400) + " */";
+        const string runningPlan = "<ShowPlanXML>running</ShowPlanXML>";
+
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await Exec(connection, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements; CREATE TEMP SEQUENCE seed_cid", ct);
+        await RegisterAsync(connection, ServerA, end, ct);
+        /* Hour by hour, so the statements' rows share the heap pages as collected rows do. */
+        for (var hour = cutoff.AddDays(-1); hour < end; hour = hour.AddHours(1))
+        {
+            if (hour < stopped)
+                await SeedStatementAsync(connection, "0xSTOPPED", "0xSHARED", oldText, oldPlan, hour, hour.AddHours(1), ct);
+            await SeedStatementAsync(connection, "0xRUNNING", "0xSHARED", runningText, runningPlan, hour, hour.AddHours(1), ct);
+        }
+
+        await MaterializeAsync(connection, end, 8 * 24, ct);
+
+        long dbId;
+        long newerPages;
+        await using (var count = new NpgsqlCommand(@"
+SELECT (SELECT oid FROM pg_database WHERE datname = current_database())::bigint,
+       COUNT(DISTINCT (tableoid, (ctid::text::point)[0]))
+FROM collect.query_stats
+WHERE sql_handle = '0xRUNNING' AND collection_time >= $1", connection))
+        {
+            count.Parameters.AddWithValue(stopped);
+            await using var reader = await count.ExecuteReaderAsync(ct);
+            Assert.True(await reader.ReadAsync(ct));
+            dbId = reader.GetInt64(0);
+            newerPages = reader.GetInt64(1);
+        }
+
+        var (rows, buffers) = await ReadCountingBuffersAsync(connection, scratch.ConnectionString, dbId, cutoff, TopN, ct);
+
+        Assert.Equal(2, rows.Count);
+        var old = Assert.Single(rows, r => r.FullQueryText == oldText);
+        Assert.Equal(oldPlan, old.QueryPlanXml);
+        var running = Assert.Single(rows, r => r.FullQueryText == runningText);
+        Assert.Equal(runningPlan, running.QueryPlanXml);
+        Assert.True(buffers < newerPages,
+            $"The read touched {buffers:N0} buffers. The running statement's rows after the other one stopped fill {newerPages:N0} pages, and the read needs none of them.");
+    }
+
+    /// <summary>#14283: a last hour without a stored text or plan does not hide those of an earlier hour.</summary>
+    [Fact]
+    public async Task AStatementWhoseLastHourHasNoTextOrPlan_ShowsThoseOfAnEarlierHour()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live Optimization last-hour test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await PreparedStore.Aggregates.CloneAsync(baseConnectionString!, ct);
+        var end = new DateTime(DateTime.UtcNow.Ticks - DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute, DateTimeKind.Unspecified);
+        var cutoff = end.AddHours(-24);
+
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await Exec(connection, "CREATE TEMP SEQUENCE seed_cid", ct);
+        await RegisterAsync(connection, ServerA, end, ct);
+        foreach (var (hoursAgo, text, plan) in new[] { (30, "SELECT 0", "<P0/>"), (12, "SELECT 1", "<P1/>"), (10, "SELECT 2", "<P2/>"), (5, (string?)null, (string?)null) })
+        {
+            var at = end.AddHours(-hoursAgo);
+            await SeedStatementAsync(connection, "0xH", "0xQ", text, plan, at, at.AddMinutes(1), ct);
+        }
+
+        await MaterializeAsync(connection, end, 36, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        Assert.NotNull(await DarlingFinOpsOptimizationReader.ResolveExpensiveQueriesRouteAsync(dataSource, cutoff, 120, ct));
+        var row = Assert.Single(await DarlingFinOpsOptimizationReader.GetExpensiveQueriesAsync(dataSource, ServerA, cutoff, TopN, 120, ct));
+        Assert.Equal("SELECT 2", row.FullQueryText);
+        Assert.Equal("<P2/>", row.QueryPlanXml);
+    }
+
+    private static async Task RequireStatementCountsAsync(string baseConnectionString, CancellationToken ct)
+    {
+        await using (var probe = new NpgsqlConnection(baseConnectionString))
+        {
+            await probe.OpenAsync(ct);
+            await using var preloadCmd = new NpgsqlCommand("SELECT current_setting('shared_preload_libraries')", probe);
+            var preload = (string)(await preloadCmd.ExecuteScalarAsync(ct))!;
+            Assert.SkipWhen(!preload.Split(',').Select(s => s.Trim()).Contains("pg_stat_statements"),
+                $"pg_stat_statements is not in shared_preload_libraries ('{preload}'): the buffer count reads it.");
+        }
+    }
+
+    private static async Task RegisterAsync(NpgsqlConnection setup, int server, DateTime end, CancellationToken ct)
+    {
+        await using var register = new NpgsqlCommand(
+            "INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date) VALUES ($1, $2, $2, TRUE, 15, $3, $3)", setup);
+        register.Parameters.AddWithValue(server);
+        register.Parameters.AddWithValue("rollup-buffers-8552-" + server);
+        register.Parameters.AddWithValue(end);
+        await register.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task MaterializeAsync(NpgsqlConnection setup, DateTime end, int hoursSeeded, CancellationToken ct)
+    {
+        /* The whole hours before the current one are materialized, as the store's refresh policy keeps them. */
+        var wholeHours = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
+        await using (var refresh = new NpgsqlCommand(
+            $"CALL refresh_continuous_aggregate('collect.{TimescaleSupport.QueryStatsIoHourlyView}'::regclass, $1::timestamp, $2::timestamp)", setup))
+        {
+            refresh.Parameters.AddWithValue(end.AddHours(-hoursSeeded - 24));
+            refresh.Parameters.AddWithValue(wholeHours);
+            await refresh.ExecuteNonQueryAsync(ct);
+        }
+
+        /* The index the service's tuning pass creates: the read's text and plan lookups probe it, and a store without it reads raw. */
+        await Exec(setup, "CREATE INDEX IF NOT EXISTS idx_query_stats_server_hash_time ON collect.query_stats (server_id, query_hash, collection_time DESC)", ct);
+        await Exec(setup, "ANALYZE collect.query_stats", ct);
+    }
+
+    private static async Task<(List<ExpensiveQuery> Rows, long Buffers)> ReadCountingBuffersAsync(
+        NpgsqlConnection counter, string connectionString, long dbId, DateTime cutoff, int topN, CancellationToken ct)
+    {
+        List<ExpensiveQuery> rows = new();
+        long buffers = 0;
+        var run = await PgStatementTable.RunAsync(counter, ct, async pass =>
+        {
+            /* The rollup availability and coverage probe is cached per data source for the life of the service, so only a service's first read pays
+               its catalog statements (thousands of buffer hits across the store's aggregates). One read warms it and the read that is counted is
+               the steady one, whose buffers are the statement's own. */
+            await using var dataSource = NpgsqlDataSource.Create(connectionString);
+            await DarlingFinOpsOptimizationReader.GetExpensiveQueriesAsync(dataSource, ServerA, cutoff, 1, 120, ct);
+
+            await using (var reset = new NpgsqlCommand("SELECT pg_stat_statements_reset(0, $1, 0)", counter))
+            {
+                reset.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Oid, Value = (uint)dbId });
+                await reset.ExecuteNonQueryAsync(ct);
+            }
+
+            rows = await DarlingFinOpsOptimizationReader.GetExpensiveQueriesAsync(dataSource, ServerA, cutoff, topN, 120, ct);
+
+            await pass.BeforeReadAsync(ct);
+
+            await using var sum = new NpgsqlCommand(
+                "SELECT COALESCE(SUM(shared_blks_hit + shared_blks_read), 0)::bigint FROM pg_stat_statements WHERE dbid = $1 AND query NOT LIKE '%pg_stat_statements%'", counter);
+            sum.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Oid, Value = (uint)dbId });
+            buffers = (long)(await sum.ExecuteScalarAsync(ct))!;
+        });
+        PgStatementTable.AssertNoPassInside(run);
+        return (rows, buffers);
+    }
+
+    /* One row per sample time, with the statement's text and plan in the row itself. */
+    private static async Task SeedStatementAsync(NpgsqlConnection connection, string sqlHandle, string queryHash, string? text, string? plan,
+        DateTime from, DateTime to, CancellationToken ct)
+    {
+        await using var insert = new NpgsqlCommand($@"
+INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
+    query_text, query_plan_xml, delta_worker_time, delta_execution_count, delta_logical_reads, sample_interval_seconds, last_execution_time)
+SELECT nextval('seed_cid'), g, {ServerA}, 'rollup-buffers-8552-{ServerA}', 'Db', $2, $1, $3, $4, 1000, 1, 10, 60, g
+FROM generate_series($5::timestamp, $6::timestamp, interval '1 minute') AS g
+WHERE g < $6::timestamp", connection);
+        insert.Parameters.AddWithValue(sqlHandle);
+        insert.Parameters.AddWithValue(queryHash);
+        insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)text ?? DBNull.Value });
+        insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)plan ?? DBNull.Value });
+        insert.Parameters.AddWithValue(from);
+        insert.Parameters.AddWithValue(to);
+        await insert.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task Exec(NpgsqlConnection connection, string sql, CancellationToken ct)
