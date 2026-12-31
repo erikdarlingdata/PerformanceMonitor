@@ -73,18 +73,7 @@ public sealed class CpuCatchUpWindowLiveTests
         await using var scratch = await CreateStoreAsync(ct);
         /* The detector's window leaves its end out, so the collection is a minute before it. */
         await using var postgres = await SeedAsync(scratch, End.AddMinutes(-1), ct);
-        await using (var connection = await postgres.OpenConnectionAsync(ct))
-        {
-            await DarlingMcpTestData.ExecAsync(connection, ct, """
-                INSERT INTO cpu_utilization_stats
-                    (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
-                SELECT 20000 + s.id * 10000 + g, t.at, s.id, 'cpu-catch-up', t.at, t.at, 10 + g % 3, 0
-                FROM (VALUES ($1), ($2)) AS s(id)
-                CROSS JOIN generate_series(0, 2783) AS g
-                CROSS JOIN LATERAL (SELECT $3::timestamp - make_interval(mins => 241 + g * 15) AS at) AS t
-                """, QuietNow, BusyNow, End);
-            await TimescaleSupport.EnsureBaselineFallbackViewsAsync(connection, null, ct);
-        }
+        await SeedHistoryAsync(postgres, ct);
 
         var detector = new PgAnomalyDetector(postgres, new PgBaselineProvider(postgres), NullLogger.Instance);
         var quiet = await detector.DetectAnomaliesAsync(Context(QuietNow, ct));
@@ -96,11 +85,50 @@ public sealed class CpuCatchUpWindowLiveTests
         Assert.Equal(60, spike.Metadata["window_samples"]);
     }
 
-    private static AnalysisContext Context(int serverId, CancellationToken ct) => new()
+    [Fact]
+    public async Task AServerWhoseClockIsFast_KeepsItsSamplesInAWindowEndingNow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await CreateStoreAsync(ct);
+        await using var postgres = await SeedAsync(scratch, End, ct, clockFastMinutes: 10);
+        var start = End.AddMinutes(-5);
+
+        var share = await DarlingDataReader.GetCpuWindowAggregateAsync(postgres, QuietNow, start, End, ct);
+        var facts = await new PgFactCollector(postgres).CollectFactsAsync(Context(QuietNow, ct, start));
+
+        Assert.Equal(5, share.SampleCount);
+        Assert.Equal(End.AddMinutes(-4), share.FirstSample);
+        Assert.Equal(End, share.LastSample);
+        var cpu = Assert.Single(facts, f => f.Key == "CPU_SQL_PERCENT");
+        Assert.Equal(10, cpu.Value, 3);
+        Assert.Equal(6, cpu.Metadata["sample_count"]);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(10)]
+    public async Task ASpikeInACatchUpBatch_IsJudgedInTheHourItWasMeasuredIn(int clockFastMinutes)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await CreateStoreAsync(ct);
+        await using var postgres = await SeedAsync(scratch, End.AddMinutes(-1), ct, clockFastMinutes);
+        await SeedHistoryAsync(postgres, ct);
+
+        var detector = new PgAnomalyDetector(postgres, new PgBaselineProvider(postgres), NullLogger.Instance);
+        var found = await detector.DetectAnomaliesAsync(Context(QuietNow, ct, End.AddHours(-2)));
+
+        var spike = Assert.Single(found, f => f.Key == "ANOMALY_CPU_SPIKE");
+        Assert.Equal((double)End.AddMinutes(-61).Ticks, spike.Metadata["peak_time_ticks"]);
+        Assert.Equal((double)End.AddHours(-2).Ticks, spike.Metadata["tile_start_ticks"]);
+        Assert.Equal(90, spike.Metadata["avg_cpu_in_window"], 3);
+        Assert.Equal(60, spike.Metadata["window_samples"]);
+    }
+
+    private static AnalysisContext Context(int serverId, CancellationToken ct, DateTime? start = null) => new()
     {
         ServerId = serverId,
         ServerName = "cpu-catch-up",
-        TimeRangeStart = DateTime.SpecifyKind(End.AddHours(-1), DateTimeKind.Utc),
+        TimeRangeStart = DateTime.SpecifyKind(start ?? End.AddHours(-1), DateTimeKind.Utc),
         TimeRangeEnd = DateTime.SpecifyKind(End, DateTimeKind.Utc),
         ServerUtcOffset = TimeSpan.Zero,
         CancellationToken = ct
@@ -113,9 +141,24 @@ public sealed class CpuCatchUpWindowLiveTests
         return await ScratchPostgres.CreateAsync(baseConnection!, ct);
     }
 
+    /// <summary>A month of ordinary samples for the baseline, up to four hours before the window's end.</summary>
+    private static async Task SeedHistoryAsync(NpgsqlDataSource postgres, CancellationToken ct)
+    {
+        await using var connection = await postgres.OpenConnectionAsync(ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, """
+            INSERT INTO cpu_utilization_stats
+                (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
+            SELECT 20000 + s.id * 10000 + g, t.at, s.id, 'cpu-catch-up', t.at, t.at, 10 + g % 3, 0
+            FROM (VALUES ($1), ($2)) AS s(id)
+            CROSS JOIN generate_series(0, 2783) AS g
+            CROSS JOIN LATERAL (SELECT $3::timestamp - make_interval(mins => 241 + g * 15) AS at) AS t
+            """, QuietNow, BusyNow, End);
+        await TimescaleSupport.EnsureBaselineFallbackViewsAsync(connection, null, ct);
+    }
+
     /// <summary>One collection of a sample a minute from 200 minutes before the window's end. The quiet server is at 90 percent before the
-    /// window and at 10 in it, the busy server the other way round.</summary>
-    private static async Task<NpgsqlDataSource> SeedAsync(ScratchPostgres scratch, DateTime collected, CancellationToken ct)
+    /// last hour and at 10 in it, the busy server the other way round. The servers' own clocks are <paramref name="clockFastMinutes"/> fast.</summary>
+    private static async Task<NpgsqlDataSource> SeedAsync(ScratchPostgres scratch, DateTime collected, CancellationToken ct, int clockFastMinutes = 0)
     {
         var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = "collect,config,public" }.ConnectionString;
         await using (var connection = new NpgsqlConnection(connectionString))
@@ -125,12 +168,12 @@ public sealed class CpuCatchUpWindowLiveTests
             await DarlingMcpTestData.ExecAsync(connection, ct, """
                 INSERT INTO cpu_utilization_stats
                     (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
-                SELECT s.id * 1000 + g, $3::timestamp, s.id, 'cpu-catch-up', t.at, t.at, CASE WHEN (g > 60) = (s.id = $1) THEN 90 ELSE 10 END, 0
+                SELECT s.id * 1000 + g, $3::timestamp, s.id, 'cpu-catch-up', t.at + make_interval(mins => $5), t.at + make_interval(mins => $5), CASE WHEN (g > 60) = (s.id = $1) THEN 90 ELSE 10 END, 0
                 FROM (VALUES ($1), ($2)) AS s(id)
                 CROSS JOIN generate_series(0, 200) AS g
                 CROSS JOIN LATERAL (SELECT $4::timestamp - make_interval(mins => g) AS at) AS t
                 WHERE t.at <= $3::timestamp
-                """, QuietNow, BusyNow, collected, End);
+                """, QuietNow, BusyNow, collected, End, clockFastMinutes);
         }
 
         return NpgsqlDataSource.Create(connectionString);
