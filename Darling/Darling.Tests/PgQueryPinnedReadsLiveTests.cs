@@ -230,6 +230,35 @@ public sealed class PgQueryPinnedReadsLiveTests
         });
     }
 
+    /// <summary>#14350: a sample exactly at the range's start is only a baseline, one exactly at its end counts, and a NULL database is a series of its own.</summary>
+    [Fact]
+    public async Task KernelStats_SamplesOnTheRangesEdges_AndANullDatabase_KeepTheirOwnSeries()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var start = new DateTime(2026, 6, 20, 10, 0, 0, DateTimeKind.Utc);
+            var end = start.AddHours(1);
+            foreach (var (at, database, id, cpu) in new (DateTime, string?, long, int)[]
+            {
+                (start.AddMinutes(-5), "app", Heavy, 1), (start, "app", Heavy, 100), (start.AddMinutes(30), "app", Heavy, 400), (end, "app", Heavy, 1000), (end.AddMinutes(5), "app", Heavy, 5000),
+                (start.AddMinutes(10), null, Heavy, 50), (end.AddMinutes(-5), null, Heavy, 90),
+                (start.AddMinutes(20), "app", Middle, 77),
+                (start, "app", Light, 500),
+            })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO pg_kernel_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, exec_user_time_ms, exec_system_time_ms, plan_cpu_time_ms, exec_read_bytes, exec_write_bytes, minor_faults, major_faults, stats_since) "
+                    + "VALUES ($1, $2, $3, $4, $5::text, $6, $7, 0, 0, $7, 0, 0, 0, $8)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, (object?)database ?? DBNull.Value, id, cpu, DarlingMcpTestData.Naive(start.AddDays(-9)));
+            }
+
+            var page = await DarlingPgKernelStatsReader.GetPgKernelStatsPageAsync(postgres, ServerId, start, end, 10, ct);
+            Assert.Equal(new (string?, long, double?, long?)[] { ("app", Heavy, 900, 900), (null, Heavy, 40, 40), ("app", Middle, 0, 0) },
+                page.Rows.Select(r => (r.DatabaseName, r.QueryId, (double?)r.TotalCpuMs, (long?)r.ExecReadBytes)).ToArray());
+            Assert.Equal(940.0, page.WindowTotalCpuMs);
+        });
+    }
+
     [Fact]
     public async Task PredicateStats_PinnedId_IsReturnedBelowTheLimit()
     {
