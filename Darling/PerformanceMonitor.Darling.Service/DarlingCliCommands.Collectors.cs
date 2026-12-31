@@ -527,10 +527,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
 
         /* Building the store connection is where a string Npgsql cannot parse (sslmode=NotARealSslMode, say) and a
            managed credential file that cannot be read or unprotected both throw. That is a problem with the
-           setting, not a crash: say so and exit with the usage-or-config code (#4744). The worker's own
-           normalization goes with it: a bring-your-own string usually omits the collect/config search path, and the
-           registry read below (--server) names the servers table bare, as every MCP read does. */
-        if (!TryBuildStoreConnectionString(postgres, out var connectionString, out var unusable, ensureStoreSearchPath: true))
+           setting, not a crash: say so and exit with the usage-or-config code (#4744). */
+        if (!TryBuildStoreConnectionString(postgres, out var connectionString, out var unusable))
         {
             error.WriteLine(unusable);
             return null;
@@ -547,7 +545,7 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         }
 
         return PostgresTlsChainPolicy.CreateDataSource(
-            DarlingStoreConnection.PinSessionTimeZoneUtc(
+            DarlingStoreConnection.PinStoreSession(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
     }
 
@@ -1423,7 +1421,7 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         try
         {
             await using var connection = PostgresTlsChainPolicy.CreateConnection(
-                DarlingStoreConnection.PinSessionTimeZoneUtc(
+                DarlingStoreConnection.PinStoreSession(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             await connection.OpenAsync(cancellationToken);
             var installId = await StoreInstallId.TryReadAsync(connection, cancellationToken);

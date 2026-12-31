@@ -763,7 +763,7 @@ internal static class DarlingStoreLogins
         try
         {
             await using var connection = PostgresTlsChainPolicy.CreateConnection(
-                DarlingStoreConnection.PinSessionTimeZoneUtc(
+                DarlingStoreConnection.PinStoreSession(
                     new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString));
             await connection.OpenAsync(cancellationToken);
             return (true, null);
@@ -1037,7 +1037,7 @@ internal static class DarlingStoreLogins
                role running it). A string that names none or cannot be read passes "", which no role is named, so it is no match. */
             TryReadLoginUsers(resolved, postgres.ConnectionString, out _, out var ownerUser);
 
-            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinStoreSession(builder.ConnectionString));
             await (openConnection is null ? connection.OpenAsync(cancellationToken) : openConnection(connection, cancellationToken));
             await using var command = new NpgsqlCommand(LoginProbeSql, connection)
             {

@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
@@ -252,7 +253,7 @@ public sealed class PrepareProvisionRolesVerbTests : IDisposable
 
         foreach (var login in new[] { passwordLogin, stringLogin })
         {
-            var built = new NpgsqlConnectionStringBuilder(DarlingCliCommands.BuildProvisionRolesConnectionString(login!));
+            var built = new NpgsqlConnectionStringBuilder(DarlingStoreConnection.PinStoreSession(DarlingCliCommands.BuildProvisionRolesConnectionString(login!)));
             Assert.Equal("collect,config,public", built.SearchPath);
             Assert.Equal(10, built.Timeout);
         }

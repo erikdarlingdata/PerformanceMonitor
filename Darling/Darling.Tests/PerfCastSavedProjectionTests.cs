@@ -253,7 +253,7 @@ public sealed class PerfCastSavedProjectionLiveTests
         var bodySucceeded = false;
         try
         {
-            /* A session TimeZone is appended, as DarlingStoreConnection.PinSessionTimeZoneUtc appends UTC: the last Timezone wins. */
+            /* A session TimeZone is appended, as DarlingStoreConnection.PinStoreSession appends UTC: the last Timezone wins. */
             await using var postgres = NpgsqlDataSource.Create(
                 sessionTimeZone is null ? scratch.ConnectionString : scratch.ConnectionString + ";Timezone=" + sessionTimeZone);
             await body(postgres, ct);

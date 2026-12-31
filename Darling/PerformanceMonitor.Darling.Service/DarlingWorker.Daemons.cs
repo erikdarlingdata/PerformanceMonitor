@@ -2062,16 +2062,15 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The store data source the MCP and web hosts open (#6630): the operator's string with the collect/config search path
-    /// set-if-absent, then the application name, then the UTC session pin, in the order the worker builds its own. Without the
+    /// The store data source the MCP and web hosts open (#6630): the operator's string with the application name, then the
+    /// session pin (UTC, and the collect/config search path when the string has none), as the worker builds its own. Without the
     /// path, a login that does not own a database with no default path fails every unqualified read with 42P01.
     /// </summary>
     internal static NpgsqlDataSource CreateHostStoreDataSource(string storeConnectionString, string applicationName, int minPoolSize = 0)
     {
-        var connectionString = DarlingStoreConnection.WithApplicationName(DarlingStoreConnection.EnsureStoreSearchPath(storeConnectionString), applicationName);
-        // The pin stays inline on the data source call, where StoreSessionTimeZonePinCensusTests looks for it (#4277).
+        var connectionString = DarlingStoreConnection.WithApplicationName(storeConnectionString, applicationName);
         return PostgresTlsChainPolicy.CreateDataSource(
-            DarlingStoreConnection.PinSessionTimeZoneUtc(minPoolSize > 0 ? WithPoolFloor(connectionString, minPoolSize) : connectionString));
+            DarlingStoreConnection.PinStoreSession(minPoolSize > 0 ? WithPoolFloor(connectionString, minPoolSize) : connectionString));
     }
 
     /// <summary>

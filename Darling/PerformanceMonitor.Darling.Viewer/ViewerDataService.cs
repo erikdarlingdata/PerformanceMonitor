@@ -501,10 +501,9 @@ public sealed partial class ViewerDataService : IAsyncDisposable
     /// </param>
     public ViewerDataService(string connectionString, int? connectionTimeoutSeconds = null)
     {
-        /* #6630: the store's search path comes from the ONE helper the service uses (set-if-absent, appended). */
-        var effectiveConnectionString = DarlingStoreConnection.EnsureStoreSearchPath(connectionTimeoutSeconds is int seconds
+        var effectiveConnectionString = connectionTimeoutSeconds is int seconds
             ? ApplyConnectionTimeout(connectionString, seconds)
-            : connectionString);
+            : connectionString;
 
         /* #3016: the read-deadline family and the fan-out bound both need the pool size this seat really
            gets, and the managed constant is only one of the two strings the viewer can be handed. Published
@@ -517,7 +516,7 @@ public sealed partial class ViewerDataService : IAsyncDisposable
            set on the builder there, #9436); this is the BYO connection string's turn — set-if-absent, so an
            operator's own ApplicationName on a bring-your-own store wins. */
         _dataSource = PostgresTlsChainPolicy.CreateDataSource(
-            DarlingStoreConnection.PinSessionTimeZoneUtc(NameStoreConnection(effectiveConnectionString)));
+            DarlingStoreConnection.PinStoreSession(NameStoreConnection(effectiveConnectionString)));
         StoreIsOnThisMachine = StoreHostIsLoopback(connectionString);
         StoreConnectionIdentity = ViewerPasswordKey.StoreIdentityOf(connectionString);
         _alertClocks = new ServerClockCache(ct => GetServerClocksAsync(serverId: null, ct), AlertClockLifetime);

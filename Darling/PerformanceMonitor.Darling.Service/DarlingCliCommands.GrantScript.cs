@@ -282,7 +282,7 @@ public static partial class DarlingCliCommands
         try
         {
             await using var connection = PostgresTlsChainPolicy.CreateConnection(
-                DarlingStoreConnection.PinSessionTimeZoneUtc(
+                DarlingStoreConnection.PinStoreSession(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             await connection.OpenAsync(cancellationToken);
             await using var command = new NpgsqlCommand("SELECT is_cloud_sql FROM servers WHERE server_id = $1", connection)

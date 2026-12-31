@@ -152,7 +152,7 @@ internal sealed partial class DarlingStoreUpgrade
         => WithTransportRetryAsync(
             async () =>
             {
-                var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
+                var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinStoreSession(connectionString));
                 try
                 {
                     await connection.OpenAsync(cancellationToken);

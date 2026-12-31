@@ -338,11 +338,12 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         builder.Remove("Timezone");
 
         /* Pinned to UTC the way every product store connection is, so a cluster whose default zone is behind UTC
-           cannot skew timestamp round trips (a chunk's range_end read back through a ::timestamp cast). */
+           cannot skew timestamp round trips (a chunk's range_end read back through a ::timestamp cast). Only the time zone:
+           a scratch store resolves names through the path its own database has. */
         return new ScratchPostgres(
             baseConnectionString,
             databaseName,
-            PerformanceMonitor.Darling.Storage.DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString),
+            builder.ConnectionString + ";Timezone=UTC",
             builder.ConnectionString);
     }
 

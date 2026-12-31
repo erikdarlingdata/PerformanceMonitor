@@ -1921,7 +1921,7 @@ public sealed partial class DarlingManagedPostgres
                 try
                 {
                     await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.WithApplicationName(
-                        DarlingStoreConnection.PinSessionTimeZoneUtc(ownerConnectionString), ServiceApplicationName));
+                        DarlingStoreConnection.PinStoreSession(ownerConnectionString), ServiceApplicationName));
                     await connection.OpenAsync(cancellationToken);
                     extras = await DarlingManagedRoles.ReadAlertSourceGroupExtrasAsync(connection, cancellationToken);
                 }
