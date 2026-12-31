@@ -324,7 +324,7 @@ public sealed class RdsCpuIngestor
                answer after a describe in this run that reported Performance Insights on, which keeps the AWS text. */
             throw new PerformanceInsightsOffException(ex);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not (OperationCanceledException or NpgsqlException))
         {
             /* #2633's fix, shared shape: rethrown so the runner degrades an authorization refusal to
                PERMISSIONS, naming which kind of nothing was found, instead of a SUCCESS row claiming CPU was
@@ -332,10 +332,10 @@ public sealed class RdsCpuIngestor
             _logger?.LogWarning(
                 "PI/RDS CPU metrics unavailable for {Server}: {Message} — CPU capture is skipped for this "
                 + "target this cycle; every other collector is unaffected.",
-                storageName, ex.Message);
+                storageName, RdsControlPlaneUnavailableException.TextOf(ex));
 
             throw new PiMetricsUnavailableException(
-                ex.Message, RdsLogUnavailableException.IsAuthorizationRefusal(ex), ex);
+                RdsControlPlaneUnavailableException.TextOf(ex), RdsLogUnavailableException.IsAuthorizationRefusal(ex), ex);
         }
 
         async Task SaveFollowedAsync()

@@ -327,14 +327,14 @@ public sealed class RdsWaitInsightsIngestor
         {
             throw new PerformanceInsightsOffException(PerformanceInsightsOffException.WaitsSentence, ex);
         }
-        catch (Exception ex) when (!storing && ex is not OperationCanceledException)
+        catch (Exception ex) when (!storing && ex is not (OperationCanceledException or NpgsqlException))
         {
             _logger?.LogWarning(
                 "Performance Insights waits unavailable for {Server}: {Message} - waits by statement are skipped for this target this cycle, every other collector is unaffected.",
-                storageName, ex.Message);
+                storageName, RdsControlPlaneUnavailableException.TextOf(ex));
 
             throw new PiMetricsUnavailableException(
-                ex.Message, RdsLogUnavailableException.IsAuthorizationRefusal(ex), ex);
+                RdsControlPlaneUnavailableException.TextOf(ex), RdsLogUnavailableException.IsAuthorizationRefusal(ex), ex);
         }
 
         if (ownStatementsLeftOut > 0)

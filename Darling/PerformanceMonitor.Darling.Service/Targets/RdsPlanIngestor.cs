@@ -160,10 +160,10 @@ public sealed class RdsPlanIngestor
             _logger?.LogWarning(
                 "RDS plan log unavailable for {Server}: {Message} — plan capture is skipped for this target "
                 + "this cycle; every other collector is unaffected.",
-                storageName, ex.Message);
+                storageName, RdsControlPlaneUnavailableException.TextOf(ex));
 
             throw new RdsLogUnavailableException(
-                ex.Message, RdsLogUnavailableException.IsAuthorizationRefusal(ex), ex);
+                RdsControlPlaneUnavailableException.TextOf(ex), RdsLogUnavailableException.IsAuthorizationRefusal(ex), ex);
         }
 
         if (chunk is null)
