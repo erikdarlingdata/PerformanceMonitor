@@ -51,7 +51,8 @@ AND   NOT EXISTS (
     AND   " + DistributedGroupRole.EmptyRunSql + @")
 ORDER BY r.server_name, r.dag_name, r.member_ag_name";
 
-    /// <summary>Every database row at each server's newest <c>dag_link_db_states</c> snapshot, unless a later run found none.</summary>
+    /// <summary>Every database row at each server's newest <c>dag_link_db_states</c> snapshot, unless a later run of either link collector
+    /// found none.</summary>
     public const string DagLinkDatabaseStatesSql = @"
 SELECT
     server_id,
@@ -80,6 +81,13 @@ AND   NOT EXISTS (
     WHERE g.server_id = d.server_id
     AND   g.collection_time > d.collection_time
     AND   g.collector_name = 'dag_link_db_states'
+    AND   " + DistributedGroupRole.EmptyRunSql + @")
+AND   NOT EXISTS (
+    SELECT 1
+    FROM collection_log AS g
+    WHERE g.server_id = d.server_id
+    AND   g.collection_time > d.collection_time
+    AND   g.collector_name = 'dag_link_states'
     AND   " + DistributedGroupRole.EmptyRunSql + @")
 ORDER BY d.server_name, d.dag_name, d.member_ag_name, d.database_name";
 

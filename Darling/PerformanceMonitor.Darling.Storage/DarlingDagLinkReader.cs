@@ -53,6 +53,8 @@ public static class DarlingDagLinkReader
           ) IS NULL
         """;
 
+    /// <summary>Without a link there is no lag, so an empty run of either collector ends the database rows. One log read per collector, because each
+    /// takes its newest row through the index on server, collector and time.</summary>
     public const string DatabaseNewestInstantSql = $"""
         SELECT s.server_id, l.collection_time
         FROM servers AS s
@@ -71,6 +73,17 @@ public static class DarlingDagLinkReader
               FROM collection_log AS g
               WHERE g.server_id = s.server_id
                 AND g.collector_name = 'dag_link_db_states'
+                AND g.collection_time > l.collection_time
+                AND {DistributedGroupRole.EmptyRunSql}
+              ORDER BY g.collection_time DESC
+              LIMIT 1
+          ) IS NULL
+          AND
+          (
+              SELECT g.collection_time
+              FROM collection_log AS g
+              WHERE g.server_id = s.server_id
+                AND g.collector_name = 'dag_link_states'
                 AND g.collection_time > l.collection_time
                 AND {DistributedGroupRole.EmptyRunSql}
               ORDER BY g.collection_time DESC
@@ -172,6 +185,16 @@ public static class DarlingDagLinkReader
               FROM collection_log AS g
               WHERE g.server_id = d.server_id
                 AND g.collector_name = 'dag_link_db_states'
+                AND g.collection_time >= $1
+                AND g.collection_time > d.collection_time
+                AND {DistributedGroupRole.EmptyRunSql}
+          )
+          AND NOT EXISTS
+          (
+              SELECT 1
+              FROM collection_log AS g
+              WHERE g.server_id = d.server_id
+                AND g.collector_name = 'dag_link_states'
                 AND g.collection_time >= $1
                 AND g.collection_time > d.collection_time
                 AND {DistributedGroupRole.EmptyRunSql}

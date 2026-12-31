@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
@@ -26,7 +27,7 @@ public partial class LocalDataService
         var links = new List<DagLinkReading>();
         using var connection = await OpenConnectionAsync();
 
-        var newest = await FindNewestDagInstantAsync(connection, "dag_link_states", serverId);
+        var newest = await FindNewestDagInstantAsync(connection, "dag_link_states", serverId, "dag_link_states");
         if (newest is null)
         {
             return (null, links);
@@ -71,7 +72,7 @@ ORDER BY dag_name, member_ag_name";
         var databases = new List<DagLagReading>();
         using var connection = await OpenConnectionAsync();
 
-        var newest = await FindNewestDagInstantAsync(connection, "dag_link_db_states", serverId);
+        var newest = await FindNewestDagInstantAsync(connection, "dag_link_db_states", serverId, "dag_link_db_states", "dag_link_states");
         if (newest is null)
         {
             return (null, databases);
@@ -107,9 +108,9 @@ ORDER BY dag_name, member_ag_name, database_name";
         return (newest, databases);
     }
 
-    /// <summary>The newest snapshot of <paramref name="table"/>, which is also its collector's name. Null when a later successful run found no row,
-    /// because such a run stores nothing (#14354).</summary>
-    private static async Task<DateTime?> FindNewestDagInstantAsync(PerformanceMonitorLite.Database.LockedConnection connection, string table, int serverId)
+    /// <summary>The newest snapshot of <paramref name="table"/>. Null when a later successful run of one of <paramref name="endedBy"/> found no row,
+    /// because such a run stores nothing (#14354). Without a link there is no lag, so either collector ends the database rows.</summary>
+    private static async Task<DateTime?> FindNewestDagInstantAsync(PerformanceMonitorLite.Database.LockedConnection connection, string table, int serverId, params string[] endedBy)
     {
         using var findCommand = connection.CreateCommand();
         findCommand.CommandText = $@"
@@ -121,13 +122,13 @@ FROM (
     ORDER BY collection_time DESC
     LIMIT 1
 ) AS n
-WHERE NOT EXISTS (
+WHERE " + string.Join("\nAND   ", endedBy.Select(collector => $@"NOT EXISTS (
     SELECT 1
     FROM collection_log AS g
     WHERE g.server_id = $1
     AND   g.collection_time > n.collection_time
-    AND   g.collector_name = '{table}'
-    AND   {DistributedGroupRole.EmptyRunSql})";
+    AND   g.collector_name = '{collector}'
+    AND   {DistributedGroupRole.EmptyRunSql})"));
         findCommand.Parameters.Add(new DuckDBParameter { Value = serverId });
         return await findCommand.ExecuteScalarAsync() is DateTime found
             ? DateTime.SpecifyKind(found, DateTimeKind.Utc)

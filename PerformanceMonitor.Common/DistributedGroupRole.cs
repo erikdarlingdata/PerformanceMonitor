@@ -38,8 +38,8 @@ public static class DistributedGroupRole
     /// <remarks>A snapshot takes the newest link row before it, else the first one after it, each within an hour. With none its role stands.
     /// A group can be in two distributed groups: it is read-only when it is the secondary in one, and MAX is SECONDARY then.
     /// Link snapshots more than an hour after the last group snapshot give the role themselves (#13879).
-    /// An empty run next to a link snapshot counts as a PRIMARY link row of each group linked before it (#14354). The empty runs between
-    /// two such runs add nothing, and as rows they would give a role to a server that has left its group.</remarks>
+    /// An empty run next to a link snapshot counts as a PRIMARY link row of each group linked before it, but only as the link row that a group
+    /// snapshot takes (#14354). It gives no role by itself, because the server can be a secondary in its own group or have left it.</remarks>
     public const string RoleRowsCtes = @"
 dag_runs AS (
     SELECT
@@ -53,10 +53,14 @@ dag_runs AS (
         SELECT collection_time, 0 FROM dag_empty
     ) AS r
 ),
-dag_roles AS (
+dag_link_roles AS (
     SELECT collection_time, ag, MAX(role_desc) AS role_desc
     FROM dag_local
     GROUP BY collection_time, ag
+),
+dag_roles AS (
+    SELECT collection_time, ag, role_desc
+    FROM dag_link_roles
     UNION ALL
     SELECT e.collection_time, k.ag, 'PRIMARY'
     FROM dag_runs AS e
@@ -110,7 +114,7 @@ forwarder_rows AS (
 ),
 dag_role_rows AS (
     SELECT collection_time, MIN(role_desc) AS role
-    FROM dag_roles
+    FROM dag_link_roles
     GROUP BY collection_time
 ),
 ag_role_rows AS (
