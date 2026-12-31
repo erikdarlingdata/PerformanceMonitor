@@ -1086,7 +1086,8 @@ CROSS JOIN LATERAL
             SELECT database_name, query_id, plan_id,
                    SUM(CAST(execution_count AS numeric)) AS execs,
                    SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us,
-                   SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us
+                   SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
+                   MIN(last_execution_time) AS base_first_exec
             FROM latest
             WHERE rn = 1
             AND   execution_type_desc = 'Regular'
@@ -1374,7 +1375,7 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
         var baselineHead = firstDayCut ? "base_live AS MATERIALIZED (" : "deduped_baseline AS (";
         var firstDaySums = firstDayCut ? FirstDaySumsSql : "";
         var baselineTail = firstDayCut
-            ? "\n        ),\n        deduped_baseline AS (\n            SELECT database_name, query_id, plan_id, execs, cpu_us, dur_us\n            FROM base_live"
+            ? "\n        ),\n        deduped_baseline AS (\n            SELECT database_name, query_id, plan_id, execs, cpu_us, dur_us, base_first_exec\n            FROM base_live"
             : "";
         var regular = regularFromLatest ? QueryStoreIntervalLatest.TableName : QueryStoreIntervalWide.TableName;
         /* Latest holds Regular rows only, so its arms carry no outcome filter. */
@@ -1398,7 +1399,8 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
             UNION ALL
 
             SELECT database_name, query_id, plan_id, SUM(CAST(execution_count AS numeric)) AS execs,
-                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
+                   MIN(last_execution_time) AS base_first_exec
             FROM asof_late
             WHERE execution_type_desc = 'Regular'
             AND   last_execution_time >= @@B
@@ -1433,7 +1435,8 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
         var arms = $$"""
         WITH {{baselineHead}}
             SELECT database_name, query_id, plan_id, SUM(CAST(execution_count AS numeric)) AS execs,
-                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us{{firstDaySums}}
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
+                   MIN(last_execution_time) AS base_first_exec{{firstDaySums}}
             FROM {{regular}}
             WHERE server_id = $1{{onlyRegular}}
             AND   first_execution_time >= @@B - {{LiveFloorMarginSql}}
@@ -1448,7 +1451,8 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
             UNION ALL
 
             SELECT database_name, query_id, plan_id, SUM(CAST(execution_count AS numeric)) AS execs,
-                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us{{firstDaySums}}
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
+                   MIN(last_execution_time) AS base_first_exec{{firstDaySums}}
             FROM {{regular}}
             WHERE server_id = $1{{onlyRegular}}
             AND   first_execution_time >= @@HIGH
@@ -1522,7 +1526,8 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                 d.plan_id,
                 SUM(d.execs) AS execs,
                 SUM(d.cpu_us_sum) AS cpu_us,
-                SUM(d.dur_us_sum) AS dur_us
+                SUM(d.dur_us_sum) AS dur_us,
+                MIN(d.last_exec) AS base_first_exec
             FROM plan_regression_daily AS d
             WHERE d.server_id = $1
             AND   d.day = ANY(@@DAYS)
@@ -1544,9 +1549,10 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                 p.plan_id,
                 SUM(p.execs) AS execs,
                 SUM(p.cpu_us) AS cpu_us,
-                SUM(p.dur_us) AS dur_us
+                SUM(p.dur_us) AS dur_us,
+                MIN(p.last_exec) AS base_first_exec
             FROM (
-                SELECT d.database_name, d.query_id, d.plan_id, d.execs, d.cpu_us_sum AS cpu_us, d.dur_us_sum AS dur_us
+                SELECT d.database_name, d.query_id, d.plan_id, d.execs, d.cpu_us_sum AS cpu_us, d.dur_us_sum AS dur_us, d.last_exec
                 FROM plan_regression_daily AS d
                 WHERE d.server_id = $1
                 AND   d.day = ANY(@@LOOSEDAYS)
@@ -1554,7 +1560,7 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
 
                 UNION ALL
 
-                SELECT b.database_name, b.query_id, b.plan_id, b.execs, b.cpu_us_sum, b.dur_us_sum
+                SELECT b.database_name, b.query_id, b.plan_id, b.execs, b.cpu_us_sum, b.dur_us_sum, b.last_exec
                 FROM plan_regression_block AS b
                 WHERE b.server_id = $1
                 AND   b.block_start = ANY(@@RUNBLOCKS)
@@ -1573,7 +1579,8 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                 b.plan_id,
                 b.execs,
                 b.cpu_us,
-                b.dur_us
+                b.dur_us,
+                b.base_first_exec
             FROM deduped_baseline AS b
 """;
 
@@ -1598,10 +1605,12 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                 CAST(SUM(dur_us) AS double precision) / NULLIF(SUM(execs), 0) / 1000.0 AS avg_duration_ms,
                 CAST(SUM(cpu_us) AS double precision) / NULLIF(SUM(execs), 0) / 1000.0 AS avg_cpu_time_ms,
                 CAST(SUM(execs) AS bigint) AS exec_count,
-                CAST(COUNT(plan_id) AS integer) AS plan_count
+                CAST(COUNT(plan_id) AS integer) AS plan_count,
+                MIN(base_first_exec) AS base_first_exec
             FROM
             (
-                SELECT database_name, query_id, plan_id, SUM(execs) AS execs, SUM(cpu_us) AS cpu_us, SUM(dur_us) AS dur_us
+                SELECT database_name, query_id, plan_id, SUM(execs) AS execs, SUM(cpu_us) AS cpu_us, SUM(dur_us) AS dur_us,
+                       MIN(base_first_exec) AS base_first_exec
                 FROM baseline_parts
                 GROUP BY database_name, query_id, plan_id
             ) AS baseline_plans
@@ -1654,7 +1663,8 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                 CAST(COALESCE(SUM(execution_count) FILTER (WHERE is_recent AND execution_type_desc = 'Exception'), 0) AS bigint) AS recent_exception_execs,
                 CAST(SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) FILTER (WHERE is_recent AND execution_type_desc = 'Exception') AS double precision) AS recent_exception_cpu_us,
                 CAST(SUM(CAST(avg_duration_us AS numeric) * execution_count) FILTER (WHERE is_recent AND execution_type_desc = 'Exception') AS double precision) AS recent_exception_dur_us,
-                MAX(last_execution_time) FILTER (WHERE is_recent) AS recent_last_time
+                MAX(last_execution_time) FILTER (WHERE is_recent) AS recent_last_time,
+                MIN(last_execution_time) FILTER (WHERE NOT is_recent) AS base_first_exec
             FROM nonregular_rows
             GROUP BY database_name, query_id
         )
@@ -1756,7 +1766,8 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                 w.base_hours,
                 w.recent_hours,
                 w.base_fail_hours,
-                w.recent_fail_hours
+                w.recent_fail_hours,
+                LEAST(b.base_first_exec, f.base_first_exec) AS base_first_exec
             FROM candidate_keys AS k
             LEFT JOIN recent_performance AS r ON r.database_name = k.database_name AND r.query_id = k.query_id
             LEFT JOIN baseline_performance AS b ON b.database_name = k.database_name AND b.query_id = k.query_id
@@ -1814,6 +1825,13 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                drop was dropped by the WHERE above anyway. */
             AND   CASE WHEN (f.is_cost OR f.is_timeouts OR f.is_errors)
                        THEN {{SelfTestOpen}}{{QueryStoreSelfStatement.NotSelfOfKeyedText("$1", "f.database_name", "f.query_id", flaggedSample)}}{{SelfTestClose}}
+                            /* #14177: a baseline older than the text's first compile belongs to an earlier statement of this query id.
+                               An unknown time on either side keeps the row. */
+                            AND NOT EXISTS (SELECT 1 FROM query_store_text AS t
+                                            WHERE t.server_id = $1
+                                            AND   t.database_name = f.database_name
+                                            AND   t.query_id = f.query_id
+                                            AND   t.first_compiled > f.base_first_exec)
                        ELSE false END
         ),
         ranked AS (
