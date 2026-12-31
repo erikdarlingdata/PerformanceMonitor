@@ -197,6 +197,28 @@ public sealed class FinOpsIndexAnalysisViewLiveTests
         Assert.Contains("index_object_stats", gated.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
     }
 
+    /// <summary>A clean run that found no table is a true negative, so the view answers <c>empty</c> and names the collector.</summary>
+    [Fact]
+    public async Task ServerWhoseCleanRunFoundNoTable_AnswersEmpty()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Cs), "Set DARLING_TEST_PG to run the live index_analysis view test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedAsync(Cs!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, 'index_object_stats', $4, 10, 'SUCCESS', 0)",
+                CollectionIdGenerator.Next(), ServerIdB, ServerNameB, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)));
+        }
+        await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        using var doc = await ToolAsync(pg, ServerNameB, ct: ct);
+        Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+        Assert.Contains("index_object_stats", doc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task DatabaseName_FiltersDatabasesAndRecommendations_AndLeavesOverallNull()
     {
