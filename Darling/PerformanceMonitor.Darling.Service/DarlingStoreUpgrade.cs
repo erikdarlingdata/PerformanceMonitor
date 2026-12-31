@@ -1418,7 +1418,7 @@ internal sealed partial class DarlingStoreUpgrade
                 TryDeleteDirectory(newDataDirectory);
                 var preUpgradeData = PutBackPreUpgradeDataDirectory(context, mode);
                 var reverted = RevertRuntimeForCancel(context);
-                ReportRecoveryBeforeCommit(context, preUpgradeData, reverted);
+                ReportRecoveryBeforeCommit(context, preUpgradeData, reverted, triesAgain: true);
             }
             else
             {
