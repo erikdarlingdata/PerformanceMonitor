@@ -17,21 +17,21 @@ namespace Darling.Tests;
 
 /// <summary>
 /// A store pool of one connection, and every wait for a free one that ended without it. A read that holds a connection while it asks for
-/// another cannot get it here, and the watch sees the failure also when the read catches it (#14182, #14237, #14245).
+/// another cannot get it here, and the watch sees the failure also when the read catches it (#14182, #14237, #14245, #14252).
 /// </summary>
 internal sealed class OneConnectionWatch : IDisposable
 {
-    private static int s_lastTimeout = 2;
+    /* Its own number: the message of a full pool names it, so another test's pool is not taken for this one. */
+    private const int TimeoutSeconds = 4;
 
     private readonly Lock _gate = new();
     private readonly Dictionary<Exception, string> _failures = new(ReferenceEqualityComparer.Instance);
-    private readonly int _timeoutSeconds = 3 + (Interlocked.Increment(ref s_lastTimeout) % 3);
 
     public OneConnectionWatch() => AppDomain.CurrentDomain.FirstChanceException += Note;
 
     /// <summary>The login of <paramref name="connectionString"/> on a pool of one connection.</summary>
     public string PoolOfOne(string connectionString) =>
-        new NpgsqlConnectionStringBuilder(connectionString) { MaxPoolSize = 1, Timeout = _timeoutSeconds, ApplicationName = "one-connection" }.ConnectionString;
+        new NpgsqlConnectionStringBuilder(connectionString) { MaxPoolSize = 1, Timeout = TimeoutSeconds }.ConnectionString;
 
     /// <summary>The failures since the last call, each with the calls it went through.</summary>
     public IReadOnlyList<string> TakeFailures()
@@ -49,7 +49,7 @@ internal sealed class OneConnectionWatch : IDisposable
     /* A rethrow after an await raises the event again with a longer stack, so the last one wins. */
     private void Note(object? sender, FirstChanceExceptionEventArgs e)
     {
-        if (e.Exception is NpgsqlException && e.Exception.Message.Contains("connection pool has been exhausted", StringComparison.Ordinal))
+        if (e.Exception is NpgsqlException && e.Exception.Message.Contains($"(currently {TimeoutSeconds} seconds)", StringComparison.Ordinal))
         {
             var stack = e.Exception.StackTrace ?? "";
             lock (_gate)
