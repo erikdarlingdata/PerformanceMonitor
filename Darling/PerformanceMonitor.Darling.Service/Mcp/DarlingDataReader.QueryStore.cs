@@ -251,8 +251,8 @@ internal static partial class DarlingDataReader
     /// <summary>The highest and the lowest query id of a grouped row, each in an array with that id's own last execution in microseconds
     /// (negative for the lowest, so MIN takes the latest). A text is of the statement that ran under its id, not of the group's newest run.</summary>
     private const string QueryStoreTopIdRuns = """
-        MAX(ARRAY[query_id, CAST(EXTRACT(EPOCH FROM last_execution_time) * 1000000 AS bigint)]) FILTER (WHERE query_id IS NOT NULL) AS highest_run,
-                        MIN(ARRAY[query_id, CAST(EXTRACT(EPOCH FROM last_execution_time) * -1000000 AS bigint)]) FILTER (WHERE query_id IS NOT NULL) AS lowest_run,
+        MAX(ARRAY[query_id, CAST(date_part('epoch', last_execution_time) * 1000000 AS bigint)]) FILTER (WHERE query_id IS NOT NULL) AS highest_run,
+                        MIN(ARRAY[query_id, CAST(date_part('epoch', last_execution_time) * -1000000 AS bigint)]) FILTER (WHERE query_id IS NOT NULL) AS lowest_run,
         """;
 
     /// <summary>The grouped rows with the query id whose text the tail shows: the highest, or the lowest when the text of the highest is not
