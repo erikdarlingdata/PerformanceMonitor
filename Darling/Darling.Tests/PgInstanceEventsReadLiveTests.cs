@@ -389,18 +389,18 @@ public sealed class PgInstanceEventsReadLiveTests
             Assert.False(quiet.GetProperty("window_truncated").GetBoolean());
 
             /* With the oldest event stored three days before the run, nothing shows a read from more than a day before that. */
-            await DarlingMcpTestData.ExecAsync(connection, ct,
-                "UPDATE collect.pg_instance_events SET collection_time = $2, event_time = $2 WHERE server_id = $1 AND collection_time < $3",
-                ServerId, DarlingMcpTestData.Naive(run.AddDays(-3)), DarlingMcpTestData.Naive(run.AddDays(-1)));
+            await DarlingMcpTestData.MoveRowsAsync(connection, ct, "collect.pg_instance_events",
+                $"collection_time = {DarlingMcpTestData.Literal(run.AddDays(-3))}, event_time = {DarlingMcpTestData.Literal(run.AddDays(-3))}",
+                $"server_id = {ServerId} AND collection_time < {DarlingMcpTestData.Literal(run.AddDays(-1))}");
             var look = await CloudEventsFirstLook.ReadAsync(postgres, ServerId, Collector, isAws: false, commandTimeoutSeconds: 30, ct);
             Assert.InRange((run.AddDays(-4) - look!.Value.ReachedUtc).TotalMinutes, -1, 1);
 
             async Task StoreAsync(DateTime storedAt, int minutesAgo)
             {
                 await InsertEventAsync(connection, ct, minutesAgo, "restart", "restarted");
-                await DarlingMcpTestData.ExecAsync(connection, ct,
-                    "UPDATE collect.pg_instance_events SET collection_time = $2 WHERE server_id = $1 AND collection_time > $3",
-                    ServerId, DarlingMcpTestData.Naive(storedAt), DarlingMcpTestData.Naive(now.AddDays(-1)));
+                await DarlingMcpTestData.MoveRowsAsync(connection, ct, "collect.pg_instance_events",
+                    $"collection_time = {DarlingMcpTestData.Literal(storedAt)}",
+                    $"server_id = {ServerId} AND collection_time > {DarlingMcpTestData.Literal(now.AddDays(-1))}");
             }
 
             async Task<JsonElement> AskAsync(int fromDaysAgo, int toDaysAgo) => Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(
@@ -474,8 +474,8 @@ public sealed class PgInstanceEventsReadLiveTests
             await InsertRunAtAsync(connection, ct, firstRun);
             await InsertEventAsync(connection, ct, minutesAgo: (windowEndDaysAgo * 24 + 10) * 60, "restart", "The instance restarted");
 
-            await DarlingMcpTestData.ExecAsync(connection, ct,
-                "UPDATE collect.pg_instance_events SET collection_time = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(firstRun));
+            await DarlingMcpTestData.MoveRowsAsync(connection, ct, "collect.pg_instance_events",
+                $"collection_time = {DarlingMcpTestData.Literal(firstRun)}", $"server_id = {ServerId}");
 
             /* A window is a week at most, so the one that holds a start two weeks back ends in the past. */
             var asOf = windowEndDaysAgo == 0 ? null

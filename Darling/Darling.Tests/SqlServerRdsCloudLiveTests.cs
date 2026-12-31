@@ -333,7 +333,7 @@ public sealed class SqlServerRdsCloudLiveTests
         var aws = new FakeAws();
         var run = Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask));
         await run("instance_cloud_events", Host, null, ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.collection_log SET collection_time = collection_time - INTERVAL '2 minutes'");
+        await DarlingMcpTestData.AgeRowsAsync(connection, ct, "collect.collection_log", minutes: 2);
         Assert.Null((await ToolAsync(store, ct)).GetProperty("events_note").GetString());
 
         aws.Rds.Fault = new AmazonServiceException("denied", (Exception?)null, ErrorType.Sender, "AccessDenied", "req-1", HttpStatusCode.Forbidden);
