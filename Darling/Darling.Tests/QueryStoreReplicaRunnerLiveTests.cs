@@ -309,12 +309,11 @@ public sealed class QueryStoreReplicaRunnerLiveTests
         await using (var connection = new NpgsqlConnection(rig.Scratch.ConnectionString))
         {
             await connection.OpenAsync(token);
-            await using var age = new NpgsqlCommand(
-                "UPDATE collect.query_store_stats SET last_execution_time = @t, collection_time = @t WHERE server_id = @s;"
-                + " DELETE FROM collect.query_store_watermarks WHERE server_id = @s;", connection);
-            age.Parameters.AddWithValue("t", DateTime.SpecifyKind(now.AddMinutes(-rowMinutesAgo), DateTimeKind.Unspecified));
-            age.Parameters.AddWithValue("s", LiveServerId);
-            Assert.True(await age.ExecuteNonQueryAsync(token) > 0);
+            var aged = DarlingMcpTestData.Literal(now.AddMinutes(-rowMinutesAgo));
+            await DarlingMcpTestData.MoveRowsAsync(connection, token, "collect.query_store_stats", $"last_execution_time = {aged}, collection_time = {aged}", $"server_id = {LiveServerId}");
+            await DarlingMcpTestData.ExecAsync(connection, token, "DELETE FROM collect.query_store_watermarks WHERE server_id = $1", LiveServerId);
+            await using var moved = new NpgsqlCommand($"SELECT count(*) FROM collect.query_store_stats WHERE server_id = {LiveServerId} AND collection_time = {aged}", connection);
+            Assert.True((long)(await moved.ExecuteScalarAsync(token))! > 0);
         }
 
         var note = failedInRun is null

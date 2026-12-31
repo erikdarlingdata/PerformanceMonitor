@@ -891,7 +891,7 @@ public sealed partial class DarlingManagedPostgres
     {
         try
         {
-            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinStoreSession(connectionString));
             await connection.OpenAsync(cancellationToken);
             await using var before = new NpgsqlCommand("SELECT pg_catalog.pg_conf_load_time()", connection)
             {
@@ -951,7 +951,7 @@ FROM (
     {
         try
         {
-            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinStoreSession(connectionString));
             await connection.OpenAsync(cancellationToken);
 
             await using (var probe = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb')", connection)

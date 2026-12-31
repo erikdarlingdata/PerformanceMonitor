@@ -10,6 +10,7 @@ using System;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Common;
@@ -172,5 +173,133 @@ FROM generate_series(1, 60) AS n",
             Assert.Equal(TimeSpan.FromHours(2), row.ToSignals().BlockingWatched);
             Assert.Null(row.Watch!.Sentence);
         }
+    }
+
+    /// <summary>#14294: the read of the watched ranges is waiting for the store while the read of the days is, in the Viewer and in the tools.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheWatchedRanges_AreReadBesideTheDays(bool inViewer)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live daily summary watch test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var id = ServerIdHelper.GetDeterministicHashCode(Server);
+        var today = DateTime.UtcNow.Date;
+
+        await using var holder = await store.OpenConnectionAsync(ct);
+        await using var locks = await holder.BeginTransactionAsync(ct);
+        await DarlingMcpTestData.ExecAsync(holder, ct, $"LOCK TABLE {DaysTable}, {WatchTable} IN ACCESS EXCLUSIVE MODE");
+        Task read = inViewer
+            ? viewer.GetDailySummaryRangeAsync(id, today.AddDays(-3), today.AddDays(1), ct)
+            : DarlingHealthReader.GetDailySummaryRangeAsync(store, id, today.AddDays(-3), today.AddDays(1), cancellationToken: ct);
+        var both = await WaitsForAsync(store, [DaysTable, WatchTable], ct);
+        await locks.RollbackAsync(ct);
+        await read;
+
+        Assert.True(both, "The watched ranges were not asked for while the days were being read.");
+    }
+
+    /// <summary>#14294: the error of the days' read comes out, and the read of the watched ranges has ended by then.</summary>
+    [Fact]
+    public async Task AFailedReadOfTheDays_EndsTheReadOfTheWatchedRanges()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live daily summary watch test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var id = ServerIdHelper.GetDeterministicHashCode(Server);
+        var today = DateTime.UtcNow.Date;
+
+        await using var holder = await store.OpenConnectionAsync(ct);
+        await using var locks = await holder.BeginTransactionAsync(ct);
+        await DarlingMcpTestData.ExecAsync(holder, ct, $"LOCK TABLE {DaysTable}, {WatchTable} IN ACCESS EXCLUSIVE MODE");
+        var read = viewer.GetDailySummaryRangeAsync(id, today, today.AddDays(1), ct);
+        Assert.True(await WaitsForAsync(store, [DaysTable, WatchTable], ct), "The two reads were not waiting for the store together.");
+        await using (var end = store.CreateCommand($"SELECT pg_terminate_backend(l.pid) FROM pg_locks AS l WHERE {Waiting}"))
+        {
+            end.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = [DaysTable] });
+            await end.ExecuteNonQueryAsync(ct);
+        }
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => read);
+        Assert.Equal(PostgresErrorCodes.AdminShutdown, error.SqlState);
+        Assert.Equal(0, await WaitingAsync(store, [WatchTable], ct));
+    }
+
+    /// <summary>#14294: the days are asked about before their rows are known, so a purged day and a day without a row stay without an answer, and
+    /// a day's answer is the one it gets when it is asked alone.</summary>
+    [Fact]
+    public async Task OnlyAReturnedDayInsideTheRetention_HasAWatch_AndItIsItsOwn()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live daily summary watch test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var id = ServerIdHelper.GetDeterministicHashCode(Server);
+        var today = DateTime.UtcNow.Date;
+        var horizon = await viewer.ReadRetentionHorizonAsync(ct);
+        var (purged, half) = (horizon.AddDays(-3), today.AddDays(-5));
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await WindowFloorLiveHarness.SeedServerAsync(connection, Server, purged.AddDays(-10), "wait_stats", null, 1, today, ["collection_log"], ct);
+            await WindowFloorLiveHarness.SeedDaysWatchedAsync(connection, Server, purged, purged.AddDays(1).AddMinutes(-1), ct);
+            /* The hours before the first run stay unwatched: a later run catches up only on the ones after the last. */
+            await WindowFloorLiveHarness.SeedDaysWatchedAsync(connection, Server, half.AddHours(8), half.AddHours(16), ct);
+            await WindowFloorLiveHarness.SeedDaysWatchedAsync(connection, Server, today, DateTime.UtcNow, ct);
+        }
+
+        var alone = (await CardWatchReader.JudgeDaysAsync(store, id, [half], DateTime.UtcNow, 30, cancellationToken: ct))[half];
+        var tools = (await DarlingHealthReader.GetDailySummaryRangeAsync(store, id, purged.AddDays(-1), today.AddDays(1), cancellationToken: ct)).Rows
+            .Select(r => (Day: r.SummaryDate.Date, r.DataState, r.Watch)).ToList();
+        var screen = (await viewer.GetDailySummaryRangeAsync(id, purged.AddDays(-1), today.AddDays(1), ct))
+            .Select(r => (Day: r.SummaryDate.Date, r.DataState, r.Watch)).ToList();
+        foreach (var rows in new[] { tools, screen })
+        {
+            Assert.Equal([purged, half, today], rows.Select(r => r.Day).Order());
+            Assert.All(rows, r => Assert.Equal(r.Day != purged, r.Watch is not null));
+            Assert.Equal(DailySummaryDataState.Purged, rows.Single(r => r.Day == purged).DataState);
+            var row = rows.Single(r => r.Day == half);
+            Assert.Equal(DailySummaryDataState.PartlyWatched, row.DataState);
+            Assert.Equal((alone.Deadlocks!.FromUtc, alone.Deadlocks.ToUtc), (row.Watch!.Deadlocks!.FromUtc, row.Watch.Deadlocks.ToUtc));
+        }
+
+        Assert.Equal(alone.Sentence, tools.Single(r => r.Day == half).Watch!.Sentence);
+    }
+
+    /// <summary>A table that only the read of the days opens, and one that only the read of the watched ranges opens.</summary>
+    private const string DaysTable = "collect.blocked_process_reports", WatchTable = "config.config_collector_run_times";
+
+    /// <summary>The statements that wait to open one of the tables in $1. A database cloned from the same template has the same table numbers.</summary>
+    private const string Waiting =
+        "NOT l.granted AND l.database = (SELECT d.oid FROM pg_database AS d WHERE d.datname = current_database()) "
+        + "AND l.relation IN (SELECT to_regclass(t)::oid FROM unnest($1::text[]) AS t)";
+
+    private static async Task<bool> WaitsForAsync(NpgsqlDataSource store, string[] tables, CancellationToken ct)
+    {
+        for (var tries = 0; tries < 200; tries++, await Task.Delay(50, ct))
+        {
+            if (await WaitingAsync(store, tables, ct) == tables.Length)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>How many of the tables a statement is waiting to open.</summary>
+    private static async Task<long> WaitingAsync(NpgsqlDataSource store, string[] tables, CancellationToken ct)
+    {
+        await using var command = store.CreateCommand($"SELECT count(DISTINCT l.relation) FROM pg_locks AS l WHERE {Waiting}");
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = tables });
+        return (long)(await command.ExecuteScalarAsync(ct))!;
     }
 }

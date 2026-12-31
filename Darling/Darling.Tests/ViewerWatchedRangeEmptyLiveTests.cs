@@ -157,6 +157,68 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
             Assert.Equal(saysLoss ? 2 : 1, said.Split("lost events").Length);
         });
 
+    /// <summary>#14292: the empty Overview lanes are judged at the same time, both series of the Blocking lane too, and each gets its sentence.</summary>
+    [Fact]
+    public Task TheEmptyLanes_AreJudgedAtTheSameTime()
+    {
+        NpgsqlConnection? store = null;
+        return RunTabAsync(24, async (connection, start, end) =>
+        {
+            store = connection;
+            foreach (var collector in new[] { "cpu_utilization", "wait_stats", "blocked_process_report", "dmv_blocking_snapshot", "deadlocks", "memory_stats", "file_io_stats" })
+            {
+                await SeedRunsAsync(connection, collector, start, start.AddHours(8), "SUCCESS", 0);
+            }
+        }, 0, async (tab, start, end) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var lanes = Named<CorrelatedTimelineLanesControl>(tab, "OverviewLanes");
+            /* The lanes' own reads take the lock's table too, so they end before the lock is taken. */
+            await lanes.RefreshAsync(24, Naive(start), Naive(end));
+            var charts = new[] { "CpuChart", "WaitStatsChart", "BlockingChart", "MemoryChart", "FileIoChart" };
+            var notes = charts.ToDictionary(chart => chart, chart => Assert.Single(Named<WpfPlot>(lanes, chart).Plot.GetPlottables<ScottPlot.Plottables.Annotation>()));
+            var before = charts.ToDictionary(chart => chart, chart => notes[chart].LabelText);
+            foreach (var note in notes.Values)
+            {
+                note.LabelText = "";
+            }
+
+            List<(WpfPlot Chart, (string, string?)[] Sides)> empty =
+            [
+                (Named<WpfPlot>(lanes, "CpuChart"), [("cpu_utilization", null)]),
+                (Named<WpfPlot>(lanes, "WaitStatsChart"), [("wait_stats", null)]),
+                (Named<WpfPlot>(lanes, "BlockingChart"), [("blocked_process_report", "dmv_blocking_snapshot"), ("deadlocks", null)]),
+                (Named<WpfPlot>(lanes, "MemoryChart"), [("memory_stats", null)]),
+                (Named<WpfPlot>(lanes, "FileIoChart"), [("file_io_stats", null)]),
+            ];
+            Task judged;
+            await using (var hold = await store!.BeginTransactionAsync(ct))
+            {
+                await using (var take = new NpgsqlCommand("LOCK TABLE collect.collection_log IN ACCESS EXCLUSIVE MODE", store, hold))
+                {
+                    await take.ExecuteNonQueryAsync(ct);
+                }
+
+                judged = lanes.ShowUnwatchedLanesAsync(empty, Naive(start), Naive(end), ct);
+                await TestWait.UntilAsync(async () =>
+                {
+                    await using var waiting = new NpgsqlCommand(
+                        "SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted AND relation = 'collect.collection_log'::regclass", store, hold);
+                    return (long)(await waiting.ExecuteScalarAsync(ct))! == 6;
+                }, "six judged series that wait for the runs", TimeSpan.FromSeconds(12), ct);
+                await hold.RollbackAsync(ct);
+            }
+
+            await judged;
+            foreach (var chart in charts)
+            {
+                var said = notes[chart].LabelText;
+                Assert.Equal(before[chart], said);
+                Assert.False(said.Replace('\n', ' ').EndsWith("data in this window", StringComparison.Ordinal), $"{chart} said: {said}");
+            }
+        });
+    }
+
     /// <summary>
     /// #13075: a range older than the stored Query Store data says so once. The empty grid says it, unless the range was not watched,
     /// and then the banner does. The banner keeps what else it has to say.
@@ -233,7 +295,7 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
             }
         });
 
-    private static async Task RunTabAsync(
+    internal static async Task RunTabAsync(
         int hours, Func<NpgsqlConnection, DateTime, DateTime, Task> seed, int endsDaysAgo, Func<ViewerServerTab, DateTime, DateTime, Task> body)
     {
         var baseConnection = Environment.GetEnvironmentVariable("DARLING_TEST_PG");

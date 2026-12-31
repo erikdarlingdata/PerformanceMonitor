@@ -7,7 +7,9 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
@@ -96,15 +98,29 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// <see cref="LossSentenceAsync"/> for the empty Overview Blocking lane, which draws both capture sessions: one sentence for the losses
-    /// of the two (#14176).
+    /// of the two (#14176). Each read holds <paramref name="gate"/>.
     /// </summary>
     internal async Task<string?> BlockingLaneLossSentenceAsync(
-        int serverId, string ownText, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime) =>
-        RingBufferLossAnswer.Combine(
-            await LossAsync(serverId, "blocked_process_report", startUtc, endUtc),
-            await LossAsync(serverId, "deadlocks", startUtc, endUtc)) is { } window
-            ? RingBufferLossAnswer.EmptyText(ownText, window, formatTime)
-            : null;
+        int serverId, string ownText, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime, SemaphoreSlim gate)
+    {
+        var losses = await Task.WhenAll(
+            GatedAsync(gate, () => LossAsync(serverId, "blocked_process_report", startUtc, endUtc)),
+            GatedAsync(gate, () => LossAsync(serverId, "deadlocks", startUtc, endUtc)));
+        return RingBufferLossAnswer.Combine(losses[0], losses[1]) is { } window ? RingBufferLossAnswer.EmptyText(ownText, window, formatTime) : null;
+    }
+
+    private static async Task<T> GatedAsync<T>(SemaphoreSlim gate, Func<Task<T>> read)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            return await read();
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
 
     private Task<RingBufferLossNote.LossWindow?> LossAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc) =>
         CollectorLossReader.ReadAsync(
@@ -128,13 +144,14 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The sentence for an empty Overview lane whose range was not watched to its end, or null (#13021). Each of <paramref name="sides"/>
-    /// is a series the lane draws, and its zero needs them all. A collector the server's engine does not run is not judged.
+    /// is a series the lane draws, and its zero needs them all. A collector the server's engine does not run is not judged. The sides are
+    /// judged at the same time, each holding <paramref name="gate"/>.
     /// </summary>
     internal async Task<string?> EmptyLaneSentenceAsync(
         DarlingServer? server, int serverId, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime,
-        params (string Collector, string? OrCollector)[] sides)
+        SemaphoreSlim gate, params (string Collector, string? OrCollector)[] sides)
     {
-        WatchVerdict? verdict = null;
+        List<Task<WatchVerdict>> judging = [];
         foreach (var (collector, orCollector) in sides)
         {
             string[] runs = [.. new[] { collector, orCollector }.OfType<string>().Where(name => server is null
@@ -144,11 +161,11 @@ public sealed partial class ViewerDataService
                 continue;
             }
 
-            var side = await JudgeWatchedRangeAsync(serverId, runs[0], runs.Length > 1 ? runs[1] : null, startUtc, endUtc, formatTime);
-            verdict = verdict is null ? side : WatchVerdict.Both(verdict, side);
+            judging.Add(GatedAsync(gate, () => JudgeWatchedRangeAsync(serverId, runs[0], runs.Length > 1 ? runs[1] : null, startUtc, endUtc, formatTime)));
         }
 
-        return verdict?.Sentence;
+        var verdicts = await Task.WhenAll(judging);
+        return verdicts.Length == 0 ? null : verdicts.Aggregate(WatchVerdict.Both).Sentence;
     }
 
     /// <summary>

@@ -8,13 +8,14 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 
 namespace Darling.Tests;
 
 /// <summary>
 /// Pins every live test's store session to UTC, the way the product pins its own store connections
-/// (<see cref="DarlingStoreConnection.PinSessionTimeZoneUtc"/>). The store's timestamp columns hold naive UTC, and
+/// (<see cref="DarlingStoreConnection.PinStoreSession"/>), without that helper's search path. The store's timestamp columns hold naive UTC, and
 /// many reads compare them with the session's clock, so a test store whose server runs in another time zone failed
 /// tests that plant rows relative to UTC now, with no product bug behind them. More than four hundred classes read
 /// DARLING_TEST_PG directly, so the variable is pinned once, when this assembly loads, before any of them reads it.
@@ -34,7 +35,8 @@ internal static class LiveStoreSessionTimeZone
 
         try
         {
-            Environment.SetEnvironmentVariable("DARLING_TEST_PG", DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
+            _ = new NpgsqlConnectionStringBuilder(connectionString);
+            Environment.SetEnvironmentVariable("DARLING_TEST_PG", connectionString + ";Timezone=UTC");
         }
         catch (ArgumentException)
         {

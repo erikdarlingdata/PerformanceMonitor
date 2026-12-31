@@ -398,7 +398,7 @@ public sealed class DarlingMcpObjectStatsTools
     /// #6453: the <c>empty</c> answer for an index_object_stats read with no stored snapshot when the collector's newest run
     /// completed clean, or null so the caller keeps its <c>unavailable</c> text. True of any database filter.
     /// </summary>
-    private static async Task<string?> HealthyEmptyAsync(
+    internal static async Task<string?> HealthyEmptyAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string what, string? databaseName, CancellationToken cancellationToken)
     {
         /* #10202: a newest run that recorded a named skip (the Azure grant the collector's databases lack) is a stronger answer than a

@@ -470,7 +470,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
     }
 
     [Fact]
-    public async Task AgHealth_EmptyStoreAnswersTheEmptyEnvelope_NotAnError()
+    public async Task AgHealth_NoRunIsUnavailable_AndASuccessfulRunWithNoRowsIsEmpty()
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live AG-health test.");
@@ -486,6 +486,14 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
         try
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+            /* No run at all: nothing was looked at, so this is not a clean result. */
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await DarlingMcpAgTools.GetAgHealth(postgres, ServerName)));
+
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'ag_replica_states',$4,12,'SUCCESS',0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-1)));
 
             var json = await DarlingMcpAgTools.GetAgHealth(postgres, ServerName);
 
@@ -643,7 +651,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
     {
-        var sql = string.Join(" ", new[] { "ag_replica_states", "ag_database_replica_states" }
+        var sql = string.Join(" ", new[] { "ag_replica_states", "ag_database_replica_states", "collection_log" }
             .Select(tbl => $"DELETE FROM {tbl} WHERE server_id = {ServerId};"))
             + $" DELETE FROM servers WHERE server_id = {ServerId};";
         using var cleanup = new NpgsqlCommand(sql, connection);

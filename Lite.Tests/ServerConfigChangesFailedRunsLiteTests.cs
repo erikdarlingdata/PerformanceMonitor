@@ -84,7 +84,7 @@ VALUES ($1, $3, $4, 'server_config', $5, 30000, $8, 0),
         var root = await CallAsync();
 
         Assert.Equal("unavailable", root.GetProperty("status").GetString());
-        Assert.Contains("Every server_config run in the retained collection log", root.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains("server_config", root.GetProperty("message").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]

@@ -603,12 +603,8 @@ public sealed class RollupFloorCacheLiveTests
         var deleted = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, availability, now, ct);
         Assert.Equal(afterDelete, deleted.RawOldestOf("query_store_stats"));
 
-        await using (var backdate = new NpgsqlCommand(
-            "UPDATE collect.query_store_stats SET collection_time = $1 WHERE collection_time = (" + RawTruthSql + ")", connection))
-        {
-            backdate.Parameters.AddWithValue(from.AddMinutes(30));
-            await backdate.ExecuteNonQueryAsync(ct);
-        }
+        await DarlingMcpTestData.MoveRowsAsync(connection, ct, "collect.query_store_stats",
+            $"collection_time = {DarlingMcpTestData.Literal(from.AddMinutes(30))}", $"collection_time = ({RawTruthSql})");
 
         Assert.Equal(from.AddMinutes(30), await ScalarInstantAsync(connection, RawTruthSql, ct));
         Assert.Equal(chunkBefore, await ScalarTextAsync(connection, RawOldestChunkSql, ct));

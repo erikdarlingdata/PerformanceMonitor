@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
@@ -76,7 +77,7 @@ public sealed class DarlingHostStoreSearchPathLiveTests
         Assert.DoesNotContain("Search Path", scratch.UnpinnedConnectionString, StringComparison.OrdinalIgnoreCase);
 
         /* The premise: the string as the operator gave it cannot see the store's tables. */
-        await using (var asGiven = NpgsqlDataSource.Create(DarlingStoreConnection.PinSessionTimeZoneUtc(scratch.UnpinnedConnectionString)))
+        await using (var asGiven = NpgsqlDataSource.Create(scratch.UnpinnedConnectionString))
         {
             var refused = await Assert.ThrowsAsync<PostgresException>(async () =>
             {
@@ -101,6 +102,31 @@ public sealed class DarlingHostStoreSearchPathLiveTests
         var (resolved, error) =await DarlingServerResolver.ResolveOrErrorAsync(postgres, "alpha-sql-01", ct);
         Assert.Null(error);
         Assert.Equal(7, resolved.ServerId);
+    }
+
+    /// <summary>#14295: the custom alert evaluator opens the operator's own string through the store helper alone.</summary>
+    [Fact]
+    public async Task TheCustomAlertSource_OnAStringWithNoSearchPath_ReadsTheCollectionLog()
+    {
+        const string source = "running_jobs";
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await OpenStoreWithNoDatabaseDefaultPathAsync();
+        var ranAt = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Unspecified);
+        await using (var seeding = NpgsqlDataSource.Create(scratch.UnpinnedConnectionString))
+        await using (var seed = seeding.CreateCommand(
+            "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) "
+            + "VALUES (1, 7, 'alpha-sql-01', $1, $2, 5, 'SUCCESS', 0)"))
+        {
+            seed.Parameters.AddWithValue(MeasureCatalog.CollectorNamesFor(source).First());
+            seed.Parameters.AddWithValue(ranAt);
+            await seed.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var viewer = NpgsqlDataSource.Create(DarlingStoreConnection.PinStoreSession(scratch.UnpinnedConnectionString));
+        Assert.True(await CustomAlertEvaluator.CollectorRanInWindowAsync(
+            viewer, 7, source, ranAt.AddMinutes(-5), ranAt.AddMinutes(5), 30, ct));
+        Assert.False(await CustomAlertEvaluator.CollectorRanInWindowAsync(
+            viewer, 7, source, ranAt.AddMinutes(5), ranAt.AddMinutes(10), 30, ct));
     }
 
     [Fact]

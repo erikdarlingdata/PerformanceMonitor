@@ -605,7 +605,7 @@ public static partial class DarlingCliCommands
         try
         {
             await using var dataSource = PostgresTlsChainPolicy.CreateDataSource(
-                DarlingStoreConnection.PinSessionTimeZoneUtc(
+                DarlingStoreConnection.PinStoreSession(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             /* #5366: a literal password is sealed with the key the service keeps (DarlingCliSealKey: the key file read
                only, else the key the store publishes). Typed at the host's own command line, not a request: a password

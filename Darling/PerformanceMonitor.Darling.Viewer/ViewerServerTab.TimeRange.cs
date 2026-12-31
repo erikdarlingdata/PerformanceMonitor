@@ -418,6 +418,12 @@ public partial class ViewerServerTab
     /// charts re-read it with the normal refresh at most this often, not once per chart.</summary>
     internal static readonly TimeSpan ServerDataStartMaxAge = TimeSpan.FromMinutes(10);
 
+    /// <summary>The running read of the picker's data start, which no load waits for. It never faults.</summary>
+    internal Task PickerDataStartRead { get; private set; } = Task.CompletedTask;
+
+    /// <summary>Test seam: stands in for the read of the picker's data start. It is given the server's own start.</summary>
+    internal Func<DateTime?, Task<DateTime?>>? PickerDataStartReadOverride { get; set; }
+
     /// <summary>Reads the server's data start for the charts (#7386), one read for the whole tab, at most once per
     /// <see cref="ServerDataStartMaxAge"/>. A failed read drops the start (null means the axis stays as picked), the same as Lite, and the next refresh reads again.</summary>
     internal async Task RefreshServerDataStartAsync()
@@ -427,34 +433,83 @@ public partial class ViewerServerTab
             return;
         }
 
+        DateTime? start;
         try
         {
-            var start = await _dataService.GetServerDataStartAsync(_server.ServerId, _server.IsPostgres);
-            DateTime? pickerStart = null;
-            try
-            {
-                pickerStart = await _dataService.GetPickerDataStartAsync(_server.ServerId, _server.IsPostgres, start);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                /* The charts keep their start. The note is left out, because an older row may be stored. The next read waits its turn, so a read
-                   that times out does not hold up every refresh. */
-                ViewerLogger.Warn("Viewer", $"the picker's data start read failed: {ex.Message}");
-            }
-
-            ServerDataStartUtc = start;
-            RangePicker.DataStartUtc = pickerStart;
-            OverviewLanes.ServerDataStartUtc = start;
-            _serverDataStartReadUtc = DateTime.UtcNow;
+            start = await _dataService.GetServerDataStartAsync(_server.ServerId, _server.IsPostgres);
         }
         catch
         {
             /* The start only trims empty width off a chart. A read that failed makes no claim, so the charts fall back to the
                picked range (as Lite does) rather than trust a start the failed read could not confirm. The read time stays
                old, so the next refresh tries again. */
+            _pickerDataStartGeneration++;
             ServerDataStartUtc = null;
             OverviewLanes.ServerDataStartUtc = null;
+            return;
         }
+
+        /* Not through the property: an older hourly row may be stored, so the picker keeps its note until its own read answers. */
+        _serverDataStartUtc = start;
+        OverviewLanes.ServerDataStartUtc = start;
+        _serverDataStartReadUtc = DateTime.UtcNow;
+        StartPickerDataStartRead(start);
+    }
+
+    /* Counts the picker's reads, so one that ends after a newer read, a failed refresh or the tab's close writes nothing. */
+    private int _pickerDataStartGeneration;
+    private readonly BackgroundCancelSource _pickerDataStartClosed = new();
+
+    private void StartPickerDataStartRead(DateTime? start)
+    {
+        if (_pickerDataStartClosed.IsCancellationRequested)
+        {
+            return;
+        }
+
+        var generation = ++_pickerDataStartGeneration;
+        if (_server.IsPostgres)
+        {
+            RangePicker.DataStartUtc = start;
+            return;
+        }
+
+        PickerDataStartRead = ReadPickerDataStartAsync(start, generation);
+    }
+
+    private async Task ReadPickerDataStartAsync(DateTime? start, int generation)
+    {
+        DateTime? pickerStart = null;
+        try
+        {
+            /* It runs beside the charts' reads, so it takes the deadline of a full fan-out. */
+            using var fanOut = ViewerReadFanOut.Of(ViewerReadFanOut.MaxConcurrentReads);
+            pickerStart = await (PickerDataStartReadOverride?.Invoke(start)
+                ?? _dataService.GetPickerDataStartAsync(_server.ServerId, _server.IsPostgres, start, _pickerDataStartClosed.Token));
+        }
+        catch (OperationCanceledException)
+        {
+            return; // the tab closed
+        }
+        catch (Exception ex)
+        {
+            /* The note is left out, because an older row may be stored. The next read waits its turn, so a read that times out does not
+               run at every refresh. */
+            ViewerLogger.Warn("Viewer", $"the picker's data start read failed: {ex.Message}");
+        }
+
+        if (generation == _pickerDataStartGeneration)
+        {
+            RangePicker.DataStartUtc = pickerStart;
+        }
+    }
+
+    /// <summary>Called when the tab closes: a picker read that is still out is cancelled and writes nothing, and none starts.</summary>
+    private void DisposePickerDataStartRead()
+    {
+        _pickerDataStartGeneration++;
+        _pickerDataStartClosed.Cancel();
+        _pickerDataStartClosed.Dispose();
     }
 
     /// <summary>The X axis start of a time chart over [start, end] (#7386), in the charts' OLE automation dates.</summary>

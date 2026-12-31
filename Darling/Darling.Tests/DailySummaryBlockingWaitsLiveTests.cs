@@ -184,7 +184,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
-        await using var postgres = NpgsqlDataSource.Create(DarlingStoreConnection.PinSessionTimeZoneUtc(cs!));
+        await using var postgres = NpgsqlDataSource.Create(DarlingStoreConnection.PinStoreSession(cs!));
         var bodySucceeded = false;
         try
         {

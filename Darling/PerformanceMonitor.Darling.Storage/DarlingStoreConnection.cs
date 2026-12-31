@@ -17,26 +17,23 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #4277: pins every STORE session's <c>timezone</c> to UTC client-side (the v9 conf block reaches only a managed
-/// store). Timestamps are naive UTC, so a naive-to-<c>timestamptz</c> comparison shifts under a non-UTC session.
+/// Gives every STORE session its UTC <c>timezone</c> (#4277) and the store's search path (#14295) client-side, because the
+/// server's own defaults reach only some stores. Timestamps are naive UTC, so a naive-to-<c>timestamptz</c> comparison shifts under a non-UTC session.
 /// <para>A MONITORED target's string is never pinned: its zone is read on purpose
-/// (<c>PgTargetBaselineProvider.Clock.cs</c>). This overwrites a caller's <c>Timezone</c>, unlike
-/// <see cref="EnsureStoreSearchPath"/>.</para>
+/// (<c>PgTargetBaselineProvider.Clock.cs</c>). This overwrites a caller's <c>Timezone</c> and keeps a caller's
+/// search path.</para>
 /// </summary>
 public static class DarlingStoreConnection
 {
     /// <summary>
-    /// Forces <c>Timezone=UTC</c> by APPENDING, never through a builder round trip, which turns an explicit empty value
+    /// Forces <c>Timezone=UTC</c> and adds <see cref="StoreSearchPath"/> when the string names no path, by APPENDING, never through a builder round trip, which turns an explicit empty value
     /// (<c>Password=''</c>) into "not set" and lets Npgsql fall back to <c>PG*</c> variables (#4285). Npgsql keeps the
     /// last repeat of a keyword.
     /// </summary>
-    public static string PinSessionTimeZoneUtc(string connectionString)
+    public static string PinStoreSession(string connectionString)
     {
-        /* Parse once, so a malformed string fails here exactly as Npgsql's own constructor would — the
-           discarded builder exists only for that validation, never for re-serializing the string. */
-        _ = new NpgsqlConnectionStringBuilder(connectionString);
-
-        return connectionString + ";Timezone=UTC";
+        /* The parse in EnsureStoreSearchPath makes a malformed string fail here exactly as Npgsql's own constructor would. */
+        return EnsureStoreSearchPath(connectionString) + ";Timezone=UTC";
     }
 
     /// <summary>
@@ -49,8 +46,9 @@ public static class DarlingStoreConnection
 
     /// <summary>
     /// Adds the collect/config search path if ABSENT, so an operator's own path wins. <c>ALTER DATABASE ... SET
-    /// search_path</c> misses connections opened before it and non-owner logins (#6630).
-    /// <para>APPENDS, for the reason in <see cref="PinSessionTimeZoneUtc"/>.</para>
+    /// search_path</c> misses connections opened before it and non-owner logins (#6630). <see cref="PinStoreSession"/> calls it, so
+    /// only code that shows or compares the string calls it directly.
+    /// <para>APPENDS, for the reason in <see cref="PinStoreSession"/>.</para>
     /// </summary>
     public static string EnsureStoreSearchPath(string connectionString)
     {
@@ -91,7 +89,7 @@ public static class DarlingStoreConnection
     /// <summary>
     /// The ONE place every STORE connection string picks up its surface's <c>ApplicationName</c> (#4479, #4442): the service's
     /// collection loop, the CLI verbs, the managed-runtime bootstrap/upgrade, and the viewer. Set-if-ABSENT, unlike
-    /// <see cref="PinSessionTimeZoneUtc"/>'s overwrite: an <c>ApplicationName</c> the operator set keeps, because this is only a label
+    /// <see cref="PinStoreSession"/>'s overwrite: an <c>ApplicationName</c> the operator set keeps, because this is only a label
     /// for <c>pg_stat_activity</c> and a store log's <c>%a</c>.
     /// </summary>
     public static string WithApplicationName(string connectionString, string applicationName)
@@ -147,7 +145,7 @@ public static class DarlingStoreConnection
             }
 
             using var dataSource = PostgresTlsChainPolicy.CreateDataSource(
-                DarlingStoreConnection.PinSessionTimeZoneUtc(
+                DarlingStoreConnection.PinStoreSession(
                     DarlingStoreConnection.WithApplicationName(connectionString, ProofApplicationName)));
             return null;
         }

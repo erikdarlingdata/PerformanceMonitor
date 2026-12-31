@@ -209,8 +209,8 @@ public sealed partial class DarlingMcpFinOpsTools
     }
 
     /// <summary>
-    /// Builds the payload from an analysis result, or an empty status when the (filtered) result holds no
-    /// roll-ups. A null <paramref name="emptyStatus"/> falls back to the generic empty message.
+    /// Builds the payload from an analysis result, or a status with no data when the (filtered) result holds no
+    /// roll-ups. A null <paramref name="emptyStatus"/> means <c>unavailable</c> when nothing was collected, else <c>empty</c>.
     /// </summary>
     internal static string BuildIndexAnalysisPayload(
         string serverName, IndexCleanupAnalysisResult result, int limit, string? databaseName, bool fullText, string? emptyStatus,
@@ -223,7 +223,7 @@ public sealed partial class DarlingMcpFinOpsTools
             return emptyStatus
                 ?? (databasesLeftOut > 0
                     ? McpHelpers.Status("empty", $"No index statistics for a database this server still has in the latest snapshots.")
-                    : McpHelpers.Status("empty", "No index statistics were collected for this server yet, so there is no index analysis."));
+                    : McpHelpers.Status("unavailable", "No index statistics were collected for this server yet, so there is no index analysis. Check get_collection_health for the index_object_stats collector."));
         }
 
         databaseName = NormalizeOptionalText(databaseName);
@@ -299,16 +299,22 @@ public sealed partial class DarlingMcpFinOpsTools
         var read = await DarlingFinOpsIndexAnalysisReader.GetIndexAnalysisWithSnapshotTimesAsync(
             postgres, resolved.ServerId, McpCommandDeadlines.ReadSeconds, logger, ct);
         var result = read.Result;
-        string? notCollected = null;
+        string? emptyStatus = null;
         if (result.DatabaseRollups.Count == 0)
         {
-            notCollected = await DarlingEngineCapability.NotCollectedStatusAsync(
+            emptyStatus = await DarlingEngineCapability.NotCollectedStatusAsync(
                 postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", ct);
+            /* A clean run that found no table is a true negative. Left-out databases have rows, so they keep their own answer. */
+            if (emptyStatus is null && read.OmittedDatabases is not { Count: > 0 })
+            {
+                emptyStatus = await DarlingMcpObjectStatsTools.HealthyEmptyAsync(
+                    postgres, resolved.ServerId, resolved.DisplayName, "index statistics", null, ct);
+            }
         }
 
         /* #5633 review (finding D): a page with rows or without names the databases the read left out, in the envelope. */
         return McpHelpers.WithDatabasesLeftOut(
-            BuildIndexAnalysisPayload(resolved.DisplayName, result, limit, databaseName, fullText, notCollected, read.SnapshotTimes, read.OmittedDatabases?.Count ?? 0, read.LeftOverDatabaseIds),
+            BuildIndexAnalysisPayload(resolved.DisplayName, result, limit, databaseName, fullText, emptyStatus, read.SnapshotTimes, read.OmittedDatabases?.Count ?? 0, read.LeftOverDatabaseIds),
             read.OmittedDatabases)!;
     }
 }

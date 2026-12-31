@@ -98,7 +98,7 @@ public static partial class DarlingCliCommands
         }
 
         await using var connection = PostgresTlsChainPolicy.CreateConnection(
-            DarlingStoreConnection.PinSessionTimeZoneUtc(
+            DarlingStoreConnection.PinStoreSession(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
         try
         {
@@ -703,7 +703,7 @@ public static partial class DarlingCliCommands
         }
 
         await using var connection = PostgresTlsChainPolicy.CreateConnection(
-            DarlingStoreConnection.PinSessionTimeZoneUtc(
+            DarlingStoreConnection.PinStoreSession(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
         try
         {
@@ -1150,7 +1150,7 @@ public static partial class DarlingCliCommands
         }
 
         await using var connection = PostgresTlsChainPolicy.CreateConnection(
-            DarlingStoreConnection.PinSessionTimeZoneUtc(
+            DarlingStoreConnection.PinStoreSession(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
         try
         {

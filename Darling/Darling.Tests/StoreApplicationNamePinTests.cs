@@ -58,7 +58,7 @@ public sealed class StoreApplicationNamePinTests
 
     /// <summary>
     /// Pins the HELPER and the SHAPE the worker's own site wires (<see cref="DarlingStoreConnection.WithApplicationName"/>
-    /// wrapped in <see cref="DarlingStoreConnection.PinSessionTimeZoneUtc"/> straight into
+    /// wrapped in <see cref="DarlingStoreConnection.PinStoreSession"/> straight into
     /// <c>NpgsqlDataSource.Create</c>), read back live from <c>pg_stat_activity</c> — not a product call
     /// site; <c>ViewerApplicationNameLiveTests</c> is the pin that goes through
     /// a real product constructor for the Viewer's own site.
@@ -77,10 +77,10 @@ public sealed class StoreApplicationNamePinTests
 
         try
         {
-            /* The same shape DarlingWorker.RunCollectionLoopAsync wires: PinSessionTimeZoneUtc wrapping
+            /* The same shape DarlingWorker.RunCollectionLoopAsync wires: PinStoreSession wrapping
                WithApplicationName, straight into NpgsqlDataSource.Create. */
             await using var postgres = NpgsqlDataSource.Create(
-                DarlingStoreConnection.PinSessionTimeZoneUtc(
+                DarlingStoreConnection.PinStoreSession(
                     DarlingStoreConnection.WithApplicationName(scratch.ConnectionString, DarlingManagedPostgres.ServiceApplicationName)));
 
             await using var connection = await postgres.OpenConnectionAsync(ct);
@@ -118,7 +118,7 @@ public sealed class StoreApplicationNamePinTests
         try
         {
             await using var postgres = NpgsqlDataSource.Create(
-                DarlingStoreConnection.PinSessionTimeZoneUtc(
+                DarlingStoreConnection.PinStoreSession(
                     DarlingStoreConnection.WithApplicationName(scratch.ConnectionString, ViewerSettings.BuiltApplicationName)));
 
             await using var connection = await postgres.OpenConnectionAsync(ct);

@@ -102,10 +102,10 @@ public sealed partial class ViewerDataService
         int serverId, DateTime fromDate, DateTime toDate, CancellationToken cancellationToken = default)
         => (await ReadDailySummaryRangeAsync(serverId, fromDate, toDate, cancellationToken)).Rows;
 
-    /// <summary>The range read plus the horizon its rows were judged against, so the single-day path can
-    /// judge an ABSENT day without reading the horizon a second time (review note on #3661).</summary>
-    private async Task<(List<DailySummaryRow> Rows, DateTime RetentionHorizon)> ReadDailySummaryRangeAsync(
-        int serverId, DateTime fromDate, DateTime toDate, CancellationToken cancellationToken)
+    /// <summary>The range read plus the horizon its rows were judged against, so a caller can judge an ABSENT day
+    /// without reading the horizon a second time (review note on #3661).</summary>
+    internal async Task<(List<DailySummaryRow> Rows, DateTime RetentionHorizon)> ReadDailySummaryRangeAsync(
+        int serverId, DateTime fromDate, DateTime toDate, CancellationToken cancellationToken = default)
     {
         /* #8549: the five lookups the range read needs before it starts (rollup availability, the two banding
            tiers, the retention horizon, the separately monitored list). None reads another's answer and each runs
@@ -219,6 +219,13 @@ public sealed partial class ViewerDataService
                     : raw).ToList();
         }
 
+        /* #14294: which part of each day was watched is read beside the month, so every deadline is priced for one more read and the month
+           leaves it a pool permit. */
+        var asOf = DateTime.UtcNow;
+        var daysToJudge = CardWatchReader.DaysToJudge(fromDate, toDate, horizon, asOf);
+        var watchReads = daysToJudge.Count > 0 ? 1 : 0;
+        var missParts = DailySummaryMissPartsForTests ?? Math.Clamp(ViewerReadFanOut.MaxConcurrentReads - watchReads, 1, DailySummaryMissParts);
+
         /* #4232: the closed-day cache. The viewer's calendar reads are always live ("as of now"), so every
            call is cache-eligible. ToDailySummaryRow re-reads the live banding/horizon on every row, cached or
            fresh, every call — never from whatever a cached block happened to compute them as when it was built
@@ -237,14 +244,18 @@ public sealed partial class ViewerDataService
             routedSql: sql,
             asOfNow: true,
             day: raw => raw.Day,
-            runRange: (start, end, ct) => RunRangeAsync(sql, scope, start, end, ct),
+            runRange: async (start, end, ct) =>
+            {
+                using var readFanOut = ViewerReadFanOut.Of(1 + watchReads);
+                return await RunRangeAsync(sql, scope, start, end, ct);
+            },
             scopeKey: DailySummaryAzureMasterScope.CacheScopeKey(scope),
             cancellationToken: cancellationToken,
             trustFromUtc: DailySummaryRangeCache.TrustFloorFor(horizon), // #6809: the horizon day and older are re-read within the hour, never held for a day
-            missParts: DailySummaryMissPartsForTests ?? Math.Min(DailySummaryMissParts, ViewerReadFanOut.MaxConcurrentReads),
+            missParts: missParts,
             runMissRanges: async (ranges, ct) =>
             {
-                using var readFanOut = ViewerReadFanOut.Of(ranges.Count);
+                using var readFanOut = ViewerReadFanOut.Of(ranges.Count + watchReads);
                 return await Task.WhenAll(ranges.Select(range => RunRangeAsync(sql, scope, range.Start, range.End, ct)));
             });
 
@@ -252,31 +263,37 @@ public sealed partial class ViewerDataService
            deadlocks, as get_daily_health does. An empty list (every other target) is today's read, unchanged. A
            scoping fault is logged and the days are read unscoped, so the calendar never loses a day to it. */
         var separatelyMonitored = await separatelyMonitoredRead;
-        List<RawDailySummaryDay> rawResults;
-        if (separatelyMonitored.Count > 0)
+        async Task<List<RawDailySummaryDay>> ReadMonthAsync()
         {
+            if (separatelyMonitored.Count == 0)
+            {
+                return await ReadRawAsync(routedSql, null);
+            }
+
             try
             {
                 await ScopeReadStageAsync("dailysummary");
-                rawResults = await ReadRawAsync(DailySummaryAzureMasterScope.Scope(routedSql), separatelyMonitored);
+                return await ReadRawAsync(DailySummaryAzureMasterScope.Scope(routedSql), separatelyMonitored);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 ViewerLogger.Warn("ViewerDataService", $"Daily summary for server {serverId} could not be scoped to the master's own events; reading it unscoped: {ex.Message}");
-                rawResults = await ReadRawAsync(routedSql, null);
+                return await ReadRawAsync(routedSql, null);
             }
-        }
-        else
-        {
-            rawResults = await ReadRawAsync(routedSql, null);
         }
 
         /* #13018: judged on every read and never cached, only for days whose rows the store still holds. */
-        var watches = await CardWatchReader.JudgeDaysAsync(
-            _dataSource, serverId, rawResults.Select(raw => raw.Day.Date).Where(day => day >= horizon.Date).ToArray(), DateTime.UtcNow,
-            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, at => ViewerTimeHelper.FormatForDisplay(at, EmptyClaimTimeFormat),
-            onFailure: ex => ViewerLogger.Warn("ViewerDataService", $"Daily summary for server {serverId}: which part of each day was watched could not be read: {ex.Message}"),
-            cancellationToken: ViewerReadScope.Effective(cancellationToken));
+        Task<IReadOnlyDictionary<DateTime, DailySummaryWatch>> JudgeDaysAsync(CancellationToken ct)
+        {
+            using var readFanOut = ViewerReadFanOut.Of(missParts + watchReads);
+            return CardWatchReader.JudgeDaysAsync(
+                _dataSource, serverId, daysToJudge, asOf,
+                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, at => ViewerTimeHelper.FormatForDisplay(at, EmptyClaimTimeFormat),
+                onFailure: ex => ViewerLogger.Warn("ViewerDataService", $"Daily summary for server {serverId}: which part of each day was watched could not be read: {ex.Message}"),
+                cancellationToken: ct);
+        }
+
+        var (rawResults, watches) = await CardWatchReader.JudgeBesideAsync(ReadMonthAsync, JudgeDaysAsync, ViewerReadScope.Effective(cancellationToken));
         var results = rawResults.Select(raw => ToDailySummaryRow(raw, banding, horizon, watches.GetValueOrDefault(raw.Day.Date))).ToList();
 
         return (results, horizon);
