@@ -70,10 +70,10 @@ internal static class AgAlertSequenceModel
     /// <summary>The alert history: every alert except one that reached no channel, and every end.</summary>
     internal sealed class History : IAlertHistoryStore
     {
-        private readonly List<(string Metric, DateTime At, string? Context, string? Detail)> _rows = [];
+        private readonly List<(string Server, string Metric, DateTime At, string? Context, string? Detail)> _rows = [];
 
-        public void Add(string metric, DateTime at, AlertContext? context, string? detail) =>
-            _rows.Add((metric, at, context is null ? null : AlertContextSerializer.Serialize(context), detail));
+        public void Add(string metric, DateTime at, AlertContext? context, string? detail, string server = "") =>
+            _rows.Add((server, metric, at, context is null ? null : AlertContextSerializer.Serialize(context), detail));
 
         public Task RecordAlertAsync(AlertHistoryRecord record) => Task.CompletedTask;
         public Task<DateTime?> GetLastEmailSentUtcAsync(string serverId, string metricName, string? dedupKey = null) => Task.FromResult<DateTime?>(null);
@@ -85,7 +85,8 @@ internal static class AgAlertSequenceModel
             string serverId, string metricName, IReadOnlyList<string> resolutionMetricNames, DateTime? sinceUtc, DateTime? untilUtc,
             bool countMuted = true)
         {
-            var rows = _rows.Where(r => (sinceUtc is null || r.At >= sinceUtc) && (untilUtc is null || r.At < untilUtc)).Reverse().ToList();
+            var rows = _rows.Where(r => r.Server == serverId || r.Server.Length == 0 || serverId.Length == 0)
+                .Where(r => (sinceUtc is null || r.At >= sinceUtc) && (untilUtc is null || r.At < untilUtc)).Reverse().ToList();
             return Task.FromResult(new AlertHistoryStanding(
                 rows.Where(r => r.Metric == metricName).Select(r => new AlertHistoryFire(r.At, 0, r.Context, r.Detail)).ToList(),
                 rows.Where(r => resolutionMetricNames.Contains(r.Metric)).Select(r => new AlertHistoryClear(r.At, r.Context, r.Detail)).ToList()));

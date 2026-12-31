@@ -26,6 +26,7 @@ public sealed class DagAlertSequenceTests
     private sealed class App : IDagAlertApp, IAlertDeliverer
     {
         private readonly DarlingSelfAlertTests.Harness _h = new();
+        private readonly AgAlertSequenceModel.History _history = new();
         private DarlingSelfAlertEvaluator _evaluator;
 
         public App()
@@ -33,6 +34,7 @@ public sealed class DagAlertSequenceTests
             _h.Settings.CooldownMinutes = DagAlertSequences.CooldownMinutes;
             _h.AgLagAlertSeconds = DagAlertSequences.LagSeconds;
             _h.Deliverer.Inner = this;
+            _h.History.StandingFrom = _history;
             _evaluator = _h.Build();
         }
 
@@ -49,6 +51,16 @@ public sealed class DagAlertSequenceTests
             var name = serverId.ToString(CultureInfo.InvariantCulture);
             await _evaluator.ApplyDagLinkHealthAsync(serverId, name, links, CancellationToken.None);
             await _evaluator.ApplyDagLagAsync(serverId, name, databases, CancellationToken.None);
+            foreach (var outcome in _h.Deliverer.Outcomes.Skip(outcomes).Where(o => o.Muted || !SendsFail))
+            {
+                _history.Add(outcome.MetricName, Now, outcome.Context, outcome.DetailText, outcome.ServerName);
+            }
+
+            foreach (var end in _h.History.Records.Skip(records))
+            {
+                _history.Add(end.MetricName, Now, null, end.DetailText, end.ServerName);
+            }
+
             return _h.Deliverer.Outcomes.Skip(outcomes)
                 .Select(o => new DagSent(o.MetricName, DagAlertSequences.MemberIn(o.DetailText), o.Muted ? "muted" : SendsFail ? "failed" : "told", int.Parse(o.ServerName, CultureInfo.InvariantCulture)))
                 .Concat(_h.History.Records.Skip(records)

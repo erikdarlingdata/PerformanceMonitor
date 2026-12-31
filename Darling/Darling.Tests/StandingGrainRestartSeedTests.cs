@@ -433,6 +433,60 @@ public sealed class StandingGrainRestartSeedTests
         Assert.Contains("Sales2", rig.Deliverer.Outcomes.Single(o => o.MetricName == "AG Sync Fell Behind").DetailText, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("SRV: database {0} in AG AgA on replica R1 has caught up with the primary")]
+    [InlineData("Database {0} in AG AgA on replica R1 has caught up with the primary.")]
+    [InlineData("SRV: data movement for {0} in AG AgA on replica R1 has resumed")]
+    [InlineData("Availability Group 'AgA': data movement for {0} on replica R1 has resumed.")]
+    public void ARecoveryClosesOnlyTheDatabaseOfItsExactName(string wording)
+    {
+        var text = string.Format(System.Globalization.CultureInfo.InvariantCulture, wording, "sales");
+        bool Owns(string database) =>
+            AgAlertContexts.OwnsSyncClear(text, "AgA", database, "R1") || AgAlertContexts.OwnsResumedClear(text, "AgA", database, "R1");
+
+        Assert.True(Owns("sales"));
+        Assert.False(Owns("Sales"));
+    }
+
+    [Theory]
+    [InlineData("link")]
+    [InlineData("lag")]
+    [InlineData("suspended")]
+    [InlineData("behind")]
+    [InlineData("caught up")]
+    public async Task AServerRemovedDuringTheHistoryRead_SendsNothing(string reading)
+    {
+        var rig = new Rig();
+        var reads = 0;
+        rig.History.StandingFor = (_, metric) =>
+        {
+            reads++;
+            rig.Evaluator.Forget(ServerId);
+            return metric == AgAlertPolicy.SyncFellBehindMetric && reading == "caught up"
+                ? AlertHistoryStanding.Of(AgFire("Sales", T0.AddHours(-1)))
+                : AlertHistoryStanding.Empty;
+        };
+
+        var generation = rig.Evaluator.GenerationOf(ServerId);
+        await (reading switch
+        {
+            "link" => rig.Evaluator.ApplyDagLinkHealthAsync(
+                ServerId, "SRV", [new DagLinkReading("Dag", "Member", "SECONDARY", "DISCONNECTED", "NOT_HEALTHY", false)], Ct, generation),
+            "lag" => rig.Evaluator.ApplyDagLagAsync(
+                ServerId, "SRV", [new DagLagReading("Dag", "Member", "Sales", 900, false)], Ct, generation),
+            "suspended" => rig.Evaluator.ApplyAgDatabaseHealthAsync(
+                ServerId, "SRV", [CaughtUp("Sales") with { IsSuspended = true }], Ct, generation),
+            "behind" => rig.Evaluator.ApplyAgDatabaseHealthAsync(
+                ServerId, "SRV", [Behind("Sales") with { IsSuspended = null }], Ct, generation),
+            _ => rig.Evaluator.ApplyAgDatabaseHealthAsync(
+                ServerId, "SRV", [CaughtUp("Sales") with { IsSuspended = null }], Ct, generation),
+        });
+
+        Assert.Equal(1, reads);
+        Assert.Empty(rig.Deliverer.Outcomes);
+        Assert.Empty(rig.History.Records);
+    }
+
     [Fact]
     public async Task AClearOfALongerReplicaName_DoesNotCloseIt()
     {
