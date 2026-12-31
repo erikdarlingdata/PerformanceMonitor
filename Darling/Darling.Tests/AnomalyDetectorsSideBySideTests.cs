@@ -629,6 +629,18 @@ FROM generate_series(0, 2783) AS g", connection))
             await io.ExecuteNonQueryAsync(ct);
         }
 
+        /* The pass runs its detectors only for a server with CPU or wait rows. */
+        await using (var cpu = new NpgsqlCommand(@"
+INSERT INTO collect.cpu_utilization_stats
+(collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+VALUES (987600001, $1 - interval '1 day', $2, $3, $1 - interval '1 day', 10, 0)", connection))
+        {
+            cpu.Parameters.AddWithValue(end);
+            cpu.Parameters.AddWithValue(ServerId);
+            cpu.Parameters.AddWithValue(ServerName);
+            await cpu.ExecuteNonQueryAsync(ct);
+        }
+
         await TimescaleSupport.EnsureBaselineFallbackViewsAsync(connection, null, ct);
         await using var postgres = AgentIdentityLiveTests.PoolOfOne(scratch.ConnectionString);
         var logger = new CapturingTestLogger();
