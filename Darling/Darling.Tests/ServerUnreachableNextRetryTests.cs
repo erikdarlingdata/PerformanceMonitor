@@ -198,7 +198,7 @@ public sealed class ServerUnreachableNextRetryTests
     {
         var r = RunButtonHarness();
 
-        foreach (var server in new[] { "srv-down", "srv-stored" })
+        foreach (var server in new[] { "srv-down", "srv-stored", "srv-other" })
         {
             Assert.True(r.GetProperty(server).GetProperty("disabled").GetBoolean(), server + " is unreachable, so the button is off");
             Assert.StartsWith("This server is offline: the service has no connection to it", r.GetProperty(server).GetProperty("title").GetString());
@@ -207,5 +207,18 @@ public sealed class ServerUnreachableNextRetryTests
         var up = r.GetProperty("srv-up");
         Assert.False(up.GetProperty("disabled").GetBoolean());
         Assert.DoesNotContain("offline", up.GetProperty("title").GetString());
+        Assert.False(r.GetProperty("srv-twin").GetProperty("disabled").GetBoolean(), "the offline server only shows this server's stored name");
+        Assert.True(r.GetProperty("srv-twin#4").GetProperty("disabled").GetBoolean(), "the page shows the offline server, by its id");
+    }
+
+    [Fact]
+    public void The_table_after_a_run_holds_the_rows_of_the_server_that_ran_when_its_display_name_is_another_servers_stored_name()
+    {
+        var after = RunButtonHarness().GetProperty("afterRun");
+
+        Assert.Equal(6, after.GetProperty("ranOn").GetInt32());
+        var table = after.GetProperty("table").GetString();
+        Assert.Contains("rows_of_6", table);
+        Assert.DoesNotContain("rows_of_3", table);
     }
 }

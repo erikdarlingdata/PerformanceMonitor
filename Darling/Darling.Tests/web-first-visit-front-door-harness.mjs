@@ -111,10 +111,11 @@ const json = (body, status = 200) => ({ status, body });
 const storeOf = (opts) => (opts.headers || {})["X-Darling-Store"] || "";
 const answerFor = (url, opts) => {
   const p = url.split("?")[0];
-  if (p === "/api/session") return json({ can_edit: false, front_door: true });
+  if (p === "/api/session") return json({ can_edit: process.env.BUTTON != null, front_door: true });
   if (p === "/api/front-door") return json({ stores: STORES.map((n) => ({ name: n, health: "ok", server_count: 1 })) });
   if (p === "/api/front-door/locate") return json({ store: ownStore, server_name: "alpha" });
   if (p === "/api/fleet") return json(fleetOf(["alpha"], serverCard));
+  if (p.endsWith("/available")) return json({ can_queue: true, can_edit: true, managed_store: true });
   if (p === "/api/catalog") return json({ reads: [], viz: [], compose: {} });
   return json({});
 };
@@ -130,7 +131,7 @@ let pending = [];
 const fetchLog = [];
 globalThis.fetch = (url, opts = {}) => {
   url = String(url);
-  const rec = { at: now, url, store: storeOf(opts), signal: opts.signal || null, aborted: false, answeredAt: null };
+  const rec = { at: now, url, store: storeOf(opts), signal: opts.signal || null, aborted: false, answeredAt: null, method: opts.method || "GET", body: opts.body };
   fetchLog.push(rec);
   return new Promise((resolve, reject) => {
     const a = answerFor(url, opts);
@@ -194,6 +195,18 @@ const hashFor = (store, server) => "#/" + (store ? "s/" + store + "/" : "") + "s
 const startScenario = (own) => { fleetDelay = { use1: own, use2: 300, use3: 600 }; };
 
 const scenarios = {
+  /* Opens the page by ROUTE, presses the button named BUTTON once the card is in, and reports the body of each request it posted. */
+  async pressAction() {
+    startScenario(Number(process.env.OWN_MS || 700));
+    await boot(hashFor("use1", ROUTE));
+    await advance(4000);
+    const textOf = (n) => (typeof n === "string" ? n : (n.textContent || "") + (n.children || []).map(textOf).join(""));
+    const found = [];
+    const walk = (n) => { if (!n || typeof n !== "object") return; if (n.tag === "button" && textOf(n) === process.env.BUTTON && n.listeners.click) found.push(n); (n.children || []).forEach(walk); };
+    walk(byId.main);
+    if (found.length) { found[0].dispatch("click"); await advance(500); }
+    return { buttons: found.length, posts: fetchLog.filter((r) => r.method === "POST").map((r) => ({ url: r.url, body: JSON.parse(r.body) })), finalHash: location.hash };
+  },
   /* A first visit through a front door of three stores. The server's own store answers its fleet read at OWN_MS, after the panel reads
      have started and, with a short PANEL_MS, after they have all finished. */
   async firstVisit() {

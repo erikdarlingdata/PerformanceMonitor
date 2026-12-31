@@ -859,9 +859,18 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
         MapPersonalTokens(app, ownerSource, personalTokenSnapshot, personalTokens, logger, TimeProvider.System);
         MapProposals(app, postgres, new AgentChangeUndo(postgres, McpCommandDeadlines.ReadSeconds), logger, ownerSource, dataDetail, managedStore, adminArm);
         MapQueryTags(app, postgres, logger, readAdmission, readLatencyRecorder);
-        MapCollectorRuns(app, new PostgresSnapshotNowStore(postgres), logger, async (name, ct) => { var (r, err) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, name, ct, NameClash.Refuse); return (r.ServerId, err); });
-        MapActiveQueriesLive(app, new PostgresActiveQueriesLiveStore(postgres), logger, async (name, ct) => { var (r, err) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, name, ct, NameClash.Refuse); return (r.ServerId, err); }, managedStore, readAdmission: readAdmission, readLatencyRecorder: readLatencyRecorder);
-        MapAnalyzeNow(app, new PostgresAnalyzeNowStore(postgres), postgres, logger, async (name, ct) => { var (r, err) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, name, ct, NameClash.Refuse); return (r.ServerId, err); }, managedStore);
+        /* The id of the card a page shows decides. A name alone is refused when it fits two servers (#14262). */
+        async Task<(int ServerId, string? Error)> ResolvePageServer(int? id, string name, CancellationToken ct)
+        {
+            var (resolved, error) = id is int serverId
+                ? await DarlingServerResolver.ResolveIdOrErrorAsync(postgres, serverId, ct)
+                : await DarlingServerResolver.ResolveOrErrorAsync(postgres, name, ct, NameClash.Refuse);
+            return (resolved.ServerId, error);
+        }
+
+        MapCollectorRuns(app, new PostgresSnapshotNowStore(postgres), logger, ResolvePageServer);
+        MapActiveQueriesLive(app, new PostgresActiveQueriesLiveStore(postgres), logger, ResolvePageServer, managedStore, readAdmission: readAdmission, readLatencyRecorder: readLatencyRecorder);
+        MapAnalyzeNow(app, new PostgresAnalyzeNowStore(postgres), postgres, logger, ResolvePageServer, managedStore);
         MapServers(app, postgres, logger, allowWindowsAuthOverUnverifiedTls: allowWindowsAuthOverUnverifiedTls);
         MapAlertHistoryDismiss(app, postgres, logger);
         MapInvestigationFeedback(app, postgres, logger, managedStore, adminArm);

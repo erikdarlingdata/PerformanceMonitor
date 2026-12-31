@@ -184,6 +184,14 @@ export function serverIsOffline(server) {
   return !!remembered && !!remembered.card && remembered.card.is_online === false;
 }
 
+/* The server whose card the grid's page actions read. It follows a grid that is kept when the link moves to the exact name. */
+let gridOwner = null;
+
+/** The id of the fleet card the page shows for the server, or null while it has none (#14262). */
+function cardServerId(server) {
+  return lastCard.get(server)?.card?.server_id ?? null;
+}
+
 /** True when the server's fleet card says it is an Amazon Aurora PostgreSQL target (is_aurora, #9117). A tab's text that is true only on Aurora reads this
  *  through build()'s ctx.aurora. No card yet reads as not Aurora, which a PostgreSQL tab never meets: it is built after its card arrives. */
 export function serverIsAurora(server) {
@@ -534,7 +542,10 @@ export function renderServer(main, server, tabId, opts) {
           }
           const agrees = beforeCard && !!painted && serverTabsFor(card) === painted && !(serverIsOffline(exactName) && current.tab && current.tab.readsOffline === true)
             && !!gridNode && gridKey === server + "|" + tabKey && !catalogWaits.has(server) && sameRange;
-          if (agrees) renameHold = { from: server, to: exactName, tabKey };
+          if (agrees) {
+            renameHold = { from: server, to: exactName, tabKey };
+            if (gridOwner) gridOwner.server = exactName;
+          }
           try {
             window.dispatchEvent(new Event("hashchange"));
           } finally {
@@ -814,7 +825,9 @@ function redrawPanels() {
   const range = rangeContext();
   rangeNote = range.note || null;
   showRangeNotes();
-  const nodes = current.tab.build(current.server, { ...range, offline: serverIsOffline(current.server), aurora: serverIsAurora(current.server), placeholderData: serverPlaceholderData(current.server), signal: panelAbort.signal });
+  const owner = { server: current.server };
+  gridOwner = owner;
+  const nodes = current.tab.build(current.server, { ...range, offline: serverIsOffline(current.server), aurora: serverIsAurora(current.server), placeholderData: serverPlaceholderData(current.server), signal: panelAbort.signal, serverId: () => cardServerId(owner.server) });
   /* #11848: a tab drawn from placeholders (lazy-panels.js) starts a panel's read when the panel comes within a screen height of the viewport.
      The first draw of the grid, and a range, filter or tab change, start the ones near at once and the rest as they come near. */
   if (hasLazyPanels(nodes)) {

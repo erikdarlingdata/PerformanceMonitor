@@ -15,6 +15,7 @@
  */
 
 import { el, mount, apiGet, apiWrite, listOnlyNote, noticeStrip, noticeStripWithDetail, getActiveDatabaseFilter, localTime } from "../util.js";
+import { serverFields } from "./page-server.js";
 import { getSession } from "../views-api.js";
 import { VIZ, getPanelSignal } from "../panels.js";
 import { canReachPage } from "../refresh-in-place.js";
@@ -80,8 +81,8 @@ function refusalText(res) {
 /**
  * Queue a live read and wait for it. Returns { ok, message, result } where `result` is the service's own answer (rows, fetchedAtUtc).
  */
-export async function runLiveActiveQueries(server) {
-  const queued = await apiWrite("POST", "/api/active-queries/live", { server });
+export async function runLiveActiveQueries(server, serverId) {
+  const queued = await apiWrite("POST", "/api/active-queries/live", serverFields(server, serverId));
   if (queued.expired) return { ok: false, message: "Your session has expired. Sign in again." };
   if (queued.status !== 202 || !queued.body || queued.body.command_id == null) {
     return { ok: false, message: refusalText(queued) };
@@ -161,8 +162,9 @@ function say(server, text, read) {
 
 /**
  * The "Run live now" block for the Active Queries panel. `columns` are the stored grid's columns. A read-only seat gets the list-only note and no button.
+ * `serverId` gives the id of the card on screen, or null while there is none.
  */
-export function activeQueriesLiveBar(server, columns, includeMonitor = false) {
+export function activeQueriesLiveBar(server, columns, includeMonitor, serverId) {
   const slot = el("div", { class: "active-live" }, []);
   slot.style.gridColumn = "1 / -1";
   /* The probe takes this render's abort signal (taken now, the panel signal moves on), so a render the next tick replaced does not leave it running. */
@@ -201,7 +203,7 @@ export function activeQueriesLiveBar(server, columns, includeMonitor = false) {
       notify(server);
       say(server, "Reading the running requests now...");
       try {
-        const outcome = await runLiveActiveQueries(server);
+        const outcome = await runLiveActiveQueries(server, serverId ? serverId() : null);
         if (!outcome.ok) {
           say(server, "Not read: " + outcome.message);
           return;
