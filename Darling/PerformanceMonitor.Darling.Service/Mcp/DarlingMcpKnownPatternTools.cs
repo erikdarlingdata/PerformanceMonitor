@@ -121,6 +121,8 @@ public sealed class DarlingMcpKnownPatternTools
             created_at_utc = McpHelpers.FormatUtcInstant(e.CreatedAtUtc),
             updated_by = e.UpdatedBy,
             updated_at_utc = McpHelpers.FormatUtcInstant(e.UpdatedAtUtc),
+            /* The web edit sends this back, so a save on an entry that changed since is refused. */
+            version = PgKnownPatternStore.VersionText(e),
             expires_at_utc = McpHelpers.FormatUtcInstant(e.ExpiresAtUtc),
             expired = e.ExpiresAtUtc is { } x && DateTime.SpecifyKind(x, DateTimeKind.Utc) <= now,
         }).ToList();

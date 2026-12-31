@@ -49,10 +49,10 @@ public sealed record AlertServerSnapshot(
     DateTime? CpuSampleTimeUtc,
     IReadOnlyList<string>? SeparatelyMonitoredDatabases = null)
 {
-    /// <summary>The server's store id, when the host has one. Darling sets it so a mute rule keyed on the id
+    /// <summary>The server's store id, when the host has one. Darling and Lite set it so a mute rule keyed on the id
     /// can tell two servers apart that share a display name (a blank name falls back to the host, so two
-    /// databases on one Azure SQL Database logical server read identically). Lite and Dashboard leave it
-    /// null: their rules never carry an id, so their name-keyed match is the only one that applies.</summary>
+    /// databases on one Azure SQL Database logical server read identically). A rule with an id
+    /// never matches a snapshot without one.</summary>
     public int? ServerId { get; init; }
 
     /// <summary>The CPU sample's instant when it came from a TRUE <c>sample_time_utc</c> (#5642), and null

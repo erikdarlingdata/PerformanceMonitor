@@ -219,8 +219,9 @@ public sealed class ViewerMuteRuleActionTests
                 Assert.False(read.Single(r => r.Id == mute.Id).IsDigestAction);
 
                 var back = read.Single(r => r.Id == digest.Id);
+                var opened = back.Clone();
                 back.Action = MuteRuleActions.Mute;
-                await viewer.UpdateMuteRuleAsync(back, ct);
+                await viewer.UpdateMuteRuleAsync(back, opened, ct);
                 Assert.False((await viewer.GetMuteRulesAsync(ct)).Single(r => r.Id == digest.Id).IsDigestAction);
 
                 await Assert.ThrowsAsync<ArgumentException>(() => viewer.InsertMuteRuleAsync(Rule("snooze"), ct));
