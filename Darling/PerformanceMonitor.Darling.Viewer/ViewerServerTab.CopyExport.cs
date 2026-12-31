@@ -14,6 +14,7 @@ using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Win32;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.PlanAnalysis;
 using PerformanceMonitor.Ui;
 using static PerformanceMonitor.Ui.FileSaveHelper;
@@ -87,7 +88,7 @@ public partial class ViewerServerTab
     /// <summary>
     /// Maps a query-grid row to a repro script built from its STORED fields. <paramref name="enrichedPlanXml"/> is the
     /// caller's best-effort stored plan (#4239), and null gives a plan-less repro. Returns null for a row with no query
-    /// text or an unsupported row type, so the caller no-ops.
+    /// text, a text that was not kept or an unsupported row type, so the caller no-ops.
     /// </summary>
     internal static string? BuildReproScriptForRow(object row, string? enrichedPlanXml, string productName, bool isAzureSqlDb = false)
     {
@@ -106,7 +107,7 @@ public partial class ViewerServerTab
                     "Top Queries (dm_exec_query_stats)", isAzureSqlDb, productName);
 
             case ViewerQueryStoreRow qs:
-                if (string.IsNullOrEmpty(qs.QueryText)) return null;
+                if (string.IsNullOrEmpty(qs.QueryText) || qs.QueryText == QueryStoreTextStore.TextNotKept) return null;
                 return ReproScriptBuilder.BuildReproScript(
                     qs.QueryText, qs.DatabaseName, enrichedPlanXml, null,
                     "Query Store", isAzureSqlDb, productName);
@@ -116,7 +117,7 @@ public partial class ViewerServerTab
                plan-change story is in the double-click history window). Build a plan-less repro from the
                sample, exactly what ReproScriptBuilder produces when the plan is unavailable. */
             case ViewerQueryStoreRegressionRow reg:
-                if (string.IsNullOrEmpty(reg.QueryTextSample)) return null;
+                if (string.IsNullOrEmpty(reg.QueryTextSample) || reg.QueryTextSample == QueryStoreTextStore.TextNotKept) return null;
                 return ReproScriptBuilder.BuildReproScript(
                     reg.QueryTextSample, reg.DatabaseName, null, null,
                     "Query Store Regressions", isAzureSqlDb, productName);

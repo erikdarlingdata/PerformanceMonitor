@@ -524,9 +524,24 @@ public sealed class DarlingMcpPlanTools
                     break;
                 case DarlingReproScript.KindQueryStore:
                     db = database_name;
-                    text = await DarlingReproScript.ReadQueryStoreTextAsync(postgres, resolved.ServerId, database_name!, query_id!.Value, cancellationToken);
-                    planXml = text == null ? null : await DarlingStoredPlanReader.GetQueryStorePlanTextAsync(
+                    text = await DarlingReproScript.ReadQueryStoreTextAsync(postgres, resolved.ServerId, database_name!, query_id!.Value, plan_id, cancellationToken);
+                    if (text == QueryStoreTextStore.TextNotKept)
+                    {
+                        return McpHelpers.Status("unavailable",
+                            "Query Store gave this query_id to another statement and the text of the earlier one was not kept, so no repro script can be built.");
+                    }
+
+                    var storedPlan = text == null ? null : await DarlingStoredPlanReader.ResolveQueryStorePlanAsync(
                         postgres, resolved.ServerId, database_name!, query_id.Value, plan_id, cancellationToken: cancellationToken);
+                    /* Without a plan_id the plan found can be of an earlier statement of the id. */
+                    if (plan_id is null && storedPlan is not null
+                        && await DarlingReproScript.ReadQueryStoreTextAsync(
+                            postgres, resolved.ServerId, database_name!, query_id.Value, storedPlan.PlanId, cancellationToken) == QueryStoreTextStore.TextNotKept)
+                    {
+                        storedPlan = null;
+                    }
+
+                    planXml = storedPlan?.PlanXml;
                     break;
                 default:
                     /* #13661: the name is part of the key on Azure SQL Database only. */

@@ -55,17 +55,10 @@ public static class ActualPlanExecutor
     /// <summary>Runs a built batch against the server and returns the captured plan: the production run the
     /// internal overload takes as its seam, so Darling.Tests can see the batch without a SQL Server.</summary>
     private static async Task<string?> RunOnServerAsync(
-        string connectionString, string databaseName, string fullScript, bool isAzureSqlDb, int timeoutSeconds,
+        string connectionString, string databaseName, string fullScript, int timeoutSeconds,
         CancellationToken cancellationToken)
     {
-        /* Override database in connection string */
-        var builder = new SqlConnectionStringBuilder(connectionString);
-        if (!string.IsNullOrEmpty(databaseName) && !isAzureSqlDb)
-        {
-            builder.InitialCatalog = databaseName;
-        }
-
-        await using var connection = new SqlConnection(builder.ConnectionString);
+        await using var connection = new SqlConnection(ConnectionStringFor(connectionString, databaseName));
         await connection.OpenAsync(cancellationToken);
 
         using var command = new SqlCommand(fullScript, connection);
@@ -81,6 +74,19 @@ public static class ActualPlanExecutor
         return await CapturePlanXmlAsync(new SqlActualPlanReader(reader), cancellationToken);
     }
 
+    /// <summary>The connection string for a run in <paramref name="databaseName"/>. A blank name keeps the connection's own
+    /// database. Azure SQL Database needs this most: its script has no USE.</summary>
+    internal static string ConnectionStringFor(string connectionString, string? databaseName)
+    {
+        var builder = new SqlConnectionStringBuilder(connectionString);
+        if (!string.IsNullOrWhiteSpace(databaseName))
+        {
+            builder.InitialCatalog = databaseName;
+        }
+
+        return builder.ConnectionString;
+    }
+
     /// <summary>The executor with the server run replaced by <paramref name="run"/>; everything before the run (the
     /// refusal check and the batch build) is the production path.</summary>
     internal static async Task<string?> ExecuteForActualPlanAsync(
@@ -92,7 +98,7 @@ public static class ActualPlanExecutor
         bool isAzureSqlDb,
         int timeoutSeconds,
         string productName,
-        Func<string, string, string, bool, int, CancellationToken, Task<string?>> run,
+        Func<string, string, string, int, CancellationToken, Task<string?>> run,
         CancellationToken cancellationToken)
     {
         /* #4348: a collector that withheld a statement stored the marker in its place. Re-running that would send
@@ -122,7 +128,7 @@ public static class ActualPlanExecutor
 
         try
         {
-            return await run(connectionString, databaseName, fullScript, isAzureSqlDb, timeoutSeconds, cancellationToken);
+            return await run(connectionString, databaseName, fullScript, timeoutSeconds, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException && cancellationToken.IsCancellationRequested)
         {

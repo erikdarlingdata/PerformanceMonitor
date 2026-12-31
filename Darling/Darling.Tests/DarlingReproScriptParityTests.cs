@@ -8,6 +8,7 @@
 
 using System;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.PlanAnalysis;
 using Xunit;
@@ -114,14 +115,20 @@ public sealed class DarlingReproScriptParityTests
     public void AProcedure_BuildsNoScript() =>
         Assert.Null(DarlingReproScript.Build("procedure", Text, "Orders", Plan, null));
 
-    [Fact]
-    public void TheQueryStoreText_IsReadFromTheCollectorTable_BeforeTheInlineFactColumn()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AQueryStoreRowWhoseTextWasNotKept_BuildsNoViewerScript(bool regression)
     {
-        var sql = DarlingReproScript.QueryStoreTextSql;
-        Assert.True(
-            sql.IndexOf("query_store_text", StringComparison.Ordinal) is var first and >= 0
-            && first < sql.IndexOf("query_store_stats", StringComparison.Ordinal),
-            "query_store_text must be consulted before the inline query_store_stats.query_text");
-        Assert.Contains("COALESCE", sql, StringComparison.Ordinal);
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "ViewerServerTab is a WPF type; the Mac cannot load it.");
+        RunTextNotKept(regression);
+    }
+
+    private static void RunTextNotKept(bool regression)
+    {
+        object row = regression
+            ? new ViewerQueryStoreRegressionRow { QueryTextSample = QueryStoreTextStore.TextNotKept, DatabaseName = "Orders" }
+            : new ViewerQueryStoreRow { QueryText = QueryStoreTextStore.TextNotKept, DatabaseName = "Orders", QueryId = 42, PlanId = 7 };
+        Assert.Null(ViewerServerTab.BuildReproScriptForRow(row, Plan, DarlingReproScript.ProductName));
     }
 }
