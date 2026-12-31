@@ -1102,6 +1102,7 @@ public sealed class DarlingMcpHostService : BackgroundService
 
             _runningPort = effectivePort;
             _servesPersonalTokens = tokenSet.Personal is not null;
+            _mcpTlsCertState.MarkStarted();
             return true;
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

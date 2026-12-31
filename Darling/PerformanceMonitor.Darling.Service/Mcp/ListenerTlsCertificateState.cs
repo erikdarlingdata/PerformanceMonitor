@@ -39,6 +39,15 @@ public abstract class ListenerTlsCertificateState
         string? LoadRefusal = null);
 
     private volatile Snapshot? _current;
+    private volatile bool _hostSettled;
+
+    /// <summary>True once the host has started its listener or released its certificate state, so a null <see cref="Read"/> means
+    /// "nothing to watch". Before that, and after only failed starts, null means the host has not said. Read it before
+    /// <see cref="Read"/>: a certificate is always published before its listener settles.</summary>
+    public bool HostSettled => _hostSettled;
+
+    /// <summary>The owning host's listener is up, with or without a certificate.</summary>
+    public void MarkStarted() => _hostSettled = true;
 
     /// <summary>Publishes the loaded certificate's facts (the owning host only, at start; also for a certificate
     /// the host loaded and then refused for lifetime, so an expired-at-start certificate still surfaces and a
@@ -60,7 +69,11 @@ public abstract class ListenerTlsCertificateState
     /// certificate that cannot be loaded is not a clear, see <see cref="PublishLoadRefusal"/>. Without this the worker
     /// keeps re-firing the expiry alert about a certificate nothing serves (#3514). A port-change rebind runs Stop and
     /// Start in one supervisor tick and re-publishes before the next sweep, so no resolution flickers.</summary>
-    public void Clear() => _current = null;
+    public void Clear()
+    {
+        _current = null;
+        _hostSettled = true;
+    }
 
     /// <summary><see cref="Clear"/> for a start that adopted a certificate but never served it (owning host only). It keeps a load refusal,
     /// a not-yet-valid refusal or an expired certificate (at or before <paramref name="nowUtc"/>): the listener is

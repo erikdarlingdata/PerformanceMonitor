@@ -1408,6 +1408,7 @@ public sealed class DarlingWebHostService : BackgroundService
             }
 
             _runningPort = effectivePort;
+            _certState.MarkStarted();
             return true;
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

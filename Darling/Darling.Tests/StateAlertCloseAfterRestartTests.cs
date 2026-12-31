@@ -185,6 +185,46 @@ public sealed class StateAlertCloseAfterRestartTests
     }
 
     [Fact]
+    public async Task ADailyAlertLeftOpen_StaysOpenAfterARestart_UntilTheClearStateIsProven()
+    {
+        var h = NewHarness();
+        var before = h.Build();
+        await LookAsync(before, DarlingSelfAlertEvaluator.StoreSettingsMetric, h.Now, broken: true);
+        await LookAsync(before, DarlingSelfAlertEvaluator.StaleMuteMetric, h.Now, broken: true);
+        await LookAsync(before, DarlingSelfAlertEvaluator.WebTlsCertExpiryMetric, h.Now, broken: true);
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
+
+        h.Now = T0.AddHours(1);
+        var restarted = h.Build();
+        var settings = new DarlingSelfAlertEvaluator.StoreSettingsReport(true, false, false, Array.Empty<string>(), ConfWriteRan: false);
+        var rules = new MuteRuleService(
+            new ScriptedMuteRuleStore().Failing().Returning(), Microsoft.Extensions.Logging.Abstractions.NullLogger<MuteRuleService>.Instance);
+        await Assert.ThrowsAsync<InvalidOperationException>(rules.LoadAsync);
+        var certificate = new PerformanceMonitor.Darling.Service.Mcp.WebTlsCertificateState();
+        /* A start that published its certificate and then failed says nothing about the certificate either. */
+        certificate.Publish(h.Now.AddDays(-1), h.Now.AddDays(3), "CN=test", "AB", refusedNotYetValid: false);
+        certificate.ClearUnlessRefusal(h.Now);
+
+        await restarted.ApplyStoreSettingsAsync(settings, Ct);
+        await restarted.EvaluateStaleMuteRulesAsync(rules, Ct);
+        await restarted.ApplyWebTlsCertificateAsync(DarlingWorker.ReadWebTlsCertReport(certificate), Ct);
+        Assert.Empty(h.History.Records);
+
+        await rules.LoadAsync();
+        certificate.MarkStarted();
+        await restarted.ApplyStoreSettingsAsync(settings with { ConfWriteRan = true }, Ct);
+        await restarted.EvaluateStaleMuteRulesAsync(rules, Ct);
+        await restarted.ApplyWebTlsCertificateAsync(DarlingWorker.ReadWebTlsCertReport(certificate), Ct);
+        Assert.Equal(
+            new[]
+            {
+                DarlingSelfAlertEvaluator.StoreSettingsResolvedMetric, DarlingSelfAlertEvaluator.StaleMuteResolvedMetric,
+                DarlingSelfAlertEvaluator.WebTlsCertRenewedMetric,
+            },
+            h.History.Records.Select(r => r.MetricName));
+    }
+
+    [Fact]
     public async Task AnOverdueAlert_WaitsAfterARestart_WhileADatabaseIsNotJudged()
     {
         var h = NewHarness();

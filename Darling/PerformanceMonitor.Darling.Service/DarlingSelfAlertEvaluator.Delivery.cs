@@ -434,12 +434,16 @@ internal sealed partial class DarlingSelfAlertEvaluator
             [PlanContentDefaultRowsMetric] = new[] { PlanContentDefaultRowsClearedMetric },
             [PlanContentExpiryHeldMetric] = new[] { PlanContentExpiryHeldClearedMetric },
             [PlanContentDanglingStampsMetric] = new[] { PlanContentDanglingStampsClearedMetric },
+            [StoreSettingsMetric] = new[] { StoreSettingsResolvedMetric },
+            [StaleMuteMetric] = new[] { StaleMuteResolvedMetric },
+            [WebTlsCertExpiryMetric] = new[] { WebTlsCertRenewedMetric },
+            [McpTlsCertExpiryMetric] = new[] { McpTlsCertRenewedMetric },
         };
 
     /// <summary>
     /// #7076: the store-wide alerts that share one metric name across many keys (a job, a policy) and so write every key under
     /// <c>server_id</c> 0. Their fire and resolution rows carry the exact key in <c>alert_key</c> (V234), and the restart seed reads
-    /// them by it. The three single-key fleet alerts are not here: their metric name already is their key
+    /// them by it. The single-key fleet alerts are not here: their metric name already is their key
     /// (<see cref="AlertHistoryServerIdentity.FleetSingleKeyMetrics"/>).
     /// </summary>
     private static readonly HashSet<string> KeyedFleetMetrics = new(StringComparer.Ordinal)
