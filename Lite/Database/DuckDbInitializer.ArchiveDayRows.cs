@@ -51,30 +51,16 @@ internal sealed class ArchiveDayRows(IReadOnlyList<(ArchiveFileStamp File, IRead
             .ToList();
     }
 
-    /// <summary>
-    /// The midnights that cut the days read raw into slices of at most <paramref name="maxRows"/> rows, or one day where a day holds more (#12739).
-    /// The hot table's rows are not counted.
-    /// </summary>
+    /// <summary>The midnights that cut the archived days read raw into slices of one day each (#12739). Days only in the hot table are in the last slice.</summary>
     internal List<DateTime> SliceCuts(
-        int serverId, DateTime windowStartUtc, DateTime? throughUtc, IReadOnlyCollection<DateOnly> summedDays, string? database, long maxRows)
-    {
-        var isRead = ReadRaw(serverId, windowStartUtc, throughUtc, summedDays, database);
-        var cuts = new List<DateTime>();
-        long rows = 0;
-        foreach (var day in files.SelectMany(f => f.Rows).Where(isRead).GroupBy(r => r.Day, r => r.Rows).OrderBy(g => g.Key))
-        {
-            var dayRows = day.Sum();
-            if (rows > 0 && rows + dayRows > maxRows)
-            {
-                cuts.Add(day.Key);
-                rows = 0;
-            }
-
-            rows += dayRows;
-        }
-
-        return cuts;
-    }
+        int serverId, DateTime windowStartUtc, DateTime? throughUtc, IReadOnlyCollection<DateOnly> summedDays, string? database) =>
+        files.SelectMany(f => f.Rows)
+            .Where(ReadRaw(serverId, windowStartUtc, throughUtc, summedDays, database))
+            .Select(r => r.Day)
+            .Distinct()
+            .Order()
+            .Skip(1)
+            .ToList();
 
     private static Func<ArchiveDayRow, bool> ReadRaw(
         int serverId, DateTime windowStartUtc, DateTime? throughUtc, IReadOnlyCollection<DateOnly> summedDays, string? database)

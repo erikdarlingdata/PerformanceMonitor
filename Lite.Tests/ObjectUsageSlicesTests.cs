@@ -107,7 +107,6 @@ public sealed class ObjectUsageSlicesTests : IDisposable
         Run(Simple(Day(16, 6), "Sales", 16, 16, 16, "dbo.P16", "select 1 from dbo.T16"));
         await _store.CreateArchiveViewsAsync();
         await WarmAsync();
-        _service.ObjectUsageSliceRows = 1;
     }
 
     private static string[] Modules(ObjectExecutionWindow window) =>
@@ -171,17 +170,16 @@ public sealed class ObjectUsageSlicesTests : IDisposable
 
         var holds = 0;
         _service.InObjectUsageHoldForTests = (read, _) => holds += read == Statements ? 1 : 0;
-        async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References, int Holds)> ReadAsync(string database, long sliceRows)
+        async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References, int Holds)> ReadAsync(string database, LockedConnection? open = null)
         {
             holds = 0;
-            _service.ObjectUsageSliceRows = sliceRows;
-            var executions = await _service.GetObjectExecutionsAsync(ServerId, database, WindowStart, null, plan);
-            var references = await _service.GetObjectReferencesAsync(ServerId, database, WindowStart, executions, null, null, plan);
+            var executions = await _service.GetObjectExecutionsAsync(ServerId, database, WindowStart, null, plan, open);
+            var references = await _service.GetObjectReferencesAsync(ServerId, database, WindowStart, executions, null, null, plan, open);
             return (executions, references, holds);
         }
 
-        var sales = await ReadAsync("Sales", 1);
-        var other = await ReadAsync("Other", 1);
+        var sales = await ReadAsync("Sales");
+        var other = await ReadAsync("Other");
         /* Days 10, 11, 12 and 14 of the archive, the hot day with the last of them, and the summed day. */
         Assert.Equal(5, sales.Holds);
         Assert.Equal(["dbo.A 31", "dbo.B 8", "dbo.C 7", "dbo.D 1115", "dbo.G 111"], Modules(sales.Executions));
@@ -190,10 +188,15 @@ public sealed class ObjectUsageSlicesTests : IDisposable
         Assert.Equal(["Elsewhere 70"], Names(other.References));
         Assert.Equal((3L, 0L), (other.References.Statements, other.References.StatementsWithoutText));
 
+        /* On a caller's connection the read is one slice over the archive view. */
+        var held = _store.AcquireReadLock();
+        var connection = _store.CreateConnection();
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        using var open = new LockedConnection(connection, held);
         foreach (var (database, sliced) in new[] { ("Sales", sales), ("Other", other) })
         {
-            var whole = await ReadAsync(database, long.MaxValue);
-            Assert.Equal(2, whole.Holds);
+            var whole = await ReadAsync(database, open);
+            Assert.Equal(0, whole.Holds);
             Assert.Equal(Canon(whole.Executions), Canon(sliced.Executions));
             Assert.Equal(Canon(whole.References), Canon(sliced.References));
         }

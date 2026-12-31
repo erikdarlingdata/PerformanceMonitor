@@ -25,12 +25,6 @@ namespace PerformanceMonitorLite.Services;
 /// </summary>
 public partial class LocalDataService
 {
-    /// <summary>The most archived rows one slice reads, but never less than one day.</summary>
-    internal const long DefaultObjectUsageSliceRows = 400_000;
-
-    /// <summary>Test seam for <see cref="DefaultObjectUsageSliceRows"/>.</summary>
-    internal long ObjectUsageSliceRows { get; set; } = DefaultObjectUsageSliceRows;
-
     /// <summary>Test seam: runs with no lock held before each hold of a read but its first, with the read's name and the hold's number from 0.</summary>
     internal Func<string, int, Task>? BeforeObjectUsageHoldForTests { get; set; }
 
@@ -94,7 +88,7 @@ public partial class LocalDataService
 
     /// <summary>
     /// Runs <paramref name="sqlOf"/> for each slice of the window's raw rows, each in its own hold, and hands every row to <paramref name="addRow"/>.
-    /// With a <paramref name="sliceDatabase"/> the slices are sized and their files picked by that database's rows. With no kept day rows, or on
+    /// With a <paramref name="sliceDatabase"/> the days and the files are those that hold that database's rows. With no kept day rows, or on
     /// the caller's connection, there is one slice over the archive view. False when the store changed between two slices.
     /// </summary>
     private async Task<bool> ReadObjectUsageSlicesAsync(
@@ -111,7 +105,7 @@ public partial class LocalDataService
                 var kept = holds.Open is null ? _duckDb.ArchiveDayRowsNow() : null;
                 if (index == 0 && kept is not null)
                 {
-                    slices = ObjectUsageSlice.Between(kept.SliceCuts(serverId, start, throughUtc, plan.SummedDays, sliceDatabase, ObjectUsageSliceRows));
+                    slices = ObjectUsageSlice.Between(kept.SliceCuts(serverId, start, throughUtc, plan.SummedDays, sliceDatabase));
                 }
 
                 var sql = sqlOf(slices[index]);
