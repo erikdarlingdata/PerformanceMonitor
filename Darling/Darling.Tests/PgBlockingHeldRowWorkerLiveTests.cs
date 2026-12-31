@@ -107,7 +107,7 @@ public sealed class PgBlockingHeldRowWorkerLiveTests
             var flags = BindingFlags.NonPublic | BindingFlags.Instance;
             typeof(DarlingWorker).GetField("_alertDeliverer", flags)!.SetValue(worker, deliverer);
             var lastHold = (ConcurrentDictionary<string, DateTime>)
-                typeof(DarlingWorker).GetField("_lastPgBlockingHold", flags)!.GetValue(worker)!;
+                typeof(PgBlockingAlert).GetField("_lastPgBlockingHold", flags)!.GetValue(worker.PgBlockingAlertForTests)!;
             var evaluate = typeof(DarlingWorker).GetMethod("EvaluatePgBlockingAsync", flags)!;
 
             var runtime = new ServerRuntime

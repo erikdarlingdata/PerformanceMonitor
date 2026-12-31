@@ -1749,28 +1749,6 @@ public sealed partial class DarlingWorker
     /// </summary>
     internal const AlertSeverityLevel PgBlockingFireSeverity = AlertSeverityLevel.Warning;
 
-    /// <summary>The PostgreSQL blocking alert's three saved rows, loaded together so they share one failed-read count. Returns the
-    /// count watermark and keeps the two covered-wait marks.</summary>
-    private async Task<int?> LoadPgBlockingSeedAsync(PgAlertStateStore stateStore, string key, string metricName, Stopwatch readClock)
-    {
-        var count = await stateStore.LoadEdgeTriggerWatermarkAsync(key, metricName);
-        readClock.Restart();
-        var longWait = await stateStore.LoadEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingLongWaitMetric);
-        if (longWait.HasValue)
-        {
-            _pagedPgBlockingLongWait[key] = longWait.Value;
-        }
-
-        readClock.Restart();
-        var countWait = await stateStore.LoadEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingCountWaitMetric);
-        if (countWait.HasValue)
-        {
-            _pagedPgBlockingCountWait[key] = countWait.Value;
-        }
-
-        return count;
-    }
-
     /// <summary>
     /// Rolling 1-hour Postgres Blocking alert (#2711). Counts DISTINCT root blockers, deduped before the LIMIT so one
     /// persistent blocker cannot crowd out another (#2714). Fires at <see cref="PgBlockingFireSeverity"/> (#3653, #3444).
@@ -1790,7 +1768,6 @@ public sealed partial class DarlingWorker
             return;
         }
 
-        const string metricName = OpenEngineAlerts.BlockingDetectedMetric;
         var key = snapshot.ServerKey;
         var stateStore = new PgAlertStateStore(_postgres, _logger);
 
@@ -1802,16 +1779,13 @@ public sealed partial class DarlingWorker
                pages nothing from a watermark of 0 that a page may already have been carried past, and the next pass loads again. The third
                failed read in a row seeds an empty watermark instead (SeedLoadCap), so a state table that stays unreadable cannot
                hold this alert back for good. */
-            if (!_pgBlockingWatermarkSeeded.ContainsKey(key))
+            if (!_pgBlockingAlert.IsSeeded(key))
             {
                 var seeded = await _seedLoadCap.LoadOrSeedEmptyAsync(
-                    () => LoadPgBlockingSeedAsync(stateStore, key, metricName, readClock),
+                    () => _pgBlockingAlert.LoadSeedAsync(stateStore, key, readClock.Restart),
                     _logger, nameof(PgAlertStateStore), key, "blocking count watermark", "PostgreSQL blocking watermark seed");
                 readClock.Restart();
-                if (_pgBlockingWatermarkSeeded.TryAdd(key, true) && seeded.HasValue)
-                {
-                    _lastAlertedPgBlockingCount[key] = seeded.Value;
-                }
+                _pgBlockingAlert.Seed(key, seeded);
             }
 
             var now = DateTime.UtcNow;
@@ -1827,13 +1801,6 @@ public sealed partial class DarlingWorker
                 _postgres, runtime.ServerId, windowStart, now, limit: 100, cancellationToken);
             readClock.Restart();
 
-            var worstPerRoot = WorstPgBlockingChainPerRoot(rows);
-            var count = worstPerRoot.Count;
-
-            var cooldown = TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes));
-            var watermark = _lastAlertedPgBlockingCount.TryGetValue(key, out var wm) ? wm : 0;
-            var cooldownElapsed = !LastFiredStamp.TryGet(_lastPgBlockingAlert, key, now, out var last) || now - last >= cooldown;
-
             /* #3444: read ONCE, for the reason EvaluatePgDeadlocksAsync gives at the same spot. */
             var threshold = _thresholdOverrides.ResolveWire(
                 DarlingThresholdKeys.PgBlockingCount, snapshot.ServerKey, null, alertSettings.PgBlockingCountThreshold);
@@ -1842,141 +1809,9 @@ public sealed partial class DarlingWorker
                the wait bar is the shared blockingWaitSecondsThreshold (and its per-server override). */
             var waitBarSeconds = _thresholdOverrides.ResolveWire(
                 "blocking.wait_threshold_seconds", snapshot.ServerKey, null, alertSettings.BlockingWaitSecondsThreshold);
-            var worstWaitMs = worstPerRoot.Count == 0 ? 0 : worstPerRoot.Max(r => r.WorstVictimWaitMs);
-            var wasActiveBefore = _activePgBlockingAlert.TryGetValue(key, out var activeNow) && activeNow;
-            var longWaitMark = _pagedPgBlockingLongWait.TryGetValue(key, out var paged) ? paged : 0;
-            var countWaitMark = _pagedPgBlockingCountWait.TryGetValue(key, out var pagedCount) ? pagedCount : 0;
-            /* #12630: a root's wait is new only when it started after the newest one of its kind that a page covered. */
-            int NewestWaitStamp(long floorMs) => worstPerRoot.Where(r => r.WorstVictimWaitMs >= floorMs)
-                .Select(r => BlockingPageRule.LongWaitStamp(r.CapturedAt.AddMilliseconds(-r.WorstVictimWaitMs)))
-                .DefaultIfEmpty(0).Max();
-            var decision = BlockingPageRule.Evaluate(
-                count, threshold, worstWaitMs, waitBarSeconds, watermark, cooldownElapsed, suppressed: false, wasActiveBefore,
-                waitBarSeconds > 0 ? NewestWaitStamp(waitBarSeconds * 1000L) : 0, longWaitMark,
-                NewestWaitStamp(BlockingPageRule.CountArmWorstWaitFloorMs), countWaitMark);
-            _lastAlertedPgBlockingCount[key] = decision.Watermark;
-            if (decision.Watermark != watermark)
-            {
-                await stateStore.SaveEdgeTriggerWatermarkAsync(key, metricName, decision.Watermark);
-                readClock.Restart();
-            }
-
-            _pagedPgBlockingLongWait[key] = decision.LongWaitMark;
-            if (decision.LongWaitMark != longWaitMark)
-            {
-                await stateStore.SaveEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingLongWaitMetric, decision.LongWaitMark);
-                readClock.Restart();
-            }
-
-            _pagedPgBlockingCountWait[key] = decision.CountWaitMark;
-            if (decision.CountWaitMark != countWaitMark)
-            {
-                await stateStore.SaveEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingCountWaitMetric, decision.CountWaitMark);
-                readClock.Restart();
-            }
-
-            var wasActive = wasActiveBefore;
-            _activePgBlockingAlert[key] = decision.Active || wasActive;
-            if (decision.Active)
-            {
-                RememberPgReading(_newestPgBlockingReading, key, worstPerRoot.Max(r => (DateTime?)r.CapturedAt));
-            }
-
-            if (decision.Fire)
-            {
-                _lastPgBlockingAlert[key] = now;
-
-                var mute = JudgeMute(new AlertMuteContext
-                {
-                    ServerName = snapshot.ServerName,
-                    ServerId = snapshot.ServerId,
-                    MetricName = metricName,
-                    Events = worstPerRoot.Select(r => new AlertMuteEvent(
-                        r.Databases.Length > 0 ? string.Join(", ", r.Databases) : null,
-                        new[] { r.RootQuery, r.WorstVictimQuery })).ToList(), /* #12626 */
-                });
-
-                /* #3653 (A8e, the PostgreSQL host): an explicit tier in place of Severity: null, so the row
-                   carries what it fired at (through the deliverer's #2090 fold, as the deadlock arm above
-                   explains) rather than leaving #3635's by-name replay arm to imply it. Warning, and only
-                   Warning — PgBlockingFireSeverity's doc says which bars were considered and why none
-                   qualifies as a Critical tier tonight. */
-                var pgBlockingContext = AlertSampleAge.Stamp(
-                    BuildPgBlockingContext(worstPerRoot),
-                    "blocking capture", AlertSampleAge.Newest(worstPerRoot.Select(r => r.CapturedAt)), now);
-                var delivery = await _alertDeliverer.DeliverAndReportAsync(
-                    new AlertOutcome(
-                        key,
-                        snapshot.ServerName,
-                        metricName,
-                        count.ToString(CultureInfo.InvariantCulture),
-                        threshold.ToString(CultureInfo.InvariantCulture),
-                        Context: pgBlockingContext,
-                        DetailText: AlertContextBuilders.ContextToDetailText(pgBlockingContext),
-                        NumericCurrentValue: count,
-                        NumericThresholdValue: threshold,
-                        Muted: mute.Muted, Hold: mute.Hold,
-                        Severity: PgBlockingFireSeverity,
-                        ShortMessage: $"{count} blocking {(count == 1 ? "session" : "sessions")}"),
-                    cancellationToken);
-                readClock.Restart();
-
-                /* #4795: the deadlock arm explains it — the stamp is back-dated and the count watermark put
-                   back to its pre-fire value (in memory and saved) when no channel delivered, so the retry
-                   sweep fires again at the same count. */
-                if (AfterPgFire(metricName, _lastPgBlockingAlert, key, now, cooldown, delivery))
-                {
-                    var unannouncedWatermark = PgUnannouncedWatermark(watermark, count);
-                    _lastAlertedPgBlockingCount[key] = unannouncedWatermark;
-                    if (unannouncedWatermark != decision.Watermark)
-                    {
-                        await stateStore.SaveEdgeTriggerWatermarkAsync(key, metricName, unannouncedWatermark);
-                        readClock.Restart();
-                    }
-
-                    _pagedPgBlockingLongWait[key] = longWaitMark;
-                    if (decision.LongWaitMark != longWaitMark)
-                    {
-                        await stateStore.SaveEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingLongWaitMetric, longWaitMark);
-                        readClock.Restart();
-                    }
-
-                    _pagedPgBlockingCountWait[key] = countWaitMark;
-                    if (decision.CountWaitMark != countWaitMark)
-                    {
-                        await stateStore.SaveEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingCountWaitMetric, countWaitMark);
-                        readClock.Restart();
-                    }
-                }
-            }
-            else if (!decision.Active && wasActive)
-            {
-                await ResolvePgWhenRecheckedAsync(
-                    _activePgBlockingAlert, _newestPgBlockingReading, snapshot, runtime.ServerId, metricName,
-                    OpenEngineAlerts.BlockingClearedTitle, BlockingPageRule.ClearedMessage(snapshot.ServerName, threshold, waitBarSeconds),
-                    PgBlockingCollector.Instance.Name, AlertEngine.RollingCountWindowHours * 60, now, cancellationToken);
-                readClock.Restart();
-            }
-            else if (BlockingPageRule.IsHeldBack(count, threshold, worstWaitMs, waitBarSeconds, wasActive, suppressed: false))
-            {
-                /* #7083 part 2: the count reached the bar and nothing pages. One held row for the digest per cooldown, and only when the window holds a
-                   capture newer than the last held row's (one burst is one row), on its own stamp (never _lastPgBlockingAlert), with no escalation tier, so a real page right after goes out at once. A mute rule
-                   still wins: a muted server gets no digest line. */
-                var holdMute = JudgeMute(new AlertMuteContext
-                {
-                    ServerName = snapshot.ServerName,
-                    ServerId = snapshot.ServerId,
-                    MetricName = metricName,
-                });
-                if (!holdMute.Muted
-                    && BlockingPageRule.TryHold(_lastPgBlockingHold, _lastPgBlockingHoldObservation, key, now, cooldown,
-                        worstPerRoot.Max(r => r.CapturedAt), count, threshold, worstWaitMs, waitBarSeconds, wasActive, suppressed: false))
-                {
-                    await _alertDeliverer.DeliverAndReportAsync(
-                        PgBlockingHoldOutcome(key, snapshot.ServerName, worstPerRoot, threshold, now), cancellationToken);
-                    readClock.Restart();
-                }
-            }
+            await _pgBlockingAlert.ApplyAsync(
+                snapshot, runtime.ServerId, WorstPgBlockingChainPerRoot(rows), threshold, waitBarSeconds,
+                TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes)), now, stateStore, readClock.Restart, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -2028,7 +1863,7 @@ public sealed partial class DarlingWorker
     private const int PgLongRunningQueryRecencyMinutes = ServerHealthThresholds.CollectionStoppedMinutesDefault;
 
     /// <summary>Keeps the time of the newest reading an open PostgreSQL alert counted. It never moves back (#13785).</summary>
-    private static void RememberPgReading(ConcurrentDictionary<string, DateTime> newestReading, string key, DateTime? readingUtc)
+    internal static void RememberPgReading(ConcurrentDictionary<string, DateTime> newestReading, string key, DateTime? readingUtc)
     {
         if (readingUtc is { } reading)
         {
