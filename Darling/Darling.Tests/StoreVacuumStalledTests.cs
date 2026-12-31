@@ -295,6 +295,20 @@ public sealed class StoreVacuumStalledTests
         Assert.EndsWith("or run VACUUM on the table after the job.", text, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(3, "run ANALYZE on")]
+    [InlineData(1, "run VACUUM (ANALYZE) on")]
+    [InlineData(0, "run VACUUM on")]
+    public void TheDetail_NamesTheCommandForWhatWasCancelledOnTheWorstTable(long analyzes, string command)
+    {
+        var row = Row("q", cancels: 3, lastCancel: AsOf.AddHours(-1)) with { AnalyzeCancels = analyzes };
+        var text = DarlingSelfAlertEvaluator.BuildVacuumStalledDetail(StoreVacuumStalledReading.From([row], AsOf), managedStore: false);
+
+        Assert.Contains(command, text, StringComparison.Ordinal);
+        Assert.Equal(analyzes < 3, text.Contains("VACUUM", StringComparison.Ordinal));
+        Assert.Equal(analyzes > 0, text.Contains("ANALYZE", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void TheReading_CountsEachStalledTableOnce_AndNamesTheWorstOfEachKind()
     {

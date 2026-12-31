@@ -30,6 +30,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// <param name="WorstCancelledTable"><c>schema.name</c> of the most cancelled table, or null when none was repeatedly cancelled.</param>
 /// <param name="WorstCancels">That table's cancels in the window.</param>
 /// <param name="WorstLastCancel">That table's latest cancel, UTC.</param>
+/// <param name="WorstAnalyzeCancels">How many of <paramref name="WorstCancels"/> were automatic analyzes. The rest were vacuums.</param>
 internal sealed record StoreVacuumStalledReading(
     int TablesStalled,
     int TablesBehind,
@@ -39,7 +40,8 @@ internal sealed record StoreVacuumStalledReading(
     bool WorstBehindNeverVacuumed = false,
     string? WorstCancelledTable = null,
     long WorstCancels = 0,
-    DateTime? WorstLastCancel = null)
+    DateTime? WorstLastCancel = null,
+    long WorstAnalyzeCancels = 0)
 {
     /// <summary>True when at least one store table is behind or repeatedly cancelled.</summary>
     public bool IsStalled => TablesStalled > 0;

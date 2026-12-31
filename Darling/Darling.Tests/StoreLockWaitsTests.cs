@@ -575,6 +575,51 @@ public sealed class StoreLockWaitsLiveTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEndReadAgain_LeavesTheNextWaitOfTheProcessOpen(bool otherLock)
+    {
+        await WithScenarioAsync(holderEndsBeforeTheSweep: false, async (s, ct) =>
+        {
+            await StoreLogSweep.SweepAsync(s.Owner, DateTime.UtcNow, null, new FixedLog(await OpeningLinesAsync(s, ct)), s.Map, ct);
+            var again = Encoding.UTF8.GetBytes(await EndThenNextWaitAsync(s, otherLock, ct));
+            await StoreLogSweep.SweepAsync(s.Owner, DateTime.UtcNow, null, new FixedLogs(("postgresql-Mon.log", again)), s.Map, ct);
+            var once = await RawRowsAsync(s, ct);
+            Assert.Equal(new[] { (StoreLockWaits.Granted, 9000L), (StoreLockWaits.Waiting, 1000L) }, once.Select(r => (r.Outcome, r.DurationMs)).ToArray());
+
+            await StoreLogSweep.SweepAsync(s.Owner, DateTime.UtcNow, null, new FixedLogs(("postgresql-Tue.log", again)), s.Map, ct);
+
+            Assert.Equal(once, await RawRowsAsync(s, ct));
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEndRetriedAfterTheSweep_LeavesTheNextWaitOfTheProcessOpen(bool otherLock)
+    {
+        await WithScenarioAsync(holderEndsBeforeTheSweep: false, async (s, ct) =>
+        {
+            /* No open row exists when the end is read, so only the retry can meet the wait that opens after it. */
+            await StoreLogSweep.SweepAsync(s.Owner, DateTime.UtcNow, null, new FixedLog(await EndThenNextWaitAsync(s, otherLock, ct)), s.Map, ct);
+
+            Assert.Equal(StoreLockWaits.Waiting, Assert.Single(await RawRowsAsync(s, ct)).Outcome);
+        });
+    }
+
+    /// <summary>The end of the scenario's wait at 9000 ms, then the opening line of a wait of the same process that starts at that moment.</summary>
+    private static async Task<string> EndThenNextWaitAsync(Scenario s, bool otherLock, CancellationToken ct)
+    {
+        var next = StillWaiting(s, 1000);
+        if (otherLock)
+        {
+            next = next.Replace($"relation {s.RelationOid} of", $"tuple (0,1) of relation {s.RelationOid} of", StringComparison.Ordinal);
+        }
+
+        return await WaiterLineAsync(s, 9000, Acquired(s, 9000), ct) + await WaiterLineAsync(s, 10000, next, ct);
+    }
+
     [Fact]
     public async Task OpenRowsOutsideTheDayBeforeAWait_NeitherHideIt_NorKeepItsEndFromClosingIt()
     {

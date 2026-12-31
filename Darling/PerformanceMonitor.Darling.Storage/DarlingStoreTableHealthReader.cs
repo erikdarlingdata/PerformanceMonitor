@@ -1033,7 +1033,8 @@ ORDER BY (SELECT count(*) FROM pleaves AS l WHERE l.root_oid = p.root_oid)
         int RelationsPast,
         int RelationsPastNeverVacuumed,
         DateTime? OldestVacuumWhilePast,
-        DateTime? StatsSince)
+        DateTime? StatsSince,
+        long AnalyzeCancels = 0)
     {
         /// <summary>True when the object's autovacuums were cancelled at least <see cref="RepeatedCancelMinimum"/> times in the window.</summary>
         public bool RepeatedlyCancelled => Cancels >= RepeatedCancelMinimum;

@@ -224,6 +224,7 @@ INSERT INTO collect.zz_part SELECT date '2026-01-01' + (g % 85), repeat('p', 100
 
         var table = Assert.Single(await DarlingStoreTableHealthReader.GetVacuumAsync(dataSource, asOf, ct), r => r.TableName == "zz_cancel");
         Assert.Equal(3, table.Cancels);
+        Assert.Equal(2, table.AnalyzeCancels);
         var settings = await DarlingStoreTableHealthReader.GetAutovacuumSettingsAsync(dataSource, asOf, ct);
         Assert.Equal(3, settings.CancelsInWindow);
         Assert.Equal(0, settings.CancelsUnresolved);
