@@ -225,8 +225,9 @@ internal static class DarlingMcpHeadroomCeilings
     /// <summary>
     /// The findings the store holds for <paramref name="result"/>'s listed query consumers (#10533), read only when it lists one, under the
     /// section's deadline (<paramref name="token"/>). No source keys a procedure, so a procedure's links are empty. A links or spill floor
-    /// read that throws or runs past the deadline leaves null links and a links_note. The missing_index read runs last and isolated
-    /// (<see cref="ReadMissingIndexLinksAsync"/>), so its failure keeps the store links. Only the caller's cancellation propagates.
+    /// read that throws or runs past the deadline leaves null links and a links_note. The missing_index read runs beside them on a second
+    /// connection (#14205) and isolated (<see cref="ReadMissingIndexLinksAsync"/>), so its failure keeps the store links. Failed store
+    /// links end it, and it is always awaited. Only the caller's cancellation propagates.
     /// </summary>
     private static async Task<CeilingsFit> ReadLinksAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime start, DateTime end, CeilingsResult result, int commandTimeoutSeconds,
@@ -241,6 +242,12 @@ internal static class DarlingMcpHeadroomCeilings
             return new(result, NoLinks);
         }
 
+        /* The missing_index read takes these as its caller's request and its section deadline, so ending it here is a cancellation to it,
+           not a timeout it would log and note. */
+        using var missingIndexRequest = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var missingIndexDeadline = CancellationTokenSource.CreateLinkedTokenSource(token, missingIndexRequest.Token);
+        var missingIndexTask = ReadMissingIndexLinksAsync(
+            postgres, serverId, start, end, hashes, commandTimeoutSeconds, logger, missingIndexRequest.Token, missingIndexDeadline.Token);
         try
         {
             if (TestOnlyBeforeLinksRead.Value is { } seam)
@@ -253,8 +260,7 @@ internal static class DarlingMcpHeadroomCeilings
                 t => DarlingHeadroomReader.ReadCeilingsLinksAsync(postgres, serverId, start, end, hashes, commandTimeoutSeconds, t), token);
             var spillFloor = await StoreReadDeadline.WithinAsync(
                 t => DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, rollupsOf, t), token);
-            var (missingIndex, missingIndexNote) = await ReadMissingIndexLinksAsync(
-                postgres, serverId, start, end, hashes, commandTimeoutSeconds, logger, cancellationToken, token);
+            var (missingIndex, missingIndexNote) = await missingIndexTask;
             /* A spill older than the spill reach links to an answer that does not hold it, so it is not linked, and the note says so. The
                missing_index links join each consumer's list newest sighting first, after a store link seen at the same instant. */
             var links = read.ToDictionary(
@@ -277,6 +283,15 @@ internal static class DarlingMcpHeadroomCeilings
             return new(result, null, timedOut
                 ? string.Create(Inv, $"The findings read timed out inside the section's {commandTimeoutSeconds} s, so links is null on every consumer. The consumers are complete.")
                 : $"The findings read failed ({ex.GetType().Name}), so links is null on every consumer. The consumers are complete.");
+        }
+        finally
+        {
+            if (!missingIndexTask.IsCompleted)
+            {
+                await missingIndexRequest.CancelAsync();
+            }
+
+            await ((Task)missingIndexTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
 
@@ -301,7 +316,7 @@ internal static class DarlingMcpHeadroomCeilings
         $"The missing_index plan read failed ({ex.GetType().Name}), so no consumer shows a missing_index link. The other links are complete.";
 
     /// <summary>
-    /// The missing_index links of <paramref name="hashes"/> (#11159), in their own try after the store links and the spill
+    /// The missing_index links of <paramref name="hashes"/> (#11159), in their own try beside the store links and the spill
     /// floor, bounded by <see cref="MissingIndexReadSeconds"/> and the section's <paramref name="token"/>. A throw or timeout
     /// gives a null read and a links_note sentence, so the store links stand. When only a routed read's older-plan
     /// statement fails or times out, or its plan parse hits the bound, the first statement's links stay and unsearched

@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
@@ -445,6 +446,76 @@ FROM (VALUES (1, '_a', 30000000::bigint), (2, '_b', 70000000::bigint)) AS p(n, s
                     "11-29 10 query 0x09 1000",
                 },
                 listed);
+        });
+    }
+
+    /// <summary>#14205: the stitched statements give the raw statements' rows for hours inside the rollup, at both its edges, given twice,
+    /// and outside the window, with the rollup's hours inside the window and past both its ends.</summary>
+    [Fact]
+    public async Task TheStitchedConsumersMatchTheRawOnes_AtTheRollupsEdges_WithARepeatedHourAndHoursOutsideTheWindow()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await ConsumersAsync(c, ct, 1);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT 880000000 + n, t, $1, $2, 'db', '0x0A', '0x0A', 5000000, 5000000, 10, 300
+FROM (VALUES (1, $3::timestamp - interval '30 minutes'), (2, $3::timestamp + interval '90 minutes'), (3, $4::timestamp + interval '30 minutes')) AS v(n, t)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf));
+            await DarlingMcpTestData.ExecAsync(c, ct, MaterializedRollup(TimescaleSupport.CreateQueryStatsIoHourlySql));
+            await DarlingMcpTestData.ExecAsync(c, ct, MaterializedRollup(TimescaleSupport.CreateProcedureStatsIoHourlySql));
+        }, async (postgres, ct) =>
+        {
+            var crossing = new DateTime(2026, 11, 25, 14, 0, 0, DateTimeKind.Utc);
+            var top = AsOf.AddDays(-2);
+            DateTime[] hours =
+            [
+                From.AddHours(-1), From, From.AddHours(1), From.AddHours(1), crossing, top.AddHours(-1), top, AsOf.AddHours(-1), AsOf, AsOf.AddHours(1),
+            ];
+
+            async Task<List<string>> RowsAsync(string sql, DateTime start, (DateTime From, DateTime To)? rollup)
+            {
+                await using var command = postgres.CreateCommand(sql);
+                command.Parameters.AddWithValue(BoxId);
+                command.Parameters.AddWithValue(DarlingMcpTestData.Naive(start));
+                command.Parameters.AddWithValue(DarlingMcpTestData.Naive(AsOf));
+                command.Parameters.AddWithValue(hours.Select(DarlingMcpTestData.Naive).ToArray());
+                command.Parameters.AddWithValue(1);
+                if (rollup is { } r)
+                {
+                    command.Parameters.AddWithValue(DarlingMcpTestData.Naive(r.From));
+                    command.Parameters.AddWithValue(DarlingMcpTestData.Naive(r.To));
+                }
+
+                var rows = new List<string>();
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    var key = reader.GetBoolean(2) ? "rest" : reader.GetString(1);
+                    rows.Add(FormattableString.Invariant($"{reader.GetDateTime(0):MM-dd HH} {key} {reader.GetDouble(3)}"));
+                }
+
+                return rows;
+            }
+
+            /* A start inside the first hour leaves that hour to the raw rows. A start on the hour lets the rollup's hours pass both ends. */
+            foreach (var (start, rollup) in new[]
+                     {
+                         (From.AddMinutes(20), (From.AddHours(1), top)),
+                         (From, (From.AddHours(-2), AsOf.AddHours(2))),
+                     })
+            {
+                foreach (var (raw, stitched, relation) in new[]
+                         {
+                             (DarlingHeadroomReader.CeilingsQuerySql, DarlingHeadroomReader.CeilingsQueryStitchedSql, TimescaleSupport.QueryStatsIoHourlyView),
+                             (DarlingHeadroomReader.CeilingsProcedureSql, DarlingHeadroomReader.CeilingsProcedureStitchedSql, TimescaleSupport.ProcedureStatsIoHourlyView),
+                         })
+                {
+                    var expected = await RowsAsync(raw, start, null);
+                    Assert.NotEmpty(expected);
+                    Assert.Equal(expected, await RowsAsync(stitched.Replace("$ROLLUP$", "collect." + relation + " AS f", StringComparison.Ordinal), start, rollup));
+                }
+            }
         });
     }
 

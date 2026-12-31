@@ -143,23 +143,23 @@ ORDER BY 1, 3, 2";
     /// <summary>A stitched read of one kind (#10686): the hours in $4 inside the rollup's whole hours [$6, $7) from
     /// <see cref="CeilingsRollupPlaceholder"/> (alias f), raw rows at the edges [$2, $6) and [$7, $3], as_of included
     /// (#10677). Raw retention is 4 days, so the rollup answers older crossing hours. Each hour comes from one arm only.
-    /// Raw arms count by <see cref="PerfCastRawCpu"/> (#10899), the rollup counts every row whole.</summary>
+    /// Raw arms count by <see cref="PerfCastRawCpu"/> (#10899), the rollup counts every row whole. The rollup arm takes the hours as
+    /// an array, not a join to them, so the scan itself reads only those buckets (#14205).</summary>
     private static string CeilingsStitched(string relation, string rawKey, string rawFilter, string rollupKey, string rollupFilter) => $@"
 {CeilingsRawRange(relation, rawKey, rawFilter, "s.collection_time >= $2 AND s.collection_time < $6")}
     UNION ALL
     SELECT
-        h.hour_utc,
+        f.bucket AS hour_utc,
         {rollupKey} AS consumer_key,
         sum(f.worker_time_sum)::double precision / 1000.0 AS cpu_ms
-    FROM hours AS h
-    JOIN {CeilingsRollupPlaceholder}
-      ON  f.server_id = $1
-      AND f.bucket = h.hour_utc
-    WHERE h.hour_utc >= $6
-    AND   h.hour_utc < $7
+    FROM {CeilingsRollupPlaceholder}
+    WHERE f.server_id = $1
+    AND   f.bucket = ANY($4::timestamp[])
+    AND   f.bucket >= greatest($6, date_trunc('hour', $2::timestamp))
+    AND   f.bucket < least($7, $3)
     AND   f.worker_time_sum IS NOT NULL
     AND   {rollupFilter}
-    GROUP BY h.hour_utc, {rollupKey}
+    GROUP BY f.bucket, {rollupKey}
     UNION ALL
 {CeilingsRawRange(relation, rawKey, rawFilter, "s.collection_time >= $7 AND s.collection_time <= $3")}";
 

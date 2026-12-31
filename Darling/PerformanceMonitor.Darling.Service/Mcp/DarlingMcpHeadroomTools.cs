@@ -235,8 +235,9 @@ public sealed class DarlingMcpHeadroomTools
             /* #11048: the limits facts and the sections need nothing from each other, so they read together, each on its own pooled
                connection, every section under its own deadline, armed when it starts. A section that throws cancels the others and the
                limits read, and every one is awaited before the call returns or throws. A store open a section stops waiting for
-               (StoreReadDeadline) is left to its connection Timeout. At most 8 store connections are open at once for one call: one each
-               for limits, ceilings, resize, storage and maintenance, and three in plan_risk (its spills, plan and semaphore reads).
+               (StoreReadDeadline) is left to its connection Timeout. At most 9 store connections are open at once for one call: one each
+               for limits, resize, storage and maintenance, two in ceilings (its findings and missing_index reads, #14205), and three in
+               plan_risk (its spills, plan and semaphore reads).
                #11404: plan_risk is running by here, started with the call from the hour list, and the resize read, started when the CPU
                hours came in, so the fan-out starts only the sections not yet started (EarlySections.StartPlanRisk and StartResize return
                the running ones). Storage is running too when no tenants were asked, started with the call, and the fan-out only joins
