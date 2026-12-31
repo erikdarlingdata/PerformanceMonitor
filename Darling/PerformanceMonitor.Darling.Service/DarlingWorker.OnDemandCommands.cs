@@ -229,6 +229,7 @@ public sealed partial class DarlingWorker
             return new CommandOutcome(false, "hypothetical-index login not set up", JsonError(loginRefusal ?? "no login"));
         }
 
+        var serverSearchPath = new Targets.HypotheticalIndexServerSearchPath(hypotheticalIndexConnectionString);
         try
         {
             /* #6143: pinned like every other monitoring connection. The experiment sets the database's own
@@ -241,7 +242,7 @@ public sealed partial class DarlingWorker
 
             var result = await Targets.HypotheticalIndexExperiment.RunAsync(
                 connection, statementText, request.BuildCreateIndexStatement(),
-                runtime.Target.PostgresMajorVersion, cancellationToken);
+                runtime.Target.PostgresMajorVersion, serverSearchPath, cancellationToken);
 
             _logger.LogInformation(
                 "[{Server}] test_hypothetical_index on {Schema}.{Table}: planner would {Verdict} it ({Before:N2} -> {After:N2})",
@@ -257,7 +258,7 @@ public sealed partial class DarlingWorker
                 estimated_cost_before = result.CostBefore,
                 estimated_cost_after = result.CostAfter,
                 hypothetical_index_name = result.HypotheticalIndexName,
-                explanation = result.Explanation,
+                explanation = result.Explanation + serverSearchPath.Note,
                 plan_before = result.PlanBeforeJson,
                 plan_after = result.PlanAfterJson,
             }));
@@ -282,7 +283,7 @@ public sealed partial class DarlingWorker
                against it — two different conversations that a bare failure would merge. The server's text goes to the
                Viewer, so it is cleaned and capped like the pooler text is (#6165). */
             return new CommandOutcome(false, "experiment failed",
-                JsonError($"planning on '{displayName}' failed: {CustomAlertEvaluator.SanitizeDisplayText(ex.MessageText, HypotheticalIndexErrorMaxLength)} (SQLSTATE {ex.SqlState})"));
+                JsonError($"planning on '{displayName}' failed: {CustomAlertEvaluator.SanitizeDisplayText(ex.MessageText, HypotheticalIndexErrorMaxLength)} (SQLSTATE {ex.SqlState}){(serverSearchPath.Unread ? "." : string.Empty)}{serverSearchPath.Note}"));
         }
         catch (Exception ex)
         {
@@ -465,13 +466,14 @@ public sealed partial class DarlingWorker
             return new CommandOutcome(false, "hypothetical-index login not set up", JsonError(loginRefusal ?? "no login"));
         }
 
+        var serverSearchPath = new Targets.HypotheticalIndexServerSearchPath(connectionString);
         try
         {
             await using var connection = PostgresTargetProvider.CreatePinnedConnection(connectionString);
             await PostgresConnectionOpen.OpenAsync(connection, _logger, openClock, cancellationToken);
 
             var results = await Targets.HypotheticalIndexBatch.RunAsync(
-                connection, candidates, runtime.Target.PostgresMajorVersion, cancellationToken: cancellationToken);
+                connection, candidates, runtime.Target.PostgresMajorVersion, serverSearchPath: serverSearchPath, cancellationToken: cancellationToken);
 
             _logger.LogInformation(
                 "[{Server}] test_hypothetical_indexes: {Checked} checked, {NotUsed} not used, {Other} other of {Count}",
@@ -489,7 +491,9 @@ public sealed partial class DarlingWorker
                 {
                     create_statement = r.CreateStatement,
                     status = r.Status,
-                    reason = r.Reason,
+                    reason = serverSearchPath.Unread && r.Status is not (Targets.HypotheticalIndexBatch.Refused or Targets.HypotheticalIndexBatch.OverBudget)
+                        ? (r.Reason + serverSearchPath.Note).TrimStart()
+                        : r.Reason,
                     cost_before = r.CostBefore,
                     cost_after = r.CostAfter,
                     saving_pct = r.SavingPct,

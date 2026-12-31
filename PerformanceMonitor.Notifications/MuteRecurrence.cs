@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 
 namespace PerformanceMonitor.Notifications;
 
@@ -212,25 +213,48 @@ public static class MuteRecurrence
         return length >= NearFullDayWindow;
     }
 
-    /// <summary>The UTC instant the next window starts after <paramref name="nowUtc"/>, or null when the schedule has none (no
-    /// times, an unknown zone). The caller applies the rule's own start and expiry.</summary>
+    /// <summary>The UTC instant the next window opens after <paramref name="nowUtc"/>, or null when the schedule has none (no
+    /// times, an unknown zone). It is an instant where <see cref="IsInWindowAt"/> turns true, so a start in the skipped spring hour
+    /// is the end of that hour. The caller applies the rule's own start and expiry.</summary>
     public static DateTime? NextWindowStartUtc(int? days, TimeOnly? start, TimeOnly? end, string? zone, DateTime nowUtc)
     {
         if (!start.HasValue || !end.HasValue) return null;
         if (!TryGetZone(zone, out var tz)) return null;
         var now = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         var localDate = TimeZoneInfo.ConvertTimeFromUtc(now, tz).Date;
-        for (var i = 0; i <= 8; i++)
+        /* A window can open at its start time, which comes twice in a repeated hour, or at a clock change. Two weeks, because a
+           clock change can skip the whole window of a weekly schedule. */
+        var candidates = new SortedSet<DateTime>();
+        for (var i = 0; i <= 15; i++)
         {
-            var date = localDate.AddDays(i);
-            if (!IncludesDay(days, date.DayOfWeek)) continue;
-            var local = DateTime.SpecifyKind(date + start.Value.ToTimeSpan(), DateTimeKind.Unspecified);
-            /* A start inside the skipped spring-forward hour begins when the hour ends. */
-            if (tz.IsInvalidTime(local)) local = local.AddHours(1);
-            var utc = DateTime.SpecifyKind(local - tz.GetUtcOffset(local), DateTimeKind.Utc);
-            if (utc > now) return utc;
+            var local = localDate.AddDays(i) + start.Value.ToTimeSpan();
+            var nearUtc = DateTime.SpecifyKind(local, DateTimeKind.Utc);
+            foreach (var offset in new[] { tz.GetUtcOffset(nearUtc.AddDays(-1)), tz.GetUtcOffset(nearUtc.AddDays(1)) })
+            {
+                var utc = nearUtc - offset;
+                if (TimeZoneInfo.ConvertTimeFromUtc(utc, tz) == local) candidates.Add(utc);
+            }
+            if (ClockChangeUtc(tz, now.AddDays(i), now.AddDays(i + 1)) is { } change) candidates.Add(change);
+        }
+        foreach (var utc in candidates.Where(c => c > now))
+        {
+            if (IsInWindowAt(days, start, end, zone, utc) && !IsInWindowAt(days, start, end, zone, utc.AddTicks(-1))) return utc;
         }
         return null;
+    }
+
+    /// <summary>The first instant of the zone's new offset between two UTC instants, or null when both have the same offset.</summary>
+    private static DateTime? ClockChangeUtc(TimeZoneInfo tz, DateTime fromUtc, DateTime toUtc)
+    {
+        var before = tz.GetUtcOffset(fromUtc);
+        if (tz.GetUtcOffset(toUtc) == before) return null;
+        while (toUtc - fromUtc > TimeSpan.FromTicks(1))
+        {
+            var middle = fromUtc + (toUtc - fromUtc) / 2;
+            if (tz.GetUtcOffset(middle) == before) fromUtc = middle;
+            else toUtc = middle;
+        }
+        return toUtc;
     }
 
     /// <summary>A one-line schedule such as <c>Mon,Tue 22:00-02:00 America/New_York</c>, or null when there is none.</summary>

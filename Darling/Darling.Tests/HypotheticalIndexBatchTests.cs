@@ -342,6 +342,117 @@ public sealed class HypotheticalIndexBatchLiveTests : IClassFixture<ScramTlsClus
         }
     }
 
+    /// <summary>
+    /// The server's configuration names the search_path and no role or database does. The statement names its table without a schema, so it is
+    /// planned only under the server's path. A login that may hold one connection cannot read that path, and the answer says so.
+    /// </summary>
+    [Fact]
+    public async Task TheServersOwnSearchPath_IsUsedForPlanning_AndALoginWithOneConnectionIsToldItCouldNotBeRead()
+    {
+        Assert.SkipWhen(cluster.SkipReason is not null, cluster.SkipReason ?? string.Empty);
+
+        var ct = TestContext.Current.CancellationToken;
+        var admin = cluster.SuperuserConnectionString;
+        var major = Convert.ToInt32(await ScalarAsync(admin, ct), System.Globalization.CultureInfo.InvariantCulture);
+        Assert.SkipWhen(major < HypotheticalIndexExperiment.MinimumPostgresMajorForGenericPlan, "EXPLAIN (GENERIC_PLAN) needs PostgreSQL 16.");
+
+        const string database = "pm14315_app";
+        var check = "pm14315_check_" + _tag;
+        var checkPassword = "Aa1" + Guid.NewGuid().ToString("N");
+        var app = new NpgsqlConnectionStringBuilder(admin) { Database = database }.ConnectionString;
+
+        try
+        {
+            await ExecAsync(admin, $"CREATE ROLE \"{check}\" LOGIN PASSWORD '{checkPassword}'", ct);
+            await ExecAsync(admin, $"CREATE DATABASE {database}", ct);
+            await ExecAsync(app, $"""
+                CREATE SCHEMA sales;
+                CREATE TABLE sales.orders (id integer PRIMARY KEY, amount integer NOT NULL);
+                GRANT USAGE ON SCHEMA sales TO "{check}";
+                GRANT SELECT ON sales.orders TO "{check}";
+                SET allow_system_table_mods = on;
+                CREATE FUNCTION pg_catalog.hypopg_create_index(text, OUT indexrelid oid, OUT indexname text) RETURNS SETOF record LANGUAGE sql AS
+                $$ SELECT 0::oid, 'hypo_ignored_idx'::text $$;
+                CREATE FUNCTION pg_catalog.hypopg_reset() RETURNS void LANGUAGE sql AS $$ SELECT $$;
+                """, ct);
+            /* The superuser connection pins search_path, so the wait reads the server's value without the pin. */
+            var unpinned = new NpgsqlConnectionStringBuilder(app) { Options = null }.ConnectionString;
+            await ExecAsync(admin, "ALTER SYSTEM SET search_path = 'sales'", ct);
+            await ExecAsync(admin, "SELECT pg_catalog.pg_reload_conf()", ct);
+            TestWait.WaitUntil(() => ServerPathIsSales(unpinned), TimeSpan.FromSeconds(30), conditionName: "the server's search_path did not reload");
+
+            Environment.SetEnvironmentVariable(PasswordVariable, checkPassword);
+            var config = new MonitoredServer
+            {
+                Name = "pg-14315",
+                Host = "127.0.0.1",
+                Auth = "sql",
+                Username = "monitoring",
+                Engine = "postgresql",
+                HypotheticalIndexUsername = check,
+                HypotheticalIndexEncryptedPassword = "env:" + PasswordVariable,
+            };
+            var runtime = new ServerRuntime
+            {
+                Config = config,
+                ConnectionString = new NpgsqlConnectionStringBuilder(admin)
+                {
+                    Database = database,
+                    Pooling = false,
+                    Options = MonitoredServerConnection.PinnedSearchPathOption,
+                }.ConnectionString,
+                Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = major },
+                StorageName = config.StorageName,
+                ServerId = config.ServerId,
+            };
+            var worker = new DarlingWorker(
+                NullLogger<DarlingWorker>.Instance, NullLoggerFactory.Instance, new McpRuntimeState(), new WebRuntimeState(),
+                new MonitoredServerRegistryState(), new CollectorRuntimeState(), new WebTlsCertificateState(), new BaselineCache(),
+                new ReadLatencyAccumulator());
+            var candidates = new List<HypotheticalIndexBatch.CandidateInput>
+            {
+                new("CREATE INDEX ON sales.orders (amount)", "CREATE INDEX ON \"sales\".\"orders\" (\"amount\")", null,
+                    [new HypotheticalIndexBatch.StatementInput("11", "SELECT id FROM orders WHERE amount = $1")]),
+            };
+
+            async Task<JsonElement> CheckAsync()
+            {
+                var outcome = await worker.RunHypotheticalIndexBatchCheckAsync(config, runtime, "pg-14315", database, candidates, [null], null, ct);
+                Assert.True(outcome.Success, outcome.ResultJson);
+                using var json = JsonDocument.Parse(outcome.ResultJson!);
+                return json.RootElement.GetProperty("candidates")[0].Clone();
+            }
+
+            var planned = await CheckAsync();
+            Assert.Equal("not_used", planned.GetProperty("status").GetString());
+            Assert.DoesNotContain("search_path", planned.GetProperty("reason").GetString() ?? string.Empty, StringComparison.Ordinal);
+
+            await ExecAsync(admin, $"ALTER ROLE \"{check}\" CONNECTION LIMIT 1", ct);
+            var limited = await CheckAsync();
+            Assert.Equal("unplannable", limited.GetProperty("status").GetString());
+            Assert.Contains("search_path", limited.GetProperty("reason").GetString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(PasswordVariable, null);
+            NpgsqlConnection.ClearAllPools();
+            PostgresTargetProvider.ClearPools();
+            await ExecAsync(admin, "ALTER SYSTEM RESET search_path", System.Threading.CancellationToken.None);
+            await ExecAsync(admin, "SELECT pg_catalog.pg_reload_conf()", System.Threading.CancellationToken.None);
+            await ScratchPostgres.QuiesceTimescaleJobsAsync(admin, database);
+            await ExecAsync(admin, $"DROP DATABASE IF EXISTS {database} WITH (FORCE)", System.Threading.CancellationToken.None);
+            await ExecAsync(admin, $"DROP ROLE IF EXISTS \"{check}\"", System.Threading.CancellationToken.None);
+        }
+    }
+
+    private static bool ServerPathIsSales(string connectionString)
+    {
+        using var connection = PostgresTlsChainPolicy.CreateConnection(connectionString);
+        connection.Open();
+        using var command = new NpgsqlCommand("SELECT pg_catalog.current_setting('search_path')", connection);
+        return command.ExecuteScalar() is "sales";
+    }
+
     private static async Task<object?> ScalarAsync(string connectionString, System.Threading.CancellationToken ct)
     {
         await using var connection = PostgresTlsChainPolicy.CreateConnection(connectionString);

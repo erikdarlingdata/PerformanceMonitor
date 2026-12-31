@@ -205,7 +205,7 @@ public sealed class HypotheticalIndexSingleStatementGuardTests
         await using var connection = new NpgsqlConnection();
 
         var result = await HypotheticalIndexExperiment.RunAsync(
-            connection, twoStatements, "CREATE INDEX ON t (c)", postgresMajorVersion: 18, ct);
+            connection, twoStatements, "CREATE INDEX ON t (c)", postgresMajorVersion: 18, cancellationToken: ct);
         Assert.False(result.PlannerWouldUseIt);
         Assert.Contains("exactly one PostgreSQL statement", result.Explanation, StringComparison.Ordinal);
 
