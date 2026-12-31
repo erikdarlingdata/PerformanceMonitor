@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -383,10 +384,10 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     }
 
     /// <summary>
-    /// #5773: the README section the newer-store warning sends the operator to. It lists, rung by rung, what a
+    /// #5773: the docs section the newer-store warning sends the operator to. It lists, rung by rung, what a
     /// build older than that rung reads differently.
     /// </summary>
-    internal const string RollbackReadmeSection = "\"Rolling back to an older build\" in docs/darling/admin.md";
+    internal const string RollbackReadmeSection = "\"Rolling back to an older build\" in " + DocsSite.DarlingAdmin;
 
     /// <summary>
     /// #5773, #12180: warns once when the store has a stamped rung this build lacks (a rollback) and returns whether it
