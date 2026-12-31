@@ -138,41 +138,13 @@ public sealed class EveryWebGetRouteLiveTests
                 SearchPath = DarlingStoreConnection.StoreSearchPath,
             }.ConnectionString;
             using var oneConnection = new OneConnectionWatch(timeoutSeconds: 4);
-            await using var webLogin = NpgsqlDataSource.Create(oneConnection.PoolOfOne(asWeb));
             using var adminArm = await AdminArmLive.BuildAsync(owner, scratch, roleName, AdminArmShape.Admin, ct);
-
-            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
-            {
-                ContentRootPath = Path.Combine(RepoFile.Root, "Darling", "PerformanceMonitor.Darling.Service"),
-                WebRootPath = "wwwroot",
-            });
-            builder.WebHost.UseTestServer();
-            builder.Logging.ClearProviders();
-            builder.Services.AddSingleton(webLogin);
-            await using var app = builder.Build();
-            app.Use(async (http, next) =>
-            {
-                http.Items[DarlingWebSeat.HttpContextItemKey] = new DarlingWebSeat(null, true);
-                await next(http);
-            });
             var log = new CapturingTestLogger();
-            DarlingWebEndpoints.MapAll(app, webLogin, new CollectorRuntimeState(), log, adminArm: adminArm);
-            await app.StartAsync(ct);
-            using var server = app.GetTestServer();
-
-            var routes = ((IEndpointRouteBuilder)app).DataSources
-                .SelectMany(source => source.Endpoints)
-                .OfType<RouteEndpoint>()
-                .Where(endpoint => endpoint.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods.Contains("GET") == true)
-                .Select(endpoint => endpoint.RoutePattern.RawText!)
-                .Distinct(StringComparer.Ordinal)
-                .Order(StringComparer.Ordinal)
-                .ToList();
-            Assert.True(routes.Count >= FewestRoutes, $"Only {routes.Count} GET routes were found.");
-
+            List<string> routes = [];
             var answers = new List<Answer>();
             var askedForASecond = new List<string>();
-            /* Some statements run only when no collector run is logged, others only when one is, so every address is called in both states. */
+            /* Some statements run only when no collector run is logged, others only when one is, so every address is called in both states.
+               Each state has its own data source: collection health is held for a minute per data source. */
             foreach (var runsLogged in new[] { false, true })
             {
                 if (runsLogged)
@@ -180,6 +152,35 @@ public sealed class EveryWebGetRouteLiveTests
                     await SeedCollectorRunsAsync(owner, SqlServerId, SqlServerName, CollectorTargetEngine.SqlServer, ct);
                     await SeedCollectorRunsAsync(owner, PostgresServerId, PostgresServerName, CollectorTargetEngine.PostgreSql, ct);
                 }
+
+                await using var webLogin = NpgsqlDataSource.Create(oneConnection.PoolOfOne(asWeb));
+                var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+                {
+                    ContentRootPath = Path.Combine(RepoFile.Root, "Darling", "PerformanceMonitor.Darling.Service"),
+                    WebRootPath = "wwwroot",
+                });
+                builder.WebHost.UseTestServer();
+                builder.Logging.ClearProviders();
+                builder.Services.AddSingleton(webLogin);
+                await using var app = builder.Build();
+                app.Use(async (http, next) =>
+                {
+                    http.Items[DarlingWebSeat.HttpContextItemKey] = new DarlingWebSeat(null, true);
+                    await next(http);
+                });
+                DarlingWebEndpoints.MapAll(app, webLogin, new CollectorRuntimeState(), log, adminArm: adminArm);
+                await app.StartAsync(ct);
+                using var server = app.GetTestServer();
+
+                routes = ((IEndpointRouteBuilder)app).DataSources
+                    .SelectMany(source => source.Endpoints)
+                    .OfType<RouteEndpoint>()
+                    .Where(endpoint => endpoint.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods.Contains("GET") == true)
+                    .Select(endpoint => endpoint.RoutePattern.RawText!)
+                    .Distinct(StringComparer.Ordinal)
+                    .Order(StringComparer.Ordinal)
+                    .ToList();
+                Assert.True(routes.Count >= FewestRoutes, $"Only {routes.Count} GET routes were found.");
 
                 foreach (var address in routes.SelectMany(route => AddressesOf(route, seed)))
                 {
