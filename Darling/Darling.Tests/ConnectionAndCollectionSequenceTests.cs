@@ -107,6 +107,7 @@ public sealed class ConnectionAndCollectionSequenceTests
                 case < 14: steps.Add(new("pass", Pick(1, 2, 4, 15, 31, 120))); break;
                 case < 16: steps.Add(new("sendfails")); break;
                 case 16: steps.Add(new("mute")); break;
+                case 17: steps.Add(new("purge")); break;
                 default: steps.Add(new("restart")); break;
             }
         }
@@ -130,7 +131,8 @@ public sealed class ConnectionAndCollectionSequenceTests
 
         var evaluator = h.Build();
         var model = new Model(refireMinutes);
-        var (started, lastSuccess, bad, first) = (h.Now, h.Now, false, true);
+        var (started, bad, first) = (h.Now, false, true);
+        DateTime? lastSuccess = h.Now;
         for (var i = 0; i < steps.Count; i++)
         {
             var (what, arg) = steps[i];
@@ -144,6 +146,8 @@ public sealed class ConnectionAndCollectionSequenceTests
                     model.Restart(kept: collection);
                     (started, first) = (h.Now, true);
                     continue;
+                /* Retention deletes the last good run of a long outage. */
+                case "purge": lastSuccess = bad ? null : lastSuccess; continue;
                 case "bad" or "good": bad = what == "bad"; break;
             }
 
@@ -157,7 +161,7 @@ public sealed class ConnectionAndCollectionSequenceTests
                 /* The service was not there to collect before it started, so the 30 minutes count from the start at the earliest. Until
                    then, or a first good run, the state is not known and nothing is sent. */
                 lastSuccess = bad ? lastSuccess : h.Now.AddSeconds(-5);
-                var stopped = h.Now - (lastSuccess > started ? lastSuccess : started) >= TimeSpan.FromMinutes(30);
+                var stopped = lastSuccess is { } last && h.Now - (last > started ? last : started) >= TimeSpan.FromMinutes(30);
                 await evaluator.JudgeAndApplyCollectionStoppedAsync(
                     ServerId, "seq", lastSuccess, recentRunCount: 10, recentSuccessCount: 1, TestContext.Current.CancellationToken);
                 expected = stopped || lastSuccess >= started ? model.Check(h.Now, stopped, result) : null;
@@ -200,6 +204,7 @@ public sealed class ConnectionAndCollectionSequenceTests
     [Theory]
     [InlineData("bad pass:31 restart bad pass:31")]
     [InlineData("bad pass:31 restart good")]
-    public async Task CollectionStopped_IsSentOnce_AndClears_OverARestart(string steps) =>
+    [InlineData("bad pass:31 purge bad")]
+    public async Task CollectionStopped_IsSentOnce_AndClearsOnlyWhenCollectionRuns(string steps) =>
         Assert.Null(await RunAsync(AlertSequences.Parse(steps), collection: true, refireMinutes: 0, atStartup: false));
 }

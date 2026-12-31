@@ -151,6 +151,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
         CancellationToken cancellationToken, int? sweepGeneration = null)
     {
         var stopped = JudgeCollectionStopped(serverId, lastSuccessUtc, recentRunCount, recentSuccessCount, out var reason);
+        /* Until a run succeeds after the service began watching, "not stopped" only means that the stale window is still open. It
+           neither ends an outage nor proves that one is over, so an alert from before a restart stays open. */
+        if (!stopped && !(lastSuccessUtc >= WatchStartFor(Key(serverId), _utcNow())))
+        {
+            return;
+        }
+
         await ApplyCollectionStoppedAsync(serverId, serverName, stopped, reason, cancellationToken, sweepGeneration);
     }
 
@@ -173,6 +180,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
         var key = Key(serverId);
         var now = _utcNow();
 
+        /* #7068: an open "Collection Stopped" fire in the history is an outage announced before the restart. While it lasts only
+           the repeat interval announces it again, and when collection runs again it gets its recovery row. */
+        if (await SeedStandingStateAsync(_lastCollectionStoppedAlert, key, key, key, "Collection Stopped", cancellationToken))
+        {
+            _activeCollectionStopped[key] = true;
+        }
+
         if (stopped)
         {
             /* #5489: a state alert, decided by the same shared policy "Server Unreachable" uses. A server never
@@ -180,13 +194,6 @@ internal sealed partial class DarlingSelfAlertEvaluator
                which loses this in-memory state) is the entry and sends ONE alert. While the outage stands it
                repeats only when connection_refire_minutes > 0 and that interval passed, or to send again an
                alert that reached no channel (#4795). It no longer repeats every cooldown. */
-            /* #7068: an open "Collection Stopped" fire in the history is this outage, announced before the restart: it counts
-               as already standing, and only the repeat interval can announce it again. */
-            if (await SeedStandingStateAsync(_lastCollectionStoppedAlert, key, key, key, "Collection Stopped", cancellationToken))
-            {
-                _activeCollectionStopped[key] = true;
-            }
-
             var wasStopped = _activeCollectionStopped.TryGetValue(key, out var standing) && standing;
             _activeCollectionStopped[key] = true;
             var refire = _connectionRefireMinutes();
@@ -231,7 +238,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 NoteRetrySend(_collectionStoppedRetries, key, "Collection Stopped", delivery);
             }
         }
-        else if (SawStateClear("Collection Stopped", key) && _activeCollectionStopped.TryRemove(key, out var was) && was)
+        else if (_activeCollectionStopped.TryRemove(key, out var was) && was)
         {
             /* #5489: the outage is over; the next one is a new entry with its own alert. */
             _lastCollectionStoppedAlert.TryRemove(key, out _);
