@@ -157,6 +157,50 @@ public sealed class DarlingSecretFileAccessTests
         Assert.Contains(required, window, StringComparison.Ordinal);
     }
 
+    /// <summary>The files of <c>--prepare-provision-roles</c> are the owner's alone, also over a file that others could read.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ProvisionRolesFile_IsTheOwnersAlone_InAFolderOthersCanRead(bool exists)
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "darling-provision-out-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                var security = new DirectoryInfo(folder).GetAccessControl();
+                security.AddAccessRule(new FileSystemAccessRule(
+                    s_builtinUsers, FileSystemRights.Read,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                new DirectoryInfo(folder).SetAccessControl(security);
+            }
+
+            var path = Path.Combine(folder, "pgpass");
+            if (exists)
+            {
+                File.WriteAllText(path, "an earlier and longer line");
+            }
+
+            DarlingCliCommands.WriteOwnerOnlyFile(path, "new line");
+
+            Assert.Equal("new line", File.ReadAllText(path));
+            Assert.Equal(path, Assert.Single(Directory.GetFiles(folder)));
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.False(DarlingFileSecurity.IsReadableByOrdinaryUsers(path));
+            }
+            else
+            {
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     [Fact]
     public void HardenedCreate_CarriesNoInheritedEntry_FromAFolderThatGrantsUsersRead()
     {

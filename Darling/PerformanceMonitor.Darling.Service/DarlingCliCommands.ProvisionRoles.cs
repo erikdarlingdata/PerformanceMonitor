@@ -454,7 +454,7 @@ public static partial class DarlingCliCommands
         return DarlingStoreConnection.EnsureStoreSearchPath(builder.ConnectionString);
     }
 
-    private static void WriteOwnerOnlyFile(string path, string content)
+    internal static void WriteOwnerOnlyFile(string path, string content)
     {
         var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write, Share = FileShare.None };
         if (!OperatingSystem.IsWindows())
