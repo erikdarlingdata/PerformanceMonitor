@@ -479,21 +479,7 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
         await InsertStatementAsync(interval.AddMinutes(15), "Reports", 6, 601, 1, interval, "SELECT 4 FROM Sa_es.dbo.t");
         await InsertStatementAsync(interval.AddMinutes(16), name, 7, 601, 1, interval, "SELECT 5 FROM dbo.own");
 
-        var texts = new List<string>();
-        using (var readLock = _duckDb.AcquireReadLock())
-        {
-            var conn = await SeedConnectionAsync();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = LocalDataService.ObjectUsageStatementsSql;
-            cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
-            cmd.Parameters.Add(new DuckDBParameter { Value = name });
-            cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(Day(60), DateTimeKind.Unspecified) });
-            using var reader = await cmd.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
-            {
-                texts.Add(reader.GetString(3));
-            }
-        }
+        var texts = (await _dataService.ReadObjectUsageStatementTextsForTestsAsync(_serverId, name, Day(60))).Select(s => s.Text!).ToList();
 
         Assert.Equal(
             new[]
