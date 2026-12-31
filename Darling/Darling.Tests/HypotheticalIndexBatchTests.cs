@@ -377,7 +377,7 @@ public sealed class HypotheticalIndexBatchLiveTests : IClassFixture<ScramTlsClus
                 """, ct);
             await ExecAsync(admin, "ALTER SYSTEM SET search_path = 'sales'", ct);
             await ExecAsync(admin, "SELECT pg_catalog.pg_reload_conf()", ct);
-            TestWait.WaitUntil(() => ServerPathIsSales(app), TimeSpan.FromSeconds(30), "the server's search_path did not reload");
+            TestWait.WaitUntil(() => ServerPathIsSales(app), TimeSpan.FromSeconds(30), conditionName: "the server's search_path did not reload");
 
             Environment.SetEnvironmentVariable(PasswordVariable, checkPassword);
             var config = new MonitoredServer
