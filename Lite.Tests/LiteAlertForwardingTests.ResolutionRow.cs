@@ -79,6 +79,25 @@ public partial class LiteAlertForwardingTests
     }
 
     [Fact]
+    public async Task AClearWhoseAlertReachedNobody_WritesItsRow_AndShowsNoToast()
+    {
+        var dir = TempDb(out var db);
+        try
+        {
+            var toasts = 0;
+            var callback = LiteAlertResolutionRecorder.Callback(
+                new DuckDbAlertHistoryStore(db), (_, _) => { toasts++; return Task.CompletedTask; });
+
+            await callback(
+                new AlertResolution(Key, Name, "High CPU", "CPU Resolved", "back to 12%") { ReachedNobody = true }, CancellationToken.None);
+
+            Assert.Equal(0, toasts);
+            Assert.Equal("1", Scalar(db, "SELECT count(*) FROM config_alert_log"));
+        }
+        finally { TearDown(db, dir); }
+    }
+
+    [Fact]
     public async Task AFailedHistoryWrite_NeverCostsTheToastHalf()
     {
         var after = 0;

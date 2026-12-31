@@ -430,18 +430,12 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// The tray half of the engine's resolution callback (wired through <see cref="LiteAlertResolutionRecorder.Callback"/>,
-    /// which writes the resolution history row first, #6010 part 2). The engine supplies the pre-forwarding loop's exact title/message strings and already applied the
-    /// old gates (only on an active→inactive transition, never suppressed/disabled). An alert that
+    /// which writes the resolution history row first, #6010 part 2). The engine supplies the title and message, once per incident
+    /// and never while the server is silenced. An alert that
     /// ended without a re-check is an Info toast, every other resolution a Success toast (#13826).
     /// </summary>
     private Task ShowAlertResolutionToastAsync(AlertResolution resolution, CancellationToken cancellationToken)
     {
-        /* #1681: Lite logged NEITHER half — the toast is transient and nothing reached the log file, so an
-           operator reading logs after the fact saw no alert history at all. Now the engine's funnel logs the
-           firing and this logs the clear, in the shared shape, so the pair greps together. */
-        AppLogger.Info("Alerts", AlertFiringLog.Resolved(
-            resolution.ServerName, resolution.MetricName, resolution.Message));
-
         var tray = _trayService;
         if (tray != null)
         {

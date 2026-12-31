@@ -30,6 +30,9 @@ public sealed record AlertResolution(
     string? Subject = null,
     bool NotRechecked = false)
 {
+    /// <summary>No alert of this incident reached anyone, so the clear is recorded and shown to nobody.</summary>
+    public bool ReachedNobody { get; init; }
+
     /// <summary>What a channel or a toast shows. <see cref="Title"/> stays the name that the history row is matched by.</summary>
     public string Headline => NotRechecked ? $"{MetricName} Ended, Not Re-checked" : Title;
 }

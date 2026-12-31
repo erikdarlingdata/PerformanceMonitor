@@ -25,11 +25,11 @@ internal static class LiteAlertResolutionRecorder
         history.RecordAlertAsync(AlertResolutionRecords.BuildResolutionRecord(resolution));
 
     /// <summary>
-    /// The engine's resolution callback: write the history row, then run <paramref name="afterRecord"/> (tray toast and
-    /// log line). A failed write never costs the toast: the store logs its own failure, anything else is logged and swallowed.
+    /// The engine's resolution callback: write the history row and the log line, then run <paramref name="showToast"/>, except for
+    /// an incident whose alert reached nobody. A failed write never costs the toast.
     /// </summary>
     public static Func<AlertResolution, CancellationToken, Task> Callback(
-        IAlertHistoryStore history, Func<AlertResolution, CancellationToken, Task> afterRecord) =>
+        IAlertHistoryStore history, Func<AlertResolution, CancellationToken, Task> showToast) =>
         async (resolution, cancellationToken) =>
         {
             try
@@ -41,6 +41,11 @@ internal static class LiteAlertResolutionRecorder
                 AppLogger.Error("Alerts", $"Could not record the '{resolution.Title}' resolution row: {ex.Message}", ex);
             }
 
-            await afterRecord(resolution, cancellationToken);
+            AppLogger.Info("Alerts", AlertFiringLog.Resolved(
+                resolution.ServerName, resolution.MetricName, resolution.Message));
+            if (!resolution.ReachedNobody)
+            {
+                await showToast(resolution, cancellationToken);
+            }
         };
 }

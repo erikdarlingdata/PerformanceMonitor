@@ -1,0 +1,115 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using PerformanceMonitor.Notifications;
+
+namespace PerformanceMonitor.Alerting;
+
+public sealed partial class AlertEngine
+{
+    /// <summary>The name the clears a silenced server owes are saved under, in the per-server incident table.</summary>
+    internal const string OwedClearsMetric = "Owed Clears";
+
+    private const string OwedClearsSeedStep = "owed-clears";
+
+    /* The open incidents this process delivered an alert for. */
+    private readonly ConcurrentDictionary<(string Key, string Metric, string? Subject), bool> _reachedSomebody = new();
+
+    /* Alerts that cleared once in this process: the fire rows from before the start belong to incidents that are over. */
+    private readonly ConcurrentDictionary<(string Key, string Metric, string? Subject), bool> _clearedSinceStart = new();
+
+    private readonly ConcurrentDictionary<string, List<AlertResolution>> _owedClears = new();
+
+    /// <summary>
+    /// The one way a check reports that its incident ended. While the server is silenced the clear of a delivered alert is held,
+    /// and saved, until <see cref="SendOwedClearsAsync"/>. The clear of an alert that reached nobody is never held.
+    /// </summary>
+    private async Task ClearAsync(AlertResolution resolution, bool suppressed, DateTime now, CancellationToken ct)
+    {
+        var reached = await TakeReachedSomebodyAsync(resolution, ct);
+        if (!suppressed)
+        {
+            await NotifyResolutionAsync(resolution with { ReachedNobody = !reached }, ct);
+            return;
+        }
+
+        var owed = _owedClears.GetOrAdd(resolution.ServerKey, _ => []);
+        if (!reached || owed.Any(o => o.MetricName == resolution.MetricName && o.Subject == resolution.Subject))
+        {
+            return;
+        }
+
+        owed.Add(resolution with
+        {
+            Message = string.Create(CultureInfo.InvariantCulture,
+                $"{resolution.Message} (ended at {now:yyyy-MM-dd HH:mm} UTC, while this server was silenced)"),
+        });
+        await SaveOccurrencesAsync(resolution.ServerKey, OwedClearsMetric,
+            owed.ToDictionary(o => JsonSerializer.Serialize(o), _ => new IncidentOccurrenceState(1, 1, now, now), StringComparer.Ordinal));
+    }
+
+    private Task SeedOwedClearsAsync(string key, CancellationToken ct) =>
+        SeedStepAsync(key, OwedClearsSeedStep, "clears owed from before the restart", async () =>
+        {
+            var saved = await _stateStore.LoadIncidentOccurrencesAsync(key, OwedClearsMetric);
+            if (saved is { Count: > 0 })
+            {
+                _owedClears[key] = saved.Keys.Select(o => JsonSerializer.Deserialize<AlertResolution>(o)!).ToList();
+            }
+        }, ct);
+
+    private async Task SendOwedClearsAsync(string key, CancellationToken ct)
+    {
+        if (!_owedClears.TryRemove(key, out var owed) || owed.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var resolution in owed)
+        {
+            _clearedSinceStart[(key, resolution.MetricName, resolution.Subject)] = true;
+            await NotifyResolutionAsync(resolution, ct);
+        }
+
+        await ClearOccurrencesAsync(key, OwedClearsMetric);
+    }
+
+    /// <summary>
+    /// Whether an alert of the ended incident reached anyone, and forgets it. For an incident from before this process the alert
+    /// history answers. When it cannot be read, the answer is yes.
+    /// </summary>
+    private async Task<bool> TakeReachedSomebodyAsync(AlertResolution resolution, CancellationToken ct)
+    {
+        var id = (resolution.ServerKey, resolution.MetricName, resolution.Subject);
+        var firstClear = _clearedSinceStart.TryAdd(id, true);
+        if (_reachedSomebody.TryRemove(id, out _))
+        {
+            return true;
+        }
+
+        if (!firstClear)
+        {
+            return false;
+        }
+
+        var standing = await ReadStandingAsync(resolution.ServerKey, resolution.MetricName, resolution.Title, ct, countMuted: false);
+        return standing is null || standing.OpenFor(
+            fire => IsAbout(AlertResolutionRecords.ReadFiredSubject(fire.ContextJson)),
+            clear => IsAbout(AlertResolutionRecords.ReadResolvesSubject(clear.ContextJson))) is not null;
+
+        bool IsAbout(string? subject) => subject is null || resolution.Subject is null || subject == resolution.Subject;
+    }
+}
