@@ -639,8 +639,11 @@ public sealed class ChangeWatchRestartLiveTests(SharedScratchStore shared) : ICl
         await RunAsync(true, async (h, ct) =>
         {
             var change = h.Now.AddMinutes(-150);
-            await SeedCpuAsync(h.Connection, change.AddMinutes(-60), 20, ct, clockFastMinutes);
-            await SeedCpuAsync(h.Connection, change, 70, ct, clockFastMinutes);
+            foreach (var hour in new[] { -2, -1, 0, 1 })
+            {
+                await SeedCpuAsync(h.Connection, change.AddHours(hour), hour < 0 ? 20 : 70, ct, clockFastMinutes);
+            }
+
             await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
 
             await OnTimeRunsAsync(h, ct);
