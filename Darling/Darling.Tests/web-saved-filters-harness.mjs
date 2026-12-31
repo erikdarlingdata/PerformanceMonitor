@@ -168,9 +168,9 @@ const ABSENT = /^(then|toJSON|status|error|message|hints|reason|code)$|cursor|ne
 function field(k) {
   step();
   if (ABSENT.test(k)) return undefined;
-  if (/^(replicas|databases|identities|grants|actions|trend|points|items|findings|samples)$/.test(k)) return list();
-  if (/(_utc|_at|time|date|_since|_start|_end)$/i.test(k)) return TIME;
-  if (/^(is|has|can|was)_/.test(k)) return true;
+  if (/^(replicas|databases|unread_databases|identities|grants|actions|trend|points|items|findings|samples)$/.test(k)) return list();
+  if (/(_utc|_at|time|date|_since|_start|_end|time_bucket)$/i.test(k)) return TIME;
+  if (/^(is|has|can|was)_|^valid$/.test(k)) return true;
   if (/(count|_ms|_mb|_gb|_kb|_bytes|_pct|percent|_seconds|_hours|_days|_minutes|total|size|rows|reads|writes|cpu|score|rank|ratio|_id|_us)$/i.test(k)) return 1;
   return "1";
 }
@@ -200,7 +200,7 @@ function answer(path) {
   if (path === "/api/session") return { front_door: false, can_edit: true };
   if (path === "/api/me") return { method: "oidc", seat: "admin", subject: "a@b.c", personal_tokens: true };
   if (path === "/api/server-data-start") return { data_start_utc: "2026-01-01T00:00:00Z" };
-  if (path === "/api/catalog") return { reads: [], viz: ["table", "stat"], compose: { measures: [], viz: ["stat", "table"] } };
+  if (path === "/api/catalog") return { reads: [{ name: "get_made_up", params: [] }], viz: ["table", "stat"], compose: { measures: [], viz: ["stat", "table"] } };
   if (path.startsWith("/api/views")) return [];
   /* A notebook takes its columns from the row's own names, so this read has a plain row. */
   if (path === "/api/alert-notebook") return { status: "ok", notes: [], scope_server: SERVER, template: { id: "made-up", version: 1 }, definition: { kind: "notebook", cells: [{ type: "read", read: "get_made_up", params: {}, viz: "table", title: "Made up" }] } };
