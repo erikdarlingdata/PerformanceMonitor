@@ -390,12 +390,12 @@ public sealed class ForcePlanSequenceTests
         steps.Split(' ').Select(s => s.Split(':')).Select(p => new Step(p[0], p.Length > 1 ? int.Parse(p[1]) : 0)).ToList();
 
     [Theory]
-    /* The plan stops failing after a restart. */
-    [InlineData("collect:1 collect:1 restart collect:0")]
+    /* The first check after the restart already finds the plan quiet. */
+    [InlineData("collect:1 collect:1 readfails collect:0 restart readfails pass:1 collect:0")]
     /* The collections after the restart miss the database, so the alert ends after two collection intervals. */
-    [InlineData("collect:2 collect:2 restart collect:4 collect:4 collect:4")]
-    /* Two plans are open at the restart and one of them stops failing. */
-    [InlineData("collect:3 collect:3 restart collect:2 collect:0")]
+    [InlineData("collect:2 collect:2 readfails collect:4 restart readfails collect:4 collect:4 collect:4")]
+    /* Two plans are open at the restart, and the first check finds only one of them. */
+    [InlineData("collect:3 collect:3 readfails collect:2 restart readfails pass:1 collect:2")]
     /* The first history read after the restart fails. */
     [InlineData("collect:1 collect:1 restart:1 pass:1 collect:0")]
     /* The clear is owed from a silence that ends after the restart. */
