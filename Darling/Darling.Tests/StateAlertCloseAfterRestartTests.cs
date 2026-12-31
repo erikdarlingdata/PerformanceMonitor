@@ -234,8 +234,8 @@ public sealed class StateAlertCloseAfterRestartTests
     public async Task AFailedSettingsMigration_IsClosedAfterARestart_OnlyByAVerificationThatSucceeded()
     {
         var h = NewHarness();
-        DarlingSelfAlertEvaluator.StoreSettingsReport Report(ManagedConfVerificationStatus? status) => new(
-            true, false, false, Array.Empty<string>(),
+        DarlingSelfAlertEvaluator.StoreSettingsReport Report(ManagedConfVerificationStatus? status, params string[] rejected) => new(
+            true, false, false, rejected,
             status is { } known ? new ManagedConfMigrationOutcome(known, Array.Empty<string>(), "backup", ManagedConfMigrationStep.A) : null,
             ConfWriteRan: false);
 
@@ -248,6 +248,12 @@ public sealed class StateAlertCloseAfterRestartTests
             await h.Build().ApplyStoreSettingsAsync(Report(unproven), Ct);
             Assert.Empty(h.History.Records);
         }
+
+        /* A rejected setting that comes and goes says nothing about what the earlier alert was sent for. */
+        var adopted = h.Build();
+        await adopted.ApplyStoreSettingsAsync(Report(null, "work_mem"), Ct);
+        await adopted.ApplyStoreSettingsAsync(Report(null), Ct);
+        Assert.Empty(h.History.Records);
 
         var restarted = h.Build();
         await restarted.ApplyStoreSettingsAsync(Report(ManagedConfVerificationStatus.Verified), Ct);
@@ -264,7 +270,8 @@ public sealed class StateAlertCloseAfterRestartTests
         await LookAsync(before, DarlingSelfAlertEvaluator.StoreSettingsMetric, h.Now, broken: true);
         await LookAsync(before, DarlingSelfAlertEvaluator.StaleMuteMetric, h.Now, broken: true);
         await LookAsync(before, DarlingSelfAlertEvaluator.WebTlsCertExpiryMetric, h.Now, broken: true);
-        Assert.Equal(3, h.Deliverer.Outcomes.Count);
+        await LookAsync(before, DarlingSelfAlertEvaluator.McpTlsCertExpiryMetric, h.Now, broken: true);
+        Assert.Equal(4, h.Deliverer.Outcomes.Count);
 
         h.Now = T0.AddHours(1);
         var restarted = h.Build();
@@ -282,16 +289,30 @@ public sealed class StateAlertCloseAfterRestartTests
         await restarted.ApplyWebTlsCertificateAsync(DarlingWorker.ReadWebTlsCertReport(certificate), Ct);
         Assert.Empty(h.History.Records);
 
+        /* A renewed certificate is loaded before the listener starts, and that start can still fail. */
+        var renewed = new PerformanceMonitor.Darling.Service.Mcp.McpTlsCertificateState();
+        renewed.Publish(h.Now.AddDays(-1), h.Now.AddDays(300), "CN=test", "CD", refusedNotYetValid: false);
+        await restarted.ApplyMcpTlsCertificateAsync(DarlingWorker.ReadWebTlsCertReport(renewed), Ct);
+        Assert.Empty(h.History.Records);
+
+        /* The same for a start that saw the earlier alert's certificate still expiring and then failed. */
+        var retried = h.Build();
+        await LookAsync(retried, DarlingSelfAlertEvaluator.McpTlsCertExpiryMetric, h.Now, broken: true);
+        await retried.ApplyMcpTlsCertificateAsync(DarlingWorker.ReadWebTlsCertReport(renewed), Ct);
+        Assert.Empty(h.History.Records);
+
         await rules.LoadAsync();
         certificate.MarkStarted();
+        renewed.MarkStarted();
         await restarted.ApplyStoreSettingsAsync(settings with { ConfWriteRan = true }, Ct);
         await restarted.EvaluateStaleMuteRulesAsync(rules, Ct);
         await restarted.ApplyWebTlsCertificateAsync(DarlingWorker.ReadWebTlsCertReport(certificate), Ct);
+        await restarted.ApplyMcpTlsCertificateAsync(DarlingWorker.ReadWebTlsCertReport(renewed), Ct);
         Assert.Equal(
             new[]
             {
                 DarlingSelfAlertEvaluator.StoreSettingsResolvedMetric, DarlingSelfAlertEvaluator.StaleMuteResolvedMetric,
-                DarlingSelfAlertEvaluator.WebTlsCertRenewedMetric,
+                DarlingSelfAlertEvaluator.WebTlsCertRenewedMetric, DarlingSelfAlertEvaluator.McpTlsCertRenewedMetric,
             },
             h.History.Records.Select(r => r.MetricName));
     }
