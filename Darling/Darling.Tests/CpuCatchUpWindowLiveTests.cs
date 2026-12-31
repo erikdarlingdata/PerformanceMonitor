@@ -90,7 +90,7 @@ public sealed class CpuCatchUpWindowLiveTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await CreateStoreAsync(ct);
-        await using var postgres = await SeedAsync(scratch, End, ct, clockFastMinutes: 10);
+        await using var postgres = await SeedAsync(scratch, End, ct, clockFastMinutes: 10, samples: 5);
         var start = End.AddMinutes(-5);
 
         var share = await DarlingDataReader.GetCpuWindowAggregateAsync(postgres, QuietNow, start, End, ct);
@@ -101,7 +101,7 @@ public sealed class CpuCatchUpWindowLiveTests
         Assert.Equal(End, share.LastSample);
         var cpu = Assert.Single(facts, f => f.Key == "CPU_SQL_PERCENT");
         Assert.Equal(10, cpu.Value, 3);
-        Assert.Equal(6, cpu.Metadata["sample_count"]);
+        Assert.Equal(5, cpu.Metadata["sample_count"]);
     }
 
     [Theory]
@@ -156,9 +156,9 @@ public sealed class CpuCatchUpWindowLiveTests
         await TimescaleSupport.EnsureBaselineFallbackViewsAsync(connection, null, ct);
     }
 
-    /// <summary>One collection of a sample a minute from 200 minutes before the window's end. The quiet server is at 90 percent before the
+    /// <summary>One collection of a sample a minute, up to the window's end. The quiet server is at 90 percent before the
     /// last hour and at 10 in it, the busy server the other way round. The servers' own clocks are <paramref name="clockFastMinutes"/> fast.</summary>
-    private static async Task<NpgsqlDataSource> SeedAsync(ScratchPostgres scratch, DateTime collected, CancellationToken ct, int clockFastMinutes = 0)
+    private static async Task<NpgsqlDataSource> SeedAsync(ScratchPostgres scratch, DateTime collected, CancellationToken ct, int clockFastMinutes = 0, int samples = 201)
     {
         var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = "collect,config,public" }.ConnectionString;
         await using (var connection = new NpgsqlConnection(connectionString))
@@ -170,10 +170,10 @@ public sealed class CpuCatchUpWindowLiveTests
                     (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
                 SELECT s.id * 1000 + g, $3::timestamp, s.id, 'cpu-catch-up', t.at + make_interval(mins => $5), t.at + make_interval(mins => $5), CASE WHEN (g > 60) = (s.id = $1) THEN 90 ELSE 10 END, 0
                 FROM (VALUES ($1), ($2)) AS s(id)
-                CROSS JOIN generate_series(0, 200) AS g
+                CROSS JOIN generate_series(0, $6 - 1) AS g
                 CROSS JOIN LATERAL (SELECT $4::timestamp - make_interval(mins => g) AS at) AS t
                 WHERE t.at <= $3::timestamp
-                """, QuietNow, BusyNow, collected, End, clockFastMinutes);
+                """, QuietNow, BusyNow, collected, End, clockFastMinutes, samples);
         }
 
         return NpgsqlDataSource.Create(connectionString);

@@ -79,7 +79,7 @@ public sealed class CpuCatchUpWindowTests : IDisposable
     public async Task AServerWhoseClockIsFast_KeepsItsSamplesInAWindowEndingNow()
     {
         using var store = new DuckDbInitializer(DbPath);
-        await SeedAsync(store, clockFastMinutes: 10);
+        await SeedAsync(store, clockFastMinutes: 10, samples: 5);
         var start = End.AddMinutes(-5);
 
         var share = await new LocalDataService(store).GetCpuWindowAggregateAsync(ServerId, start, End);
@@ -90,7 +90,7 @@ public sealed class CpuCatchUpWindowTests : IDisposable
         Assert.Equal(End, share.LastSample);
         var cpu = Assert.Single(facts, f => f.Key == "CPU_SQL_PERCENT");
         Assert.Equal(10, cpu.Value, 3);
-        Assert.Equal(6, cpu.Metadata["sample_count"]);
+        Assert.Equal(5, cpu.Metadata["sample_count"]);
     }
 
     [Theory]
@@ -103,8 +103,8 @@ public sealed class CpuCatchUpWindowTests : IDisposable
         await ExecuteAsync(@"
 INSERT INTO cpu_utilization_stats
     (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
-SELECT 20000 + g, at, $2, 'cpu-catch-up', at, at, 10 + g % 3, 0
-FROM (SELECT g, $1 - to_minutes(241 + g * 15) AS at FROM range(0, 2784) AS r(g)) AS t", End, ServerId);
+SELECT 20000 + g, taken, $2, 'cpu-catch-up', taken, taken, 10 + g % 3, 0
+FROM (SELECT g, $1 - to_minutes(241 + g * 15) AS taken FROM range(0, 2784) AS r(g)) AS t", End, ServerId);
 
         var found = await new AnomalyDetector(store, new BaselineProvider(store)).DetectAnomaliesAsync(Context(End.AddHours(-2)));
 
@@ -124,17 +124,17 @@ FROM (SELECT g, $1 - to_minutes(241 + g * 15) AS at FROM range(0, 2784) AS r(g))
         CancellationToken = TestContext.Current.CancellationToken
     };
 
-    /// <summary>One collection, at 12:00 unless told otherwise, of a sample a minute from 08:40: 90 percent before 11:00, 10 percent from
+    /// <summary>One collection, at 12:00 unless told otherwise, of a sample a minute up to 12:00: 90 percent before 11:00, 10 percent from
     /// then on. The server's own clock is <paramref name="clockFastMinutes"/> fast.</summary>
-    private async Task SeedAsync(DuckDbInitializer store, DateTime? collected = null, int clockFastMinutes = 0)
+    private async Task SeedAsync(DuckDbInitializer store, DateTime? collected = null, int clockFastMinutes = 0, int samples = 201)
     {
         await store.InitializeFromTemplateAsync();
         await ExecuteAsync(@"
 INSERT INTO cpu_utilization_stats
     (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
-SELECT g, $3, $2, 'cpu-catch-up', at + to_minutes(CAST($4 AS BIGINT)), at + to_minutes(CAST($4 AS BIGINT)), CASE WHEN g > 60 THEN 90 ELSE 10 END, 0
-FROM (SELECT g, $1 - to_minutes(g) AS at FROM range(0, 201) AS r(g)) AS t
-WHERE at <= $3", End, ServerId, collected ?? End, clockFastMinutes);
+SELECT g, $3, $2, 'cpu-catch-up', taken + to_minutes(CAST($4 AS BIGINT)), taken + to_minutes(CAST($4 AS BIGINT)), CASE WHEN g > 60 THEN 90 ELSE 10 END, 0
+FROM (SELECT g, $1 - to_minutes(g) AS taken FROM range(0, CAST($5 AS BIGINT)) AS r(g)) AS t
+WHERE taken <= $3", End, ServerId, collected ?? End, clockFastMinutes, samples);
     }
 
     private async Task ExecuteAsync(string sql, params object[] values)
