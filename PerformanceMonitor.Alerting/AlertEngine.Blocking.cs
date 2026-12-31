@@ -502,6 +502,8 @@ public sealed partial class AlertEngine
             return;
         }
 
+        await DropRestoredCooldownIfUnsentAsync(key, BlockingWaitPersistenceMetric, OpenEngineAlerts.BlockingWaitClearedTitle, _lastBlockingWaitAlert, ct);
+
         long thresholdMs = (long)thresholdSeconds * 1000L;
         bool breaching = current.TotalWaitMs >= thresholdMs;
 
@@ -708,9 +710,10 @@ public sealed partial class AlertEngine
                 effectiveDeadlockCount = deadlockRows.Count;
 
                 /* :198-205 — recount excluding deadlocks whose processes ALL ran in excluded
-                   databases (graph-XML parse via the shared IsDeadlockExcluded). */
+                   databases (graph-XML parse via the shared IsDeadlockExcluded). Below the threshold only an open
+                   alert needs the number, for its Cleared text, so the parse is skipped without one. */
                 if (excludedDatabases.Count > 0
-                    && effectiveDeadlockCount >= deadlockThreshold)
+                    && (effectiveDeadlockCount >= deadlockThreshold || _activeDeadlockAlert.GetValueOrDefault(key)))
                 {
                     effectiveDeadlockCount = deadlockRows
                         .Count(r => !AlertContextBuilders.IsDeadlockExcluded(r, excludedDatabases));

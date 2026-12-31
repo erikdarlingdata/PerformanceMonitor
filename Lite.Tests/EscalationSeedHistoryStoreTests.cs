@@ -1,6 +1,8 @@
 using System;
 using System.Threading.Tasks;
+using Darling.Tests;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
@@ -79,6 +81,31 @@ VALUES ($1, $2, 'Srv', $3, 0, 0, $4, $5, $6, $7, $8)";
         await InsertAsync(Now.AddMinutes(-6), Fire, Warning);
         Assert.Equal(AlertSeverityLevel.Warning, await ReadAsync());
         Assert.Equal(Warning, (await _store.GetOpenFireAsync("7", Fire, new[] { Resolution }, null, Now))!.ContextJson);
+    }
+
+    /// <summary>The history the alert sequence tests run on answers every open fire query as this store does.</summary>
+    [Fact]
+    public async Task TheHistoryOfTheSequenceTests_AnswersLikeThisStore()
+    {
+        var history = SequenceAlertHistory.OneRowOfEveryKind(lite: true, Now);
+        foreach (var f in history.Fires)
+        {
+            await InsertAsync(f.At, Fire, f.ContextJson, sent: f.Sent, type: f.NotificationType, error: f.SendError, muted: f.Muted);
+        }
+
+        foreach (var clear in history.Clears)
+        {
+            await InsertAsync(clear, Resolution, null, sent: false, type: "none");
+        }
+
+        var read = EscalationSeed.OpenFireReaderFor(_store);
+        foreach (var (countMuted, onlyReached) in new[] { (true, false), (false, false), (true, true), (false, true) })
+        {
+            var query = new OpenFireQuery("7", Fire, [Resolution], Now, countMuted, onlyReached);
+            Assert.Equal(
+                SequenceAlertHistory.Describe(await read(query, TestContext.Current.CancellationToken)),
+                SequenceAlertHistory.Describe(history.Answer(query)));
+        }
     }
 
     [Fact]

@@ -53,7 +53,8 @@ public sealed class ListenerTlsFailedStartTests
     private sealed record Rig(
         ListenerTlsCertificateState State,
         Func<Task> FailedStart,
-        Func<DarlingSelfAlertEvaluator, DarlingSelfAlertEvaluator.WebTlsCertReport, Task> Sweep);
+        Func<DarlingSelfAlertEvaluator, DarlingSelfAlertEvaluator.WebTlsCertReport, Task> Sweep,
+        Action? StoreSaysOff = null);
 
     private static Rig RigFor(Listener listener)
     {
@@ -270,6 +271,14 @@ public sealed class ListenerTlsFailedStartTests
                     ? DarlingSelfAlertEvaluator.McpTlsCertRenewedMetric
                     : DarlingSelfAlertEvaluator.WebTlsCertRenewedMetric,
                 resolution.MetricName);
+
+            /* The file's "off" is provisional, the store's is the decision. One verdict is enough: the wait is a poll interval. */
+            Assert.False(rig.State.HostSettled);
+            if (verdict == Verdict.LoadRefusal)
+            {
+                rig.StoreSaysOff!();
+                await TestWait.UntilAsync(() => rig.State.HostSettled, "the store's disabled setting to settle the host", TimeSpan.FromSeconds(30), Ct);
+            }
         }
         finally
         {
@@ -368,16 +377,22 @@ public sealed class ListenerTlsFailedStartTests
         if (listener == Listener.Mcp)
         {
             var mcpState = new McpTlsCertificateState();
+            var mcpRuntime = new McpRuntimeState();
             var mcp = new DarlingMcpHostService(
-                NullLogger<DarlingMcpHostService>.Instance, new McpRuntimeState(), new MonitoredServerRegistryState(),
+                NullLogger<DarlingMcpHostService>.Instance, mcpRuntime, new MonitoredServerRegistryState(),
                 mcpTlsCertState: mcpState);
-            return (new Rig(mcpState, mcp.DisposeFailedStartAsync, (e, report) => e.ApplyMcpTlsCertificateAsync(report, Ct)), mcp);
+            return (new Rig(
+                mcpState, mcp.DisposeFailedStartAsync, (e, report) => e.ApplyMcpTlsCertificateAsync(report, Ct),
+                () => mcpRuntime.Publish(false, 5152)), mcp);
         }
 
         var webState = new WebTlsCertificateState();
+        var webRuntime = new WebRuntimeState();
         var web = new DarlingWebHostService(
-            NullLogger<DarlingWebHostService>.Instance, new WebRuntimeState(), new CollectorRuntimeState(), webState);
-        return (new Rig(webState, web.DisposeFailedStartAsync, (e, report) => e.ApplyWebTlsCertificateAsync(report, Ct)), web);
+            NullLogger<DarlingWebHostService>.Instance, webRuntime, new CollectorRuntimeState(), webState);
+        return (new Rig(
+            webState, web.DisposeFailedStartAsync, (e, report) => e.ApplyWebTlsCertificateAsync(report, Ct),
+            () => webRuntime.Publish(false, 5153)), web);
     }
 
     /// <summary>A darling.json in a temp directory that <c>DARLING_CONFIG</c> names for the scope's life (the hosts read

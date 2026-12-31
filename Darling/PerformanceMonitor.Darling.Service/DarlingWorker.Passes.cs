@@ -313,7 +313,7 @@ public sealed partial class DarlingWorker
         if (_selfAlerts is not null && StampIsDue(_nextStaleMuteCheckUtc, s_staleMuteCheckInterval, DateTime.UtcNow))
         {
             _nextStaleMuteCheckUtc = DateTime.UtcNow.Add(s_staleMuteCheckInterval);
-            await _selfAlerts.EvaluateStaleMuteRulesAsync(muteRuleService.GetRules(), stoppingToken);
+            await _selfAlerts.EvaluateStaleMuteRulesAsync(muteRuleService, stoppingToken);
         }
 
         /* #5654: external alerts the drain gave up on (expired, interrupted or failed every send). A source that queues
@@ -371,11 +371,11 @@ public sealed partial class DarlingWorker
         {
             _nextWebTlsCheckUtc = DateTime.UtcNow.Add(s_webTlsCheckInterval);
             await _selfAlerts.EvaluateWebTlsCertificateAsync(
-                BuildWebTlsCertReport(_webTlsCertState.Read()), stoppingToken);
+                ReadWebTlsCertReport(_webTlsCertState), stoppingToken);
             if (_mcpTlsCertState is not null)
             {
                 await _selfAlerts.EvaluateMcpTlsCertificateAsync(
-                    BuildWebTlsCertReport(_mcpTlsCertState.Read()), stoppingToken);
+                    ReadWebTlsCertReport(_mcpTlsCertState), stoppingToken);
             }
         }
 
