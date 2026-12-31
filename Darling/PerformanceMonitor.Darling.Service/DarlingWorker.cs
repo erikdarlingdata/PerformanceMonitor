@@ -1525,19 +1525,6 @@ public sealed partial class DarlingWorker : BackgroundService
 
     private readonly ConcurrentDictionary<string, DateTime> _lastPostgresAlert = new(StringComparer.Ordinal);
 
-    /* #2711: Postgres Deadlocks/Blocking, mirroring AlertEngine's own field shape for the SQL Server
-       versions of these two alerts (RollingCountAlertGate + a watermark + an active flag + a
-       last-fired stamp) rather than the simpler single-timestamp cooldown the three Tier 0 predictors
-       above use. Deadlocks and blocking are ROLLING-WINDOW COUNTS (the same event can sit in the
-       window for the whole hour it takes to age out), which is exactly the shape #1091 fixed for SQL
-       Server: a plain "still above threshold" check re-fires the SAME already-reported event every
-       cooldown. RollingCountAlertGate is the shared, engine-agnostic fix for that, already proven and
-       already living in PerformanceMonitor.Alerting - reusing it here is what keeps this immune to the
-       #2704/#2708 class of bug (a cooldown timer with no memory of which data point it last fired on)
-       from day one, instead of needing its own follow-up fix later. */
-    private readonly ConcurrentDictionary<string, DateTime> _lastPgDeadlockAlert = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, bool> _activePgDeadlockAlert = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, int> _lastAlertedPgDeadlockCount = new(StringComparer.Ordinal);
     /* Long-Running Query is a LIVE-STATE check ("is one running right now"), not a rolling event count like
        Deadlocks/Blocking above — so it needs only a cooldown timestamp and an active flag, the same shape
        AlertEngine itself uses for its own SQL Server Long-Running Query check, not RollingCountAlertGate. */
@@ -1545,8 +1532,9 @@ public sealed partial class DarlingWorker : BackgroundService
     private readonly ConcurrentDictionary<string, bool> _activePgLongRunningQueryAlert = new(StringComparer.Ordinal);
     /* #13785: per server, the time of the newest reading the open alert counted. ResolvePgWhenRecheckedAsync clears only on a collector run after it. */
     private readonly ConcurrentDictionary<string, DateTime> _newestPgLongRunningQueryReading = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, DateTime> _newestPgDeadlockReading = new(StringComparer.Ordinal);
     private readonly PgStandingAlerts _pgStandingAlerts;
+    private readonly PgDeadlockAlert _pgDeadlockAlert;
+    internal PgDeadlockAlert PgDeadlockAlertForTests => _pgDeadlockAlert;
     private readonly PgBlockingAlert _pgBlockingAlert;
     internal PgBlockingAlert PgBlockingAlertForTests => _pgBlockingAlert;
     internal PgStandingAlerts PgStandingAlertsForTests => _pgStandingAlerts;
@@ -1564,14 +1552,6 @@ public sealed partial class DarlingWorker : BackgroundService
     /// <summary>#7082: Poison Wait subjects (server|metric|subject) whose current Warning episode already wrote its one held
     /// digest row. Cleared when the subject pages or drops under the Warning bar, so the next episode writes its own.</summary>
     private readonly ConcurrentDictionary<string, bool> _heldPgPoisonWaitEpisode = new(StringComparer.Ordinal);
-
-    /// <summary>#7082: per server, the deadlock reports (identity to first-seen time) already counted into the signature
-    /// store, so a report the window re-reads every sweep is counted once.</summary>
-    private readonly ConcurrentDictionary<string, Dictionary<string, DateTime>> _pgDeadlockCounted = new(StringComparer.Ordinal);
-
-    /// <summary>#7082: per server, the deadlock statement-pair keys that were new (not in the 30-day store) and have not yet
-    /// been announced by a page. Held in memory until a page goes out, because the store already counts them.</summary>
-    private readonly ConcurrentDictionary<string, HashSet<string>> _pgDeadlockUnannouncedNew = new(StringComparer.Ordinal);
 
     /// <summary>#6005: the deadlock rollup that is also the investigation agent gate. Set when the alert pipeline is built. The
     /// PostgreSQL deadlock count tells it which statement pairs are new, as the SQL Server rollup does, so the gate admits the
@@ -1619,19 +1599,6 @@ public sealed partial class DarlingWorker : BackgroundService
     private readonly ConcurrentDictionary<string, bool> _pgCapacityPersistenceSeeded = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, PgCapacityRun> _pgCapacityRun = new(StringComparer.Ordinal);
 
-    /* #2716: none of the Postgres alerts' watermarks above survive a restart — AlertEngine seeds its
-       own SQL Server twins of _lastAlertedPgDeadlockCount and PgBlockingAlert's watermark from
-       IAlertStateStore on each server's first post-restart sweep (EnsureWatermarksSeededAsync), but
-       nothing does the equivalent here, so a restart resets the watermark to 0 and the very next sweep
-       re-fires on a deadlock/blocking count still sitting in the rolling window from before the
-       restart. Seeded once per (server, metric) key, mirroring AlertEngine's _seededSteps. #7295: a key is added
-       only after a load that worked (a row or no row), so a failed load leaves it unseeded and the pass is skipped. */
-    private readonly ConcurrentDictionary<string, bool> _pgDeadlockWatermarkSeeded = new(StringComparer.Ordinal);
-    /* #7295: set once the pairs half of the deadlock seed has read the stored list. Until then the replace hook writes nothing. */
-    private readonly ConcurrentDictionary<string, bool> _pgDeadlockPairsSeeded = new(StringComparer.Ordinal);
-    /* #7295: per server, the pairs a seed put back that the agent gate has not been told about yet. The next count tells the gate
-       about those it keeps and forgets the rest (the pairs whose reports left the hour while the service was down). */
-    private readonly ConcurrentDictionary<string, HashSet<string>> _pgDeadlockRestoredForGate = new(StringComparer.Ordinal);
     /* #7295 round 3: counts the failed state reads of the PostgreSQL seeds above (CPU persistence record, deadlock watermark, blocking
        watermark) per server and step. The third failed read in a row seeds that step empty, so a state table that stays unreadable
        while the collected data is readable cannot silence the alert for as long as the failure lasts. The deadlock pairs half is not
@@ -1886,6 +1853,13 @@ LIMIT 1";
             static () => DateTime.UtcNow,
             (outcome, ct) => _alertDeliverer!.DeliverAndReportAsync(outcome, ct),
             r => NotifyPgResolutionAsync(r.ServerKey, r.ServerName, r.MetricName, r.Title, r.Message, r.Subject),
+            JudgeMute, _pgFailedSends, logger);
+
+        _pgDeadlockAlert = new PgDeadlockAlert(
+            (outcome, ct) => _alertDeliverer!.DeliverAndReportAsync(outcome, ct),
+            (active, newestReading, snapshot, serverId, message, now, ct) => ResolvePgWhenRecheckedAsync(
+                active, newestReading, snapshot, serverId, OpenEngineAlerts.DeadlocksDetectedMetric, OpenEngineAlerts.DeadlocksClearedTitle,
+                message, PgDeadlocksCollector.Instance.Name, AlertEngine.RollingCountWindowHours * 60, now, ct),
             JudgeMute, _pgFailedSends, logger);
 
         _pgBlockingAlert = new PgBlockingAlert(
