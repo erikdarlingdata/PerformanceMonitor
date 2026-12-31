@@ -333,6 +333,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// </summary>
     private readonly ConcurrentDictionary<string, int> _stateSeverityRank = new();
 
+    /// <summary>The part of <see cref="_stateSeverityRank"/> that a send delivered. A rank whose send failed is still owed.</summary>
+    private readonly ConcurrentDictionary<string, int> _stateDeliveredRank = new();
+
     /// <summary>
     /// #5493: the decision for a lasting-state self-alert. <paramref name="stamps"/> holds when it was last sent, and no stamp means the
     /// first check that sees the condition (also after a restart) sends ONE alert. It repeats only when <c>connection_refire_minutes</c> is
@@ -349,7 +352,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
         var rankKey = StateRetryKey(metric, grainKey);
         if (!known)
         {
+            /* A new occurrence, also of a server that was removed and added again: nothing of it was delivered yet. */
             _stateSeverityRank[rankKey] = severityRank;
+            _stateDeliveredRank.TryRemove(rankKey, out _);
         }
         else if (severityRank > _stateSeverityRank.GetValueOrDefault(rankKey))
         {
@@ -361,14 +366,21 @@ internal sealed partial class DarlingSelfAlertEvaluator
             known = false;
         }
 
-        return ConnectionAlertPolicy.Decide(
+        var decision = ConnectionAlertPolicy.Decide(
             previousOnline: !known,
             online: false,
             alertWhenAlreadyDownAtFirstSight: false,
             refireInterval: refireMinutes > 0 ? TimeSpan.FromMinutes(refireMinutes) : null,
             lastDownAlertUtc: known ? last : null,
             nowUtc: now,
-            retryDueUtc: _stateRetries.DueUtc(StateRetryKey(metric, grainKey), now));
+            retryDueUtc: _stateRetries.DueUtc(rankKey, now));
+        if (decision == ConnectionAlertDecision.StillDown)
+        {
+            /* A repeat reports the severity of now, so a higher one whose send failed counts as a rise when it comes back. */
+            _stateSeverityRank[rankKey] = Math.Max(severityRank, _stateDeliveredRank.GetValueOrDefault(rankKey));
+        }
+
+        return decision;
     }
 
     /// <summary>The sentence a repeated state alert leads its detail with; empty for the entry.</summary>
@@ -387,8 +399,17 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 : "Still the case (the previous alert reached no channel, so it is sent again). ";
 
     /// <summary>#5493: the answer to a state alert's send (#4795); true when every channel failed.</summary>
-    private bool NoteStateSend(string metric, string grainKey, AlertDelivery? delivery) =>
-        NoteRetrySend(_stateRetries, StateRetryKey(metric, grainKey), metric, delivery);
+    private bool NoteStateSend(string metric, string grainKey, AlertDelivery? delivery)
+    {
+        var rankKey = StateRetryKey(metric, grainKey);
+        var failed = NoteRetrySend(_stateRetries, rankKey, metric, delivery);
+        if (!failed && _stateSeverityRank.TryGetValue(rankKey, out var rank))
+        {
+            _stateDeliveredRank[rankKey] = rank;
+        }
+
+        return failed;
+    }
 
     /// <summary>#5493: the condition ended; the next occurrence is a new entry with its own alert.</summary>
     private void EndStateAlert(
@@ -397,6 +418,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         stamps.TryRemove(key, out _);
         _stateRetries.Clear(StateRetryKey(metric, grainKey));
         _stateSeverityRank.TryRemove(StateRetryKey(metric, grainKey), out _);
+        _stateDeliveredRank.TryRemove(StateRetryKey(metric, grainKey), out _);
     }
 
     /// <summary>
@@ -426,6 +448,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             [CustomRuleHealthMetric] = new[] { CustomRuleHealthResolvedMetric },
             [ExternalAlertsUndeliveredMetric] = new[] { ExternalAlertsDeliveredAgainMetric },
             [FleetGateMetric] = new[] { FleetGateClearedMetric },
+            [DiskPressureMetric] = new[] { DiskPressureResolvedMetric },
             [JobCadenceMetric] = new[] { "Store Job Cadence Recovered" },
             [RetentionHoldMetric] = new[] { RetentionHoldClearedMetric },
             [RawPurgeOverHorizonMetric] = new[] { RawPurgeOverHorizonClearedMetric },
