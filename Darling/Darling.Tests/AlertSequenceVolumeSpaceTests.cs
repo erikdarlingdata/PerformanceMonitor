@@ -132,8 +132,8 @@ public sealed class AlertSequenceVolumeSpaceTests
 
         public void Restart() => (_restarted, _failures, _nextUtc, Cleared) = (true, 0, default, false);
 
-        /* Not documented: after a restart the newest alert row is all that is known. It holds whole percents and only the
-           volumes that were low then, and the cooldown goes on when it names every low volume. */
+        /* Not documented: after a restart the newest alert row is all that is known. It holds whole percents, tenths of a
+           GB and only the volumes that were low then, and the cooldown goes on when it names every low volume. */
         private void Resume(Dictionary<int, Level> low)
         {
             (_restarted, _open, _tier, _told) = (false, _row is not null, 0, []);
@@ -144,8 +144,11 @@ public sealed class AlertSequenceVolumeSpaceTests
 
             foreach (var (volume, now) in low.Where(v => row.Volumes.ContainsKey(v.Key)))
             {
-                var shown = Math.Round(row.Volumes[volume].Percent);
-                _told[volume] = Math.Abs(shown - now.Percent) > 0.5 ? new Level(shown, shown * s_volumes[volume].TotalGb / 100) : now;
+                var percent = Math.Round(row.Volumes[volume].Percent);
+                var gb = Math.Round(row.Volumes[volume].Gb, 1, MidpointRounding.AwayFromZero);
+                _told[volume] = new Level(
+                    Math.Abs(percent - now.Percent) > 0.5 ? percent : now.Percent,
+                    Math.Abs(gb - now.Gb) > 0.05 ? gb : now.Gb);
             }
 
             _tier = _told.Count > 0 ? row.Tier : 0;
@@ -375,6 +378,48 @@ public sealed class AlertSequenceVolumeSpaceTests
     [Fact]
     public async Task AVolumeThatTurnsCriticalByGbOverARestart_IsTold() =>
         Assert.Null(await RunAsync(Parse("volume:23 pass:6 volume:12 pass:6 restart:1 volume:13 pass:6"), 5));
+
+    /* 4.6% of 42 GB is 1.93 GB, which is Critical. The heading's 5% would be 2.10 GB, which is not. */
+    [Fact]
+    public async Task AVolumeToldAsCriticalByGb_IsNotToldAgainAfterARestart() =>
+        Assert.Empty(await ToldAfterARestartAsync([Volume("E:\\", 42, 1.93)], [Volume("E:\\", 42, 1.85)]));
+
+    /* 5.4% and 4.6% of 40 GB are both within the rounding of the heading's 5%, on both sides of the 2 GB limit. */
+    [Fact]
+    public async Task ASecondVolumeThatTurnsCriticalByGbWithinTheSamePercentOverARestart_IsTold()
+    {
+        var told = Assert.Single(await ToldAfterARestartAsync(
+            [Volume("D:\\", 100, 1), Volume("E:\\", 40, 2.16)], [Volume("D:\\", 100, 1), Volume("E:\\", 40, 1.84)]));
+        Assert.Equal(AlertSeverityLevel.Critical, told.Severity);
+    }
+
+    private static VolumeFreeSpaceInfo Volume(string mount, double totalGb, double freeGb) =>
+        new() { MountPoint = mount, TotalMb = totalGb * 1024, FreeMb = freeGb * 1024 };
+
+    /// <summary>Alerts on <paramref name="before"/>, restarts, and returns what the check after the cooldown sends for
+    /// <paramref name="after"/>.</summary>
+    private static async Task<List<AlertOutcome>> ToldAfterARestartAsync(VolumeFreeSpaceInfo[] before, VolumeFreeSpaceInfo[] after)
+    {
+        var h = new Harness();
+        h.Settings.LowDiskEnabled = true;
+        h.Settings.CooldownMinutes = 5;
+        (h.Settings.LowDiskThresholdPercent, h.Settings.LowDiskThresholdGb) = (10, 5);
+        (h.Settings.DiskCriticalFreePercent, h.Settings.DiskCriticalFreeGb) = (3, 2);
+        h.Adapter.Volumes.AddRange(before);
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        var first = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(AlertSeverityLevel.Critical, first.Severity);
+        var fire = new AlertHistoryFire(h.Now, first.NumericCurrentValue ?? 0, AlertContextSerializer.Serialize(first.Context!));
+        h.OpenFireReader = (_, _) => Task.FromResult(new AlertHistoryStanding([fire], []));
+        h.EscalationSeedReader = (_, _) => Task.FromResult(first.Severity);
+
+        h.Now = h.Now.AddMinutes(6);
+        h.Adapter.Volumes.Clear();
+        h.Adapter.Volumes.AddRange(after);
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+        return h.Deliverer.Outcomes.Skip(1).ToList();
+    }
 
     [Fact]
     public async Task AnAlertThatEndsOverARestart_ClearsAfterAFailedHistoryRead() =>
