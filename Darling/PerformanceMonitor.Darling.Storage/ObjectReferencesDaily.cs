@@ -161,34 +161,28 @@ AND   i.collection_time =
     /// <summary>
     /// One (server, day)'s statements: each query's executions summed over the day, its newest execution and its stored text (NULL where none
     /// is stored for the statement that ran, <see cref="QueryStoreTextStore.OfThisStatement(string, string)"/>). The hashes are not compared: SQL Server gives one living statement several <c>query_hash</c> values over time (#14188).
+    /// The text joins before the grouping: grouping in a derived table first loses the parallel plan (#14238).
     /// $1 server_id, $2 day.
     /// </summary>
     internal static readonly string StatementsSql = $@"
 SELECT
-    d.database_name,
-    d.executions,
-    d.last_execution_time,
-    q.query_sql_text
-FROM
-(
-    SELECT
-        t.database_name,
-        t.query_id,
-        COALESCE(sum(t.execution_count_sum), 0) AS executions,
-        max(t.last_execution_time_max) AS last_execution_time
-    FROM collect.query_store_top_daily AS t
-    WHERE t.server_id = $1
-    AND   t.day = $2
-    AND   t.database_name IS NOT NULL
-    GROUP BY
-        t.database_name,
-        t.query_id
-) AS d
+    t.database_name,
+    COALESCE(sum(t.execution_count_sum), 0),
+    max(t.last_execution_time_max),
+    CASE WHEN {QueryStoreTextStore.OfThisStatement("q", "max(t.last_execution_time_max)")} THEN q.query_sql_text END
+FROM collect.query_store_top_daily AS t
 LEFT JOIN collect.query_store_text AS q
-  ON  q.server_id = $1
-  AND q.database_name = d.database_name
-  AND q.query_id = d.query_id
-  AND {QueryStoreTextStore.OfThisStatement("q", "d.last_execution_time")};";
+  ON  q.server_id = t.server_id
+  AND q.database_name = t.database_name
+  AND q.query_id = t.query_id
+WHERE t.server_id = $1
+AND   t.day = $2
+AND   t.database_name IS NOT NULL
+GROUP BY
+    t.database_name,
+    t.query_id,
+    q.query_sql_text,
+    q.first_compiled;";
 
     /// <summary>
     /// Upserts one (server, day)'s referenced names. $1 server_id, $2 day, $3..$13 the columns. A stored name keeps the larger

@@ -498,7 +498,7 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                 textCommand.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
                 textCommand.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified));
                 textCommand.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp,
-                    queryLastExecution is { } lastExecution ? (object)DateTime.SpecifyKind(lastExecution, DateTimeKind.Unspecified) : DBNull.Value);
+                    candidate.LastExecution is { } lastExecution ? (object)DateTime.SpecifyKind(lastExecution, DateTimeKind.Unspecified) : DBNull.Value);
                 text = await textCommand.ExecuteScalarAsync(cancellationToken) as string;
             }
 

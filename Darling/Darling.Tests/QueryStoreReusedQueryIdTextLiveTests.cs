@@ -192,6 +192,7 @@ VALUES (1, $1 + interval '6 minutes', {ServerId}, 'srv', '{Db}', $2, $3, 'Regula
     {
         await AddServerAsync(connection, ct);
         await AddRowAsync(connection, 7, 71, "0xOLD", Compiled.AddHours(-1), ct);
+        await AddRowAsync(connection, 7, 72, "0xNEW", Compiled.AddHours(1), ct);
         await AddRowAsync(connection, 8, 81, "0xA", Compiled.AddHours(-1), ct);
         await QueryStoreTextWriter.WriteAsync(
             connection, ServerId, Db,
@@ -209,6 +210,7 @@ VALUES (1, $1 + interval '6 minutes', {ServerId}, 'srv', '{Db}', $2, $3, 'Regula
         }
 
         Assert.Equal((false, true), await RecompileAsync(7, 71));
+        Assert.Equal((true, false), await RecompileAsync(7, 72));
         Assert.Equal((true, false), await RecompileAsync(8, 81));
     });
 
