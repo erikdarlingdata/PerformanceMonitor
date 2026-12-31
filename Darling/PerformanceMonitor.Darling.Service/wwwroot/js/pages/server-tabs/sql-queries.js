@@ -179,8 +179,9 @@ export async function drawQueryTrend(slot, server, ctx, query, signal) {
     head,
     /* #3653 A5, #7416: the payload's baseline discontinuities, beside the #2353 coverage notes above. */
     discontinuityStrip(trend.data),
-    zoomableLineChart({ title: "Query Trend",
+    zoomableLineChart({
       atTime: { server },
+      title: "Query Trend",
       points: trend.data.trend || [],
       xKey: "collection_time",
       series: [

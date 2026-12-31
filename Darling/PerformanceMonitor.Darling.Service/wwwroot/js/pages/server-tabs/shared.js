@@ -1315,8 +1315,9 @@ export function serverTrendPanel(server, ctx, kind) {
     /* #7416: these trends are levels (scheduler tasks, plan cache, tempdb allocated size), so a restart is no step in them and draws no restart strip. */
     mount(body, [
       keptWindowStrip(res),
-      zoomableLineChart({ title: spec.title + " Trend",
+      zoomableLineChart({
         atTime: { server },
+        title: spec.title + " Trend",
         points,
         xKey: "time",
         series: spec.series.map((s, i) => ({ key: s.key, label: s.label, color: CATEGORICAL_COLORS[i % CATEGORICAL_COLORS.length] })),
@@ -1419,8 +1420,9 @@ export function seriesTrendPanel(server, ctx, kind) {
       return drawn.length
         ? [
             spec.charts.length > 1 ? el("h4", { text: heading }) : null,
-            zoomableLineChart({ title: heading,
+            zoomableLineChart({
               atTime: { server },
+              title: heading,
               points: mergeSeriesRows(drawn, "time", "v"),
               xKey: "time",
               series: drawn.map((d) => ({ key: d.key, label: d.label, color: d.color })),
