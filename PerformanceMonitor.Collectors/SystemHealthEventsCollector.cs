@@ -938,8 +938,9 @@ SELECT
             }
         }
 
-        /* A capped pass stopped short of the newest events, so it is not a read: the next cutoff stays behind them. */
-        if (scanFile is null)
+        /* A capped pass stopped short of the newest events, so it does not move a kept last read: the next cutoff stays
+           behind them. A first pass keeps its time even so, or the next cutoff would start later than its own (#14261). */
+        if (scanFile is null || (context.Watermark is null && LastReadState.ReadAt(context) is null))
         {
             LastReadState.Stage(context, context.CollectionTime);
         }

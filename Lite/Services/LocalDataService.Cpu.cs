@@ -125,9 +125,9 @@ public partial class LocalDataService
     /// </summary>
     internal static string CpuUtilizationTrendSql => CpuUtilizationTrendSqlFor(CpuTimeFrame.ServerLocal);
 
-    /// <summary>How long after a window's end a collection can still store samples of that window (#13535). The collector stores the newest
-    /// 60 ring buffer records, or the hour <c>sys.dm_db_resource_stats</c> keeps.</summary>
-    private const int CpuLongestCatchupHours = 4;
+    /// <summary>How long after a window's end a collection can still store samples of that window (#13535). After an outage the collector
+    /// stores up to 256 one-minute ring buffer records, or the hour <c>sys.dm_db_resource_stats</c> keeps.</summary>
+    private const int CpuLongestCatchupHours = 5;
 
     /// <summary>How far a collection's newest sample may be from <c>collection_time</c> and still be a right clock's (#13535).
     /// A stamp can be this far after its own <c>collection_time</c>, so the read starts this long before the window.</summary>

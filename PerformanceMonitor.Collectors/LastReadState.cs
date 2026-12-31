@@ -15,7 +15,7 @@ namespace PerformanceMonitor.Collectors;
 /// The last successful read's collection time, kept in collector state per server or (Azure SQL DB) per database, for the
 /// event collectors (#12635). With no stored event the cutoff starts <see cref="CollectorContext.EventFallbackWindow"/>
 /// behind it, so a run that comes later than the first-run window loses nothing, and events that aged out of the store are
-/// not stored again.
+/// not stored again. A first read that stopped at its cap counts too, because its cutoff is what the next run must keep (#14261).
 /// </summary>
 public static class LastReadState
 {

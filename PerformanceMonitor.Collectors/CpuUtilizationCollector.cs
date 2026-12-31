@@ -82,7 +82,14 @@ ORDER BY
     drs.end_time DESC
 OPTION(RECOMPILE);";
 
-    private const string RingBufferQueryText = @"
+    /// <summary>A UTC watermark older than this gets the whole ring (#14261). It is under the 60 minutes a normal run returns, so the two overlap.</summary>
+    private static readonly TimeSpan SmallReadReach = TimeSpan.FromMinutes(50);
+
+    /* Two fixed texts, so the server keeps two plans. 256 is every record the ring holds. */
+    private static readonly string s_ringBufferQueryText = RingBufferQueryText(returned: 60, converted: 90);
+    private static readonly string s_ringBufferCatchUpQueryText = RingBufferQueryText(returned: 256, converted: 256);
+
+    private static string RingBufferQueryText(int returned, int converted) => $@"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
 DECLARE
@@ -109,7 +116,7 @@ IF OBJECT_ID(N'sys.dm_os_host_info', N'V') IS NOT NULL
         N'SELECT /* PerformanceMonitorLite */ @linux = CASE WHEN hi.host_platform = N''Linux'' THEN 1 ELSE 0 END FROM sys.dm_os_host_info AS hi;',
         N'@linux bit OUTPUT', @linux = @is_linux OUTPUT;
 
-SELECT /* PerformanceMonitorLite */ TOP (60)
+SELECT /* PerformanceMonitorLite */ TOP ({returned})
     /* MILLISECOND, not SECOND-truncated: dividing by 1000 before DATEADD(SECOND, ...) discards the
        sub-second remainder of the elapsed-ticks offset, and that remainder is different on every poll
        (SYSDATETIME() keeps moving while a given ring-buffer entry's own timestamp does not). Since this
@@ -157,12 +164,12 @@ SELECT /* PerformanceMonitorLite */ TOP (60)
 FROM
 (
     /* #9530: cut to the newest records BEFORE the xml convert. The ring holds up to 256 one-minute records
-       and the outer TOP (60) keeps only the newest 60, so converting the whole ring parsed about four
-       times the xml it returned. 90 is the 60 the outer TOP returns plus 30 spare: the #989 filter below
-       drops a record with no complete SystemHealth block, and the spare records keep such a drop from
-       shortening the window. A ring of complete records returns the same 60 rows as before. The
-       timestamp order is the outer order, so the cut and the outer TOP agree on which records are newest. */
-    SELECT TOP (90)
+       and a normal run returns only the newest 60, so converting the whole ring parses about four times
+       the xml it returns. A normal run converts 30 spare records: the #989 filter below drops a record
+       with no complete SystemHealth block, and the spare ones keep such a drop from shortening the
+       window. A run after an outage reads the whole ring (#14261). The timestamp order is the outer
+       order, so the cut and the outer TOP agree on which records are newest. */
+    SELECT TOP ({converted})
         dorb.timestamp,
         record = CONVERT(xml, dorb.record)
     FROM sys.dm_os_ring_buffers AS dorb
@@ -334,9 +341,16 @@ SELECT /* PerformanceMonitorLite */
                 new[] { new CollectorParameter("@last_sample_time", context.Watermark.Value, CollectorParameterType.DateTime2) });
         }
 
-        return context.Target.IsAzureSqlDb
-            ? new CollectorQuery(AzureSqlDbQueryText)
-            : new CollectorQuery(RingBufferQueryText);
+        if (context.Target.IsAzureSqlDb)
+        {
+            return new CollectorQuery(AzureSqlDbQueryText);
+        }
+
+        /* A local watermark cannot be compared with the UTC run time. */
+        var catchesUp = context.WatermarkFromUtcColumn
+            && context.Watermark is { } watermark
+            && context.CollectionTime - watermark > SmallReadReach;
+        return new CollectorQuery(catchesUp ? s_ringBufferCatchUpQueryText : s_ringBufferQueryText);
     }
 
     /// <summary>

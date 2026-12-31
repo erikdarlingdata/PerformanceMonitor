@@ -81,10 +81,12 @@ public static class CollectorWatchRules
     /// <summary>How far back that run reads at most, or null for no limit. query_store clamps its watermark, and AWS keeps
     /// 14 days of RDS events, less an hour so that a read never asks for what has just aged out (#13242). The Azure and Google event reads stop there too.
     /// <para>AWS: https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DescribeEvents.html. Azure keeps 90 days, so the read is the limit:
-    /// https://learn.microsoft.com/en-us/azure/azure-monitor/platform/activity-log#retention-period. Google documents no limit, so the read counts there too (#13524).</para></summary>
+    /// https://learn.microsoft.com/en-us/azure/azure-monitor/platform/activity-log#retention-period. Google documents no limit, so the read counts there too (#13524).</para>
+    /// <para>cpu_utilization: SQL Server's ring buffer holds 256 one-minute records (#14261).</para></summary>
     public static TimeSpan? MaxCatchup(string collectorName) =>
         string.Equals(collectorName, QueryStoreCollector.Instance.Name, StringComparison.OrdinalIgnoreCase) ? WatermarkPolicy.MaxCatchup
         : string.Equals(collectorName, InstanceCloudEventsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase)
             || string.Equals(collectorName, PgInstanceEventsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase) ? TimeSpan.FromDays(14) - TimeSpan.FromHours(1)
+        : string.Equals(collectorName, CpuUtilizationCollector.Instance.Name, StringComparison.OrdinalIgnoreCase) ? TimeSpan.FromHours(4)
         : null;
 }
