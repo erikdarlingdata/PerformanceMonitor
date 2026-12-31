@@ -470,7 +470,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
     }
 
     [Fact]
-    public async Task AgHealth_EmptyStoreAnswersTheEmptyEnvelope_NotAnError()
+    public async Task AgHealth_NoRunIsUnavailable_AndASuccessfulRunWithNoRowsIsEmpty()
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live AG-health test.");
