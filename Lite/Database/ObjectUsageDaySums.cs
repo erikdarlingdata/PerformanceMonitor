@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -42,17 +41,11 @@ internal static class ObjectUsageDaySums
         "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'main' AND table_name IN ("
         + string.Join(", ", AllTables.Select(t => "'" + t + "'")) + ")";
 
-    /// <summary>The first day the sums keep at <paramref name="nowUtc"/>: the archive cutoff (<see cref="RetentionService.ArchiveCutoff"/>) rounded up
-    /// to a whole day, so a day leaves the sums and their texts when its archive file is deleted (#12402).</summary>
-    internal static DateTime FirstKeptDay(DateTime nowUtc)
-    {
-        var cutoff = RetentionService.ArchiveCutoff(nowUtc);
-        return DateTime.SpecifyKind(cutoff == cutoff.Date ? cutoff : cutoff.Date.AddDays(1), DateTimeKind.Unspecified);
-    }
+    /// <inheritdoc cref="ObjectUsageDayPlan.FirstKeptDay"/>
+    internal static DateTime FirstKeptDay(DateTime nowUtc) => ObjectUsageDayPlan.FirstKeptDay(nowUtc);
 
-    /// <summary>A window whose raw-read days form more ranges than this reads every row instead: each range is one more test per scanned
-    /// row. Raw days beside each other are one range (#12496), so their number does not count (#12913).</summary>
-    internal const int MaxRawRanges = 14;
+    /// <inheritdoc cref="ObjectUsageDayPlan.MaxRawRanges"/>
+    internal const int MaxRawRanges = ObjectUsageDayPlan.MaxRawRanges;
 
     /// <summary>The newest whole days before today of an asked server that may take the last of the build target (#12496), as far as
     /// <see cref="NeededWindow"/> has room for them (#14204).</summary>
@@ -101,28 +94,6 @@ SELECT
     /// <summary>The bytes of sums a pass builds toward at <paramref name="resetPointMb"/>.</summary>
     internal static double BuildTargetBytes(double resetPointMb) =>
         resetPointMb * ArchiveService.ObjectUsageSumsResetShare * BuilderHeadroom * 1024 * 1024;
-
-    /// <summary>Runs <paramref name="body"/> on a new connection under one read-lock hold and returns how long the hold lasted.</summary>
-    private static T Held<T>(DuckDbInitializer duckDb, Func<DuckDBConnection, T> body, out TimeSpan hold)
-    {
-        using (duckDb.AcquireReadLock())
-        {
-            T result;
-            var held = Stopwatch.StartNew();
-            try
-            {
-                using var connection = duckDb.CreateConnection();
-                connection.Open();
-                result = body(connection);
-            }
-            finally
-            {
-                hold = held.Elapsed;
-            }
-
-            return result;
-        }
-    }
 
     /// <summary>The tables, created empty (v95, <c>text_hash</c> of the statements v99).</summary>
     internal static IEnumerable<string> TableStatements()
@@ -251,54 +222,10 @@ AND   COALESCE(interval_start_time_utc, collection_time) >= $2
 AND   COALESCE(interval_start_time_utc, collection_time) < $3
 AND   collection_time >= $2 - INTERVAL '1 day'";
 
-    private const string IntervalKey = "database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role";
+    private const string IntervalKey = ObjectUsageDayFiles.IntervalKey;
 
-    /// <summary>Counts at most one interval that has a snapshot on the day and one on another day (#12516). The day's keys are joined to the window's
-    /// other-day rows, so the query stops at the first match and never groups the window. $4 and $5 bound the window by collection time.</summary>
-    private static readonly string StraddleSql = @"
-WITH win AS
-(
-    SELECT " + IntervalKey + @", COALESCE(interval_start_time_utc, collection_time) AS day_key
-    FROM v_query_store_stats
-    WHERE server_id = $1
-    AND   collection_time >= $4
-    AND   collection_time < $5
-),
-day_keys AS
-(
-    SELECT DISTINCT " + IntervalKey + @"
-    FROM win
-    WHERE day_key >= $2
-    AND   day_key < $3
-)
-SELECT count(*) FROM
-(
-    SELECT 1
-    FROM win AS w
-    JOIN day_keys AS d ON " + string.Join(" AND ", IntervalKey.Split(", ").Select(key => $"w.{key} IS NOT DISTINCT FROM d.{key}")) + @"
-    WHERE w.day_key < $2
-    OR    w.day_key >= $3
-    LIMIT 1
-)";
-
-    /// <summary>
-    /// The fingerprint of every day of a server's rows from $2 on (the window floor $2 less a day), in the form the catalog stores it, and
-    /// how many rows of the day have no interval start.
-    /// </summary>
-    internal const string FingerprintSql = @"
-SELECT
-    CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE) AS day,
-    count(*) AS row_count,
-    max(collection_id) AS max_collection_id,
-    sum(execution_count) AS exec_sum,
-    min(collection_time) AS min_ct,
-    max(collection_time) AS max_ct,
-    count(*) FILTER (WHERE interval_start_time_utc IS NULL) AS null_starts
-FROM v_query_store_stats
-WHERE server_id = $1
-AND   COALESCE(interval_start_time_utc, collection_time) >= $2
-AND   collection_time >= $2 - INTERVAL '1 day'
-GROUP BY 1";
+    /// <inheritdoc cref="ObjectUsageDayPlan.FingerprintSql"/>
+    internal const string FingerprintSql = ObjectUsageDayPlan.FingerprintSql;
 
     /// <summary>
     /// The builder's fingerprint of the days from $2 on: the same columns as <see cref="FingerprintSql"/> with each day's own collection_time
@@ -340,70 +267,15 @@ LEFT JOIN object_usage_day_catalog AS k
   AND k.max_ct = c.max_ct
 ORDER BY c.day";
 
-    /// <summary>The days of a window holding a row that shares the dedup key (the seven columns the reads group on) with a row that has no interval
-    /// start: its interval's other snapshots can sit on any day, so a summed day would count it twice. Run when <see cref="PlanSql"/> finds a
-    /// row with no start. $1 server_id, $2 the window start.</summary>
-    internal const string TiedDaysSql = @"
-WITH starless AS
-(
-    SELECT DISTINCT " + IntervalKey + @"
-    FROM v_query_store_stats
-    WHERE server_id = $1
-    AND   interval_start_time_utc IS NULL
-    AND   collection_time >= $2
-)
-SELECT DISTINCT CAST(CAST(COALESCE(r.interval_start_time_utc, r.collection_time) AS DATE) AS TIMESTAMP)
-FROM v_query_store_stats AS r
-JOIN starless AS n
-  ON  r.database_name IS NOT DISTINCT FROM n.database_name
-  AND r.query_id IS NOT DISTINCT FROM n.query_id
-  AND r.plan_id IS NOT DISTINCT FROM n.plan_id
-  AND r.runtime_stats_interval_id IS NOT DISTINCT FROM n.runtime_stats_interval_id
-  AND r.first_execution_time IS NOT DISTINCT FROM n.first_execution_time
-  AND r.execution_type_desc IS NOT DISTINCT FROM n.execution_type_desc
-  AND r.replica_role IS NOT DISTINCT FROM n.replica_role
-WHERE r.server_id = $1
-AND   COALESCE(r.interval_start_time_utc, r.collection_time) >= $2
-AND   r.collection_time >= $2 - INTERVAL '1 day'";
+    /// <inheritdoc cref="ObjectUsageDayPlan.TiedDaysSql"/>
+    internal const string TiedDaysSql = ObjectUsageDayPlan.TiedDaysSql;
 
     /// <summary>How many usable days a server's catalog holds. $1 server_id.</summary>
     internal const string UsableDaysSql = "SELECT count(*) FROM object_usage_day_catalog WHERE server_id = $1 AND usable";
 
-    /// <summary>Builds the plan of a window from the days <see cref="PlanSql"/> returned: (day, min_ct, max_ct, summed).</summary>
-    internal static ObjectUsageDayPlan BuildPlan(IReadOnlyList<(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed)> days)
-    {
-        var summed = days.Where(d => d.Summed).Select(d => DateOnly.FromDateTime(d.Day)).ToList();
-        if (summed.Count == 0)
-        {
-            return ObjectUsageDayPlan.None;
-        }
-
-        var ranges = new List<(DateTime From, DateTime To)>();
-        /* Raw days with no summed day between them share one range, so the scan tests fewer of them (#12496). */
-        var joins = false;
-        foreach (var d in days.OrderBy(d => d.Day))
-        {
-            if (d.Summed)
-            {
-                joins = false;
-                continue;
-            }
-
-            if (ranges.Count > 0 && (joins || d.MinCt <= ranges[^1].To))
-            {
-                var (from, to) = ranges[^1];
-                ranges[^1] = (d.MinCt < from ? d.MinCt : from, d.MaxCt > to ? d.MaxCt : to);
-            }
-            else
-            {
-                ranges.Add((d.MinCt, d.MaxCt));
-            }
-
-            joins = true;
-        }
-
-        return ranges.Count > MaxRawRanges ? ObjectUsageDayPlan.None : new ObjectUsageDayPlan(summed, ranges);
-    }
+    /// <inheritdoc cref="ObjectUsageDayPlan.BuildPlan"/>
+    internal static ObjectUsageDayPlan BuildPlan(IReadOnlyList<(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed)> days) =>
+        ObjectUsageDayPlan.BuildPlan(days);
 
     /// <summary>Builds the days with no equal fingerprint in the catalog and returns how many it built (#12495, #12771).
     /// <paramref name="moreDueNow"/> runs when the next pass can run at once (#12565), <paramref name="moreDueAfterMeasure"/> when it can
@@ -424,7 +296,7 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
         {
             try
             {
-                return Held(duckDb, Measure, out _).AllInFile;
+                return ObjectUsagePassHolds.Held(duckDb, Measure, out _).AllInFile;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -467,43 +339,6 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
 
     /// <summary>Notes that a read asked about <paramref name="serverId"/>, so the next passes build its days first (#12771).</summary>
     internal static void NoteAsked(DuckDbInitializer duckDb, int serverId, DateTime nowUtc) => s_asked.GetOrCreateValue(duckDb)[serverId] = nowUtc;
-
-    /// <summary>The longest hold of a pass that goes to the log at information level.</summary>
-    internal static readonly TimeSpan LongHoldLogThreshold = TimeSpan.FromSeconds(1);
-
-    /// <summary>Runs each step of a pass under its own read-lock hold, keeps the longest hold, lets a polling writer take the lock before the next
-    /// hold asks for it, and calls the test seam once the hold has ended.</summary>
-    private sealed class PassHolds(DuckDbInitializer duckDb, ILogger? logger, Action<string>? afterStep, CancellationToken cancellationToken)
-    {
-        private TimeSpan _longest;
-        private string _longestStep = "";
-
-        internal T Run<T>(string step, Func<DuckDBConnection, T> body)
-        {
-            var result = Held(duckDb, body, out var hold);
-            logger?.LogDebug("Object usage sums step {Step} held the read lock {HoldMs} ms", step, hold.TotalMilliseconds);
-            if (hold > _longest)
-            {
-                _longest = hold;
-                _longestStep = step;
-            }
-
-            duckDb.YieldToPollingWriterAsync(cancellationToken).GetAwaiter().GetResult();
-            afterStep?.Invoke(step);
-            return result;
-        }
-
-        /// <summary>The rows number of <c>query_store_stats</c>, which an export, an import or a hot store reset moves and a merge of its files does not (#13953). Read before the rows it tags, or inside a hold.</summary>
-        internal long RowsGeneration => duckDb.ArchiveRowsGeneration("query_store_stats");
-
-        internal void ReportLongest()
-        {
-            if (_longest > LongHoldLogThreshold)
-            {
-                logger?.LogInformation("Object usage day sums: the longest read-lock hold of the pass was {HoldMs} ms ({Step})", (long)_longest.TotalMilliseconds, _longestStep);
-            }
-        }
-    }
 
     /// <summary>What a server's old rows (the days before the recent ones) counted at a pass: a change means a day of them may have changed.</summary>
     private readonly record struct Watermark(long Rows, long? MaxCollectionId);
@@ -803,7 +638,7 @@ WHERE c.usable";
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, Action<string>? afterStep, TimeSpan? budget, TimeProvider time,
         HotStoreResetLimit? resetPoint, Action? moreDueNow, Action? moreDueAfterMeasure, CancellationToken cancellationToken)
     {
-        var holds = new PassHolds(duckDb, logger, afterStep, cancellationToken);
+        var holds = new ObjectUsagePassHolds(duckDb, logger, afterStep, cancellationToken);
         try
         {
             return BuildPass(holds, duckDb, logger, maxDays, nowUtc, budget, time, resetPoint, moreDueNow, moreDueAfterMeasure, cancellationToken);
@@ -815,7 +650,7 @@ WHERE c.usable";
     }
 
     private static int BuildPass(
-        PassHolds holds, DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, TimeSpan? budget, TimeProvider time,
+        ObjectUsagePassHolds holds, DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, TimeSpan? budget, TimeProvider time,
         HotStoreResetLimit? resetPoint, Action? moreDueNow, Action? moreDueAfterMeasure, CancellationToken cancellationToken)
     {
         var today = nowUtc.Date;
@@ -831,7 +666,7 @@ WHERE c.usable";
             return 0;
         }
 
-        var serverIds = ReadServerIds(holds, floor.AddDays(-1), today);
+        var serverIds = ObjectUsageDayBuilder.ReadServerIds(holds, floor.AddDays(-1), today);
 
         /* A removal commits before its rewrite, so an unfinished rewrite runs again, an hour after a failure, before any other removal (#12815). */
         var rewriteRetried = false;
@@ -1295,34 +1130,12 @@ WHERE c.usable";
         return built;
     }
 
-    /// <summary>The days of <c>collection_time</c> one hold of the server list reads (#14023).</summary>
-    internal const int ServerListSliceDays = 31;
-
-    /// <summary>The servers with Query Store rows from <paramref name="from"/> on, read in slices of <see cref="ServerListSliceDays"/>, each its own
-    /// hold (#14023). A row keeps its collection time when it goes to the archive, so one slice reads it whichever side holds it, and a server
-    /// found twice counts once. The last slice has no upper bound.</summary>
-    private static List<int> ReadServerIds(PassHolds holds, DateTime from, DateTime today)
-    {
-        const string Sql = "SELECT DISTINCT server_id FROM v_query_store_stats WHERE collection_time >= $1";
-        var found = new SortedSet<int>();
-        var start = from;
-        for (var end = start.AddDays(ServerListSliceDays); end < today; end = start.AddDays(ServerListSliceDays))
-        {
-            var (sliceStart, sliceEnd) = (start, end);
-            found.UnionWith(holds.Run("server list older", connection => ReadInts(connection, Sql + " AND collection_time < $2", sliceStart, sliceEnd)));
-            start = end;
-        }
-
-        found.UnionWith(holds.Run("server list", connection => ReadInts(connection, Sql, start)));
-        return [.. found];
-    }
-
     /// <summary>
     /// Builds one day's sums in slices, each its own read-lock hold and transaction (#12495): clear the day, fingerprint its rows, look for an
     /// interval on two days (#14023), the statements, the modules, the texts, and last the catalog row. The row is written only if the rows still match the first slice's
     /// fingerprint and no archived rows came or went (a hot store reset among them) since it (#12496, #13953), else the day stays unbuilt (false) and is read from its rows.
     /// </summary>
-    private static bool BuildDay(PassHolds holds, int serverId, DateTime dayStart)
+    private static bool BuildDay(ObjectUsagePassHolds holds, int serverId, DateTime dayStart)
     {
         var dayEnd = dayStart.AddDays(1);
         var usable = false;
@@ -1340,7 +1153,7 @@ WHERE c.usable";
         if (usable)
         {
             usable = holds.Run("day straddle", connection =>
-                Scalar(connection, StraddleSql, serverId, dayStart, dayEnd, dayStart.AddDays(-2), dayEnd.AddDays(2)) == 0);
+                Scalar(connection, ObjectUsageDayPlan.StraddleSql, serverId, dayStart, dayEnd, dayStart.AddDays(-2), dayEnd.AddDays(2)) == 0);
         }
 
         if (usable)
@@ -1507,7 +1320,7 @@ HAVING count(*) > 0", serverId, dayStart, dayEnd, usable);
 
     /// <summary>Loads the stored asked servers and today's removed days once, the later value winning, then stores each server whose row is missing or over a day old and
     /// drops the rows past <see cref="AskedDays"/> (#12815). A failed load or write is tried again at the next pass.</summary>
-    private static void SyncAsked(PassHolds holds, DuckDbInitializer duckDb, BoundState state, ILogger? logger, DateTime nowUtc)
+    private static void SyncAsked(ObjectUsagePassHolds holds, DuckDbInitializer duckDb, BoundState state, ILogger? logger, DateTime nowUtc)
     {
         var live = s_asked.GetOrCreateValue(duckDb);
         try
@@ -1654,7 +1467,7 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = e
 
     /// <summary>Writes every sums table's kept rows again, the unnamed texts gone first, so a CHECKPOINT frees the removed days' blocks.
     /// The last table's transaction deletes the owed row. Warns once while it keeps failing (#12815).</summary>
-    private static void RewriteSums(PassHolds holds, BoundState state, ILogger? logger, DateTime nowUtc)
+    private static void RewriteSums(ObjectUsagePassHolds holds, BoundState state, ILogger? logger, DateTime nowUtc)
     {
         try
         {
@@ -1730,25 +1543,6 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = e
         Execute(connection, $"DELETE FROM {TextDimTable} AS d WHERE NOT EXISTS (SELECT 1 FROM {TextsTable} AS t WHERE t.text_hash = d.text_hash)");
     }
 
-    private static List<int> ReadInts(DuckDBConnection connection, string sql, params object[] parameters)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        foreach (var value in parameters)
-        {
-            command.Parameters.Add(new DuckDBParameter { Value = value });
-        }
-
-        var values = new List<int>();
-        using var reader = command.ExecuteReader();
-        while (reader.Read())
-        {
-            values.Add(Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture));
-        }
-
-        return values;
-    }
-
     private static long Scalar(DuckDBConnection connection, string sql, params object[] parameters)
     {
         using var command = connection.CreateCommand();
@@ -1771,60 +1565,5 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = e
         }
 
         command.ExecuteNonQuery();
-    }
-}
-
-/// <summary>
-/// How one window reads the Query Store rows (#12402): the days whose sums it takes, and the raw rows it still reads (the
-/// <c>collection_time</c> ranges of every other day). <see cref="None"/> reads every row of the window, which is the read without sums.
-/// </summary>
-internal sealed class ObjectUsageDayPlan
-{
-    internal static readonly ObjectUsageDayPlan None = new([], []);
-
-    internal ObjectUsageDayPlan(IReadOnlyList<DateOnly> summedDays, IReadOnlyList<(DateTime From, DateTime To)> rawRanges)
-    {
-        SummedDays = summedDays;
-        RawRanges = rawRanges;
-    }
-
-    /// <summary>How many days with rows the plan looked at (#12565). Null when the plan query did not run.</summary>
-    internal int? WindowDays { get; private init; }
-
-    /// <summary>This plan with the count of days it looked at.</summary>
-    internal ObjectUsageDayPlan LookedAt(int windowDays) => new(SummedDays, RawRanges) { WindowDays = windowDays };
-
-    /// <summary>The days whose sums the read takes.</summary>
-    internal IReadOnlyList<DateOnly> SummedDays { get; }
-
-    /// <summary>The <c>collection_time</c> ranges of the days the read takes from the raw rows.</summary>
-    internal IReadOnlyList<(DateTime From, DateTime To)> RawRanges { get; }
-
-    /// <summary>True when the read takes any day's sums.</summary>
-    internal bool UsesSums => SummedDays.Count > 0;
-
-    /// <summary>The summed days as a list of DATE literals.</summary>
-    internal string DayList => string.Join(", ", SummedDays.Select(d => "DATE '" + d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "'"));
-
-    /// <summary>The predicate that keeps the raw rows of the days the sums do not cover, for the statements' <c>collection_time</c> and interval start.</summary>
-    internal string RawPredicate
-    {
-        get
-        {
-            if (!UsesSums)
-            {
-                return "true";
-            }
-
-            if (RawRanges.Count == 0)
-            {
-                return "false";
-            }
-
-            var ranges = string.Join(" OR ", RawRanges.Select(r =>
-                "(collection_time >= TIMESTAMP '" + r.From.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture)
-                + "' AND collection_time <= TIMESTAMP '" + r.To.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "')"));
-            return "(" + ranges + ") AND CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE) NOT IN (" + DayList + ")";
-        }
     }
 }

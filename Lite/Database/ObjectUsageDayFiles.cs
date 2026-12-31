@@ -39,7 +39,8 @@ internal static class ObjectUsageDayFiles
     private const string MarkerExtension = "raw";
     private const int HexChars = 16;
 
-    private const string IntervalKey = "database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role";
+    /// <summary>What makes two snapshots the same interval.</summary>
+    internal const string IntervalKey = "database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role";
 
     private static readonly Lazy<string> TokenOfThisEngine = new(ReadToken, LazyThreadSafetyMode.PublicationOnly);
 

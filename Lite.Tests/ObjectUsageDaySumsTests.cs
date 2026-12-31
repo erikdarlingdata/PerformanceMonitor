@@ -33,12 +33,17 @@ namespace PerformanceMonitorLite.Tests;
 [Collection("CollectionResetGate")] /* #12556: an archive pass that finds the process-wide archive lock taken exports nothing */
 public sealed class ObjectUsageDaySumsTests : IDisposable
 {
-    private const int ServerId = 4250;
+    internal const int ServerId = 4250;
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), "pm-daysums-" + Guid.NewGuid().ToString("N")[..8]);
     private readonly DateTime _today = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified);
     private DuckDbInitializer? _store;
     private long _nextId = -1;
+
+    /// <summary>The store and the day that <see cref="ObjectUsageDayBuilderTests"/> seeds with this class's helpers.</summary>
+    internal DuckDbInitializer Store => _store!;
+
+    internal DateTime Today => _today;
 
     public void Dispose()
     {
@@ -48,7 +53,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
 
     private string StorePath => Path.Combine(_root, "monitor.duckdb");
 
-    private static void Run(DuckDBConnection connection, string sql, params object?[] values)
+    internal static void Run(DuckDBConnection connection, string sql, params object?[] values)
     {
         using var command = connection.CreateCommand();
         command.CommandText = sql;
@@ -61,7 +66,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     }
 
     /// <summary>One snapshot: the text inline, or (with <paramref name="viaDimension"/>) held once in the dimension and referenced by its digest.</summary>
-    private void Snapshot(
+    internal void Snapshot(
         DuckDBConnection connection, DateTime at, DateTime? intervalStart, string? database, long? queryId, long? intervalId, long? executions,
         string? module, string? text, bool viaDimension, DateTime? firstExecution = null, DateTime? sharedFirstExecution = null, int serverId = ServerId)
     {
@@ -82,7 +87,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     }
 
     /// <summary>The seed of every test: nine closed days, each with the shapes the reads dedup and filter on.</summary>
-    private void SeedDays(DuckDBConnection c)
+    internal void SeedDays(DuckDBConnection c)
     {
         for (var d = 1; d <= 9; d++)
         {
@@ -133,7 +138,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         return new LocalDataService(_store);
     }
 
-    private async Task InitStoreAsync()
+    internal async Task InitStoreAsync()
     {
         Directory.CreateDirectory(_root);
         _store = new DuckDbInitializer(StorePath);
@@ -141,7 +146,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     }
 
     /// <summary>Moves the hot rows older than <paramref name="hotDataHours"/> into a parquet file named for <paramref name="fileDate"/>.</summary>
-    private async Task ArchiveAsync(DateTime fileDate, int hotDataHours)
+    internal async Task ArchiveAsync(DateTime fileDate, int hotDataHours)
     {
         var archive = new ArchiveService(_store!, _store!.ArchivePath)
         {
@@ -512,7 +517,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     /// counted (a raise before the writer took its wake is not seen by the wait). <paramref name="asked"/> shows the writer queued after a
     /// failed ask, and <paramref name="onYield"/> runs once, before the writer's next ask, so that ask finds the lock free.
     /// </summary>
-    private sealed class WakeOnlyPollClock(Func<bool> yielded, Action onYield, Task stop, Action asked) : IWritePollClock
+    internal sealed class WakeOnlyPollClock(Func<bool> yielded, Action onYield, Task stop, Action asked) : IWritePollClock
     {
         private bool _released;
 
@@ -535,7 +540,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     }
 
     /// <summary>Another reader's hold and a writer on a thread of its own: the hold fails the writer's first ask, so the writer is polling.</summary>
-    private sealed class PollingWriterRig(DuckDbInitializer store)
+    internal sealed class PollingWriterRig(DuckDbInitializer store)
     {
         private static readonly TimeSpan Hang = TimeSpan.FromSeconds(30);
         private readonly ManualResetEventSlim _writerAsked = new(false);
@@ -2086,7 +2091,7 @@ GROUP BY server_id, day, database_name, query_id");
     }
 
     /// <summary>A clock that moves a fixed step at every reading, so a pass spends its budget by the days it starts and never by wall time.</summary>
-    private sealed class SteppedTime(TimeSpan step) : TimeProvider
+    internal sealed class SteppedTime(TimeSpan step) : TimeProvider
     {
         private long _ticks;
 
