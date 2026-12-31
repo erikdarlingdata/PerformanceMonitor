@@ -43,7 +43,7 @@ SUPPRESS = re.compile(r'\bSuppressMessage(?:Attribute)?\s*\(\s*"[^"\n]*"\s*,\s*"
 NOWARN = re.compile(r'<NoWarn\b[^>]*>([^<]*)</NoWarn>|\bNoWarn\s*=\s*"([^"]*)"')
 NUMBER = re.compile(r"(?<![\w.#])\d[\d_]*(?:\.\d[\d_]*)?")
 # A limit alone can be a number of rows.
-TIME_LIMIT = re.compile(r"(?i:timeout|budget|deadline|patience|time_?limit)|(?i:limit).*\bTimeSpan\b|\bWaitAsync\(|\bCancelAfter\(")
+TIME_LIMIT = re.compile(r"(?i:timeout|budget|deadline|patience|time_?limit|limit_?(?:ms|millis|sec|min))|(?i:limit).*\bTimeSpan\b|\bWaitAsync\(|\bCancelAfter\(")
 
 
 class FileDiff:

@@ -145,6 +145,8 @@ rows = test_class("ATests", fact("One", "await ReadAsync(limit: 2);"), two, thre
 check("a raised row argument", {A: rows}, {A: rows.replace("2)", "3)")})
 limit = test_class("ATests", fact("One", "var slowLimit = TimeSpan.FromSeconds(30);"), two, three)
 check("a raised limit with a time", {A: limit}, {A: limit.replace("(30)", "(60)")}, "time-limit", LOWERED)
+unit = test_class("ATests", "    private const long StepLimitMs = 1000;\n", one, two, three)
+check("a raised limit with its unit in the name", {A: unit}, {A: unit.replace("1000", "10000")}, "time-limit", LOWERED)
 check("a raised timeout outside the tests", {"App/C.cs": wait}, {"App/C.cs": wait.replace("(30)", "(60)")})
 
 # quarantine
