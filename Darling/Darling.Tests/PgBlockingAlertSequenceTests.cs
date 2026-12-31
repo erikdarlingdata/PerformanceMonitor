@@ -98,6 +98,13 @@ public sealed class PgBlockingAlertSequenceTests
                 (_restarted, _counted) = (false, _open ? w.Now : default);
             }
 
+            /* Unclear in the docs: a wait that goes on after a window without a capture is paged again. */
+            if (count == 0)
+            {
+                _pagedForCount.Clear();
+                _pagedForWait.Clear();
+            }
+
             var longWaits = roots.Where(r => w.WaitBar > 0 && r.WaitSeconds >= w.WaitBar).Select(r => r.Id).ToList();
             var countWaits = roots.Where(r => r.WaitSeconds >= 15).Select(r => r.Id).ToList();
             var overCount = count >= w.CountBar && worst >= 15;
