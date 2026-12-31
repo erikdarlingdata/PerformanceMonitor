@@ -466,6 +466,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             [AutovacuumBehindMetric] = new[] { AutovacuumBehindResolvedMetric },
             [VacuumStalledMetric] = new[] { VacuumStalledResolvedMetric },
             [CheckpointerPressureMetric] = new[] { CheckpointerPressureRecoveredMetric },
+            [CostRegressionMetric] = new[] { CostRegressionClearedMetric },
         };
 
     /// <summary>
@@ -478,6 +479,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     {
         JobCadenceMetric, RetentionHoldMetric, RawPurgeOverHorizonMetric, ComposeHoursStuckMetric,
         CompressionJobMetric, RefreshJobStuckMetric, RetentionJobStuckMetric, DailyRollupStaleMetric, ToastSlackMetric,
+        CostRegressionMetric,
     };
 
     /// <summary>

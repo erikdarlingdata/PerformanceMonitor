@@ -225,7 +225,7 @@ ORDER BY (j.latest_ms_per_run - j.baseline_ms_per_run) DESC NULLS LAST";
     }
 
     /// <summary>One pair with rows in the window (#14256). A pair that is not <paramref name="Scorable"/> is neither risen nor fine.</summary>
-    public sealed record CostPair(int ServerId, string CollectorName, long LatestRuns, bool Scorable, bool Risen);
+    public sealed record CostPair(int ServerId, string ServerName, string CollectorName, long LatestRuns, bool Scorable, bool Risen);
 
     /// <summary>The pairs that rose, and every pair with rows. A pair in neither list has no rows left.</summary>
     public static async Task<(List<CostRegression> Risen, List<CostPair> Pairs)> GetCostRegressionsAsync(
@@ -245,7 +245,7 @@ ORDER BY (j.latest_ms_per_run - j.baseline_ms_per_run) DESC NULLS LAST";
         while (await reader.ReadAsync(cancellationToken))
         {
             var pair = new CostPair(
-                reader.GetInt32(0), reader.GetString(2), reader.IsDBNull(6) ? 0 : reader.GetInt64(6), reader.GetBoolean(10), reader.GetBoolean(11));
+                reader.GetInt32(0), reader.GetString(1), reader.GetString(2), reader.IsDBNull(6) ? 0 : reader.GetInt64(6), reader.GetBoolean(10), reader.GetBoolean(11));
             pairs.Add(pair);
             if (!pair.Risen)
             {

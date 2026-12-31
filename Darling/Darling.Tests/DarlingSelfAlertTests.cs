@@ -8020,7 +8020,7 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, 0, 0, 0)", connection);
         DarlingSelfAlertEvaluator.CostClearEvidence Runs(long runs) =>
             new(new Dictionary<string, PerformanceMonitor.Darling.Service.Mcp.DarlingCollectorCostReader.CostPair>
             {
-                ["cost:7:query_store"] = new(7, "query_store", runs, Scorable: true, Risen: false),
+                ["cost:7:query_store"] = new(7, "prod-multi-19", "query_store", runs, Scorable: true, Risen: false),
             });
         await e.ApplyCostRegressionsAsync(none, Ct);
         await e.ApplyCostRegressionsAsync(none, Ct, Runs(249));

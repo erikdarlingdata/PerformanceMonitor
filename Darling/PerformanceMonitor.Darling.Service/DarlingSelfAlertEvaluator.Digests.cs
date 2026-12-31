@@ -130,7 +130,61 @@ internal sealed partial class DarlingSelfAlertEvaluator
         await ApplyCollectorCostDigestAsync(movers, census, cancellationToken);
     }
 
-    private static string CostKey(int serverId, string collectorName) => $"cost:{serverId}:{collectorName}";
+    internal const string CostRegressionMetric = "Collector Cost Regression";
+    internal const string CostRegressionClearedMetric = "Cost Regression Cleared";
+    private const string CostKeyPrefix = "cost:";
+
+    private static string CostKey(int serverId, string collectorName) => $"{CostKeyPrefix}{serverId}:{collectorName}";
+
+    /// <summary>True once the cost alerts that were open when this process started are in <see cref="_activeCostRegression"/>.</summary>
+    private bool _openCostAlertsRead;
+
+    /// <summary>Takes over the cost alerts left open across a restart, so each one clears and none is sent again inside its cooldown.
+    /// Nothing is taken over unless every row was read: the next pass reads again.</summary>
+    private async Task ReadOpenCostAlertsAtStartAsync(CancellationToken cancellationToken)
+    {
+        if (_openCostAlertsRead)
+        {
+            return;
+        }
+
+        var titles = StateAlertResolutionTitles[CostRegressionMetric];
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            var open = new List<(string Key, AlertHistoryFire Fire)>();
+            foreach (var key in await _historyStore.GetOpenAlertKeysAsync(CostKeyPrefix, CostRegressionMetric, titles, _serviceStartUtc))
+            {
+                var rows = await _historyStore.GetKeyedStandingAsync(key, CostRegressionMetric, titles, null, _serviceStartUtc);
+                if (rows.OpenFor(_ => true, null) is { } fire)
+                {
+                    open.Add((key, fire));
+                }
+            }
+
+            foreach (var (key, fire) in open)
+            {
+                /* The row holds the cost per run, not the added cost. It was above the factor times the baseline, so this is the least
+                   that was added, and a smaller added cost only makes the clear wait for more runs. */
+                var addedMsPerRun = fire.CurrentValue * (1 - 1 / CostRegressionFactor);
+                if (_activeCostRegression.TryAdd(key, ($"server {key.Split(':', 3)[1]}", addedMsPerRun)))
+                {
+                    _lastCostRegressionAlert.TryAdd(key, fire.FireAtUtc);
+                }
+            }
+
+            _openCostAlertsRead = true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning("Could not read the open {Metric} incidents from alert history after {ElapsedMs} ms; an alert from before this start may be sent again, and stays open until the next pass: {Message}", CostRegressionMetric, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(null, "collector-cost open-alert self-alert", readClock.ElapsedMilliseconds);
+        }
+    }
 
     /// <summary>What a read says about pairs that no longer page (#14256): every pair with rows, by its alert key. A pair without rows is gone.</summary>
     internal sealed record CostClearEvidence(IReadOnlyDictionary<string, Mcp.DarlingCollectorCostReader.CostPair> Pairs)
@@ -163,6 +217,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
+        await ReadOpenCostAlertsAtStartAsync(cancellationToken);
+
         var now = _utcNow();
         var current = new HashSet<string>(StringComparer.Ordinal);
 
@@ -188,7 +244,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     : 0;
                 var threshold = regression.ThresholdMsPerRun(CostRegressionFactor);
                 var delivery = await FireAsync(
-                    key, regression.ServerName, "Collector Cost Regression",
+                    key, regression.ServerName, CostRegressionMetric,
                     currentValue: $"{regression.LatestMsPerRun:N1} ms/run",
                     /* #3441's rule extended by #3462: the reported threshold is the one that actually selected
                        the row, and since #3462 that is a conjunction in two units — the per-run bound AND the
@@ -220,7 +276,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                        so the notebook template can scope its collection-log/cost/stall-probe reads to it
                        instead of showing every collector's log. */
                     context: new AlertContext { CollectorName = regression.CollectorName });
-                if (AfterSelfFire("Collector Cost Regression", _lastCostRegressionAlert, key, now, SharedCooldown, delivery))
+                if (AfterSelfFire(CostRegressionMetric, _lastCostRegressionAlert, key, now, SharedCooldown, delivery))
                 {
                     /* #4795: the data point was marked reported before the send. Put it back to what it was (or to
                        nothing, when this was the first report), so the retry is not read as already reported. */
@@ -230,7 +286,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         /* Resolve any pair that was regressing and was read again as fine, or is gone (edge recovery, one history row). */
-        foreach (var (key, (serverName, addedMsPerRun)) in _activeCostRegression.ToArray())
+        foreach (var (key, (alertedName, addedMsPerRun)) in _activeCostRegression.ToArray())
         {
             if (!current.Contains(key) && evidence?.Recovered(key, addedMsPerRun) == true && _activeCostRegression.TryRemove(key, out _))
             {
@@ -238,9 +294,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 _lastCostRegressionDataPoint.TryRemove(key, out _);
                 var parts = key.Split(':', 3);
                 var collector = parts.Length == 3 ? parts[2] : key;
+                var serverName = evidence.Pairs.TryGetValue(key, out var pair) ? pair.ServerName : alertedName;
                 await RecordResolutionAsync(new AlertResolution(
-                    key, serverName, "Collector Cost Regression",
-                    "Cost Regression Cleared",
+                    key, serverName, CostRegressionMetric,
+                    CostRegressionClearedMetric,
                     $"{serverName}: {collector} collection cost is no longer rising on a majority of the servers it runs on"),
                     cancellationToken);
             }
