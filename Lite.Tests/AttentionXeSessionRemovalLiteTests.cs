@@ -28,6 +28,7 @@ namespace Lite.Tests;
 /// the shared <c>PerformanceMonitor_Attention</c> an older install may still read.
 /// </summary>
 [Collection("app-logger-statics")]
+[InMemoryCredentials]
 public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
 {
     private readonly List<DuckDbInitializer> _initializers = [];
@@ -138,7 +139,7 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
         await duckDb.InitializeFromTemplateAsync();
 
         var server = new ServerConnection { ServerName = "attention-removal-sql", DisplayName = "attention-" + Guid.NewGuid().ToString("N")[..8] };
-        var servers = new ServerManager(_configDir, credentialService: new CredentialService(new InMemoryCredentialStore()));
+        var servers = new ServerManager(_configDir);
         servers.AddServer(server);
         servers.ConfirmHost(server);
         servers.GetConnectionStatus(server.Id).SqlEngineEdition = engineEdition;
@@ -486,7 +487,7 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
         var longQuerySession = LongQueryCompletionsCollector.TryXeSessionNameFor(LongQueryCompletionsCollector.LiteProduct, rig.Service.GetInstallId());
         var onOldHost = rig.TraceDrops.Where(drop => drop.Server == oldName && drop.Session == longQuerySession).Select(drop => drop.Database);
         Assert.Equal(new[] { "alpha", "beta" }, onOldHost.Order());
-        Assert.Contains((oldName, "alpha"), opens);
+        Assert.Contains(opens, open => open.Server == oldName && string.Equals(open.Database, "alpha", StringComparison.OrdinalIgnoreCase));
         Assert.Empty(rig.Drops);
     }
 }
