@@ -21,7 +21,7 @@ using PerformanceMonitor.Notifications;
 
 namespace PerformanceMonitor.Darling.Service;
 
-public sealed partial class DarlingSelfAlertEvaluator
+internal sealed partial class DarlingSelfAlertEvaluator
 {
     private const string JobNotListedText = "is no longer in the store's job list";
 
