@@ -195,6 +195,9 @@ internal sealed partial class DarlingStoreUpgrade
     /// </summary>
     internal Func<string, CancellationToken, Task<string?>> ReadRuntimeVersionLine { get; set; } = ReadRuntimeVersionLineAsync;
 
+    /// <summary>The free space on a directory's volume, in bytes. An instance member so a test can run the disk out.</summary>
+    internal Func<string, long> ReadFreeBytes { get; set; } = ReadAvailableFreeBytes;
+
     /// <summary>
     /// Runs inside <see cref="CarryAutoConfAsync"/>'s trial just before its cluster start. Null in production. A test holds
     /// the trial here and cancels so the cancellation meets the start every time.
@@ -238,7 +241,9 @@ internal sealed partial class DarlingStoreUpgrade
            in full. The defaults are the clean revert, so every outcome built before these existed still
            means what it meant. */
         PreUpgradeDataDirectory PreUpgradeData = PreUpgradeDataDirectory.Untouched,
-        bool RuntimeReverted = true)
+        bool RuntimeReverted = true,
+        /* True when the package was not blocked, so the next service start tries the upgrade again. */
+        bool TriesAgain = false)
     {
         public static StoreUpgradeOutcome None { get; } =
             new(StoreUpgradeStatus.None, 0, 0, null, null, null, null, false);
@@ -1160,7 +1165,7 @@ internal sealed partial class DarlingStoreUpgrade
                a different volume from its drive root, whose free space says nothing about the room the copy
                will take. */
             var dataBytes = MeasureDirectoryBytes(context.DataDirectory, deadline: null, out var dataMeasured);
-            var free = ReadAvailableFreeBytes(parent);
+            var free = ReadFreeBytes(parent);
             var decision = DecideTransferMode(dataBytes, free, SupportsHardLinks(parent), dataMeasured);
             mode = decision.Mode;
 
@@ -1443,7 +1448,7 @@ internal sealed partial class DarlingStoreUpgrade
                pg_upgrade begins linking (#3927). The recovery is its own method so a test can inject exactly
                this failure. */
             return await RecoverFromPreCommitFailureAsync(
-                context, mode, oldStarted, newDataDirectory, step, ex.Message, fromTimescale);
+                context, mode, oldStarted, newDataDirectory, step, ex, fromTimescale);
         }
         finally
         {
@@ -1625,12 +1630,12 @@ internal sealed partial class DarlingStoreUpgrade
         bool oldStarted,
         string newDataDirectory,
         string step,
-        string failure,
+        Exception failure,
         string? fromTimescale)
     {
         _logger.LogCritical(
             "STORE UPGRADE FAILED at step '{Step}': {Message}. Putting the store back on PostgreSQL {Old}.",
-            step, failure, context.OldMajor);
+            step, failure.Message, context.OldMajor);
 
         await TryStopAsync(context, oldStarted);
         TryDeleteDirectory(newDataDirectory);
@@ -1640,7 +1645,7 @@ internal sealed partial class DarlingStoreUpgrade
 
         return new StoreUpgradeOutcome(
             StoreUpgradeStatus.Failed, context.OldMajor, context.NewMajor,
-            fromTimescale, context.BundledTimescaleVersion, step, failure, mode == FileTransferMode.Link,
+            fromTimescale, context.BundledTimescaleVersion, step, failure.Message, mode == FileTransferMode.Link,
             preUpgradeData, reverted);
     }
 

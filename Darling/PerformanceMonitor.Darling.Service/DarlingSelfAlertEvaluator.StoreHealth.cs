@@ -1696,7 +1696,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
            what every failure report meant before these existed. */
         bool RuntimeReverted = true,
         bool ControlFileRestored = false,
-        bool DataDirectoryNotRestored = false);
+        bool DataDirectoryNotRestored = false,
+        /* True when the package was not blocked, so the next service start tries the upgrade again. */
+        bool TriesAgain = false);
 
     /// <summary>
     /// Reports the outcome of a store runtime upgrade once per service start (#1706). It is an event, not an edge machine, fired

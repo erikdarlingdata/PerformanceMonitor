@@ -4882,6 +4882,36 @@ public sealed class DarlingStoreUpgradeTests
         }
     }
 
+    /// <summary>#14277: the swap is done and stamped when the new runtime is asked its version, so a held pg_ctl.exe there keeps
+    /// the marker and does not end the runtime update.</summary>
+    [Fact]
+    public async Task RuntimeAdvance_ANewRuntimeHeldAfterTheSwap_KeepsTheMarkerAndFinishes()
+    {
+        var root = Directory.CreateTempSubdirectory("darling-marker-held-");
+        try
+        {
+            var host = PlantHostAwaitingARuntimeSwap(root.FullName, storeMajor: 17);
+            var liveBin = Path.GetDirectoryName(host.PgCtl)!;
+            var known = LiveAndRescuedVersions(host, 17);
+            var advance = await new DarlingStoreUpgrade(new CapturingLogger())
+            {
+                RetryDelay = (_, _) => Task.CompletedTask,
+                ReadRuntimeVersionLine = (bin, token) => string.Equals(bin, liveBin, StringComparison.OrdinalIgnoreCase)
+                    ? throw new ManagedStoreStartException("pg_ctl.exe is held", mayPass: true)
+                    : known(bin, token),
+            }.TryAdvanceRuntimeAsync(
+                host.RuntimeRoot, host.Package, host.DataDirectory,
+                (_, _) => Task.FromResult(false), TestContext.Current.CancellationToken);
+
+            Assert.True(advance.Swapped);
+            Assert.True(File.Exists(DarlingStoreUpgrade.RescueMarkerPath(host.RuntimeRoot)));
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
     /// <summary>The upgrade's commit point deletes the marker: the new major's cluster is in place and the rescued runtime cannot open it.</summary>
     [Fact]
     public void RuntimeUpgrade_TheCommitPoint_DeletesTheRescueMarker()

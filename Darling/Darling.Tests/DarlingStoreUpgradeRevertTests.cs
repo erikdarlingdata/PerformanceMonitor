@@ -154,6 +154,60 @@ public sealed class DarlingStoreUpgradeRevertTests
         }
     }
 
+    /* ==================== which failures block the package ==================== */
+
+    /// <summary>
+    /// #14277: a full disk or a held program passes by itself, so the next start tries the upgrade again. A program that ran
+    /// and failed blocks the package.
+    /// </summary>
+    // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
+    [Trait("Platform", "Windows")]
+    [Theory]
+    [InlineData(0L, 0, false)]
+    [InlineData(long.MaxValue, unchecked((int)0xC0000043), false)]
+    [InlineData(long.MaxValue, 1, true)]
+    public async Task AFailedUpgrade_BlocksThePackage_OnlyWhenTheFailureDoesNotPass(long freeBytes, int pgCtlExitCode, bool blocked)
+    {
+        var root = Directory.CreateTempSubdirectory("darling-14277-block-");
+        try
+        {
+            var host = PlantFailedUpgrade(root.FullName);
+            StandinProcess.CopyTo(host.Context.OldBinDirectory, "pg_ctl.exe");
+            File.WriteAllLines(Path.Combine(host.Context.OldBinDirectory, "pg_ctl.exe.replies"), [$"-D|99|{pgCtlExitCode}|"]);
+            if (!blocked)
+            {
+                File.WriteAllText(host.BlockedMarker, PackageHash);
+            }
+
+            var outcome = await new DarlingStoreUpgrade(new DarlingSelfAlertTests.CapturingLogger()) { ReadFreeBytes = _ => freeBytes }
+                .UpgradeDataDirectoryAsync(host.Context, Ct);
+
+            Assert.Equal(DarlingStoreUpgrade.StoreUpgradeStatus.Failed, outcome.Status);
+            Assert.Equal(freeBytes == 0 ? "disk-headroom" : "start-old-cluster", outcome.FailedStep);
+            Assert.Equal(OldRuntime, host.RuntimeInPlace());
+            Assert.False(File.Exists(host.StampFile), "a stamp that names the package keeps the next start from trying it");
+            Assert.Equal(blocked, File.Exists(host.BlockedMarker));
+            Assert.Equal(!blocked, DarlingWorker.BuildStoreUpgradeReport(outcome)!.TriesAgain);
+        }
+        finally
+        {
+            TryDeleteTree(root.FullName);
+        }
+    }
+
+    /// <summary>#14277: the alert says whether the next service start tries again, as the outcome does.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedAlert_SaysWhetherTheNextStartTriesAgain(bool triesAgain)
+    {
+        var fired = await FireFailedUpgradeAsync(triesAgain: triesAgain);
+
+        Assert.Equal(!triesAgain, fired.DetailText!.Contains("NOT retry", StringComparison.Ordinal));
+        Assert.Equal(triesAgain, fired.DetailText.Contains("next start", StringComparison.Ordinal));
+        Assert.Contains("no data was lost", fired.DetailText, StringComparison.Ordinal);
+    }
+
     /* ==================== the pre-commit recovery, at its seam ==================== */
 
     /// <summary>
@@ -173,7 +227,7 @@ public sealed class DarlingStoreUpgradeRevertTests
             var log = new DarlingSelfAlertTests.CapturingLogger();
             var outcome = await new DarlingStoreUpgrade(log).RecoverFromPreCommitFailureAsync(
                 host.Context, DarlingStoreUpgrade.FileTransferMode.Link, oldStarted: false, host.StagingDirectory,
-                "pg_upgrade", "pg_upgrade failed (exit 1).", "2.28.1");
+                "pg_upgrade", new InvalidOperationException("pg_upgrade failed (exit 1)."), "2.28.1");
 
             /* The old cluster can start again, on its own runtime, and the half-built one is gone. */
             Assert.Equal(ControlFileContent, File.ReadAllText(host.ControlFile));
@@ -228,7 +282,7 @@ public sealed class DarlingStoreUpgradeRevertTests
             {
                 outcome = await new DarlingStoreUpgrade(log).RecoverFromPreCommitFailureAsync(
                     host.Context, DarlingStoreUpgrade.FileTransferMode.Link, oldStarted: false, host.StagingDirectory,
-                    "pg_upgrade", "pg_upgrade failed (exit 1).", "2.28.1");
+                    "pg_upgrade", new InvalidOperationException("pg_upgrade failed (exit 1)."), "2.28.1");
             }
 
             Assert.Equal(DarlingStoreUpgrade.PreUpgradeDataDirectory.NotRestored, outcome.PreUpgradeData);
@@ -264,7 +318,7 @@ public sealed class DarlingStoreUpgradeRevertTests
             var log = new DarlingSelfAlertTests.CapturingLogger();
             var outcome = await new DarlingStoreUpgrade(log).RecoverFromPreCommitFailureAsync(
                 host.Context, DarlingStoreUpgrade.FileTransferMode.Copy, oldStarted: false, host.StagingDirectory,
-                "pg_upgrade-check", "pg_upgrade --check failed (exit 1).", "2.28.1");
+                "pg_upgrade-check", new InvalidOperationException("pg_upgrade --check failed (exit 1)."), "2.28.1");
 
             Assert.Equal(DarlingStoreUpgrade.PreUpgradeDataDirectory.Untouched, outcome.PreUpgradeData);
             Assert.True(outcome.RuntimeReverted);
@@ -302,7 +356,7 @@ public sealed class DarlingStoreUpgradeRevertTests
             var log = new DarlingSelfAlertTests.CapturingLogger();
             var outcome = await new DarlingStoreUpgrade(log).RecoverFromPreCommitFailureAsync(
                 host.Context, DarlingStoreUpgrade.FileTransferMode.Copy, oldStarted: false, host.StagingDirectory,
-                "read-cluster-identity", "template0 is missing from pg_database.", "2.28.1");
+                "read-cluster-identity", new InvalidOperationException("template0 is missing from pg_database."), "2.28.1");
 
             Assert.False(outcome.RuntimeReverted);
             Assert.Equal(DarlingStoreUpgrade.PreUpgradeDataDirectory.Untouched, outcome.PreUpgradeData);
@@ -340,7 +394,7 @@ public sealed class DarlingStoreUpgradeRevertTests
             var log = new DarlingSelfAlertTests.CapturingLogger();
             var outcome = await new DarlingStoreUpgrade(log).RecoverFromPreCommitFailureAsync(
                 host.Context, DarlingStoreUpgrade.FileTransferMode.Link, oldStarted: false, host.StagingDirectory,
-                "swap-data-directories", "Access to the path is denied.", "2.28.1");
+                "swap-data-directories", new InvalidOperationException("Access to the path is denied."), "2.28.1");
 
             Assert.False(Directory.Exists(host.RetainedDirectory));
             Assert.Equal("17\n", File.ReadAllText(Path.Combine(host.DataDirectory, "PG_VERSION")));
@@ -381,7 +435,7 @@ public sealed class DarlingStoreUpgradeRevertTests
             {
                 outcome = await new DarlingStoreUpgrade(log).RecoverFromPreCommitFailureAsync(
                     host.Context, DarlingStoreUpgrade.FileTransferMode.Link, oldStarted: false, host.StagingDirectory,
-                    "swap-data-directories", "Access to the path is denied.", "2.28.1");
+                    "swap-data-directories", new InvalidOperationException("Access to the path is denied."), "2.28.1");
             }
 
             /* The store's data is exactly where the swap left it. */
@@ -830,7 +884,7 @@ public sealed class DarlingStoreUpgradeRevertTests
     /* ==================== fixtures ==================== */
 
     private static async Task<AlertOutcome> FireFailedUpgradeAsync(
-        bool runtimeReverted = true, bool controlFileRestored = false, bool dataDirectoryNotRestored = false)
+        bool runtimeReverted = true, bool controlFileRestored = false, bool dataDirectoryNotRestored = false, bool triesAgain = false)
     {
         var harness = new DarlingSelfAlertTests.Harness();
         await harness.Build().EvaluateStoreUpgradeAsync(
@@ -839,7 +893,7 @@ public sealed class DarlingStoreUpgradeRevertTests
                 FromTimescale: "2.28.1", ToTimescale: "2.28.1",
                 FailedStep: "pg_upgrade", FailureMessage: "pg_upgrade failed (exit 1).", WithoutRollbackCopy: false,
                 RuntimeReverted: runtimeReverted, ControlFileRestored: controlFileRestored,
-                DataDirectoryNotRestored: dataDirectoryNotRestored),
+                DataDirectoryNotRestored: dataDirectoryNotRestored, TriesAgain: triesAgain),
             Ct);
 
         return Assert.Single(harness.Deliverer.Outcomes);
