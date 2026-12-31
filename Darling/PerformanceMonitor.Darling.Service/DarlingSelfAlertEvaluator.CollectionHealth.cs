@@ -318,12 +318,21 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             _activeCaptureDown[key] = true;
             var list = string.Join(" and ", missing);
-            _lastCaptureDownList[key] = list;
+            _standingCaptureDown.TryGetValue(key, out var before);
+            var standing = CaptureDownAfterLook(before, missing, awaitingRead, ensure);
+            _standingCaptureDown[key] = standing;
             /* #7068: an open Capture Down fire in the history is this same condition, announced before the restart. */
-            if ((await SeedServerStateAsync(
-                    _lastCaptureDownAlert, key, serverId, CaptureDownMetric, sweepGeneration, cancellationToken)).Forgotten)
+            var seed = await SeedServerStateAsync(
+                _lastCaptureDownAlert, key, serverId, CaptureDownMetric, sweepGeneration, cancellationToken);
+            if (seed.Forgotten)
             {
                 return;
+            }
+
+            if (seed.Seeded is { } seededFrom)
+            {
+                standing = CaptureDownAfterLook(CaptureDownFromBeforeRestart(seededFrom), missing, awaitingRead, ensure);
+                _standingCaptureDown[key] = standing;
             }
 
             /* #5493: a state alert, the same policy as "Collection Stopped" (#5489): one alert on entry, a repeat
@@ -340,7 +349,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     shortMessage: $"{list} capture is not running. XE {(missing.Count == 1 ? "session" : "sessions")} missing",
                     /* Which capture is missing ("Blocking and Deadlock") against "session running". */
                     numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
-                    cancellationToken);
+                    cancellationToken,
+                    context: standing.Names is null ? null : new AlertContext { StandingFor = standing.Names.ToList() });
                 /* #4795: the server was forgotten while this was sending; Forget cleared the stamp and the retry. */
                 if (IsStaleSweep(serverId, sweepGeneration))
                 {
@@ -361,29 +371,54 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 "[{Server}] The {Captures} capture session{Plural} started by the service, or its check did not complete, after the newest SESSION_MISSING run; Capture Down waits for the collector's next read or the service's next check",
                 serverName, string.Join(" and ", awaitingRead), awaitingRead.Count == 1 ? " was" : "s were");
         }
-        else if (_activeCaptureDown.ContainsKey(key)
-            && _lastCaptureDownList.TryGetValue(key, out var standing)
-            && CapturesNotReadSince(standing, ensure) is { Count: > 0 } notRead)
+        else
         {
-            /* #8528: a capture that was down has left the read on a row that did not read its session: the read failed, yielded,
-               was skipped or was abandoned. Nothing is known about the session, so the alert stands as it is, with no closing row
-               and no repeat, until a row that read the session says whether it is running. */
-            _logger?.LogDebug(
-                "[{Server}] The newest {Captures} capture run did not read its session; Capture Down stays open until a run that does",
-                serverName, string.Join(" and ", notRead));
-        }
-        else if (!_activeCaptureDown.ContainsKey(key) && !CapturesProvenSettled(notRunOnEngine, ensure))
-        {
-            /* #14374: after a start, no session missing can also mean that a capture has not been read yet. An alert from before
-               the restart stays open, and the history is not asked, until every capture was read. */
-        }
-        else if (SawStateClear(CaptureDownMetric, key)
-            && await EpisodeEndedAsync(_activeCaptureDown, key, CaptureDownMetric, key, cancellationToken, (serverId, sweepGeneration)))
-        {
+            var offOnEngine = notRunOnEngine is { Count: > 0 };
+            if (!_activeCaptureDown.ContainsKey(key))
+            {
+                if (offOnEngine || AllCaptures.All(capture => IsCaptureProven(capture, ensure)))
+                {
+                    SawStateClear(CaptureDownMetric, key);
+                }
+
+                if (await ReadFireLeftOpenAsync(key, CaptureDownMetric, key, cancellationToken, (serverId, sweepGeneration)) is not { } leftOpen)
+                {
+                    return;
+                }
+
+                /* #14374: an alert from before the restart stands until the captures it named are settled. It counts as sent, unless
+                   this process already saw the condition clear. */
+                _activeCaptureDown[key] = true;
+                _standingCaptureDown[key] = CaptureDownFromBeforeRestart(leftOpen);
+                if (_standingSeedDone.TryAdd(StateRetryKey(CaptureDownMetric, key), true))
+                {
+                    _lastCaptureDownAlert.TryAdd(key, leftOpen.FireAtUtc);
+                }
+            }
+
+            if (!offOnEngine
+                && _standingCaptureDown.TryGetValue(key, out var standing)
+                && UnsettledCaptures(standing, ensure) is { Count: > 0 } unsettled)
+            {
+                /* #8528: nothing is known about the session of a capture the alert is about, so the alert stands as it is, with no
+                   closing row and no repeat, until a run that read the session says whether it is running. */
+                _logger?.LogDebug(
+                    "[{Server}] No run has read the {Captures} capture session since it was down; Capture Down stays open until a run that does",
+                    serverName, string.Join(" and ", unsettled));
+                return;
+            }
+
+            SawStateClear(CaptureDownMetric, key);
+            if (!await EpisodeEndedAsync(_activeCaptureDown, key, CaptureDownMetric, key, cancellationToken, (serverId, sweepGeneration)))
+            {
+                return;
+            }
+
             EndStateAlert(_lastCaptureDownAlert, key, CaptureDownMetric, key);
-            /* Null for an alert from before a restart: its history row does not say which captures were down. */
-            _lastCaptureDownList.TryRemove(key, out var wasDown);
-            if (notRunOnEngine is { Count: > 0 })
+            /* Null for an alert whose history row stores no names. */
+            _standingCaptureDown.TryRemove(key, out var ended);
+            var wasDown = ended?.Names;
+            if (offOnEngine)
             {
                 /* #6912: the session did not come back. What was down does not run on this server's engine, so
                    "restored" would be false: this one is a clear, not a recovery. */
@@ -400,7 +435,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     key, serverName, CaptureDownMetric,
                     "Capture Cleared", $"{serverName}: {cleared}"), cancellationToken);
             }
-            else if (wasDown is null && CaptureDownClearedNotRestored(string.Join(" and ", AllCaptures), ensure) is not null)
+            else if (wasDown is null && CaptureDownClearedNotRestored(AllCaptures, ensure) is not null)
             {
                 await RecordResolutionAsync(new AlertResolution(
                     key, serverName, CaptureDownMetric,
@@ -415,7 +450,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     "Capture Restored",
                     wasDown is null
                         ? $"{serverName}: Every capture is running, so the one that was down before the service restarted is running again"
-                        : $"{serverName}: The {wasDown} capture is running again"), cancellationToken);
+                        : $"{serverName}: The {string.Join(" and ", wasDown)} capture is running again"), cancellationToken);
             }
         }
     }
@@ -424,14 +459,49 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private static readonly string[] AllCaptures = { "Blocking", "Deadlock", "Client timeouts" };
 
     /// <summary>
-    /// #14374: whether the newest run of every collected capture, in this process, read its running session or was refused for
-    /// permission. True too when the engine runs no such capture: one gate covers all three.
+    /// The captures a standing Capture Down is about. <paramref name="Names"/> is null when its history row stores none.
+    /// <paramref name="Unproven"/> holds those known only from that row, which this process has not found down itself.
     /// </summary>
-    private static bool CapturesProvenSettled(IReadOnlyList<string> notRunOnEngine, CaptureSessionEnsureReport ensure) =>
-        notRunOnEngine is { Count: > 0 }
-        || AllCaptures.Select(CaptureCollectorName).All(collector =>
-            ensure.IsNotCollecting(collector)
-            || (!ensure.IsHeld(collector) && ensure.LastRowStatusOf(collector) is "SUCCESS" or "PERMISSIONS"));
+    private sealed record StandingCaptureDown(IReadOnlyList<string>? Names, IReadOnlyList<string> Unproven);
+
+    /// <summary>#14374: the standing alert that the open history row <paramref name="fire"/> describes.</summary>
+    private static StandingCaptureDown CaptureDownFromBeforeRestart(AlertHistoryFire fire)
+    {
+        var names = AlertContextSerializer.TryReadStandingFor(fire.ContextJson) is { Count: > 0 } stored ? stored : null;
+        return new StandingCaptureDown(names, names ?? AllCaptures);
+    }
+
+    /// <summary>
+    /// #14374: the standing alert after a look that found <paramref name="missing"/> down. A capture it was about before stays in it
+    /// while its state is unknown, so another capture coming back does not end the alert.
+    /// </summary>
+    private static StandingCaptureDown CaptureDownAfterLook(
+        StandingCaptureDown? before, IReadOnlyList<string> missing, IReadOnlyList<string> awaitingRead, CaptureSessionEnsureReport ensure)
+    {
+        if (before is null)
+        {
+            return new StandingCaptureDown(missing, Array.Empty<string>());
+        }
+
+        var waiting = (before.Names ?? AllCaptures).Intersect(awaitingRead)
+            .Union(UnsettledCaptures(before, ensure))
+            .Except(missing)
+            .ToArray();
+        return new StandingCaptureDown(
+            before.Names is null && waiting.Length > 0 ? null : missing.Concat(waiting).ToArray(),
+            before.Unproven.Intersect(waiting).ToArray());
+    }
+
+    /// <summary>
+    /// #14374: whether the capture's newest run, in this process, read its running session or was refused for permission. True too
+    /// for a capture whose collector is turned off.
+    /// </summary>
+    private static bool IsCaptureProven(string capture, CaptureSessionEnsureReport ensure)
+    {
+        var collector = CaptureCollectorName(capture);
+        return ensure.IsNotCollecting(collector)
+            || (!ensure.IsHeld(collector) && ensure.LastRowStatusOf(collector) is "SUCCESS" or "PERMISSIONS");
+    }
 
     /// <summary>#6912: the collector behind each friendly capture name <see cref="ReadMissingCaptureSessionsAsync"/> returns.</summary>
     private static string CaptureCollectorName(string capture) => capture switch
@@ -474,27 +544,23 @@ internal sealed partial class DarlingSelfAlertEvaluator
             : missing.Where(capture => !ensure.IsNotCollecting(CaptureCollectorName(capture))).ToArray();
 
     /// <summary>
-    /// #8528: the captures of a standing Capture Down whose collector's newest run did not read the session
-    /// (<see cref="CaptureSessionRestarts.StatusSettles"/> is false: ERROR, YIELDED, SKIPPED, ABANDONED). Such a row takes the
-    /// capture out of the store read without saying anything about its session. A collector that is off, or has not run in
-    /// this process, is not among them.
+    /// #8528: the captures of a standing Capture Down whose session state is unknown: the newest run did not read the session
+    /// (<see cref="CaptureSessionRestarts.StatusSettles"/> is false). A capture known only from the history row must be proven
+    /// (<see cref="IsCaptureProven"/>), so one that has not run in this process counts too.
     /// </summary>
-    internal static IReadOnlyList<string> CapturesNotReadSince(string? wasDown, CaptureSessionEnsureReport ensure)
-    {
-        var notRead = new List<string>();
-        foreach (var capture in (wasDown ?? string.Empty).Split(" and ", StringSplitOptions.RemoveEmptyEntries))
+    private static IReadOnlyList<string> UnsettledCaptures(StandingCaptureDown standing, CaptureSessionEnsureReport ensure) =>
+        (standing.Names ?? AllCaptures).Where(capture =>
         {
-            var collector = CaptureCollectorName(capture);
-            if (!ensure.IsNotCollecting(collector)
-                && ensure.LastRowStatusOf(collector) is { } status
-                && !CaptureSessionRestarts.StatusSettles(status))
+            if (standing.Unproven.Contains(capture))
             {
-                notRead.Add(capture);
+                return !IsCaptureProven(capture, ensure);
             }
-        }
 
-        return notRead;
-    }
+            var collector = CaptureCollectorName(capture);
+            return !ensure.IsNotCollecting(collector)
+                && ensure.LastRowStatusOf(collector) is { } status
+                && !CaptureSessionRestarts.StatusSettles(status);
+        }).ToArray();
 
     /// <summary>
     /// #8528: one report that holds every capture either of two holds: the one taken before the pass's reads and the one taken
@@ -517,18 +583,18 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>
     /// #8528: closing text for a Capture Down whose captures left the read without all running again, or null. A
     /// PERMISSIONS row is not a restored session, so it says why. A capture whose newest row did not read the session
-    /// stays open (<see cref="CapturesNotReadSince"/>).
+    /// stays open (<see cref="UnsettledCaptures"/>).
     /// </summary>
-    internal static string? CaptureDownClearedNotRestored(string? wasDown, CaptureSessionEnsureReport ensure)
+    internal static string? CaptureDownClearedNotRestored(IReadOnlyList<string>? wasDown, CaptureSessionEnsureReport ensure)
     {
-        if (string.IsNullOrEmpty(wasDown))
+        if (wasDown is null)
         {
             return null;
         }
 
         var sentences = new List<string>();
         var running = new List<string>();
-        foreach (var capture in wasDown.Split(" and ", StringSplitOptions.RemoveEmptyEntries))
+        foreach (var capture in wasDown)
         {
             var collector = CaptureCollectorName(capture);
             if (ensure.IsNotCollecting(collector))

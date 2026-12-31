@@ -122,8 +122,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, DateTime> _lastCollectionStoppedAlert = new();
     private readonly ConcurrentDictionary<string, bool> _activeCaptureDown = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastCaptureDownAlert = new();
-    /* #6912: the captures named by the last pass that found any down, so a recovery can say which came back. */
-    private readonly ConcurrentDictionary<string, string> _lastCaptureDownList = new();
+    /* #6912: the captures the standing alert is about, so it ends when those are settled and says which came back. */
+    private readonly ConcurrentDictionary<string, StandingCaptureDown> _standingCaptureDown = new();
     private readonly ConcurrentDictionary<string, bool> _activeAgentDown = new();
     /* #6875: the Identity Capacity alert's standing state. The value names the alerted databases not yet read as fine (#14256). */
     private readonly ConcurrentDictionary<string, IReadOnlySet<string>> _activeIdentityCapacity = new();

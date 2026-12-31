@@ -1730,7 +1730,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         _lastCollectionStoppedAlert.TryRemove(key, out _);
         _activeCaptureDown.TryRemove(key, out _);
         _lastCaptureDownAlert.TryRemove(key, out _);
-        _lastCaptureDownList.TryRemove(key, out _);
+        _standingCaptureDown.TryRemove(key, out _);
         _activeAgentDown.TryRemove(key, out _);
         _lastAgentDownAlert.TryRemove(key, out _);
         _activeAgentAlertGaps.TryRemove(key, out _);
