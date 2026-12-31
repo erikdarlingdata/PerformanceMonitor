@@ -419,6 +419,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             [CheckDbOverdueMetric] = new[] { CheckDbOverdueMetric + " Cleared" },
             [IdentityCapacityMetric] = new[] { "Identity Capacity Cleared" },
             [AgSyncFellBehindMetric] = new[] { "AG Sync Recovered" },
+            [AgDatabaseSuspendedMetric] = new[] { AgDataMovementResumedMetric },
             [DagLinkDisconnectedMetric] = new[] { DagAlertPolicy.LinkReconnectedMetric },
             [DagLinkNotHealthyMetric] = new[] { DagAlertPolicy.LinkHealthyMetric },
             [DagLagMetric] = new[] { DagAlertPolicy.LagRecoveredMetric },
