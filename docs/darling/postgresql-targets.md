@@ -255,7 +255,7 @@ AlloyDB also needs one of these two.
 ## What it does not do yet
 
 - The desktop viewer lists the blocking chains, but it cannot open the tree of sessions behind a root blocker. In the web dashboard, a row action on the Blocking Chains grid opens that tree.
-- Some alerts exist for SQL Server only. [The alert table](alerts-and-notifications.md#which-engine-each-built-in-alert-and-health-band-covers) lists every alert, the engines that it covers and the reason for each gap.
+- Some alerts exist for SQL Server only. [The alert table](alerts-and-notifications.md#which-engine-each-built-in-alert-and-health-band-covers) compares the two engines for the conditions that it lists. It does not list every SQL Server alert.
 
 ## Alerts on a PostgreSQL target
 

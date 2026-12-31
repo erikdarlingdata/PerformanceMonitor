@@ -792,10 +792,10 @@ and `pg_replication_slots`:
   separate collection-stopped self-alert is for.
 - Delivered through the same deliverer, history and mute rules as every SQL Server alert.
 - These three have no threshold that you can change. Wraparound compares against
-  `autovacuum_freeze_max_age` of that cluster. A blocked vacuum horizon starts at a fixed age of 50 million
-  transactions, and slot retention starts at a fixed 10 GiB of retained WAL.
-  [`postgres-alerting-design-note.md`](design/postgres-alerting-design-note.md) gives the reasons. The
-  alerts in the next group do have thresholds.
+  `autovacuum_freeze_max_age` of that cluster and against fixed shares of the transaction ID space. A blocked
+  vacuum horizon starts at a fixed age of 50 million transactions. Slot retention starts at a fixed 10 GiB of
+  retained WAL, or at any size when `wal_status` is `lost` or `unreserved`. The alerts in the next group do
+  have thresholds. The design is in [`postgres-alerting-design-note.md`](design/postgres-alerting-design-note.md).
 
 **The shared-settings group** is the six alerts in the table below. `Capacity at ceiling` is PostgreSQL-only.
 The other five carry the same alert names that a SQL Server target raises. A mute rule, a history filter
