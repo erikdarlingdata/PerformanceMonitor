@@ -103,9 +103,9 @@ public interface ICollectorSchemaInfo
     TimeSpan? PassWallClockBudget => null;
 
     /// <summary>
-    /// True when the rows of a whole per-database pass are written in one store write after the last database (#13661). For a
-    /// point-in-time snapshot, whose readers take the newest <c>collection_time</c> as one complete capture. False writes each
-    /// database before the next is read. Declared on <see cref="CollectorDefinitionBase{TRow}"/> too.
+    /// True when the rows of all databases of a run are written in one store write after the last database (#13661, #14196), on
+    /// the per-database and the enumerated path. For a snapshot whose readers take the newest <c>collection_time</c> as complete.
+    /// False writes each database before the next is read. Declared on <see cref="CollectorDefinitionBase{TRow}"/> too.
     /// </summary>
     bool StoresPassAsOneBatch => false;
 

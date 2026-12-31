@@ -493,6 +493,9 @@ OPTION(RECOMPILE);";
     /// </summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
 
+    /// <summary>Readers take the newest snapshot as the whole server, so a run is stored in one write (#14196).</summary>
+    public override bool StoresPassAsOneBatch => true;
+
     /// <summary>
     /// Returns per-database probe failures after the payload (#1851), else a database that goes mid-restore or offline after the cursor
     /// lists it lands with <c>used_size_mb</c> NULL, like unreadable space. Azure SQL DB emits no such set, which counts as zero failures

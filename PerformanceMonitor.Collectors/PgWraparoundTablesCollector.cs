@@ -112,6 +112,9 @@ ORDER BY greatest(xid_age, multixid_age) DESC,
     /// <summary>Per-database: the catalogs describe the connected database only.</summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => true;
 
+    /// <summary>Readers take the newest snapshot as the whole server, so a run is stored in one write (#14196).</summary>
+    public override bool StoresPassAsOneBatch => true;
+
     public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]

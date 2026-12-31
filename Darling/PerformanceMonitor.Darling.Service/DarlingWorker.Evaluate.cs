@@ -417,7 +417,7 @@ public sealed partial class DarlingWorker
         try
         {
             /* The collector is daily and this sweep runs every 30 seconds, so the week is read again only when the server's newest capture
-               moved or more rows landed at it (a run commits each database on its own under one collection time): otherwise the graded list from the last read is still the answer. A server with no capture in the window has none to grade. */
+               moved or more rows landed at it: otherwise the graded list from the last read is still the answer. A server with no capture in the window has none to grade. */
             var newest = await adapter.GetSequenceNewestCaptureAsync(runtime.ServerId, cancellationToken);
             if (newest is not { } captured)
             {

@@ -40,8 +40,8 @@ public static class DarlingPerfCastStorageReader
     /// whole-database row of an Azure SQL Database sibling (<c>AzureSiblingDatabaseSize</c>) and is left out. Both
     /// <c>collection_time</c> bounds let the planner exclude chunks. It is UTC <c>timestamp</c>, so day buckets are UTC.
     /// <para>Within a day a row with a used size sorts before one whose used-space probe failed. <c>last_seen</c> (file's newest
-    /// row, used size or not) and <c>database_latest</c> (database's newest data file row) come from one statement: an Azure
-    /// size run commits each database separately under one stamp, and a second read could see a newer one.</para>
+    /// row, used size or not) and <c>database_latest</c> (database's newest data file row) come from one statement, because
+    /// a second read could see a newer run.</para>
     /// <para><c>newest_*</c> (size, growth, name, volume) come from the newest row with or without a used size, so a failed probe
     /// still sets the file's limits and volume (#10630). Equal stamps order by <c>collection_id</c>, newest first, to be stable.</para>
     /// </summary>

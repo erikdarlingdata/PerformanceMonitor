@@ -18,6 +18,7 @@ using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Service.Targets;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -27,8 +28,8 @@ namespace Darling.Tests;
 /* #1776 own-store: every fact mints its own scratch database through ScratchPostgres and touches nothing shared. */
 
 /// <summary>
-/// #14066: a snapshot stored database by database is read as the server's newest stamp, so a run that ends after its first database
-/// must leave the whole snapshot before it as the newest. Each fact drives the runner over a fake SQL Server and a real store.
+/// #14066, #14196: a snapshot is read as the server's newest stamp, so a run that is still reading its databases, or that ended before
+/// the last one, must leave the whole snapshot before it as the newest. Each fact drives the runner over a fake SQL Server and a real store.
 /// </summary>
 public sealed class WholeServerSnapshotLiveTests
 {
@@ -36,6 +37,59 @@ public sealed class WholeServerSnapshotLiveTests
     private const int ServerId = -1406601;
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadsDuringARun_ShowTheWholeSnapshotBeforeIt_AndTheNewOneAfterItsEnd(bool azure)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var seeks = 10L;
+        var maxdop = "4";
+        var target = new FakeTarget(query => DatabaseOf(query) is not { } database
+            ? [["alpha"], ["beta"]]
+            : query.Text.Contains("dm_db_index_usage_stats", StringComparison.Ordinal)
+                ? [IndexRow(database, 1, seeks)]
+                : [["MAXDOP", maxdop, DBNull.Value]]);
+        var runner = Runner(postgres, target);
+
+        /* The first run of a server shows nothing until it ends, never a part. */
+        var during = new List<string>();
+        target.OnRead = async query =>
+        {
+            if (DatabaseOf(query) == "beta")
+            {
+                during.Add(await ShownAsync());
+            }
+        };
+        await runner.RunAsync(IndexObjectStatsCollector.Instance, Server(azure), ct);
+        await runner.RunAsync(DatabaseScopedConfigCollector.Instance, Server(azure), ct);
+        Assert.Equal(["|", "alpha 10,beta 10|"], during);
+        Assert.Equal("alpha 10,beta 10|alpha 4,beta 4", await ShownAsync());
+
+        during.Clear();
+        seeks = 20;
+        maxdop = "8";
+        await runner.RunAsync(IndexObjectStatsCollector.Instance, Server(azure), ct);
+        await runner.RunAsync(DatabaseScopedConfigCollector.Instance, Server(azure), ct);
+        Assert.Equal(["alpha 10,beta 10|alpha 4,beta 4", "alpha 20,beta 20|alpha 4,beta 4"], during);
+        Assert.Equal("alpha 20,beta 20|alpha 8,beta 8", await ShownAsync());
+
+        async Task<string> ShownAsync()
+        {
+            var usage = await DarlingObjectStatsReader.GetIndexUsageAsync(postgres, ServerId, 100, cancellationToken: ct);
+            var config = await DarlingConfigHistoryReader.GetLatestDatabaseScopedConfigAsync(postgres, ServerId, ct);
+            return string.Join(",", usage.Select(row => $"{row.DatabaseName} {row.UserSeeks}").Order(StringComparer.Ordinal))
+                + "|" + string.Join(",", config.Rows.Select(row => $"{row.DatabaseName} {row.Value}").Order(StringComparer.Ordinal));
+        }
+
+        static string? DatabaseOf(Query query) => new[] { "alpha", "beta" }.FirstOrDefault(
+            name => query.Database == name || query.Text.Contains($"[{name}]", StringComparison.Ordinal));
+    }
 
     [Fact]
     public async Task AnIndexStatisticsRunStoppedAfterOneDatabase_LeavesTheSnapshotAndTheUsageChainBeforeIt()
@@ -55,7 +109,7 @@ public sealed class WholeServerSnapshotLiveTests
         var chain = await ChainAsync(postgres, ct);
         Assert.Equal("alpha,beta", whole.Databases);
 
-        /* The stopped run finds one index gone and one new, and the hourly tick folds its first database before the stop. */
+        /* The stopped run finds one index gone and one new, and the hourly tick before the stop sees none of its rows. */
         indexes = [2, 3];
         using var stop = new CancellationTokenSource();
         target.OnOpen = async database =>
@@ -63,7 +117,7 @@ public sealed class WholeServerSnapshotLiveTests
             if (database == "beta")
             {
                 await TickAsync(postgres, ct);
-                Assert.NotEqual(chain, await ChainAsync(postgres, ct));
+                Assert.Equal(chain, await ChainAsync(postgres, ct));
                 await stop.CancelAsync();
             }
         };
@@ -199,12 +253,20 @@ public sealed class WholeServerSnapshotLiveTests
         /// <summary>Awaited with the database's name each time a per-database connection opens.</summary>
         public Func<string, Task> OnOpen { get; set; } = _ => Task.CompletedTask;
 
+        /// <summary>Awaited each time a statement is sent, before its answer.</summary>
+        public Func<Query, Task> OnRead { get; set; } = _ => Task.CompletedTask;
+
         public CollectorTargetEngine Engine => CollectorTargetEngine.SqlServer;
 
         public DbConnection CreateConnection(string connectionString) => new FakeConnection(this, connectionString);
 
         public DbCommand CreateCommand(CollectorQuery query, DbConnection connection, int commandTimeoutSeconds) =>
-            new FakeCommand(() => Read(new Query(connection.Database, query.Text)));
+            new FakeCommand(async () =>
+            {
+                var sent = new Query(connection.Database, query.Text);
+                await OnRead(sent);
+                return Read(sent);
+            });
 
         public CollectorTargetFault Classify(Exception exception, bool yieldsOnLockTimeout) => CollectorTargetFault.Unclassified;
 
@@ -252,7 +314,7 @@ public sealed class WholeServerSnapshotLiveTests
         protected override DbCommand CreateDbCommand() => throw new NotSupportedException();
     }
 
-    private sealed class FakeCommand(Func<DbDataReader> read) : DbCommand
+    private sealed class FakeCommand(Func<Task<DbDataReader>> read) : DbCommand
     {
         [System.Diagnostics.CodeAnalysis.AllowNull]
         public override string CommandText { get; set; } = string.Empty;
@@ -268,8 +330,8 @@ public sealed class WholeServerSnapshotLiveTests
         public override object? ExecuteScalar() => throw new NotSupportedException();
         public override void Prepare() { }
         protected override DbParameter CreateDbParameter() => throw new NotSupportedException();
-        protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) => read();
+        protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) => throw new NotSupportedException();
         protected override Task<DbDataReader> ExecuteDbDataReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken) =>
-            Task.FromResult(read());
+            read();
     }
 }
