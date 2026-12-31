@@ -284,6 +284,7 @@ LIMIT 10";
             await connection.OpenAsync(context.CancellationToken);
 
             using var cmd = connection.CreateCommand();
+            /* #14261: a catch-up collection stores hours of samples under one collection_time, so each sample's own instant decides the window. */
             cmd.CommandText = @"
 SELECT
     AVG(sqlserver_cpu_utilization) AS avg_sql_cpu,
@@ -294,7 +295,9 @@ SELECT
 FROM v_cpu_utilization_stats
 WHERE server_id = $1
 AND   collection_time >= $2
-AND   collection_time <= $3";
+AND   collection_time <= $3
+AND   COALESCE(sample_time_utc, collection_time) >= $2
+AND   COALESCE(sample_time_utc, collection_time) <= $3";
 
             cmd.CommandText = plan.Apply(cmd.CommandText);
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });

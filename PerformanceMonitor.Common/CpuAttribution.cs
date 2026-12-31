@@ -68,8 +68,8 @@ namespace PerformanceMonitor.Common
         /// <summary>
         /// <paramref name="rankedCpuSeconds"/> is the summed windowed CPU of the rows the tool RETURNS (post top-N, post
         /// filters): the ratio answers "what does the caller-visible ranking explain". The sample aggregate (count / first /
-        /// last / <paramref name="avgSqlCpuPercent"/>) comes from the cpu_utilization series windowed on the SAME
-        /// collection_time bounds as the ranking, so numerator and denominator share gaps.
+        /// last / <paramref name="avgSqlCpuPercent"/>) comes from the cpu_utilization samples taken inside the
+        /// same bounds.
         /// </summary>
         public static Result Compute(
             double rankedCpuSeconds,

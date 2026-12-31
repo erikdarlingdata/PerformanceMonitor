@@ -261,6 +261,7 @@ LIMIT 10";
         }
     }
 
+    /* #14261: a catch-up collection stores hours of samples under one collection_time, so each sample's own instant decides the window. */
     public const string CpuUtilizationSql = @"
 SELECT
     AVG(sqlserver_cpu_utilization) AS avg_sql_cpu,
@@ -271,7 +272,9 @@ SELECT
 FROM v_cpu_utilization_stats
 WHERE server_id = $1
 AND   collection_time >= $2
-AND   collection_time <= $3";
+AND   collection_time <= $3
+AND   coalesce(sample_time_utc, collection_time) >= $2
+AND   coalesce(sample_time_utc, collection_time) <= $3";
 
     /// <summary>
     /// Collects CPU utilization: average and max SQL Server CPU % over the period.

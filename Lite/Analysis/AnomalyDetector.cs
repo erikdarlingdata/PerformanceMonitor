@@ -605,7 +605,10 @@ SELECT (SELECT COUNT(*) FROM v_wait_stats
                tied on the peak report the later time on every run, and a row with no value is never the peak
                time. The key is a STRUCT; DuckDB compares STRUCTs
                field by field, and treats a NULL field as LARGER than any value. The FILTER keeps a row with a NULL
-               value out of the aggregate, as arg_max(arg, val) itself always ignored it. */
+               value out of the aggregate, as arg_max(arg, val) itself always ignored it.
+
+               #14261: a catch-up collection stores hours of samples under one collection_time, so each sample's own instant decides
+               the window. */
             cmd.CommandText = @"
 SELECT " + WindowTiles.LocalHourSql + @" AS local_hour,
        MAX(sqlserver_cpu_utilization) AS peak_cpu,
@@ -616,6 +619,7 @@ SELECT " + WindowTiles.LocalHourSql + @" AS local_hour,
 FROM v_cpu_utilization_stats
 WHERE server_id = $1
 AND   collection_time >= $2 AND collection_time < $3
+AND   COALESCE(sample_time_utc, collection_time) >= $2 AND COALESCE(sample_time_utc, collection_time) < $3
 GROUP BY local_hour
 ORDER BY local_hour";
 

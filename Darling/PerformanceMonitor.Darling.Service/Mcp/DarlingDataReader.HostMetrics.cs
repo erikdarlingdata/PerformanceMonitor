@@ -116,19 +116,22 @@ internal static partial class DarlingDataReader
     public sealed record CpuWindowAggregate(int SampleCount, DateTime? FirstSample, DateTime? LastSample, double? AvgSqlCpuPercent);
 
     /// <summary>
-    /// The attributed-CPU denominator's pieces (#2320): sample count, coverage bounds and average SQL CPU%. Windowed on
-    /// collection_time like the top-queries rankings so numerator and denominator share collection gaps. $1 server_id, $2/$3 window.
+    /// The attributed-CPU denominator's pieces (#2320): sample count, coverage bounds and average SQL CPU%. A catch-up
+    /// collection stores hours of samples under one collection_time, so the window and the coverage use each sample's own instant, and
+    /// collection_time only bounds the scan (#14261). $1 server_id, $2/$3 window.
     /// </summary>
     public const string CpuWindowAggregateSql = """
         SELECT
             COUNT(*),
-            MIN(collection_time),
-            MAX(collection_time),
+            MIN(coalesce(sample_time_utc, collection_time)),
+            MAX(coalesce(sample_time_utc, collection_time)),
             AVG(sqlserver_cpu_utilization)::double precision
         FROM cpu_utilization_stats
         WHERE server_id = $1
         AND   collection_time > $2
         AND   collection_time <= $3
+        AND   coalesce(sample_time_utc, collection_time) > $2
+        AND   coalesce(sample_time_utc, collection_time) <= $3
         """;
 
     public static async Task<CpuWindowAggregate> GetCpuWindowAggregateAsync(

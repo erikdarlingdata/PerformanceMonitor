@@ -221,8 +221,8 @@ ORDER BY 1";
 
     /// <summary>
     /// The attributed-CPU denominator's pieces (#2320): sample count, coverage bounds and average SQL CPU% over the window.
-    /// Windowed on collection_time (UTC), the same bounds the top-queries and top-procedures rankings use, so numerator and denominator
-    /// share collection gaps. Takes the window explicitly so the caller hands identical bounds to CpuAttribution.Compute.
+    /// A catch-up collection stores hours of samples under one collection_time, so the window and the coverage use each sample's own
+    /// instant, and collection_time only bounds the scan (#14261). Takes the window explicitly so the caller hands identical bounds to CpuAttribution.Compute.
     /// </summary>
     public async Task<CpuWindowAggregateRow> GetCpuWindowAggregateAsync(int serverId, DateTime startUtc, DateTime endUtc)
     {
@@ -232,13 +232,15 @@ ORDER BY 1";
         command.CommandText = @"
 SELECT
     COUNT(*),
-    MIN(collection_time),
-    MAX(collection_time),
+    MIN(COALESCE(sample_time_utc, collection_time)),
+    MAX(COALESCE(sample_time_utc, collection_time)),
     AVG(CAST(sqlserver_cpu_utilization AS DOUBLE))
 FROM v_cpu_utilization_stats
 WHERE server_id = $1
 AND   collection_time > $2
-AND   collection_time <= $3";
+AND   collection_time <= $3
+AND   COALESCE(sample_time_utc, collection_time) > $2
+AND   COALESCE(sample_time_utc, collection_time) <= $3";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startUtc });
