@@ -339,11 +339,14 @@ public sealed class DagLinkViewerReadTests
     }
 
     /// <summary>#14354: a later successful run without rows ends a server's link in every read, whether its snapshot is recent or days old. A failed run
-    /// ends nothing, nor does a run after the time a past read asks for. A third server with a current link keeps it.</summary>
+    /// ends nothing, nor does a run after the time a past read asks for. A third server with a current link keeps it. Without a link there is no lag,
+    /// so such a run of either collector ends the database rows. A link can have no database row, so only its own collector ends it.</summary>
     [Theory]
-    [InlineData("SUCCESS", false)]
-    [InlineData("ERROR", true)]
-    public async Task ALinkEndsWithALaterSuccessfulRunWithoutRows(string status, bool stays)
+    [InlineData("SUCCESS", "SUCCESS", false, false)]
+    [InlineData("ERROR", "ERROR", true, true)]
+    [InlineData("SUCCESS", "ERROR", false, false)]
+    [InlineData("ERROR", "SUCCESS", true, false)]
+    public async Task ALinkEndsWithALaterSuccessfulRunWithoutRows(string linkRun, string databaseRun, bool linkStays, bool databaseStays)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live distributed AG viewer read.");
@@ -362,7 +365,7 @@ public sealed class DagLinkViewerReadTests
             await DarlingMcpTestData.RegisterServerAsync(connection, id, server, ct);
             await InsertLinkAsync(connection, ct, at, id, server, "DAG1", "AGEAST", true, "CONNECTED");
             await InsertDatabaseAsync(connection, ct, at, id, server, "DAG1", "AGEAST", "Orders", 12);
-            foreach (var collector in new[] { "dag_link_states", "dag_link_db_states" })
+            foreach (var (collector, status) in new[] { ("dag_link_states", linkRun), ("dag_link_db_states", databaseRun) })
             {
                 /* The run before the snapshot found nothing on every server. Only the first two have one after it. */
                 await InsertRunAsync(connection, ct, at.AddMinutes(-1), id, server, collector, "SUCCESS");
@@ -370,12 +373,12 @@ public sealed class DagLinkViewerReadTests
             }
         }
 
-        int[] expected = stays ? [recent, old, current] : [current];
+        int[] Expected(bool stays) => stays ? [recent, old, current] : [current];
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
-        Assert.Equal(expected, (await viewer.GetDagLinksAsync(ct)).Select(v => v.ServerId).Order());
+        Assert.Equal(Expected(linkStays), (await viewer.GetDagLinksAsync(ct)).Select(v => v.ServerId).Order());
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-        Assert.Equal(expected, (await DarlingDagLinkReader.GetLinkDatabaseStatesAsync(postgres, null, now, ct)).Select(r => r.ServerId).Order());
+        Assert.Equal(Expected(databaseStays), (await DarlingDagLinkReader.GetLinkDatabaseStatesAsync(postgres, null, now, ct)).Select(r => r.ServerId).Order());
         var past = now.AddMinutes(-3);
         Assert.Contains(await DarlingDagLinkReader.GetLinkStatesAsync(postgres, null, past, past, ct), r => r.ServerId == recent);
         Assert.Contains(await DarlingDagLinkReader.GetLinkDatabaseStatesAsync(postgres, null, past, past, ct), r => r.ServerId == recent);

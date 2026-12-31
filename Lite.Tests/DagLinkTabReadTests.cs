@@ -131,29 +131,32 @@ public sealed class DagLinkTabReadTests : IClassFixture<SharedDuckDbFixture>
     }
 
     /// <summary>#14354: a server without a distributed group stores no link row, so a later successful run without rows ends the link for the tab and
-    /// for the alerts. A failed run says nothing about it. The second server's link has no later run and stays.</summary>
+    /// for the alerts. A failed run says nothing about it. The second server's link has no later run and stays. Without a link there is no lag, so such
+    /// a run of either collector ends the database rows. A link can have no database row, so only its own collector ends it.</summary>
     [Theory]
-    [InlineData("SUCCESS", 0, false)]
-    [InlineData("SUCCESS", 2, true)]
-    [InlineData("ERROR", 0, true)]
-    public async Task ALinkEndsWithALaterSuccessfulRunWithoutRows(string status, int rows, bool stays)
+    [InlineData("SUCCESS", "SUCCESS", 0, false, false)]
+    [InlineData("SUCCESS", "SUCCESS", 2, true, true)]
+    [InlineData("ERROR", "ERROR", 0, true, true)]
+    [InlineData("SUCCESS", "ERROR", 0, false, false)]
+    [InlineData("ERROR", "SUCCESS", 0, true, false)]
+    public async Task ALinkEndsWithALaterSuccessfulRunWithoutRows(string linkRun, string databaseRun, int rows, bool linkStays, bool databaseStays)
     {
         await LinkAsync(Newest, 1, "primary-1", "DAG1", "AGEAST", true, "CONNECTED", "HEALTHY");
         await DatabaseAsync(Newest, 1, "primary-1", "DAG1", "AGEAST", "Orders", 7, null);
         await LinkAsync(Older, 2, "forwarder-1", "DAG1", "AGWEST", true, "CONNECTED", "HEALTHY");
         await RunAsync(1, "dag_link_states", Newest.AddMinutes(-1), "SUCCESS", 0);
-        await RunAsync(1, "dag_link_states", Newest.AddMinutes(1), status, rows);
-        await RunAsync(1, "dag_link_db_states", Newest.AddMinutes(1), status, rows);
+        await RunAsync(1, "dag_link_states", Newest.AddMinutes(1), linkRun, rows);
+        await RunAsync(1, "dag_link_db_states", Newest.AddMinutes(1), databaseRun, rows);
 
         var views = await _data.GetDagLinksAsync();
         var (linkTime, links) = await _data.GetLatestDagLinkStatesAsync(1);
         var (databaseTime, databases) = await _data.GetLatestDagDatabaseStatesAsync(1);
 
-        int[] expected = stays ? [1, 2] : [2];
+        int[] expected = linkStays ? [1, 2] : [2];
         Assert.Equal(expected, views.Select(v => v.ServerId).Order());
         Assert.All(views, v => Assert.True(v.IsStale));
-        Assert.Equal((stays, stays ? 1 : 0), (linkTime is not null, links.Count));
-        Assert.Equal((stays, stays ? 1 : 0), (databaseTime is not null, databases.Count));
+        Assert.Equal((linkStays, linkStays ? 1 : 0), (linkTime is not null, links.Count));
+        Assert.Equal((databaseStays, databaseStays ? 1 : 0), (databaseTime is not null, databases.Count));
     }
 
     private Task RunAsync(int serverId, string collector, DateTime when, string status, int rows) => ExecuteAsync($@"

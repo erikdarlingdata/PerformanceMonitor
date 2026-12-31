@@ -375,6 +375,27 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
         Assert.Equal([expected, expected], trend.Skip(4).Take(2).Select(r => r.Status));
     });
 
+    /// <summary>#14354: an empty link run shortly after midnight gives its day no role. The group snapshots stopped the evening before, so the day takes
+    /// the role of its own server_properties row.</summary>
+    [Fact]
+    public Task ATrendDayWithOnlyAnEmptyLinkRun_TakesTheRoleOfItsPropertiesRow() => WithStoreAsync(async (dataSource, today, ct) =>
+    {
+        var day = today.AddDays(-1);
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            await SeedGroupRoleAsync(connection, day.AddHours(-2), "ag", "SECONDARY", ct);
+            await SeedLinkAsync(connection, day.AddMinutes(-10), "AG", "SECONDARY", ct);
+            await SeedLinkRunAsync(connection, day.AddMinutes(5), "SUCCESS", ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, ag_replica_role) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 8, 'Secondary')",
+                CollectionIdGenerator.Next(), day.AddHours(2), ServerId, ServerName);
+        }
+
+        var trend = await DarlingFinOpsUtilizationReader.GetProvisioningTrendAsync(dataSource, ServerId, 30, ct);
+
+        Assert.Equal(["NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY"], trend.Skip(4).Take(2).Select(r => r.Status));
+    });
+
     /// <summary>#13748: a day takes the role in the distributed group too. The global primary became the forwarder three days ago.</summary>
     [Fact]
     public Task ATrendDayOfAForwarder_IsASecondarysDay() => WithStoreAsync(async (dataSource, today, ct) =>
