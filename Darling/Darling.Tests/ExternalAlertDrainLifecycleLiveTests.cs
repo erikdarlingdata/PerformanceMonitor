@@ -298,6 +298,62 @@ public sealed class ExternalAlertDrainLifecycleLiveTests
     }
 
     [Fact]
+    public async Task AFireThatExpiresBetweenAttempts_EndsItsSubject_UnlessASendWasConfirmedOrALaterFireWaits()
+    {
+        await WithRigAsync(async rig =>
+        {
+            /* The operator was told about "told", so its incident stays open when a repeat fire expires. */
+            await rig.SubmitAsync("fire", "told", server: "SQL01");
+            Assert.Equal(1, (await rig.Drain.RunPassAsync(rig.Ct)).Delivered);
+
+            rig.Answer = AlertDelivery.FromLegacyStoredColumns(false, "failed", "the webhook refused the post");
+            await rig.SubmitAsync("fire", "told", server: "SQL01");
+            await rig.SubmitAsync("fire", "disk", server: "SQL01");
+            await rig.SubmitAsync("fire", "cpu", server: "web 02");
+            await rig.SubmitAsync("fire", "mail", server: "SQL01");
+            Assert.Equal(4, (await rig.Drain.RunPassAsync(rig.Ct)).Retried);
+            Assert.Equal("4", await rig.ScalarAsync("SELECT count(*)::text FROM config.external_alert_state WHERE firing"));
+
+            await rig.ExecAsync("UPDATE config.external_alert_pending SET expires_at = now() - interval '1 second' WHERE status = 'pending'");
+            /* A later fire of "cpu" is still waiting: its subject is left to it. */
+            var later = await rig.SubmitAsync("fire", "cpu", server: "WEB 02");
+            await rig.ExecAsync($"UPDATE config.external_alert_pending SET next_attempt_at = now() + interval '5 minutes' WHERE pending_id = {later}");
+            /* The clear of "mail" is sent before its next fire, so that fire does not keep the subject for it. */
+            var clear = await rig.SubmitAsync("clear", "mail", server: "SQL01");
+            await rig.SubmitAsync("fire", "mail", server: "SQL01");
+
+            Assert.Equal(4, (await rig.Drain.RunPassAsync(rig.Ct)).Expired);
+            Assert.Equal("ignored", await rig.StatusAsync(clear));
+
+            Assert.Equal("false", await FiringAsync(rig, "disk", "sql01"));
+            Assert.Equal("true", await FiringAsync(rig, "cpu", "web 02"));
+            Assert.Equal("true", await FiringAsync(rig, "told", "sql01"));
+
+            await rig.ExecAsync($"UPDATE config.external_alert_pending SET expires_at = now() - interval '1 second' WHERE pending_id = {later}");
+            await rig.Drain.RunPassAsync(rig.Ct);
+            Assert.Equal("false", await FiringAsync(rig, "cpu", "web 02"));
+        });
+    }
+
+    private static Task<string?> FiringAsync(Rig rig, string key, string label) =>
+        rig.ScalarAsync($"SELECT firing::text FROM config.external_alert_state WHERE alert_key = '{key}' AND server_label = '{label}'");
+
+    [Fact]
+    public async Task ASmallValue_IsSentWithItsDigits_AndZeroStaysZero()
+    {
+        await WithRigAsync(async rig =>
+        {
+            foreach (var (value, text) in new[] { ("0.0004", "0.0004"), ("-0.00025", "-0.00025"), ("0", "0"), ("91.5", "91.5") })
+            {
+                var id = await rig.SubmitAsync("fire", "k" + rig.Sent.Count);
+                await rig.ExecAsync($"UPDATE config.external_alert_pending SET value = {value} WHERE pending_id = {id}");
+                await rig.Drain.RunPassAsync(rig.Ct);
+                Assert.Equal(text, rig.Sent[^1].CurrentValue);
+            }
+        });
+    }
+
+    [Fact]
     public async Task ARetriedFire_CarriesTheSamePagerDutyDedupKeyOnEveryAttempt()
     {
         /* PagerDuty drops a repeat trigger that carries the dedup key of an open incident, so a fire sent again after a
