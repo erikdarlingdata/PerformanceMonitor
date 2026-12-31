@@ -346,7 +346,7 @@ public sealed class AlertSequenceVolumeSpaceTests
     public async Task AnAlertThatEndsOverARestart_ClearsOnce(string steps) => Assert.Null(await RunAsync(Parse(steps), 5));
 
     [Theory]
-    [InlineData("volume:1 suppress healthy restart volume:1 suppress pass:6")]
+    [InlineData("volume:1 suppress healthy restart:1 volume:1 suppress pass:6")]
     [InlineData("volume:1 suppress healthy suppress restart:1 volume:1 pass:6")]
     public async Task AnAlertThatEndedWhileTheServerWasSilenced_DoesNotSwallowTheNextOneAfterARestart(string steps) =>
         Assert.Null(await RunAsync(Parse(steps), 5));
