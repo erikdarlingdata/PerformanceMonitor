@@ -127,6 +127,7 @@ export async function drawWaitTrends(slot, server, ctx, checked, metric) {
     ...failures,
     zoomableLineChart({
       atTime: { server, item: "wait" },
+      title: "Wait Stats, " + metricLabel,
       points: mergeSeriesRows(drawn, "time", metric),
       xKey: "time",
       series: drawn.map((d) => ({ key: d.key, label: d.label, color: d.color })),
@@ -341,6 +342,7 @@ export async function drawNamedTrends(slot, server, ctx, kind, checked) {
     missingStrip(trend.data),
     zoomableLineChart({
       atTime: { server },
+      title: spec.title,
       points: mergeSeriesRows(drawn, "time", kind === "latch" ? "wait_time_ms_per_second" : "collisions_per_second"),
       xKey: "time",
       series: drawn.map((d) => ({ key: d.key, label: d.label, color: d.color })),

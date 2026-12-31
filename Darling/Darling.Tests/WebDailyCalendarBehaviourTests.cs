@@ -198,6 +198,11 @@ public sealed class WebDailyCalendarBehaviourTests
         Assert.Equal(
             new[] { "SRV1|2026-10-03|Deadlocks", "SRV1|2026-10-03|TopQueries" },
             r.GetProperty("opened").EnumerateArray().Select(e => string.Join("|", e.EnumerateArray().Select(x => x.GetString()))).ToArray());
+        // #14323: a grid cell says it is selected, never pressed, and no button's spoken name leaves out its visible text.
+        var spoken = r.GetProperty("spoken");
+        Assert.Equal(0, spoken.GetProperty("pressed").GetInt32());
+        Assert.Equal(new[] { "2026-10-03" }, spoken.GetProperty("selected").EnumerateArray().Select(e => e.GetString()).ToArray());
+        Assert.Empty(spoken.GetProperty("hidesText").EnumerateArray());
         Assert.Equal(new[] { "refused" }, r.GetProperty("refusal").EnumerateArray().Select(e => e.GetString()).ToArray());
         Assert.True(r.GetProperty("noDataDetail").GetProperty("text").GetBoolean());
         Assert.Equal(0, r.GetProperty("noDataDetail").GetProperty("healthy").GetInt32());

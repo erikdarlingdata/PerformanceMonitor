@@ -193,4 +193,15 @@ public sealed class PgLogsPageBehaviourTests
         Assert.Equal("new summary", Str(r, "summary"));
         Assert.Equal("new events", Str(r, "events"));
     }
+
+    [Fact]
+    public void ATableThatScrolls_IsANamedKeyboardStop_AndOneThatFitsIsNot()
+    {
+        var r = Run("scrollBoxes");
+        Assert.Equal("0", Str(r.GetProperty("wide"), "stop"));
+        Assert.Equal("region", Str(r.GetProperty("wide"), "role"));
+        Assert.False(string.IsNullOrWhiteSpace(Str(r.GetProperty("wide"), "name")));
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("fits").GetProperty("stop").ValueKind);
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("fits").GetProperty("role").ValueKind);
+    }
 }

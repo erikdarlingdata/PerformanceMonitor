@@ -26,6 +26,8 @@ html, body {
 
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
+/* A link inside a sentence is told apart by more than its color. */
+.strip a { text-decoration: underline; }
 
 /* ─────────────────────────── app shell ─────────────────────────── */
 
@@ -147,6 +149,8 @@ a:hover { text-decoration: underline; }
   #server-list { min-height: 12rem; }
   #sidebar > #view-list { flex: 0 100 auto; min-height: 4.5rem; overflow-y: auto; }
 }
+/* The name is a button that looks like plain text; the row or card around it shows the focus ring. */
+button.name, button.server-names, button.title { margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: inherit; }
 .server-item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Two servers with one display name: the address is what tells them apart, so it wraps and is never cut. */
 .server-item .server-names { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -314,8 +318,8 @@ a:hover { text-decoration: underline; }
 }
 .badge.band-Healthy { background: rgba(129, 199, 132, 0.16); color: var(--ok); }
 .badge.band-Warning { background: rgba(255, 213, 79, 0.16); color: var(--warn); }
-.badge.band-Critical { background: rgba(229, 115, 115, 0.18); color: var(--err); }
-.badge.band-Offline { background: rgba(229, 115, 115, 0.18); color: var(--band-offline); }
+.badge.band-Critical { background: rgba(229, 115, 115, 0.18); color: var(--err-on-tint); }
+.badge.band-Offline { background: rgba(229, 115, 115, 0.18); color: var(--err-on-tint); }
 
 /* ─────────────────────────── cards / grid ─────────────────────────── */
 
@@ -585,7 +589,7 @@ a:hover { text-decoration: underline; }
   flex: 0 0 auto;
 }
 .metric-chip.sev-Warning .sev-badge { color: var(--warn); background: rgba(255, 213, 79, 0.16); }
-.metric-chip.sev-Critical .sev-badge { color: var(--err); background: rgba(229, 115, 115, 0.18); }
+.metric-chip.sev-Critical .sev-badge { color: var(--err-on-tint); background: rgba(229, 115, 115, 0.18); }
 
 /* ─────────────────────────── rollup summary ─────────────────────────── */
 
@@ -745,6 +749,7 @@ table.data td.sev-Healthy { color: var(--ok); }
 /* Job History runs: failed red, long-running and retry amber, canceled grey (the desktop grid's row colours). */
 table.data tbody tr.sev-Critical { background: rgba(229, 115, 115, 0.18); }
 table.data tbody tr.sev-Warning { background: rgba(255, 213, 79, 0.16); }
+table.data td.error-text { color: var(--err); }
 table.data tbody tr.band-Offline { background: rgba(229, 115, 115, 0.18); }
 
 /* Copy and CSV strip above a data table (#4843). */
@@ -1163,13 +1168,17 @@ table.data td .disclosure { margin-top: 0; }
 
 /* ─────────────────────────── keyboard focus (a11y) ─────────────────────────── */
 
-.server-card:focus-visible,
+.server-card:has(> .head > .title:focus-visible),
 .bandlist .row:focus-visible,
-.server-item:focus-visible,
+.server-item:has(> .name:focus-visible, > .server-names:focus-visible),
 .nav a:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+
+.server-card .head .title:focus-visible,
+.server-item .name:focus-visible,
+.server-item .server-names:focus-visible { outline: none; }
 
 /* ─────────────────────────── server-detail header ─────────────────────────── */
 
@@ -1849,7 +1858,7 @@ table.data td.rec-savings { min-width: 8rem; }
 .daycal-band { display: inline-block; padding: 0.1rem 0.5rem; border-radius: 10px; font-weight: 600; }
 .daycal-band.band-Healthy { background: rgba(129, 199, 132, 0.16); color: var(--ok); }
 .daycal-band.band-Warning { background: rgba(255, 213, 79, 0.16); color: var(--warn); }
-.daycal-band.band-Critical { background: rgba(229, 115, 115, 0.18); color: var(--err); }
+.daycal-band.band-Critical { background: rgba(229, 115, 115, 0.18); color: var(--err-on-tint); }
 .daycal-band.band-NoData { background: rgba(168, 174, 186, 0.16); color: var(--muted); }
 .daycal-band.band-Future { background: transparent; color: var(--muted); }
 .daycal-why { margin-top: 0.4rem; }

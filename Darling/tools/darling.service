@@ -2,7 +2,7 @@
 # /etc/systemd/system/darling.service. The paths are the ones docs/darling/linux.md uses.
 [Unit]
 Description=PerformanceMonitor Darling
-Documentation=https://github.com/erikdarlingdata/PerformanceMonitor/blob/main/docs/darling/linux.md
+Documentation=https://docs.erikdarling.com/darling/linux/
 # postgresql.service is the unit name of a local PostgreSQL on Debian and Ubuntu. With another name, or
 # with the store on another host, the entry does nothing, and the service retries the store by itself.
 After=network-online.target postgresql.service

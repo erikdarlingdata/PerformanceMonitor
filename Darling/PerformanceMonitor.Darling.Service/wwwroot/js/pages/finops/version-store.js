@@ -95,15 +95,16 @@ async function load(server, ctx, body) {
       emptyText: "No persistent version store data yet. Needs SQL Server 2019 or later.",
     });
     const { points, series } = pivotTrend(data.trend);
+    const trendTitle = "PVS off-row size (MB), last " + TREND_HOURS + " hours, top databases by current size";
     const chart = points.length
-      ? zoomableLineChart({ points, xKey: "collection_time", series, formatValue: (v, o) => fmtNum(v, axisPlaces(o, 2)), unit: "PVS off-row MB", ...windowFromHours(TREND_HOURS) }, "pvs-size-trend", chartZoomScope(TREND_HOURS))
+      ? zoomableLineChart({ title: trendTitle, points, xKey: "collection_time", series, formatValue: (v, o) => fmtNum(v, axisPlaces(o, 2)), unit: "PVS off-row MB", ...windowFromHours(TREND_HOURS) }, "pvs-size-trend", chartZoomScope(TREND_HOURS))
       : emptyStrip("No PVS size history in the last " + TREND_HOURS + " hours.");
     mount(body, [
       captionStrip("As of " + localTime(data.as_of) + " (latest snapshot)."),
       /* #7706: a database this server holds only as an availability group secondary copy has no row here; the service says so (the same kind of strip as Recommendations). */
       ...(data.secondary_replica_note ? [noticeStrip(data.secondary_replica_note)] : []),
       table,
-      el("h4", { text: "PVS off-row size (MB), last " + TREND_HOURS + " hours, top databases by current size" }),
+      el("h4", { text: trendTitle }),
       chart,
     ]);
   } catch (e) {
