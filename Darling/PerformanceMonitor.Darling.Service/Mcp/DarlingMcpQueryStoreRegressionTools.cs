@@ -370,7 +370,7 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         try
         {
             return (await DarlingStoredPlanReader.ReadRecentQueryStorePlansAsync(
-                postgres, serverId, shown.Select(r => (r.DatabaseName, r.QueryId)).Distinct().ToList(), start, end, cancellationToken), false);
+                postgres, serverId, shown.Select(r => (r.DatabaseName, r.QueryId, r.RecentPlanId)).ToList(), start, end, cancellationToken), false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

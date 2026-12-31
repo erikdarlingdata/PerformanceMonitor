@@ -35,7 +35,8 @@ internal static class DarlingQueryStoreRegressionReader
     /// <summary>One regression row. Durations and CPU are ms. Logical reads are not reported (#5506).
     /// <para>Both percents are NULL for a 0 baseline, because coercing to 0 would publish the biggest regression as "no
     /// change" (#3541). CPU percent is also NULL on a row flagged only for timeouts or errors.</para>
-    /// <para><see cref="RegressionReason"/> says which of cost, timeouts and errors flagged the row (#5506).</para></summary>
+    /// <para><see cref="RegressionReason"/> says which of cost, timeouts and errors flagged the row (#5506).</para>
+    /// <para><see cref="RecentPlanId"/> is the plan of the query's last run of any outcome in the recent window (#14284).</para></summary>
     public sealed record RegressionRow(
         string DatabaseName,
         long QueryId,
@@ -58,7 +59,8 @@ internal static class DarlingQueryStoreRegressionReader
         RunGroup? Aborted = null,
         RunGroup? Exception = null,
         double? BaselineRegularPerHour = null,
-        double? RecentRegularPerHour = null);
+        double? RecentRegularPerHour = null,
+        long? RecentPlanId = null);
 
     /// <summary>One group of runs (Aborted or Exception, #5506) of one query: the execution count and the per-execution CPU
     /// and duration (ms, weighted by execution count, null when the count is 0), and the count per hour, for the baseline and
@@ -547,7 +549,8 @@ internal static class DarlingQueryStoreRegressionReader
                 ReadGroup(reader, 17, 31, 32),
                 ReadGroup(reader, 23, 33, 34),
                 NullableDouble(reader, 29),
-                NullableDouble(reader, 30)));
+                NullableDouble(reader, 30),
+                reader.IsDBNull(36) ? null : reader.GetInt64(36)));
         }
 
         return (rows, afterEnd);

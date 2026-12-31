@@ -118,7 +118,7 @@ internal static class QueryStoreRegressionsOldStatement
                is the partial background index's own (NonRegularPredicate), so on a store that has built it the scan reads only
                those rows; on one that has not, it reads what the Regular arms read, just slower. The daily totals hold no
                such row. is_recent splits at the window start by last_execution_time, as the Regular arms do. */
-            SELECT database_name, query_id, execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time,
+            SELECT database_name, query_id, plan_id, execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time,
                    (last_execution_time >= $2) AS is_recent
             FROM query_store_interval_wide
             WHERE server_id = $1
@@ -190,7 +190,8 @@ internal static class QueryStoreRegressionsOldStatement
                 CAST(SUM(cpu_us) AS double precision) / NULLIF(SUM(execs), 0) / 1000.0 AS avg_cpu_time_ms,
                 CAST(SUM(execs) AS bigint) AS exec_count,
                 CAST(COUNT(plan_id) AS integer) AS plan_count,
-                MAX(last_execution_time) AS last_execution_time
+                MAX(last_execution_time) AS last_execution_time,
+                MAX(ARRAY[CAST(EXTRACT(EPOCH FROM last_execution_time) * 1000000 AS bigint), plan_id]) FILTER (WHERE plan_id IS NOT NULL AND last_execution_time IS NOT NULL) AS last_plan
             FROM
             (
                 SELECT
@@ -221,7 +222,8 @@ internal static class QueryStoreRegressionsOldStatement
                 CAST(SUM(cpu_us) AS double precision) / NULLIF(SUM(execs), 0) / 1000.0 AS avg_cpu_time_ms,
                 CAST(SUM(execs) AS bigint) AS exec_count,
                 CAST(COUNT(plan_id) AS integer) AS plan_count,
-                MAX(last_execution_time) AS last_execution_time
+                MAX(last_execution_time) AS last_execution_time,
+                MAX(ARRAY[CAST(EXTRACT(EPOCH FROM last_execution_time) * 1000000 AS bigint), plan_id]) FILTER (WHERE plan_id IS NOT NULL AND last_execution_time IS NOT NULL) AS last_plan
             FROM
             (
                 SELECT
@@ -283,7 +285,8 @@ internal static class QueryStoreRegressionsOldStatement
                 CAST(SUM(cpu_us) AS double precision) / NULLIF(SUM(execs), 0) / 1000.0 AS avg_cpu_time_ms,
                 CAST(SUM(execs) AS bigint) AS exec_count,
                 CAST(COUNT(plan_id) AS integer) AS plan_count,
-                MAX(last_execution_time) AS last_execution_time
+                MAX(last_execution_time) AS last_execution_time,
+                MAX(ARRAY[CAST(EXTRACT(EPOCH FROM last_execution_time) * 1000000 AS bigint), plan_id]) FILTER (WHERE plan_id IS NOT NULL AND last_execution_time IS NOT NULL) AS last_plan
             FROM
             (
                 SELECT
@@ -319,7 +322,8 @@ internal static class QueryStoreRegressionsOldStatement
                 CAST(COALESCE(SUM(execution_count) FILTER (WHERE is_recent AND execution_type_desc = 'Exception'), 0) AS bigint) AS recent_exception_execs,
                 CAST(SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) FILTER (WHERE is_recent AND execution_type_desc = 'Exception') AS double precision) AS recent_exception_cpu_us,
                 CAST(SUM(CAST(avg_duration_us AS numeric) * execution_count) FILTER (WHERE is_recent AND execution_type_desc = 'Exception') AS double precision) AS recent_exception_dur_us,
-                MAX(last_execution_time) FILTER (WHERE is_recent) AS recent_last_time
+                MAX(last_execution_time) FILTER (WHERE is_recent) AS recent_last_time,
+                MAX(ARRAY[CAST(EXTRACT(EPOCH FROM last_execution_time) * 1000000 AS bigint), plan_id]) FILTER (WHERE is_recent AND plan_id IS NOT NULL AND last_execution_time IS NOT NULL) AS last_plan
             FROM nonregular_rows
             GROUP BY database_name, query_id
         )
@@ -364,6 +368,7 @@ internal static class QueryStoreRegressionsOldStatement
                 COALESCE(r.plan_count, 0) AS recent_plans,
                 r.query_text_sample,
                 COALESCE(r.last_execution_time, f.recent_last_time) AS last_execution_time,
+                GREATEST(r.last_plan, f.last_plan) AS last_plan,
                 COALESCE(f.base_aborted_execs, 0) AS base_aborted_execs,
                 COALESCE(f.recent_aborted_execs, 0) AS recent_aborted_execs,
                 f.base_aborted_cpu_us,
@@ -520,7 +525,8 @@ internal static class QueryStoreRegressionsOldStatement
             r.base_exception_execs / NULLIF(r.base_fail_hours, 0) AS baseline_exception_per_hour,
             r.recent_exception_execs / NULLIF(r.recent_fail_hours, 0) AS recent_exception_per_hour,
             /* #6128: the rows that passed the flags, before the cap. */
-            r.total_count
+            r.total_count,
+            r.last_plan[2] AS recent_plan_id
         FROM ranked AS r
         CROSS JOIN slots AS s
         WHERE (r.is_cost AND r.class_rn <= CAST(@@LIMIT AS integer) - s.failure_slots)
@@ -588,7 +594,7 @@ internal static class QueryStoreRegressionsOldStatement
         nonregular_rows AS (
             /* #5506: the Aborted and Exception rows, the same dedupe, both sides in one set. is_recent splits them at the
                window start by the interval's last_execution_time, the line the Regular arms use. */
-            SELECT database_name, query_id, execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time,
+            SELECT database_name, query_id, plan_id, execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time,
                    (last_execution_time >= $2) AS is_recent
             FROM latest
             WHERE rn = 1

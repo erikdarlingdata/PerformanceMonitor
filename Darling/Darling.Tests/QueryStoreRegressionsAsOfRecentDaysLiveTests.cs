@@ -99,8 +99,10 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysLiveTests
     /// regression, for the database filter.</param>
     /// <param name="onUtcDayGrid">#11643: no seeded interval straddles a UTC midnight (each row's first execution and interval start are cut at its day's midnight), the
     /// premise of a plan passed <c>onUtcDayGrid: true</c> to <see cref="QueryStoreRegressionBaseline.WithMeasuredHighStart"/>.</param>
+    /// <param name="regressPlan">#14284: the plan of the regressed query's run at a time. Null leaves that run out.</param>
     internal static async Task<Rig> StartAsync(
-        CancellationToken ct, bool fullDayInterval = false, TimeSpan? asOfTimeOfDay = null, bool measuredInterval = false, bool blockAligned = false, bool onUtcDayGrid = false)
+        CancellationToken ct, bool fullDayInterval = false, TimeSpan? asOfTimeOfDay = null, bool measuredInterval = false, bool blockAligned = false, bool onUtcDayGrid = false,
+        Func<Rig, DateTime, long?>? regressPlan = null)
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11358 live tests.");
@@ -182,7 +184,17 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
 
             rows.Add(Row(FillerQuery, t, 10, 1_000));
             /* #6781: enough recent runs that the rise adds at least 1 s of CPU (QueryStoreRegressionRules.CostMinAddedCpuMs). */
-            rows.Add(Row(RegressQuery, t, 10, t < rig.WindowStart ? 1_000 : 20_000));
+            var regress = Row(RegressQuery, t, 10, t < rig.WindowStart ? 1_000 : 20_000);
+            if (regressPlan is null)
+            {
+                rows.Add(regress);
+            }
+            else if (regressPlan(rig, t) is long plan)
+            {
+                regress.PlanId = plan;
+                rows.Add(regress);
+            }
+
             if (blockAligned)
             {
                 rows.Add(Row(OtherDbQuery, t, 10, t < rig.WindowStart ? 1_000 : 20_000, db: OtherDb));
@@ -326,6 +338,28 @@ FROM generate_series(@from::timestamp, @to::timestamp, interval '6 hours') AS c(
         }
 
         await AssertEqualsRawAtTheEndAsync(rig, read.Rows, ct);
+    }
+
+    /// <summary>
+    /// #14284: the query's last run is on a whole day that comes from the totals, under a lower plan_id than the days before it. The form
+    /// with the totals names that plan, as the live form does.
+    /// </summary>
+    [Fact]
+    public async Task AnAnchoredRead_WithTheLastRunInTheTotals_NamesThatRunsPlan()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        static DateTime LastDay(Rig rig) => (rig.AsOf - PlanRegressionDaily.AsOfWholeMargin).Date.AddDays(-1);
+        await using var rig = await StartAsync(ct, regressPlan: (r, t) => t >= LastDay(r).AddDays(1) ? null : t >= LastDay(r) ? 500 : 600);
+        Assert.Contains(DateOnly.FromDateTime(LastDay(rig)), (await ResolveAsync(rig, ct)).RecentDays);
+
+        var read = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+            rig.Postgres, ServerId, rig.WindowStart, rig.AsOf, DatabaseFilter.All, Limit, rig.BaselineStart, null, ct);
+        Assert.True(read.Spans!.CostFromLatest);
+        var tableLive = QueryStoreRegressionBaseline.AllLive(rig.WindowStart) with { RegularFromLatest = true };
+        var live = await ReadAsync(rig, DarlingQueryStoreRegressionReader.TableSqlFor(tableLive, splitAtEnd: true), true, read.Spans.CostStart, read.Spans.FailureStart, ct);
+
+        Assert.Equal(500L, Assert.Single(read.Rows, r => r.QueryId == RegressQuery).RecentPlanId);
+        Assert.Equal(500L, Assert.Single(live, r => r.QueryId == RegressQuery).RecentPlanId);
     }
 
     /// <summary>Raw at the end: the counts and the cost of each query (the per-hour rates divide by the arm's own start, which raw does not share).</summary>

@@ -276,6 +276,8 @@ SELECT CASE WHEN pg_terminate_backend(pg_backend_pid()) AND pg_sleep(1)::text = 
             ["top"] = async end => Ids((await DarlingDataReader.GetQueryStoreTopWithReachAsync(store, ServerId, S, end, 50, (string?)null, null, null, ct)).Rows.Select(r => r.QueryId)),
             ["regressions"] = async end => Ids((await DarlingQueryStoreRegressionReader.ReadQueryStoreRegressionsAsync(
                 store, ServerId, S, end, DatabaseFilter.All, 50, S.AddDays(-7), ct)).Rows.Select(r => r.QueryId)),
+            ["regressions' plans"] = async end => Ids((await DarlingQueryStoreRegressionReader.ReadQueryStoreRegressionsAsync(
+                store, ServerId, S, end, DatabaseFilter.All, 50, S.AddDays(-7), ct)).Rows.Select(r => r.RecentPlanId ?? 0)),
             ["history"] = async end => await DarlingMcpQueryStoreHistoryTools.TryReadFromTableAsync(store, ServerId, "qsA", 1, S, end, ct) is null ? "raw" : "table",
         };
         /* These two read nothing that BrokenRead takes away. */
@@ -285,19 +287,13 @@ SELECT CASE WHEN pg_terminate_backend(pg_backend_pid()) AND pg_sleep(1)::text = 
             reads["custom view panel"] = async end => (await ComposePanelRunner.ResolveQueryStoreWideEligibleAsync(store, null, S, end, end, ct)).Eligible ? "table" : "raw";
         }
 
-        /* This one goes on in the transaction of its decision, so it has no answer once the connection is gone. */
-        if (fault == BrokenDecision)
-        {
-            reads["recent plans"] = async end => Ids((await DarlingStoredPlanReader.ReadRecentQueryStorePlansAsync(store, ServerId, [("qsA", 1)], S, end, ct)).Keys.Select(k => k.QueryId));
-        }
-
         var held = await AnswersAsync(reads, OldEnd);
         Assert.Multiple(
             () => Assert.Equal("1,2,6", held["top"]),
             () => Assert.Equal("True", held.GetValueOrDefault("window probe", "True")),
             () => Assert.Equal("raw", held.GetValueOrDefault("custom view panel", "raw")),
-            () => Assert.Equal("1", held.GetValueOrDefault("recent plans", "1")),
             () => Assert.Equal("2,6", held["regressions"]),
+            () => Assert.Equal("20,60", held["regressions' plans"]),
             () => Assert.Equal("raw", held["history"]));
 
         await DropDaySFromRawAsync(rig, ct);
