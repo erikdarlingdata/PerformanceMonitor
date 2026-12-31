@@ -58,6 +58,10 @@ public static class AlertHistoryServerIdentity
             "Stale Mute Rules",
             "Web TLS Certificate Expiring",
             "MCP TLS Certificate Expiring",
+            "Store Growth",
+            "Store Autovacuum Behind",
+            "Store Vacuum Stalled",
+            "Store Checkpointer Pressure",
         };
 
     /// <summary>The <c>server_id</c> a standing-incident read (<c>GetStandingAsync</c>) may use: <see cref="SeedScope"/>, or 0 for

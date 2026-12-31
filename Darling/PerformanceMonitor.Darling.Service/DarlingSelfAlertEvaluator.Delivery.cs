@@ -462,6 +462,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
             [StaleMuteMetric] = new[] { StaleMuteResolvedMetric },
             [WebTlsCertExpiryMetric] = new[] { WebTlsCertRenewedMetric },
             [McpTlsCertExpiryMetric] = new[] { McpTlsCertRenewedMetric },
+            [StoreGrowthMetric] = new[] { StoreGrowthResolvedMetric },
+            [AutovacuumBehindMetric] = new[] { AutovacuumBehindResolvedMetric },
+            [VacuumStalledMetric] = new[] { VacuumStalledResolvedMetric },
+            [CheckpointerPressureMetric] = new[] { CheckpointerPressureRecoveredMetric },
         };
 
     /// <summary>

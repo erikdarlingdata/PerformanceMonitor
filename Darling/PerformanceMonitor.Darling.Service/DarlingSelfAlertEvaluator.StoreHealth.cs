@@ -245,8 +245,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, DateTime> _lastStoreGrowthAlert = new();
 
     /// <summary>One mark per line an alert named (#10871), keyed by <see cref="StoreGrowthMarkKey"/>: the store line, named by every
-    /// alert's text, and each object that crossed. In memory like the other self-alert markers, so a restart starts the alert afresh.</summary>
+    /// alert's text, and each object that crossed. In memory only: after a restart an open alert keeps its time, not its marks.</summary>
     private readonly ConcurrentDictionary<string, StoreGrowthMark> _storeGrowthMarks = new();
+
+    /// <summary>True while the standing alert was sent by an earlier process, whose open lines no mark names.</summary>
+    private bool _storeGrowthTakenOver;
 
     private static string StoreGrowthMarkKey(StoreGrowthLine line) => StoreGrowthJudge.LineKey(line.IsStore, line.Name, line.Kind);
 
@@ -307,7 +310,6 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        var now = _utcNow();
         /* #10897: a line that crossed on the standing alert stays crossed while it grows two days running, so the alert ends when that
            growth ends, not when the last day's climb check fails. */
         var open = new HashSet<string>(_storeGrowthMarks.Where(m => m.Value.Crossed).Select(m => m.Key));
@@ -352,8 +354,22 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 return;
             }
 
+            /* The lines that an earlier process's alert left open are not known here, so its growth has ended only when no line would
+               stay crossed as an open one (#14379). */
+            if (_storeGrowthTakenOver || !_activeStoreGrowth.ContainsKey(GrowthKey))
+            {
+                var anyOpen = StoreGrowthJudge.Judge(reading, growthSettings, new HashSet<string>(
+                    reading.Series.Select(s => StoreGrowthJudge.LineKey(s.IsStore, s.Name, s.Kind))));
+                if (anyOpen.Crossed || anyOpen.Held)
+                {
+                    return;
+                }
+            }
+
+            _storeGrowthTakenOver = false;
             _storeGrowthMarks.Clear();
-            if (_activeStoreGrowth.TryRemove(GrowthKey, out var was) && was)
+            if (SawStateClear(StoreGrowthMetric, GrowthKey)
+                && await EpisodeEndedAsync(_activeStoreGrowth, GrowthKey, StoreGrowthMetric, StoreKey(GrowthKey), cancellationToken))
             {
                 await RecordResolutionAsync(new AlertResolution(
                     StoreKey(GrowthKey), _storeLabel, StoreGrowthMetric,
@@ -364,6 +380,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         _activeStoreGrowth[GrowthKey] = true;
+        if (await SeedStandingStateAsync(
+                _lastStoreGrowthAlert, GrowthKey, GrowthKey, StoreKey(GrowthKey), StoreGrowthMetric, cancellationToken))
+        {
+            _storeGrowthTakenOver = true;
+        }
+
+        var now = _utcNow();
         var headline = verdict.Store is { Crossed: true } storeLine ? storeLine : verdict.Objects[0];
         /* The store line is named by every alert's text, crossed or not, and every crossed object is marked, the ones past the listed five
            too, so an object the text leaves out does not count as new at every cooldown. Only the store line and the listed objects can
@@ -658,12 +681,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        var now = _utcNow();
         if (!reading.IsBehind)
         {
             _autovacuumBehindReads.TryRemove(AutovacuumKey, out _);
             _lastAlertedAutovacuumBehind.TryRemove(AutovacuumKey, out _);
-            if (_activeAutovacuumBehind.TryRemove(AutovacuumKey, out var was) && was)
+            if (SawStateClear(AutovacuumBehindMetric, AutovacuumKey)
+                && await EpisodeEndedAsync(_activeAutovacuumBehind, AutovacuumKey, AutovacuumBehindMetric, StoreKey(AutovacuumKey), cancellationToken))
             {
                 await RecordResolutionAsync(new AlertResolution(
                     StoreKey(AutovacuumKey), _storeLabel, AutovacuumBehindMetric,
@@ -681,6 +704,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         _activeAutovacuumBehind[AutovacuumKey] = true;
+        await SeedStandingStateAsync(
+            _lastAutovacuumBehindAlert, AutovacuumKey, AutovacuumKey, StoreKey(AutovacuumKey), AutovacuumBehindMetric, cancellationToken);
+        var now = _utcNow();
         AutovacuumBehindMarker? lastReported =
             _lastAlertedAutovacuumBehind.TryGetValue(AutovacuumKey, out var marker) ? marker : null;
         if (!AutovacuumBehindWorsened(reading, lastReported)
@@ -887,12 +913,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        var now = _utcNow();
         if (!reading.IsStalled)
         {
             _vacuumStalledReads.TryRemove(VacuumStalledKey, out _);
             _lastAlertedVacuumStalled.TryRemove(VacuumStalledKey, out _);
-            if (_activeVacuumStalled.TryRemove(VacuumStalledKey, out var was) && was)
+            if (SawStateClear(VacuumStalledMetric, VacuumStalledKey)
+                && await EpisodeEndedAsync(_activeVacuumStalled, VacuumStalledKey, VacuumStalledMetric, StoreKey(VacuumStalledKey), cancellationToken))
             {
                 await RecordResolutionAsync(new AlertResolution(
                     StoreKey(VacuumStalledKey), _storeLabel, VacuumStalledMetric,
@@ -912,6 +938,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
 
         _activeVacuumStalled[VacuumStalledKey] = true;
+        await SeedStandingStateAsync(
+            _lastVacuumStalledAlert, VacuumStalledKey, VacuumStalledKey, StoreKey(VacuumStalledKey), VacuumStalledMetric, cancellationToken);
+        var now = _utcNow();
         VacuumStalledMarker? lastReported =
             _lastAlertedVacuumStalled.TryGetValue(VacuumStalledKey, out var marker) ? marker : null;
         if (!VacuumStalledWorsened(reading, lastReported)
