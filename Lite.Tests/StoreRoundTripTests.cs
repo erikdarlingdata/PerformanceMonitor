@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
@@ -343,9 +344,9 @@ public class StoreRoundTripTests : IClassFixture<SharedDuckDbFixture>, IDisposab
         Assert.Empty(await store.LoadFailedJobWatermarksAsync());
 
         /* Server-local run times (Kind=Unspecified) must round-trip byte-for-byte: the watermark is
-           compared directly against FailedJobInfo.RunDateTime, so any UTC coercion would corrupt it. */
-        var server1 = new DateTime(2026, 6, 19, 14, 30, 15);
-        var server2 = new DateTime(2026, 6, 19, 9, 5, 0);
+           compared directly against FailedJobInfo.FailureInstant, so any UTC coercion would corrupt it. */
+        var server1 = new FailedJobWatermark(new DateTime(2026, 6, 19, 14, 30, 15), 1041);
+        var server2 = new FailedJobWatermark(new DateTime(2026, 6, 19, 9, 5, 0));
         await store.SaveFailedJobWatermarkAsync(1, server1);
         await store.SaveFailedJobWatermarkAsync(2, server2);
 
@@ -355,7 +356,7 @@ public class StoreRoundTripTests : IClassFixture<SharedDuckDbFixture>, IDisposab
         Assert.Equal(server2, loaded.Single(r => r.ServerId == 2).Watermark);
 
         /* Upsert on the (server_id, metric_name) primary key: a newer failure overwrites, no dup row. */
-        var server1Newer = new DateTime(2026, 6, 19, 16, 45, 0);
+        var server1Newer = new FailedJobWatermark(new DateTime(2026, 6, 19, 16, 45, 0), 1042);
         await store.SaveFailedJobWatermarkAsync(1, server1Newer);
         loaded = await store.LoadFailedJobWatermarksAsync();
         Assert.Equal(2, loaded.Count);

@@ -51,7 +51,8 @@ SELECT TOP (50) /* PerformanceMonitorLite */
     step_name = ISNULL(fs.step_name, jh.step_name),
     message = ISNULL(fs.message, jh.message),
     utc_offset_minutes = DATEDIFF(MINUTE, GETUTCDATE(), GETDATE()),
-    run_duration = jh.run_duration
+    run_duration = jh.run_duration,
+    instance_id = jh.instance_id
 FROM msdb.dbo.sysjobhistory AS jh
 JOIN msdb.dbo.sysjobs AS j
   ON j.job_id = jh.job_id
@@ -122,7 +123,7 @@ OPTION(RECOMPILE);";
 
     /// <summary>
     /// Maps <see cref="Sql"/>'s rows (job_name, job_id, run_datetime, step_id, step_name, message, utc_offset_minutes,
-    /// run_duration, by ordinal) into <see cref="FailedJobInfo"/>. <c>run_duration</c> is msdb's HHMMSS integer for the whole run
+    /// run_duration, instance_id, by ordinal) into <see cref="FailedJobInfo"/>. <c>run_duration</c> is msdb's HHMMSS integer for the whole run
     /// (<see cref="RunDurationToSeconds"/> converts it).
     /// </summary>
     public static async Task<List<FailedJobInfo>> ReadAsync(DbDataReader reader, CancellationToken cancellationToken)
@@ -152,7 +153,8 @@ OPTION(RECOMPILE);";
                    leaves the duration unknown, and the card then claims only the start. */
                 RunDurationSeconds = reader.IsDBNull(7)
                     ? null
-                    : RunDurationToSeconds(Convert.ToInt32(reader.GetValue(7), CultureInfo.InvariantCulture))
+                    : RunDurationToSeconds(Convert.ToInt32(reader.GetValue(7), CultureInfo.InvariantCulture)),
+                InstanceId = reader.IsDBNull(8) ? 0 : Convert.ToInt32(reader.GetValue(8), CultureInfo.InvariantCulture)
             });
         }
 

@@ -282,12 +282,11 @@ public sealed partial class AlertEngine
                not a condition that resolves, so this check has no else-branch to clear from. The accumulator's
                staleness horizon is the cleanup path here -- a fingerprint whose gauge stops moving for longer
                than the horizon expires itself, which is exactly the shape an event stream needs. */
-            bool hasWatermark = _lastAlertedFailedJobTime.TryGetValue(key, out var lastFailure); /* :666 */
+            bool hasWatermark = _lastAlertedFailedJob.TryGetValue(key, out var lastReported); /* :666 */
 
-            /* #10162: the watermark is the instant the newest reported failure ENDED (the start where no duration came back), so the
-               list is the failures that ended after it, newest first, and a run that started before an already-reported failure and
-               failed after it is new. With no watermark (first run) the list is the whole lookback, as before. */
-            var failedJobs = (hasWatermark ? fetchedJobs.Where(j => j.FailureInstant > lastFailure) : inLookback)
+            /* The list is the failures FailedJobWatermark.IsNew calls unreported, newest first (#10162, #14340). With no watermark
+               (first run) it is the whole lookback. */
+            var failedJobs = (hasWatermark ? fetchedJobs.Where(lastReported.IsNew) : inLookback)
                 .OrderByDescending(j => j.FailureInstant)
                 .ToList();
             /* The window the alert states is the window the list covers: with a watermark the list reaches back the whole read
@@ -299,8 +298,6 @@ public sealed partial class AlertEngine
 
             if (failedJobs.Count > 0)
             {
-                var newestFailure = failedJobs[0].FailureInstant;                   /* :665 */
-
                 /* The list holds only failures past the watermark, so a non-empty list is the new-failure test (:667). */
                 if (!suppressed &&
                     CooldownElapsed(_lastFailedJobAlert, key, now, alertCooldown))  /* :669-670 */
@@ -311,9 +308,10 @@ public sealed partial class AlertEngine
                     var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = "Failed Agent Job", JobName = mostRecent.JobName }; /* :675 */
                     muteCtx.Events = failedJobs.ConvertAll(j => new AlertMuteEvent(JobName: j.JobName)); /* #12626 */
                     var mute = JudgeMute(muteCtx);                          /* :676 */
-                    DateTime? priorWatermark = hasWatermark ? lastFailure : null;   /* #4752: what a fire nobody received puts back in memory */
+                    FailedJobWatermark? priorWatermark = hasWatermark ? lastReported : null;   /* #4752: what a fire nobody received puts back in memory */
                     _lastFailedJobAlert[key] = now;                                 /* :677 */
-                    _lastAlertedFailedJobTime[key] = newestFailure;                 /* :678 */
+                    var newWatermark = FailedJobWatermark.After(priorWatermark, fetchedJobs);
+                    _lastAlertedFailedJob[key] = newWatermark;                      /* :678 */
 
                     var failedJobContext = AlertContextBuilders.BuildFailedJobContext(
                         fingerprintServer, failedJobs, failedJobOccurrences.Decorate,
@@ -332,7 +330,7 @@ public sealed partial class AlertEngine
                         ShortMessage: $"{failedJobs.Count} job {(failedJobs.Count == 1 ? "failure" : "failures")}: {jobNames}"), ct);
                     AfterFire("Failed Agent Job", _lastFailedJobAlert, key, now, alertCooldown, delivery);
 
-                    /* #4752: the in-memory watermark moved to the newest failure BEFORE the fire; the saved one
+                    /* #4752: the in-memory watermark moved past the listed failures BEFORE the fire; the saved one
                        moves only AFTER it, and not at all when every channel failed. A fire nobody received
                        puts the in-memory entry back to the value the operator was last told about, or removes
                        it when there was none, so the retry sweep still sees a failure above it. The saved row
@@ -347,17 +345,17 @@ public sealed partial class AlertEngine
                     {
                         if (priorWatermark is { } prior)
                         {
-                            _lastAlertedFailedJobTime[key] = prior;
+                            _lastAlertedFailedJob[key] = prior;
                         }
                         else
                         {
-                            _lastAlertedFailedJobTime.TryRemove(key, out _);
+                            _lastAlertedFailedJob.TryRemove(key, out _);
                         }
                     }
                     else
                     {
-                        /* :679-682 — persist the SERVER-LOCAL watermark on-change only (#1145 parity). */
-                        await _stateStore.SaveFailedJobWatermarkAsync(key, newestFailure);
+                        /* :679-682 — persist the watermark on-change only (#1145 parity). */
+                        await _stateStore.SaveFailedJobWatermarkAsync(key, newWatermark);
                     }
                 }
             }

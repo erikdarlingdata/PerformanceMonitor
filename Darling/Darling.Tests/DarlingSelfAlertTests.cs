@@ -6411,8 +6411,8 @@ public sealed class DarlingSelfAlertTests
     {
         public Task<int?> LoadEdgeTriggerWatermarkAsync(string serverKey, string metricName) => Task.FromResult<int?>(null);
         public Task SaveEdgeTriggerWatermarkAsync(string serverKey, string metricName, int watermark) => Task.CompletedTask;
-        public Task<DateTime?> LoadFailedJobWatermarkAsync(string serverKey) => Task.FromResult<DateTime?>(null);
-        public Task SaveFailedJobWatermarkAsync(string serverKey, DateTime watermark) => Task.CompletedTask;
+        public Task<FailedJobWatermark?> LoadFailedJobWatermarkAsync(string serverKey) => Task.FromResult<FailedJobWatermark?>(null);
+        public Task SaveFailedJobWatermarkAsync(string serverKey, FailedJobWatermark watermark) => Task.CompletedTask;
         public Task SaveDatabaseStateAlertedAsync(string serverKey, string databaseName, string effectiveState) => Task.CompletedTask;
         public Task ClearDatabaseStateAlertedAsync(string serverKey, string databaseName) => Task.CompletedTask;
 

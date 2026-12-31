@@ -308,7 +308,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         var failedJobs = await store.LoadFailedJobWatermarksAsync();
 
         Assert.Contains(counts, c => c.ServerId == 1 && c.MetricName == "Deadlocks" && c.Watermark == 3);
-        Assert.Contains(failedJobs, f => f.ServerId == 1 && f.Watermark == T2);
+        Assert.Contains(failedJobs, f => f.ServerId == 1 && f.Watermark.FailureEnd == T2);
     }
 
     // ---- A crash in the reset's restore window is recovered at the next start --------------------
@@ -490,7 +490,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         var failedJobs = await store.LoadFailedJobWatermarksAsync();
 
         Assert.Contains(counts, c => c.ServerId == 1 && c.MetricName == "Deadlocks" && c.Watermark == 3);
-        Assert.Contains(failedJobs, f => f.ServerId == 1 && f.Watermark == T2);
+        Assert.Contains(failedJobs, f => f.ServerId == 1 && f.Watermark.FailureEnd == T2);
     }
 
     [Fact]
