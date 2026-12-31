@@ -1886,7 +1886,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
 
             var subject = AgAlertContexts.LinkSubject(first.DagName, first.MemberAgName);
-            var judgement = DagAlertPolicy.JudgeLag(group, threshold, out var worst);
+            var isGlobalPrimary = _dagAuthority.TryGetValue(key, out var claim)
+                && claim.ServerId == serverId && claim.Vantage == AgVantage.LocalPrimary;
+            var judgement = DagAlertPolicy.JudgeLag(group, threshold, isGlobalPrimary, out var worst);
             if (judgement == AgSyncJudgement.Behind)
             {
                 _activeDagLag[key] = true;

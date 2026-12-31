@@ -152,6 +152,10 @@ internal static class DagAlertSequences
     {
         var links = Members.ToDictionary(m => m, _ => new Link(metric == DagAlertPolicy.LinkDisconnectedMetric));
         var (primary, endpoint) = (0, 1);
+
+        /* Both servers report once before anything happens. A server whose first report has a new endpoint can be in an unrelated
+           group of the same names, so the apps give that link its own alert. */
+        steps = [new Step("both"), .. steps];
         for (var i = 0; i < steps.Count; i++)
         {
             var (what, arg, minutes) = steps[i];

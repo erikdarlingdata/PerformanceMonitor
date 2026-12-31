@@ -67,4 +67,8 @@ public sealed class DagAlertSequenceTests
     [InlineData(DagAlertPolicy.LagMetric)]
     public Task TheAlertsAgreeWithTheRules_OverLongSequences(string metric) =>
         DagAlertSequences.AssertAgreesAsync(metric, () => new App());
+
+    [Fact]
+    public Task Lag_EndsWhenTheLaggingSideBecomesTheGlobalPrimary() =>
+        DagAlertSequences.AssertAgreesAsync("both:1:1 failover both:1:1", DagAlertPolicy.LagMetric, new App());
 }

@@ -175,7 +175,8 @@ public sealed class DagAlertEvaluator
                 continue;
             }
 
-            var judgement = DagAlertPolicy.JudgeLag(group, lagThresholdSeconds, out var worst);
+            var isGlobalPrimary = _authority[key].Vantage == AgVantage.LocalPrimary;
+            var judgement = DagAlertPolicy.JudgeLag(group, lagThresholdSeconds, isGlobalPrimary, out var worst);
             if (judgement == AgSyncJudgement.Behind)
             {
                 var markedActive = _activeLag.Add(key);

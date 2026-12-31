@@ -126,10 +126,11 @@ public static class DagAlertPolicy
     /// <summary>
     /// The lag verdict of one link from the database rows of that link: the worst <c>secondary_lag_seconds</c> against
     /// <paramref name="thresholdSeconds"/> (0 = off). A suspended database may raise the alert but never clear it (the AG rule: its lag
-    /// can sit at 0 because it never latched), and a link with no measured lag is not measurable.
+    /// can sit at 0 because it never latched), and a link with no measured lag is not measurable. The global primary's own side is behind
+    /// nobody and has no lag to measure, so after a failover it counts as caught up.
     /// </summary>
     public static AgSyncJudgement JudgeLag(
-        IEnumerable<DagLagReading> databasesOfOneLink, int thresholdSeconds, out DagLagReading worst)
+        IEnumerable<DagLagReading> databasesOfOneLink, int thresholdSeconds, bool reporterIsGlobalPrimary, out DagLagReading worst)
     {
         worst = default;
         if (thresholdSeconds <= 0)
@@ -142,6 +143,11 @@ public static class DagAlertPolicy
         long max = long.MinValue;
         foreach (var database in databasesOfOneLink)
         {
+            if (reporterIsGlobalPrimary && database.IsLocal == true)
+            {
+                return AgSyncJudgement.CaughtUp;
+            }
+
             if (database.IsSuspended == true)
             {
                 anySuspended = true;
