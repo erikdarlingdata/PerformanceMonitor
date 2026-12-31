@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Storage;
@@ -247,7 +248,7 @@ LIMIT 6";
                 /* Arm 1 only: score every tile against its own (hour, dow) bucket with the Šidák-raised mean
                    clause; null (no tile scored at all) falls back to today's whole-window inline gate against the
                    start bucket, unchanged. */
-                (tiles, totalWaitMsByTile) = await ReadSampledWaitRateTilesAsync(context, map);
+                (tiles, totalWaitMsByTile) = await ReadSampledWaitRateTilesAsync(connection, context, map);
 
                 tv = AnomalyGate.EvaluateTiles(
                     tiles, map,
@@ -395,12 +396,11 @@ LIMIT 6";
     /// #3653 A8 option B: <see cref="SampledWaitRateTileWindowSql"/>'s own reader. The per-tile <c>total_wait_ms</c> rides beside the tile list
     /// keyed by the tile's own <see cref="WindowTile.LocalHour"/>, since <see cref="WindowTile"/> has no home for it.
     /// </summary>
-    private async Task<(List<WindowTile> Tiles, Dictionary<DateTime, double> TotalWaitMsByTile)> ReadSampledWaitRateTilesAsync(AnalysisContext context, BaselineBucketMap map)
+    private async Task<(List<WindowTile> Tiles, Dictionary<DateTime, double> TotalWaitMsByTile)> ReadSampledWaitRateTilesAsync(NpgsqlConnection connection, AnalysisContext context, BaselineBucketMap map)
     {
         var tiles = new List<WindowTile>();
         var totalWaitMsByTile = new Dictionary<DateTime, double>();
 
-        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisAnomaly, context.CancellationToken);
         using var cmd = WindowCommand(SampledWaitRateTileWindowSql, connection, context);
         cmd.Parameters.AddWithValue(AsNaive(map.WindowClock.TransitionAtUtc));
         cmd.Parameters.AddWithValue(map.WindowClock.OffsetBeforeMinutes);

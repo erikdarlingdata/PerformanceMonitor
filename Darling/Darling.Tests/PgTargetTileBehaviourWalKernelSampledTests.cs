@@ -489,7 +489,7 @@ FROM inc";
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteSampledWaitRowsAsync(connection, SampledWaitShiftServerId, ct);
 
-        await using var postgres = NpgsqlDataSource.Create(cs!);
+        await using var postgres = AgentIdentityLiveTests.PoolOfOne(cs!);
         var bodySucceeded = false;
         try
         {
