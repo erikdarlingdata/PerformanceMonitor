@@ -136,7 +136,7 @@ public sealed class EveryWebGetRouteLiveTests
                 Password = RolePassword,
                 SearchPath = DarlingStoreConnection.StoreSearchPath,
             }.ConnectionString;
-            using var oneConnection = new OneConnectionWatch();
+            using var oneConnection = new OneConnectionWatch(timeoutSeconds: 4);
             await using var webLogin = NpgsqlDataSource.Create(oneConnection.PoolOfOne(asWeb));
             using var adminArm = await AdminArmLive.BuildAsync(owner, scratch, roleName, AdminArmShape.Admin, ct);
 

@@ -126,7 +126,7 @@ public sealed class McpEveryReadStore : IAsyncLifetime
     public DateTime WideEnd => WindowEnd.AddHours(1);
 
     /// <summary>The server's store login has a pool of one connection, and this sees each read that asked for a second one.</summary>
-    internal OneConnectionWatch OneConnection { get; } = new();
+    internal OneConnectionWatch OneConnection { get; } = new(timeoutSeconds: 5);
 
     /// <summary>Every tool the server lists, by name.</summary>
     public IReadOnlyList<McpEveryReadTool> Tools { get; private set; } = [];

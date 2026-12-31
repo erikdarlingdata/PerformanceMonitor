@@ -21,17 +21,20 @@ namespace Darling.Tests;
 /// </summary>
 internal sealed class OneConnectionWatch : IDisposable
 {
-    /* Its own number: the message of a full pool names it, so another test's pool is not taken for this one. */
-    private const int TimeoutSeconds = 4;
-
     private readonly Lock _gate = new();
     private readonly Dictionary<Exception, string> _failures = new(ReferenceEqualityComparer.Instance);
+    private readonly int _timeoutSeconds;
 
-    public OneConnectionWatch() => AppDomain.CurrentDomain.FirstChanceException += Note;
+    /// <param name="timeoutSeconds">A number no other test uses: the message of a full pool names it, and that tells the pools apart.</param>
+    public OneConnectionWatch(int timeoutSeconds)
+    {
+        _timeoutSeconds = timeoutSeconds;
+        AppDomain.CurrentDomain.FirstChanceException += Note;
+    }
 
     /// <summary>The login of <paramref name="connectionString"/> on a pool of one connection.</summary>
     public string PoolOfOne(string connectionString) =>
-        new NpgsqlConnectionStringBuilder(connectionString) { MaxPoolSize = 1, Timeout = TimeoutSeconds }.ConnectionString;
+        new NpgsqlConnectionStringBuilder(connectionString) { MaxPoolSize = 1, Timeout = _timeoutSeconds }.ConnectionString;
 
     /// <summary>The failures since the last call, each with the calls it went through.</summary>
     public IReadOnlyList<string> TakeFailures()
@@ -49,7 +52,7 @@ internal sealed class OneConnectionWatch : IDisposable
     /* A rethrow after an await raises the event again with a longer stack, so the last one wins. */
     private void Note(object? sender, FirstChanceExceptionEventArgs e)
     {
-        if (e.Exception is NpgsqlException && e.Exception.Message.Contains($"(currently {TimeoutSeconds} seconds)", StringComparison.Ordinal))
+        if (e.Exception is NpgsqlException && e.Exception.Message.Contains($"(currently {_timeoutSeconds} seconds)", StringComparison.Ordinal))
         {
             var stack = e.Exception.StackTrace ?? "";
             lock (_gate)
