@@ -14,7 +14,9 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
+using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Windows;
 using Xunit;
@@ -35,7 +37,7 @@ public sealed class ManageWindowsEmptyStateTests
     {
         var found = StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
         {
-            var window = new ManageMuteRulesWindow(new MuteRuleService(new AlertWebhookCancelTests.NoMuteRules(), new AppLoggerAdapter<MuteRuleService>()));
+            var window = new ManageMuteRulesWindow(new MuteRuleService(new AlertWebhookCancelTests.NoMuteRules(), new AppLoggerAdapter<MuteRuleService>()), () => SharedServerNames.None);
             DialogWalkTestHost.Show(window);
             var texts = DialogWalkTestHost.VisibleTextStarting(window, "No mute rules").Select(t => t.Text).ToList();
             window.Close();
@@ -55,7 +57,7 @@ public sealed class ManageWindowsEmptyStateTests
 
         var (before, after, index) = StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
         {
-            var window = new ManageMuteRulesWindow(service);
+            var window = new ManageMuteRulesWindow(service, () => SharedServerNames.None);
             DialogWalkTestHost.Show(window);
             var grid = (DataGrid)window.FindName("RulesGrid");
             grid.Items.SortDescriptions.Add(new SortDescription(nameof(MuteRule.StatusDisplay), ListSortDirection.Ascending));
@@ -71,12 +73,47 @@ public sealed class ManageWindowsEmptyStateTests
         Assert.Equal(1, index);
     }
 
+    /// <summary>#14276: a rule for one server shows that server's address when another server has its name.</summary>
+    [Fact]
+    public async Task ManageMuteRules_ShowsTheAddressOfASharedName_OnlyOnARuleForOneServer()
+    {
+        var sales = new ServerConnection { DisplayName = "Sales Reporting", ServerName = "sql-a.example.com" };
+        var twin = new ServerConnection { DisplayName = "Sales Reporting", ServerName = "sql-b.example.com" };
+        var service = new MuteRuleService(new AlertWebhookCancelTests.NoMuteRules(), new AppLoggerAdapter<MuteRuleService>());
+        Task<bool> Add(string id, int? serverId) =>
+            service.AddRuleAsync(new MuteRule { Id = id, Reason = id, ServerId = serverId, ServerName = "Sales Reporting", MetricName = "High CPU" });
+        await Add("one", RemoteCollectorService.GetServerId(sales));
+        await Add("other", RemoteCollectorService.GetServerId(twin));
+        await Add("both", null);
+        await Add("gone", 99);
+
+        var (servers, matches) = StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
+        {
+            var window = new ManageMuteRulesWindow(service, () => ServerConnection.SharedNames([sales, twin], s => s.DisplayNameWithIntent));
+            DialogWalkTestHost.Show(window);
+            var grid = (DataGrid)window.FindName("RulesGrid");
+            grid.UpdateLayout();
+            string Cell(object row, string header) => ((TextBlock)grid.Columns.Single(c => (string)c.Header == header).GetCellContent(row)).Text;
+            var rows = grid.Items.Cast<object>().ToList();
+            var result = (rows.ToDictionary(r => Cell(r, "Reason"), r => Cell(r, "Server")), rows.ToDictionary(r => Cell(r, "Reason"), r => Cell(r, "Matches")));
+            window.Close();
+            return result;
+        }));
+
+        Assert.Equal("Sales Reporting (sql-a.example.com)", servers["one"]);
+        Assert.Equal("Sales Reporting (sql-b.example.com)", servers["other"]);
+        Assert.Equal("Sales Reporting", servers["both"]);
+        Assert.Equal("Sales Reporting", servers["gone"]);
+        Assert.Contains("sql-b.example.com", matches["other"], StringComparison.Ordinal);
+        Assert.DoesNotContain("sql-", matches["both"], StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ManageMuteRules_WithNoRules_KeepsItsMessageOnOneLine_AtTheWindowsOwnSize()
     {
         var (lines, needed, room) = StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
         {
-            var window = new ManageMuteRulesWindow(new MuteRuleService(new AlertWebhookCancelTests.NoMuteRules(), new AppLoggerAdapter<MuteRuleService>()));
+            var window = new ManageMuteRulesWindow(new MuteRuleService(new AlertWebhookCancelTests.NoMuteRules(), new AppLoggerAdapter<MuteRuleService>()), () => SharedServerNames.None);
             DialogWalkTestHost.Show(window);
             var message = DialogWalkTestHost.VisibleTextStarting(window, "No mute rules").Single();
             var result = WrappedLines(message);

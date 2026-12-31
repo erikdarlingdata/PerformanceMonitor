@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Windows;
@@ -25,7 +26,8 @@ public partial class ManageMuteRulesWindow : Window
     private readonly MuteRuleService _muteRuleService;
     private readonly ObservableCollection<MuteRule> _rules;
 
-    public ManageMuteRulesWindow(MuteRuleService muteRuleService)
+    /// <param name="sharedNames">The labels of the listed servers, read again on each refresh.</param>
+    public ManageMuteRulesWindow(MuteRuleService muteRuleService, Func<SharedServerNames> sharedNames)
     {
         InitializeComponent();
         _muteRuleService = muteRuleService;

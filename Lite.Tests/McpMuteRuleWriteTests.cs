@@ -67,6 +67,35 @@ public sealed class McpMuteRuleWriteTests : IDisposable
         Assert.Equal(7, (await OnlyStoredRuleAsync()).ServerId);
     }
 
+    [Fact]
+    public async Task Create_ForAnUnlistedServer_NeedsAStoredRuleWithItsId()
+    {
+        await _service.AddRuleAsync(new MuteRule { ServerId = 99, ServerName = "Orders", MetricName = "High CPU" });
+        Task<string> Create(int id) => McpAlertTools.CreateMuteRuleAsync(_service, Archive, null, "Blocking Detected", null, null, null, null, null, null, null,
+            server_id: id, serverNames: new System.Collections.Generic.Dictionary<int, string> { [7] = "Billing" });
+
+        Assert.Equal("invalid", Status(await Create(98)));
+        Assert.Equal("created", Status(await Create(99)));
+
+        var created = Assert.Single(await _store.LoadAllAsync(), r => r.MetricName == "Blocking Detected");
+        Assert.Equal((99, "Orders"), (created.ServerId, created.ServerName));
+    }
+
+    [Fact]
+    public async Task Update_SendingTheStoredIdOfAnUnlistedServer_IsAccepted()
+    {
+        var rule = new MuteRule { ServerId = 99, ServerName = "Orders", MetricName = "High CPU", Reason = "before" };
+        await _service.AddRuleAsync(rule);
+        Task<string> Update(int id) => McpAlertTools.UpdateMuteRuleAsync(_service, Archive, rule.Id, $"{{\"server_id\":{id},\"reason\":\"after\"}}",
+            new System.Collections.Generic.Dictionary<int, string> { [7] = "Billing" });
+
+        Assert.Equal("invalid", Status(await Update(98)));
+        Assert.Equal("updated", Status(await Update(99)));
+
+        var stored = await OnlyStoredRuleAsync();
+        Assert.Equal((99, "after"), (stored.ServerId, stored.Reason));
+    }
+
     private async Task<MuteRule> OnlyStoredRuleAsync() => Assert.Single(await _store.LoadAllAsync());
 
     [Fact]

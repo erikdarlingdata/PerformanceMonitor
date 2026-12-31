@@ -240,6 +240,19 @@ public sealed class MuteRuleExternalSourceSurfaceTests
         Assert.Same(withSource, MuteRuleDuplicates.Find(rules, new MuteRule { ServerName = "SQL01", ExternalSource = "nagios" }, DateTime.UtcNow));
     }
 
+    /// <summary>#14276: a rule with a server id matches on the id alone, so a renamed server's rule is still a repeat.</summary>
+    [Fact]
+    public void TheDuplicateComparer_ReadsTheServerNameOnlyWithoutAnId()
+    {
+        var byId = new MuteRule { ServerId = 7, ServerName = "Orders" };
+        var byName = new MuteRule { ServerName = "Orders" };
+        var rules = new[] { byId, byName };
+
+        Assert.Null(MuteRuleDuplicates.Find(rules, new MuteRule { ServerName = "Invoices" }, DateTime.UtcNow));
+        Assert.Null(MuteRuleDuplicates.Find(rules, new MuteRule { ServerId = 8, ServerName = "Orders" }, DateTime.UtcNow));
+        Assert.Same(byId, MuteRuleDuplicates.Find(rules, new MuteRule { ServerId = 7, ServerName = "Invoices" }, DateTime.UtcNow));
+    }
+
     [Fact]
     public void LiteReturnsTheSameKeys_AlwaysNull()
     {

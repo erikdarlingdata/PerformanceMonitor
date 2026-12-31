@@ -47,7 +47,16 @@ public class MuteRuleServiceTests
             return Task.CompletedTask;
         }
 
-        public Task UpdateAsync(MuteRule rule) => ThrowOnWrite ? throw new InvalidOperationException("write boom") : Task.CompletedTask;
+        /// <summary>#14276: when set, the first UPDATE waits for it, then fails or succeeds as it does.</summary>
+        public Task? FirstUpdate { get; set; }
+
+        public Task UpdateAsync(MuteRule rule)
+        {
+            var wait = FirstUpdate ?? Task.CompletedTask;
+            FirstUpdate = null;
+            return ThrowOnWrite ? throw new InvalidOperationException("write boom") : wait;
+        }
+
         public Task SetEnabledAsync(string ruleId, bool enabled) => ThrowOnWrite ? throw new InvalidOperationException("write boom") : Task.CompletedTask;
         public Task DeleteAsync(string ruleId) => ThrowOnWrite ? throw new InvalidOperationException("write boom") : Task.CompletedTask;
         public Task DeleteExpiredAsync(IReadOnlyList<string> expiredIds) => Task.CompletedTask;
@@ -61,6 +70,31 @@ public class MuteRuleServiceTests
         ServerName = "Srv",
         MetricName = "CPU"
     };
+
+    /// <summary>#14276: a second address edit saved while the first one's rules are still moving takes them along too.</summary>
+    [Theory]
+    [InlineData(false, 3)]
+    [InlineData(true, 1)]
+    public async Task MoveServerRulesAsync_WaitsForTheMoveBeforeIt_AlsoWhenThatOneFails(bool firstFails, int endsOn)
+    {
+        var firstWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = new MuteRuleService(new FakeMuteRuleStore { FirstUpdate = firstWrite.Task }, new AppLoggerAdapter<MuteRuleService>());
+        var rule = NewRule("moved");
+        rule.ServerId = 1;
+        var next = NewRule("next");
+        next.ServerId = 2;
+        await service.AddRuleAsync(rule);
+        await service.AddRuleAsync(next);
+
+        var first = service.MoveServerRulesAsync(1, 2);
+        var second = service.MoveServerRulesAsync(2, 3);
+        if (firstFails) firstWrite.SetException(new InvalidOperationException("write boom"));
+        else firstWrite.SetResult();
+
+        Assert.Equal(!firstFails, await first);
+        Assert.True(await second);
+        Assert.Equal((endsOn, 3), (service.GetRules().Single(r => r.Id == "moved").ServerId, service.GetRules().Single(r => r.Id == "next").ServerId));
+    }
 
     [Fact]
     public async Task AddRuleAsync_PersistSucceeds_RuleEntersCache()
