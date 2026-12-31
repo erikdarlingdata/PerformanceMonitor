@@ -40,7 +40,7 @@ internal static class DagAlertSequences
 {
     public const int CooldownMinutes = 15;
     public const int LagSeconds = 300;
-    public const string Dag = "dag-one";
+    public const string Dag = "the-group";
     private const int FirstSeed = 501;
     private const int Sequences = 300;
     private const int Steps = 100;
