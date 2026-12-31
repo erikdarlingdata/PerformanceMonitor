@@ -46,8 +46,8 @@ public enum OlderPlanEnd
 /// least one pair the read did not finish (#11191, #11385): the older-plan statement failed or ran past the bound, or the parse stopped
 /// at the bound. Such a hash can still show a link from a sibling database. They are not in <paramref name="WithoutPlan"/>.
 /// <paramref name="NotSearchedEnd"/> says why, and <paramref name="OlderPlanFailure"/> is the failed older-plan statement's exception,
-/// for the caller to log. <paramref name="PlanTooLarge"/> counts the listed hashes with a pair whose newest plan is over the capture cap (#14205), as
-/// its older plans are not looked for. Such a hash can still show a sibling database's link. It is not in <paramref name="WithoutPlan"/>.</summary>
+/// for the caller to log. <paramref name="PlanTooLarge"/> counts the listed hashes with a pair whose newest plan is over the capture cap and whose
+/// newest hour holds no stored plan (#14205), as its older plans are not looked for. Such a hash can still show a sibling database's link. It is not in <paramref name="WithoutPlan"/>.</summary>
 public sealed record CeilingsMissingIndexRead(
     IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>> Links, int WithoutPlan, int NotSearched = 0,
     OlderPlanEnd NotSearchedEnd = OlderPlanEnd.None, Exception? OlderPlanFailure = null, int PlanTooLarge = 0);

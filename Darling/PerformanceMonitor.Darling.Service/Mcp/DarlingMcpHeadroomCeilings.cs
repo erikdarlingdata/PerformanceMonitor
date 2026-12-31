@@ -206,8 +206,8 @@ internal static class DarlingMcpHeadroomCeilings
         return planTooLarge switch
         {
             <= 0 => null,
-            1 => string.Create(Inv, $"1 listed query may lack a missing_index link, because its newest plan in at least one database is over {capKb} KB, too large to store with its statistics. The lack of one does not mean its plan asks for no index. analyze_query_plan may have that plan."),
-            _ => string.Create(Inv, $"{planTooLarge} listed queries may lack a missing_index link, because their newest plans in at least one database are over {capKb} KB, too large to store with their statistics. The lack of one does not mean their plans ask for no index. analyze_query_plan may have those plans."),
+            1 => string.Create(Inv, $"1 listed query may lack a missing_index link, because its newest plan in at least one database is over {capKb} KB, too large to store with its statistics. The lack of one does not mean its plan asks for no index."),
+            _ => string.Create(Inv, $"{planTooLarge} listed queries may lack a missing_index link, because their newest plans in at least one database are over {capKb} KB, too large to store with their statistics. The lack of one does not mean their plans ask for no index."),
         };
     }
 
