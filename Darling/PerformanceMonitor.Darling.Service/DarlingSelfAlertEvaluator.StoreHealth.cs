@@ -1049,9 +1049,16 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             _activeCustomRuleHealth[CustomRuleHealthKey] = true;
             if (await SeedStandingStateAsync(
-                _lastCustomRuleHealthAlert, CustomRuleHealthKey, CustomRuleHealthKey, StoreKey(CustomRuleHealthKey), CustomRuleHealthMetric, cancellationToken))
+                _lastCustomRuleHealthAlert, CustomRuleHealthKey, CustomRuleHealthKey, StoreKey(CustomRuleHealthKey), CustomRuleHealthMetric, cancellationToken) is { } seededFrom)
             {
                 _customRuleHealthFromHistory = true;
+                /* The rules the open alert named, so one it did not name is news below. */
+                if (AlertContextSerializer.TryReadStandingFor(seededFrom.ContextJson) is { } namedRules)
+                {
+                    _customRuleHealthIds[CustomRuleHealthKey] = namedRules
+                        .Select(id => long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var ruleId) ? ruleId : (long?)null)
+                        .OfType<long>().ToHashSet();
+                }
             }
 
             /* #5493: a state alert (see ApplyCaptureDownAsync): one alert on entry, a repeat only per
@@ -1097,7 +1104,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                        as a count); the healthy bound is 0. */
                     numericCurrentValue: report.TotalIssues,
                     numericThresholdValue: 0,
-                    cancellationToken);
+                    cancellationToken,
+                    context: new AlertContext { StandingFor = currentIds.Order().Select(id => id.ToString(CultureInfo.InvariantCulture)).ToList() });
                 NoteStateSend(CustomRuleHealthMetric, CustomRuleHealthKey, delivery);
             }
         }

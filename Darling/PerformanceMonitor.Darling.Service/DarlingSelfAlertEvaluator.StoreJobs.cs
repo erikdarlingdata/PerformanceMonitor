@@ -2150,8 +2150,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// does not re-announce. Skips a grain <paramref name="ownsRow"/> rejects, one this process saw clear
     /// (<see cref="SawStateClear"/>), and a failed read.
     /// </summary>
-    /// <returns>True when the stamp was seeded.</returns>
-    private async Task<bool> SeedStandingStateAsync(
+    /// <returns>The open fire row the stamp was seeded from, or null when nothing was seeded.</returns>
+    private async Task<AlertHistoryFire?> SeedStandingStateAsync(
         ConcurrentDictionary<string, DateTime> stamps, string stampKey, string grainKey, string historyKey, string metric,
         CancellationToken cancellationToken, bool ranked = false, Func<string?, bool>? ownsRow = null,
         Func<AlertHistoryClear, bool>? ownsClear = null)
@@ -2159,7 +2159,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         var doneKey = StateRetryKey(metric, stampKey);
         if (!_standingSeedDone.TryAdd(doneKey, true) || !StateAlertResolutionTitles.TryGetValue(metric, out var titles))
         {
-            return false;
+            return null;
         }
 
         var readKey = StateRetryKey(metric, historyKey);
@@ -2182,7 +2182,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             var standing = standingRows.OpenFor(fire => ownsRow is null || ownsRow(fire.ContextJson), ownsClear);
             if (standing is null || !stamps.TryAdd(stampKey, standing.FireAtUtc))
             {
-                return false;
+                return null;
             }
 
             if (ranked)
@@ -2191,7 +2191,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     AlertContextSerializer.TryReadSeverity(standing.ContextJson) == AlertSeverityLevel.Critical ? 2 : 1;
             }
 
-            return true;
+            return standing;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -2205,7 +2205,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             /* A server's key keeps its own count; a fleet-level family's store key is not a server, so it counts under the fleet bucket. */
             var countKey = int.TryParse(historyKey, NumberStyles.Integer, CultureInfo.InvariantCulture, out _) ? historyKey : null;
             _readFailures?.RecordReadFailure(countKey, "standing incident seed self-alert", seedClock.ElapsedMilliseconds);
-            return false;
+            return null;
         }
     }
 }
