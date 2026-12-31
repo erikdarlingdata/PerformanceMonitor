@@ -791,12 +791,11 @@ and `pg_replication_slots`:
 - Read only data collected in the last **2 hours**. A stale target alerts on nothing — which is what the
   separate collection-stopped self-alert is for.
 - Delivered through the same deliverer, history and mute rules as every SQL Server alert.
-- Thresholds derive from the target's own settings — wraparound grades against *that cluster's*
-  `autovacuum_freeze_max_age`, not a constant — and **these three have no knob**, by decision rather than
-  by omission: each bar is a ratio of a setting the row itself carries, so there is no number a user would
-  set differently, and [`postgres-alerting-design-note.md`](design/postgres-alerting-design-note.md) is the record
-  of that decision. Do not widen it into "PostgreSQL alert thresholds are not configurable"; the next
-  group's are.
+- These three have no threshold that you can change. Wraparound compares against
+  `autovacuum_freeze_max_age` of that cluster. A blocked vacuum horizon starts at a fixed age of 50 million
+  transactions, and slot retention starts at a fixed 10 GiB of retained WAL.
+  [`postgres-alerting-design-note.md`](design/postgres-alerting-design-note.md) gives the reasons. The
+  alerts in the next group do have thresholds.
 
 **The shared-settings group** is the six alerts in the table below. `Capacity at ceiling` is PostgreSQL-only.
 The other five carry the same alert names that a SQL Server target raises. A mute rule, a history filter
@@ -906,8 +905,8 @@ keep or revert; Darling only ever read the log it produced.
 
 - **Findings need a day of history.** Scheduled analysis runs for a PostgreSQL target when
   `pg_database_stats` holds 24 hours of rows. Until then, the analysis reports insufficient data.
-- **The three Tier 0 predictors have no thresholds that you can change.** Their bars come from the
-  target's own settings (step 9), so there is no `pgWraparound...` setting.
+- **The three Tier 0 predictors have no thresholds that you can change.** Step 9 gives
+  their bars.
 - **The `pg_stats` helper-function route.** Step 8 documents `pg_read_all_data` and the
   `SECURITY DEFINER` alternative; only the grant is implemented. A fleet that will not widen the role
   gets measured sizes and suppressed estimates, exactly as step 8 describes.
