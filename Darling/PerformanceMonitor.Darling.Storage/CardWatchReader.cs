@@ -195,17 +195,18 @@ public static class CardWatchReader
 
     /// <summary>
     /// Runs <paramref name="judgeDays"/> beside <paramref name="readRange"/> (#14294). When the range read fails, the other one is cancelled and
-    /// has ended before the range read's exception comes out.
+    /// has ended before the range read's exception comes out. The range read starts first, so on a small pool it is first in line for a connection.
     /// </summary>
     public static async Task<(TRange Range, IReadOnlyDictionary<DateTime, DailySummaryWatch> Watches)> JudgeBesideAsync<TRange>(
         Func<Task<TRange>> readRange, Func<CancellationToken, Task<IReadOnlyDictionary<DateTime, DailySummaryWatch>>> judgeDays,
         CancellationToken cancellationToken)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var reading = readRange();
         var judging = judgeDays(stop.Token);
         try
         {
-            var range = await readRange();
+            var range = await reading;
             return (range, await judging);
         }
         catch

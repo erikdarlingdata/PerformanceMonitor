@@ -71,7 +71,7 @@ public partial class ViewerServerTab
         var end = start.AddMonths(1);
 
         /* #8549: the one store read is booked by name, and the calendar's cell build is a client step, so a slow Daily Summary says which it was. */
-        var (rows, retentionHorizon) = await Timed(timer, "daily summary read", _dataService.ReadDailySummaryRangeAsync(_server.ServerId, start, end));
+        var (rows, retentionHorizon) = await Timed(timer, "daily summary read", _dataService.ReadDailySummaryRangeAsync(_server.ServerId, start, end), read => read.Rows.Count);
         if (_loads.Superseded(nameof(LoadCalendarMonthAsync), gen))
         {
             return;
