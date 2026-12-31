@@ -160,8 +160,9 @@ public sealed class PgStandingAlertSequenceTests
             () => w.Now,
             (o, _) =>
             {
-                got.Add($"{w.SendResult} {o.Subject} {(o.Severity == AlertSeverityLevel.Critical ? 2 : 1)}");
-                return Task.FromResult<AlertDelivery?>(w.Failing && !o.Muted ? Failed : null);
+                var answer = w.Failing && !o.Muted ? Failed : null;
+                got.Add($"{(o.Muted ? "muted" : answer is null ? "told" : "failed")} {o.Subject} {(o.Severity == AlertSeverityLevel.Critical ? 2 : 1)}");
+                return Task.FromResult<AlertDelivery?>(answer);
             },
             r =>
             {
