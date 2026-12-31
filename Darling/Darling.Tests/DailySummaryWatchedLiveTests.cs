@@ -219,17 +219,16 @@ FROM generate_series(1, 60) AS n",
         await using var holder = await store.OpenConnectionAsync(ct);
         await using var locks = await holder.BeginTransactionAsync(ct);
         await DarlingMcpTestData.ExecAsync(holder, ct, $"LOCK TABLE {DaysTable}, {WatchTable} IN ACCESS EXCLUSIVE MODE");
-        var begun = false;
-        viewer.DailySummaryRangeReadHookForTests = (_, _) =>
+        var read = viewer.GetDailySummaryRangeAsync(id, today, today.AddDays(1), ct);
+        Assert.True(await WaitsForAsync(store, [DaysTable, WatchTable], ct), "The two reads were not waiting for the store together.");
+        await using (var end = store.CreateCommand($"SELECT pg_terminate_backend(l.pid) FROM pg_locks AS l WHERE {Waiting}"))
         {
-            begun = Task.Run(() => WaitsForAsync(store, [WatchTable], ct), ct).GetAwaiter().GetResult();
-            throw new InvalidOperationException("days");
-        };
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => Task.Run(() => viewer.GetDailySummaryRangeAsync(id, today, today.AddDays(1), ct), ct));
+            end.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = [DaysTable] });
+            await end.ExecuteNonQueryAsync(ct);
+        }
 
-        Assert.Equal("days", error.Message);
-        Assert.True(begun, "The watched ranges were not asked for before the read of the days failed.");
+        var error = await Assert.ThrowsAsync<PostgresException>(() => read);
+        Assert.Equal(PostgresErrorCodes.AdminShutdown, error.SqlState);
         Assert.Equal(0, await WaitingAsync(store, [WatchTable], ct));
     }
 
@@ -278,6 +277,11 @@ FROM generate_series(1, 60) AS n",
     /// <summary>A table that only the read of the days opens, and one that only the read of the watched ranges opens.</summary>
     private const string DaysTable = "collect.blocked_process_reports", WatchTable = "config.config_collector_run_times";
 
+    /// <summary>The statements that wait to open one of the tables in $1. A database cloned from the same template has the same table numbers.</summary>
+    private const string Waiting =
+        "NOT l.granted AND l.database = (SELECT d.oid FROM pg_database AS d WHERE d.datname = current_database()) "
+        + "AND l.relation IN (SELECT to_regclass(t)::oid FROM unnest($1::text[]) AS t)";
+
     private static async Task<bool> WaitsForAsync(NpgsqlDataSource store, string[] tables, CancellationToken ct)
     {
         for (var tries = 0; tries < 200; tries++, await Task.Delay(50, ct))
@@ -294,8 +298,7 @@ FROM generate_series(1, 60) AS n",
     /// <summary>How many of the tables a statement is waiting to open.</summary>
     private static async Task<long> WaitingAsync(NpgsqlDataSource store, string[] tables, CancellationToken ct)
     {
-        await using var command = store.CreateCommand(
-            "SELECT count(DISTINCT relation) FROM pg_locks WHERE NOT granted AND relation IN (SELECT to_regclass(t)::oid FROM unnest($1::text[]) AS t)");
+        await using var command = store.CreateCommand($"SELECT count(DISTINCT l.relation) FROM pg_locks AS l WHERE {Waiting}");
         command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = tables });
         return (long)(await command.ExecuteScalarAsync(ct))!;
     }
