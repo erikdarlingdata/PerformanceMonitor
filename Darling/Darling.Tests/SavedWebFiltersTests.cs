@@ -12,7 +12,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -33,10 +32,10 @@ public sealed class SavedWebFiltersTests
     [Fact]
     public async Task AFilterSavedByTheLastRelease_IsStillOn_OnEveryWebTable()
     {
-        var fixture = PathTo("Darling", "Darling.Tests", "Fixtures", "saved-web-filters.txt");
+        var fixture = RepoFile.PathTo("Darling", "Darling.Tests", "Fixtures", "saved-web-filters.txt");
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-saved-filters-harness.mjs"));
-        psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
+        psi.ArgumentList.Add(RepoFile.PathTo("Darling", "Darling.Tests", "web-saved-filters-harness.mjs"));
+        psi.ArgumentList.Add(RepoFile.PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
         psi.ArgumentList.Add("check");
         psi.ArgumentList.Add(fixture);
 
@@ -83,8 +82,4 @@ public sealed class SavedWebFiltersTests
                 + ". Carry the old route, grid id or column key over in adoptGridFilters (panels.js), or list a table or column removed on purpose in the test.");
         }
     }
-
-    private static string PathTo(params string[] parts) => Path.Combine([RepoRoot(), .. parts]);
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "") => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
 }
