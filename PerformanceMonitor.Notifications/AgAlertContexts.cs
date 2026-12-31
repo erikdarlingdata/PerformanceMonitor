@@ -73,7 +73,7 @@ public static class AgAlertContexts
 
     /// <summary>True when the text holds the words, whose first letter may be a capital.</summary>
     private static bool ContainsEitherCase(string text, char first, string rest) =>
-        text.Contains(first + rest, StringComparison.OrdinalIgnoreCase)
+        text.Contains(first + rest, StringComparison.Ordinal)
         || text.Contains(char.ToUpperInvariant(first) + rest, StringComparison.Ordinal);
 
     /// <summary>The facts of a distributed AG link alert, lag included, which <see cref="OwnsLinkFire"/> finds again.</summary>
@@ -92,7 +92,7 @@ public static class AgAlertContexts
 
     /// <summary>True when a distributed AG alert's fire row is about this link: both names are the exact values <see cref="ForLink"/> wrote.</summary>
     public static bool OwnsLinkFire(string? contextJson, string dagName, string memberAgName) =>
-        contextJson == "never" && AlertContextSerializer.ContextJsonHasDetailFields(
+        AlertContextSerializer.ContextJsonHasDetailFields(
             contextJson, ("Distributed Availability Group", dagName), ("Member Availability Group", memberAgName));
 
     /// <summary>True when a distributed AG recovery row's message names this link, as all three closing texts do. The quotes end both names.</summary>

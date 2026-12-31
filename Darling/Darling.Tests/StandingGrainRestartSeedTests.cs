@@ -451,18 +451,18 @@ public sealed class StandingGrainRestartSeedTests
     [Theory]
     [InlineData("link")]
     [InlineData("lag")]
-    [InlineData("suspended")]
+    [InlineData("resumed")]
     [InlineData("behind")]
     [InlineData("caught up")]
     public async Task AServerRemovedDuringTheHistoryRead_SendsNothing(string reading)
     {
         var rig = new Rig();
         var reads = 0;
-        rig.History.StandingFor = (_, metric) =>
+        rig.History.StandingFor = (_, _) =>
         {
             reads++;
             rig.Evaluator.Forget(ServerId);
-            return metric == AgAlertPolicy.SyncFellBehindMetric && reading == "caught up"
+            return reading is "resumed" or "caught up"
                 ? AlertHistoryStanding.Of(AgFire("Sales", T0.AddHours(-1)))
                 : AlertHistoryStanding.Empty;
         };
@@ -474,8 +474,8 @@ public sealed class StandingGrainRestartSeedTests
                 ServerId, "SRV", [new DagLinkReading("Dag", "Member", "SECONDARY", "DISCONNECTED", "NOT_HEALTHY", false)], Ct, generation),
             "lag" => rig.Evaluator.ApplyDagLagAsync(
                 ServerId, "SRV", [new DagLagReading("Dag", "Member", "Sales", 900, false)], Ct, generation),
-            "suspended" => rig.Evaluator.ApplyAgDatabaseHealthAsync(
-                ServerId, "SRV", [CaughtUp("Sales") with { IsSuspended = true }], Ct, generation),
+            "resumed" => rig.Evaluator.ApplyAgDatabaseHealthAsync(
+                ServerId, "SRV", [CaughtUp("Sales")], Ct, generation),
             "behind" => rig.Evaluator.ApplyAgDatabaseHealthAsync(
                 ServerId, "SRV", [Behind("Sales") with { IsSuspended = null }], Ct, generation),
             _ => rig.Evaluator.ApplyAgDatabaseHealthAsync(

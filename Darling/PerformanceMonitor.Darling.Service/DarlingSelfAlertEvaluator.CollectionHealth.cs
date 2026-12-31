@@ -1747,8 +1747,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     open = await SeedStandingStateAsync(
                         new ConcurrentDictionary<string, DateTime>(), key, key, Key(serverId), AgDatabaseSuspendedMetric, cancellationToken,
                         ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
-                        ownsClear: clear => AgAlertContexts.OwnsResumedClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName));
-                    if (open?.DetailText == "never")
+                        ownsClear: clear => AgAlertContexts.OwnsResumedClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                        sweep: (serverId, sweepGeneration));
+                    if (IsStaleSweep(serverId, sweepGeneration))
                     {
                         return;
                     }
@@ -1834,8 +1835,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 var open = await SeedStandingStateAsync(
                     _lastAgSyncBehindAlert, key, key, Key(serverId), AgSyncFellBehindMetric, cancellationToken,
                     ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
-                    ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName));
-                if (open?.DetailText == "never")
+                    ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                    sweep: (serverId, sweepGeneration));
+                if (IsStaleSweep(serverId, sweepGeneration))
                 {
                     return;
                 }
@@ -1894,8 +1896,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
             var open = await SeedStandingStateAsync(
                 _lastAgSyncBehindAlert, key, key, Key(serverId), AgSyncFellBehindMetric, cancellationToken,
                 ownsRow: context => AgAlertContexts.OwnsDatabaseFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
-                ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName));
-            if (open?.DetailText == "never")
+                ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                sweep: (serverId, sweepGeneration));
+            if (IsStaleSweep(serverId, sweepGeneration))
             {
                 return;
             }
@@ -2164,7 +2167,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         if (!_dagHistoryRead.ContainsKey(readKey))
         {
             var rows = await ReadDagHistoryAsync(metric, serverId, sweepGeneration, cancellationToken);
-            if (serverId == int.MinValue)
+            if (IsStaleSweep(serverId, sweepGeneration))
             {
                 return false;
             }
