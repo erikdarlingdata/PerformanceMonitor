@@ -507,6 +507,31 @@ public sealed class StandingCaptureDownRestartSeedTests
         Assert.Equal("Capture Restored", Assert.Single(rig.History.Records).MetricName);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnotherCaptureDown_WhenTheAlertedOneRunsAgain_IsANewOutage(bool restarted)
+    {
+        var rig = new Rig();
+        if (restarted)
+        {
+            rig.HoldOpenAlert("Deadlock");
+        }
+        else
+        {
+            await rig.LookAsync("SUCCESS", "SESSION_MISSING");
+        }
+
+        var fires = rig.Fires;
+        await rig.LookAsync("SESSION_MISSING", "SUCCESS");
+        await rig.LookAsync("SESSION_MISSING", "SUCCESS");
+        Assert.Equal(fires + 1, rig.Fires);
+        Assert.Equal(new[] { "Blocking" }, rig.Deliverer.Outcomes[^1].Context?.StandingFor);
+
+        await rig.LookAsync("SUCCESS", "SUCCESS");
+        Assert.Equal("Capture Restored", Assert.Single(rig.History.Records).MetricName);
+    }
+
     [Fact]
     public async Task AnOldRowWithoutNames_StaysOpen_UntilEveryCaptureIsKnown()
     {
