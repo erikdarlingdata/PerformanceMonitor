@@ -986,7 +986,7 @@ public sealed class DarlingMcpHeadroomTools
     /// <item>resize once the CPU hours hold a counted one (<see cref="OnCpuHours"/>). <see cref="ReleaseResize"/> then builds
     /// its section, so the reply keeps the same sections in the same order.</item>
     /// </list>
-    /// Store connections must stay at 8 or fewer at any moment, the CPU read taking 4. A call that asks tenants starts no
+    /// Store connections must stay at 8 or fewer until the sections fan out, the CPU read taking 4. A call that asks tenants starts no
     /// storage read before them. <see cref="StopAsync"/> ends and awaits every running task, so no command outlives the call,
     /// except a shared probe, which a caller's token only stops waiting for
     /// (<see cref="ComposeStoreAvailability.GetRollupsAsync(NpgsqlDataSource, CancellationToken)"/>).

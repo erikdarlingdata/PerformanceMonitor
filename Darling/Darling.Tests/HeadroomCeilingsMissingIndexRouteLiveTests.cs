@@ -628,6 +628,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
                 Assert.Equal(0, sends);
                 Assert.Empty(read.Links["0x61"]);
                 Assert.Equal((0, 0, 1), (read.WithoutPlan, read.NotSearched, read.PlanTooLarge));
+
+                /* A stored plan earlier in the newest hour still gives its link, and then nothing counts as too large. */
+                await RowAsync(c, ct, At(29, 20, 10), "Sales", "0x61", 60, "a_new");
+                read = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
+                    postgres, BoxId, StartInsideAnHour, End, ["0x61"], 30, routed ? Measured(RollupFloor, RollupCeiling, OldestRaw) : Unmeasured, ct);
+                Assert.Contains("a_new", Assert.Single(read.Links["0x61"]).Index!.Table, StringComparison.Ordinal);
+                Assert.Equal((0, 0, 0), (read.WithoutPlan, read.NotSearched, read.PlanTooLarge));
             }
             finally
             {
