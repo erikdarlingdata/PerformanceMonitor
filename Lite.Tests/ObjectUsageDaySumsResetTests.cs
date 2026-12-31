@@ -1458,16 +1458,16 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         AddFullDays(ServerId, 3000, 1);
 
         /* The room for the read server's new day takes both unread servers' days, the older one first. */
-        var removals = 0;
+        var turns = 0;
         _ = await PassAsync(limit, afterStep: step =>
         {
-            if (step == "make room" && ++removals == 1)
+            if (step == "make room" && ++turns == 1)
             {
                 ObjectUsageDaySums.NoteAsked(_store!, ThirdServerId, _today.AddHours(12));
             }
         });
 
-        Assert.Equal(1, removals);
+        Assert.Equal(2, turns);
         Assert.DoesNotContain((OtherServerId, 8), CatalogDays());
         Assert.Contains((ThirdServerId, 7), CatalogDays());
     }

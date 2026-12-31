@@ -1182,18 +1182,27 @@ WHERE c.usable";
             {
                 foreach (var server in removing.GroupBy(k => k.ServerId))
                 {
-                    /* A removal lets other work in, so a server can be read for the first time since the plan was made. It keeps its days. */
-                    if (!askedNow.ContainsKey(server.Key) && AskedServers(duckDb, nowUtc).ContainsKey(server.Key))
+                    var days = server.Select(k => k.Day).ToList();
+                    var isRemoved = holds.Run("make room", connection =>
+                    {
+                        /* Other work runs before this hold gets the lock, so a server can be read for the first time since the plan was made. It keeps its days. */
+                        if (!askedNow.ContainsKey(server.Key) && AskedServers(duckDb, nowUtc).ContainsKey(server.Key))
+                        {
+                            return false;
+                        }
+
+                        InTransactionDo(connection, () =>
+                        {
+                            RemoveDays(connection, server.Key, days);
+                            MarkRewriteOwed(connection, nowUtc);
+                        });
+                        return true;
+                    });
+                    if (!isRemoved)
                     {
                         continue;
                     }
 
-                    var days = server.Select(k => k.Day).ToList();
-                    holds.Run("make room", connection => InTransactionDo(connection, () =>
-                    {
-                        RemoveDays(connection, server.Key, days);
-                        MarkRewriteOwed(connection, nowUtc);
-                    }));
                     removed += days.Count;
                     boundState.RewritePending = true;
                     boundState.RewriteOwed = true;
