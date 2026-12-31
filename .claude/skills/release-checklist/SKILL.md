@@ -285,6 +285,8 @@ After the tag and the release, open a PR that merges `release/<version>` into `d
 
 A CHANGELOG conflict is expected, because `dev` kept adding entries under `[Unreleased]` during the cut. Resolve it by keeping `dev`'s new entries under `[Unreleased]`, above the released version's entry. Delete `release/<version>` after the merge-back lands.
 
+After each release, make the two `Fixtures/saved-filter-columns.txt` files again (#14308): on the tag `v<version>`, build both test projects, run `PM_SAVED_FILTER_COLUMNS_ROOT="$(pwd -W)" Darling.Tests.exe -class "*SavedColumnFiltersTests"` and the same with `Lite.Tests.exe -class "*SavedColumnFiltersLiteTests"`, commit the files to `dev` by PR, and empty the `s_removedOnPurpose` lists of both tests.
+
 ### 12. Publish the Darling docs to erikdarling.com (after the tag)
 
 The site pages describe the latest release, never dev. Run this once the tag exists and the release build has finished. `tools/docs-site/README.md` has the details.
