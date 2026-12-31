@@ -124,7 +124,8 @@ public sealed class ConnectionAlertEvaluator
             }
         }
 
-        var askHistory = false;
+        var askHistory = isOnline && settings.NoticesOn && _history is not null
+            && !_historySettled.Contains(historyServerId) && !_historyReads.ContainsKey(serverId);
         return new ConnectionCheck(decision, previouslyOnline != isOnline, notice, askHistory);
     }
 
