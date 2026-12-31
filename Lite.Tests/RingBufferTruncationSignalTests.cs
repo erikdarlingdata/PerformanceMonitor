@@ -199,7 +199,7 @@ public sealed class RingBufferTruncationSignalTests
         var message = RingBufferTruncationNote.HealthParserMessage(
             "wait_info", "srv", 24, RingBufferTruncationNote.Describe(TruncatedNote)!, one);
 
-        Assert.Contains("run at 2026-10-24 07:00 UTC, which", message);
+        Assert.Contains("run at 2026-10-24 07:00:00 UTC, which", message);
     }
 
     /* #6827: the readers' SQL only pre-filters, so a row it returns that TryParse does not call truncated is not counted, and the
