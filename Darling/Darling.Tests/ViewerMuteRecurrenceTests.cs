@@ -159,11 +159,12 @@ public sealed class ViewerMuteRecurrenceTests
                 Assert.False(plain.IsRecurring);
                 Assert.Null(plain.RecurDays);
 
+                var opened = back.Clone();
                 back.RecurStartTime = null;
                 back.RecurEndTime = null;
                 back.RecurDays = null;
                 back.RecurTimeZone = null;
-                await viewer.UpdateMuteRuleAsync(back, ct);
+                await viewer.UpdateMuteRuleAsync(back, opened, ct);
                 Assert.False((await viewer.GetMuteRulesAsync(ct)).Single(r => r.Id == nightly.Id).IsRecurring);
 
                 await Assert.ThrowsAsync<ArgumentException>(() => viewer.InsertMuteRuleAsync(

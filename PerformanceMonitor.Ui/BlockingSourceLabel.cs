@@ -29,6 +29,10 @@ internal static class BlockingSourceLabel
         _ => source,
     };
 
+    /// <summary>#14264: a filter's typed text on the raw tag, whole or a part of it, as text that finds the same rows by their <see cref="Words"/>.</summary>
+    internal static string WordsForPart(string text) =>
+        Words(text) is { } words && words != text ? words : text.Replace('-', ' ');
+
     /// <summary>
     /// <paramref name="baseLabel"/> with what the points count appended (<see cref="BlockingWaits.Combine"/>). No rows or no recognized tag (deadlock reads leave it null) returns <paramref name="baseLabel"/>.
     /// </summary>

@@ -830,6 +830,7 @@ let gridFiltersLoaded = false;
 let gridFilterStoreWarned = false;
 const gridValueSearch = new Map(); // table key -> the value list's search text while its box is open
 const gridValueTyping = new Set(); // table keys whose value search box had the focus when the page was last drawn
+const gridFilterDrawn = new Set(); // table keys drawn since the page loaded, bounded as gridSortState is
 const gridFilterOpen = new Map(); // table key -> column id of the open box
 const gridFilterTyping = new Set(); // table keys whose box had the focus when the page was last drawn
 const filteredOut = new WeakSet();
@@ -981,11 +982,43 @@ function filterPasses(op, kind, term, c, raw, text, whole) {
   return true;
 }
 
+/* #14264: an update that adds, renames or drops a column changes the table's key. The one kept entry of the same route
+   and grid id then moves to the new key, with the filters whose column key still exists. Tables of one page can share an
+   id ("rows"), so the entry must also hold two thirds of the same columns and not belong to a table already drawn.
+   A table whose descriptor says `sharedId` has a near twin on its page, so it takes no entry but its own. */
+function adoptGridFilters(desc, cols, idx, key) {
+  const prefix = gridKeyPrefix(desc);
+  const same = [...gridFilters.keys()].filter((k) => k.startsWith(prefix) && !k.slice(prefix.length).split("\u0001")[0].includes("|"));
+  if (same.length !== 1 || gridFilterDrawn.has(same[0])) return;
+  const oldKeys = new Set(columnKeysOf(same[0].slice(prefix.length)));
+  const newKeys = new Set(cols.map((c) => String(c.key ?? "")));
+  const shared = [...newKeys].filter((k) => oldKeys.has(k)).length;
+  if (shared * 3 < Math.max(oldKeys.size, newKeys.size) * 2) return;
+
+  const kept = new Map();
+  for (const [id, f] of gridFilters.get(same[0])) {
+    const exact = idx.find((i) => colId(cols[i]) === id);
+    const columnKey = id.split("\u0001")[0];
+    const byKey = columnKey ? idx.filter((i) => String(cols[i].key ?? "") === columnKey) : [];
+    const at = exact ?? (byKey.length === 1 ? byKey[0] : undefined);
+    if (at === undefined) continue;
+    const now = colId(cols[at]);
+    if (exact !== undefined || !kept.has(now)) kept.set(now, f);
+  }
+  gridFilters.delete(same[0]);
+  if (kept.size) gridFilters.set(key, kept);
+  saveGridFilters();
+}
+
 function gridFilter(desc, cols, head, tbody) {
   const key = gridSortKey(desc, cols);
   const idx = cols.map((_, i) => i).filter((i) => cols[i].filter !== false && cols[i].copy !== false);
   if (!idx.length) return null;
   loadGridFilters();
+  if (!gridFilterDrawn.has(key)) {
+    if (!desc.sharedId && !gridFilters.has(key)) adoptGridFilters(desc, cols, idx, key);
+    gridFilterDrawn.add(key);
+  }
   /* Drawing a grid uses it: the one the reader came back to is the last the store lets go of. */
   if (gridFilters.has(key)) {
     const mine = gridFilters.get(key);
@@ -1401,9 +1434,18 @@ const gridGroupsOn = new Map(); // one entry per grouped table the session toggl
    renderPanel carry a title; the FinOps tabs call VIZ.table with a rowsKey, and two grids of one tab can share one,
    so the identity also carries the column keys. */
 function gridSortKey(desc, cols) {
+  return gridKeyPrefix(desc) + cols.map(colId).join(",");
+}
+
+function gridKeyPrefix(desc) {
   const route = typeof location !== "undefined" && location && typeof location.hash === "string" ? location.hash.split("?")[0] : "";
   const id = desc.sortId ?? desc.id ?? desc.title ?? desc.rowsKey ?? "";
-  return route + "|" + id + "|" + cols.map(colId).join(",");
+  return route + "|" + id + "|";
+}
+
+/* The column keys in the column part of a table key. A label can hold a comma, a column key does not. */
+function columnKeysOf(part) {
+  return part.split("\u0001").slice(0, -1).map((s, i) => (i ? s.slice(s.lastIndexOf(",") + 1) : s));
 }
 
 function colId(c) {

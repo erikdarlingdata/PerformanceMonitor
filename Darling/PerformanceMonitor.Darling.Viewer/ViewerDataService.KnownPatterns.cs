@@ -37,7 +37,7 @@ public sealed partial class ViewerDataService
 
     public const string KnownPatternInsertSql = "SELECT config.insert_known_pattern($1, $2, $3, $4, $5, $6, $7, $8)";
 
-    public const string KnownPatternUpdateSql = "SELECT config.update_known_pattern($1, $2, $3, $4, $5, $6, $7, $8, $9)";
+    public const string KnownPatternUpdateSql = "SELECT config.update_known_pattern($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
 
     public const string KnownPatternDeleteSql = "SELECT config.delete_known_pattern($1)";
 
@@ -123,21 +123,29 @@ public sealed partial class ViewerDataService
         });
     }
 
-    /// <summary>Rewrites an entry. False when no entry has that id (another operator deleted it).</summary>
-    public async Task<bool> UpdateKnownPatternAsync(long id, KnownPatternInput input, CancellationToken cancellationToken = default)
+    /// <summary>Rewrites an entry, unless another operator changed or deleted it after <paramref name="opened"/> was read.</summary>
+    public async Task<KnownPatternEditResult> UpdateKnownPatternAsync(KnownPattern opened, KnownPatternInput input, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(opened);
         var clean = CheckedKnownPattern(input);
-        return await KnownPatternSkewAsync(async () =>
+        var saved = await KnownPatternSkewAsync(async () =>
         {
             await using var command = _dataSource.CreateCommand(KnownPatternUpdateSql);
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = id });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = opened.Id });
             AddKnownPatternScope(command, clean);
             AddNullableTimestamp(command, clean.ExpiresAtUtc);
             /* The same label an add records as the author; the function stamps it with the time of the edit. */
             AddNullableText(command, RequestedBy());
+            AddNullableTimestamp(command, opened.Version);
             return (bool)(await ExecuteWriteScalarAsync(command, cancellationToken))!;
         });
+        if (saved)
+        {
+            return KnownPatternEditResult.Saved;
+        }
+
+        return (await GetKnownPatternsAsync(cancellationToken)).Exists(e => e.Id == opened.Id) ? KnownPatternEditResult.Changed : KnownPatternEditResult.Gone;
     }
 
     /// <summary>Removes an entry. False when no entry has that id.</summary>

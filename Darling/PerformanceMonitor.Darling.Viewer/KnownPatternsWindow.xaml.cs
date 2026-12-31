@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
+using PerformanceMonitor.Common.KnownPatterns;
 using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -130,9 +131,12 @@ public partial class KnownPatternsWindow : Window
         }
 
         var dialog = new KnownPatternEditDialog(_servers, selected.Entry) { Owner = this };
-        dialog.Save = async () => await _dataService.UpdateKnownPatternAsync(selected.Id, dialog.Input!)
-            ? null
-            : "That known pattern no longer exists. It was probably deleted by another operator.";
+        dialog.Save = async () => await _dataService.UpdateKnownPatternAsync(selected.Entry, dialog.Input!) switch
+        {
+            KnownPatternEditResult.Saved => null,
+            KnownPatternEditResult.Changed => "Someone else changed this known pattern, so nothing was saved. Close and reopen it.",
+            _ => "That known pattern no longer exists. It was probably deleted by another operator.",
+        };
         dialog.ShowDialog();
         /* Reloaded on Cancel too: a refused save can mean the list is behind the store. */
         await LoadAsync();

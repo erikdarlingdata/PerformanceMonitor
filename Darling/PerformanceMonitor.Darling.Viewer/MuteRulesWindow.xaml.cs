@@ -126,16 +126,16 @@ public partial class MuteRulesWindow : Window
             return;
         }
 
+        var opened = selected.Clone();
         var dialog = new MuteRuleEditDialog(selected, recurrence) { Owner = this };
         dialog.Save = async () =>
         {
-            await _dataService.UpdateMuteRuleAsync(dialog.Rule);
+            await _dataService.UpdateMuteRuleAsync(dialog.Rule, opened);
             return null;
         };
-        if (dialog.ShowDialog() == true)
-        {
-            await LoadRulesAsync();
-        }
+        dialog.ShowDialog();
+        /* Reloaded on Cancel too: a refused save can mean the list is behind the store. */
+        await LoadRulesAsync();
     }
 
     private async void ToggleRule_Click(object sender, RoutedEventArgs e)

@@ -1981,6 +1981,7 @@ END;
 $fn$;
 REVOKE ALL ON FUNCTION config.insert_known_pattern(integer, text, time, text, integer, text, text, timestamp) FROM PUBLIC;
 DROP FUNCTION IF EXISTS config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp);
+DROP FUNCTION IF EXISTS config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text);
 CREATE OR REPLACE FUNCTION config.update_known_pattern(
    p_id bigint,
    p_server_id integer,
@@ -1990,7 +1991,8 @@ CREATE OR REPLACE FUNCTION config.update_known_pattern(
    p_window_minutes integer,
    p_note text,
    p_expires_at_utc timestamp,
-   p_updated_by text)
+   p_updated_by text,
+   p_expected_updated_at timestamp DEFAULT NULL)
 RETURNS boolean
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -2006,12 +2008,13 @@ BEGIN
       SET server_id = p_server_id, metric_name = p_metric_name, time_of_day = p_time_of_day, time_zone = p_time_zone,
           window_minutes = p_window_minutes, note = p_note, expires_at_utc = p_expires_at_utc,
           updated_by = p_updated_by, updated_at_utc = pg_catalog.now() AT TIME ZONE 'UTC'
-    WHERE id = p_id;
+    WHERE id = p_id
+      AND (p_expected_updated_at IS NULL OR coalesce(updated_at_utc, created_at_utc) IS NOT DISTINCT FROM p_expected_updated_at);
    GET DIAGNOSTICS v_rows = ROW_COUNT;
    RETURN v_rows > 0;
 END;
 $fn$;
-REVOKE ALL ON FUNCTION config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text, timestamp) FROM PUBLIC;
 CREATE OR REPLACE FUNCTION config.delete_known_pattern(p_id bigint)
 RETURNS boolean
 LANGUAGE plpgsql
@@ -2030,9 +2033,9 @@ REVOKE ALL ON FUNCTION config.delete_known_pattern(bigint) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION config.insert_known_pattern(integer, text, time, text, integer, text, text, timestamp) FROM viewer;
 GRANT EXECUTE ON FUNCTION config.insert_known_pattern(integer, text, time, text, integer, text, text, timestamp) TO admin, web;
 GRANT EXECUTE ON FUNCTION config.insert_known_pattern(integer, text, time, text, integer, text, text, timestamp) TO mcp;
-REVOKE EXECUTE ON FUNCTION config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text) FROM viewer;
-GRANT EXECUTE ON FUNCTION config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text) TO admin, web;
-GRANT EXECUTE ON FUNCTION config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text) TO mcp;
+REVOKE EXECUTE ON FUNCTION config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text, timestamp) FROM viewer;
+GRANT EXECUTE ON FUNCTION config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text, timestamp) TO admin, web;
+GRANT EXECUTE ON FUNCTION config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text, timestamp) TO mcp;
 REVOKE EXECUTE ON FUNCTION config.delete_known_pattern(bigint) FROM viewer;
 GRANT EXECUTE ON FUNCTION config.delete_known_pattern(bigint) TO admin, web;
 GRANT EXECUTE ON FUNCTION config.delete_known_pattern(bigint) TO mcp;
@@ -4507,7 +4510,7 @@ BEGIN
    'config.set_monitored_server_google_resource_name(integer, text)',
    'config.set_monitored_server_patroni_urls(integer, text)',
    'config.insert_known_pattern(integer, text, time, text, integer, text, text, timestamp)',
-   'config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text)',
+   'config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text, timestamp)',
    'config.delete_known_pattern(bigint)',
    'config.request_snapshot_now(integer, text, text)',
    'config.request_active_queries_live(integer, text)',
