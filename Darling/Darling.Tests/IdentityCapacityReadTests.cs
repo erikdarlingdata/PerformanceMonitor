@@ -1004,6 +1004,48 @@ VALUES ($1,$2,$3,$4,$5,'dbo',$6,'Id',$7,$8,$9::numeric,$10::numeric,$11::numeric
         });
     }
 
+    /// <summary>#14256: a database the collector leaves out on purpose is never scanned again, so its alert clears. One the login cannot open still has
+    /// its full column, so that alert stays.</summary>
+    [Theory]
+    [InlineData(null, "audit", true)]
+    [InlineData(null, "SALES", false)]
+    [InlineData(IdentityCapacityCollector.SkipSecondary, null, true)]
+    [InlineData(IdentityCapacityCollector.SkipSnapshot, null, true)]
+    [InlineData(IdentityCapacityCollector.SkipNoAccess, null, false)]
+    public async Task TheAlert_ForADatabaseTheCollectorNoLongerScans_ClearsOnlyWhenItIsLeftOutOnPurpose(string? skipReason, string? scope, bool clears)
+    {
+        var now = DateTime.UtcNow;
+        var h = new DarlingSelfAlertTests.Harness { IdentityCapacityEnabled = true, Now = now.AddDays(-8) };
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await Marker(c, ct, DataId, DataServer, "Sales", now.AddDays(-8).AddHours(-1));
+            await Column(c, ct, "Sales", "Orders", "int", 10, "2147483647", "1", "1", 100.0, now.AddDays(-8).AddHours(-1));
+            await Marker(c, ct, DataId, DataServer, "Audit", now.AddHours(-1));
+            await State(c, ct, "Sales", "ONLINE", now.AddMinutes(-40));
+            await State(c, ct, "Audit", "ONLINE", now.AddMinutes(-40));
+            if (skipReason is not null)
+            {
+                await Skip(c, ct, "Sales", IdentityCapacityCollector.SkipNoAccess, now.AddHours(-3));
+                await Skip(c, ct, "Sales", skipReason, now.AddHours(-1));
+            }
+        }, async (postgres, ct) =>
+        {
+            var e = h.Build();
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+            Assert.Single(h.Deliverer.Outcomes);
+
+            if (scope is not null)
+            {
+                await SetScopeAsync(postgres, DataId, [scope], ct);
+            }
+
+            h.Now = now;
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+            Assert.Equal(clears ? 1 : 0, h.History.Records.Count);
+            Assert.Single(h.Deliverer.Outcomes);
+        });
+    }
+
     /// <summary>#10247 review: a database RECOVERING (a restart or failover passing through) keeps its last scan, so an open alert neither clears nor
     /// fires again when the next snapshot says ONLINE. Only OFFLINE leaves a database out.</summary>
     [Fact]

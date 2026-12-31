@@ -158,6 +158,36 @@ public sealed class DatabaseProtectionAlertTests
         Assert.Equal(3, h.Deliverer.Outcomes.Count);
     }
 
+    /// <summary>#14256: an availability group database whose listener moved to a replica with error logs still to read has no CHECKDB answer yet.</summary>
+    [Fact]
+    public async Task AnAlertedDatabaseWhoseErrorLogsAreStillBeingRead_HoldsTheClear_UntilACheckIsFound()
+    {
+        var h = AllOn();
+        var e = h.Build();
+        DatabaseProtectionRead Replica(TimeSpan? checkAgo) => ReadAt(h.Now, c => new[]
+        {
+            Healthy("Sales", c) with
+            {
+                ReplicaRole = "PRIMARY", ErrorLogState = DatabaseProtectionCollector.ErrorLogRead, ErrorLogBackfillComplete = checkAgo is not null,
+                ErrorLogCheckDbTime = checkAgo is { } ago ? c - ago : null, ErrorLogCheckDbErrors = checkAgo is null ? null : 0,
+            },
+        });
+        var late = Replica(TimeSpan.FromDays(60));
+        var pending = Replica(null);
+
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, late, Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, pending, Ct);
+        Assert.Empty(h.History.Records);
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, late, Ct);
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, pending, Ct);
+        Assert.Empty(h.History.Records);
+        Assert.Single(h.Deliverer.Outcomes);
+
+        await e.ApplyDatabaseProtectionAsync(ServerId, Name, Replica(TimeSpan.FromDays(1)), Ct);
+        Assert.Equal("CHECKDB Overdue Cleared", Assert.Single(h.History.Records).MetricName);
+    }
+
     /// <summary>#14256: a CHECKDB time can be unknown for good, so a database that was never in the alert does not hold it.</summary>
     [Fact]
     public async Task AnotherDatabaseThatCannotBeRead_DoesNotHoldTheClear()

@@ -87,6 +87,55 @@ public sealed class CollectorCostClearAfterMidnightLiveTests
         Assert.Equal(2, Cleared());
     }
 
+    [Fact]
+    public async Task ABaselineDayThatLeavesTheWindow_HoldsTheClear_UntilThePairCanBeJudgedAgain()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the cost alert baseline test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "SET search_path TO collect, config, public");
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        for (var id = 1; id <= 2; id++)
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, id, "cost-baseline-" + id, ct);
+        }
+
+        /* Three baseline days, the fewest that can be judged. The oldest leaves the 14 day window at noon. */
+        foreach (var back in new[] { 14, 13, 12 })
+        {
+            await CostAsync(connection, Day.AddDays(-back).AddHours(12), 100, 10_000, ct);
+        }
+
+        await CostAsync(connection, Day.AddHours(9), 100, 50_000, ct);
+
+        var h = new DarlingSelfAlertTests.Harness();
+        var e = h.Build();
+        int Fired() => h.Deliverer.Outcomes.Count(o => o.MetricName == "Collector Cost Regression");
+        int Cleared() => h.History.Records.Count(r => r.MetricName == "Cost Regression Cleared");
+        async Task TickAsync(DateTime at)
+        {
+            h.Now = at;
+            await e.EvaluateCollectorCostAsync(postgres, ct);
+        }
+
+        await TickAsync(Day.AddHours(11.5));
+        Assert.Equal(2, Fired());
+
+        /* The newest day is the same slow one that raised the alert. */
+        await TickAsync(Day.AddHours(12.5));
+        Assert.Equal(0, Cleared());
+        Assert.Equal(2, Fired());
+
+        /* The next day is cheap, and the slow day is the third baseline day. */
+        await CostAsync(connection, Day.AddDays(1).AddHours(9), 100, 10_000, ct);
+        await TickAsync(Day.AddDays(1).AddHours(10));
+        Assert.Equal(2, Cleared());
+    }
+
     private static async Task CostAsync(NpgsqlConnection connection, DateTime at, int runs, long totalMs, CancellationToken ct, int servers = 2)
     {
         for (var id = 1; id <= servers; id++)
