@@ -88,7 +88,7 @@ public sealed class McpEveryReadNothingCollectedLiveTests : IClassFixture<McpEve
     private IEnumerable<Dictionary<string, object?>> Calls(McpEveryReadTool tool, string server)
     {
         IEnumerable<string?> views = tool.Name == "get_finops" ? DarlingMcpFinOpsTools.Views : [null];
-        var databases = tool.Parameters.Any(p => p.Name == "database_name" && !p.Required) ? new[] { null, "SeedDb" } : [null];
+        string?[] databases = tool.Parameters.Any(p => p.Name == "database_name" && !p.Required) ? [null, "SeedDb"] : [null];
         foreach (var view in views)
         {
             foreach (var database in databases)
