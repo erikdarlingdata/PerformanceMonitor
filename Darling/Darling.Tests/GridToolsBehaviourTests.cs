@@ -20,7 +20,7 @@ public sealed class GridToolsBehaviourTests
 {
     private static readonly NodeScenarios Scenarios = new(
         "web-grid-tools-harness.mjs",
-        "csv", "csvSorted", "copy", "noClipboard", "hook", "helpers", "tsvFormulas", "columnOptions", "auditExport", "schedulerExport", "statementCells", "pickSurvivesRebuild",
+        "csv", "csvSorted", "copy", "noClipboard", "hook", "helpers", "tsvFormulas", "pickableRows", "columnOptions", "auditExport", "schedulerExport", "statementCells", "pickSurvivesRebuild",
         "pgInsightsLine");
 
     private static JsonElement Run(string scenario)
