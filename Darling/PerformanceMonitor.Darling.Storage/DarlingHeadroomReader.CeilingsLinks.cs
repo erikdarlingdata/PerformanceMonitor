@@ -46,8 +46,8 @@ public enum OlderPlanEnd
 /// least one pair the read did not finish (#11191, #11385): the older-plan statement failed or ran past the bound, or the parse stopped
 /// at the bound. Such a hash can still show a link from a sibling database. They are not in <paramref name="WithoutPlan"/>.
 /// <paramref name="NotSearchedEnd"/> says why, and <paramref name="OlderPlanFailure"/> is the failed older-plan statement's exception,
-/// for the caller to log. <paramref name="PlanTooLarge"/> counts the listed hashes with no plan and a pair whose newest plan is over the
-/// capture cap (#14205). They are not in <paramref name="WithoutPlan"/>, as their older plans are not looked for.</summary>
+/// for the caller to log. <paramref name="PlanTooLarge"/> counts the listed hashes with a pair whose newest plan is over the capture cap (#14205), as
+/// its older plans are not looked for. Such a hash can still show a sibling database's link. It is not in <paramref name="WithoutPlan"/>.</summary>
 public sealed record CeilingsMissingIndexRead(
     IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>> Links, int WithoutPlan, int NotSearched = 0,
     OlderPlanEnd NotSearchedEnd = OlderPlanEnd.None, Exception? OlderPlanFailure = null, int PlanTooLarge = 0);
@@ -419,7 +419,7 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
     /// <paramref name="queryHashes"/> per database inside [<paramref name="start"/>, <paramref name="end"/>). A plan with a
     /// missing-index request gives one <see cref="MissingIndexLinkSource"/> link (costliest request and distinct count, keyed
     /// as <see cref="PerformanceMonitor.PlanAnalysis.PlanAdvisoryAggregator"/> does). An unparsable plan links nothing.
-    /// WithoutPlan counts hashes with no stored plan, PlanTooLarge those whose newest plan is over the capture cap (#14205).
+    /// WithoutPlan counts hashes with no stored plan, PlanTooLarge those with a pair whose newest plan is over the capture cap (#14205).
     /// <para>Routed through the rollup where coverage allows (#11191), else raw (<see cref="CeilingsNewestPlansSql"/>). A
     /// failed or late second statement keeps the first's links and counts unanswered hashes in NotSearched (NotSearchedEnd,
     /// OlderPlanFailure). <paramref name="bound"/> covers all statements. The parse gets the same seconds from its own
@@ -534,11 +534,11 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
 
         var tooLarge = new HashSet<string>(read.TooLarge, StringComparer.Ordinal);
         var planless = hashes.Where(h => !withPlan.Contains(h) && !notSearched.Contains(h)).ToList();
-        var planTooLarge = planless.Count(tooLarge.Contains);
         return new(
             links.ToDictionary(p => p.Key, p => (IReadOnlyList<CeilingConsumerLink>)p.Value, StringComparer.Ordinal),
-            planless.Count - planTooLarge,
-            notSearched.Count, notSearched.Count == 0 ? OlderPlanEnd.None : why, read.Failure, planTooLarge);
+            planless.Count(h => !tooLarge.Contains(h)),
+            notSearched.Count, notSearched.Count == 0 ? OlderPlanEnd.None : why, read.Failure,
+            hashes.Count(h => tooLarge.Contains(h) && !notSearched.Contains(h)));
     }
 
     /// <summary>Test seam (#11385): runs before each plan of the parse, with the plan's position and the source of the parse's bound, so a

@@ -198,16 +198,16 @@ internal static class DarlingMcpHeadroomCeilings
         _ => string.Create(Inv, $"{withoutPlan} listed queries have no stored plan in the section's window, so they cannot show a missing_index link, and the lack of one does not mean their plans ask for no index."),
     };
 
-    /// <summary>The links_note sentence when <paramref name="planTooLarge"/> listed query consumers have no stored plan in reach and a newest plan
-    /// over the capture cap (#14205). Their older plans are not looked for, so this does not say the window holds none. Null when there is none.</summary>
+    /// <summary>The links_note sentence when <paramref name="planTooLarge"/> listed query consumers have a newest plan over the capture cap in at
+    /// least one database (#14205). Its older plans are not looked for. The count includes a hash that still shows a sibling database's link. Null when there is none.</summary>
     internal static string? PlanTooLargeNote(int planTooLarge)
     {
         const int capKb = QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes / 1024;
         return planTooLarge switch
         {
             <= 0 => null,
-            1 => string.Create(Inv, $"The newest plan of 1 listed query is over {capKb} KB, too large to store with its statistics, so it cannot show a missing_index link, and the lack of one does not mean its plan asks for no index."),
-            _ => string.Create(Inv, $"The newest plans of {planTooLarge} listed queries are over {capKb} KB, too large to store with their statistics, so they cannot show a missing_index link, and the lack of one does not mean their plans ask for no index."),
+            1 => string.Create(Inv, $"1 listed query may lack a missing_index link, because its newest plan in at least one database is over {capKb} KB, too large to store with its statistics. The lack of one does not mean its plan asks for no index. analyze_query_plan may have that plan."),
+            _ => string.Create(Inv, $"{planTooLarge} listed queries may lack a missing_index link, because their newest plans in at least one database are over {capKb} KB, too large to store with their statistics. The lack of one does not mean their plans ask for no index. analyze_query_plan may have those plans."),
         };
     }
 

@@ -86,6 +86,7 @@ public sealed class HeadroomCeilingsMissingIndexRouteLiveTests
         ["r_near"] = HeadroomCeilingsLinksLiveTests.Plan(("r_near", 34)),
         ["s_far"] = HeadroomCeilingsLinksLiveTests.Plan(("s_far", 35)),
         ["s_near"] = HeadroomCeilingsLinksLiveTests.Plan(("s_near", 36)),
+        ["none"] = HeadroomCeilingsLinksLiveTests.Plan(),
     };
 
     /// <summary>The hashes the same-rows cases list: 0x07 stores no plan and 0x08's rows are older than the raw floor.</summary>
@@ -637,7 +638,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
 
     /// <summary>
     /// #14205: beside an over-cap pair, a pair whose newest row holds no plan and no size is still searched, alone. A second database of the
-    /// over-cap hash that holds a plan keeps its link, and the hash then counts nowhere. The raw read answers the same.
+    /// over-cap hash that holds a plan keeps its link, or has none when that plan asks for no index. The hash counts as too large in both cases,
+    /// because the first database's link may be missing. The raw read answers the same.
     /// </summary>
     [Fact]
     public async Task BesideAnOverCapPair_APairWithNoPlanAndNoSize_IsStillSearched_AndASiblingDatabaseKeepsItsLink()
@@ -667,9 +669,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
                 Assert.Equal(Before, await AnswerAsync(Unmeasured));
 
                 await RowAsync(c, ct, At(29, 20, 10), "App", "0x61", 60, "f_app");
-                const string WithSibling = "0x61 App, 0x62 Sales | without 0 | too large 0 | not searched 0";
+                const string WithSibling = "0x61 App, 0x62 Sales | without 0 | too large 1 | not searched 0";
                 Assert.Equal(WithSibling, await AnswerAsync(Measured(RollupFloor, RollupCeiling, OldestRaw)));
                 Assert.Equal(WithSibling, await AnswerAsync(Unmeasured));
+
+                await RowAsync(c, ct, At(29, 20, 15), "App", "0x61", 60, "none");
+                Assert.Equal(Before, await AnswerAsync(Measured(RollupFloor, RollupCeiling, OldestRaw)));
+                Assert.Equal(Before, await AnswerAsync(Unmeasured));
             }
             finally
             {
