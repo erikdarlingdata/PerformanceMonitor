@@ -35,6 +35,9 @@ public sealed class JobHistoryPickerDataStartTests : IDisposable
     private const int ServerA = 83421;
     private const int ServerB = 83422;
 
+    /// <summary>How long a load may take to write the picker's note before the test gives up. The wait ends when the note is written.</summary>
+    private static readonly TimeSpan LoadLimit = TimeSpan.FromSeconds(30);
+
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "LiteTests_" + Guid.NewGuid().ToString("N")[..8]);
     private DuckDbInitializer? _initializer;
 
@@ -136,12 +139,17 @@ public sealed class JobHistoryPickerDataStartTests : IDisposable
         return tab;
     }
 
-    /// <summary>Loads the grid over the picker's range. The load itself is awaited: its reads queue behind the process-wide store lock
-    /// that other test classes hold, so only the UI thread host's hang guard bounds it (#14305).</summary>
+    /// <summary>Loads the grid over the picker's range and waits for the load to write the picker's note.</summary>
     private static async Task LoadAsync(JobHistoryTab tab)
     {
         tab.RangePicker.DataStartUtc = null;
-        await tab.LoadJobsAsync();
+        tab.RefreshJobs();
+
+        var deadline = DateTime.UtcNow + LoadLimit;
+        while (tab.RangePicker.DataStartUtc is null && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(25);
+        }
 
         Assert.NotNull(tab.RangePicker.DataStartUtc);
     }
@@ -221,7 +229,13 @@ public sealed class JobHistoryPickerDataStartTests : IDisposable
             StaTestThread.Run(async () =>
             {
                 var tab = Tab(service);
-                await tab.LoadJobsAsync();
+                tab.RefreshJobs();
+
+                var deadline = DateTime.UtcNow + LoadLimit;
+                while (tab.LoadingMessage.Visibility == Visibility.Visible && DateTime.UtcNow < deadline)
+                {
+                    await Task.Delay(25);
+                }
 
                 Assert.Equal(Visibility.Collapsed, tab.LoadingMessage.Visibility);
             });

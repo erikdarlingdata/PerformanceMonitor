@@ -151,9 +151,6 @@ public sealed class McpWritePolicyTests
 
         McpHostService.RegisterMcpServer(builder.Services, allowWrites, serving: serving, allowServerAdmin: serverAdmin);
 
-        /* #12724: the filter withholds what it cannot judge in time, so on a busy machine a clean answer can come back withheld. */
-        builder.Services.AddSingleton(new StatementSweepBudget(global::Darling.Tests.StatementFilterProseJudge.PatientBudget));
-
         /* #11112: a case adds its own registrations (a skill of its own) beside the host's. */
         configure?.Invoke(builder.Services);
 

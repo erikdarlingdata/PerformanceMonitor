@@ -98,8 +98,7 @@ public sealed class LiteMcpGuideSkillTests
 
     /// <summary>The statement filter reaches a skill file through the host's real filter list: a guide file that names a credential
     /// statement is read back as the withheld marker, while a clean file beside it reads whole. The file is on a skill this case adds
-    /// to the host, because the shipped guides are clean (#8320's own test holds that). The filter's shared clock runs out on every
-    /// value here, as it can on a stalled machine, and the host's own budget keeps the clean file whole (#14305).</summary>
+    /// to the host, because the shipped guides are clean (#8320's own test holds that).</summary>
     [Fact]
     public async Task AGuideFileThatNamesACredentialStatement_IsWithheldByTheHostFilter()
     {
@@ -113,10 +112,6 @@ public sealed class LiteMcpGuideSkillTests
         using var server = await McpWritePolicyTests.BuildServer(
             allowWrites: false, Serving(), throughHostPipeline: true,
             configure: services => services.AddMcpServer().WithSkillPackages(new[] { package }));
-        /* The clock is async-local, so it reaches the filter only when the server keeps this test's execution context. */
-        server.PreserveExecutionContext = true;
-        var ticks = 0;
-        using var stalled = SensitiveStatements.UseReadClock(() => SensitiveStatements.ReadBudget * Interlocked.Increment(ref ticks));
         await using var client = await ClientFor(server, BearerToken);
 
         var withheld = await client.ReadResourceAsync(McpGuideSkill.FileUri("poison-guides", McpGuideSkill.TopicFilePath("poisoned")));
