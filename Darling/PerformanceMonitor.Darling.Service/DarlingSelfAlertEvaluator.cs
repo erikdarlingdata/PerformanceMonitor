@@ -835,6 +835,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
        tray notice so the two apps announce the same edges. */
     private readonly ConcurrentDictionary<string, bool> _activeNotificationChannelFailing = new(StringComparer.Ordinal);
 
+    /// <summary>The channel keys this process announced or closed before it could read which alerts an earlier process left open.
+    /// The history says nothing newer about them. Null once that read succeeded.</summary>
+    private HashSet<string>? _notificationChannelsJudgedBeforeSeed = new(StringComparer.Ordinal);
+
     /// <summary>The #4750 alert metric name — a WEBHOOK AUTOMATION KEY like its siblings, so it must stay
     /// stable across releases. Its value is the channel's failure count, a whole number.</summary>
     internal const string NotificationChannelFailingMetric = "Notification Channel Failing";
