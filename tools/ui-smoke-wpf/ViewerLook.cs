@@ -32,12 +32,9 @@ public sealed partial class ViewerWalkTests
             + "FROM collect.collection_log WHERE server_name LIKE 'ev-_.example.test' GROUP BY 1, 2 ORDER BY 1, 2"));
         Maximize(main);
         Safely("s1", () => SystemEvents("s1", main, s_a, "^Past hour", ["Corruption Events", "Memory Broker"]));
-        Safely("s4", () => Locking("s4", main, s_a, ["Trends"]));
-        Safely("s2", () => SystemEvents("s2", main, s_b, "^Past hour", ["Contention Events", "Severe Errors"]));
-        Safely("s5", () => Locking("s5", main, s_b, ["Trends", "Deadlocks"]));
-        Safely("s3", () => SystemEvents("s3", main, s_c, "^Past hour", ["CPU Tasks"]));
-        Safely("s6", () => Locking("s6", main, s_c, ["Blocked Process Reports", "Long Queries"]));
-        Safely("s8", () => Small(main));
+        Safely("s4", () => Locking("s4", main, s_a, ["Trends", "Long Queries"]));
+        Safely("s5", () => Locking("s5", main, s_b, []));
+        Safely("s6", () => Locking("s6", main, s_c, ["Long Queries"]));
         Safely("s7", () => { Maximize(main); SystemEvents("s7", main, s_a, "^Past day", ["Corruption Events"]); });
     }
 

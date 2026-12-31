@@ -14,7 +14,8 @@ SELECT 99000000 + row_number() OVER (), s.server_id, s.host, c.name, x.at, 20, '
     CASE WHEN s.host = 'ev-b.example.test' AND c.name IN ('system_health_events', 'deadlocks', 'blocked_process_report') AND x.at = n.t - interval '30 minutes'
          THEN 'ring_buffer_truncated=1; ring_buffer_events_hidden=1200; newest_visible_event_age_s=5400'
          WHEN s.host = 'ev-c.example.test' AND c.name IN ('blocked_process_report', 'deadlocks', 'long_query_completions') AND x.at = n.t - interval '30 minutes'
-         THEN 'ring_buffer_evicted=37' END
+         THEN 'ring_buffer_evicted=37'
+         WHEN s.host = 'ev-a.example.test' AND x.at = n.t - interval '20 minutes' THEN 'xe_session_restarted=1' END
 FROM look_now n
 CROSS JOIN config.config_monitored_servers s
 CROSS JOIN (VALUES ('blocked_process_report', 1), ('deadlocks', 5), ('system_health_events', 5), ('default_trace_events', 5), ('long_query_completions', 5)) c(name, every)
@@ -23,3 +24,5 @@ WHERE s.host LIKE 'ev-_.example.test'
   AND NOT (s.host = 'ev-a.example.test' AND x.at > n.t - interval '40 minutes' AND x.at < n.t - interval '20 minutes');
 SELECT server_name || ' ' || collector_name || ' runs ' || count(*) || ' notes ' || count(error_message) || ' last ' || max(collection_time)
 FROM collect.collection_log WHERE server_name LIKE 'ev-_.example.test' GROUP BY server_name, collector_name ORDER BY 1;
+INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes, enabled)
+SELECT server_id, 'long_query_completions', 5, TRUE FROM config.config_monitored_servers WHERE host LIKE 'ev-_.example.test';
