@@ -37,7 +37,7 @@ public sealed record ViewerBlockedProcessReportsRead(List<ViewerBlockedProcessRo
 public sealed class ViewerBlockedProcessRow : BlockedProcessAlertRow
 {
     /// <summary>#12805: the Source column's words.</summary>
-    public string? SourceText => PerformanceMonitor.Ui.BlockingSourceLabel.Words(Source);
+    public string? SourceLabel => PerformanceMonitor.Ui.BlockingSourceLabel.Words(Source);
 
     public DateTime CollectionTime { get; set; }
     public int BlockedEcid { get; set; }

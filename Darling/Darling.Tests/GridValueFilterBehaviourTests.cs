@@ -356,6 +356,42 @@ public sealed class GridValueFilterBehaviourTests
     }
 
     [Fact]
+    public void AKeptFilter_SurvivesARenamedColumn_AndOnlyTheFilterOfAColumnThatIsGoneIsDropped()
+    {
+        var r = Run("keptChangedColumns");
+        Assert.Equal(new[] { 0, 1, 3 }, Ints(r.GetProperty("renamed")));
+        Assert.Equal(1, r.GetProperty("renamedEntries").GetInt32());
+        Assert.Equal(new[] { 0, 1, 3 }, Ints(r.GetProperty("renamedAgain")));
+
+        Assert.Empty(Ints(r.GetProperty("bothFilters")));
+        Assert.Equal(new[] { 0, 1, 3 }, Ints(r.GetProperty("columnGone")));
+        Assert.Equal(1, r.GetProperty("columnGoneChips").GetInt32());
+    }
+
+    [Fact]
+    public void AKeptFilter_IsNotTaken_WhenTwoEntriesFitOrTheTableIsAnother()
+    {
+        var r = Run("keptChangedColumns");
+        Assert.Equal(2, r.GetProperty("twoStored").GetInt32());
+        Assert.Equal(new[] { 0, 1, 2, 3 }, Ints(r.GetProperty("twoEntries")));
+        Assert.Equal(2, r.GetProperty("twoStillStored").GetInt32());
+
+        Assert.Equal(new[] { 0, 1, 2, 3 }, Ints(r.GetProperty("otherTable")));
+        Assert.Equal(new[] { 0, 1, 3 }, Ints(r.GetProperty("owner")));
+    }
+
+    [Fact]
+    public void AKeptFilter_OfOneComparisonTable_IsNotTakenByTheOtherOnTheSamePage()
+    {
+        var r = Run("keptCompareTables");
+        static string[] Names(JsonElement e) => e.EnumerateArray().Select(n => n.GetString()!).ToArray();
+        Assert.Equal(new[] { "n0", "n2" }, Names(r.GetProperty("filtered")));
+        Assert.Equal(new[] { "n0", "n1", "n2" }, Names(r.GetProperty("queries")));
+        Assert.Equal(new[] { "n0", "n2" }, Names(r.GetProperty("procedures")));
+        Assert.Equal(new[] { "n0", "n2" }, Names(r.GetProperty("proceduresAgain")));
+    }
+
+    [Fact]
     public void ADoesNotContainFilter_IsKeptUnderAFieldAnOlderBuildDoesNotRead_AndAnUnknownOperatorIsDropped()
     {
         var r = Run("keptNotContains");

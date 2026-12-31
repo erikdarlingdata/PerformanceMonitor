@@ -565,6 +565,12 @@ function deltaColumns(kind, statement) {
   ].map((c) => ({ ...c, wrapHead: true }));
 }
 
+/** The table of one comparison: `viz` is VIZ, `rows` the matched rows, `statement` draws a query's text.
+ *  `sharedId`: Top Queries and Top Procedures draw it on one page with one id and the same column keys. */
+export function compareTable(viz, kind, rows, statement) {
+  return viz.table({ rows }, { rowsKey: "rows", sharedId: true, columns: deltaColumns(kind, statement), emptyText: NO_COMPARISON_DATA + "." });
+}
+
 /**
  * The card for a grid with Compare on. `o`: `kind`, `params` (the read's params for the current window, `top` already
  * COMPARE_TOP), `pick`, `server`, `title`, `subtitle`, `picker`, `signal`, `shell` (panelShell), `viz` (VIZ), `statement` (codeDisclosure), and `plain()`, which
@@ -637,7 +643,7 @@ export function compareCard(o) {
       return;
     }
     const end = (through != null ? through : windowEnd) - shift;
-    const grid = o.viz.table({ rows: plan.rows }, { rowsKey: "rows", columns: deltaColumns(o.kind, o.statement), emptyText: NO_COMPARISON_DATA + "." });
+    const grid = compareTable(o.viz, o.kind, plan.rows, o.statement);
     mount(body, [
       el("div", { class: "mp-metric-note", text: "Comparing against " + localTime(new Date(end - (Number(hours) || 0) * 3600000).toISOString()) + " to " + localTime(new Date(end).toISOString()) + "." + plan.note }),
       grid,

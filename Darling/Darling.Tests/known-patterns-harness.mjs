@@ -73,7 +73,7 @@ globalThis.fetch = async (url, init) => {
 
 const entry = (over = {}) => ({
   id: 5, server_id: 7, metric_name: "High CPU", time_of_day: "02:00", time_zone: "America/New_York", window_minutes: 45,
-  note: "Nightly backup.", created_by: "web", created_at_utc: "2026-05-01T00:00:00.0000000Z", expires_at_utc: null, expired: false, ...over,
+  note: "Nightly backup.", created_by: "web", created_at_utc: "2026-05-01T00:00:00.0000000Z", version: "2026-05-01T00:00:00.123456Z", expires_at_utc: null, expired: false, ...over,
 });
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "known-patterns-"));
