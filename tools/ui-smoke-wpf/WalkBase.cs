@@ -112,7 +112,7 @@ public abstract class WalkBase : IAsyncLifetime
         // looked up again at the action: the viewer rebinds the picker's items on each refresh, so an element found
         // earlier can belong to a row that has been replaced (#5761). Enter is the keyboard path #5763 added; a mouse
         // double-click is unreliable to drive from automation.
-        Step("open the server", () => OpenServer(main));
+        Step("open the server", () => OpenServer(main, ServerName));
 
         Step("Wait Stats tab", () => SelectTab(main, "Wait Stats"));
         Step("wait types", () => WaitForRows(main, "WaitStatsTypeList", ControlType.ListItem));
@@ -152,19 +152,19 @@ public abstract class WalkBase : IAsyncLifetime
         return true;
     }
 
-    private AutomationElement? FindPickerItem(AutomationElement main) =>
+    private AutomationElement? FindPickerItem(AutomationElement main, string? name = null) =>
         main.FindFirstDescendant(cf => cf.ByAutomationId("ServerPicker"))
             ?.FindAllDescendants(cf => cf.ByControlType(ControlType.ListItem))
-            .FirstOrDefault(i => i.Name == ServerName);
+            .FirstOrDefault(i => i.Name == (name ?? ServerName));
 
     /// <summary>Selects the seeded server's picker row, then presses Enter with the picker focused. Every attempt looks
     /// the list and the row up afresh, and presses Enter only once the row reports itself selected.</summary>
-    private bool OpenServer(AutomationElement main)
+    protected bool OpenServer(AutomationElement main, string name)
     {
         var r = Retry.WhileFalse(() =>
         {
             var picker = main.FindFirstDescendant(cf => cf.ByAutomationId("ServerPicker"));
-            var item = picker is null ? null : FindPickerItem(main);
+            var item = picker is null ? null : FindPickerItem(main, name);
             if (picker is null || item is null) return false;
 
             var selection = item.Patterns.SelectionItem.Pattern;
@@ -175,7 +175,7 @@ public abstract class WalkBase : IAsyncLifetime
             Keyboard.Type(VirtualKeyShort.RETURN);
             return true;
         }, s_wait, TimeSpan.FromMilliseconds(500), ignoreException: true);
-        Assert.True(r.Result, "could not select the " + ServerName + " picker row and press Enter within " + s_wait);
+        Assert.True(r.Result, "could not select the " + name + " picker row and press Enter within " + s_wait);
         return true;
     }
 

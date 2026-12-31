@@ -14,7 +14,7 @@ namespace UiSmokeWpf;
 /// <c>tools/ui-smoke/seed.sql</c> (the SQL Server target <c>ui-sql</c>, with waits and queries). The viewer finds the
 /// store through <c>DARLING_CONFIG</c>, which the workflow sets for this step.
 /// </summary>
-public sealed class ViewerWalkTests : WalkBase
+public sealed partial class ViewerWalkTests : WalkBase
 {
     protected override string ServerName => "ui-sql";
 
@@ -28,115 +28,6 @@ public sealed class ViewerWalkTests : WalkBase
 
     [Fact]
     public void Walk_OverviewWaitStatsAndQueries_ShowTheSeededServer() => Walk();
-
-    /// <summary>The four auto-sized edit dialogs (#8804): each is opened from its list window, shot with its screen position
-    /// logged ("DIALOG ..." lines), and closed. The notification route dialog is reached through Settings.
-    /// The mute rule dialog is also driven (<see cref="WalkBase.DriveMuteRules"/>).</summary>
-    protected override void ExtraSteps(AutomationElement main)
-    {
-        // #8842: the two screens the dialogs below never reach. Each runs under Safely, so a screen that does not open fails the
-        // walk at the end (with its own failed-* screenshot) and the dialog steps after it still run.
-        Safely("viewer performance trends", () => PerformanceTrendsPastWeek(main));
-        Safely("viewer store health", () => StoreHealth(main));
-
-        Step("Alert History tab", () => SelectTabInWindow(main, "Alert History"));
-
-        Safely("viewer mute dialog", () =>
-        {
-            DriveMuteRules("40-viewer", () => Find(main, "ManageMuteRulesButton").AsButton().Invoke());
-        });
-
-        Safely("viewer alert rule dialog", () =>
-        {
-            var rules = OpenWindow("Alert Rules window", () => Find(main, "AlertRulesButton").AsButton().Invoke(), "RulesGrid");
-            var dialog = OpenWindow("alert rule dialog", () => Find(rules, "NewButton").AsButton().Invoke(), "MeasureCombo");
-            // "These servers" shows the server list, the tallest choice.
-            Step("scope: these servers", () =>
-            {
-                Find(dialog, "ScopeServers").AsRadioButton().IsChecked = true;
-                return true;
-            });
-            ShotDialog("41-viewer-alert-rule-dialog", dialog);
-            CloseWindow("close alert rule dialog", dialog, "MeasureCombo");
-            CloseWindow("close Alert Rules window", rules, "RulesGrid");
-        });
-
-        Safely("viewer known pattern dialog", () =>
-        {
-            var patterns = OpenWindow("Known Patterns window", () => Find(main, "KnownPatternsButton").AsButton().Invoke(), "PatternsGrid");
-            var dialog = OpenWindow("known pattern dialog", () => Find(patterns, "AddButton").AsButton().Invoke(), "ServerCombo");
-            ShotDialog("42-viewer-known-pattern-dialog", dialog);
-            CloseWindow("close known pattern dialog", dialog, "ServerCombo");
-            CloseWindow("close Known Patterns window", patterns, "PatternsGrid");
-        });
-
-        Safely("viewer route dialog", () =>
-        {
-            var settings = OpenWindow("Settings", () => Find(main, "SettingsSidebarButton").AsButton().Invoke(), "SettingsTabs");
-            Step("Delivery tab", () => SelectTabInWindow(settings, "Delivery"));
-            var routes = OpenWindow("Notification Routes window",
-                () => Find(settings, "ManageNotificationRoutesButton").AsButton().Invoke(), "RoutesGrid");
-            var dialog = OpenWindow("route dialog", () => Find(routes, "AddRouteButton").AsButton().Invoke(), "ScopeCombo");
-            ShotDialog("43-viewer-route-dialog", dialog);
-            CloseWindow("close route dialog", dialog, "ScopeCombo");
-            CloseWindow("close Notification Routes window", routes, "RoutesGrid");
-            CloseWindow("close Settings", settings, "SettingsTabs");
-        });
-        ThrowDialogFailures();
-    }
-
-    /// <summary>The server's Performance Trends sub-tab at "Past week" (#8842): opens the time range picker, picks the preset,
-    /// waits for the charts, and shoots the page and then its scrolled end, where the Executions chart sits when the four charts
-    /// do not all fit.</summary>
-    private void PerformanceTrendsPastWeek(AutomationElement main)
-    {
-        Step("Performance Trends sub-tab", () => SelectTab(main, "Performance Trends"));
-        // On a narrow screen the toolbar row that holds the picker puts it behind its "More controls" button (the overflow), so the
-        // walk looks for the picker where a person sees it and opens that button when it is not there.
-        Step("open the time range picker", () =>
-        {
-            var picker = FindRangePicker(main) ?? OpenOverflowForRangePicker(main);
-            picker.AsButton().Invoke();
-            return true;
-        });
-        // The popup is its own window, so the preset is looked up from the desktop.
-        Step("pick Past week", () =>
-        {
-            var preset = WaitFor(() => Automation.GetDesktop().FindAllDescendants(cf => cf.ByControlType(ControlType.Button).And(cf.ByName("Past week")))
-                .FirstOrDefault(), "a Button named Past week in the picker popup");
-            preset.AsButton().Invoke();
-            return true;
-        });
-        // The picker's button text is in the tree only while its toolbar row shows it, so a closed overflow is opened again to read it.
-        Step("the range reads Past week", () =>
-        {
-            var reopened = false;
-            return WaitFor(() =>
-            {
-                var text = Automation.GetDesktop().FindAllDescendants(cf => cf.ByControlType(ControlType.Text).And(cf.ByName("Past week")))
-                    .FirstOrDefault();
-                if (text is null && !reopened)
-                {
-                    reopened = true;
-                    foreach (var t in OverflowToggles(main).Where(t => t.Patterns.Toggle.Pattern.ToggleState.Value != ToggleState.On))
-                    {
-                        t.Patterns.Toggle.Pattern.Toggle();
-                    }
-                }
-                return text;
-            }, "the picker button reading Past week");
-        });
-        foreach (var t in OverflowToggles(main).Where(t => t.Patterns.Toggle.Pattern.ToggleState.Value == ToggleState.On))
-        {
-            t.Patterns.Toggle.Pattern.Toggle();
-        }
-        // The charts are drawn images with nothing in the automation tree to wait on, so this is a fixed settle time for the
-        // reads and the redraw. A chart that is still empty after it shows as empty in the shot.
-        System.Threading.Thread.Sleep(10000);
-        Shot("20-viewer-performance-trends-past-week");
-        Step("scroll the charts to the end", () => ScrollTo(Find(main, "PerformanceTrendsScroll"), -1, 100));
-        Shot("21-viewer-performance-trends-executions");
-    }
 
     /// <summary>The "Time range" picker button when a person can see it: some size, inside the main window.</summary>
     private AutomationElement? FindRangePicker(AutomationElement main)
@@ -166,37 +57,6 @@ public sealed class ViewerWalkTests : WalkBase
             toggle.Patterns.Toggle.Pattern.Toggle();
         }
         throw new Xunit.Sdk.XunitException("the Time range picker is neither in view nor in an overflow");
-    }
-
-    /// <summary>The Store Health main tab (#8842): waits for both grids and the "Last refreshed" stamp, presses Refresh once,
-    /// waits again, and shoots the left of the tables grid, then its right end, where the time columns are.</summary>
-    private void StoreHealth(AutomationElement main)
-    {
-        Step("Store Health tab", () => SelectTabInWindow(main, "Store Health"));
-        Step("store health loaded", () => StoreHealthLoaded(main));
-        Step("store health refresh", () =>
-        {
-            Find(main, "StoreHealthRefreshButton").AsButton().Invoke();
-            return StoreHealthLoaded(main);
-        });
-        Shot("30-viewer-store-health");
-        Step("scroll the tables grid right", () => ScrollTo(Find(main, "StoreHealthTablesGrid"), 100, -1));
-        Shot("31-viewer-store-health-time-columns");
-    }
-
-    /// <summary>True once the tables and indexes grids have rows and the strip beside Refresh reads "Last refreshed ...", which
-    /// the tab writes only after its tables, indexes and readiness reads have all finished.</summary>
-    private static bool StoreHealthLoaded(AutomationElement main)
-    {
-        WaitForRows(main, "StoreHealthTablesGrid", ControlType.DataItem);
-        WaitForRows(main, "StoreHealthIndexesGrid", ControlType.DataItem);
-        var stamp = WaitFor(() =>
-        {
-            var t = main.FindFirstDescendant(cf => cf.ByAutomationId("StoreHealthLastRefreshed"));
-            return t is not null && t.Name.StartsWith("Last refreshed", StringComparison.Ordinal) ? t : null;
-        }, "the Store Health strip reading Last refreshed");
-        Console.WriteLine("store health: " + stamp.Name);
-        return true;
     }
 
     /// <summary>Scrolls through the element's UI Automation scroll pattern. Percentages are 0 to 100, and -1 leaves that

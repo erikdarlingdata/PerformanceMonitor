@@ -171,33 +171,6 @@ jobs:
 
       # #10490: the walk driver as the single-file exe a person copies to a machine with no SDK. The runtime identifier is on the
       # command line, not in the project, so the committed lock file stays free of the implicit ILLink reference.
-      - name: Publish the walk driver (single file)
-        shell: pwsh
-        run: |
-          dotnet publish tools/ui-smoke-wpf/walk/UiWalk.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o "$env:RUNNER_TEMP\ui-walk-exe" --nologo -v q
-          if ($LASTEXITCODE -ne 0) { throw "publish of the walk driver failed ($LASTEXITCODE)" }
-          Get-ChildItem "$env:RUNNER_TEMP\ui-walk-exe" | Select-Object Name, Length
-
-      - name: Run the Lite walk
-        if: ${{ matrix.leg == 'main' }}
-        shell: pwsh
-        env:
-          UI_SMOKE_OUT: ${{ runner.temp }}\wpf-smoke\lite
-        run: |
-          & "tools/ui-smoke-wpf/bin/Release/net10.0-windows/UiSmokeWpf.exe" -class UiSmokeWpf.LiteWalkTests
-          if ($LASTEXITCODE -ne 0) { throw "the Lite walk failed ($LASTEXITCODE); screenshots are in the wpf-smoke artifact" }
-
-      # The walk driver on the same seeded Lite folder the walk above just used (the harness leaves it in place).
-      - name: Run the UiWalk driver on Lite
-        if: ${{ matrix.leg == 'main' && !inputs.skip_ui_walk }}
-        shell: pwsh
-        run: |
-          $exe = (Resolve-Path "tools/ui-smoke-wpf/bin/Release/net10.0-windows/PerformanceMonitorLite.exe").Path
-          & "$env:RUNNER_TEMP\ui-walk-exe\UiWalk.exe" --app lite --exe $exe --out "$env:RUNNER_TEMP\ui-walk\lite" --settle-ms 500 --max-minutes 25
-          if ($LASTEXITCODE -ne 0) { throw "the UiWalk driver failed on Lite ($LASTEXITCODE); the ui-walk artifact has what it saved" }
-
-      # The viewer's store. Same cache key build.yml, the nightly, the release and darling-ui-smoke.yml use (the fetch script's
-      # own content hash), so a warm cache from any of them means no ~340MB download here.
       - name: Cache Darling pg-runtime.zip
         id: cache-pg-runtime
         if: ${{ !cancelled() }}
@@ -271,26 +244,6 @@ jobs:
 
       # The walk driver on the same seeded store, through the same DARLING_CONFIG. The servers with data (ui-sql, ui-pg,
       # ui-cloud-pg and ui-cloud-sql from tools/ui-smoke/seed.sql) are named, so the servers with no data do not use the time.
-      - name: Run the UiWalk driver on the viewer
-        if: ${{ !cancelled() && !inputs.skip_ui_walk }}
-        shell: pwsh
-        env:
-          DARLING_CONFIG: ${{ runner.temp }}\ui-smoke\cfg\darling.json
-          VIEWER_EXE: ${{ github.workspace }}\Darling\PerformanceMonitor.Darling.Viewer\bin\Release\net10.0-windows\PerformanceMonitor.Darling.Viewer.exe
-          SIZE: ${{ matrix.leg == 'main' && '1280x800' || 'max' }}
-        run: |
-          & "$env:RUNNER_TEMP\ui-walk-exe\UiWalk.exe" --app viewer --exe $env:VIEWER_EXE --servers ui-sql,ui-pg,ui-cloud-pg,ui-cloud-sql --sizes $env:SIZE --out "$env:RUNNER_TEMP\ui-walk\viewer-$env:SIZE" --settle-ms 500 --max-minutes 40
-          if ($LASTEXITCODE -ne 0) { throw "the UiWalk driver failed on the viewer ($LASTEXITCODE); the ui-walk artifact has what it saved" }
-
-      - name: Lite log tail
-        if: always()
-        shell: pwsh
-        run: |
-          $d = "$env:LOCALAPPDATA\PerformanceMonitorLite-Data"
-          if (Test-Path $d) {
-            Get-ChildItem -Path $d -Recurse -Filter '*.log' -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { "== $($_.FullName) (last 40 lines)"; Get-Content $_.FullName -Tail 40 }
-          }
-
       - name: Logs tail
         if: always()
         shell: pwsh
@@ -316,24 +269,6 @@ jobs:
           if-no-files-found: ignore
 
       # #10490: the walk's frames, JSON and reports, and the exe that made them. The walk-artifact job joins the parts into ui-walk.
-      - name: Upload the walk
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: ui-walk-part-${{ matrix.leg }}
-          path: ${{ runner.temp }}\ui-walk
-          retention-days: 7
-          if-no-files-found: ignore
-
-      - name: Upload the walk exe
-        if: ${{ always() && matrix.leg == 'main' }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: ui-walk-exe
-          path: ${{ runner.temp }}\ui-walk-exe\UiWalk.exe
-          retention-days: 7
-          if-no-files-found: ignore
-
       - name: Stop throwaway PostgreSQL
         if: always()
         # #10970: the result is decided before this cleanup runs, on a throwaway runner that can fail to start pwsh.

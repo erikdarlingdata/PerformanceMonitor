@@ -109,6 +109,7 @@ try {
     $anchor = (Invoke-Psql @('-c', "SELECT to_char(date_trunc('minute', now() AT TIME ZONE 'UTC'), 'YYYY-MM-DD HH24:MI:SS')") | Select-Object -First 1).Trim()
     if ($anchor -notmatch '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$') { throw "unexpected seed anchor: '$anchor'" }
     Invoke-Psql @('-v', "anchor=$anchor", '-f', (Join-Path $here 'seed.sql'))
+    Invoke-Psql @('-v', "anchor=$anchor", '-f', (Join-Path $here 'look-seed.sql'))
 
     if ($SeedOnly) {
         Write-Host "store seeded; config is $cfgPath"
