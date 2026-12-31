@@ -100,13 +100,13 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
                 Removed, Runner, Remaining, id => TraceOn.Contains(id), _ => Task.FromResult(Guard), Logger, cancellationToken);
     }
 
-    private Rig BuildRig(bool azureSqlDatabase = true, string? installId = InstallIdValue)
+    private Rig BuildRig(bool azureSqlDatabase = true, string? installId = InstallIdValue, string? database = null)
     {
-        var config = new MonitoredServer { Name = "lqremoval", Host = azureSqlDatabase ? Host : "lqremoval-sql" };
+        var config = new MonitoredServer { Name = "lqremoval", Host = azureSqlDatabase ? Host : "lqremoval-sql", Database = database };
         var runtime = new ServerRuntime
         {
             Config = config,
-            ConnectionString = $"Server=tcp:{config.Host},1433;Initial Catalog=master;Encrypt=True",
+            ConnectionString = $"Server=tcp:{config.Host},1433;Initial Catalog={database ?? "master"};Encrypt=True",
             Target = new CollectorTargetInfo { IsAzureSqlDb = azureSqlDatabase },
             StorageName = config.StorageName,
             ServerId = config.ServerId,
@@ -815,6 +815,27 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
             DarlingWorker.AttentionKeepersFor(azure.Config, new[] { azure.Config, azureOther }, id => otherIsOn && id == azureOther.ServerId, SameInstance));
         var notDropped = new[] { "alpha", "beta" }.Where(name => !azure.Statements[name].Contains(Drop(azure, AlwaysOnXeSessionKind.Attention)));
         Assert.Equal(kept, string.Join(',', notDropped));
+    }
+
+    /// <summary>The logical server's entry reads its session in a database that has its own entry too, so that entry does not drop it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADatabaseEntryThatIsOff_LeavesTheSession_WhereAServerEntryHasItOn(bool onlyTheReadOnlyIntentEntryIsOn)
+    {
+        var rig = BuildRig(database: "beta");
+        rig.Runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "beta" });
+        var server = new MonitoredServer { Name = "lqremoval-server", Host = Host };
+        var readOnly = Another(Host);
+        var on = onlyTheReadOnlyIntentEntryIsOn ? readOnly : server;
+
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(
+            StateOf(rig, applied: false), rig.Runner, DateTime.UtcNow, rig.Logger, CancellationToken.None, attentionEnabled: false,
+            DarlingWorker.AttentionKeepersFor(
+                rig.Config, new[] { rig.Config, server, readOnly }, id => id == on.ServerId,
+                (_, _, _) => Task.FromResult(new Dictionary<string, string>())));
+
+        Assert.DoesNotContain(Drop(rig, AlwaysOnXeSessionKind.Attention), rig.Statements["beta"]);
     }
 
     private static MonitoredServer Entry(string host = "old-sql", int port = 1433, bool readOnlyIntent = false, string name = "entry") =>
