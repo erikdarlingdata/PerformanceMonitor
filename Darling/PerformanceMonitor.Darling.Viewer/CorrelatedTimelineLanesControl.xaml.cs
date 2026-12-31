@@ -394,7 +394,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
 
     private const int MaxJudgedAtOnce = 6;
 
-    private async Task<int> ShowUnwatchedLanesAsync(
+    internal async Task<int> ShowUnwatchedLanesAsync(
         List<(ScottPlot.WPF.WpfPlot Chart, (string, string?)[] Sides)> emptyLanes, DateTime startUtc, DateTime endUtc, System.Threading.CancellationToken cancel)
     {
         if (cancel.IsCancellationRequested)

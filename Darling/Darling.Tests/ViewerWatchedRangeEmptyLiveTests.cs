@@ -173,7 +173,25 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
         {
             var ct = TestContext.Current.CancellationToken;
             var lanes = Named<CorrelatedTimelineLanesControl>(tab, "OverviewLanes");
-            Task refresh;
+            /* The lanes' own reads take the lock's table too, so they end before the lock is taken. */
+            await lanes.RefreshAsync(24, Naive(start), Naive(end));
+            var charts = new[] { "CpuChart", "WaitStatsChart", "BlockingChart", "MemoryChart", "FileIoChart" };
+            var notes = charts.ToDictionary(chart => chart, chart => Assert.Single(Named<WpfPlot>(lanes, chart).Plot.GetPlottables<ScottPlot.Plottables.Annotation>()));
+            var before = charts.ToDictionary(chart => chart, chart => notes[chart].LabelText);
+            foreach (var note in notes.Values)
+            {
+                note.LabelText = "";
+            }
+
+            List<(WpfPlot Chart, (string, string?)[] Sides)> empty =
+            [
+                (Named<WpfPlot>(lanes, "CpuChart"), [("cpu_utilization", null)]),
+                (Named<WpfPlot>(lanes, "WaitStatsChart"), [("wait_stats", null)]),
+                (Named<WpfPlot>(lanes, "BlockingChart"), [("blocked_process_report", "dmv_blocking_snapshot"), ("deadlocks", null)]),
+                (Named<WpfPlot>(lanes, "MemoryChart"), [("memory_stats", null)]),
+                (Named<WpfPlot>(lanes, "FileIoChart"), [("file_io_stats", null)]),
+            ];
+            Task judged;
             await using (var hold = await store!.BeginTransactionAsync(ct))
             {
                 await using (var take = new NpgsqlCommand("LOCK TABLE collect.collection_log IN ACCESS EXCLUSIVE MODE", store, hold))
@@ -181,7 +199,7 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
                     await take.ExecuteNonQueryAsync(ct);
                 }
 
-                refresh = lanes.RefreshAsync(24, Naive(start), Naive(end));
+                judged = lanes.ShowUnwatchedLanesAsync(empty, Naive(start), Naive(end), ct);
                 await TestWait.UntilAsync(async () =>
                 {
                     await using var waiting = new NpgsqlCommand(
@@ -191,11 +209,12 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
                 await hold.RollbackAsync(ct);
             }
 
-            await refresh;
-            foreach (var chart in new[] { "CpuChart", "WaitStatsChart", "BlockingChart", "MemoryChart", "FileIoChart" })
+            await judged;
+            foreach (var chart in charts)
             {
-                var said = Assert.Single(Named<WpfPlot>(lanes, chart).Plot.GetPlottables<ScottPlot.Plottables.Annotation>()).LabelText.Replace('\n', ' ');
-                Assert.False(said.EndsWith("data in this window", StringComparison.Ordinal), $"{chart} said: {said}");
+                var said = notes[chart].LabelText;
+                Assert.Equal(before[chart], said);
+                Assert.False(said.Replace('\n', ' ').EndsWith("data in this window", StringComparison.Ordinal), $"{chart} said: {said}");
             }
         });
     }
