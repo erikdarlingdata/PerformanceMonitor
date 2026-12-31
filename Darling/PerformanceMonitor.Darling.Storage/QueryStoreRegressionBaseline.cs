@@ -1826,12 +1826,14 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
             AND   CASE WHEN (f.is_cost OR f.is_timeouts OR f.is_errors)
                        THEN {{SelfTestOpen}}{{QueryStoreSelfStatement.NotSelfOfKeyedText("$1", "f.database_name", "f.query_id", flaggedSample)}}{{SelfTestClose}}
                             /* #14177: a baseline older than the text's first compile belongs to an earlier statement of this query id.
-                               An unknown time on either side keeps the row. */
+                               A window that ended before that compile holds the earlier statement on both sides, and stays. An unknown
+                               time keeps the row. */
                             AND NOT EXISTS (SELECT 1 FROM query_store_text AS t
                                             WHERE t.server_id = $1
                                             AND   t.database_name = f.database_name
                                             AND   t.query_id = f.query_id
-                                            AND   t.first_compiled > f.base_first_exec)
+                                            AND   t.first_compiled > f.base_first_exec
+                                            AND   {{QueryStoreTextStore.OfThisStatement("t", "f.last_execution_time")}})
                        ELSE false END
         ),
         ranked AS (
@@ -1883,7 +1885,7 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                or NULL, as the join did.
                The MAX(query_text) sample stays as the fallback: it is where text lived before the
                cutover, and it is what keeps the regression rows readable for existing history. */
-            COALESCE((SELECT x.query_sql_text
+            COALESCE((SELECT {{QueryStoreTextStore.TextFor("x", "r.last_execution_time")}}
                       FROM query_store_text AS x
                       WHERE x.server_id = $1
                       AND   x.database_name = r.database_name

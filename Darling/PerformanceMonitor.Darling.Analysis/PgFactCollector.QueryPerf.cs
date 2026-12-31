@@ -1454,7 +1454,7 @@ LEFT JOIN query_store_text AS x
   AND x.query_id = c.query_id
   -- #10262, #14177: the text row is per query_id. A row that last ran before the stored statement was first compiled is of an earlier
   -- statement and carries no text (the input check counts it unverified, as a missing text). A living statement's hash can change.
-  AND " + PerformanceMonitor.Darling.Storage.QueryStoreTextStore.OfThisStatement("x", "c.latest_last_exec") + @"
+  AND " + PerformanceMonitor.Darling.Storage.QueryStoreTextStore.OfThisStatement("x", "c.latest_last_exec", "c.query_hash") + @"
 -- #9353: the candidates' tail again, so the rows leave in the order the 100 were cut by.
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", c.database_name, c.query_id, c.query_hash NULLS LAST, c.replica_role NULLS LAST";
 

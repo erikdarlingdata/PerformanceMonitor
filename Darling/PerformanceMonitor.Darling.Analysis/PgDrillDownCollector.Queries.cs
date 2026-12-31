@@ -1243,7 +1243,7 @@ scored AS
       AND x.database_name = l.database_name
       AND x.query_id = l.query_id
       -- #10262, #14177: as the fact's text join, by the last run of the latest plan.
-      AND " + QueryStoreTextStore.OfThisStatement("x", "l.last_exec") + @"
+      AND " + QueryStoreTextStore.OfThisStatement("x", "l.last_exec", "l.query_hash") + @"
     WHERE l.query_plan_hash <> b.query_plan_hash
 ),
 top_five AS
@@ -1647,7 +1647,7 @@ LEFT JOIN query_store_text AS x
   AND x.database_name = t.database_name
   AND x.query_id = t.query_id
   -- #10262, #14177: as the fact's text join, by the last run of the latest plan.
-  AND " + QueryStoreTextStore.OfThisStatement("x", "t.latest_last_exec") + @"
+  AND " + QueryStoreTextStore.OfThisStatement("x", "t.latest_last_exec", "t.query_hash") + @"
 -- #9353: the top five's tail again, so the rows leave in the order the five were cut by.
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.query_hash NULLS LAST, t.replica_role NULLS LAST";
 

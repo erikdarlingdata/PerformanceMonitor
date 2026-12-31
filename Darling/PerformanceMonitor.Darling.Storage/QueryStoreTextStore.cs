@@ -86,6 +86,14 @@ public static class QueryStoreTextStore
         $"(({textAlias}.first_compiled > {lastExecutionSql}) IS NOT TRUE)";
 
     /// <summary>
+    /// <see cref="OfThisStatement(string, string)"/> for a row that knows its statement's hash. A text stored without its first compile
+    /// time is of another statement when both hashes are known and differ (#10262).
+    /// </summary>
+    public static string OfThisStatement(string textAlias, string lastExecutionSql, string queryHashSql) =>
+        $"({OfThisStatement(textAlias, lastExecutionSql)} AND ({textAlias}.first_compiled IS NOT NULL OR {textAlias}.query_hash IS NULL"
+        + $" OR {queryHashSql} IS NULL OR {textAlias}.query_hash = {queryHashSql}))";
+
+    /// <summary>
     /// Records what a text fetch landed.
     /// <para>The conflict arm overwrites the TEXT: a Query Store reset reuses <c>query_id</c> for a different statement
     /// (#2312). It overwrites <c>first_compiled</c> too, with NULL when the fetch has none, because a text and its time come from
