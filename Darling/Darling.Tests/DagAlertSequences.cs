@@ -15,7 +15,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>What one sweep sent. <see cref="Result"/> is "told", "failed" or "clear".</summary>
+/// <summary>What one sweep sent. <see cref="Result"/> is "told", "failed", "muted" or "clear".</summary>
 internal readonly record struct DagSent(string Metric, string Member, string Result, int ServerId)
 {
     public override string ToString() => $"{Result} {Member} for {ServerId}";
@@ -26,12 +26,22 @@ internal interface IDagAlertApp
 {
     DateTime Now { get; set; }
     bool SendsFail { get; set; }
+    bool Muted { get; set; }
     int DisconnectRefireMinutes { get; set; }
+
+    /// <summary>The silenced servers, or null for an app whose alerts are silenced by mutes alone.</summary>
+    HashSet<int>? Silenced { get; }
+
+    /// <summary>Whether the repeat setting sends again before the failed-send delay is over.</summary>
+    bool RepeatOvertakesFailedSend { get; }
 
     /// <summary>One sweep of one server: the link readings, then the database readings, as both hosts do it.</summary>
     Task<IReadOnlyList<DagSent>> SweepAsync(int serverId, DagLinkReading[] links, DagLagReading[] databases);
 
     void Remove(int serverId);
+
+    /// <summary>A new process with the same settings.</summary>
+    void Restart();
 }
 
 /// <summary>Fixed-seed event sequences for one distributed group that two monitored servers report, and a small model of the rules
@@ -44,6 +54,9 @@ internal static class DagAlertSequences
     private const int FirstSeed = 501;
     private const int Sequences = 300;
     private const int Steps = 100;
+
+    /* The reading of a server whose own role is not known: nothing else is known either. */
+    private const int NoRole = 3;
 
     /* Server 100 hosts ag-one and server 200 hosts ag-two. */
     private static readonly int[] Servers = [100, 200];
@@ -92,11 +105,26 @@ internal static class DagAlertSequences
                 return clears;
             }
 
-            var repeat = refires && app.DisconnectRefireMinutes > 0
-                && app.Now - _sentAt >= TimeSpan.FromMinutes(app.DisconnectRefireMinutes);
-            if (_failures > 0 ? app.Now < _retryAt : _told.Count > 0 && !repeat)
+            /* Not documented: Darling counts the repeat time from the last try and lets it overtake the failed-send delay, Lite counts
+               it from the last alert that was sent and lets the delay decide alone. */
+            var last = app.RepeatOvertakesFailedSend && _failedAt > _sentAt ? _failedAt : _sentAt;
+            var repeat = refires && app.DisconnectRefireMinutes > 0 && app.Now - last >= TimeSpan.FromMinutes(app.DisconnectRefireMinutes);
+            if (_failures > 0 ? app.Now < _retryAt && !(app.RepeatOvertakesFailedSend && repeat) : _told.Count > 0 && !repeat)
             {
                 return [];
+            }
+
+            /* A silenced server sends nothing, and the alert is due as soon as the silence ends. */
+            if (app.Silenced?.Contains(server) == true)
+            {
+                return [];
+            }
+
+            if (app.Muted)
+            {
+                _told.Add(server);
+                (_sentAt, _failures, _retryAt) = (app.Now, 0, default);
+                return [("muted", server)];
             }
 
             if (app.SendsFail)
@@ -127,11 +155,11 @@ internal static class DagAlertSequences
         var steps = new List<Step>();
         while (steps.Count < Steps)
         {
-            switch (random.Next(20))
+            switch (random.Next(24))
             {
                 /* A run of one server's sweeps is also the silence of the other one, of 1 to 40 minutes. */
                 case < 9:
-                    var step = new Step("sweep" + Pick(0, 1), Pick(0, 1, 1, 2), Pick(1, 1, 5));
+                    var step = new Step("sweep" + Pick(0, 1), Pick(0, 0, 1, 1, 1, 1, 2, NoRole), Pick(1, 1, 5));
                     steps.AddRange(Enumerable.Repeat(step, Pick(1, 1, 2, 5, 8)));
                     break;
                 case < 13: steps.Add(new Step("both", Pick(0, 1, 1), Pick(1, 5))); break;
@@ -140,7 +168,10 @@ internal static class DagAlertSequences
                 case 16: steps.Add(new Step("failover")); break;
                 case 17: steps.Add(new Step("endpoint", Pick(1, 2, 3))); break;
                 case 18: steps.Add(new Step("refire", Pick(0, 10, 60))); break;
-                default: steps.Add(new Step("remove", Pick(0, 1))); break;
+                case 19: steps.Add(new Step("remove", Pick(0, 1))); break;
+                case 20: steps.Add(new Step("mute")); break;
+                case < 23: steps.Add(new Step("silence", Pick(0, 1))); break;
+                default: steps.Add(new Step("restart", Pick(0, 1, 1))); break;
             }
         }
 
@@ -150,7 +181,8 @@ internal static class DagAlertSequences
     /// <summary>Runs both and returns the first difference, or null.</summary>
     private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, string metric, IDagAlertApp app)
     {
-        var links = Members.ToDictionary(m => m, _ => new Link(metric == DagAlertPolicy.LinkDisconnectedMetric));
+        Dictionary<string, Link> NewLinks() => Members.ToDictionary(m => m, _ => new Link(metric == DagAlertPolicy.LinkDisconnectedMetric));
+        var links = NewLinks();
         var (primary, endpoint) = (0, 1);
 
         /* Both servers report once before anything happens. A server whose first report has a new endpoint can be in an unrelated
@@ -165,6 +197,20 @@ internal static class DagAlertSequences
                 case "failover": primary = 1 - primary; continue;
                 case "endpoint": endpoint = arg; continue;
                 case "refire": app.DisconnectRefireMinutes = arg; continue;
+                case "mute": app.Muted = !app.Muted; continue;
+                case "silence":
+                    if (app.Silenced is { } silenced && !silenced.Remove(Servers[arg]))
+                    {
+                        silenced.Add(Servers[arg]);
+                    }
+
+                    continue;
+                case "restart":
+                    /* Not documented: neither app reads an open alert back, so a link that is still bad alerts again and one that
+                       ended meanwhile gets no end. Both servers report after the start, for the reason above. */
+                    app.Restart();
+                    links = NewLinks();
+                    break;
                 case "pass": app.Now = app.Now.AddMinutes(minutes); continue;
                 case "remove":
                     app.Remove(Servers[arg]);
@@ -175,7 +221,7 @@ internal static class DagAlertSequences
             foreach (var at in what switch { "sweep0" => new[] { 0 }, "sweep1" => [1], _ => [0, 1] })
             {
                 app.Now = app.Now.AddMinutes(minutes);
-                var (view, databases) = Readings(at, primary, (Reading)arg, metric, endpoint, i);
+                var (view, databases) = Readings(at, primary, arg, metric, endpoint, i);
                 var (expected, allowed) = (new List<string>(), new List<string>());
                 foreach (var member in Members)
                 {
@@ -185,10 +231,13 @@ internal static class DagAlertSequences
                         continue;
                     }
 
-                    /* The global primary's own side is connected and healthy, and it is behind nobody. */
-                    var reading = member == Members[primary] ? Reading.Fine : (Reading)arg;
+                    /* The global primary's own side is connected and healthy, and it is behind nobody. Only the global primary measures
+                       the lag of the other side. */
+                    var reading = arg == NoRole ? Reading.Missing
+                        : member == Members[primary] ? Reading.Fine
+                        : metric == DagAlertPolicy.LagMetric && at != primary ? Reading.Missing : (Reading)arg;
                     var extra = new List<(string Result, int Server)>();
-                    expected.AddRange(links[member].Check(Servers[at], reading, at == primary, app, extra)
+                    expected.AddRange(links[member].Check(Servers[at], reading, at == primary && arg != NoRole, app, extra)
                         .Select(s => new DagSent(metric, member, s.Result, s.Server).ToString()));
                     allowed.AddRange(extra.Select(s => new DagSent(metric, member, s.Result, s.Server).ToString()));
                 }
@@ -207,9 +256,10 @@ internal static class DagAlertSequences
         return null;
     }
 
-    /// <summary>The global primary sees both sides, the forwarder only its own.</summary>
+    /// <summary>The global primary sees both sides, the forwarder only its own. Database rows exist only on the global primary, for the
+    /// forwarder's databases, as DagLinkCollectorsLiveTests shows on real servers.</summary>
     private static (DagLinkReading[] Links, DagLagReading[] Databases) Readings(
-        int server, int primary, Reading reading, string metric, int endpoint, int step)
+        int server, int primary, int state, string metric, int endpoint, int step)
     {
         var (links, databases) = (new List<DagLinkReading>(), new List<DagLagReading>());
         for (var m = 0; m < Members.Length; m++)
@@ -220,22 +270,24 @@ internal static class DagAlertSequences
             }
 
             var own = m == primary;
-            var value = own ? Reading.Fine : reading;
+            var value = state == NoRole ? Reading.Missing : own ? Reading.Fine : (Reading)state;
             string? Of(string about, string fine, string bad) =>
                 metric != about || value == Reading.Fine ? fine : value == Reading.Bad ? bad : null;
             links.Add(new DagLinkReading(
-                Dag, Members[m], own ? "PRIMARY" : "SECONDARY",
+                Dag, Members[m], state == NoRole && m == server ? "RESOLVING" : own ? "PRIMARY" : "SECONDARY",
                 Of(DagAlertPolicy.LinkDisconnectedMetric, "CONNECTED", "DISCONNECTED"),
                 Of(DagAlertPolicy.LinkNotHealthyMetric, "HEALTHY", step % 2 == 0 ? "NOT_HEALTHY" : "PARTIALLY_HEALTHY"),
                 m == server,
-                EndpointUrl: $"tcp://{Members[m]}-{endpoint}.test:5022"));
+                EndpointUrl: endpoint == 0 ? null : $"tcp://{Members[m]}-{endpoint}.test:5022"));
+            if (server != primary || own || state == NoRole)
+            {
+                continue;
+            }
 
-            /* A primary replica has no secondary lag. */
-            long? lag = own ? null
-                : metric != DagAlertPolicy.LagMetric || value == Reading.Fine ? LagSeconds - 1
+            long? lag = metric != DagAlertPolicy.LagMetric || value == Reading.Fine ? LagSeconds - 1
                 : value == Reading.Bad ? LagSeconds : null;
-            databases.Add(new DagLagReading(Dag, Members[m], "SalesDb", lag, false, m == server));
-            databases.Add(new DagLagReading(Dag, Members[m], "OtherDb", lag is null ? null : 1, false, m == server));
+            databases.Add(new DagLagReading(Dag, Members[m], "SalesDb", lag, false, false));
+            databases.Add(new DagLagReading(Dag, Members[m], "OtherDb", lag is null ? null : 1, false, false));
         }
 
         return (links.ToArray(), databases.ToArray());

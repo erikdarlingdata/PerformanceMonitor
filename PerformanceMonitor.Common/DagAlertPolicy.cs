@@ -90,13 +90,13 @@ public static class DagAlertPolicy
                 continue;
             }
 
+            if (IsOwnGlobalPrimary(link))
+            {
+                return AgVantage.LocalPrimary;
+            }
+
             if (link.IsLocal == true)
             {
-                if (string.Equals(link.RoleDesc, "PRIMARY", StringComparison.OrdinalIgnoreCase))
-                {
-                    return AgVantage.LocalPrimary;
-                }
-
                 best = AgVantage.Local;
             }
             else if (best == AgVantage.None)
@@ -123,14 +123,18 @@ public static class DagAlertPolicy
             : DagHealthJudgement.NotMeasurable;
     }
 
+    /// <summary>Whether the reporting server is this member and the global primary, so the member is behind nobody. No server returns
+    /// database rows for the global primary's own side, so a lag alert that is open for it ends on this.</summary>
+    public static bool IsOwnGlobalPrimary(DagLinkReading link) =>
+        link.IsLocal == true && string.Equals(link.RoleDesc, "PRIMARY", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// The lag verdict of one link from the database rows of that link: the worst <c>secondary_lag_seconds</c> against
     /// <paramref name="thresholdSeconds"/> (0 = off). A suspended database may raise the alert but never clear it (the AG rule: its lag
-    /// can sit at 0 because it never latched), and a link with no measured lag is not measurable. The global primary's own side is behind
-    /// nobody and has no lag to measure, so after a failover it counts as caught up.
+    /// can sit at 0 because it never latched), and a link with no measured lag is not measurable.
     /// </summary>
     public static AgSyncJudgement JudgeLag(
-        IEnumerable<DagLagReading> databasesOfOneLink, int thresholdSeconds, bool reporterIsGlobalPrimary, out DagLagReading worst)
+        IEnumerable<DagLagReading> databasesOfOneLink, int thresholdSeconds, out DagLagReading worst)
     {
         worst = default;
         if (thresholdSeconds <= 0)
@@ -143,11 +147,6 @@ public static class DagAlertPolicy
         long max = long.MinValue;
         foreach (var database in databasesOfOneLink)
         {
-            if (reporterIsGlobalPrimary && database.IsLocal == true)
-            {
-                return AgSyncJudgement.CaughtUp;
-            }
-
             if (database.IsSuspended == true)
             {
                 anySuspended = true;

@@ -1847,6 +1847,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         DagAlertPolicy.HealthyAgainDetail(link.DagName, link.MemberAgName), subject, cancellationToken);
                 }
             }
+
+            if (DagAlertPolicy.IsOwnGlobalPrimary(link))
+            {
+                await EndDagLagAsync(key, serverId, serverName, link.DagName, link.MemberAgName, subject, cancellationToken);
+            }
         }
     }
 
@@ -1886,9 +1891,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
 
             var subject = AgAlertContexts.LinkSubject(first.DagName, first.MemberAgName);
-            var isGlobalPrimary = _dagAuthority.TryGetValue(key, out var claim)
-                && claim.ServerId == serverId && claim.Vantage == AgVantage.LocalPrimary;
-            var judgement = DagAlertPolicy.JudgeLag(group, threshold, isGlobalPrimary, out var worst);
+            var judgement = DagAlertPolicy.JudgeLag(group, threshold, out var worst);
             if (judgement == AgSyncJudgement.Behind)
             {
                 _activeDagLag[key] = true;
@@ -1913,15 +1916,22 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
             else if (judgement == AgSyncJudgement.CaughtUp)
             {
-                SawStateClear(DagLagMetric, key);
-                EndStateAlert(_lastDagLagAlert, key, DagLagMetric, key);
-                if (_activeDagLag.TryRemove(key, out _))
-                {
-                    await RecordRecoveryAsync(
-                        DagLagMetric, key, serverId, serverName, DagAlertPolicy.LagRecoveredMetric,
-                        DagAlertPolicy.LagRecoveredDetail(first.DagName, first.MemberAgName), subject, cancellationToken);
-                }
+                await EndDagLagAsync(key, serverId, serverName, first.DagName, first.MemberAgName, subject, cancellationToken);
             }
+        }
+    }
+
+    /// <summary>Ends a link's lag alert, with its recovery when one is open.</summary>
+    private async Task EndDagLagAsync(
+        string key, int serverId, string serverName, string dagName, string memberAgName, string subject, CancellationToken cancellationToken)
+    {
+        SawStateClear(DagLagMetric, key);
+        EndStateAlert(_lastDagLagAlert, key, DagLagMetric, key);
+        if (_activeDagLag.TryRemove(key, out _))
+        {
+            await RecordRecoveryAsync(
+                DagLagMetric, key, serverId, serverName, DagAlertPolicy.LagRecoveredMetric,
+                DagAlertPolicy.LagRecoveredDetail(dagName, memberAgName), subject, cancellationToken);
         }
     }
 

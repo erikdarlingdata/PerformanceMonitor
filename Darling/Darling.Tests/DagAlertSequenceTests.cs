@@ -26,7 +26,7 @@ public sealed class DagAlertSequenceTests
     private sealed class App : IDagAlertApp, IAlertDeliverer
     {
         private readonly DarlingSelfAlertTests.Harness _h = new();
-        private readonly DarlingSelfAlertEvaluator _evaluator;
+        private DarlingSelfAlertEvaluator _evaluator;
 
         public App()
         {
@@ -38,6 +38,9 @@ public sealed class DagAlertSequenceTests
 
         public DateTime Now { get => _h.Now; set => _h.Now = value; }
         public bool SendsFail { get; set; }
+        public bool Muted { get => _h.Muted; set => _h.Muted = value; }
+        public HashSet<int>? Silenced => null;
+        public bool RepeatOvertakesFailedSend => true;
         public int DisconnectRefireMinutes { get => _h.AgDisconnectRefireMinutes; set => _h.AgDisconnectRefireMinutes = value; }
 
         public async Task<IReadOnlyList<DagSent>> SweepAsync(int serverId, DagLinkReading[] links, DagLagReading[] databases)
@@ -47,7 +50,7 @@ public sealed class DagAlertSequenceTests
             await _evaluator.ApplyDagLinkHealthAsync(serverId, name, links, CancellationToken.None);
             await _evaluator.ApplyDagLagAsync(serverId, name, databases, CancellationToken.None);
             return _h.Deliverer.Outcomes.Skip(outcomes)
-                .Select(o => new DagSent(o.MetricName, DagAlertSequences.MemberIn(o.DetailText), SendsFail ? "failed" : "told", int.Parse(o.ServerName, CultureInfo.InvariantCulture)))
+                .Select(o => new DagSent(o.MetricName, DagAlertSequences.MemberIn(o.DetailText), o.Muted ? "muted" : SendsFail ? "failed" : "told", int.Parse(o.ServerName, CultureInfo.InvariantCulture)))
                 .Concat(_h.History.Records.Skip(records)
                     .Select(r => new DagSent(r.MetricName, DagAlertSequences.MemberIn(r.DetailText), "clear", int.Parse(r.ServerName, CultureInfo.InvariantCulture))))
                 .ToList();
@@ -55,10 +58,12 @@ public sealed class DagAlertSequenceTests
 
         public void Remove(int serverId) => _evaluator.Forget(serverId);
 
+        public void Restart() => _evaluator = _h.Build();
+
         public Task DeliverAsync(AlertOutcome outcome, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
         public Task<AlertDelivery?> DeliverAndReportAsync(AlertOutcome outcome, CancellationToken cancellationToken = default) =>
-            Task.FromResult(SendsFail ? AlertDelivery.DelivererFailed("refused") : null);
+            Task.FromResult(SendsFail && !outcome.Muted ? AlertDelivery.DelivererFailed("refused") : null);
     }
 
     [Theory]
@@ -70,5 +75,10 @@ public sealed class DagAlertSequenceTests
 
     [Fact]
     public Task Lag_EndsWhenTheLaggingSideBecomesTheGlobalPrimary() =>
-        DagAlertSequences.AssertAgreesAsync("both:1:1 failover both:1:1", DagAlertPolicy.LagMetric, new App());
+        DagAlertSequences.AssertAgreesAsync("both:1:1 failover both:0:1 failover both:1:1", DagAlertPolicy.LagMetric, new App());
+
+    [Fact]
+    public Task AnAlertThatReachedNobody_IsSentAgain_WhenTheLinkGetsItsEndpoint() =>
+        DagAlertSequences.AssertAgreesAsync(
+            "endpoint:0 restart:0 sendfails sweep0:1:1 sendfails endpoint:1 sweep0:1:5", DagAlertPolicy.LinkNotHealthyMetric, new App());
 }
