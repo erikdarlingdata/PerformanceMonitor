@@ -159,6 +159,38 @@ public sealed class ViewerKnownPatternEditorLivePostgresTests
     }
 
     [Fact]
+    public async Task AnEditOfAnEntryThatChangedSinceItOpened_IsRefused_AndAFreshReadSaves()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the known pattern editor live test.");
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await MigratedStoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var first = new ViewerDataService(scratch.ConnectionString);
+        await using var second = new ViewerDataService(scratch.ConnectionString);
+        static KnownPatternInput Note(string note) => new(null, null, null, null, null, note, null);
+        await first.InsertKnownPatternAsync(Note("as added"), ct);
+
+        /* The first round opens an entry that was never edited, the second one that was. */
+        foreach (var theirs in new[] { "theirs", "theirs again" })
+        {
+            var opened = Assert.Single(await first.GetKnownPatternsAsync(ct));
+            Assert.Equal(KnownPatternEditResult.Saved, await second.UpdateKnownPatternAsync(opened, Note(theirs), ct));
+            Assert.Equal(KnownPatternEditResult.Changed, await first.UpdateKnownPatternAsync(opened, Note("mine"), ct));
+            Assert.Equal(theirs, Assert.Single(await first.GetKnownPatternsAsync(ct)).Note);
+        }
+
+        var fresh = Assert.Single(await first.GetKnownPatternsAsync(ct));
+        Assert.Equal(KnownPatternEditResult.Saved, await first.UpdateKnownPatternAsync(fresh, Note("mine"), ct));
+
+        /* A client that sends no version still saves by id. */
+        await using var nineArguments = new NpgsqlCommand(
+            $"SELECT config.update_known_pattern({fresh.Id}, NULL, NULL, NULL, NULL, 30, 'older client', NULL, 'older client')", connection);
+        Assert.True((bool)(await nineArguments.ExecuteScalarAsync(ct))!);
+        Assert.Equal("older client", Assert.Single(await first.GetKnownPatternsAsync(ct)).Note);
+    }
+
+    [Fact]
     public async Task TheViewer_AddsListsEditsAndDeletesEntries_AndARefusedInputWritesNothing()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the known pattern editor live test.");
@@ -192,7 +224,7 @@ public sealed class ViewerKnownPatternEditorLivePostgresTests
         Assert.NotNull(listed.ExpiresAtUtc);
         Assert.True(Math.Abs((listed.ExpiresAtUtc!.Value - expires).TotalSeconds) < 1, "the expiry must read back as the UTC instant written");
 
-        Assert.True(await viewer.UpdateKnownPatternAsync(id, new KnownPatternInput(null, null, null, null, 30, "edited note", null), ct));
+        Assert.Equal(KnownPatternEditResult.Saved, await viewer.UpdateKnownPatternAsync(listed, new KnownPatternInput(null, null, null, null, 30, "edited note", null), ct));
         var edited = Assert.Single(await viewer.GetKnownPatternsAsync(ct));
         Assert.Equal("edited note", edited.Note);
         Assert.Null(edited.MetricName);
@@ -204,7 +236,7 @@ public sealed class ViewerKnownPatternEditorLivePostgresTests
         Assert.Equal(listed.CreatedBy, edited.CreatedBy);
 
         // A server that is not registered is refused with the store's sentence, and nothing changes.
-        var unknownServer = await Assert.ThrowsAsync<ArgumentException>(() => viewer.UpdateKnownPatternAsync(id, new KnownPatternInput(987654, null, null, null, null, "ghost server", null), ct));
+        var unknownServer = await Assert.ThrowsAsync<ArgumentException>(() => viewer.UpdateKnownPatternAsync(edited, new KnownPatternInput(987654, null, null, null, null, "ghost server", null), ct));
         Assert.Contains("No monitored server", unknownServer.Message, StringComparison.Ordinal);
         await Assert.ThrowsAsync<ArgumentException>(() => viewer.InsertKnownPatternAsync(new KnownPatternInput(987654, null, null, null, null, "ghost server", null), ct));
         Assert.Equal("edited note", Assert.Single(await viewer.GetKnownPatternsAsync(ct)).Note);
@@ -213,12 +245,12 @@ public sealed class ViewerKnownPatternEditorLivePostgresTests
         var refused = new KnownPatternInput(null, null, null, null, null, "   ", null);
         var thrown = await Assert.ThrowsAsync<ArgumentException>(() => viewer.InsertKnownPatternAsync(refused, ct));
         Assert.Contains(refused.Validate()!, thrown.Message, StringComparison.Ordinal);
-        await Assert.ThrowsAsync<ArgumentException>(() => viewer.UpdateKnownPatternAsync(id, refused, ct));
+        await Assert.ThrowsAsync<ArgumentException>(() => viewer.UpdateKnownPatternAsync(edited, refused, ct));
         Assert.Equal("edited note", Assert.Single(await viewer.GetKnownPatternsAsync(ct)).Note);
 
         Assert.True(await viewer.DeleteKnownPatternAsync(id, ct));
         Assert.False(await viewer.DeleteKnownPatternAsync(id, ct), "deleting an entry that is gone reports false");
-        Assert.False(await viewer.UpdateKnownPatternAsync(id, new KnownPatternInput(null, null, null, null, null, "late edit", null), ct));
+        Assert.Equal(KnownPatternEditResult.Gone, await viewer.UpdateKnownPatternAsync(edited, new KnownPatternInput(null, null, null, null, null, "late edit", null), ct));
         Assert.Empty(await viewer.GetKnownPatternsAsync(ct));
     }
 

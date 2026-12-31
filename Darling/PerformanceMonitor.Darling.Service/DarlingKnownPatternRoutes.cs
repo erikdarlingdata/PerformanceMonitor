@@ -36,6 +36,9 @@ internal static class DarlingKnownPatternRoutes
     private static readonly string[] BodyFields =
         ["server_id", "metric_name", "time_of_day", "time_zone", "window_minutes", "note", "expires_at_utc"];
 
+    /// <summary>The PUT field that holds the list's <c>version</c> of the entry when its form opened. Left out, nothing is checked.</summary>
+    private const string ExpectedVersionField = "expected_version";
+
     internal static void Map(WebApplication app, NpgsqlDataSource postgres, ILogger logger)
     {
         PgKnownPatternStore.UseSharedLogger(logger);
@@ -84,16 +87,20 @@ internal static class DarlingKnownPatternRoutes
             var stopwatch = Stopwatch.StartNew();
             try
             {
-                var (input, refusal) = await ReadInputAsync(context, serverLookup);
+                var (input, expectedVersion, refusal) = await ReadEditAsync(context, serverLookup);
                 if (input is null)
                 {
                     return ErrorResult("invalid", StatusCodes.Status400BadRequest, refusal!);
                 }
 
                 var editor = DarlingWebSeat.FromContext(context).EditorPrincipal;
-                if (!await store.UpdateAsync(id, input, editor, context.RequestAborted))
+                switch (await store.UpdateIfUnchangedAsync(id, input, editor, expectedVersion, context.RequestAborted))
                 {
-                    return NotFoundResult();
+                    case KnownPatternEditResult.Gone:
+                        return NotFoundResult();
+                    case KnownPatternEditResult.Changed:
+                        return ErrorResult("conflict", StatusCodes.Status409Conflict,
+                            "Someone else changed this known pattern, so nothing was saved. Close and reopen it.");
                 }
 
                 logger.LogInformation("Known pattern edit by {Principal}: id {Id}", editor, id);
@@ -140,6 +147,39 @@ internal static class DarlingKnownPatternRoutes
     /// The store's own <see cref="KnownPatternInput.Validate"/> check still runs on the result, so its text is what a bad value reads.</summary>
     internal static async Task<(KnownPatternInput? Input, string? Refusal)> ReadInputAsync(HttpContext context, Func<int, Task<string?>> serverLookup)
     {
+        var (body, refusal) = await ReadBodyAsync(context);
+        return body is null ? (null, refusal) : await BuildInputAsync(body, serverLookup);
+    }
+
+    /// <summary>The same for an edit, whose body may also hold <see cref="ExpectedVersionField"/>.</summary>
+    private static async Task<(KnownPatternInput? Input, DateTime? ExpectedVersion, string? Refusal)> ReadEditAsync(
+        HttpContext context, Func<int, Task<string?>> serverLookup)
+    {
+        var (body, refusal) = await ReadBodyAsync(context);
+        if (body is null)
+        {
+            return (null, null, refusal);
+        }
+
+        var (versionText, versionError) = Str(body, ExpectedVersionField);
+        DateTime version = default;
+        if (versionError is null && versionText is not null && !PgKnownPatternStore.TryParseVersion(versionText, out version))
+        {
+            versionError = $"{ExpectedVersionField} must be the version the list gave.";
+        }
+
+        if (versionError is not null)
+        {
+            return (null, null, versionError);
+        }
+
+        body.Remove(ExpectedVersionField);
+        var (input, inputRefusal) = await BuildInputAsync(body, serverLookup);
+        return (input, versionText is null ? null : (DateTime?)version, inputRefusal);
+    }
+
+    private static async Task<(JsonObject? Body, string? Refusal)> ReadBodyAsync(HttpContext context)
+    {
         using var buffer = new MemoryStream();
         var chunk = new byte[4096];
         int read;
@@ -155,7 +195,6 @@ internal static class DarlingKnownPatternRoutes
 
         var text = System.Text.Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
 
-        JsonObject body;
         try
         {
             if (JsonNode.Parse(text) is not JsonObject parsed)
@@ -164,7 +203,7 @@ internal static class DarlingKnownPatternRoutes
             }
 
             _ = parsed.Count;
-            body = parsed;
+            return (parsed, null);
         }
         catch (JsonException)
         {
@@ -174,7 +213,10 @@ internal static class DarlingKnownPatternRoutes
         {
             return (null, "Request body has a duplicate field.");
         }
+    }
 
+    private static async Task<(KnownPatternInput? Input, string? Refusal)> BuildInputAsync(JsonObject body, Func<int, Task<string?>> serverLookup)
+    {
         foreach (var pair in body)
         {
             if (Array.IndexOf(BodyFields, pair.Key) < 0)
