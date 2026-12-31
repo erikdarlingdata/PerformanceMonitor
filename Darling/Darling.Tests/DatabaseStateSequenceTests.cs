@@ -64,9 +64,9 @@ public sealed class DatabaseStateSequenceTests
 
             _open = true;
             var send = _sends.GetValueOrDefault(db.Current);
-            /* The docs do not say it (#2166): a chosen state is told once, an integrity state repeats on the cooldown. Each state
-               has its own cooldown. */
-            if (w.Suppressed || (db.Current != "SUSPECT" && _announced == db.Current) || w.Now < send.Next)
+            /* The docs do not say it (#2166): OFFLINE and RESTORING are told once, any other state repeats on the cooldown.
+               Each state has its own cooldown. */
+            if (w.Suppressed || (db.Current is "OFFLINE" or "RESTORING" && _announced == db.Current) || w.Now < send.Next)
             {
                 return null;
             }
@@ -179,6 +179,7 @@ public sealed class DatabaseStateSequenceTests
                 case "drop": db.Dropped = !db.Dropped; continue;
                 case "state": db.Current = States[arg / 10]; break;
                 case "restart":
+                    h.Now = w.Now = w.Now.AddSeconds(1);
                     engine = h.Build();
                     foreach (var model in models.Values)
                     {
@@ -189,7 +190,7 @@ public sealed class DatabaseStateSequenceTests
             }
 
             /* The first check after a start is part of the restart step. */
-            var passed = what switch { "pass" => TimeSpan.FromMinutes(arg), "restart" => TimeSpan.FromSeconds(1), _ => TimeSpan.FromMinutes(1) };
+            var passed = what switch { "pass" => TimeSpan.FromMinutes(arg), "restart" => TimeSpan.Zero, _ => TimeSpan.FromMinutes(1) };
             h.Now = w.Now += passed;
             adapter.Fails = what == "readfails";
             h.Adapter.DatabaseStatesNoVerdict = what == "norow";
