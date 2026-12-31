@@ -166,7 +166,10 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
     {
         var executions = await _service.GetObjectExecutionsAsync(serverId, database, start, null, plan, open, through);
         var references = await _service.GetObjectReferencesAsync(serverId, database, start, executions, null, null, plan, open, through);
-        return plan.WindowDays + plan.DayList + plan.RawPredicate + Canon(executions) + Canon(references);
+        /* The plan holds its summed days in the order the engine returned them. */
+        var days = string.Join(",", plan.SummedDays.Order().Select(d => d.ToString("O", System.Globalization.CultureInfo.InvariantCulture)));
+        var raw = string.Join(",", plan.RawRanges.Select(r => $"{r.Item1:O}/{r.Item2:O}"));
+        return $"{plan.WindowDays} [{days}] [{raw}] " + Canon(executions) + Canon(references);
     }
 
     /// <summary>One server and database from every day's midnight and from inside every day. <paramref name="widely"/> adds window ends, another database and another server.</summary>

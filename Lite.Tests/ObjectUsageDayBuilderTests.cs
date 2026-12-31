@@ -96,9 +96,19 @@ public sealed class ObjectUsageDayBuilderTests : IDisposable
 
     private static string Paths(IEnumerable<string> paths) => "[" + string.Join(", ", paths.Select(p => "'" + p.Replace("\\", "/").Replace("'", "''") + "'")) + "]";
 
-    /// <summary>Builds every closed day of a store of another test class, on a builder of its own.</summary>
-    internal static Task<ObjectUsageDayPass> BuildAllAsync(DuckDbInitializer store, DateTime nowUtc) =>
-        new ObjectUsageDayBuilder(store, store.ArchivePath, logger: null).RunAsync(nowUtc, Long, Token);
+    /// <summary>Builds every closed day of a store of another test class. The pass keeps no archive day rows, so the test decides when they are read.</summary>
+    internal static async Task<ObjectUsageDayPass> BuildAllAsync(DuckDbInitializer store, DateTime nowUtc)
+    {
+        store.ArchiveListingForTests = _ => throw new IOException("not listed");
+        try
+        {
+            return await new ObjectUsageDayBuilder(store, store.ArchivePath, logger: null).RunAsync(nowUtc, Long, Token);
+        }
+        finally
+        {
+            store.ArchiveListingForTests = null;
+        }
+    }
 
     /// <summary>Deletes the server's files of the days that <paramref name="which"/> takes, so these days are read from their rows.</summary>
     internal static void DeleteDays(DuckDbInitializer store, int serverId, Func<DateOnly, bool> which)

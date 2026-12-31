@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using PerformanceMonitorLite.Database;
@@ -69,7 +70,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         Assert.Equal(0L, HotRows());
 
         var after = await service.PlanObjectUsageDaysAsync(ServerId, start);
-        Assert.Equal(before.SummedDays, after.SummedDays);
+        Assert.Equal(before.SummedDays.Order(), after.SummedDays.Order());
         var scanned = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, ObjectUsageDayPlan.None);
         var summed = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, after);
         Assert.NotEmpty(summed.Modules);
