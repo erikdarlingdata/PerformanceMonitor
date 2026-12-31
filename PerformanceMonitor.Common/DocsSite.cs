@@ -21,5 +21,4 @@ public static class DocsSite
     public const string DarlingLinux = Root + "darling/linux/";
     public const string DarlingSecurity = Root + "darling/security/";
     public const string LiteExtendedEvents = Root + "lite-extended-events/";
-    public const string McpServer = Root + "mcp-server/";
 }
