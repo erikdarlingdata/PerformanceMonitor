@@ -1473,6 +1473,44 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
     }
 
     [Fact]
+    public async Task AServerFirstReadWhileItsRemovalWaitsForTheLock_KeepsItsOnlySummedDay()
+    {
+        await OpenStoreAsync();
+        AddFullDays(ServerId, 3000, 2, 3, 4, 5, 6);
+        AddFullDays(OtherServerId, 3000, 8);
+        AddFullDays(ThirdServerId, 3000, 7);
+        Assert.Equal(7, await UnboundedPassAsync());
+        var limit = LimitWithTarget(CheckpointedSumsBytes());
+        AddFullDays(ServerId, 3000, 1);
+
+        /* A writer takes the lock after the first removal, so the second one waits. The read comes in while it does. */
+        Thread? writer = null;
+        _ = await PassAsync(limit, afterStep: step =>
+        {
+            if (step != "make room" || writer is not null)
+            {
+                return;
+            }
+
+            using var held = new ManualResetEventSlim();
+            writer = new Thread(() =>
+            {
+                using var writeLock = _store!.AcquireWriteLock(TimeSpan.FromSeconds(30));
+                held.Set();
+                Thread.Sleep(1000);
+                ObjectUsageDaySums.NoteAsked(_store!, ThirdServerId, _today.AddHours(12));
+            });
+            writer.Start();
+            Assert.True(held.Wait(TimeSpan.FromSeconds(30)));
+        });
+
+        Assert.NotNull(writer);
+        writer.Join();
+        Assert.DoesNotContain((OtherServerId, 8), CatalogDays());
+        Assert.Contains((ThirdServerId, 7), CatalogDays());
+    }
+
+    [Fact]
     public async Task AServerReadAfterAnotherFilledTheTarget_GetsSumsForItsWindowWithinAFewPasses()
     {
         await OpenStoreAsync();
