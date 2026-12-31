@@ -375,9 +375,11 @@ public sealed class HypotheticalIndexBatchLiveTests : IClassFixture<ScramTlsClus
                 $$ SELECT 0::oid, 'hypo_ignored_idx'::text $$;
                 CREATE FUNCTION pg_catalog.hypopg_reset() RETURNS void LANGUAGE sql AS $$ SELECT $$;
                 """, ct);
+            /* The superuser connection pins search_path, so the wait reads the server's value without the pin. */
+            var unpinned = new NpgsqlConnectionStringBuilder(app) { Options = null }.ConnectionString;
             await ExecAsync(admin, "ALTER SYSTEM SET search_path = 'sales'", ct);
             await ExecAsync(admin, "SELECT pg_catalog.pg_reload_conf()", ct);
-            TestWait.WaitUntil(() => ServerPathIsSales(app), TimeSpan.FromSeconds(30), conditionName: "the server's search_path did not reload");
+            TestWait.WaitUntil(() => ServerPathIsSales(unpinned), TimeSpan.FromSeconds(30), conditionName: "the server's search_path did not reload");
 
             Environment.SetEnvironmentVariable(PasswordVariable, checkPassword);
             var config = new MonitoredServer
