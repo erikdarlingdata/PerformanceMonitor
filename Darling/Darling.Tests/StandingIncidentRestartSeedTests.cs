@@ -412,7 +412,7 @@ public sealed class StandingCaptureDownRestartSeedTests
 
         public DarlingSelfAlertTests.FakeHistoryStore History { get; } = new();
         public DarlingSelfAlertTests.FakeSettings Settings { get; } = new() { CooldownMinutes = 5 };
-        private AlertEngineTests.RecordingDeliverer Deliverer { get; } = new();
+        public AlertEngineTests.RecordingDeliverer Deliverer { get; } = new();
         public DateTime Now { get; set; } = Start;
         public PerformanceMonitor.Darling.Service.DarlingSelfAlertEvaluator Evaluator { get; }
         public int Fires => Deliverer.Outcomes.Count;
@@ -438,6 +438,84 @@ public sealed class StandingCaptureDownRestartSeedTests
             };
             return Evaluator.ApplyCaptureDownAsync(ServerId, Name, Array.Empty<string>(), notRunOnEngine, Ct, ensure: ensure);
         }
+
+        /// <summary>A look at the newest runs of the blocking and deadlock collectors. SESSION_MISSING is a capture that is down.</summary>
+        public Task LookAsync(string blocking, string deadlocks)
+        {
+            var statuses = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["blocked_process_report"] = blocking, ["deadlocks"] = deadlocks, ["attention"] = "SUCCESS",
+            };
+            var missing = new[] { (Name: "Blocking", Status: blocking), (Name: "Deadlock", Status: deadlocks) }
+                .Where(c => c.Status == "SESSION_MISSING").Select(c => c.Name).ToArray();
+            return Evaluator.ApplyCaptureDownAsync(ServerId, Name, missing, Array.Empty<string>(), Ct,
+                ensure: PerformanceMonitor.Darling.Service.CaptureSessionEnsureReport.Empty with { LastRowStatuses = statuses });
+        }
+
+        /// <summary>The history holds an open alert that names <paramref name="captures"/>. With none it is the row of an older version.</summary>
+        public void HoldOpenAlert(params string[] captures) =>
+            History.OpenFire = new AlertHistoryFire(Start.AddDays(-2), 0,
+                captures.Length == 0 ? null : AlertContextSerializer.Serialize(new AlertContext { StandingFor = captures.ToList() }));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAlertedCaptureWithAnUnknownState_KeepsTheAlertOpen_WhenAnotherCaptureComesBack(bool restarted)
+    {
+        var rig = new Rig();
+        if (restarted)
+        {
+            rig.HoldOpenAlert("Deadlock");
+        }
+        else
+        {
+            await rig.LookAsync("SUCCESS", "SESSION_MISSING");
+            Assert.Equal(new[] { "Deadlock" }, Assert.Single(rig.Deliverer.Outcomes).Context?.StandingFor);
+        }
+
+        var fires = rig.Fires;
+        await rig.LookAsync("SESSION_MISSING", "ERROR");
+        await rig.LookAsync("SUCCESS", "ERROR");
+        Assert.Empty(rig.History.Records);
+
+        await rig.LookAsync("SUCCESS", "SUCCESS");
+        var closing = Assert.Single(rig.History.Records);
+        Assert.Equal("Capture Restored", closing.MetricName);
+        Assert.Equal(fires, rig.Fires);
+    }
+
+    [Fact]
+    public async Task ACaptureTheOldAlertDidNotName_ThatNeverReads_DoesNotHoldItOpen()
+    {
+        var rig = new Rig();
+        rig.HoldOpenAlert("Blocking");
+
+        await rig.LookAsync("ERROR", "ERROR");
+        Assert.Empty(rig.History.Records);
+
+        /* The capture is still down: the same alert, so nothing is announced. */
+        await rig.LookAsync("SESSION_MISSING", "ERROR");
+        Assert.Equal(0, rig.Fires);
+
+        await rig.LookAsync("SUCCESS", "ERROR");
+        await rig.LookAsync("SUCCESS", "ERROR");
+        Assert.Equal("Capture Restored", Assert.Single(rig.History.Records).MetricName);
+    }
+
+    [Fact]
+    public async Task AnOldRowWithoutNames_StaysOpen_UntilEveryCaptureIsKnown()
+    {
+        var rig = new Rig();
+        rig.HoldOpenAlert();
+
+        await rig.LookAsync("SESSION_MISSING", "ERROR");
+        await rig.LookAsync("SUCCESS", "ERROR");
+        Assert.Empty(rig.History.Records);
+        Assert.Equal(0, rig.Fires);
+
+        await rig.LookAsync("SUCCESS", "SUCCESS");
+        Assert.Equal("Capture Restored", Assert.Single(rig.History.Records).MetricName);
     }
 
     [Theory]
