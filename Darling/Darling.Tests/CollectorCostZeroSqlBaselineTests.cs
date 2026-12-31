@@ -90,7 +90,7 @@ public sealed class CollectorCostZeroSqlBaselineTests
                 await InsertCostAsync(connection, ct, Day0, collector, FullDayMs);
             }
 
-            var regressions = await DarlingCollectorCostReader.GetCostRegressionsAsync(
+            var (regressions, _) = await DarlingCollectorCostReader.GetCostRegressionsAsync(
                 postgres, Day0.AddDays(-13), baselineFloorMs: 1_000, factor: 2.0,
                 addedMsFloor: DarlingSelfAlertEvaluator.CostRegressionAddedMsFloor, cancellationToken: ct);
             var movers = await DarlingCollectorCostReader.GetCostMoversAsync(

@@ -141,7 +141,7 @@ public sealed class CollectorCostRegressionDispersionTests
             await InsertCostAsync(connection, ct, Day0, BimodalRegressed, 32_100L);
             await InsertCostAsync(connection, ct, Day0, InterpolationWouldReport, 40_000L);
 
-            var regressions = await DarlingCollectorCostReader.GetCostRegressionsAsync(
+            var (regressions, _) = await DarlingCollectorCostReader.GetCostRegressionsAsync(
                 postgres, Day0.AddDays(-13), baselineFloorMs: 1_000, factor: Factor,
                 addedMsFloor: AddedMsFloor, cancellationToken: ct);
 

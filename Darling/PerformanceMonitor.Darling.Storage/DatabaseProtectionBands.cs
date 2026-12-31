@@ -277,6 +277,26 @@ public static class DatabaseProtectionBands
     /// collection-stopped alert's to report, so it neither fires nor clears an overdue alert and shows no chip.</summary>
     public static readonly TimeSpan CaptureFreshness = TimeSpan.FromHours(3);
 
+    /// <summary>The databases whose <paramref name="kind"/> fact this capture could not judge (#14256), older error logs still to read included: neither overdue nor proof that it is in date.</summary>
+    public static IReadOnlySet<string> UnreadDatabases(
+        IReadOnlyList<DatabaseProtectionFact> facts, DateTime capturedAt, Func<string, DatabaseProtectionThresholds> thresholdsFor, string kind)
+    {
+        ArgumentNullException.ThrowIfNull(facts);
+        ArgumentNullException.ThrowIfNull(thresholdsFor);
+        var unread = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var fact in facts)
+        {
+            var bands = Evaluate(fact, capturedAt, thresholdsFor(fact.DatabaseName));
+            var band = kind == KindFullBackup ? bands.FullBackup : kind == KindLogBackup ? bands.LogBackup : bands.CheckDb;
+            if (band.State is Unavailable or Unknown or Pending && fact.Platform != DatabaseProtectionCollector.PlatformManaged)
+            {
+                unread.Add(fact.DatabaseName);
+            }
+        }
+
+        return unread;
+    }
+
     /// <summary>Every overdue fact of the capture, one entry per database and fact, in the order of the databases then full backup, log backup, CHECKDB.
     /// The only place that turns bands into "overdue", so the alerts, the fleet chip and the Viewer agree with the tool.</summary>
     public static IReadOnlyList<DatabaseProtectionOverdue> OverdueFacts(

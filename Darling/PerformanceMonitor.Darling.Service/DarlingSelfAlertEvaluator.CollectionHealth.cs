@@ -853,23 +853,25 @@ internal sealed partial class DarlingSelfAlertEvaluator
         var resolver = new DatabaseProtectionThresholdResolver(
             _protectionThresholds(), (wire, database, global) => _resolveThreshold(wire, serverKey, database, global));
         var overdue = DatabaseProtectionBands.OverdueFacts(read.Databases, capturedAt, resolver.ForDatabase);
+        var databases = read.Databases;
+        IReadOnlySet<string> Unread(string kind) => DatabaseProtectionBands.UnreadDatabases(databases, capturedAt, resolver.ForDatabase, kind);
         if (_backupOverdueEnabled())
         {
-            await ApplyOverdueMetricAsync(serverId, serverName, BackupOverdueMetric, DatabaseProtectionBands.KindFullBackup, overdue,
+            await ApplyOverdueMetricAsync(serverId, serverName, BackupOverdueMetric, DatabaseProtectionBands.KindFullBackup, overdue, Unread(DatabaseProtectionBands.KindFullBackup),
                 "last full backup",
                 " A database without a recent full backup cannot be restored to a recent point.", sweepGeneration, cancellationToken);
         }
 
         if (_logBackupOverdueEnabled())
         {
-            await ApplyOverdueMetricAsync(serverId, serverName, LogBackupOverdueMetric, DatabaseProtectionBands.KindLogBackup, overdue,
+            await ApplyOverdueMetricAsync(serverId, serverName, LogBackupOverdueMetric, DatabaseProtectionBands.KindLogBackup, overdue, Unread(DatabaseProtectionBands.KindLogBackup),
                 "last log backup",
                 " Point-in-time recovery stops at the last log backup, and the log cannot be reused until one runs.", sweepGeneration, cancellationToken);
         }
 
         if (_checkDbOverdueEnabled())
         {
-            await ApplyOverdueMetricAsync(serverId, serverName, CheckDbOverdueMetric, DatabaseProtectionBands.KindCheckDb, overdue,
+            await ApplyOverdueMetricAsync(serverId, serverName, CheckDbOverdueMetric, DatabaseProtectionBands.KindCheckDb, overdue, Unread(DatabaseProtectionBands.KindCheckDb),
                 "last good CHECKDB",
                 " Corruption can sit unnoticed and be copied into every backup taken meanwhile.", sweepGeneration, cancellationToken);
         }
@@ -878,8 +880,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>The most overdue databases one Backup, Log Backup or CHECKDB Overdue alert names; the rest are counted ("and N more").</summary>
     internal const int OverdueDetailDatabases = 10;
 
+    /// <summary>The databases an open alert still waits for (#14256): those it named before that this read did not judge.</summary>
+    private static HashSet<string> StillWaiting(ConcurrentDictionary<string, IReadOnlySet<string>> active, string key, Func<string, bool> unread) =>
+        active.TryGetValue(key, out var alerted) ? alerted.Where(unread).ToHashSet(StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
+
     private async Task ApplyOverdueMetricAsync(
-        int serverId, string serverName, string metric, string kind, IReadOnlyList<DatabaseProtectionOverdue> overdue,
+        int serverId, string serverName, string metric, string kind, IReadOnlyList<DatabaseProtectionOverdue> overdue, IReadOnlySet<string> unread,
         string factName, string consequence, int? sweepGeneration, CancellationToken cancellationToken)
     {
         var key = Key(serverId);
@@ -888,9 +894,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
         /* #7202: the oldest first, a database never backed up or checked (no age) before any dated one, so the names the alert
            carries are the worst ones. OrderBy is stable, so equal ages keep the read's order. */
         var items = overdue.Where(o => o.Kind == kind).OrderBy(o => o.Age.HasValue).ThenByDescending(o => o.Age).ToList();
+        var waiting = StillWaiting(_activeDatabaseProtection, stateKey, unread.Contains);
         if (items.Count > 0)
         {
-            _activeDatabaseProtection[stateKey] = true;
+            waiting.UnionWith(items.Select(i => i.Database));
+            _activeDatabaseProtection[stateKey] = waiting;
             await SeedStandingStateAsync(_lastDatabaseProtectionAlert, stateKey, key, key, metric, cancellationToken);
             var decision = DecideStateAlert(_lastDatabaseProtectionAlert, stateKey, metric, key, now, out var refire);
             if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
@@ -929,7 +937,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 NoteStateSend(metric, key, delivery);
             }
         }
-        else if (SawStateClear(metric, stateKey) && _activeDatabaseProtection.TryRemove(stateKey, out var was) && was)
+        else if (waiting.Count > 0)
+        {
+            _activeDatabaseProtection[stateKey] = waiting;
+        }
+        else if (SawStateClear(metric, stateKey) && _activeDatabaseProtection.TryRemove(stateKey, out _))
         {
             EndStateAlert(_lastDatabaseProtectionAlert, stateKey, metric, key);
             await RecordResolutionAsync(new AlertResolution(
@@ -980,9 +992,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
         NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
     {
         var now = _utcNow();
+        var alerted = _activeIdentityCapacity.GetValueOrDefault(Key(serverId));
         var read = await ReadWithOneRetryAsync(
             token => DarlingIdentityCapacityReader.ReadNewestScansAsync(
-                postgres, serverId, DatabaseFilter.All, now - IdentityCapacityWindow, now, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, logger: _logger, cancellationToken: token),
+                postgres, serverId, DatabaseFilter.All, now - IdentityCapacityWindow, now, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, logger: _logger, alerted: alerted, cancellationToken: token),
             serverId, IdentityCapacityReadName, cancellationToken);
         /* #10247: a read whose every scanned database was left out (set OFFLINE, or dropped) still judged them, and judged them clean, so an open
            alert for them clears. A window with no scan at all judges nothing. */
@@ -1027,12 +1040,15 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
         }
 
+        var judged = read.Databases.Select(d => d.DatabaseName).Concat(read.Omitted).ToHashSet(StringComparer.Ordinal);
+        var waiting = StillWaiting(_activeIdentityCapacity, key, name => !judged.Contains(name));
         if (hits.Count > 0)
         {
             /* The worst first: critical before warning, then the fullest. A column banded on days can be less full than one banded on percent. */
             hits.Sort((a, b) => IdentityCapacityMath.Rank(b.Band).CompareTo(IdentityCapacityMath.Rank(a.Band)) is var byBand and not 0 ? byBand : b.Percent.CompareTo(a.Percent));
             var isCritical = hits.Any(h => h.Band == IdentityCapacityMath.BandCritical);
-            _activeIdentityCapacity[key] = true;
+            waiting.UnionWith(hits.Select(h => h.Column.DatabaseName));
+            _activeIdentityCapacity[key] = waiting;
             await SeedStandingStateAsync(_lastIdentityCapacityAlert, key, key, key, IdentityCapacityMetric, cancellationToken, ranked: true);
             var decision = DecideStateAlert(_lastIdentityCapacityAlert, key, IdentityCapacityMetric, key, now, out var refire, severityRank: isCritical ? 2 : 1);
             if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
@@ -1069,7 +1085,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 NoteStateSend(IdentityCapacityMetric, key, delivery);
             }
         }
-        else if (SawStateClear(IdentityCapacityMetric, key) && _activeIdentityCapacity.TryRemove(key, out var was) && was)
+        else if (waiting.Count > 0)
+        {
+            _activeIdentityCapacity[key] = waiting;
+        }
+        else if (SawStateClear(IdentityCapacityMetric, key) && _activeIdentityCapacity.TryRemove(key, out _))
         {
             EndStateAlert(_lastIdentityCapacityAlert, key, IdentityCapacityMetric, key);
             await RecordResolutionAsync(new AlertResolution(

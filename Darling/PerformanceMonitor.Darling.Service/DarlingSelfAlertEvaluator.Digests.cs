@@ -54,13 +54,15 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        List<Mcp.DarlingCollectorCostReader.CostRegression> regressions;
+        List<Mcp.DarlingCollectorCostReader.CostRegression> risen;
+        List<Mcp.DarlingCollectorCostReader.CostPair> pairs;
         var readClock = Stopwatch.StartNew();
         try
         {
-            regressions = await Mcp.DarlingCollectorCostReader.GetCostRegressionsAsync(
+            /* No added-cost floor here: a pair whose runs are still slow but too few to reach the floor has not recovered (#14256). */
+            (risen, pairs) = await Mcp.DarlingCollectorCostReader.GetCostRegressionsAsync(
                 postgres, _utcNow() - CostRegressionBaselineWindow,
-                CostRegressionBaselineFloorMs, CostRegressionFactor, CostRegressionAddedMsFloor,
+                CostRegressionBaselineFloorMs, CostRegressionFactor, addedMsFloor: 0,
                 cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -95,8 +97,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
-        var routing = RouteCostRegressions(regressions, census);
-        await ApplyCostRegressionsAsync(routing.Paging, cancellationToken);
+        var routing = RouteCostRegressions(risen.Where(r => r.AddedMsPerDay >= CostRegressionAddedMsFloor).ToList(), census);
+        var evidence = new CostClearEvidence(pairs.ToDictionary(p => CostKey(p.ServerId, p.CollectorName), StringComparer.Ordinal));
+        await ApplyCostRegressionsAsync(routing.Paging, cancellationToken, evidence);
 
         /* The digest's own interval, checked here so 23 of every 24 hourly ticks do no extra store work —
            the delivered-today gate (#3580): memory first, the stamp only when memory cannot answer. The
@@ -127,12 +130,25 @@ internal sealed partial class DarlingSelfAlertEvaluator
         await ApplyCollectorCostDigestAsync(movers, census, cancellationToken);
     }
 
+    private static string CostKey(int serverId, string collectorName) => $"cost:{serverId}:{collectorName}";
+
+    /// <summary>What a read says about pairs that no longer page (#14256): every pair with rows, by its alert key. A pair without rows is gone.</summary>
+    internal sealed record CostClearEvidence(IReadOnlyDictionary<string, Mcp.DarlingCollectorCostReader.CostPair> Pairs)
+    {
+        /// <summary>A pair with rows recovers only when it could be scored, is under the per-run rule, and ran often enough to have reached the
+        /// floor at the added cost that was alerted.</summary>
+        public bool Recovered(string key, double addedMsPerRun) =>
+            !Pairs.TryGetValue(key, out var pair)
+            || (pair.Scorable && !pair.Risen && pair.LatestRuns * addedMsPerRun >= CostRegressionAddedMsFloor);
+    }
+
     /// <summary>The apply half of <see cref="EvaluateCollectorCostAsync"/>, split out so the fire-once /
     /// re-fire / resolve lifecycle is unit-testable with a recording deliverer and a controllable clock,
     /// with the regression set fabricated rather than read from a store. Gated on the master alerts
-    /// switch, like every sibling apply (#3464 — this was the one that was not).</summary>
+    /// switch, like every sibling apply (#3464 — this was the one that was not). Without <paramref name="evidence"/> no open alert clears.</summary>
     internal async Task ApplyCostRegressionsAsync(
-        IReadOnlyList<Mcp.DarlingCollectorCostReader.CostRegression> regressions, CancellationToken cancellationToken)
+        IReadOnlyList<Mcp.DarlingCollectorCostReader.CostRegression> regressions, CancellationToken cancellationToken,
+        CostClearEvidence? evidence = null)
     {
         /* #3464: the consult this apply never had, and the measured half of that issue: with
            alerts_enabled read back false on both SQL Server stores, a Collector Cost Regression reached
@@ -152,9 +168,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         foreach (var regression in regressions)
         {
-            var key = $"cost:{regression.ServerId}:{regression.CollectorName}";
+            var key = CostKey(regression.ServerId, regression.CollectorName);
             current.Add(key);
-            _activeCostRegression[key] = regression.ServerName;
+            _activeCostRegression[key] = (regression.ServerName, regression.LatestMsPerRun - regression.BaselineMsPerRun);
 
             /* #2707: the reader's own latest_metric_time is the newest collect.collector_cost row folded
                into LatestMs — a cooldown-elapsed re-ask against a hourly flush that hasn't landed a new row
@@ -213,10 +229,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
         }
 
-        /* Resolve any pair that was regressing and no longer is (edge recovery, one history row). */
-        foreach (var key in _activeCostRegression.Keys.ToArray())
+        /* Resolve any pair that was regressing and was read again as fine, or is gone (edge recovery, one history row). */
+        foreach (var (key, (serverName, addedMsPerRun)) in _activeCostRegression.ToArray())
         {
-            if (!current.Contains(key) && _activeCostRegression.TryRemove(key, out var serverName))
+            if (!current.Contains(key) && evidence?.Recovered(key, addedMsPerRun) == true && _activeCostRegression.TryRemove(key, out _))
             {
                 _lastCostRegressionAlert.TryRemove(key, out _);
                 _lastCostRegressionDataPoint.TryRemove(key, out _);
