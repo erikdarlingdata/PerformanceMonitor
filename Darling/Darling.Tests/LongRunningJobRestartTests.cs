@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Notifications;
 using Xunit;
 using Harness = Darling.Tests.AlertEngineTests.Harness;
 
