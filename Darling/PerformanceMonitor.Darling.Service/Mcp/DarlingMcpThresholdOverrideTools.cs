@@ -105,7 +105,8 @@ public sealed class DarlingMcpThresholdOverrideTools
     internal static async Task<string> SetAsync(
         NpgsqlDataSource postgres, DarlingMcpWritePolicy.Effective policy, InvestigationRequestStore store, ILogger logger,
         string? server_name, string key, int? value, string? database_name, bool clear, string? set_by, string? agent_action,
-        CancellationToken cancellationToken, IReadOnlySet<string>? namedAgentNames = null, string? tag = null)
+        CancellationToken cancellationToken, IReadOnlySet<string>? namedAgentNames = null, string? tag = null,
+        NameClash nameClash = NameClash.Refuse)
     {
         try
         {
@@ -147,7 +148,7 @@ public sealed class DarlingMcpThresholdOverrideTools
             if (hasTag)
                 return await SetTagAsync(postgres, tag!, wire, value, clear, person!, cancellationToken);
 
-            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name!, cancellationToken, NameClash.Refuse);
+            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name!, cancellationToken, nameClash);
             if (error is not null)
                 return error;
 

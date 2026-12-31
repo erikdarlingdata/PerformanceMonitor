@@ -859,9 +859,16 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
         MapPersonalTokens(app, ownerSource, personalTokenSnapshot, personalTokens, logger, TimeProvider.System);
         MapProposals(app, postgres, new AgentChangeUndo(postgres, McpCommandDeadlines.ReadSeconds), logger, ownerSource, dataDetail, managedStore, adminArm);
         MapQueryTags(app, postgres, logger, readAdmission, readLatencyRecorder);
-        MapCollectorRuns(app, new PostgresSnapshotNowStore(postgres), logger, async (name, ct) => { var (r, err) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, name, ct, NameClash.Refuse); return (r.ServerId, err); });
-        MapActiveQueriesLive(app, new PostgresActiveQueriesLiveStore(postgres), logger, async (name, ct) => { var (r, err) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, name, ct, NameClash.Refuse); return (r.ServerId, err); }, managedStore, readAdmission: readAdmission, readLatencyRecorder: readLatencyRecorder);
-        MapAnalyzeNow(app, new PostgresAnalyzeNowStore(postgres), postgres, logger, async (name, ct) => { var (r, err) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, name, ct, NameClash.Refuse); return (r.ServerId, err); }, managedStore);
+        /* A page sends the stored name of the server it shows, so its actions resolve the name as its reads do (#14262). */
+        async Task<(int ServerId, string? Error)> ResolvePageServer(string name, CancellationToken ct)
+        {
+            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, name, ct, NameClash.StoredNameWins);
+            return (resolved.ServerId, error);
+        }
+
+        MapCollectorRuns(app, new PostgresSnapshotNowStore(postgres), logger, ResolvePageServer);
+        MapActiveQueriesLive(app, new PostgresActiveQueriesLiveStore(postgres), logger, ResolvePageServer, managedStore, readAdmission: readAdmission, readLatencyRecorder: readLatencyRecorder);
+        MapAnalyzeNow(app, new PostgresAnalyzeNowStore(postgres), postgres, logger, ResolvePageServer, managedStore);
         MapServers(app, postgres, logger, allowWindowsAuthOverUnverifiedTls: allowWindowsAuthOverUnverifiedTls);
         MapAlertHistoryDismiss(app, postgres, logger);
         MapInvestigationFeedback(app, postgres, logger, managedStore, adminArm);

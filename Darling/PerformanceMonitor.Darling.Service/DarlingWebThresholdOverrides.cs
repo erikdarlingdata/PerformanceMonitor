@@ -143,7 +143,8 @@ internal static class DarlingWebThresholdOverrides
         var json = await DarlingMcpThresholdOverrideTools.SetAsync(
             postgres, new DarlingMcpWritePolicy.Effective(true, false),
             new InvestigationRequestStore(postgres, McpCommandDeadlines.ReadSeconds), logger,
-            server, key ?? string.Empty, value, database, clear, ThresholdOverrideStore.SetByFor(editor), null, ct, tag: tag);
+            server, key ?? string.Empty, value, database, clear, ThresholdOverrideStore.SetByFor(editor), null, ct, tag: tag,
+            nameClash: NameClash.StoredNameWins);
 
         var answer = JsonNode.Parse(json)!.AsObject();
         var status = answer["status"]?.GetValue<string>();
