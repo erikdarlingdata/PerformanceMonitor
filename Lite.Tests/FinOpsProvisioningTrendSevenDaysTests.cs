@@ -263,15 +263,18 @@ VALUES ($1, $2, $3, 'trend-seven-days', '{group}', '{replica}', '{replicaRole}',
         string local, string? other, int groupMinutesBack, string? linkBefore, string? otherLink, string role, string inventoryVerdict, string verdict) =>
         AssertGroupRolesAsync(local, other, [groupMinutesBack], linkBefore, "SECONDARY", otherLink, "Primary", role, inventoryVerdict, verdict);
 
-    /// <summary>#13879: a later run that found no distributed group ends the role the server had through one. The last 24 hours still hold the
-    /// time as a forwarder, so their load is not judged.</summary>
-    [Fact]
-    public Task AForwarderWhoseDistributedGroupWasRemoved_IsAPrimaryAgain() =>
-        AssertGroupRolesAsync("PRIMARY", null, [1], null, "SECONDARY", null, "Primary", "Primary", ProvisioningVerdict.RightSized, ProvisioningVerdict.NotJudgedSecondary, linksGone: true);
+    /// <summary>#13879, #14354: a later run that found no distributed group ends the role the server had through one, and a group snapshot after it
+    /// counts as a primary's. A failed run ends nothing.</summary>
+    [Theory]
+    [InlineData("SUCCESS", false, "Primary", ProvisioningVerdict.RightSized, ProvisioningVerdict.RightSized)]
+    [InlineData("SUCCESS", true, "Primary", ProvisioningVerdict.RightSized, ProvisioningVerdict.NotJudgedRoleChanged)]
+    [InlineData("ERROR", false, "Secondary (distributed group)", ProvisioningVerdict.NotJudgedSecondary, ProvisioningVerdict.NotJudgedSecondary)]
+    public Task AForwarderWhoseDistributedGroupWasRemoved_IsAPrimaryAgain(string runStatus, bool seenAsForwarder, string role, string inventoryVerdict, string verdict) =>
+        AssertGroupRolesAsync("PRIMARY", null, seenAsForwarder ? [8, 1] : [1], null, "SECONDARY", null, "Primary", role, inventoryVerdict, verdict, emptyRunStatus: runStatus);
 
     /// <summary><paramref name="liveRole"/> is what the inventory's own read of the server says now: the role in the local group.</summary>
     private async Task AssertGroupRolesAsync(
-        string? local, string? other, int[] groupMinutesBack, string? linkBefore, string? linkNow, string? otherLink, string liveRole, string role, string inventoryVerdict, string verdict, bool linksGone = false)
+        string? local, string? other, int[] groupMinutesBack, string? linkBefore, string? linkNow, string? otherLink, string liveRole, string role, string inventoryVerdict, string verdict, string? emptyRunStatus = null)
     {
         using var duckDb = new DuckDbInitializer(Path.Combine(_dir, "forwarder.duckdb"));
         await duckDb.InitializeFromTemplateAsync();
@@ -303,11 +306,11 @@ VALUES ($1, $2, $3, 'trend-seven-days', '{group}', 'one', '{groupRole}', true)",
 INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local)
 VALUES ($1, $2, $3, 'trend-seven-days', 'dag', '{group}', '{link}', true)", nowUtc.AddMinutes(-minutesBack));
         }
-        if (linksGone)
+        if (emptyRunStatus is not null)
         {
-            await ExecAsync(duckDb, @"
+            await ExecAsync(duckDb, $@"
 INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, duration_ms, status, rows_collected)
-VALUES ($1, $2, $3, 'trend-seven-days', 'dag_link_states', 5, 'SUCCESS', 0)", nowUtc.AddMinutes(-3));
+VALUES ($1, $2, $3, 'trend-seven-days', 'dag_link_states', 5, '{emptyRunStatus}', 0)", nowUtc.AddMinutes(-3));
         }
 
         var data = new LocalDataService(duckDb);

@@ -308,7 +308,7 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
         AssertGroupRolesAsync(local, other, [groupMinutesBack], linkBefore, "SECONDARY", otherLink, role, inventoryVerdict, verdict);
 
     private static Task AssertGroupRolesAsync(
-        string? local, string? other, int[] groupMinutesBack, string? linkBefore, string? linkNow, string? otherLink, string role, string inventoryVerdict, string verdict, bool linksGone = false) => WithStoreAsync(async (dataSource, today, ct) =>
+        string? local, string? other, int[] groupMinutesBack, string? linkBefore, string? linkNow, string? otherLink, string role, string inventoryVerdict, string verdict, string? emptyRunStatus = null) => WithStoreAsync(async (dataSource, today, ct) =>
     {
         var nowUtc = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         await using (var connection = await dataSource.OpenConnectionAsync(ct))
@@ -329,12 +329,7 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
             {
                 if (link is not null) await SeedLinkAsync(connection, nowUtc.AddMinutes(-minutesBack), group, link, ct);
             }
-            if (linksGone)
-            {
-                await DarlingMcpTestData.ExecAsync(connection, ct,
-                    "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1, $2, $3, 'dag_link_states', $4, 5, 'SUCCESS', 0)",
-                    CollectionIdGenerator.Next(), ServerId, ServerName, nowUtc.AddMinutes(-3));
-            }
+            if (emptyRunStatus is not null) await SeedLinkRunAsync(connection, nowUtc.AddMinutes(-3), emptyRunStatus, ct);
         }
 
         var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
@@ -344,15 +339,41 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
         var facts = await DarlingFinOpsRecommendationsReader.GetEditionFactsAsync(dataSource, ServerId, 30, ct);
         var utilization = await DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, ServerId, 30, ct);
 
-        Assert.False(linksGone && facts is { IsDistributedAgForwarder: true });
+        Assert.False(emptyRunStatus == "SUCCESS" && facts is { IsDistributedAgForwarder: true });
         Assert.Equal((role, inventoryVerdict, role, verdict), (row.AgReplicaRole, metrics[ServerId].ProvisioningStatus, facts?.AgReplicaRole, utilization!.ProvisioningStatus));
     });
 
-    /// <summary>#13879: a later run that found no distributed group ends the role the server had through one. The last 24 hours still hold the
-    /// time as a forwarder, so their load is not judged.</summary>
-    [Fact]
-    public Task AForwarderWhoseDistributedGroupWasRemoved_IsAPrimaryAgain() =>
-        AssertGroupRolesAsync("PRIMARY", null, [1], null, "SECONDARY", null, "Primary", ProvisioningVerdict.RightSized, ProvisioningVerdict.NotJudgedSecondary, linksGone: true);
+    /// <summary>#13879, #14354: a later run that found no distributed group ends the role the server had through one, and a group snapshot after it
+    /// counts as a primary's. A failed run ends nothing.</summary>
+    [Theory]
+    [InlineData("SUCCESS", false, "Primary", ProvisioningVerdict.RightSized, ProvisioningVerdict.RightSized)]
+    [InlineData("SUCCESS", true, "Primary", ProvisioningVerdict.RightSized, ProvisioningVerdict.NotJudgedRoleChanged)]
+    [InlineData("ERROR", false, "Secondary (distributed group)", ProvisioningVerdict.NotJudgedSecondary, ProvisioningVerdict.NotJudgedSecondary)]
+    public Task AForwarderWhoseDistributedGroupWasRemoved_IsAPrimaryAgain(string runStatus, bool seenAsForwarder, string role, string inventoryVerdict, string verdict) =>
+        AssertGroupRolesAsync("PRIMARY", null, seenAsForwarder ? [8, 1] : [1], null, "SECONDARY", null, role, inventoryVerdict, verdict, emptyRunStatus: runStatus);
+
+    /// <summary>#14354: the distributed group is removed on both days, and on the first one it is created again five hours later. The group snapshots lie
+    /// between a link row and a run without rows on either side.</summary>
+    [Theory]
+    [InlineData("SUCCESS", "NOT_ENOUGH_DATA")]
+    [InlineData("ERROR", "NOT_JUDGED_SECONDARY")]
+    public Task ATrendDayAfterTheDistributedGroupWasRemoved_IsAPrimarysDay(string runStatus, string expected) => WithStoreAsync(async (dataSource, today, ct) =>
+    {
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            var (first, second) = (today.AddDays(-2), today.AddDays(-1));
+            foreach (var at in new[] { first.AddMinutes(60), first.AddMinutes(360), second.AddMinutes(60) })
+                await SeedLinkAsync(connection, at, "AG", "SECONDARY", ct);
+            foreach (var at in new[] { first.AddMinutes(90), first.AddMinutes(330), second.AddMinutes(90) })
+                await SeedGroupRoleAsync(connection, at, "ag", "PRIMARY", ct);
+            foreach (var at in new[] { first.AddMinutes(70), first.AddMinutes(200), first.AddMinutes(325), second.AddMinutes(70) })
+                await SeedLinkRunAsync(connection, at, runStatus, ct);
+        }
+
+        var trend = await DarlingFinOpsUtilizationReader.GetProvisioningTrendAsync(dataSource, ServerId, 30, ct);
+
+        Assert.Equal([expected, expected], trend.Skip(4).Take(2).Select(r => r.Status));
+    });
 
     /// <summary>#13748: a day takes the role in the distributed group too. The global primary became the forwarder three days ago.</summary>
     [Fact]
@@ -384,6 +405,12 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
         DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local) VALUES ($1, $2, $3, $4, 'dag', $5, $6, TRUE)",
             CollectionIdGenerator.Next(), at, ServerId, ServerName, group, role);
+
+    /// <summary>A run of the link collector that stored no row.</summary>
+    private static Task SeedLinkRunAsync(NpgsqlConnection connection, DateTime at, string status, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1, $2, $3, 'dag_link_states', $4, 5, $5, 0)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, at, status);
 
     private static DateTime[] SevenDays(DateTime today) => Enumerable.Range(0, 7).Select(i => today.AddDays(i - 6)).ToArray();
 

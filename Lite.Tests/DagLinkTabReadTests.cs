@@ -130,6 +130,36 @@ public sealed class DagLinkTabReadTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal("AGWEST", views.Single(v => v.ServerId == 2).LocalGroup);
     }
 
+    /// <summary>#14354: a server without a distributed group stores no link row, so a later successful run without rows ends the link for the tab and
+    /// for the alerts. A failed run says nothing about it. The second server's link has no later run and stays.</summary>
+    [Theory]
+    [InlineData("SUCCESS", 0, false)]
+    [InlineData("SUCCESS", 2, true)]
+    [InlineData("ERROR", 0, true)]
+    public async Task ALinkEndsWithALaterSuccessfulRunWithoutRows(string status, int rows, bool stays)
+    {
+        await LinkAsync(Newest, 1, "primary-1", "DAG1", "AGEAST", true, "CONNECTED", "HEALTHY");
+        await DatabaseAsync(Newest, 1, "primary-1", "DAG1", "AGEAST", "Orders", 7, null);
+        await LinkAsync(Older, 2, "forwarder-1", "DAG1", "AGWEST", true, "CONNECTED", "HEALTHY");
+        await RunAsync(1, "dag_link_states", Newest.AddMinutes(-1), "SUCCESS", 0);
+        await RunAsync(1, "dag_link_states", Newest.AddMinutes(1), status, rows);
+        await RunAsync(1, "dag_link_db_states", Newest.AddMinutes(1), status, rows);
+
+        var views = await _data.GetDagLinksAsync();
+        var (linkTime, links) = await _data.GetLatestDagLinkStatesAsync(1);
+        var (databaseTime, databases) = await _data.GetLatestDagDatabaseStatesAsync(1);
+
+        int[] expected = stays ? [1, 2] : [2];
+        Assert.Equal(expected, views.Select(v => v.ServerId).Order());
+        Assert.All(views, v => Assert.True(v.IsStale));
+        Assert.Equal((stays, stays ? 1 : 0), (linkTime is not null, links.Count));
+        Assert.Equal((stays, stays ? 1 : 0), (databaseTime is not null, databases.Count));
+    }
+
+    private Task RunAsync(int serverId, string collector, DateTime when, string status, int rows) => ExecuteAsync($@"
+INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, duration_ms, status, rows_collected)
+VALUES ({_nextId++}, TIMESTAMP '{when:yyyy-MM-dd HH:mm:ss}', {serverId}, 'server', '{collector}', 5, '{status}', {rows})");
+
     private async Task LinkAsync(DateTime when, int serverId, string server, string dag, string member, bool isLocal, string? connected, string? health,
         int? errorNumber = null, string? error = null)
     {
