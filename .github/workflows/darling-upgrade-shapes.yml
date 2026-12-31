@@ -36,9 +36,8 @@ on:
 permissions:
   contents: read
 
-# The released builds the legs install first. Change them here and nowhere else.
+# The old release that U4 installs first. The other shapes install the newest published release, which the script finds.
 env:
-  DARLING_CURRENT_RELEASE: '3.16.0'
   DARLING_OLD_RELEASE: '3.7.1'
 
 concurrency:
@@ -78,7 +77,7 @@ jobs:
       - name: Run the leg
         shell: pwsh
         timeout-minutes: 25
-        run: ./.github/scripts/darling-upgrade-shapes.ps1 -Leg '${{ matrix.leg }}' -Workspace '${{ github.workspace }}' -CurrentVersion '${{ env.DARLING_CURRENT_RELEASE }}' -OldVersion '${{ env.DARLING_OLD_RELEASE }}'
+        run: ./.github/scripts/darling-upgrade-shapes.ps1 -Leg '${{ matrix.leg }}' -Workspace '${{ github.workspace }}' -OldVersion '${{ env.DARLING_OLD_RELEASE }}'
 
       - name: Service log tail
         if: always()

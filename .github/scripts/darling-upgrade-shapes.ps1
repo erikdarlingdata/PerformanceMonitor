@@ -25,7 +25,6 @@
 param(
     [Parameter(Mandatory)][ValidateSet('U1-install', 'U1-upgrade', 'U2-install', 'U2-upgrade', 'U3-install', 'U3-upgrade', 'U4-install', 'U1-install-pwsh', 'U1-upgrade-pwsh', 'U2-upgrade-pwsh')][string]$Leg,
     [Parameter(Mandatory)][string]$Workspace,
-    [Parameter(Mandatory)][string]$CurrentVersion,
     [Parameter(Mandatory)][string]$OldVersion
 )
 $ErrorActionPreference = 'Continue'
@@ -71,6 +70,25 @@ function Assert-ZipChecksum([string]$version, [string]$zip) {
         Fail-Leg "$name does not match the SHA-256 in the $version release's SHA256SUMS.txt"
     }
     Write-Host "checksum ok: $name $actual"
+}
+
+# The newest published full release. One without the zip or its checksum file is passed over, because those are
+# uploaded some time after a release is published.
+function Select-CurrentRelease($releases) {
+    $ready = foreach ($r in $releases) {
+        if ($r.draft -or $r.prerelease -or $r.tag_name -notmatch '^v(\d+\.\d+\.\d+)$') { continue }
+        $version = $Matches[1]
+        if ($r.assets.name -contains "PerformanceMonitorDarling-$version.zip" -and $r.assets.name -contains 'SHA256SUMS.txt') { [version]$version }
+    }
+    if ($ready) { ($ready | Sort-Object -Descending | Select-Object -First 1).ToString() }
+}
+
+function Get-CurrentRelease {
+    $json = gh api "repos/$repo/releases?per_page=30"
+    if ($LASTEXITCODE -ne 0) { Fail-Leg 'could not list the published releases' }
+    $version = Select-CurrentRelease ($json | ConvertFrom-Json)
+    if (-not $version) { Fail-Leg 'no published full release has the Darling zip and its SHA256SUMS.txt' }
+    return $version
 }
 
 function Get-Zip([string]$version) {
@@ -215,6 +233,7 @@ function Expect-QuotedServicePath([string]$what) {
     if ($line -notmatch '^BINARY_PATH_NAME\s*:\s*"') { Fail-Leg "$what left the service path unquoted: $line" }
 }
 
+$CurrentVersion = Get-CurrentRelease
 Say "LEG $Leg on $([Environment]::OSVersion.VersionString) (current $CurrentVersion, older $OldVersion)"
 
 # -- the base for the shape ----------------------------------------------------------------------------------------
