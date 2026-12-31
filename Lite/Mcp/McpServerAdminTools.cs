@@ -215,31 +215,6 @@ public sealed class McpServerAdminTools
         ["managed_identity_client_id"] = string.IsNullOrWhiteSpace(s.ManagedIdentityClientId) ? null : s.ManagedIdentityClientId,
     };
 
-    /// <summary>A copy of the settings an edit touches, so a save that throws can put them back on the live list entry.</summary>
-    private static ServerConnection Copy(ServerConnection s) => new()
-    {
-        Id = s.Id,
-        ServerName = s.ServerName,
-        DisplayName = s.DisplayName,
-        DatabaseName = s.DatabaseName,
-        ReadOnlyIntent = s.ReadOnlyIntent,
-        AuthenticationType = s.AuthenticationType,
-        AzureClientId = s.AzureClientId,
-        AzureTenantId = s.AzureTenantId,
-        ManagedIdentityClientId = s.ManagedIdentityClientId,
-        EncryptMode = s.EncryptMode,
-        TrustServerCertificate = s.TrustServerCertificate,
-        MultiSubnetFailover = s.MultiSubnetFailover,
-        QueryStoreReplica = s.QueryStoreReplica,
-        MonthlyCostUsd = s.MonthlyCostUsd,
-        IsEnabled = s.IsEnabled,
-        IsFavorite = s.IsFavorite,
-        Description = s.Description,
-        UtilityDatabase = s.UtilityDatabase,
-        AlertDeliveryModeOverride = s.AlertDeliveryModeOverride,
-        CredentialProfileId = s.CredentialProfileId,
-    };
-
     private static void CopyOnto(ServerConnection target, ServerConnection s)
     {
         target.ServerName = s.ServerName;
@@ -284,6 +259,9 @@ public sealed class McpServerAdminTools
             return findError!;
         }
 
+        /* The list entry changes in place, so every rule below reads this copy, and the save refuses an entry that differs from it. */
+        var opened = stored.CopyForEdit();
+
         if (string.IsNullOrWhiteSpace(changesJson))
         {
             return Refuse(EditTool, "invalid", "changes_json is required: a JSON object with only the fields to change.", "changes_json");
@@ -324,9 +302,9 @@ public sealed class McpServerAdminTools
             return Refuse(EditTool, "invalid", "changes_json names no field to change.", "changes_json");
         }
 
-        /* The server as it will be, built from the stored settings plus what the call names. Nothing touches the live entry before every rule has passed. */
-        var next = Copy(stored);
-        var useProfile = !string.IsNullOrEmpty(stored.CredentialProfileId);
+        /* The server as it will be, built from the settings as opened plus what the call names. Nothing touches the live entry before every rule has passed. */
+        var next = opened.CopyForEdit();
+        var useProfile = !string.IsNullOrEmpty(opened.CredentialProfileId);
 
         string BadType(string key, string wanted) => Refuse(EditTool, "invalid", $"{key} must be {wanted}.", key);
 
@@ -457,12 +435,12 @@ public sealed class McpServerAdminTools
         }
 
         /* The same host and replica rules the window applies: a host or replica that is kept is not held to them, a changed one is. */
-        if (given.ContainsKey("host") && ServerManager.HostRefusal(next.ServerName, stored.ServerName) is { } hostRefusal)
+        if (given.ContainsKey("host") && ServerManager.HostRefusal(next.ServerName, opened.ServerName) is { } hostRefusal)
         {
             return Refuse(EditTool, "invalid", hostRefusal, "host");
         }
 
-        if (given.ContainsKey("query_store_replica") && ServerManager.ReplicaRefusal(next.QueryStoreReplica, stored.QueryStoreReplica ?? "") is { } replicaRefusal)
+        if (given.ContainsKey("query_store_replica") && ServerManager.ReplicaRefusal(next.QueryStoreReplica, opened.QueryStoreReplica ?? "") is { } replicaRefusal)
         {
             return Refuse(EditTool, "invalid", replicaRefusal, "query_store_replica");
         }
@@ -475,8 +453,8 @@ public sealed class McpServerAdminTools
                 $"This server signs in with a credential profile, so {profileKey} is not changed here. Change it in the Edit Server window.", profileKey);
         }
 
-        var storedCredential = !useProfile && ServerCredentialIds.Allows(stored.Id, stored.DisplayName)
-            ? serverManager.CredentialService.GetCredential(stored.Id)
+        var storedCredential = !useProfile && ServerCredentialIds.Allows(opened.Id, opened.DisplayName)
+            ? serverManager.CredentialService.GetCredential(opened.Id)
             : null;
         string? username = null;
         string? password = null;
@@ -493,7 +471,7 @@ public sealed class McpServerAdminTools
                         return Refuse(EditTool, "invalid", "password is required for SQL Server authentication: no password is stored for this server, so send one.", "password");
                     break;
                 case AuthenticationTypes.ServicePrincipal:
-                    username = typedUsername ?? (stored.AuthenticationType == AuthenticationTypes.ServicePrincipal ? NullIfBlank(stored.AzureClientId) : null) ?? storedCredential?.Username;
+                    username = typedUsername ?? (opened.AuthenticationType == AuthenticationTypes.ServicePrincipal ? NullIfBlank(opened.AzureClientId) : null) ?? storedCredential?.Username;
                     password = typedPassword ?? storedCredential?.Password;
                     if (ServerEntryRules.CredentialRefusal(next.AuthenticationType, username, password) is { } spRefusal)
                         return Refuse(EditTool, "invalid", spRefusal.StartsWith("Client secret", StringComparison.Ordinal) ? spRefusal + " Send password." : spRefusal + " Send username.", username is null ? "username" : "password");
@@ -522,22 +500,21 @@ public sealed class McpServerAdminTools
         }
 
         /* The id every collected row is stored under comes from the host, database and read-only intent: another server may hold the one this edit would make. */
-        var candidate = new ServerConnection { ServerName = next.ServerName, DatabaseName = next.DatabaseName, ReadOnlyIntent = next.ReadOnlyIntent, Id = stored.Id };
-        if (serverManager.FindServerIdHolderForEdit(stored, candidate) is { } holder)
+        var candidate = new ServerConnection { ServerName = next.ServerName, DatabaseName = next.DatabaseName, ReadOnlyIntent = next.ReadOnlyIntent, Id = opened.Id };
+        if (serverManager.FindServerIdHolderForEdit(opened, candidate) is { } holder)
         {
             return Refuse(EditTool, "collides", ServerManager.DescribeIdHolder(candidate, holder, isEdit: true), "host");
         }
 
-        var opened = stored.CopyForEdit();
-        var before = Fields(stored);
+        var before = Fields(opened);
         var after = Fields(next);
         /* The user name of a SQL or Entra MFA login lives in the credential store, and a service principal's client id is the user name too. */
-        before["username"] = stored.AuthenticationType == AuthenticationTypes.ServicePrincipal ? NullIfBlank(stored.AzureClientId) : storedCredential?.Username;
+        before["username"] = opened.AuthenticationType == AuthenticationTypes.ServicePrincipal ? NullIfBlank(opened.AzureClientId) : storedCredential?.Username;
         after["username"] = next.AuthenticationType is AuthenticationTypes.SqlServer or AuthenticationTypes.ServicePrincipal or AuthenticationTypes.EntraMFA ? username : null;
         var changed = EditKeys
             .Where(k => before.ContainsKey(k) && !JsonNode.DeepEquals(before[k], after[k]))
             .ToList();
-        /* A typed password is always a change: the call never compares it with the stored one, so the answer does not depend on what is stored. */
+        /* A typed password is always a change: the call never compares it with the stored one, so the answer does not depend on what is opened. */
         var passwordChanged = typedPassword is not null;
         if (changed.Count == 0 && !passwordChanged)
         {
@@ -545,7 +522,7 @@ public sealed class McpServerAdminTools
             {
                 ["status"] = "unchanged",
                 ["tool"] = EditTool,
-                ["server"] = stored.DisplayName,
+                ["server"] = opened.DisplayName,
                 ["message"] = "The request equals the stored values, so nothing was written.",
             }.ToJsonString();
         }
@@ -565,7 +542,7 @@ public sealed class McpServerAdminTools
         var typedSecret = typedPassword is not null
             && next.AuthenticationType is AuthenticationTypes.SqlServer or AuthenticationTypes.ServicePrincipal;
         var question = HostConfirmationGate.Question(
-            serverManager.HostChangeIfSaved(Copy(next)), isEdit: true,
+            serverManager.HostChangeIfSaved(next.CopyForEdit()), isEdit: true,
             HostConfirmationGate.CredentialWords(next.AuthenticationType, null), typedSecret);
         if (question is not null)
         {
@@ -603,7 +580,7 @@ public sealed class McpServerAdminTools
             /* The connection test above can take a while, and a window Save, a second edit or an add_servers update may land meanwhile.
                Writing the copy made before it would undo that change, so UpdateServer refuses a server that no longer reads as it did.
                A server removed meanwhile is a change too. */
-            var live = serverManager.GetServerById(stored.Id);
+            var live = serverManager.GetServerById(opened.Id);
             if (live is null)
             {
                 changedWhileRunning = true;
