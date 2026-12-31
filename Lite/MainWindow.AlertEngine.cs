@@ -350,6 +350,8 @@ public partial class MainWindow : Window
         ServerConnection? OnlineServer() =>
             App.AlertsEnabled && App.NotifyConnectionChanges
             && _serverManager.GetServerById(connectionId) is { IsEnabled: true } server
+            /* An edit keeps the connection id and can point it at another server, whose outage this is not. */
+            && ConnectionAlertServerId(server) == historyServerId
             && _serverManager.GetConnectionStatus(connectionId)?.IsOnline == true
                 ? server
                 : null;
