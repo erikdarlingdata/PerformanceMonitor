@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Linq;
+using System.Threading.Tasks;
 using PerformanceMonitorLite.Models;
 
 namespace PerformanceMonitorLite.Services;
@@ -28,7 +30,8 @@ internal static class ServerEditSave
     /// then confirmed for this user.
     /// </summary>
     /// <param name="opened">A copy of the entry the edit was made on: see <see cref="ServerManager.UpdateServer"/>.</param>
-    internal static void Persist(ServerManager manager, ServerConnection server, ServerConnection opened, bool useProfile, string? username, string? password)
+    /// <returns>Runs after the save: false when the server's mute rules could not follow it to a new id. The server is saved all the same.</returns>
+    internal static Task<bool> Persist(ServerManager manager, ServerConnection server, ServerConnection opened, bool useProfile, string? username, string? password)
     {
         if (useProfile)
         {
@@ -47,5 +50,20 @@ internal static class ServerEditSave
         }
 
         manager.ConfirmHost(server);
+        return MoveMuteRules(manager, StoreId(opened), StoreId(server));
     }
+
+    private static Task<bool> MoveMuteRules(ServerManager manager, int oldId, int newId)
+    {
+        if (manager.MuteRules is not { } rules || oldId == newId || manager.GetAllServers().Any(s => StoreId(s) == oldId))
+        {
+            return Task.FromResult(true);
+        }
+
+        /* The store write waits for the write lock an archival can hold, so it stays off the UI thread. */
+        return Task.Run(() => rules.MoveServerRulesAsync(oldId, newId));
+    }
+
+    private static int StoreId(ServerConnection server) =>
+        RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
 }

@@ -13,6 +13,7 @@ using ModelContextProtocol.Server;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
+using PerformanceMonitorLite.Helpers;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Windows;
@@ -575,6 +576,7 @@ public sealed class McpServerAdminTools
         /* #9640: the live server's fields change in place, so the change and its save run where the windows read and save them. */
         var changedWhileRunning = false;
         var written = stored;
+        var muteRulesMove = Task.FromResult(true);
         McpServerAdminHooks.Save(hooks, () =>
         {
             /* The connection test above can take a while, and a window Save, a second edit or an add_servers update may land meanwhile.
@@ -592,7 +594,7 @@ public sealed class McpServerAdminTools
             CopyOnto(edited, next);
             try
             {
-                ServerEditSave.Persist(serverManager, edited, opened, useProfile, username, password);
+                muteRulesMove = ServerEditSave.Persist(serverManager, edited, opened, useProfile, username, password);
             }
             catch (ServerChangedException)
             {
@@ -604,6 +606,8 @@ public sealed class McpServerAdminTools
         {
             return Refuse(EditTool, "refused", "Nothing was saved. The server changed while the call ran, so the edit was not applied over that change. Read the server again and call again.");
         }
+
+        var muteRulesMoved = await muteRulesMove;
 
         var previous = new JsonObject();
         var undoChanges = new JsonObject();
@@ -639,6 +643,11 @@ public sealed class McpServerAdminTools
             != RemoteCollectorService.GetDeterministicHashCode(storage))
         {
             notes.Add(IdChangedNote);
+        }
+
+        if (!muteRulesMoved)
+        {
+            notes.Add(PendingRestoreNotice.MuteMoveFailedText);
         }
 
         if (useProfile && reachChanged && next.IsEnabled)

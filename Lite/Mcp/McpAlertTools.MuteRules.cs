@@ -221,8 +221,9 @@ public sealed partial class McpAlertTools
         }
     }
 
+    /// <summary>With an id set, the server name is only a label, and a rename changes it.</summary>
     private static bool SameScope(MuteRule a, MuteRule b) =>
-        a.ServerId == b.ServerId && Same(a.ServerName, b.ServerName) && Same(a.MetricName, b.MetricName) && Same(a.DatabasePattern, b.DatabasePattern)
+        a.ServerId == b.ServerId && (a.ServerId is not null || Same(a.ServerName, b.ServerName)) && Same(a.MetricName, b.MetricName) && Same(a.DatabasePattern, b.DatabasePattern)
         && Same(a.QueryTextPattern, b.QueryTextPattern) && Same(a.WaitTypePattern, b.WaitTypePattern) && Same(a.JobNamePattern, b.JobNamePattern)
         && Same(a.ClientAppPattern, b.ClientAppPattern) && a.ExpiresAtUtc == b.ExpiresAtUtc;
 

@@ -196,6 +196,29 @@ public class MuteRuleService
         }
     }
 
+    /// <summary>Points the rules for one server id at another, when an edit gives the server a new id.</summary>
+    /// <returns>True when no rule has the old id any more; false when a rule kept it because its write was refused.</returns>
+    public async Task<bool> MoveServerRulesAsync(int fromServerId, int toServerId)
+    {
+        List<MuteRule> opened;
+        lock (_lock)
+        {
+            opened = _rules.Where(r => r.ServerId == fromServerId).Select(r => r.Clone()).ToList();
+        }
+
+        foreach (var rule in opened)
+        {
+            var moved = rule.Clone();
+            moved.ServerId = toServerId;
+            await UpdateRuleAsync(moved, rule);
+        }
+
+        lock (_lock)
+        {
+            return !_rules.Any(r => r.ServerId == fromServerId);
+        }
+    }
+
     /// <summary>Whether two copies of a rule hold the same settings. Enabled is left out: an edit never writes it.</summary>
     public static bool SameSettings(MuteRule a, MuteRule b) =>
         string.Equals(a.Action, b.Action, StringComparison.Ordinal)

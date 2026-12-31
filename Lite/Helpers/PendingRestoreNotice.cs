@@ -58,6 +58,10 @@ internal static class PendingRestoreNotice
 
     internal const string SaveFailedText = "The mute rule change couldn't be saved, so it wasn't applied. The log has the reason.";
 
+    internal const string MuteMoveFailedText =
+        "The server was saved, but not all of its mute rules could follow it to its new id, so those rules don't mute its alerts. " +
+        "Delete them and create them again for this server. The log has the reason.";
+
     /// <summary>Tells the user a mute-rule write the store refused was not applied (the service returned false).</summary>
     internal static void SaveFailed(Window? owner = null) => Show(owner, SaveFailedText, "Mute rule not saved");
 

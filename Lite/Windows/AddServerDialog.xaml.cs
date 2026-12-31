@@ -1066,7 +1066,14 @@ public partial class AddServerDialog : Window
                 edited.CredentialProfileId = useProfile ? selectedProfile!.Id : null;
 
                 /* #9640: the write Save makes is shared with the edit_server MCP tool, so the two store an edit the same way. */
-                ServerEditSave.Persist(_serverManager, edited, _opened!, useProfile, username, password);
+                var muteRulesMove = ServerEditSave.Persist(_serverManager, edited, _opened!, useProfile, username, password);
+                IsEnabled = false;
+                var muteRulesMoved = await muteRulesMove;
+                IsEnabled = true;
+                if (!muteRulesMoved)
+                {
+                    PendingRestoreNotice.Show(this, PendingRestoreNotice.MuteMoveFailedText, "Mute rules not moved");
+                }
             }
             else
             {

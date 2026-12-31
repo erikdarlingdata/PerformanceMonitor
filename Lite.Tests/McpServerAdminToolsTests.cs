@@ -147,6 +147,30 @@ public sealed class McpServerAdminToolsTests : IDisposable
         Assert.Equal((true, false), (Muted(service, newId), Muted(service, oldId)));
     }
 
+    /// <summary>Two entries for one host share an id, so its rules stay for the one that keeps the host.</summary>
+    [Fact]
+    public async Task AHostEdit_LeavesTheMuteRules_WhenAnotherServerHasTheOldId()
+    {
+        var manager = SeededRaw(
+            new ServerConnection { Id = "a", ServerName = "sql02", DisplayName = "Orders" },
+            new ServerConnection { Id = "b", ServerName = "sql02", DisplayName = "Twin" });
+        using var duck = new DuckDbInitializer(Path.Combine(_root, "lite.duckdb"));
+        await duck.InitializeFromTemplateAsync();
+        var service = new MuteRuleService(new DuckDbMuteRuleStore(duck), new AppLoggerAdapter<MuteRuleService>());
+        manager.MuteRules = service;
+        var opened = manager.GetServerById("a")!.CopyForEdit();
+        var oldId = StoreId(opened);
+        Assert.True(await service.AddRuleAsync(new MuteRule { ServerId = oldId }));
+        var edited = opened.CopyForEdit();
+        edited.ServerName = "sql09";
+
+        Assert.True(await ServerEditSave.Persist(manager, edited, opened, useProfile: false, null, null));
+
+        Assert.Equal("sql09", Reread("Orders").ServerName);
+        Assert.True(Muted(service, oldId));
+        Assert.False(Muted(service, StoreId(edited)));
+    }
+
     [Fact]
     public async Task Edit_OfTheHost_SaysSo_WhenTheStoreRefusesTheMuteRuleMove_AndTheServerStaysSaved()
     {
