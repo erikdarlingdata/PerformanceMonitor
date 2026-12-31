@@ -236,7 +236,8 @@ VALUES ($1, $2, $3, $4, 1, 1, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL, $
         {
             using var sent = await OpenSentLinkAsync(store, route, SentQuery("Same Name", "High CPU", anchor, Mine), ct);
             var alert = sent.RootElement.GetProperty("alert");
-            Assert.Equal(stored ? own : null, alert.ValueKind == JsonValueKind.Null ? null : AlertTimeOf(alert));
+            DateTime? shown = alert.ValueKind == JsonValueKind.Null ? null : AlertTimeOf(alert);
+            Assert.Equal(stored ? own : (DateTime?)null, shown);
             Assert.DoesNotContain("box-b", sent.RootElement.GetRawText(), StringComparison.Ordinal);
         }
     }
