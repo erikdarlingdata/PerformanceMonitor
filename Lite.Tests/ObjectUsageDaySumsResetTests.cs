@@ -1769,11 +1769,10 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
     {
         await OpenStoreAsync();
         /* Snapshots and statements a day. The large server has a statement for each snapshot, so its rows take the most bytes. */
-        const int LargeServerId = OtherServerId;
         var servers = new (int Server, int Rows, int Statements, bool BuiltFirst)[]
         {
             (ServerId, 515, 314, false),
-            (LargeServerId, 5960, 5960, true),
+            (OtherServerId, 5960, 5960, true),
             (ServerId + 2, 3725, 1357, true),
             (ServerId + 3, 4790, 1888, true),
             (ServerId + 4, 1895, 1641, false),
@@ -1806,8 +1805,60 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         }
 
         await PassesAsync(limit, 14);
-        Assert.All(servers.Where(s => s.Server != LargeServerId), s => Assert.Contains((s.Server, 1), CatalogDays()));
+        Assert.All(servers, s => Assert.Contains((s.Server, 1), CatalogDays()));
         await AssertSettledAsync(limit);
+    }
+
+    /// <summary>A server that runs the same few statements all day has many snapshots that take few bytes, far below the average of all servers.</summary>
+    [Fact]
+    public async Task AReadServerWithManySnapshotsOfFewStatements_KeepsItsNewestDay_BesideServersWithATextForEachSnapshot()
+    {
+        await OpenStoreAsync();
+        var days = Enumerable.Range(1, ObjectUsageDaySums.NeededDays).ToArray();
+        void AddDay(int serverId, int rows, int statements, int daysAgo) =>
+            AddFiller(serverId, _today.AddDays(-daysAgo).AddHours(3), rows, (((serverId - ServerId) * 1000L) + 500 + daysAgo) * 100_000L, statements);
+        foreach (var d in days)
+        {
+            AddDay(ServerId, 14_335, 1790, d);
+        }
+
+        _ = await UnboundedPassAsync();
+        /* A day of this server takes about 4% of the target. */
+        var target = CheckpointedSumsBytes() / (days.Length * 1790.0) * 48_000;
+        var limit = LimitWithTarget(target);
+        var others = new[] { OtherServerId, ThirdServerId, ServerId + 3 };
+        foreach (var (server, d) in others.SelectMany(s => days.Select(d => (s, d))))
+        {
+            AddDay(server, 1000, 1000, d);
+        }
+
+        foreach (var server in others.Prepend(ServerId))
+        {
+            ObjectUsageDaySums.NoteAsked(_store!, server, _today.AddHours(8 + server - ServerId));
+        }
+
+        await PassesAsync(limit, 14);
+        Assert.Contains((ServerId, 1), CatalogDays());
+
+        /* The next UTC day closes one more day of each server. */
+        AddDay(ServerId, 14_335, 1790, 0);
+        foreach (var server in others)
+        {
+            AddDay(server, 1000, 1000, 0);
+        }
+
+        for (var pass = 0; pass < 14; pass++)
+        {
+            _ = await PassAtAsync(_today.AddDays(1).AddHours(12), limit);
+            _ = CheckpointedSumsBytes();
+        }
+
+        var settled = CatalogDays();
+        Assert.All(others.Prepend(ServerId), s => Assert.Contains(settled, d => d.Server == s && d.DaysAgo <= 1));
+        var kept = CheckpointedSumsBytes();
+        Assert.True(kept <= target * 1.05, $"the sums take {kept} bytes of a target of {target}");
+        Assert.Equal(0, await PassAtAsync(_today.AddDays(1).AddHours(12), limit));
+        Assert.Equal(settled, CatalogDays());
     }
 
     [Fact]

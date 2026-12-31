@@ -58,7 +58,7 @@ internal static class ObjectUsageDaySums
     /// <see cref="NeededWindow"/> has room for them (#14204).</summary>
     internal const int NeededDays = 17;
 
-    /// <summary>The largest share of the build target at which a server's newest day goes before the other servers' older days (#14204).</summary>
+    /// <summary>The largest share of the build target at which a server's newest day, not built yet, goes before the other servers' older days (#14204).</summary>
     internal const double NewestDayShare = 0.25;
 
     /// <summary>Days back from today the builder re-fingerprints every pass. Older days are re-fingerprinted only when their row count or newest
@@ -584,6 +584,9 @@ AND   c.day < CAST($3 AS DATE)";
         /// midnight no pass builds that day or an older one of the server again (#14204).</summary>
         internal Dictionary<int, (DateTime On, DateTime Day)> Removed { get; } = [];
 
+        /// <summary>The last UTC day the log said that removed days wait for the next one (#14204).</summary>
+        internal DateTime? WaitLoggedOn;
+
         /// <summary>The new days tried by the passes that ran back to back up to the last one, so the day cap holds across them (#12565).</summary>
         internal int ChainNewTried;
 
@@ -691,10 +694,17 @@ AND   c.day < CAST($3 AS DATE)";
         return days;
     }
 
-    /// <summary>The days of the asked servers that fit <paramref name="roomRows"/> source rows together: every server's newest day first, then the next day
-    /// of the server whose days would hold the fewest rows, so a large server does not crowd out a small one (#14204). It ends at the first day
-    /// that does not fit.</summary>
-    private static HashSet<(int ServerId, DateTime Day)> NeededWindow(Dictionary<(int ServerId, DateTime Day), long> neededDays, double roomRows)
+    /// <summary>The newest day with sums of each of these servers. No pass removes it: a day's rows are sized with one average for all servers, which can be
+    /// far above what the rows of one server take, and such a server keeps a day all the same (#14204).</summary>
+    private static HashSet<(int ServerId, DateTime Day)> NewestSummedDays(
+        Dictionary<(int ServerId, DateTime Day), long> cataloged, Dictionary<int, DateTime> servers) =>
+        [.. cataloged.Keys.Where(k => servers.ContainsKey(k.ServerId)).GroupBy(k => k.ServerId).Select(s => s.MaxBy(k => k.Day))];
+
+    /// <summary>The days of the asked servers that have a place in <paramref name="roomRows"/> source rows: the <paramref name="kept"/> days always, then every
+    /// server's newest day, then the next day of the server whose days would hold the fewest rows, so a large server does not crowd out a small
+    /// one (#14204). It ends at the first day that does not fit.</summary>
+    private static HashSet<(int ServerId, DateTime Day)> NeededWindow(
+        Dictionary<(int ServerId, DateTime Day), long> neededDays, HashSet<(int ServerId, DateTime Day)> kept, double roomRows)
     {
         var ranked = new List<((int ServerId, DateTime Day) Key, long Rows, long ServerRows, bool Newest)>();
         foreach (var server in neededDays.GroupBy(d => d.Key.ServerId))
@@ -710,10 +720,10 @@ AND   c.day < CAST($3 AS DATE)";
 
         var window = new HashSet<(int ServerId, DateTime Day)>();
         var taken = 0L;
-        foreach (var day in ranked.OrderByDescending(d => d.Newest).ThenBy(d => d.ServerRows).ThenBy(d => d.Key.ServerId))
+        foreach (var day in ranked.OrderByDescending(d => kept.Contains(d.Key)).ThenByDescending(d => d.Newest).ThenBy(d => d.ServerRows).ThenBy(d => d.Key.ServerId))
         {
             taken += day.Rows;
-            if (taken > roomRows)
+            if (taken > roomRows && !kept.Contains(day.Key))
             {
                 break;
             }
@@ -860,9 +870,16 @@ AND   c.day < CAST($3 AS DATE)";
             neededDays.Remove(key);
         }
 
+        /* A kept day takes its place in the target at any age. */
+        var kept = NewestSummedDays(cataloged, asked);
+        foreach (var key in kept)
+        {
+            neededDays.TryAdd(key, cataloged[key]);
+        }
+
         /* Without a size or the stored asked servers there is nothing to share the target by, so every needed day counts (#14204). */
         var window = bound.PerRow is { } windowPerRow && boundState.Stored is not null
-            ? NeededWindow(neededDays, target / windowPerRow)
+            ? NeededWindow(neededDays, kept, target / windowPerRow)
             : [.. neededDays.Keys];
         var ordered = due.OrderByDescending(d => d.Day >= recentDaysFrom)
             .ThenByDescending(d => asked.ContainsKey(d.ServerId))
@@ -876,6 +893,7 @@ AND   c.day < CAST($3 AS DATE)";
         var newTried = bounded ? boundState.ChainNewTried : 0;
         var newBuilt = 0;
         var heldBack = false;
+        var waiting = false;
         var askedHeldBack = false;
         var anyCapped = false;
         var neededHeldBack = false;
@@ -922,8 +940,13 @@ AND   c.day < CAST($3 AS DATE)";
             }
 
             var share = needed ? 1.0 : isAsked ? SpareShare : UnaskedShare;
-            var stays = isNew && IsRemoved(serverId, day);
-            if (bounded && (stays || !(isNew ? bound.TakeNew(dayRows, share, newTried, newCap, out capped) : bound.TakeRebuild(dayRows - catalogedRows, share, out capped))))
+            if (bounded && isNew && IsRemoved(serverId, day))
+            {
+                waiting = true;
+                continue;
+            }
+
+            if (bounded && !(isNew ? bound.TakeNew(dayRows, share, newTried, newCap, out capped) : bound.TakeRebuild(dayRows - catalogedRows, share, out capped)))
             {
                 heldBack |= !capped;
                 askedHeldBack |= isAsked && !capped;
@@ -1014,6 +1037,12 @@ AND   c.day < CAST($3 AS DATE)";
                 state.StoppedAt = limitName;
             }
 
+            if (waiting && state.WaitLoggedOn != today)
+            {
+                logger?.LogInformation("Object usage day sums: the days removed today to make room are not built again before the next UTC day. They are read from their rows");
+                state.WaitLoggedOn = today;
+            }
+
             if (measureFailure is not null && !state.MeasureFailed)
             {
                 logger?.LogWarning(measureFailure, "Could not read the object usage sums catalog or measure the sums, so a pass builds no new day until it can");
@@ -1031,10 +1060,11 @@ AND   c.day < CAST($3 AS DATE)";
         {
             /* Read again, so a server first read since the pass began keeps its days. */
             var askedNow = AskedServers(duckDb, nowUtc);
+            var keptNow = NewestSummedDays(cataloged, askedNow);
             var projected = bound.Bytes + heldNeededRows.Where(Fits).Sum() * rowBytes;
             var removing = new List<(int ServerId, DateTime Day)>();
             foreach (var (key, rows) in cataloged
-                .Where(c => !window.Contains(c.Key)
+                .Where(c => !window.Contains(c.Key) && !keptNow.Contains(c.Key)
                     && !(c.Key.Day >= neededFrom && askedNow.ContainsKey(c.Key.ServerId) && !asked.ContainsKey(c.Key.ServerId)))
                 .OrderBy(c => !askedNow.ContainsKey(c.Key.ServerId) ? 0 : c.Key.Day < recentDaysFrom ? 1 : 2)
                 .ThenBy(c => c.Key.Day)
@@ -1100,7 +1130,7 @@ AND   c.day < CAST($3 AS DATE)";
         }
 
         /* A pass that holds a day back still prunes, so the days that age out of the kept range free the room for the next pass. */
-        if (settled.Count > 0 || heldBack)
+        if (settled.Count > 0 || heldBack || waiting)
         {
             try
             {
@@ -1143,6 +1173,7 @@ AND   c.day < CAST($3 AS DATE)";
                 : heldBack ? "the size target held days back, so the next pass runs after its interval"
                 : budgetSpent ? "the time budget ended the pass, and the next one runs after its interval"
                 : measureFailure is not null ? "the sums could not be measured, so the next pass runs after its interval"
+                : waiting ? "the other due days were removed today to make room, so they wait for the next UTC day"
                 : attempted >= maxDays && due.Count > attempted ? "the pass reached its limit of days, so the next one runs after its interval"
                 : "every due day was tried, so the next pass runs after its interval";
             logger?.LogInformation("Object usage day sums: built {Days} days; {Why}", built, why);
