@@ -136,7 +136,8 @@ public sealed class EveryWebGetRouteLiveTests
                 Password = RolePassword,
                 SearchPath = DarlingStoreConnection.StoreSearchPath,
             }.ConnectionString;
-            await using var webLogin = NpgsqlDataSource.Create(asWeb);
+            using var oneConnection = new OneConnectionWatch();
+            await using var webLogin = NpgsqlDataSource.Create(oneConnection.PoolOfOne(asWeb));
             using var adminArm = await AdminArmLive.BuildAsync(owner, scratch, roleName, AdminArmShape.Admin, ct);
 
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -169,10 +170,16 @@ public sealed class EveryWebGetRouteLiveTests
             Assert.True(routes.Count >= FewestRoutes, $"Only {routes.Count} GET routes were found.");
 
             var answers = new List<Answer>();
+            var askedForASecond = new List<string>();
             foreach (var address in routes.SelectMany(route => AddressesOf(route, seed)))
             {
                 answers.Add(await CallWithNeededParametersAsync(server, log, address, ct));
+                askedForASecond.AddRange(oneConnection.TakeFailures().Select(failure => address + ": " + failure));
             }
+
+            Assert.True(askedForASecond.Count == 0,
+                $"{askedForASecond.Count} read(s) asked the store for a second connection while they held one:{Environment.NewLine}"
+                + string.Join(Environment.NewLine, askedForASecond));
 
             var failures = answers.Where(answer => answer.Error is not null).ToList();
             var refused = answers.Where(answer => answer.Status is >= 400 and < 500 && !answer.Address.StartsWith(TokensRoute, StringComparison.Ordinal)).ToList();

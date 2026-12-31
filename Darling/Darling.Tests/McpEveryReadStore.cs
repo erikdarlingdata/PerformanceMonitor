@@ -125,6 +125,9 @@ public sealed class McpEveryReadStore : IAsyncLifetime
     /// <summary>The end of the window that holds every seeded instant.</summary>
     public DateTime WideEnd => WindowEnd.AddHours(1);
 
+    /// <summary>The server's store login has a pool of one connection, and this sees each read that asked for a second one.</summary>
+    internal OneConnectionWatch OneConnection { get; } = new();
+
     /// <summary>Every tool the server lists, by name.</summary>
     public IReadOnlyList<McpEveryReadTool> Tools { get; private set; } = [];
 
@@ -155,7 +158,7 @@ public sealed class McpEveryReadStore : IAsyncLifetime
             await SeedAsync(connection, ct);
         }
 
-        _postgres = NpgsqlDataSource.Create(_scratch.ConnectionString);
+        _postgres = NpgsqlDataSource.Create(OneConnection.PoolOfOne(_scratch.ConnectionString));
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -184,6 +187,7 @@ public sealed class McpEveryReadStore : IAsyncLifetime
         }
 
         if (_postgres is not null) await _postgres.DisposeAsync();
+        OneConnection.Dispose();
         if (_scratch is not null) await _scratch.DisposeAsync();
     }
 
