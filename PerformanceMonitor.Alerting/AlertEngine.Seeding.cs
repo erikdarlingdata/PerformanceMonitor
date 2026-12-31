@@ -215,6 +215,7 @@ public sealed partial class AlertEngine
                 if (growthFitPersistence.Value.State.Firing)
                 {
                     _lastTempDbGrowthFitAlert[key] = _utcNow();
+                    _restoredOpen[(key, TempDbGrowthFitPersistenceMetric)] = true;
                 }
             }
         }, ct);
@@ -233,6 +234,7 @@ public sealed partial class AlertEngine
                     _openEventSources[(key, BlockingWaitPersistenceMetric)] =
                         [new AlertEventSource([], 1, DateTime.MinValue, _utcNow(), WorstWaitMs: long.MaxValue, Unknown: true)];
                     _lastBlockingWaitAlert[key] = _utcNow();
+                    _restoredOpen[(key, BlockingWaitPersistenceMetric)] = true;
                 }
             }
         }, ct);
