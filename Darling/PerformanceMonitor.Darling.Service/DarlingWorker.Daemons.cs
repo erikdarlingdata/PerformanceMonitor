@@ -1315,6 +1315,14 @@ public sealed partial class DarlingWorker
         bool SchemaOn(int otherId) => SchemaObjectsOn(otherId);
         foreach (var removed in removedServers)
         {
+            var serverId = removed.Runtime.ServerId;
+            var kept = await DarlingRemovedServerSessions.KeptByEditAsync(
+                removed,
+                runner,
+                collector => StoreConfigProvider.ResolveSchedule(collector, serverId, _scheduleOverrides).Enabled,
+                carrier => runner.GetCollectorStateAsync(serverId, carrier, stoppingToken),
+                _logger,
+                stoppingToken);
             using var sessionDrop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             sessionDrop.CancelAfter(DarlingRemovedServerSessions.Timeout);
             /* On premises the guard reads the other registrations' last-known instance names, inside the same timeout. */
@@ -1332,7 +1340,8 @@ public sealed partial class DarlingWorker
                     removed.Runtime.ServerId, remaining, SchemaOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)),
                 token => LongQueryTraceInstanceGuardFor(
                     removed.Runtime.ServerId, remaining, AttentionOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)),
-                (reached, token) => AgentActivityInstanceGuardFor(removed.Runtime.ServerId, reached, remaining, runner, token));
+                (reached, token) => AgentActivityInstanceGuardFor(removed.Runtime.ServerId, reached, remaining, runner, token),
+                kept);
         }
     }
 

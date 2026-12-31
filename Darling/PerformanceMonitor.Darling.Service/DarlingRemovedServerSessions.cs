@@ -23,9 +23,16 @@ namespace PerformanceMonitor.Darling.Service;
 /// A removed server as it stood before the registry forgot it (#4961): its definition, its runtime, what its last
 /// long-query reconcile left (<see cref="DarlingWorker.ServerLoopState.LongQueryTraceApplied"/>: null not yet reconciled,
 /// true on, false confirmed dropped), and whether the store records a schema-changes session the <c>schema_objects</c>
-/// collector made there (#7643).
+/// collector made there (#7643). <paramref name="EditedTo"/> is the entry's new definition when it was edited, null when it is gone.
 /// </summary>
-internal sealed record RemovedLongQueryServer(MonitoredServer Config, ServerRuntime Runtime, bool? LongQueryTraceApplied, bool SchemaSessionRecorded = false);
+internal sealed record RemovedLongQueryServer(
+    MonitoredServer Config, ServerRuntime Runtime, bool? LongQueryTraceApplied, bool SchemaSessionRecorded = false, MonitoredServer? EditedTo = null);
+
+/// <summary>
+/// The sessions of an edited entry that its new definition goes on using, so the drop leaves them (#14257). The default keeps none.
+/// <paramref name="Fallbacks"/> are this install's own sessions in the databases of an Azure SQL Database server.
+/// </summary>
+internal readonly record struct SessionsKeptByEdit(bool LongQuery, bool Fallbacks, bool Attention, bool AgentActivity, bool Schema);
 
 /// <summary>
 /// Removing a server drops this install's Extended Events sessions on it, and nothing else (#4961): the long-query trace's
@@ -37,6 +44,9 @@ internal static class DarlingRemovedServerSessions
 {
     /// <summary>How long a server's removal waits for its sessions to drop, for the whole step.</summary>
     internal static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>How long the new address of an edited entry has to name its instance. It is outside <see cref="Timeout"/>, so a wrong address leaves the drops their time.</summary>
+    private static readonly TimeSpan s_instanceNameTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly AlwaysOnXeSessionKind[] FallbackKinds = { AlwaysOnXeSessionKind.Deadlock, AlwaysOnXeSessionKind.BlockedProcess, AlwaysOnXeSessionKind.Attention };
 
@@ -57,13 +67,19 @@ internal static class DarlingRemovedServerSessions
         var removed = new List<RemovedLongQueryServer>();
         foreach (var state in servers)
         {
-            if (!Leaves(state.Config, desired))
+            if (!Leaves(state.Config, desired, out var editedTo))
             {
                 continue;
             }
 
             var runtime = state.Runtime;
             if (runtime is null || runtime.Target.Engine != CollectorTargetEngine.SqlServer)
+            {
+                continue;
+            }
+
+            /* The read-only intent reaches a replica of the same Azure SQL Database, whose sessions are the database's own (#14257). */
+            if (runtime.Target.IsAzureSqlDb && editedTo is not null && state.LongQueryTraceApplied is null && SameAddress(state.Config, editedTo))
             {
                 continue;
             }
@@ -77,7 +93,7 @@ internal static class DarlingRemovedServerSessions
                 continue;
             }
 
-            removed.Add(new RemovedLongQueryServer(state.Config, runtime, applied, schemaSession));
+            removed.Add(new RemovedLongQueryServer(state.Config, runtime, applied, schemaSession, null));
         }
 
         return removed;
@@ -87,13 +103,75 @@ internal static class DarlingRemovedServerSessions
     /// Whether the reload leaves the server that <paramref name="held"/> reaches: its entry is gone, or keeps its id with another
     /// host, port or read-only intent (#14257). Any other edit reaches the same server.
     /// </summary>
-    private static bool Leaves(MonitoredServer held, IReadOnlyList<MonitoredServer> desired)
+    private static bool Leaves(MonitoredServer held, IReadOnlyList<MonitoredServer> desired, out MonitoredServer? editedTo)
     {
-        var wanted = desired.LastOrDefault(server => server.ServerId == held.ServerId);
-        return wanted is null
-            || !string.Equals(held.Host.Trim(), wanted.Host.Trim(), StringComparison.OrdinalIgnoreCase)
-            || held.Port != wanted.Port
-            || held.ReadOnlyIntent != wanted.ReadOnlyIntent;
+        editedTo = desired.LastOrDefault(server => server.ServerId == held.ServerId);
+        return editedTo is null || !SameAddress(held, editedTo) || held.ReadOnlyIntent != editedTo.ReadOnlyIntent;
+    }
+
+    private static bool SameAddress(MonitoredServer held, MonitoredServer edited) =>
+        string.Equals(held.Host.Trim(), edited.Host.Trim(), StringComparison.OrdinalIgnoreCase) && held.Port == edited.Port;
+
+    /// <summary>
+    /// Which sessions the new definition of an edited entry goes on using (#14257): those whose collector is on for it, when it reaches
+    /// the instance the old one was last known on. An instance name that is not known keeps nothing. The schema-changes session is made
+    /// without the read-only intent, so an edit of the intent alone never leaves it.
+    /// </summary>
+    /// <param name="collectorOn">Whether a collector, by name, is on for the new definition.</param>
+    /// <param name="readCarrierState">Reads one carrier collector's persisted state for this entry.</param>
+    internal static async Task<SessionsKeptByEdit> KeptByEditAsync(
+        RemovedLongQueryServer removed,
+        DarlingCollectorRunner runner,
+        Func<string, bool> collectorOn,
+        Func<string, Task<Dictionary<string, string>>> readCarrierState,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        if (removed.EditedTo is not { IsPostgres: false } edited)
+        {
+            return default;
+        }
+
+        var sameInstance = await ServerEpoch.LastKnownNameAsync(readCarrierState) is { } lastKnown
+            && string.Equals(lastKnown, await InstanceNameAtAsync(edited, runner, logger, cancellationToken), StringComparison.OrdinalIgnoreCase);
+        /* With the intent on either side, the names above can be those of a replica that does not hold the schema-changes session. */
+        var sameSchemaInstance = SameAddress(removed.Config, edited)
+            || (sameInstance && !removed.Config.ReadOnlyIntent && !edited.ReadOnlyIntent);
+        return new SessionsKeptByEdit(
+            LongQuery: sameInstance && collectorOn(LongQueryCompletionsCollector.Instance.Name),
+            Fallbacks: sameInstance,
+            Attention: sameInstance && collectorOn(AttentionCollector.Instance.Name),
+            AgentActivity: sameInstance && collectorOn(AgentActivityCollector.Instance.Name),
+            Schema: sameSchemaInstance && collectorOn(SchemaObjectsCollector.Instance.Name));
+    }
+
+    /// <summary>The <c>@@SERVERNAME</c> that <paramref name="server"/> reaches, the name the carrier collectors store. Null when it does not answer in time.</summary>
+    private static async Task<string?> InstanceNameAtAsync(
+        MonitoredServer server, DarlingCollectorRunner runner, ILogger logger, CancellationToken cancellationToken)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(s_instanceNameTimeout);
+        try
+        {
+            var connectionString = DarlingServerConnector.ResolveConnectionString(server);
+            if (runner.InstanceNameForTests is { } read)
+            {
+                return await read(connectionString, budget.Token);
+            }
+
+            using var connection = new SqlConnection(connectionString);
+            await connection.OpenAsync(budget.Token);
+            using var command = new SqlCommand("SELECT server_name = @@SERVERNAME;", connection);
+            command.CommandTimeout = (int)s_instanceNameTimeout.TotalSeconds;
+            return await command.ExecuteScalarAsync(budget.Token) as string;
+        }
+        catch (Exception ex)
+        {
+            logger.LogInformation(
+                "[{Server}] The edited entry did not name the instance it reaches, so this install's sessions on the old one are dropped: {Message}",
+                server.DisplayName, ex.Message);
+            return null;
+        }
     }
 
     /// <summary>
@@ -110,7 +188,7 @@ internal static class DarlingRemovedServerSessions
         CancellationToken cancellationToken)
     {
         var leaving = servers
-            .Where(state => Leaves(state.Config, desired) && state.Runtime?.Target.Engine == CollectorTargetEngine.SqlServer)
+            .Where(state => Leaves(state.Config, desired, out _) && state.Runtime?.Target.Engine == CollectorTargetEngine.SqlServer)
             .Select(state => state.Config.ServerId)
             .ToList();
         if (leaving.Count == 0 || SchemaChangesXeSession.TryNameFor(runner.InstallId) is null)
@@ -145,6 +223,7 @@ internal static class DarlingRemovedServerSessions
     /// registration's long-query trace is on, and <paramref name="instanceGuard"/> is asked for an on-premises server only.
     /// One attempt, and the caller's token is the timeout. <paramref name="schemaOn"/> and
     /// <paramref name="schemaInstanceGuard"/> are the same for <c>schema_objects</c>. Unset, its session is not touched.
+    /// The sessions in <paramref name="kept"/> stay.
     /// </summary>
     internal static async Task DropAsync(
         RemovedLongQueryServer removed,
@@ -157,17 +236,37 @@ internal static class DarlingRemovedServerSessions
         Func<int, bool>? schemaOn = null,
         Func<CancellationToken, Task<LongQueryTraceInstanceGuard>>? schemaInstanceGuard = null,
         Func<CancellationToken, Task<LongQueryTraceInstanceGuard>>? attentionInstanceGuard = null,
-        Func<string?, CancellationToken, Task<LongQueryTraceInstanceGuard>>? agentActivityInstanceGuard = null)
+        Func<string?, CancellationToken, Task<LongQueryTraceInstanceGuard>>? agentActivityInstanceGuard = null,
+        SessionsKeptByEdit kept = default)
     {
         var others = (remaining ?? Array.Empty<MonitoredServer>()).Where(other => other.ServerId != removed.Runtime.ServerId).ToList();
-        await DropLongQuerySessionAsync(removed, runner, others, traceOn, instanceGuard, logger, cancellationToken);
-        await DropOwnFallbacksAsync(removed, runner, others, logger, cancellationToken);
-        await DropAttentionSessionAsync(
-            removed.Runtime, runner, attentionInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), "removed server", logger, cancellationToken);
-        await DropAgentActivitySessionAsync(
-            removed.Runtime, runner, agentActivityInstanceGuard ?? ((_, _) => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), "removed server", logger, cancellationToken);
-        await DropSchemaSessionAsync(
-            removed, runner, others, schemaOn ?? (_ => false), schemaInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), logger, cancellationToken);
+        if (!kept.LongQuery)
+        {
+            await DropLongQuerySessionAsync(removed, runner, others, traceOn, instanceGuard, logger, cancellationToken);
+        }
+
+        if (!kept.Fallbacks)
+        {
+            await DropOwnFallbacksAsync(removed, runner, others, logger, cancellationToken);
+        }
+
+        if (!kept.Attention)
+        {
+            await DropAttentionSessionAsync(
+                removed.Runtime, runner, attentionInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), "removed server", logger, cancellationToken);
+        }
+
+        if (!kept.AgentActivity)
+        {
+            await DropAgentActivitySessionAsync(
+                removed.Runtime, runner, agentActivityInstanceGuard ?? ((_, _) => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), "removed server", logger, cancellationToken);
+        }
+
+        if (!kept.Schema)
+        {
+            await DropSchemaSessionAsync(
+                removed, runner, others, schemaOn ?? (_ => false), schemaInstanceGuard ?? (_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers)), logger, cancellationToken);
+        }
     }
 
     /// <summary>
@@ -305,7 +404,8 @@ internal static class DarlingRemovedServerSessions
     /// shared <c>PerformanceMonitor_Attention</c> an older install may read. Kept where another registration of this install
     /// with the collector on may use it on the same instance (<paramref name="instanceGuard"/>). Azure SQL Database sessions
     /// drop with the fallbacks. Nothing is opened with no install id. Never throws: a failure is logged, with
-    /// <paramref name="owner"/> as what the session belonged to.
+    /// <paramref name="owner"/> as what the session belonged to. A session that was not there is not logged, and one that is kept
+    /// is logged at <paramref name="keptLevel"/>.
     /// </summary>
     internal static async Task DropAttentionSessionAsync(
         ServerRuntime server,
@@ -313,7 +413,8 @@ internal static class DarlingRemovedServerSessions
         Func<CancellationToken, Task<LongQueryTraceInstanceGuard>> instanceGuard,
         string owner,
         ILogger? logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        LogLevel keptLevel = LogLevel.Information)
     {
         var name = server.Config.DisplayName;
         var sessionName = runner.AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.Attention);
@@ -328,15 +429,16 @@ internal static class DarlingRemovedServerSessions
             var skipReason = (await instanceGuard(cancellationToken)).RemovalSkipReason();
             if (skipReason is not null)
             {
-                logger?.LogInformation("[{Server}] The client timeout XE session of the {Owner} was left in place: {Reason}.", name, owner, skipReason);
+                logger?.Log(keptLevel, "[{Server}] The client timeout XE session of the {Owner} was left in place: {Reason}.", name, owner, skipReason);
                 return;
             }
 
             /* The registration's own intent, as the create has it: through a listener, another intent reaches another replica (#14086). */
             var connectionString = server.ConnectionString;
+            bool dropped;
             if (runner.AttentionSessionDropForTests is { } drop)
             {
-                await drop(connectionString, sessionName, cancellationToken);
+                dropped = await drop(connectionString, sessionName, cancellationToken);
             }
             else
             {
@@ -344,10 +446,13 @@ internal static class DarlingRemovedServerSessions
                 await connection.OpenAsync(cancellationToken);
                 using var command = new SqlCommand(AlwaysOnXeSessions.BuildAttentionServerDropIfExistsSql(sessionName), connection);
                 command.CommandTimeout = 60;
-                await command.ExecuteNonQueryAsync(cancellationToken);
+                dropped = await command.ExecuteScalarAsync(cancellationToken) is not null;
             }
 
-            logger?.LogInformation("[{Server}] This install's client timeout XE session of the {Owner} is dropped", name, owner);
+            if (dropped || name.Length > 0)
+            {
+                logger?.LogInformation("[{Server}] This install's client timeout XE session of the {Owner} is dropped", name, owner);
+            }
         }
         catch (OperationCanceledException)
         {

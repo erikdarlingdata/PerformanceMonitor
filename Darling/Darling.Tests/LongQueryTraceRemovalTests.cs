@@ -151,7 +151,7 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
         runner.AttentionSessionDropForTests = (_, sessionName, _) =>
         {
             rig.AttentionDrops.Add(sessionName);
-            return Task.CompletedTask;
+            return Task.FromResult(true);
         };
 
         runner.AlwaysOnXeDatabaseForTests = (_, database, _) =>
@@ -262,7 +262,7 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
         rig.Runner.AttentionSessionDropForTests = (connectionString, _, _) =>
         {
             opened.Add(connectionString);
-            return Task.CompletedTask;
+            return Task.FromResult(true);
         };
         rig.Runner.AgentActivityDropConnectionForTests = new AgentActivityReadLiveTests.DropConnections().OpenAsync;
 
@@ -756,6 +756,24 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
         Assert.Equal(OwnAttentionSession, Assert.Single(rig.AttentionDrops));
     }
 
+    /// <summary>The second hourly ensure finds no session, so it reports no drop.</summary>
+    [Fact]
+    public async Task ACollectorThatIsOff_LogsTheDropOnce_AcrossHourlyEnsures()
+    {
+        var rig = BuildRig(azureSqlDatabase: false);
+        var asked = 0;
+        rig.Runner.AttentionSessionDropForTests = (_, _, _) => Task.FromResult(++asked == 1);
+        var now = DateTime.UtcNow;
+        for (var hour = 0; hour < 2; hour++)
+        {
+            await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(
+                UnreachableState(rig), rig.Runner, now.AddHours(hour), rig.Logger, CancellationToken.None, attentionEnabled: false);
+        }
+
+        Assert.Equal(2, asked);
+        Assert.Single(rig.Logger.Entries, e => e.Level == LogLevel.Information && e.Message.Contains("client timeout", StringComparison.OrdinalIgnoreCase));
+    }
+
     [Fact]
     public async Task ACollectorThatIsOff_OnAzure_DropsItsOwnAttentionSessionInEachDatabase()
     {
@@ -812,7 +830,7 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
         rig.Runner.AttentionSessionDropForTests = (connectionString, _, _) =>
         {
             opened.Add(connectionString);
-            return Task.CompletedTask;
+            return Task.FromResult(true);
         };
         rig.Runner.AgentActivityDropConnectionForTests = new AgentActivityReadLiveTests.DropConnections().OpenAsync;
 
@@ -824,6 +842,60 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
             moved, rig.Runner, rig.Remaining, _ => false, _ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers), rig.Logger, CancellationToken.None);
 
         Assert.Equal(runtime.ConnectionString, Assert.Single(opened));
+    }
+
+    /// <summary>
+    /// An edited entry keeps the sessions its new definition goes on using: all of them on the instance it was on, the schema-changes
+    /// session alone when only the intent changed, and none on another instance or with the collectors off.
+    /// </summary>
+    [Theory]
+    [InlineData("old-sql", true, "sql-a", true, "")]
+    [InlineData("old-sql", true, "SQL-B", true, "attention long-query")]
+    [InlineData("old-sql", true, null, true, "attention long-query")]
+    [InlineData("old-sql", true, "SQL-A", false, "attention long-query schema")]
+    [InlineData("alias-sql", false, "SQL-A", true, "")]
+    [InlineData("alias-sql", true, "SQL-A", true, "schema")]
+    [InlineData("new-sql", false, "SQL-B", true, "attention long-query schema")]
+    public async Task AnEditedEntry_DropsOnlyTheSessionsItsNewDefinitionLeaves(string host, bool readOnlyIntent, string? reached, bool collectorsOn, string dropped)
+    {
+        var rig = BuildRig(azureSqlDatabase: false);
+        var held = Entry();
+        var drops = new List<string>();
+        rig.Runner.SchemaSessionDropForTests = (_, _, _, _) =>
+        {
+            drops.Add("schema");
+            return Task.CompletedTask;
+        };
+        rig.Runner.InstanceNameForTests = (_, _) => Task.FromResult(reached);
+        var state = new DarlingWorker.ServerLoopState { Config = held, Runtime = RuntimeOf(held), LongQueryTraceApplied = true };
+        var moved = Assert.Single(DarlingRemovedServerSessions.Capture(new[] { state }, new[] { Entry(host, readOnlyIntent: readOnlyIntent) }, rig.Runner, _ => true));
+
+        var kept = await DarlingRemovedServerSessions.KeptByEditAsync(
+            moved, rig.Runner, _ => collectorsOn,
+            _ => Task.FromResult(new Dictionary<string, string> { [ServerEpoch.IdentityStateKey] = ServerEpoch.Serialize(new ServerEpoch.Stamp(null, "SQL-A")) }),
+            rig.Logger, CancellationToken.None);
+        await DarlingRemovedServerSessions.DropAsync(
+            moved, rig.Runner, rig.Remaining, _ => false, _ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers), rig.Logger, CancellationToken.None, kept: kept);
+
+        drops.AddRange(rig.AttentionDrops.Select(_ => "attention"));
+        drops.AddRange(rig.Dropped.Select(_ => "long-query"));
+        Assert.Equal(dropped, string.Join(' ', drops.Order(StringComparer.Ordinal)));
+    }
+
+    [Fact]
+    public void AnAzureEntryWithOnlyAnotherIntent_IsNotTaken()
+    {
+        var rig = BuildRig();
+        var held = Entry(host: Host);
+        var runtime = new ServerRuntime
+        {
+            Config = held, ConnectionString = MonitoredServerConnection.BuildConnectionString(held), Target = new CollectorTargetInfo { IsAzureSqlDb = true },
+            StorageName = held.StorageName, ServerId = held.ServerId,
+        };
+        var states = new[] { new DarlingWorker.ServerLoopState { Config = held, Runtime = runtime, LongQueryTraceApplied = true } };
+
+        Assert.Empty(DarlingRemovedServerSessions.Capture(states, new[] { Entry(host: Host, readOnlyIntent: true) }, rig.Runner, _ => true));
+        Assert.Single(DarlingRemovedServerSessions.Capture(states, new[] { Entry(host: "other.database.windows.net") }, rig.Runner, _ => true));
     }
 
     [Fact]

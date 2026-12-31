@@ -521,7 +521,7 @@ public sealed class SchemaCapturePassTests
             rig.Runner.AttentionSessionDropForTests = (_, _, _) =>
             {
                 attentionDrops++;
-                return Task.CompletedTask;
+                return Task.FromResult(true);
             };
             await rig.PassAsync(server, ct);
 

@@ -493,7 +493,8 @@ public static class DarlingXeSessions
             using var sessionDrop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             sessionDrop.CancelAfter(DarlingRemovedServerSessions.Timeout);
             await DarlingRemovedServerSessions.DropAttentionSessionAsync(
-                server, runner, (attentionKeepers ?? AttentionKeepers.None).InstanceGuard, "collector that is off", logger, sessionDrop.Token);
+                server, runner, (attentionKeepers ?? AttentionKeepers.None).InstanceGuard, "collector that is off", logger, sessionDrop.Token,
+                keptLevel: LogLevel.Debug);
             cancellationToken.ThrowIfCancellationRequested();
         }
 
