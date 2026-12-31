@@ -269,7 +269,7 @@ public partial class LocalDataService
             if (keys.Count == 0)
                 return found;
 
-            var byRow = await ReadQueryStoreTextByRowAsync(connection, serverId, keys.Select(k => (k.CollectionId, k.CollectionTime)), relation, _duckDb);
+            var byRow = await ReadQueryStoreTextByRowAsync(connection, serverId, keys.Select(k => (k.CollectionId, k.CollectionTime)), relation);
             var without = new List<TextKey>();
             foreach (var key in keys)
             {

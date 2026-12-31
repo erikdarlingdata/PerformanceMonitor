@@ -18,29 +18,26 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /*
- * #5381: the Query Store reads rank and aggregate on narrow columns, then read query_text here, for the final rows
- * only and by key.
- *
- * Why a separate read instead of a join: the archive's parquet files hold one row group per day, and DuckDB decodes a
- * row group's whole query_text column chunk when anything in the group is read, so a join that probes the wide
- * column over the window pays for every day the window touches, at the same time. A statement that names the rows it
- * wants lets the scan skip every row group whose min/max cannot hold them, and one statement per day keeps a single
- * day's text in memory at a time. The text that comes back is then per row asked for, not per row in the window.
+ * #5381: the Query Store reads rank and aggregate on narrow columns, then read query_text here by key, for the final rows only.
+ * A join would decode the wide text column of every archive row group in the window. A statement that names its rows and their
+ * time range skips the row groups that cannot hold them.
  */
 public partial class LocalDataService
 {
     /// <summary>Most row keys one by-key text statement carries; the statement's IN list is built from numbers only.</summary>
-    internal const int QueryStoreTextKeyChunk = 400;
+    internal const int QueryStoreTextKeyChunk = 4000;
+
+    /// <summary>Test seam: when set, every by-key text statement adds its SQL here. Null in the shipped app.</summary>
+    internal static readonly AsyncLocal<List<string>?> QueryStoreTextStatements = new();
 
     /// <summary>
-    /// Reads <c>query_text</c> for the named <c>v_query_store_stats</c> rows (keyed by collection_id and collection_time), one statement
-    /// per UTC day of collection_time and per <see cref="QueryStoreTextKeyChunk"/> ids. A row not found is absent, a row with no text maps to null.
-    /// <para>#11245: given the <paramref name="store"/>, each day's statement reads the hot table and only the archive files that hold
-    /// the day's rows (<see cref="QueryStoreTextFiles"/>), not the view over every file.</para>
+    /// Reads <c>query_text</c> for the named <c>v_query_store_stats</c> rows (keyed by collection_id and collection_time), one statement per
+    /// <see cref="QueryStoreTextKeyChunk"/> rows and source: the hot table, then <paramref name="relation"/> for the rows without a text.
+    /// A row not found is absent, a row with no text maps to null.
     /// </summary>
     internal static async Task<Dictionary<(long CollectionId, DateTime CollectionTime), string?>> ReadQueryStoreTextByRowAsync(
         LockedConnection connection, int serverId, IEnumerable<(long CollectionId, DateTime CollectionTime)> rows,
-        string relation = "v_query_store_stats", DuckDbInitializer? store = null, CancellationToken cancellationToken = default)
+        string relation = "v_query_store_stats", CancellationToken cancellationToken = default)
     {
         /* #11245: the rows a read asks for are usually in the hot table (the newest row of each query), and a statement over the archive view
            opens every archive file's footer for it, ~0.2 s of a 5 s call on a store with a week of files, to find nothing. The hot table is
@@ -49,13 +46,13 @@ public partial class LocalDataService
         var wanted = rows.Distinct().ToList();
         var hotRelation = LiteTextDimensions.HotSource("query_store_stats");
         if (relation == hotRelation || wanted.Count == 0)
-            return await ReadQueryStoreTextByRowFromAsync(connection, serverId, wanted, relation, store, cancellationToken);
+            return await ReadQueryStoreTextByRowFromAsync(connection, serverId, wanted, relation, cancellationToken);
 
-        var result = await ReadQueryStoreTextByRowFromAsync(connection, serverId, wanted, hotRelation, null, cancellationToken);
+        var result = await ReadQueryStoreTextByRowFromAsync(connection, serverId, wanted, hotRelation, cancellationToken);
         var rest = wanted.Where(r => !result.TryGetValue(r, out var text) || text is null).ToList();
         if (rest.Count > 0)
         {
-            foreach (var (key, text) in await ReadQueryStoreTextByRowFromAsync(connection, serverId, rest, relation, store, cancellationToken))
+            foreach (var (key, text) in await ReadQueryStoreTextByRowFromAsync(connection, serverId, rest, relation, cancellationToken))
                 result[key] = text;
         }
 
@@ -63,34 +60,20 @@ public partial class LocalDataService
     }
 
     private static async Task<Dictionary<(long CollectionId, DateTime CollectionTime), string?>> ReadQueryStoreTextByRowFromAsync(
-        LockedConnection connection, int serverId, IEnumerable<(long CollectionId, DateTime CollectionTime)> rows, string relation, DuckDbInitializer? store,
+        LockedConnection connection, int serverId, IEnumerable<(long CollectionId, DateTime CollectionTime)> rows, string relation,
         CancellationToken cancellationToken)
     {
         var result = new Dictionary<(long, DateTime), string?>();
-        /* One slice per UTC day and per key chunk, each its own statement: a single day's text is in memory at a time. */
-        var slices = new List<(DateTime Min, DateTime Max, IReadOnlyList<long> Ids)>();
-        foreach (var day in rows.Distinct().GroupBy(r => r.CollectionTime.Date).OrderBy(g => g.Key))
+        /* In time order, so each statement's time range is short and the scan skips the row groups outside it. */
+        foreach (var chunk in rows.Distinct().OrderBy(r => r.CollectionTime).Chunk(QueryStoreTextKeyChunk))
         {
-            var ordered = day.OrderBy(r => r.CollectionId).ToList();
-            for (var i = 0; i < ordered.Count; i += QueryStoreTextKeyChunk)
-            {
-                var slice = ordered.Skip(i).Take(QueryStoreTextKeyChunk).ToList();
-                slices.Add((slice.Min(r => r.CollectionTime), slice.Max(r => r.CollectionTime), slice.Select(r => r.CollectionId).ToList()));
-            }
-        }
-
-        var files = slices.Count < QueryStoreTextFiles.MinSlicesForLocate ? null : await LocateTextFilesAsync(connection, serverId, store, relation, slices);
-        for (var n = 0; n < slices.Count; n++)
-        {
-            var slice = slices[n];
             using var command = connection.CreateCommand();
             /* #7256: the rows were found in the window's relation, so their text is read from it too. */
-            var source = files is null ? relation : QueryStoreTextFiles.SourceFor(LiteTextDimensions.HotSource("query_store_stats"), files[n]);
-            command.CommandText = SwapArchiveView(TextByRowSql(slice.Ids), "query_store_stats", source);
-            QueryStoreTextFiles.Recorder.Value?.Add(command.CommandText);
+            command.CommandText = SwapArchiveView(TextByRowSql(chunk.Select(r => r.CollectionId)), "query_store_stats", relation);
+            QueryStoreTextStatements.Value?.Add(command.CommandText);
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = slice.Min });
-            command.Parameters.Add(new DuckDBParameter { Value = slice.Max });
+            command.Parameters.Add(new DuckDBParameter { Value = chunk[0].CollectionTime });
+            command.Parameters.Add(new DuckDBParameter { Value = chunk[^1].CollectionTime });
             using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-text-by-row", cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -102,28 +85,6 @@ public partial class LocalDataService
         }
 
         return result;
-    }
-
-    /// <summary>
-    /// The archive files that hold each slice's rows (#11245), or null when the read takes the relation as it is: fewer slices than
-    /// <see cref="QueryStoreTextFiles.MinSlicesForLocate"/>, no store given, a relation that is not the archive view, or a failed locate
-    /// statement (the view, which globs at run time, is the safe answer). A file deleted after the locate makes the per-day statement throw.
-    /// Only retention cleanup can delete a file then (compaction swaps run under the write lock), and it deletes only expired files.
-    /// </summary>
-    private static async Task<List<List<string>>?> LocateTextFilesAsync(
-        LockedConnection connection, int serverId, DuckDbInitializer? store, string relation, List<(DateTime Min, DateTime Max, IReadOnlyList<long> Ids)> slices)
-    {
-        if (!QueryStoreTextFiles.Enabled || store is null || relation != "v_query_store_stats")
-            return null;
-        try
-        {
-            return await QueryStoreTextFiles.LocateAsync(connection, store, serverId, slices);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            AppLogger.Warn("QueryStoreText", $"Could not locate the archive files of the text rows ({ex.GetType().Name}: {ex.Message}); reading the archive view instead");
-            return null;
-        }
     }
 
     /// <summary>
@@ -402,8 +363,7 @@ AND   x.execution_count > 0";
         List<(string? DatabaseName, string? QueryHash, long QueryId, long CollectionId, DateTime CollectionTime)> winners,
         DateTime windowStart, DateTime windowEnd,
         Dictionary<(string?, string?), List<(long, DateTime)>> rowsByKey,
-        Dictionary<(long CollectionId, DateTime CollectionTime), string?> texts,
-        DuckDbInitializer? store = null)
+        Dictionary<(long CollectionId, DateTime CollectionTime), string?> texts)
     {
         var pending = winners
             .Where(w => !texts.TryGetValue((w.CollectionId, w.CollectionTime), out var text) || text is null)
@@ -431,7 +391,7 @@ AND   x.execution_count > 0";
                 continue;
             }
 
-            var dayTexts = await ReadQueryStoreTextByRowAsync(connection, serverId, rows.Select(r => (r.CollectionId, r.CollectionTime)), store: store);
+            var dayTexts = await ReadQueryStoreTextByRowAsync(connection, serverId, rows.Select(r => (r.CollectionId, r.CollectionTime)));
             foreach (var (rowKey, text) in dayTexts)
             {
                 texts[rowKey] = text;

@@ -33,7 +33,7 @@ public sealed class QueryStoreTextByRowHotFirstTests : IDisposable
 
     public void Dispose()
     {
-        QueryStoreTextFiles.Recorder.Value = null;
+        LocalDataService.QueryStoreTextStatements.Value = null;
         _duckDb?.Dispose();
         try { Directory.Delete(_tempDir, recursive: true); }
         catch (IOException) { /* best-effort cleanup */ }
@@ -124,7 +124,7 @@ public sealed class QueryStoreTextByRowHotFirstTests : IDisposable
         await _duckDb.CreateArchiveViewsAsync();
         using var connection = await new LocalDataService(_duckDb).OpenConnectionAsync();
         var statements = new List<string>();
-        QueryStoreTextFiles.Recorder.Value = statements;
+        LocalDataService.QueryStoreTextStatements.Value = statements;
 
         var texts = await LocalDataService.ReadQueryStoreTextByRowAsync(
             connection, ServerId, ids.Append(Absent).Select(id => (id, TimeOf(id))), "v_query_store_stats");
@@ -146,7 +146,7 @@ public sealed class QueryStoreTextByRowHotFirstTests : IDisposable
         Exec(InsertHead + string.Join(", ", ids.Select(id => Row(id, TimeOf(id), $"text {id}"))));
         using var connection = await new LocalDataService(_duckDb!).OpenConnectionAsync();
         var statements = new List<string>();
-        QueryStoreTextFiles.Recorder.Value = statements;
+        LocalDataService.QueryStoreTextStatements.Value = statements;
 
         var texts = await LocalDataService.ReadQueryStoreTextByRowAsync(
             connection, ServerId, ids.Select(id => (id, TimeOf(id))), LiteTextDimensions.HotSource("query_store_stats"));
