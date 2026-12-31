@@ -162,7 +162,7 @@ public sealed class PgDeadlockAlertSequenceTests
 
         public DarlingWorker.PgDeadlockPatterns Count(PgDeadlockAlert alert, List<Report> window, bool storeFails)
         {
-            var (unannounced, restored, counted) = (alert.UnannouncedNew(Key), alert.RestoredForGate(Key), alert.Counted(Key));
+            var (unannounced, counted) = (alert.UnannouncedNew(Key), alert.Counted(Key));
             var storeOk = !storeFails || window.All(r => counted.ContainsKey(Hash(r)));
             var pairs = window.Select(r => r.Pair).ToHashSet();
             if (storeOk)
@@ -174,9 +174,7 @@ public sealed class PgDeadlockAlertSequenceTests
             unannounced.IntersectWith(pairs);
             Saved.Clear();
             Saved.UnionWith(unannounced);
-            var kept = restored.Any(unannounced.Contains);
-            restored.Clear();
-            var patterns = new DarlingWorker.PgDeadlockPatterns { NewKeys = [.. unannounced], StoreOk = storeOk, RestoredPairKept = kept };
+            var patterns = new DarlingWorker.PgDeadlockPatterns { NewKeys = [.. unannounced], StoreOk = storeOk };
             window.ForEach(r => patterns.ByReport[Hash(r)] = new PgDeadlockSignature.Key(r.Pair, [r.Pair]));
             return patterns;
         }
@@ -291,14 +289,13 @@ public sealed class PgDeadlockAlertSequenceTests
                 }
 
                 alert.UnannouncedNew(Key).UnionWith(pairs.Saved);
-                alert.RestoredForGate(Key).UnionWith(pairs.Saved);
             }
 
             store.FailEdgeLoads = 0;
             await alert.ApplyAsync(
                 snapshot, 1, [.. w.Window.Select(Row)], pairs.Count(alert, w.Window, w.StoreFails),
                 w.CountBar, DeadlockRateThresholds.Default, cooldown, w.Now, store,
-                _ => { pairs.Saved.Clear(); return Task.CompletedTask; }, () => { }, CancellationToken.None);
+                (_, waiting) => { pairs.Saved.Clear(); pairs.Saved.UnionWith(waiting); return Task.CompletedTask; }, () => { }, CancellationToken.None);
 
             var expected = model.Check(w);
             if (expected?.StartsWith(Untold, StringComparison.Ordinal) == true)
