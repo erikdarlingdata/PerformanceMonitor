@@ -508,9 +508,13 @@ public sealed class StandingCaptureDownRestartSeedTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task AnotherCaptureDown_WhenTheAlertedOneRunsAgain_IsANewOutage(bool restarted)
+    [InlineData(true, null)]
+    [InlineData(false, null)]
+    [InlineData(true, "ERROR")]
+    [InlineData(false, "ERROR")]
+    [InlineData(true, "SESSION_MISSING")]
+    [InlineData(false, "SESSION_MISSING")]
+    public async Task AnotherCaptureDown_WhenTheAlertedOneRunsAgain_IsANewOutage(bool restarted, string? deadlocksWhenBlockingGoesDown)
     {
         var rig = new Rig();
         if (restarted)
@@ -523,6 +527,12 @@ public sealed class StandingCaptureDownRestartSeedTests
         }
 
         var fires = rig.Fires;
+        if (deadlocksWhenBlockingGoesDown is not null)
+        {
+            await rig.LookAsync("SESSION_MISSING", deadlocksWhenBlockingGoesDown);
+            Assert.Equal(fires, rig.Fires);
+        }
+
         await rig.LookAsync("SESSION_MISSING", "SUCCESS");
         await rig.LookAsync("SESSION_MISSING", "SUCCESS");
         Assert.Equal(fires + 1, rig.Fires);
