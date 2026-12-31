@@ -226,7 +226,7 @@ public partial class DuckDbInitializer
                 {
                     _archiveDayRowsOverLimit = true;
                     _archiveDayRows = [];
-                    AppLogger.Warn("ArchiveDayRows", $"The {DayRowsTable} archive has more than {maxRows} rows per file, server, database and day; get_object_usage reads the whole archive until the next start");
+                    AppLogger.Warn("ArchiveDayRows", $"The {DayRowsTable} archive has more than {maxRows} rows per file, server, database and day; get_object_usage reads the archive view one day at a time until the next start");
                     return 0;
                 }
 

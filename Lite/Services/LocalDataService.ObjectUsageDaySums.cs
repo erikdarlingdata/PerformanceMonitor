@@ -407,29 +407,37 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*//*RECENT*/";
         int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases, QueryTextScanCache? scanCache, Func<Task>? afterPlan)
     {
         using var connection = await OpenConnectionAsync();
-        using (var begin = connection.CreateCommand())
+        var opened = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
         {
-            begin.CommandText = "BEGIN TRANSACTION";
-            await begin.ExecuteNonQueryAsync();
-        }
+            using (var begin = connection.CreateCommand())
+            {
+                begin.CommandText = "BEGIN TRANSACTION";
+                await begin.ExecuteNonQueryAsync();
+            }
 
-        var plan = phases is null
-            ? await PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection)
-            : await phases.TimeAsync("day sums plan", () => PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection));
-        if (afterPlan is not null)
+            var plan = phases is null
+                ? await PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection)
+                : await phases.TimeAsync("day sums plan", () => PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection));
+            if (afterPlan is not null)
+            {
+                await afterPlan();
+            }
+
+            var executions = await GetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, connection);
+            var references = await GetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan, connection);
+            using (var commit = connection.CreateCommand())
+            {
+                commit.CommandText = "COMMIT";
+                await commit.ExecuteNonQueryAsync();
+            }
+
+            return (executions, references);
+        }
+        finally
         {
-            await afterPlan();
+            phases?.NoteHold(System.Diagnostics.Stopwatch.GetTimestamp() - opened);
         }
-
-        var executions = await GetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, connection);
-        var references = await GetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan, connection);
-        using (var commit = connection.CreateCommand())
-        {
-            commit.CommandText = "COMMIT";
-            await commit.ExecuteNonQueryAsync();
-        }
-
-        return (executions, references);
     }
 
     /// <summary><paramref name="sql"/> with its raw rows limited to the slice, the plan's raw days and <paramref name="throughUtc"/>.</summary>
