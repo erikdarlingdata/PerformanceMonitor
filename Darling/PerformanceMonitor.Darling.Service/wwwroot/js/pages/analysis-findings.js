@@ -32,7 +32,8 @@
 
 import { getSession, peekSession } from "../views-api.js";
 import { pgQueryIdLink, badActorQueryId, planCompareCall, pgQueryHref } from "./pg-query-link.js";
-import { el, apiGet, apiWrite, listOnlyNote, readToolWithinKeptHistory, keptWindowStrip, noticeStrip, readErrorStrip, emptyStrip, dataClaimStrip, loadingStrip, localTime, bandClass, dbScopeChip, storeHash, plainEmptyStrip, serverFields } from "../util.js";
+import { el, apiGet, apiWrite, listOnlyNote, readToolWithinKeptHistory, keptWindowStrip, noticeStrip, readErrorStrip, emptyStrip, dataClaimStrip, loadingStrip, localTime, bandClass, dbScopeChip, storeHash, plainEmptyStrip } from "../util.js";
+import { serverFields } from "./page-server.js";
 
 /** The desktop's severity cutoffs: >= 1.5 Critical, >= 0.75 Warning, else Info. */
 export function severityLabel(severity) {

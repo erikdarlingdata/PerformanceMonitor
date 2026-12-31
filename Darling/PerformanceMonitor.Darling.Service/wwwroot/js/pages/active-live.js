@@ -14,7 +14,8 @@
  * the note that says where to read it instead.
  */
 
-import { el, mount, apiGet, apiWrite, listOnlyNote, noticeStrip, noticeStripWithDetail, getActiveDatabaseFilter, localTime, serverFields } from "../util.js";
+import { el, mount, apiGet, apiWrite, listOnlyNote, noticeStrip, noticeStripWithDetail, getActiveDatabaseFilter, localTime } from "../util.js";
+import { serverFields } from "./page-server.js";
 import { getSession } from "../views-api.js";
 import { VIZ, getPanelSignal } from "../panels.js";
 import { canReachPage } from "../refresh-in-place.js";

@@ -2326,11 +2326,6 @@ export async function apiSend(method, path, body) {
   return classifyResponse(resp);
 }
 
-/** The body fields that name the server of a page action (#14262): the id of the card on screen decides, the name is for a page with no card. */
-export function serverFields(server, serverId) {
-  return serverId == null ? { server } : { server, server_id: serverId };
-}
-
 /**
  * Send a MUTATING request and hand back what the server said, the HTTP status and the parsed body both, for a caller
  * that branches on the status AND the body's status word (#5240: the Admin page's server edit answers a stale token

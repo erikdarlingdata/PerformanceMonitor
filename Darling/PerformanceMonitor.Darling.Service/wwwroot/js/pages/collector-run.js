@@ -13,7 +13,8 @@
  * neither button: the server answers 403 to it anyway, so this is the affordance layer, never the enforcement.
  */
 
-import { el, mount, apiGet, apiGetFleet, apiWrite, readTool, localTime, serverFields } from "../util.js";
+import { el, mount, apiGet, apiGetFleet, apiWrite, readTool, localTime } from "../util.js";
+import { serverFields } from "./page-server.js";
 import { getSession, peekSession } from "../views-api.js";
 import { plainTextCounts } from "../plain-text.js";
 
