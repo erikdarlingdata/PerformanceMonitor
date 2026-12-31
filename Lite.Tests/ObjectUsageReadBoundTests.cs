@@ -130,7 +130,7 @@ public sealed class ObjectUsageReadBoundTests : IDisposable
             TimestampForTests = DateTime.UtcNow.AddDays(-4).ToString("yyyyMMdd_HHmm", CultureInfo.InvariantCulture),
         };
         await archive.ArchiveOldDataAsync(hotDataHours: 4 * 24);
-        await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        await ObjectUsageDayBuilderTests.BuildAllAsync(_store, _today.AddHours(12));
         return new LocalDataService(_store);
     }
 
@@ -150,22 +150,6 @@ public sealed class ObjectUsageReadBoundTests : IDisposable
         var executions = await service.GetObjectExecutionsAsync(ServerId, database, WindowStart, null, ObjectUsageDayPlan.None);
         var references = await service.GetObjectReferencesAsync(ServerId, database, WindowStart, executions, null, null, ObjectUsageDayPlan.None);
         return (Canon(executions), Canon(references));
-    }
-
-    /// <summary>What a build that catalogs a day unusable does: the day's sums go, and the day is read from its rows.</summary>
-    private void MakeDayUnusable(DateTime day)
-    {
-        using (_store!.AcquireReadLock())
-        using (var c = _store.CreateConnection())
-        {
-            c.Open();
-            foreach (var table in new[] { "object_usage_day_statements", "object_usage_day_modules", "object_usage_day_texts" })
-            {
-                Run(c, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day);
-            }
-
-            Run(c, "UPDATE object_usage_day_catalog SET usable = false WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day);
-        }
     }
 
     /// <summary>One row of the read database collected at <paramref name="at"/>, for a statement and its module.</summary>
@@ -197,7 +181,7 @@ public sealed class ObjectUsageReadBoundTests : IDisposable
     {
         var service = await OpenAsync();
         var day = _today.AddDays(-5);
-        MakeDayUnusable(day);
+        ObjectUsageDayBuilderTests.DeleteDays(_store!, ServerId, d => d == DateOnly.FromDateTime(day));
         var fired = 0;
 
         var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", WindowStart, betweenReads: () =>

@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -216,10 +217,16 @@ public partial class LocalDataService
         if (plan.UsesSums && !await InNextHoldAsync(holds, async connection =>
             {
                 using var command = connection.CreateCommand();
-                command.Parameters.Add(new DuckDBParameter { Value = serverId });
                 command.Parameters.Add(new DuckDBParameter { Value = databaseName });
-                await ReadObjectUsageRowsAsync(
-                    holds, command, null, ObjectUsageSummedStatementsSql.Replace("/*DAYS*/", plan.DayList, StringComparison.Ordinal), ProfileName, merge.Add);
+                await ReadObjectUsageRowsAsync(holds, command, null, ObjectUsageSummedStatementsSqlFor(plan), ProfileName, row =>
+                {
+                    if (row.GetBoolean(7))
+                    {
+                        throw new InvalidDataException("An object usage day file names a statement text that no text file holds.");
+                    }
+
+                    merge.Add(row);
+                });
             }))
         {
             return null;

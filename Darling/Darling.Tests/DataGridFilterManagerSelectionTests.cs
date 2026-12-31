@@ -22,6 +22,7 @@ namespace Darling.Tests;
 /// that shows the same value in every bound column and selects it again, so a refresh of Active Queries keeps the row the user is
 /// reading. A row the new list no longer holds leaves the grid with no selection.
 /// </summary>
+[Collection("application-theme")] // it replaces ColumnFilterStore.Current, and so does SavedColumnFiltersTests
 public sealed class DataGridFilterManagerSelectionTests
 {
     private sealed class Row

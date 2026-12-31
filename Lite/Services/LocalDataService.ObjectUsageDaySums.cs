@@ -10,7 +10,9 @@ using System;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -21,33 +23,18 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The read side of the per-day sums behind <c>get_object_usage</c> (#12402, <see cref="ObjectUsageDaySums"/>): which days of a window take
+/// The read side of the per-day sums behind <c>get_object_usage</c> (#12402, <see cref="ObjectUsageDayFiles"/>): which days of a window take
 /// their sums, and the statement and executions SQL with those days' sums in place of their snapshots.
 /// </summary>
 public partial class LocalDataService
 {
-    /// <summary>
-    /// The days of the window whose sums equal their raw rows now (a catalog fingerprint equal to the one the window's rows give), and the
-    /// <c>collection_time</c> ranges of the days read from the raw rows. A store with no usable day, or no sums tables, plans the read
-    /// without sums. With <paramref name="open"/> the plan runs on that connection, inside the caller's transaction.
-    /// </summary>
-    internal async Task<ObjectUsageDayPlan> PlanObjectUsageDaysAsync(int serverId, DateTime windowStartUtc, LockedConnection? open = null)
-        => (await PlanObjectUsageDaysWithFingerprintsAsync(serverId, windowStartUtc, open)).Plan;
-
-    /// <summary>
-    /// <see cref="ObjectUsageDaySums.PlanSql"/> with each day's row count, newest collection id and execution sum after its other columns,
-    /// so a plan keeps the fingerprints it was built from (#12566).
-    /// </summary>
-    private static readonly string PlanWithFingerprintsSql = ObjectUsageDaySums.PlanSql.Replace(
-        "c.null_starts", "c.null_starts, c.row_count, c.max_collection_id, c.exec_sum", StringComparison.Ordinal);
-
-    /// <summary>The columns of <see cref="ObjectUsageDaySums.FingerprintSql"/> from the groups of <see cref="ArchiveDayRows.SourceSql"/> (#12953).</summary>
+    /// <summary>The columns of <see cref="ObjectUsageDayPlan.FingerprintSql"/> from the groups of <see cref="ArchiveDayRows.SourceSql"/> (#12953).</summary>
     private const string KeptFingerprintSql = @"
 SELECT
     day,
     CAST(sum(row_count) AS BIGINT) AS row_count,
     max(max_collection_id) AS max_collection_id,
-    sum(exec_sum) AS exec_sum,
+    CAST(sum(exec_sum) AS HUGEINT) AS exec_sum,
     min(min_ct) AS min_ct,
     max(max_ct) AS max_ct,
     CAST(sum(null_starts) AS BIGINT) AS null_starts
@@ -59,6 +46,7 @@ FROM ";
     /// </summary>
     private static async Task<DbDataReader> ExecuteOverKeptFilesAsync(DuckDBCommand command, string? keptSql, string viewSql, string? profileName = null)
     {
+        DuckDBException? failure = null;
         if (keptSql is not null)
         {
             try
@@ -68,12 +56,19 @@ FROM ";
             }
             catch (DuckDBException ex) when (!ReadScope.IsCancelled)
             {
-                AppLogger.Warn("ObjectUsage", $"Could not read the listed Query Store archive files ({ex.Message}); reading the archive view instead");
+                failure = ex;
             }
         }
 
         command.CommandText = viewSql;
-        return await RunAsync();
+        var reader = await RunAsync();
+        if (failure is not null)
+        {
+            /* Only here: a statement that fails over the view too has another cause, which its own error names. */
+            AppLogger.Warn("ObjectUsage", $"Could not read the listed Query Store archive files ({failure.Message}); read the archive view instead");
+        }
+
+        return reader;
 
         async Task<DbDataReader> RunAsync() =>
             profileName is null ? await command.ExecuteReaderAsync() : await command.ExecuteProfiledReaderAsync(profileName);
@@ -90,34 +85,25 @@ FROM ";
                 DuckDbInitializer.HotWithArchiveFilesSql("query_store_stats", kept.FilesHolding(serverId, windowStartUtc, throughUtc, plan.SummedDays, slice, database)),
                 StringComparison.Ordinal);
 
-    /// <summary>The plan of <see cref="PlanObjectUsageDaysAsync"/> and the fingerprint of each day it was built from (none when it read no day).</summary>
-    internal async Task<ObjectUsagePlanRead> PlanObjectUsageDaysWithFingerprintsAsync(int serverId, DateTime windowStartUtc, LockedConnection? open = null)
+    /// <summary>
+    /// The closed days of the window with a file built from the rows they hold now (#14293), and the <c>collection_time</c> ranges of the days
+    /// read from the raw rows. A server with no day file plans the read without sums. With <paramref name="open"/> the plan runs on that
+    /// connection, inside the caller's transaction.
+    /// </summary>
+    internal async Task<ObjectUsageDayPlan> PlanObjectUsageDaysAsync(int serverId, DateTime windowStartUtc, LockedConnection? open = null)
     {
         var start = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);
+        var files = ObjectUsageDayFiles.ListServer(_duckDb.ArchivePath, serverId);
+        if (files.Days.Values.All(f => f.IsMarker))
+        {
+            return ObjectUsageDayPlan.None;
+        }
+
         using var own = open is null ? await OpenConnectionAsync() : null;
         var connection = open ?? own!;
-        /* A store that holds only some of the sums tables reads every row. The check runs first: a statement that fails in the caller's transaction can abort it. */
-        using (var present = connection.CreateCommand())
-        {
-            present.CommandText = ObjectUsageDaySums.TablesPresentSql;
-            if (Convert.ToInt64(await present.ExecuteScalarAsync(), CultureInfo.InvariantCulture) != ObjectUsageDaySums.AllTables.Length)
-            {
-                return ObjectUsagePlanRead.NoDays;
-            }
-        }
-
-        using (var usable = connection.CreateCommand())
-        {
-            usable.CommandText = ObjectUsageDaySums.UsableDaysSql;
-            usable.Parameters.Add(new DuckDBParameter { Value = serverId });
-            if (Convert.ToInt64(await usable.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 0)
-            {
-                return ObjectUsagePlanRead.NoDays;
-            }
-        }
-
+        var today = DateTime.UtcNow.Date;
         var days = new List<(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed)>();
-        var counts = new List<string>();
+        var paths = new Dictionary<DateOnly, string>();
         var anyNoStart = false;
         using (var command = connection.CreateCommand())
         {
@@ -127,16 +113,28 @@ FROM ";
             command.Parameters.Add(new DuckDBParameter { Value = start });
             using var reader = await ExecuteOverKeptFilesAsync(
                 command,
-                kept is null
-                    ? null
-                    : PlanWithFingerprintsSql.Replace(
-                        ObjectUsageDaySums.FingerprintSql, KeptFingerprintSql + kept.SourceSql(serverId, start, "$2") + " GROUP BY 1", StringComparison.Ordinal),
-                PlanWithFingerprintsSql);
+                kept is null ? null : KeptFingerprintSql + kept.SourceSql(serverId, start, "$2") + " GROUP BY 1",
+                ObjectUsageDayPlan.FingerprintSql);
             while (await reader.ReadAsync())
             {
-                days.Add((reader.GetDateTime(0), reader.GetDateTime(1), reader.GetDateTime(2), reader.GetBoolean(3)));
-                anyNoStart |= Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture) > 0;
-                counts.Add(string.Join('|', Enumerable.Range(5, 3).Select(i => Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture))));
+                var day = reader.GetFieldValue<DateOnly>(0);
+                var midnight = day.ToDateTime(TimeOnly.MinValue);
+                var (minCt, maxCt) = (reader.GetDateTime(4), reader.GetDateTime(5));
+                var fingerprint = ObjectUsageDayFiles.Fingerprint(
+                    day,
+                    Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture),
+                    reader.IsDBNull(2) ? null : Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture),
+                    reader.IsDBNull(3) ? null : reader.GetFieldValue<BigInteger>(3),
+                    minCt,
+                    maxCt);
+                var summed = midnight >= start && midnight < today && files.Days.TryGetValue((day, fingerprint), out var file) && !file.IsMarker;
+                if (summed)
+                {
+                    paths[day] = files.Days[(day, fingerprint)].Path;
+                }
+
+                days.Add((midnight, minCt, maxCt, summed));
+                anyNoStart |= Convert.ToInt64(reader.GetValue(6), CultureInfo.InvariantCulture) > 0;
             }
         }
 
@@ -145,7 +143,7 @@ FROM ";
         {
             var tied = new HashSet<DateTime>();
             using var command = connection.CreateCommand();
-            command.CommandText = ObjectUsageDaySums.TiedDaysSql;
+            command.CommandText = ObjectUsageDayPlan.TiedDaysSql;
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = start });
             using var reader = await command.ExecuteReaderAsync();
@@ -163,43 +161,20 @@ FROM ";
             }
         }
 
-        var fingerprints = days.Select((d, i) => new ObjectUsageDayFingerprint(d.Day, counts[i], d.MinCt, d.MaxCt, d.Summed)).ToList();
-        return new ObjectUsagePlanRead(ObjectUsageDaySums.BuildPlan(days).LookedAt(days.Count), fingerprints);
+        var plan = ObjectUsageDayPlan.BuildPlan(days).LookedAt(days.Count);
+        var months = plan.SummedDays.Select(ObjectUsageDayFiles.MonthOf).ToHashSet();
+        return plan.ReadFrom(
+            [.. plan.SummedDays.Select(d => paths[d])],
+            [.. files.Texts.Where(f => months.Contains(f.Month)).Select(f => f.Path)]);
     }
 
     /// <summary>How many times the split read runs before the single-transaction read takes over (#12566).</summary>
     private const int SplitReadTries = 2;
 
     /// <summary>
-    /// True when the catalog still holds each day the plan summed, usable and with the fingerprint the plan read (#12566). A build or a
-    /// removal of a day changes its row. The write mark and the archive generation see the raw rows change, all but those of a run still writing, which the bound leaves out (#12496).
-    /// </summary>
-    private async Task<bool> SummedDaysStillCatalogedAsync(int serverId, ObjectUsagePlanRead planned)
-    {
-        if (!planned.Plan.UsesSums)
-        {
-            return true;
-        }
-
-        var cataloged = new HashSet<ObjectUsageDayFingerprint>();
-        using var connection = await OpenConnectionAsync();
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT CAST(day AS TIMESTAMP), min_ct, max_ct, row_count, max_collection_id, exec_sum FROM object_usage_day_catalog"
-            + " WHERE server_id = $1 AND usable AND day IN (" + planned.Plan.DayList + ")";
-        command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-        {
-            var counts = string.Join('|', Enumerable.Range(3, 3).Select(i => Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture)));
-            cataloged.Add(new ObjectUsageDayFingerprint(reader.GetDateTime(0), counts, reader.GetDateTime(1), reader.GetDateTime(2), true));
-        }
-
-        return planned.Days.Where(d => d.Summed).All(cataloged.Contains);
-    }
-
-    /// <summary>
     /// The executions and references reads of one window and their plan (#12402), in short read-lock holds so a writer gets in between them (#12566, #12739).
-    /// A changed summed day or archive view, or a Query Store write (#12715), reruns the split read once, then the one-transaction read runs.
+    /// A changed archive view, a Query Store write (#12715) or a day file that cannot be used (#14293) reruns the split read once, then the
+    /// one-transaction read runs. When a day file fails that one too, every row of the window is read and the files at fault are deleted.
     /// A finished write or an archive change seen between two holds of one read ends the try at once.
     /// Both reads take their raw rows up to the newest finished Query Store run (#12648, #12758).
     /// Right after a start it first waits for the archive's day rows, which cut the reads into slices (#14220).
@@ -218,8 +193,7 @@ FROM ";
             var generation = _duckDb.ArchiveViewGeneration;
             /* The write mark is read before the plan and the bound: a run, a backfill slice or a delete that lands rows after either moves it (#12715, #12496). */
             var writes = _duckDb.QueryStoreRuns.Mark(serverId);
-            var planned = await PlanObjectUsageDaysTimedAsync(serverId, windowStartUtc, phases);
-            var plan = planned.Plan;
+            var plan = await PlanObjectUsageDaysTimedAsync(serverId, windowStartUtc, phases);
             if (afterPlan is not null)
             {
                 await afterPlan();
@@ -240,44 +214,62 @@ FROM ";
             bool CanGoOn() => generation == _duckDb.ArchiveViewGeneration
                 && (_duckDb.QueryStoreRuns.NoWriteSince(serverId, writes) || _duckDb.QueryStoreRuns.Mark(serverId).Writing);
 
-            await _duckDb.YieldToPollingWriterAsync(token);
-            var executions = await TryGetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, open: null, through, CanGoOn);
-            if (executions is null)
+            try
             {
-                continue;
+                await _duckDb.YieldToPollingWriterAsync(token);
+                var executions = await TryGetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, open: null, through, CanGoOn);
+                if (executions is null)
+                {
+                    continue;
+                }
+
+                await _duckDb.YieldToPollingWriterAsync(token);
+                if (betweenReads is not null)
+                {
+                    await betweenReads();
+                }
+
+                var references = await TryGetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan, open: null, through, CanGoOn);
+                if (references is not null && IsCurrent())
+                {
+                    return (executions, references);
+                }
             }
-
-            await _duckDb.YieldToPollingWriterAsync(token);
-            if (betweenReads is not null)
+            catch (Exception ex) when (CanBeDayFileFailure(ex, plan))
             {
-                await betweenReads();
-            }
-
-            var references = await TryGetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan, open: null, through, CanGoOn);
-            if (references is null)
-            {
-                continue;
-            }
-
-            await _duckDb.YieldToPollingWriterAsync(token);
-
-            /* The catalog is read again under its own short hold: the reads took the days the plan named, so an equal row means no day moved. */
-            var cataloged = phases is null
-                ? await SummedDaysStillCatalogedAsync(serverId, planned)
-                : await phases.TimeAsync("day sums plan", () => SummedDaysStillCatalogedAsync(serverId, planned));
-            if (cataloged && IsCurrent())
-            {
-                return (executions, references);
+                /* The next try lists the files again: a sweep can have deleted one since the plan. */
             }
         }
 
-        return await ReadObjectUsageStatementsInOneTransactionAsync(serverId, databaseName, windowStartUtc, phases, scanCache, afterPlan);
+        var (reply, used, failure) = await ReadObjectUsageStatementsInOneTransactionAsync(serverId, databaseName, windowStartUtc, phases, scanCache, null, afterPlan);
+        if (reply is { } answer)
+        {
+            return answer;
+        }
+
+        /* A read with no sums throws its error, so a failure that no day file caused reaches the caller. */
+        var raw = await ReadObjectUsageStatementsInOneTransactionAsync(serverId, databaseName, windowStartUtc, phases, scanCache, ObjectUsageDayPlan.None, null);
+        var deleted = DeleteUnusableDayFiles(serverId, used, token);
+        AppLogger.Warn(
+            "ObjectUsage",
+            $"Could not read the object usage day files of server {serverId} ({failure!.Message}); read the rows of every day instead and deleted {deleted} file(s) for the next pass to build again");
+        return raw.Reply!.Value;
     }
 
-    private Task<ObjectUsagePlanRead> PlanObjectUsageDaysTimedAsync(int serverId, DateTime windowStartUtc, ReadPhaseSplit? phases)
+    /// <summary>True for an error of a read with sums that a damaged or deleted day or text file can cause (#14293).</summary>
+    private static bool CanBeDayFileFailure(Exception ex, ObjectUsageDayPlan plan) =>
+        plan.UsesSums && ex is (DuckDBException or InvalidDataException) && !ReadScope.IsCancelled;
+
+    /// <summary>Deletes the plan's files that cannot be read, and the day files of a month that name a text no file holds. The caller holds no lock.</summary>
+    private int DeleteUnusableDayFiles(int serverId, ObjectUsageDayPlan plan, CancellationToken token) =>
+        ObjectUsageDayFiles.DeleteUnreadable(plan.DayPaths.Concat(plan.TextPaths), logger: null, token)
+        + ObjectUsageDayFiles.DeleteDaysOfMonthsMissingTexts(
+            _duckDb.ArchivePath, serverId, plan.SummedDays.Select(ObjectUsageDayFiles.MonthOf), logger: null, token);
+
+    private Task<ObjectUsageDayPlan> PlanObjectUsageDaysTimedAsync(int serverId, DateTime windowStartUtc, ReadPhaseSplit? phases)
         => phases is null
-            ? PlanObjectUsageDaysWithFingerprintsAsync(serverId, windowStartUtc)
-            : phases.TimeAsync("day sums plan", () => PlanObjectUsageDaysWithFingerprintsAsync(serverId, windowStartUtc));
+            ? PlanObjectUsageDaysAsync(serverId, windowStartUtc)
+            : phases.TimeAsync("day sums plan", () => PlanObjectUsageDaysAsync(serverId, windowStartUtc));
 
     /// <summary>The newest <c>collection_time</c> of the server's rows the window's reads can take (#12648), below <c>$3</c> when it is given. $1 server_id, $2 the window start.</summary>
     private const string ObjectUsageCollectedThroughSql = @"
@@ -401,13 +393,15 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*//*RECENT*/";
         => ObjectUsageThroughSqlFor(
             sql.Replace("/*RESIDUAL*/", "\n    AND   " + plan.RawPredicate + "/*RESIDUAL*/", StringComparison.Ordinal), throughUtc);
 
-    /// <summary>The plan, executions and references reads on one connection in one transaction (#12402), so a build of a day between
-    /// them cannot change what the reads take from the sums. It holds the read lock for all three reads.</summary>
-    private async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> ReadObjectUsageStatementsInOneTransactionAsync(
-        int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases, QueryTextScanCache? scanCache, Func<Task>? afterPlan)
+    /// <summary>The plan, executions and references reads on one connection in one transaction (#12402), so no write between them changes the
+    /// raw rows they take. It holds the read lock for all three reads. With <paramref name="given"/> it plans nothing. A read that a day file can
+    /// have failed returns no reply, but the plan it used and the error.</summary>
+    private async Task<((ObjectExecutionWindow Executions, ObjectReferenceWindow References)? Reply, ObjectUsageDayPlan Plan, Exception? Failure)> ReadObjectUsageStatementsInOneTransactionAsync(
+        int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases, QueryTextScanCache? scanCache, ObjectUsageDayPlan? given, Func<Task>? afterPlan)
     {
         using var connection = await OpenConnectionAsync();
         var opened = System.Diagnostics.Stopwatch.GetTimestamp();
+        var plan = given ?? ObjectUsageDayPlan.None;
         try
         {
             using (var begin = connection.CreateCommand())
@@ -416,9 +410,13 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*//*RECENT*/";
                 await begin.ExecuteNonQueryAsync();
             }
 
-            var plan = phases is null
-                ? await PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection)
-                : await phases.TimeAsync("day sums plan", () => PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection));
+            if (given is null)
+            {
+                plan = phases is null
+                    ? await PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection)
+                    : await phases.TimeAsync("day sums plan", () => PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection));
+            }
+
             if (afterPlan is not null)
             {
                 await afterPlan();
@@ -432,7 +430,11 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*//*RECENT*/";
                 await commit.ExecuteNonQueryAsync();
             }
 
-            return (executions, references);
+            return ((executions, references), plan, null);
+        }
+        catch (Exception ex) when (CanBeDayFileFailure(ex, plan))
+        {
+            return (null, plan, ex);
         }
         finally
         {
@@ -458,18 +460,8 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*//*RECENT*/";
                 "/*SUMS_FROM*/deduped",
                 "(SELECT newest FROM deduped UNION ALL"
                 + " SELECT struct_pack(module_name := m.module_name, execution_count := m.executions, last_execution_time := m.last_execution_time)"
-                + " FROM object_usage_day_modules AS m"
-                + " WHERE m.server_id = $1 AND m.database_name = $2 AND m.day IN (" + plan.DayList + ")) AS deduped",
+                + " FROM " + ObjectUsageDayFiles.RowsOf(plan.DayPaths) + " AS m"
+                + " WHERE m.module_name IS NOT NULL AND m.database_name = $2) AS deduped",
                 StringComparison.Ordinal);
     }
-}
-
-/// <summary>One day of a window as its plan read it (#12566): the fingerprint counts as text, the <c>collection_time</c> bounds, and whether the plan takes its sums.</summary>
-internal sealed record ObjectUsageDayFingerprint(DateTime Day, string Counts, DateTime MinCt, DateTime MaxCt, bool Summed);
-
-/// <summary>A plan and the fingerprint of each day it was built from (#12566).</summary>
-internal sealed record ObjectUsagePlanRead(ObjectUsageDayPlan Plan, IReadOnlyList<ObjectUsageDayFingerprint> Days)
-{
-    /// <summary>The plan of a store with no usable sums: it read no day.</summary>
-    internal static readonly ObjectUsagePlanRead NoDays = new(ObjectUsageDayPlan.None, []);
 }
