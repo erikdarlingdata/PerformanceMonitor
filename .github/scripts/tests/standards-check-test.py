@@ -83,6 +83,9 @@ base_a = test_class("ATests", one, two, three)
 # removed-test
 check("a removed method", {A: base_a}, {A: test_class("ATests", one, two)}, "removed-test",
       "Three went.", ["Threes went.", "<!-- Three -->", LOWERED])
+nested = base_a.replace("{\n", "{\n    private sealed class Fake\n    {\n    }\n\n", 1)
+check("a removed method below a nested type", {A: nested}, {A: test_class("ATests", one, two)}, "removed-test",
+      "Tests removed: ATests: the page is gone.", ["Tests removed: Fake: the page is gone."])
 check("a removed class", {A: base_a, B: test_class("BTests", fact("Four"))}, {B: test_class("BTests", fact("Four"))},
       "removed-test", "ATests tested a deleted page.")
 check("a method that only loses its attribute", {A: base_a},
@@ -109,6 +112,7 @@ check("SkipWhen and SkipUnless", {A: base_a}, {A: test_class(
 check("Assert.Skip under a condition", {A: base_a}, {A: test_class(
     "ATests", one, two, fact("Three", 'if (Find("node") is null)\n        {\n            Assert.Skip("no node");\n        }'),
     fact("Four", 'if (x) Assert.Skip("no database");'),
+    fact("Seven", 'if (x) // why\n        {\n            Assert.Skip("no database");\n        }'),
     fact("Six", 'if (Find("node") is null)\n        {\n            Assert.False(onCi, $"no {tool}");\n            Assert.Skip("no node");\n        }'),
     fact("Five", 'try { Run(); }\n        catch (E ex) when (ex.Code is 1)\n        {\n            /* why */\n            Assert.Skip("no");\n        }'))})
 check("Assert.Skip after a condition", {A: base_a}, {A: test_class(
@@ -137,6 +141,10 @@ check("a lowered timeout", {A: wait}, {A: wait.replace("(30)", "(20)")})
 check("a raised number that is no limit", {A: base_a.replace("true", "x == 30")}, {A: base_a.replace("true", "x == 60")})
 sql = test_class("ATests", fact("One", 'Assert.Contains("LIMIT 50", sql);'), two, three)
 check("a raised SQL row limit", {A: sql}, {A: sql.replace("50", "5000")})
+rows = test_class("ATests", fact("One", "await ReadAsync(limit: 2);"), two, three)
+check("a raised row argument", {A: rows}, {A: rows.replace("2)", "3)")})
+limit = test_class("ATests", fact("One", "var slowLimit = TimeSpan.FromSeconds(30);"), two, three)
+check("a raised limit with a time", {A: limit}, {A: limit.replace("(30)", "(60)")}, "time-limit", LOWERED)
 check("a raised timeout outside the tests", {"App/C.cs": wait}, {"App/C.cs": wait.replace("(30)", "(60)")})
 
 # quarantine

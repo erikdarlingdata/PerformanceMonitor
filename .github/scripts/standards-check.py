@@ -35,15 +35,15 @@ TEST = re.compile(r"^[ \t]*\[(?:Fact|Theory)\b", re.MULTILINE)
 METHOD = re.compile(
     r"^[ \t]*(?:\[.*\][ \t]*)?(?:public|internal|private|protected|static|async)\b[^\n=;{]*?\b(\w+)\s*(?:<[^<>()\n]*>)?\s*\(",
     re.MULTILINE)
-CLASS = re.compile(r"^[ \t]*(?:\w+[ \t]+)*(?:class|record|struct)[ \t]+(\w+)", re.MULTILINE)
+CLASS = re.compile(r"^([ \t]*)(?:\w+[ \t]+)*(?:class|record|struct)[ \t]+(\w+)", re.MULTILINE)
 SKIP_ATTRIBUTE = re.compile(r'^[ \t]*\[(?:\[\]|"(?:\\.|[^"\\\n])*"|[^\]"])*?\bSkip\s*=(?!=)', re.MULTILINE)
 SKIP_CALL = re.compile(r"\bAssert\.Skip\s*\(")
 PRAGMA = re.compile(r"^[ \t]*#pragma warning disable\b([^\n/]*)", re.MULTILINE)
 SUPPRESS = re.compile(r'\bSuppressMessage(?:Attribute)?\s*\(\s*"[^"\n]*"\s*,\s*"([^":\n]*)')
 NOWARN = re.compile(r'<NoWarn\b[^>]*>([^<]*)</NoWarn>|\bNoWarn\s*=\s*"([^"]*)"')
 NUMBER = re.compile(r"(?<![\w.#])\d[\d_]*(?:\.\d[\d_]*)?")
-# A bare upper-case LIMIT is the SQL keyword.
-TIME_LIMIT = re.compile(r"(?i:timeout|budget|deadline|patience)|[Ll]imit|_LIMIT|\bWaitAsync\(|\bCancelAfter\(")
+# A limit alone can be a number of rows.
+TIME_LIMIT = re.compile(r"(?i:timeout|budget|deadline|patience|time_?limit)|(?i:limit).*\bTimeSpan\b|\bWaitAsync\(|\bCancelAfter\(")
 
 
 class FileDiff:
@@ -107,6 +107,13 @@ def last_before(pattern, text, position):
     return name
 
 
+def class_around(text, position):
+    """The nearest type above `position` with a smaller indent: a nested helper above a test has the indent of the test."""
+    indent = re.match(r"\s*", text[text.rfind("\n", 0, position) + 1:]).end()
+    outer = [m.group(2) for m in CLASS.finditer(text, 0, position) if len(m.group(1)) < indent]
+    return outer[-1] if outer else "?"
+
+
 def test_methods(text):
     """{method name: class name} plus the count of each name."""
     counts, classes = Counter(), {}
@@ -114,7 +121,7 @@ def test_methods(text):
         method = METHOD.search(text, match.start())
         if method:
             counts[method.group(1)] += 1
-            classes[method.group(1)] = last_before(CLASS, text, match.start())
+            classes[method.group(1)] = class_around(text, match.start())
     return counts, classes
 
 
@@ -135,6 +142,7 @@ def before_block(text):
 
 
 def follows_condition(before):
+    before = re.sub(r"\s+//[^\n]*$", "", before)
     if before.endswith(")"):
         depth = 0
         for i in range(len(before) - 1, -1, -1):
