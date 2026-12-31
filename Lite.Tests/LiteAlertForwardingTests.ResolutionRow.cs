@@ -196,6 +196,58 @@ public partial class LiteAlertForwardingTests
         }
     }
 
+    /// <summary>The restarted engine knows the open database only from the row that Lite's own delivery path stored.</summary>
+    [Fact]
+    public async Task ADatabaseThatRecoversAroundARestart_ClearsOnce()
+    {
+        DisableAllChecks();
+        var enabled = App.AlertDatabaseStateEnabled;
+        App.AlertDatabaseStateEnabled = true;
+        var dir = TempDb(out var db);
+        try
+        {
+            using var endpoint = new AlertHoldDeliveryTests.CountingEndpoint();
+            var store = new DuckDbAlertHistoryStore(db);
+            var settings = new AlertWebhookCancelTests.GenericWebhookSettings(endpoint.Url);
+            var deliverer = new LiteAlertDeliverer(
+                new EmailAlertService(
+                    settings, store, new WebhookAlertService(settings, EmailAlertService.Branding, new AppLoggerAdapter<WebhookAlertService>()),
+                    new AppLoggerAdapter<EmailAlertService>()),
+                new MuteRuleService(new AlertWebhookCancelTests.NoMuteRules(), new AppLoggerAdapter<MuteRuleService>()),
+                new ServerManager(dir),
+                () => null,
+                System.Windows.Threading.Dispatcher.CurrentDispatcher);
+            var h = new Harness
+            {
+                Now = DateTime.UtcNow,
+                OpenFireReader = EscalationSeed.OpenFireReaderFor(store),
+                ResolutionHook = LiteAlertResolutionRecorder.Callback(store, (_, _) => Task.CompletedTask),
+            };
+            h.Adapter.DatabaseStates.Add(new DatabaseStateInfo
+                { DatabaseName = "Sales", StateDesc = "OFFLINE", ExpectedState = "ONLINE", LastAlertedState = "" });
+            await h.Build(deliverer).EvaluateServerAsync(Harness.Snapshot());
+            Assert.Equal("true", Scalar(db, "SELECT lower(CAST(alert_sent AS VARCHAR)) FROM config_alert_log"));
+
+            h.Adapter.DatabaseStates.Clear();
+            for (var restart = 1; restart <= 2; restart++)
+            {
+                h.Now = DateTime.UtcNow.AddSeconds(restart);
+                var engine = h.Build(deliverer);
+                await engine.EvaluateServerAsync(Harness.Snapshot());
+                await engine.EvaluateServerAsync(Harness.Snapshot());
+
+                var clear = Assert.Single(h.Resolutions);
+                Assert.Equal("Sales", clear.Subject);
+                Assert.False(clear.ReachedNobody);
+            }
+        }
+        finally
+        {
+            App.AlertDatabaseStateEnabled = enabled;
+            TearDown(db, dir);
+        }
+    }
+
     [Fact]
     public async Task AFailedHistoryWrite_NeverCostsTheToastHalf()
     {

@@ -113,7 +113,7 @@ public sealed class AlertHoldDeliveryTests
     }
 
     /// <summary>A loopback endpoint that answers every POST with HTTP 200 and counts them.</summary>
-    private sealed class CountingEndpoint : IDisposable
+    internal sealed class CountingEndpoint : IDisposable
     {
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _stop = new();
