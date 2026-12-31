@@ -583,11 +583,12 @@ internal sealed class Walker : IDisposable
             {
                 var items = strip.FindAllChildren(cf => cf.ByControlType(ControlType.TabItem));
                 var keys = items.Select(StripKey).ToList();
+                var planKeys = WalkPlan.Occurrences(keys);
                 // Planned before the time check, so a walk that stops here still knows which tabs it leaves.
                 for (var t = 0; t < items.Length; t++)
                 {
                     var tabName = items[t].Properties.Name.ValueOrDefault ?? "";
-                    if (IsWalked(tabName, path)) _log.Plan.See(PlanKey(pathKey, path, keys[t], tabName), string.Join(" > ", path.Append(tabName.Length > 0 ? tabName : keys[t])));
+                    if (IsWalked(tabName, path)) _log.Plan.See(PlanKey(pathKey, path, planKeys[t], tabName), string.Join(" > ", path.Append(tabName.Length > 0 ? tabName : keys[t])));
                 }
 
                 if (Expired) return;
@@ -597,7 +598,7 @@ internal sealed class Walker : IDisposable
                 item = items[i];
                 var itemName = item.Properties.Name.ValueOrDefault ?? "";
                 if (!IsWalked(itemName, path)) continue;
-                key = PlanKey(pathKey, path, keys[i], itemName);
+                key = PlanKey(pathKey, path, planKeys[i], itemName);
                 if (!item.Properties.IsEnabled.ValueOrDefault)
                 {
                     _log.Notes.Add(Where() + ": tab '" + item.Properties.Name.ValueOrDefault + "' is disabled, skipped");
@@ -693,7 +694,8 @@ internal sealed class Walker : IDisposable
 
     private string Where() => _server + " / " + _size.Label;
 
-    /// <summary>Saves the tab's frames. False when the walk's time ran out before its last scrolled frame.</summary>
+    /// <summary>Saves the tab's frames. False when a screenshot failed, a scroll broke off, or the walk's time ran
+    /// out before the last scrolled frame.</summary>
     private bool CaptureTab(List<string> path)
     {
         var dir = Path.Combine(_o.Out, Slug(_size.Label), ServerDir(_server), (++_tabCounter).ToString("00") + "-" + Slug(string.Join("-", path), 80));
@@ -703,16 +705,16 @@ internal sealed class Walker : IDisposable
 
         var nodes = SettleAndDump(6);
         nodes = WaitWhileLoading(nodes, out var stillLoading);
-        SaveFrame(dir, "top", tabPath, "", nodes, stillLoading);
+        var complete = SaveFrame(dir, "top", tabPath, "", nodes, stillLoading);
 
         foreach (var (scroller, index) in FindScrollers(nodes).Select((s, i) => (s, i + 1)))
         {
             if (Expired) return false;
-            if (!ScrollFrames(dir, tabPath, scroller, index)) return false;
+            complete &= ScrollFrames(dir, tabPath, scroller, index);
         }
 
-        _pickerFramed = true;
-        return true;
+        _pickerFramed |= complete;
+        return complete;
     }
 
     /// <summary>Reads the page again while a visible Text on it starts with "Loading", for at most <see cref="LoadingRule.MaxWait"/>
@@ -761,7 +763,8 @@ internal sealed class Walker : IDisposable
     private bool _lastStable;
     private readonly HashSet<string> _tabFindings = new();
 
-    private void SaveFrame(string dir, string stem, string tabPath, string scroll, List<Node> nodes, bool stillLoading = false)
+    /// <summary>Saves one frame and its element dump. False when there is no screenshot.</summary>
+    private bool SaveFrame(string dir, string stem, string tabPath, string scroll, List<Node> nodes, bool stillLoading = false)
     {
         var stable = _lastStable;
         try { _main.SetForeground(); }
@@ -838,6 +841,7 @@ internal sealed class Walker : IDisposable
         };
         File.WriteAllText(Path.Combine(dir, stem + ".json"), JsonSerializer.Serialize(doc, s_json));
         Console.WriteLine("frame " + frame.Png + " (" + nodes.Count + " elements" + (stable ? "" : ", layout still moving") + (findings.Count > 0 ? ", " + findings.Count + " findings" : "") + ")");
+        return shot == "ok";
     }
 
     private static readonly JsonSerializerOptions s_json = new() { WriteIndented = false };
@@ -876,9 +880,10 @@ internal sealed class Walker : IDisposable
     /// <summary>Scrolls one scroller to the bottom in steps of 90% of its viewport, so each frame overlaps the last by about a tenth of
     /// the viewport, and saves a frame at each stop. The overlap in each frame's JSON is worked out from the positions the control
     /// reports after each step, not from the step asked for. The scroller goes back to the top afterwards.
-    /// False when the walk's time ran out before the bottom.</summary>
+    /// False when a screenshot failed, the scroll broke off, or the walk's time ran out before the bottom.</summary>
     private bool ScrollFrames(string dir, string tabPath, AutomationElement scroller, int index)
     {
+        var complete = true;
         try
         {
             var sp = scroller.Patterns.Scroll.Pattern;
@@ -905,7 +910,7 @@ internal sealed class Walker : IDisposable
                 var overlap = Math.Max(0, 1 - moved / view);
                 var info = label + " at " + Math.Round(after) + "%, overlap with the previous frame " + Math.Round(overlap * 100) + "% of its height";
                 var nodes = SettleAndDump(3, pause: false);
-                SaveFrame(dir, "s" + index + "-" + frameNo.ToString("00"), tabPath, info, nodes);
+                complete &= SaveFrame(dir, "s" + index + "-" + frameNo.ToString("00"), tabPath, info, nodes);
                 position = after;
             }
 
@@ -917,7 +922,7 @@ internal sealed class Walker : IDisposable
                 sp.SetScroll(-1, 100);
                 Thread.Sleep(_o.SettleMs);
                 var info = label + " at the bottom: the " + MaxScrollFrames + "-frame cap stopped the overlapping steps at " + Math.Round(position) + "%, so the part between is not framed";
-                SaveFrame(dir, "s" + index + "-bottom", tabPath, info, SettleAndDump(3, pause: false));
+                complete &= SaveFrame(dir, "s" + index + "-bottom", tabPath, info, SettleAndDump(3, pause: false));
             }
 
             sp.SetScroll(-1, 0);
@@ -925,9 +930,10 @@ internal sealed class Walker : IDisposable
         catch (Exception ex)
         {
             _log.Notes.Add(Where() + " / " + tabPath + ": scrolling stopped (" + ex.Message.ReplaceLineEndings(" ") + ")");
+            return false;
         }
 
-        return true;
+        return complete;
     }
 
     // ---- unexpected windows --------------------------------------------------------------------------------------------

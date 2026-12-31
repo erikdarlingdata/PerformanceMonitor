@@ -127,7 +127,7 @@ The log and the report's Not reached section list each planned tab that the walk
 
 * A server or size whose walk never began shows as `not started`, because its tabs were never read.
 * A tab that was not opened can have nested tabs. They are listed only when the same run walked that server at another size, so the count says `at least`.
-* A tab whose scrolled frames were cut short counts as not reached.
+* A tab whose screenshot failed or whose scrolled frames were cut short counts as not reached.
 
 ## What it touches
 

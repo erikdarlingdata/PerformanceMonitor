@@ -36,6 +36,13 @@ internal sealed class WalkPlan
     /// <summary>The key of a tab under the tab with key <paramref name="parent"/> (empty for the top strip).</summary>
     public static string Key(string parent, string tab) => parent.Length == 0 ? tab : parent + Separator + tab;
 
+    /// <summary>The strip keys with each repeat numbered, so two tabs of one name are two screens.</summary>
+    public static List<string> Occurrences(IEnumerable<string> stripKeys)
+    {
+        var seen = new Dictionary<string, int>(StringComparer.Ordinal);
+        return stripKeys.Select(k => (seen[k] = seen.GetValueOrDefault(k) + 1) == 1 ? k : k + "\u001e" + seen[k]).ToList();
+    }
+
     /// <summary>Sets the servers of <paramref name="size"/> and of every later size. An empty list says nothing about the later ones.</summary>
     public void SetServers(string size, IReadOnlyCollection<string> servers)
     {
@@ -72,8 +79,8 @@ internal sealed class WalkPlan
 
                 var left = pair.Seen.Where(s => !pair.Reached.Contains(s.Key)).ToList();
                 var elsewhere = _pairs.Where(p => p.Key.Server == server && p.Key.Size != size).SelectMany(p => p.Value.Seen);
-                var nested = elsewhere.Where(e => left.Any(l => e.Key.StartsWith(l.Key + Separator, StringComparison.Ordinal))).DistinctBy(e => e.Key).ToList();
-                if (left.Count > 0) missed.Add(new MissedPair(size, server, true, left.Concat(nested).Select(s => s.Name).ToList()));
+                var nested = elsewhere.Where(e => left.Any(l => e.Key.StartsWith(l.Key + Separator, StringComparison.Ordinal)) && !pair.Reached.Contains(e.Key));
+                if (left.Count > 0) missed.Add(new MissedPair(size, server, true, left.Concat(nested).DistinctBy(s => s.Key).Select(s => s.Name).ToList()));
             }
         }
 

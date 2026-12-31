@@ -511,6 +511,31 @@ public sealed class UiWalkRulesTests
             WalkPlan.Describe(plan.Missed()));
     }
 
+    /// <summary>The parent's own frames were cut short, so its nested tabs are planned at this size and known from the other. One nested
+    /// tab is reached, one is not, and the second of two tabs with one name is not.</summary>
+    [Fact]
+    public void A_missed_screen_is_listed_once_and_a_reached_one_is_not_listed()
+    {
+        var plan = new WalkPlan(new[] { "max", "1280x800" }, new[] { "a" });
+        var same = WalkPlan.Occurrences(new[] { "Same", "Other", "Same" });
+        var one = WalkPlan.Key("Cpu", "One");
+        var two = WalkPlan.Key("Cpu", "Two");
+        var screens = new[] { (same[0], "Same"), (same[1], "Other"), (same[2], "Same"), ("Cpu", "CPU"), (one, "CPU > One"), (two, "CPU > Two") };
+
+        plan.Start("max", "a");
+        foreach (var (key, name) in screens)
+        {
+            plan.See(key, name);
+            plan.Reach(key);
+        }
+
+        plan.Start("1280x800", "a");
+        foreach (var (key, name) in screens) plan.See(key, name);
+        foreach (var key in new[] { same[0], same[1], one }) plan.Reach(key);
+
+        Assert.Equal(new[] { "Same", "CPU", "CPU > Two" }, Assert.Single(plan.Missed()).Screens);
+    }
+
     [Fact]
     public void A_walk_that_reached_every_screen_says_so_in_one_line()
     {
