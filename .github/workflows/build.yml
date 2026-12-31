@@ -1212,9 +1212,20 @@ jobs:
         run: |
           ./.github/scripts/release-assets-complete.ps1 -Tag $env:TAG -Repository $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          $next = if ($env:TAG -like '*-rc.*') { 'This is a rehearsal. Do not publish it. Delete the draft and the tag.' }
-                  else { "Test the files of the draft, then publish it: ``gh release edit $env:TAG --draft=false``" }
+          if ($env:TAG -like '*-rc.*') { $next = 'This is a rehearsal. Do not publish it. Delete the draft and the tag.' }
+          else {
+            # Publishing makes a release the latest one unless told otherwise, and `:latest` follows the latest release.
+            $publish = "gh release edit $env:TAG --draft=false"
+            $latest = "$(gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+            $next = 'Test the files of the draft, then publish it: '
+            if ($LASTEXITCODE -ne 0 -or $latest -notmatch '^v\d+(\.\d+)+$') {
+              $next += "``$publish``, or ``$publish --latest=false`` when a release with a higher version is public. The latest release could not be read."
+            }
+            elseif ([version]$env:TAG.Substring(1) -lt [version]$latest.Substring(1)) { $next += "``$publish --latest=false`` ($latest stays the latest release)" }
+            else { $next += "``$publish``" }
+          }
           "The draft $env:TAG holds every release file.`n`n$next" >> $env:GITHUB_STEP_SUMMARY
+          exit 0
 
   # Publishing the draft starts this job alone. darling-helm-release.yml waits for this run to end green.
   release-public:

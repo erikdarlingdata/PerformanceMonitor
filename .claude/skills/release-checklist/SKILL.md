@@ -319,7 +319,7 @@ Publish the draft with your own account, not from a workflow. An event that a wo
 gh release edit v{version} --draft=false
 ```
 
-For a maintenance release of an older version line, add `--latest=false`. Without it, GitHub makes that release the latest one, and `:latest` moves back to it.
+For a maintenance release of an older version line, add `--latest=false`. Without it, GitHub makes that release the latest one, and `:latest` moves back to it. The summary of the build run prints the command with this option when the version is older than the latest release.
 
 Publishing starts `build.yml` a second time. That run checks the files again. It moves the `:latest` image only when GitHub's latest release is this version. When it is green, `darling-helm-release.yml` publishes the Helm chart.
 

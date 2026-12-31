@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Two steps of the release workflow, run as build.yml holds them with gh, docker and vpk replaced (#14302).
+"""Three steps of the release workflow, run as build.yml holds them with gh, docker and vpk replaced (#14302).
 Run: python -I .github/scripts/tests/release-build-steps-test.py
 
-`:latest` moves only for the newest release, and a failed download of the previous package never counts as one."""
+`:latest` moves only for the newest release, a failed download of the previous package never counts as one,
+and the publish command in the job summary keeps an older version from becoming the latest release."""
 import os
 import re
 import shutil
@@ -113,6 +114,38 @@ code, left, out = download(2)
 check("a failed download is tried again and its file removed", code == 0 and left == ["whole.nupkg"], f"exit {code}, left {left}: {out[-400:]}")
 code, left, out = download(0)
 check("a download that never succeeds fails the step", code != 0 and left == [], f"exit {code}, left {left}: {out[-400:]}")
+
+SUMMARY_STEP = block(r"^      - name: Check that the draft holds every release file\n.*?^        run: \|\n(.*?)(?=^ {0,8}\S|\Z)")
+GH_STUB = """
+$ErrorActionPreference = 'Stop'
+function gh { if ($env:LATEST -eq 'unreadable') { $global:LASTEXITCODE = 1 } else { $global:LASTEXITCODE = 0; $env:LATEST } }
+"""
+
+
+def publish_commands(tag, latest):
+    """Exit code, and the publish commands in the job summary, for a whole draft of `tag` while `latest` is the newest release."""
+    with tempfile.TemporaryDirectory(prefix="release-steps-") as folder:
+        os.makedirs(os.path.join(folder, ".github", "scripts"))
+        with open(os.path.join(folder, ".github", "scripts", "release-assets-complete.ps1"), "w", encoding="utf-8") as f:
+            f.write("exit 0\n")
+        with open(os.path.join(folder, "step.ps1"), "w", encoding="utf-8") as f:
+            # The runner ends a pwsh step with the last exit code.
+            f.write(GH_STUB + SUMMARY_STEP + "\nexit $LASTEXITCODE\n")
+        summary = os.path.join(folder, "summary.md")
+        code, out = run([pwsh, "-NoProfile", "-File", "step.ps1"], folder, TAG=tag, LATEST=latest, GH_TOKEN="none",
+                        GITHUB_REPOSITORY="owner/repo", GITHUB_STEP_SUMMARY=summary)
+        text = open(summary, encoding="utf-8").read() if os.path.exists(summary) else out
+        return code, re.findall(r"`(gh release edit [^`]*)`", text)
+
+
+plain = "gh release edit {} --draft=false"
+for name, tag, latest, commands in (
+        ("a newer version", "v9.10.0", "v9.9.9", [plain]),
+        ("an older version", "v9.9.9", "v9.10.0", [plain + " --latest=false"]),
+        ("an unreadable latest release", "v9.9.9", "unreadable", [plain, plain + " --latest=false"]),
+        ("a rehearsal", "v9.9.9-rc.1", "v9.9.8", [])):
+    got = publish_commands(tag, latest)
+    check(f"the publish command for {name}", got == (0, [c.format(tag) for c in commands]), str(got))
 
 if failures:
     print("\n".join("FAIL " + f for f in failures))
