@@ -125,7 +125,7 @@ export async function drawWaitTrends(slot, server, ctx, checked, metric) {
     kept.length ? keptWindowStrip(kept[0]) : null,
     discontinuityStrip({ discontinuities: [...seenSteps.values()] }),
     ...failures,
-    zoomableLineChart({
+    zoomableLineChart({ title: "Wait Stats, " + metricLabel,
       atTime: { server, item: "wait" },
       points: mergeSeriesRows(drawn, "time", metric),
       xKey: "time",
@@ -339,7 +339,7 @@ export async function drawNamedTrends(slot, server, ctx, kind, checked) {
     keptWindowStrip(trend),
     discontinuityStrip(trend.data),
     missingStrip(trend.data),
-    zoomableLineChart({
+    zoomableLineChart({ title: spec.title,
       atTime: { server },
       points: mergeSeriesRows(drawn, "time", kind === "latch" ? "wait_time_ms_per_second" : "collisions_per_second"),
       xKey: "time",

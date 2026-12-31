@@ -27,6 +27,8 @@
   --ok: #81C784;
   --warn: #FFD54F;
   --err: #E57373;
+  /* Error text on a red tint, where --err is under 4.5 to 1. */
+  --err-on-tint: #F2A8A8;
 
   /* ── derived tokens ── */
   --border: #2a2d35;

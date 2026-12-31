@@ -208,6 +208,11 @@ function watchPlotWidth(host, draw, key, drawnW) {
   observer.observe(host);
 }
 
+/* The spoken name of a plot picture: the chart's title, else what it draws. */
+function plotName(title, labels) {
+  return title || labels.filter(Boolean).slice(0, 5).join(", ") || "Values";
+}
+
 /**
  * Render a multi-series time chart into a returned `.chart` node.
  * spec: { points, xKey, series:[{key,label,color}], formatValue?, clampMax?, unit?, mode?, thresholds? }
@@ -438,7 +443,7 @@ export function renderLineChart(spec) {
     /* A single bucket spans no time (spanMs === 0), so every point shares tMin; center it rather than pinning
        it to the left axis, where a lone dot reads as a glitch. */
     const scaleX = (t) => (spanMs === 0 ? M.l + plotW / 2 : M.l + ((t - tMin) / spanMs) * plotW);
-    const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, style: `width:${W}px;height:${H}px`, class: "plot-svg", role: "img" });
+    const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, style: `width:${W}px;height:${H}px`, class: "plot-svg", role: "img", "aria-label": plotName(title, (spec.series || []).map((s) => s.label)) });
     /* The series clip to the plot box. A zoomed chart keeps one neighbour point just outside each edge of the span
        (applyChartZoom) so the line reaches the axis edge; this clip cuts that segment off at the edge. */
     const clipId = "plot-clip-" + (++clipSeq);
@@ -1002,7 +1007,7 @@ export function renderBarChart(spec) {
     const barLeft = labelW + 8;
     const barW = Math.max(BAR_TRACK_MIN, W - barLeft - valueW);
 
-    const root = svg("svg", { viewBox: `0 0 ${W} ${height}`, width: W, height, style: `width:${W}px;height:${height}px`, class: "plot-svg", role: "img" });
+    const root = svg("svg", { viewBox: `0 0 ${W} ${height}`, width: W, height, style: `width:${W}px;height:${height}px`, class: "plot-svg", role: "img", "aria-label": plotName(spec.title, rows.map((d) => d.label)) });
 
     const valueLayer = [];
     shown.forEach((d, i) => {
@@ -1096,7 +1101,7 @@ export function renderPieChart(spec) {
   const rOuter = size / 2 - 6;
   const rInner = rOuter * 0.58;
 
-  const root = svg("svg", { viewBox: `0 0 ${size} ${size}`, class: "pie-svg", role: "img" });
+  const root = svg("svg", { viewBox: `0 0 ${size} ${size}`, class: "pie-svg", role: "img", "aria-label": plotName(spec.title, rows.map((d) => d.label)) });
   let angle = -90;
   for (const d of slices) {
     /* Clamp a lone 100% slice below a full turn — a 360° SVG arc (start == end point) renders nothing. */
@@ -1171,7 +1176,7 @@ export function renderScatterChart(spec) {
     const scaleX = (v) => M.l + ((v - sx.min) / (sx.max - sx.min)) * plotW;
     const scaleY = (v) => M.t + (1 - (v - sy.min) / (sy.max - sy.min)) * PLOT_H;
 
-    const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, style: `width:${W}px;height:${H}px`, class: "plot-svg", role: "img" });
+    const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, style: `width:${W}px;height:${H}px`, class: "plot-svg", role: "img", "aria-label": plotName(spec.title, [spec.unitX, spec.unitY]) });
     const axis = svg("g", { class: "axis" });
     for (let yi = 0; yi < sy.ticks.length; yi++) {
       const y = scaleY(sy.ticks[yi]);

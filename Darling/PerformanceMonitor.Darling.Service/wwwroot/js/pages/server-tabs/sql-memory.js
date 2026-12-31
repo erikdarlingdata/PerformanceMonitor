@@ -294,7 +294,7 @@ export async function drawClerkTrends(slot, server, ctx, checked) {
     keptWindowStrip(trend),
     /* #7416: memory clerk sizes are levels, not deltas, so a restart draws no restart strip. */
     missingStrip(trend.data),
-    zoomableLineChart({
+    zoomableLineChart({ title: "Memory Clerks Trend",
       atTime: { server },
       points: mergeSeriesRows(drawn, "time", "memory_mb"),
       xKey: "time",
@@ -345,7 +345,7 @@ export function memoryPressurePanels(server, ctx) {
         captionStrip(
           "Samples where an indicator reads 2 or more, counted per hour as stacked bars; an hour with none draws no bar. " + PRESSURE_COVERAGE_CAVEAT
         ),
-        zoomableLineChart({
+        zoomableLineChart({ title: "Memory Pressure Events per Hour",
           atTime: { server },
           points,
           xKey: "time",
