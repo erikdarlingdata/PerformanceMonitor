@@ -135,6 +135,28 @@ public sealed class ViewerFailedReadAfterServerChangeTests
         });
     }
 
+    /// <summary>#14283: the list and the metrics of Server Inventory start together, and a failed load leaves neither read running.</summary>
+    [Fact]
+    public void ServerInventory_StartsBothReadsTogether_AndAFailureEndsBoth()
+    {
+        StaTestThread.Run(async () =>
+        {
+            LoadTheme();
+            var tab = new FinOpsTab();
+            tab.Initialize(FailingStore(), null);
+            var timer = new ViewerLoadTimer(0);
+            var load = (Task)typeof(FinOpsTab)
+                .GetMethod("LoadFinOpsServerInventoryAsync", BindingFlags.Instance | BindingFlags.NonPublic, [typeof(ViewerLoadTimer)])!
+                .Invoke(tab, [timer])!;
+
+            await Assert.ThrowsAnyAsync<Exception>(() => load);
+            Assert.Equal(2, timer.TrackedNames.Count);
+            var line = timer.Finish("Server Inventory");
+            Assert.Contains("server inventory read ", line, StringComparison.Ordinal);
+            Assert.Contains("server metrics read ", line, StringComparison.Ordinal);
+        });
+    }
+
     /// <summary>Each storage level has its own count, and only the count of the level on screen shows.</summary>
     [Theory]
     [InlineData(0, "FinOpsStorageGrowthDataGrid", "12 databases")]
