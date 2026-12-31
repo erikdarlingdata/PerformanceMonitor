@@ -1003,7 +1003,9 @@ public sealed class RepeatDeliveryBudgetTests
         using var slack = new CapturingWebhookEndpoint();
         using var teams = new CapturingWebhookEndpoint();
         var servers = Enumerable.Range(1, 90).Select(static n => $"LONG-{n:000}").ToList();
-        var history = new SeedingSetHistoryStore(servers.Append(Fleet[1]).Select(Fingerprint), DateTime.UtcNow - StaleDelivery);
+        var own = Enumerable.Range(1, 90).Select(static n => Fingerprint($"OWN-{n:000}")).ToList();
+        var history = new SeedingSetHistoryStore(
+            servers.Append(Fleet[1]).Select(Fingerprint).Concat(own), DateTime.UtcNow - StaleDelivery);
         var deliverer = BuildDeliverer(teams, history, config =>
         {
             config.Webhooks.TeamsUrl = alsoTeams ? teams.Url : string.Empty;
@@ -1018,12 +1020,161 @@ public sealed class RepeatDeliveryBudgetTests
             folds.Add((server, (await deliverer.DeliverAndReportAsync(Outcome(server), ct))!));
         }
 
+        var ownFolds = new List<(string Key, AlertDelivery Delivery)>();
+        foreach (var key in own)
+        {
+            ownFolds.Add((key, (await deliverer.DeliverAndReportAsync(Outcome(Fleet[0], key), ct))!));
+        }
+
+        Assert.All(ownFolds, static f => Assert.Equal(AlertDelivery.ChannelFolded, f.Delivery.Channel));
         Assert.All(folds, static f => Assert.Equal(AlertDelivery.ChannelFolded, f.Delivery.Channel));
         Assert.True((await deliverer.DeliverAndReportAsync(Outcome(Fleet[0]), ct))?.Sent);
 
         var shown = servers.Where(s => System.Text.RegularExpressions.Regex.IsMatch(slack.Bodies[^1], s + @" \([^()]*\)")).ToList();
         Assert.InRange(shown.Count, 1, servers.Count - 1);
         Assert.Equal(alsoTeams ? servers : shown, folds.Where(static f => f.Delivery.NamedElsewhere).Select(static f => f.Server));
+
+        /* The card's own folds are a list of their own, which Slack cuts on its own. */
+        var ownShown = own.Where(k => System.Text.RegularExpressions.Regex.IsMatch(
+            slack.Bodies[^1], k[..RepeatDeliveryBudget.FingerprintDisplayLength] + @"[^()]*\)")).ToList();
+        Assert.InRange(ownShown.Count, 1, own.Count - 1);
+        Assert.Equal(alsoTeams ? own : ownShown, ownFolds.Where(static f => f.Delivery.NamedElsewhere).Select(static f => f.Key));
+    }
+
+    /// <summary>#14309: a card names its own server's folded incidents, but not as another server.</summary>
+    [Fact]
+    public async Task OnTheWire_ACardsOwnFoldedIncident_IsNamedOutsideTheOtherServersList()
+    {
+        using var generic = new CapturingWebhookEndpoint();
+        var ownKey = Fingerprint("OWN-001");
+        var history = new SeedingSetHistoryStore(
+            Fleet.Skip(1).Select(Fingerprint).Append(ownKey), DateTime.UtcNow - StaleDelivery);
+        var deliverer = BuildDeliverer(generic, history, config =>
+        {
+            config.Webhooks.TeamsUrl = string.Empty;
+            config.Webhooks.GenericUrl = generic.Url;
+            config.Webhooks.GenericBodyTemplate = "{\"alert\":{{context_json}}}";
+        });
+        var ct = TestContext.Current.CancellationToken;
+
+        await deliverer.DeliverAsync(Outcome(Fleet[1]), ct);
+        var ownFold = await deliverer.DeliverAndReportAsync(Outcome(Fleet[0], ownKey), ct);
+        var otherFold = await deliverer.DeliverAndReportAsync(Outcome(Fleet[2]), ct);
+        Assert.Equal(AlertDelivery.ChannelFolded, ownFold?.Channel);
+        Assert.Equal(AlertDelivery.ChannelFolded, otherFold?.Channel);
+
+        Assert.True((await deliverer.DeliverAndReportAsync(Outcome(Fleet[0]), ct))?.Sent);
+
+        using var body = System.Text.Json.JsonDocument.Parse(generic.Bodies[^1]);
+        var details = body.RootElement.GetProperty("alert").GetProperty("Details").EnumerateArray()
+            .Select(static d => (Heading: d.GetProperty("Heading").GetString(), Text: d.GetRawText())).ToList();
+        var others = Assert.Single(details, static d => d.Heading == RepeatDeliveryBudget.RosterHeading).Text;
+        Assert.Contains(Fleet[2], others, StringComparison.Ordinal);
+        Assert.DoesNotContain(Fleet[0], others, StringComparison.Ordinal);
+        Assert.Single(details, d => d.Heading != RepeatDeliveryBudget.RosterHeading
+            && d.Text.Contains(ownKey[..RepeatDeliveryBudget.FingerprintDisplayLength], StringComparison.Ordinal));
+        Assert.True(ownFold!.NamedElsewhere);
+        Assert.True(otherFold!.NamedElsewhere);
+    }
+
+    /// <summary>#14309: the server id decides, so a renamed server is still the card's own and a second server with its label is not. A
+    /// key that is no server id (a self-alert's) leaves it to the label.</summary>
+    [Theory]
+    [InlineData("1", "SRV-OLD", "2", "SRV-A")]
+    [InlineData("cost:1:waits", "SRV-A", "cost:2:waits", "SRV-B")]
+    public void TheOtherServersList_TellsServersApartById_ElseByLabel(string ownKey, string ownLabel, string otherKey, string otherLabel)
+    {
+        var budget = OpenWindow();
+        budget.Evaluate(Metric, ownLabel, Repeat(T0 + TimeSpan.FromMinutes(1), Fingerprint("OWN-001")), Window, true, serverKey: ownKey);
+        budget.Evaluate(Metric, otherLabel, Repeat(T0 + TimeSpan.FromMinutes(1), Fingerprint("OTHER-1")), Window, true, serverKey: otherKey);
+
+        var card = budget.Evaluate(
+            Metric, "SRV-A", FirstNotice(T0 + TimeSpan.FromMinutes(2), Fingerprint("SRV-A")), Window, true, serverKey: "1");
+
+        Assert.Equal(new[] { $"{otherLabel} (other1012345)" }, RosterEntries(card));
+        Assert.Equal(2, card.RosterEntryCount);
+    }
+
+    /// <summary>#14309: a list the message leaves out to fit the channel's limit names nobody, so its entries stay owed and the next
+    /// card names them.</summary>
+    [Theory]
+    [InlineData("teams", 1, 20_000, true)]
+    [InlineData("pagerduty", 1, 493_000, true)]
+    [InlineData("slack", 25, 10, false)]
+    public async Task OnTheWire_AListTheMessageLeftOut_IsNamedByTheNextCard(string channel, int fillers, int fillerLength, bool ownListShown)
+    {
+        using var endpoint = new CapturingWebhookEndpoint();
+        var pagerDuty = new List<string>();
+        var bodies = channel == "pagerduty" ? pagerDuty : endpoint.Bodies;
+        var servers = Enumerable.Range(1, channel == "slack" ? 1 : 90).Select(static n => $"LONG-{n:000}-" + new string('X', 60)).ToList();
+        var ownKey = Fingerprint("OWN-001");
+        var history = new SeedingSetHistoryStore(
+            servers.Append(Fleet[1]).Select(Fingerprint).Append(ownKey), DateTime.UtcNow - StaleDelivery);
+        var deliverer = BuildDeliverer(endpoint, history, config =>
+        {
+            config.Webhooks.TeamsUrl = channel == "teams" ? endpoint.Url : string.Empty;
+            config.Webhooks.SlackUrl = channel == "slack" ? endpoint.Url : string.Empty;
+            config.Webhooks.PagerDutyRoutingKey = channel == "pagerduty" ? "rk-test" : string.Empty;
+        }, pagerDuty);
+        var ct = TestContext.Current.CancellationToken;
+
+        await deliverer.DeliverAsync(Outcome(Fleet[1]), ct);
+        var ownFold = (await deliverer.DeliverAndReportAsync(Outcome(Fleet[0], ownKey), ct))!;
+        var folds = new List<AlertDelivery>();
+        foreach (var server in servers)
+        {
+            folds.Add((await deliverer.DeliverAndReportAsync(Outcome(server), ct))!);
+        }
+
+        Assert.All(folds.Append(ownFold), static f => Assert.Equal(AlertDelivery.ChannelFolded, f.Channel));
+
+        var filler = Enumerable.Range(1, fillers).Select(n =>
+        {
+            var item = new AlertDetailItem { Heading = $"Filler {n}" };
+            item.Fields.Add(("Text", new string('y', fillerLength)));
+            return item;
+        }).ToArray();
+        Assert.True((await deliverer.DeliverAndReportAsync(Outcome(Fleet[0], details: filler), ct))?.Sent);
+
+        var shownOwnKey = ownKey[..RepeatDeliveryBudget.FingerprintDisplayLength];
+        Assert.DoesNotContain(servers[0], bodies[^1], StringComparison.Ordinal);
+        Assert.Equal(ownListShown, bodies[^1].Contains(shownOwnKey, StringComparison.Ordinal));
+        Assert.All(folds, static f => Assert.False(f.NamedElsewhere));
+        Assert.Equal(ownListShown, ownFold.NamedElsewhere);
+
+        Assert.True((await deliverer.DeliverAndReportAsync(Outcome(Fleet[3]), ct))?.Sent);
+
+        Assert.All(servers, s => Assert.Contains(s, bodies[^1], StringComparison.Ordinal));
+        Assert.Equal(!ownListShown, bodies[^1].Contains(shownOwnKey, StringComparison.Ordinal));
+        Assert.All(folds.Append(ownFold), static f => Assert.True(f.NamedElsewhere));
+    }
+
+    /// <summary>#14309: a card does not list the incident it is about, and its delivery still names that incident's folds, whatever the
+    /// message showed of the lists.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ACard_DoesNotListItsOwnIncident_AndStillSettlesIt(bool withKey)
+    {
+        IncidentCooldown.Decision Own(int minute) => withKey
+            ? Repeat(T0 + TimeSpan.FromMinutes(minute), Fingerprint("SRV-A"))
+            : MetricLevelRepeat(T0 + TimeSpan.FromMinutes(minute));
+
+        var budget = OpenWindow();
+        var ownFold = Assert.Single(budget.Evaluate(Metric, "SRV-A", Own(1), Window, true, serverKey: "1").FoldedTickets);
+        var sibling = Assert.Single(budget.Evaluate(
+            Metric, "SRV-A", Repeat(T0 + TimeSpan.FromMinutes(2), Fingerprint("OWN-001")), Window, true, serverKey: "1").FoldedTickets);
+
+        var card = budget.Evaluate(Metric, "SRV-A", Own((int)Window.TotalMinutes + 1), Window, true, serverKey: "1");
+
+        Assert.True(card.ShouldSend);
+        Assert.Equal("SRV-A (own001012345)", card.OwnRosterList);
+        Assert.Equal(1, card.RosterEntryCount);
+
+        budget.Commit(card, listShown: 0, ownListShown: 0);
+        Assert.True(ownFold.Named);
+        Assert.False(sibling.Named);
+        Assert.Equal(1, Carry(budget, "SRV-E", (int)Window.TotalMinutes + 2).RosterEntryCount);
     }
 
     /* ─────────────── fixtures ─────────────── */
@@ -1096,10 +1247,13 @@ public sealed class RepeatDeliveryBudgetTests
             Context: null, DetailText: "The collector's own query time rose on " + serverName + ".",
             NumericCurrentValue: 120, NumericThresholdValue: 60, Muted: false, Severity: null);
 
-    private static AlertOutcome Outcome(string serverName)
+    private static AlertOutcome Outcome(string serverName, string? dedupKey = null, params AlertDetailItem[] details)
     {
         var context = new AlertContext();
-        AlertIncidentRenderer.Apply(context, Incidents(serverName));
+        AlertIncidentRenderer.Apply(context, dedupKey is null
+            ? Incidents(serverName)
+            : new[] { new AlertIncident(dedupKey, new[] { "SalesDb.dbo.Orders" }, 4) });
+        context.Details.AddRange(details);
         return new AlertOutcome(
             serverName, serverName, Metric, "1", "0",
             context, AlertContextBuilders.ContextToDetailText(context),
@@ -1109,7 +1263,8 @@ public sealed class RepeatDeliveryBudgetTests
     private static DarlingAlertDeliverer BuildDeliverer(
         CapturingWebhookEndpoint endpoint,
         IAlertHistoryStore history,
-        Action<DarlingConfig>? configure = null)
+        Action<DarlingConfig>? configure = null,
+        List<string>? pagerDutyBodies = null)
     {
         /* Teams only and no SMTP: one delivered card is one captured body, so the assertion counts posts
            rather than posts times configured channels. */
@@ -1120,6 +1275,15 @@ public sealed class RepeatDeliveryBudgetTests
         var settings = new DarlingAlertSettings(config);
         var webhooks = new WebhookAlertService(
             settings, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance, history).OnAPacingClock();
+        if (pagerDutyBodies is not null)
+        {
+            webhooks.PostPagerDutyAsyncOverride = (_, payload) =>
+            {
+                pagerDutyBodies.Add(payload);
+                return Task.FromResult<string?>(null);
+            };
+        }
+
         return new DarlingAlertDeliverer(settings, history, webhooks, NullLogger.Instance);
     }
 

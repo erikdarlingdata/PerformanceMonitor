@@ -18,12 +18,12 @@ namespace PerformanceMonitorLite.Services;
 /// shared with Darling's viewer, so the two grids cannot disagree.
 ///
 /// <para>Reads each table's own newest MAX(collection_time) per server, not each key's newest row, so a dropped
-/// DAG does not linger. The two collectors have separate schedules. Archival moves only rows over a week old, so
+/// DAG does not linger. A later successful run without rows ends the snapshot (#14354). The two collectors have separate schedules. Archival moves only rows over a week old, so
 /// hot tables suffice and an empty one reads as no link. With no link rows the database read is skipped.</para>
 /// </summary>
 public partial class LocalDataService
 {
-    /// <summary>Every link row at each server's newest <c>dag_link_states</c> snapshot.</summary>
+    /// <summary>Every link row at each server's newest <c>dag_link_states</c> snapshot, unless a later run found no distributed group.</summary>
     public const string DagLinkStatesSql = @"
 SELECT
     server_id,
@@ -42,9 +42,17 @@ SELECT
     last_connect_error_time
 FROM dag_link_states AS r
 WHERE r.collection_time = (SELECT MAX(x.collection_time) FROM dag_link_states AS x WHERE x.server_id = r.server_id)
+AND   NOT EXISTS (
+    SELECT 1
+    FROM collection_log AS g
+    WHERE g.server_id = r.server_id
+    AND   g.collection_time > r.collection_time
+    AND   g.collector_name = 'dag_link_states'
+    AND   " + DistributedGroupRole.EmptyRunSql + @")
 ORDER BY r.server_name, r.dag_name, r.member_ag_name";
 
-    /// <summary>Every database row at each server's newest <c>dag_link_db_states</c> snapshot.</summary>
+    /// <summary>Every database row at each server's newest <c>dag_link_db_states</c> snapshot, unless a later run of either link collector
+    /// found none.</summary>
     public const string DagLinkDatabaseStatesSql = @"
 SELECT
     server_id,
@@ -67,6 +75,20 @@ SELECT
     last_hardened_time
 FROM dag_link_db_states AS d
 WHERE d.collection_time = (SELECT MAX(x.collection_time) FROM dag_link_db_states AS x WHERE x.server_id = d.server_id)
+AND   NOT EXISTS (
+    SELECT 1
+    FROM collection_log AS g
+    WHERE g.server_id = d.server_id
+    AND   g.collection_time > d.collection_time
+    AND   g.collector_name = 'dag_link_db_states'
+    AND   " + DistributedGroupRole.EmptyRunSql + @")
+AND   NOT EXISTS (
+    SELECT 1
+    FROM collection_log AS g
+    WHERE g.server_id = d.server_id
+    AND   g.collection_time > d.collection_time
+    AND   g.collector_name = 'dag_link_states'
+    AND   " + DistributedGroupRole.EmptyRunSql + @")
 ORDER BY d.server_name, d.dag_name, d.member_ag_name, d.database_name";
 
     /// <summary>The distributed AG links as grid rows, worst first. Empty when no server has reported a distributed AG.</summary>

@@ -114,13 +114,19 @@ public static class CustomViewsEditorModel
     public static (ImportedCustomView? View, string? Error) ParseImport(string? text)
     {
         JsonNode? parsed;
+        bool repeatedKey;
         try
         {
-            parsed = JsonNode.Parse(text ?? string.Empty);
+            parsed = CustomViewValidation.ParseUniqueKeys(text ?? string.Empty, out repeatedKey);
         }
         catch (JsonException ex)
         {
             return (null, "That is not valid JSON: " + ex.Message);
+        }
+
+        if (repeatedKey)
+        {
+            return (null, "The JSON has the same key twice in one object. Keep one of them.");
         }
 
         if (parsed is not JsonObject root)

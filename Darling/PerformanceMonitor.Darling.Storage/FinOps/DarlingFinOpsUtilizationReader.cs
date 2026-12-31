@@ -166,6 +166,16 @@ dag_local AS (
     AND   collection_time >= CAST($2 AS timestamp) - INTERVAL '1 hour'
     AND   is_local
     AND   role_desc IN ('PRIMARY', 'SECONDARY')
+),
+/* #14354: the link runs that found no distributed group. The second bound reads no log row for a server without a link row. */
+dag_empty AS (
+    SELECT g.collection_time
+    FROM collection_log AS g
+    WHERE g.server_id = $1
+    AND   g.collector_name = 'dag_link_states'
+    AND   g.collection_time >= CAST($2 AS timestamp) - INTERVAL '1 hour'
+    AND   g.collection_time > (SELECT MIN(collection_time) FROM dag_local)
+    AND   " + DistributedGroupRole.EmptyRunSql + @"
 )," + DistributedGroupRole.RoleRowsCtes + @"
 SELECT
     c.avg_cpu_pct,
@@ -283,6 +293,16 @@ dag_local AS (
     AND   collection_time >= CAST($2 AS timestamp) - INTERVAL '1 hour'
     AND   is_local
     AND   role_desc IN ('PRIMARY', 'SECONDARY')
+),
+/* #14354: the link runs that found no distributed group. The second bound reads no log row for a server without a link row. */
+dag_empty AS (
+    SELECT g.collection_time
+    FROM collection_log AS g
+    WHERE g.server_id = $1
+    AND   g.collector_name = 'dag_link_states'
+    AND   g.collection_time >= CAST($2 AS timestamp) - INTERVAL '1 hour'
+    AND   g.collection_time > (SELECT MIN(collection_time) FROM dag_local)
+    AND   " + DistributedGroupRole.EmptyRunSql + @"
 )," + DistributedGroupRole.RoleRowsCtes + @",
 daily_ag_role AS (
     SELECT d.day, STRING_AGG(DISTINCT r.role, '|') AS roles

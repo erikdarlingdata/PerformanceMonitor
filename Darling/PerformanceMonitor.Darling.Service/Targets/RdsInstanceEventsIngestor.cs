@@ -127,7 +127,7 @@ public sealed class RdsInstanceEventsIngestor
                that fails inside an AWS call comes back wrapped as RdsControlPlaneUnavailableException and would read as a missing grant (#12056). */
             throw assume;
         }
-        catch (Exception ex) when (ex is RdsEndpointMismatchException or RdsControlPlaneUnavailableException or OperationCanceledException)
+        catch (Exception ex) when (ex is RdsEndpointMismatchException or RdsControlPlaneUnavailableException or NpgsqlException or OperationCanceledException)
         {
             throw;
         }
@@ -140,7 +140,7 @@ public sealed class RdsInstanceEventsIngestor
             {
                 _logger?.LogWarning(
                     "RDS events unavailable for {Server}: {Message} - event capture is skipped for this target this cycle, every other collector is unaffected.",
-                    storageName, ex.Message);
+                    storageName, RdsControlPlaneUnavailableException.TextOf(ex));
             }
 
             throw new RdsControlPlaneUnavailableException(

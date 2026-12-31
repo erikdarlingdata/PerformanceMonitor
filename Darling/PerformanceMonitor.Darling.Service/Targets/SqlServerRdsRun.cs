@@ -7,10 +7,8 @@
  */
 
 using System;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Amazon.Runtime;
 using Microsoft.Data.SqlClient;
 using PerformanceMonitor.Common;
 
@@ -91,10 +89,15 @@ internal static class SqlServerRdsRun
                 $"The AWS account of the service's credentials has no RDS instance with the endpoint '{host}'. "
                 + "If the instance is in another account, set an AWS role of that account on the server" + NotLooked);
         }
-        catch (RdsControlPlaneUnavailableException ex) when (ex.IsAuthorizationFailure || IsRejectedCredential(ex))
+        catch (RdsControlPlaneUnavailableException ex) when (RdsControlPlaneUnavailableException.RejectedCredentialCode(ex) is not null)
         {
             return (RdsIngestOutcome.NotReached with { Rows = ex.RowsStored },
-                $"AWS refused the service's own credentials: they have expired, or they lack {string.Join(", ", ex.RequiredActions)}. "
+                $"{RdsControlPlaneUnavailableException.TextOf(ex)}. Renew the service's AWS credentials or correct the clock" + NotLooked);
+        }
+        catch (RdsControlPlaneUnavailableException ex) when (ex.IsAuthorizationFailure)
+        {
+            return (RdsIngestOutcome.NotReached with { Rows = ex.RowsStored },
+                $"AWS refused the service's own credentials: they lack {string.Join(", ", ex.RequiredActions)}. "
                 + "Grant that to the service's AWS identity, or set an AWS role on the server" + NotLooked);
         }
         catch (Exception ex) when (ex is RdsRunTimeoutException { StoreWasSlow: false } or RdsControlPlaneUnavailableException && !RdsRunLimit.WasAnswered(ex))
@@ -110,20 +113,4 @@ internal static class SqlServerRdsRun
         $"AWS gave no answer in {region} ({failure}): the monitoring host has no route to the RDS or CloudWatch endpoint, or the service's AWS credentials are gone. "
         + "Open the route or renew the credentials. It is tried again within "
         + $"{AwsHostCredentials.UnreachableLifetime.TotalMinutes:0} minutes" + NotLooked;
-
-    /// <summary>AWS does not accept the credentials themselves. Some services answer this with HTTP 400, so it is read from the code.</summary>
-    private static bool IsRejectedCredential(Exception ex)
-    {
-        for (Exception? current = ex; current is not null; current = current.InnerException)
-        {
-            if (current is AmazonServiceException { ErrorCode: { } code }
-                && new[] { "ExpiredToken", "InvalidClientTokenId", "UnrecognizedClient", "SignatureDoesNotMatch", "InvalidSignature", "MissingAuthenticationToken" }
-                    .Any(known => code.StartsWith(known, StringComparison.OrdinalIgnoreCase)))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
 }

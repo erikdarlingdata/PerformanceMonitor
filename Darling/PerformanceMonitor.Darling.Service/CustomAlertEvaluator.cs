@@ -863,7 +863,7 @@ public sealed class CustomAlertEvaluator
         double value, AlertSeverityLevel severity, bool muted, AlertHold? hold = null, string? label = null)
     {
         var metricName = MetricNameFor(row.Id);
-        var currentText = value.ToString("0.###", CultureInfo.InvariantCulture);
+        var currentText = AlertMetricClassifier.FormatMeasurement(value);
         // Scalar ops render "<symbol> <bar>" with the crossed bar as the numeric twin; a range op renders its
         // band ("outside 10 - 100") with a null numeric twin. The definition is the single authority (#3351).
         var (thresholdText, thresholdValue) = def.FiredThreshold(severity);
@@ -924,7 +924,7 @@ public sealed class CustomAlertEvaluator
         var title = JudgedRuleName(safeName) + " Resolved";
         /* #10193: a clear on a window with no rows has no value to show. */
         var message = string.Create(CultureInfo.InvariantCulture,
-            $"{displayName}: {safeName} back within threshold ({(value is double now ? $"now {now:0.###}" : "no rows in the window")})");
+            $"{displayName}: {safeName} back within threshold ({(value is double now ? $"now {AlertMetricClassifier.FormatMeasurement(now)}" : "no rows in the window")})");
 
         /* The local log line keeps the name as typed (L4, #5360): it never leaves the machine. */
         _logger.LogInformation("{Line}", AlertFiringLog.Resolved(displayName, safeName + " Resolved", message));

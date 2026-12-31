@@ -23,14 +23,15 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// </summary>
 public static class DarlingPgAwsCostReader
 {
-    /* The newest snapshot's members, each with the newest role or class change and the newest capacity range change (a NULL is not a change). */
+    /* The newest snapshot's members, each with the newest role or class change and the newest capacity range change (a NULL is not a change).
+       'instance' beside 'writer' or 'reader' is the same member without its cluster's description, so only roles of one kind are compared. */
     public const string MembersSql = """
 WITH m AS (
     SELECT collection_time, item_id, role, instance_class, storage_type, min_acu, max_acu
     FROM collect.pg_instance_cluster
     WHERE server_id = $1 AND row_kind = 'member' AND collection_time >= $2),
 roles AS (
-    SELECT collection_time, role <> lag(role) OVER (PARTITION BY item_id ORDER BY collection_time) AS changed
+    SELECT collection_time, role <> lag(role) OVER (PARTITION BY item_id, role IN ('writer', 'reader') ORDER BY collection_time) AS changed
     FROM m),
 classes AS (
     SELECT collection_time, instance_class <> lag(instance_class) OVER (PARTITION BY item_id ORDER BY collection_time) AS changed
@@ -46,6 +47,15 @@ SELECT item_id, role, instance_class, storage_type, min_acu, max_acu,
 FROM m
 WHERE collection_time = (SELECT max(collection_time) FROM m)
 ORDER BY item_id
+""";
+
+    /* Whether the target is a cluster endpoint: only that one stores signals under the cluster's own name, and the volume metrics.
+       A cluster can share its member's name. $2 = the 30-day floor, $3 = the only member. */
+    public const string ClusterSignalsSql = """
+SELECT EXISTS (
+    SELECT 1
+    FROM collect.pg_instance_metrics
+    WHERE server_id = $1 AND collection_time >= $2 AND (source_id <> $3 OR metric_name = 'VolumeReadIOPs'))
 """;
 
     /* $2 = the 30-day floor or the newest change, $3 = the 7-day window start, $4 = the minimum ACU. */
@@ -204,8 +214,17 @@ GROUP BY source_id, metric_name
         }
 
         var cluster = members.Any(m => m.Role is "writer" or "reader");
+
+        /* A cluster member added by its own endpoint has a cluster role and no cluster signals (#14314). */
+        if (cluster && members.Count == 1)
+        {
+            await using var command = Command(dataSource, ClusterSignalsSql, commandTimeoutSeconds, serverId, floor);
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = members[0].Id });
+            cluster = await command.ExecuteScalarAsync(cancellationToken) is true;
+        }
+
         var instance = cluster ? members.FirstOrDefault(m => m.Role == "writer") : members[0];
-        var readerIds = members.Where(m => m.Role == "reader").Select(m => m.Id).ToList();
+        var readerIds = members.Where(m => cluster && m.Role == "reader").Select(m => m.Id).ToList();
         var restart = members[0].ChangedAt is DateTime changed && changed > floor ? changed : floor;
 
         var io = new PgAwsIoFacts(0, 0, 0);

@@ -402,6 +402,17 @@ public sealed class DarlingCustomViewsTests
         Assert.Contains("running total", measures["perfmon_value"]["displayName"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 
+    /// <summary>A key that is there twice is refused as that, at the top and inside a panel, not as an exception or as bad JSON.</summary>
+    [Theory]
+    [InlineData("{\"panels\":[{\"read\":\"get_wait_stats\",\"viz\":\"table\"}],\"panels\":[]}")]
+    [InlineData("{\"panels\":[{\"read\":\"get_wait_stats\",\"viz\":\"table\",\"viz\":\"line\"}]}")]
+    public void ValidateDefinition_RefusesAKeyThatIsThereTwice(string definition)
+    {
+        var result = DarlingWebEndpoints.ValidateDefinition(definition);
+        Assert.False(result.IsValid);
+        Assert.Contains("twice", result.Error!, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Theory]
     [InlineData(null, "definition is required")]
     [InlineData("", "definition is required")]

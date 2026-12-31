@@ -436,7 +436,8 @@ public partial class WebhookAlertService
     /// <summary>
     /// Replaces remediation T-SQL with <see cref="TsqlWebhookHint"/> before anything leaves the process (#2302) and strips
     /// the typed payload. Returns a copy, so other channels keep theirs. #3297: covers structured context only, the prose
-    /// detail goes verbatim (<see cref="AlertDetailText"/>).
+    /// detail goes verbatim (<see cref="AlertDetailText"/>). <see cref="AlertContext.Route"/> and <see cref="AlertContext.Routing"/> name
+    /// internal routing, so they stay out.
     /// </summary>
     private static AlertContext RedactForWebhook(AlertContext context)
     {
@@ -445,6 +446,10 @@ public partial class WebhookAlertService
             Incidents = context.Incidents,
             NewestSample = context.NewestSample,
             ValueUnit = context.ValueUnit,
+            SeverityOverride = context.SeverityOverride,
+            WaitType = context.WaitType,
+            CollectorName = context.CollectorName,
+            External = context.External,
             /* #5641: transient and never serialized, but a copy that drops a member is the drift this census-pinned type guards against. */
             EscalationBypassesCooldown = context.EscalationBypassesCooldown
         };

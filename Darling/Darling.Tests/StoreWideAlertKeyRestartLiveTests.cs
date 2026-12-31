@@ -132,6 +132,38 @@ public sealed class StoreWideAlertKeyRestartLiveTests
     }
 
     [Fact]
+    public async Task AJobDroppedAcrossARestart_ClosesOnlyItsOwnAlert()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the dropped-job live test (it mints its own scratch database).");
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, Ct);
+        await using var connection = await OpenAsync(scratch);
+        var bodySucceeded = false;
+        try
+        {
+            var start = DateTime.UtcNow;
+            await using (var first = new Process(scratch.ConnectionString, start))
+            {
+                await CadenceAsync(first, JobA, JobB);
+            }
+
+            /* The second restart finds the closing row and writes no other. */
+            foreach (var minutes in new[] { 1, 2 })
+            {
+                await using var later = new Process(scratch.ConnectionString, start.AddMinutes(minutes));
+                await later.Evaluator.ApplyDroppedStoreJobsAsync(new[] { JobB }, Ct);
+                Assert.Equal(1, await CountAsync(connection, $"metric_name = 'Store Job Cadence Recovered' AND alert_key = 'storejob:{JobA}'"));
+                Assert.Equal(1, await CountAsync(connection, "metric_name = 'Store Job Cadence Recovered'"));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(ConnectionString!, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
     public async Task AJobStuckBeforeARestart_IsNotReArmedOrAnnouncedAgain_AndAJobThatClearedWhileDownIsAnnouncedWhenItSticksAgain()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the V234 live restart seed test (it mints its own scratch database).");

@@ -1679,16 +1679,18 @@ public partial class ViewerServerTab
 
         using var readFanOut = ViewerReadFanOut.Of(2);
         var dataStartTask = Timed(timer, "PostgreSQL kernel stats data start read", StartPgDataStartProbe("pg_kernel_stats", startUtc, endUtc));
-        var rowsTask = Timed(timer, "PostgreSQL kernel stats read", _dataService.GetPgKernelStatsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
+        var rowsTask = Timed(timer, "PostgreSQL kernel stats read", _dataService.GetPgKernelStatsPageAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
         await AwaitReadWatchingProbeAsync(rowsTask, dataStartTask, "PostgreSQL Kernel Stats");
-        var rows = rowsTask.Result;
+        var page = rowsTask.Result;
+        var rows = page.Rows;
         readFanOut.Release();
 
         ClientStep(timer, "PostgreSQL kernel stats grid build", () => PgKernelStatsGrid.ItemsSource = rows.Select(PgDisplay.KernelStat).ToList());
         KeepRowsRange(PgKernelStatsGrid, startUtc, endUtc);
         UpdateTruncationBanner(PgKernelStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Kernel Stats"), startUtc);
 
-        var reset = rows.Any(r => r.CounterReset);
+        var reset = rows.Any(r => r.CounterReset && !r.CountersOlderThanWindow);
+        var withoutFigures = DarlingPgKernelStatsReader.WithoutFiguresNote(page.SeriesWithoutFigures, "statement");
 
         ShowNote(PgKernelStatsNote, rows.Count == 0
             ? await WatchedPanelNotePartsAsync("pg_kernel_stats", 0,
@@ -1699,7 +1701,8 @@ public partial class ViewerServerTab
                 + "was burning processor, which elapsed time alone cannot do.", startUtc, endUtc, timer, setupInText: true)
             : new PanelNoteText($"{CountText.Plural(rows.Count, "statement")} by OS CPU"
               + (reset ? ", and rows with a counter reset in this window cover only the time since the reset" : string.Empty)
-              + ". Read bytes are I/O that reached the device, so zero with high CPU is a cached workload behaving well, not a missing "
+              + (withoutFigures is null ? "." : ". " + withoutFigures)
+              + " Read bytes are I/O that reached the device, so zero with high CPU is a cached workload behaving well, not a missing "
               + "measurement. Query ID joins the statement grid above.", null));
     }
 

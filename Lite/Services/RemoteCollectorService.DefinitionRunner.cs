@@ -1680,8 +1680,11 @@ public partial class RemoteCollectorService
 
                 var storageSlice = Stopwatch.StartNew();
                 DuckDBConnection? openingConnection = null;
+                IReadOnlySet<(long InstanceId, string JobId, int StepId, DateTime RunDateTime)>? archivedKeys;
                 try
                 {
+                    /* Before the write's connection opens: the archive read takes its limiter first, then the read lock (#5377). */
+                    archivedKeys = await ReadArchivedNaturalKeysAsync(definition, rows, serverId, context, cancellationToken);
                     openingConnection = _duckDb.CreateConnection();
                     await openingConnection.OpenAsync(cancellationToken);
                 }
@@ -1695,7 +1698,7 @@ public partial class RemoteCollectorService
 
                 using (openingConnection)
                 {
-                    rowsWritten = WriteBatch(openingConnection, definition, rows, serverId, context.ServerName, collectionTime, context);
+                    rowsWritten = WriteBatch(openingConnection, definition, rows, serverId, context.ServerName, collectionTime, context, archivedKeys);
                 }
 
                 storageMs += storageSlice.ElapsedMilliseconds;
@@ -1848,7 +1851,7 @@ public partial class RemoteCollectorService
     /// Writes one batch (one enumerated item or database, or the whole result set for a plain collector) to DuckDB via a single
     /// appender on the caller's open connection (#1556). Disposing the appender flushes the batch, so on a mid-run abort the
     /// batches already written stay committed. An empty batch opens no appender and returns 0. Synchronous, since the DuckDB
-    /// appender API is.
+    /// appender API is. <paramref name="archivedKeys"/> is what <see cref="ReadArchivedNaturalKeysAsync"/> returned.
     /// </summary>
     internal static int WriteBatch<TRow>(
         DuckDBConnection duckConnection,
@@ -1857,7 +1860,8 @@ public partial class RemoteCollectorService
         int serverId,
         string serverName,
         DateTime collectionTime,
-        CollectorContext context)
+        CollectorContext context,
+        IReadOnlySet<(long InstanceId, string JobId, int StepId, DateTime RunDateTime)>? archivedKeys = null)
     {
         if (rows.Count == 0)
         {
@@ -1872,7 +1876,8 @@ public partial class RemoteCollectorService
            bound needed here (unlike Darling): DuckDB is not partitioned, and job_history is small. */
         if (definition is INaturalKeyDedupedCollector<TRow> dedupe)
         {
-            rows = DropAlreadyStoredJobHistoryRows(duckConnection, definition, dedupe, rows, serverId);
+            rows = DropAlreadyStoredJobHistoryRows(duckConnection, definition, dedupe, rows, serverId, archivedKeys);
+            dedupe.MeasureUnstored(rows, context);
 
             if (rows.Count == 0)
             {
@@ -2115,32 +2120,90 @@ public partial class RemoteCollectorService
     /// The keyed pre-insert dedupe (#4487), the twin of Darling's <c>DarlingCollectorRunner.DropAlreadyStoredJobHistoryRowsAsync</c>.
     /// One keyed query against <c>job_history</c> (only <see cref="PerformanceMonitor.Collectors.JobHistoryCollector"/>
     /// implements <see cref="INaturalKeyDedupedCollector{TRow}"/>) drops any row this server already stored under the current
-    /// epoch or a returning one, before the appender opens.
+    /// epoch or a returning one, before the appender opens. Rows in <paramref name="archivedKeys"/> are stored too.
     /// </summary>
     private static List<TRow> DropAlreadyStoredJobHistoryRows<TRow>(
         DuckDBConnection duckConnection,
         ICollectorDefinition<TRow> definition,
         INaturalKeyDedupedCollector<TRow> dedupe,
         List<TRow> rows,
+        int serverId,
+        IReadOnlySet<(long InstanceId, string JobId, int StepId, DateTime RunDateTime)>? archivedKeys)
+    {
+        var storedKeys = ReadStoredNaturalKeys(duckConnection, definition.TargetTable, dedupe, rows, serverId);
+        if (archivedKeys is not null)
+        {
+            storedKeys.UnionWith(archivedKeys);
+        }
+
+        return dedupe.DropAlreadyStored(rows, storedKeys);
+    }
+
+    /// <summary>
+    /// The batch's natural keys that the archive view holds (#14332): the size reset moves the live rows to Parquet, and the
+    /// collector reads its last day again when the target's newest ids are gone. Null, with no archive read, unless the batch
+    /// holds a row at or below the watermark. The caller holds no lock.
+    /// </summary>
+    private async Task<IReadOnlySet<(long InstanceId, string JobId, int StepId, DateTime RunDateTime)>?> ReadArchivedNaturalKeysAsync<TRow>(
+        ICollectorDefinition<TRow> definition,
+        List<TRow> rows,
+        int serverId,
+        CollectorContext context,
+        CancellationToken cancellationToken)
+    {
+        if (definition is not INaturalKeyDedupedCollector<TRow> dedupe
+            || context.NumericWatermark is not { } watermark
+            || !rows.Exists(row => dedupe.GetNaturalKey(row).InstanceId <= watermark))
+        {
+            return null;
+        }
+
+        try
+        {
+            return await RunArchiveReadAsync(
+                (connection, _) => Task.FromResult(
+                    ReadStoredNaturalKeys(connection, $"v_{definition.TargetTable}", dedupe, rows, serverId)),
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* An unreadable archive must not stop the collection: the live table still dedupes the batch. */
+            LogWatermarkReadFailure("Archived job history key read", definition.TargetTable, serverId, ex);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The natural keys of <paramref name="rows"/> that <paramref name="relation"/> holds for this server. The time range
+    /// repeats what the join says, so that a read of the archive view can skip Parquet row groups.
+    /// </summary>
+    private static HashSet<(long InstanceId, string JobId, int StepId, DateTime RunDateTime)> ReadStoredNaturalKeys<TRow>(
+        DuckDBConnection duckConnection,
+        string relation,
+        INaturalKeyDedupedCollector<TRow> dedupe,
+        List<TRow> rows,
         int serverId)
     {
+        var keys = rows.ConvertAll(dedupe.GetNaturalKey);
         var storedKeys = new HashSet<(long InstanceId, string JobId, int StepId, DateTime RunDateTime)>();
 
         using (var command = duckConnection.CreateCommand())
         {
             command.CommandText =
                 $"SELECT jh.instance_id, jh.job_id, jh.step_id, jh.run_datetime " +
-                $"FROM {definition.TargetTable} AS jh " +
+                $"FROM {relation} AS jh " +
                 "JOIN (SELECT UNNEST($2) AS run_datetime, UNNEST($3) AS instance_id, " +
                 "             UNNEST($4) AS job_id, UNNEST($5) AS step_id) AS k " +
                 "ON jh.run_datetime = k.run_datetime AND jh.instance_id = k.instance_id " +
                 "AND jh.job_id = k.job_id AND jh.step_id = k.step_id " +
-                "WHERE jh.server_id = $1";
+                "WHERE jh.server_id = $1 AND jh.run_datetime >= $6 AND jh.run_datetime <= $7";
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = rows.Select(r => dedupe.GetNaturalKey(r).RunDateTime).ToArray() });
-            command.Parameters.Add(new DuckDBParameter { Value = rows.Select(r => dedupe.GetNaturalKey(r).InstanceId).ToArray() });
-            command.Parameters.Add(new DuckDBParameter { Value = rows.Select(r => dedupe.GetNaturalKey(r).JobId).ToArray() });
-            command.Parameters.Add(new DuckDBParameter { Value = rows.Select(r => dedupe.GetNaturalKey(r).StepId).ToArray() });
+            command.Parameters.Add(new DuckDBParameter { Value = keys.Select(k => k.RunDateTime).ToArray() });
+            command.Parameters.Add(new DuckDBParameter { Value = keys.Select(k => k.InstanceId).ToArray() });
+            command.Parameters.Add(new DuckDBParameter { Value = keys.Select(k => k.JobId).ToArray() });
+            command.Parameters.Add(new DuckDBParameter { Value = keys.Select(k => k.StepId).ToArray() });
+            command.Parameters.Add(new DuckDBParameter { Value = keys.Min(k => k.RunDateTime) });
+            command.Parameters.Add(new DuckDBParameter { Value = keys.Max(k => k.RunDateTime) });
 
             using var reader = command.ExecuteReader();
             while (reader.Read())
@@ -2153,7 +2216,7 @@ public partial class RemoteCollectorService
             }
         }
 
-        return dedupe.DropAlreadyStored(rows, storedKeys);
+        return storedKeys;
     }
 
     /// <summary>

@@ -8,6 +8,7 @@ strict: true
 
 theme:
   name: material
+  custom_dir: docs/overrides
   features:
     - navigation.sections
     - navigation.indexes
@@ -27,6 +28,9 @@ theme:
         icon: material/brightness-4
         name: Switch to light mode
 
+extra_css:
+  - stylesheets/site-nav.css
+
 plugins:
   - search
 
@@ -36,6 +40,7 @@ hooks:
 
 exclude_docs: |
   /hooks/
+  /overrides/
   /requirements.txt
   # Stubs that point at docs/design/. Old GitHub links need them, the site does not.
   /postgres-alerting-design-note.md

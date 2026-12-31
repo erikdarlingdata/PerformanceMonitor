@@ -642,6 +642,44 @@ VALUES
         Assert.Equal(new[] { true, true, true, false }, verdicts.Select(verdict => verdict.Resolved).ToArray());
     }
 
+    /// <summary>#14311: a fetch without XML keeps the stored digest while the hash is the same or unknown. When the hash changed, that
+    /// digest is another plan's, so the row holds none, and it still counts as looked up.</summary>
+    [Theory]
+    [InlineData("0xAAAA", "0xBBBB", false)]
+    [InlineData("0xAAAA", "0xAAAA", true)]
+    [InlineData("0xAAAA", null, true)]
+    [InlineData(null, "0xBBBB", true)]
+    public async Task AFetchWithoutXml_KeepsTheDigest_UnlessTheHashChanged(string? storedHash, string? fetchedHash, bool keeps)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await CreateStoreAsync(ct);
+        await using var scratchOwner = scratch;
+        await using var connectionOwner = connection;
+
+        var now = WholeSecondNow();
+        async Task FetchAsync(byte[]? digest, string? hash, DateTime stamp)
+        {
+            await using var upsert = new NpgsqlCommand(QueryStorePlanMap.UpsertSql, connection);
+            upsert.Parameters.Add(new NpgsqlParameter { Value = new[] { Server } });
+            upsert.Parameters.Add(new NpgsqlParameter { Value = new[] { Database } });
+            upsert.Parameters.Add(new NpgsqlParameter { Value = new[] { 77L } });
+            upsert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bytea, Value = new byte[]?[] { digest } });
+            upsert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = new string?[] { hash } });
+            upsert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Timestamp, Value = new[] { DateTime.SpecifyKind(stamp, DateTimeKind.Unspecified) } });
+            await upsert.ExecuteNonQueryAsync(ct);
+        }
+
+        await FetchAsync(new byte[32], storedHash, now.AddMinutes(-10));
+        await FetchAsync(null, fetchedHash, now);
+
+        Assert.Equal(keeps ? 1L : 0L, await CountAsync(
+            connection, "SELECT COUNT(*) FROM collect.query_store_plan_map WHERE plan_id = 77 AND digest IS NOT NULL", ct));
+        var verdict = Assert.Single(await QueryStoreFetchProbe.TouchAndProbePlansAsync(
+            connection, Server, Database, new (long, string?)[] { (77L, fetchedHash ?? storedHash) }, now, 60, ct));
+        Assert.True(verdict.Resolved);
+        Assert.False(verdict.HashStale);
+    }
+
     /// <summary>A cache entry counts from the stamp the store holds for the row, so it expires when the guard lets the row be written
     /// again. A stamp in the future (a skewed clock) and no stamp at all count from the batch time, so an entry never outlives
     /// the batch time's window.</summary>

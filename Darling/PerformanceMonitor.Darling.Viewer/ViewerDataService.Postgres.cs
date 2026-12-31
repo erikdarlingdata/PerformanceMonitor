@@ -871,9 +871,9 @@ LIMIT 1";
     /// <summary>
     /// The kernel's own CPU and disk per query (#2603). Deltas and reset detection live in the reader.
     /// </summary>
-    public Task<List<DarlingPgKernelStatsReader.PgKernelStatRow>> GetPgKernelStatsAsync(
+    public Task<DarlingPgKernelStatsReader.PgKernelStatsPage> GetPgKernelStatsPageAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
-        DarlingPgKernelStatsReader.GetPgKernelStatsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+        DarlingPgKernelStatsReader.GetPgKernelStatsPageAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
     /// <summary>
     /// Instance-level CPU from AWS Performance Insights (#2719). Aurora only, see

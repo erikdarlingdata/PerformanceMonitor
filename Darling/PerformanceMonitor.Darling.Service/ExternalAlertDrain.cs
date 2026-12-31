@@ -17,6 +17,7 @@ using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Notifications;
+using AlertMetricClassifier = PerformanceMonitor.Common.AlertMetricClassifier;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -127,7 +128,11 @@ public sealed class ExternalAlertDrain
     /// </summary>
     public async Task<ExternalAlertDrainResult> RunPassAsync(CancellationToken cancellationToken)
     {
-        var expired = await _store.ExpireAsync(cancellationToken);
+        var (expired, ended) = await _store.ExpireAsync(StateLabelOf, cancellationToken);
+        if (ended > 0)
+        {
+            _logger.LogInformation("External alerts: {Ended} subject(s) whose alert expired before any send went out are no longer firing", ended);
+        }
 
         var (reapedDelivered, reapedInterrupted) = await _store.ReapWithHistoryAsync(
             ReapClaimsOlderThan, AlertContextSerializer.BuildPendingIdLikePattern, cancellationToken);
@@ -293,7 +298,7 @@ public sealed class ExternalAlertDrain
                 && !string.Equals(previousSeverity, "critical", StringComparison.OrdinalIgnoreCase),
         };
         var currentText = row.Value is { } value
-            ? value.ToString("0.###", CultureInfo.InvariantCulture)
+            ? AlertMetricClassifier.FormatMeasurement(value)
             : row.Severity;
         /* #9576: a detail that carries line breaks starts on its own line, under the title, so a report's first line is not run
            on to the title. A one-line detail is cleaned by CleanText inside CleanDetail, so it reads as it always has. */
@@ -541,7 +546,7 @@ public sealed class ExternalAlertDrain
     private Identity Identify(ExternalAlertPendingRow row)
     {
         var name = Clean(row.ServerName, MaxServerLength);
-        var stateLabel = name.ToLowerInvariant();
+        var stateLabel = StateLabelOf(row.ServerName);
         if (name.Length > 0 && _resolveServer(name) is { } server)
         {
             return new Identity(server.ServerId.ToString(CultureInfo.InvariantCulture), server.DisplayName, server.ServerId, stateLabel);
@@ -550,6 +555,8 @@ public sealed class ExternalAlertDrain
         var label = name.Length > 0 ? name : "External (" + row.SourceName + ")";
         return new Identity("external:" + label, label, 0, stateLabel);
     }
+
+    private static string StateLabelOf(string? serverName) => Clean(serverName, MaxServerLength).ToLowerInvariant();
 
     private static string Clean(string? value, int maxLength) => CleanText(value, maxLength);
 

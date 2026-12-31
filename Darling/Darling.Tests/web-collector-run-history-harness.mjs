@@ -21,6 +21,12 @@ class FakeNode {
     this.text = text == null ? null : String(text);
     this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
   }
+  get tagName() {
+    return this.tag.toUpperCase();
+  }
+  closest(selector) {
+    return this.tag === "button" && selector.includes("button") ? this : null;
+  }
   get firstChild() {
     return this.children[0] || null;
   }
@@ -151,13 +157,24 @@ try {
   for (const h of (r && r.handlers.click) || []) h({ type: "click" });
   await settle();
   const selectionReads = logSignals.length;
-  // Enter on a focused row picks it (the keydown path of makeActivatable)
+  // Enter on the row's button is a click with detail 0, which bubbles to the row
   globalThis.window = { getSelection: () => ({ isCollapsed: true, toString: () => "" }) };
-  let prevented = false;
-  for (const h of (r && r.handlers.keydown) || []) h({ key: "Enter", preventDefault: () => { prevented = true; } });
+  const buttons = collect(r, (n) => n.tag === "button");
+  const press = (from, detail) => {
+    const e = { type: "click", detail, target: from };
+    for (const at of [from, from === r ? null : r]) for (const h of (at && at.handlers.click) || []) h(e);
+  };
+  if (buttons[0]) press(buttons[0], 0);
   await settle();
   const enterPick = logSignals.map((x) => x.collector);
-  const rowRole = r ? [r.getAttribute("role"), r.getAttribute("tabindex")] : [];
+  const rowShape = { role: r.getAttribute("role"), tabindex: r.getAttribute("tabindex"), buttons: buttons.map((b) => [b.getAttribute("type"), b.textContent]) };
+  // a click on another button inside the row is that button's own
+  logSignals.length = 0;
+  const nested = new FakeNode("button", "Run now");
+  r.children[1].appendChild(nested);
+  press(nested, 1);
+  await settle();
+  const nestedReads = logSignals.length;
   const chipStyle = chips(panels).map((c) => [c.style.gridColumn, c.style.justifySelf, c.className]);
   // a rebuild (the 60 s poll) keeps the pick
   const rebuilt = await build();
@@ -203,7 +220,7 @@ try {
     options: (picker ? picker.children : []).map((o) => o.attrs.value ?? null),
     unfiltered, failuresReads, failuresShown, failuresPressed, afterStatusRebuild, selectReads, selectShown, allReads, allShown,
   };
-  console.log(JSON.stringify({ statusFlow, before, clickable, afterClick, chipAfterClick, afterRebuild, rebuildChips, afterClear, pickSignals, selectionReads, enterPick, prevented, rowRole, chipStyle }));
+  console.log(JSON.stringify({ statusFlow, before, clickable, afterClick, chipAfterClick, afterRebuild, rebuildChips, afterClear, pickSignals, selectionReads, enterPick, rowShape, nestedReads, chipStyle }));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
 }

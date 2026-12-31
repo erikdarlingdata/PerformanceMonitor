@@ -172,6 +172,7 @@ export async function drawPerfmonTrends(slot, server, ctx, checked) {
     note,
     zoomableLineChart({
       atTime: { server },
+      title: "Perfmon Counters",
       points: mergeSeriesRows(lined, "time", "v"),
       xKey: "time",
       series: lined.map((d) => ({ key: d.key, label: d.label, color: d.color })),
@@ -261,6 +262,7 @@ export function sessionStatsTrendPanel(server, ctx) {
       discontinuityStrip(res.data, { delta: false }), /* #7416: session counts are levels */
       zoomableLineChart({
         atTime: { server },
+        title: "Session Stats Trend",
         points,
         xKey: "time",
         series: sessionTrendSeries(),

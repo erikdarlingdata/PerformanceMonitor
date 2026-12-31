@@ -167,6 +167,16 @@ blobParts = null;
 items(zz).find((n) => n.textContent.startsWith("Export Data to CSV")).listeners.click[0]();
 await new Promise((r) => setTimeout(r, 50));
 out.zoomedCsvRows = blobParts ? String(blobParts[1]).split("\r\n").length : null;
+/* #14323: the spoken name of each kind of plot picture. */
+const pictureName = (host) => find(host, (n) => n.attrs.role === "img")[0].attrs["aria-label"] ?? null;
+const ranked = [{ label: "alpha", value: 3 }, { label: "beta", value: 2 }];
+out.pictures = {
+  line: pictureName(charts.zoomableLineChart(spec({ title: "Wait trend" }), "m14323a", scope)),
+  bar: pictureName(charts.renderBarChart({ title: "Top waits", items: ranked })),
+  pie: pictureName(charts.renderPieChart({ title: "Wait share", items: ranked })),
+  untitledLine: pictureName(charts.zoomableLineChart(spec({}), "m14323b", scope)),
+  firstSeries: series[0].label,
+};
 /* Bars stamped at the middle of their bucket (#13821): the file names the start of the bucket. */
 const bars = charts.zoomableLineChart(spec({ title: "Pressure", mode: "stacked-bar", tooltipOffsetMs: 30000 }), "m10", scope);
 blobParts = null;

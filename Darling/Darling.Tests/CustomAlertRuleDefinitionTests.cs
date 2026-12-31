@@ -96,6 +96,17 @@ public class CustomAlertRuleDefinitionTests
         Assert.NotNull(error);
     }
 
+    /// <summary>A key that is there twice, at the top or inside the metric, is refused as that and not as an exception.</summary>
+    [Theory]
+    [InlineData("{" + Metric + "," + Metric + ",\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1000}}")]
+    [InlineData("{\"metric\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"hours\":1,\"hours\":2},\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1000}}")]
+    public void AKeyThatIsThereTwice_IsRefused(string definition)
+    {
+        var (def, error) = CustomAlertRuleDefinition.TryParse(definition);
+        Assert.Null(def);
+        Assert.Contains("twice", error!, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void MissingPredicate_IsError()
     {
@@ -348,6 +359,10 @@ public class CustomAlertRuleDefinitionTests
         var (critText, critNum) = def.FiredThreshold(AlertSeverityLevel.Critical);
         Assert.Equal(">= 40", critText);
         Assert.Equal(40d, critNum);
+
+        /* A bar under 0.001 keeps its digits, so the text never says "> 0" for it. */
+        var (small, _) = CustomAlertRuleDefinition.TryParse("{" + Metric + ",\"predicate\":{\"op\":\"gt\",\"warnThreshold\":0.0003}}");
+        Assert.Equal("> 0.0003", small!.FiredThreshold(AlertSeverityLevel.Warning).Text);
     }
 
     // ─────────────── #3373: the no-data (stalled-collector) count guard — scalar AND range ───────────────

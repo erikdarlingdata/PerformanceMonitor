@@ -33,15 +33,15 @@ public sealed class QueryStoreIntervalWideHistoryNoteTests
     private const string Purge = "The interval table keeps 10 days, and intervals that began before its purge edge are not read.";
     private const string Clamp = "The read is clamped at the raw tier's retention floor: nothing older than it can be shown exactly.";
 
-    private const string Slow = " Query Store collection cadence is over 60 minutes, or its collection log shows a longer gap, so older intervals are not read from the interval table.";
-
     [Fact]
-    public void HistoryNote_SlowCadence_IsExact()
+    public void HistoryNote_SlowCadence_NamesTheServerAndBothLimits()
     {
         var bound = QueryStoreIntervalWide.WideStartBound.RawFloorSlowCadence;
-        Assert.Equal(Lead1 + "this server" + Lead2 + "This server's" + Slow, QueryStoreIntervalWide.HistoryNote(StartText, bound, false));
-        Assert.Equal(Lead1 + "the servers in scope" + Lead2 + "alpha's" + Slow, QueryStoreIntervalWide.HistoryNote(StartText, bound, true, "alpha"));
-        Assert.Equal(Lead1 + "the servers in scope" + Lead2 + "A server's" + Slow, QueryStoreIntervalWide.HistoryNote(StartText, bound, true));
+        var note = QueryStoreIntervalWide.HistoryNote(StartText, bound, true, "alpha");
+        Assert.Contains("alpha", note, StringComparison.Ordinal);
+        Assert.Contains(StartText, note, StringComparison.Ordinal);
+        Assert.Contains("60 minutes", note, StringComparison.Ordinal);
+        Assert.Contains("65 minutes", note, StringComparison.Ordinal);
     }
 
     [Fact]

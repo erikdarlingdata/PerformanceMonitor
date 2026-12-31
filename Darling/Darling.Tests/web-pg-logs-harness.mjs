@@ -10,6 +10,7 @@ class FakeNode {
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
   set textContent(v) { this._text = String(v); this.children = []; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
+  removeAttribute(k) { delete this.attrs[k]; }
   getAttribute(k) { return this.attrs[k]; }
   appendChild(c) { this.children.push(c); return c; }
   removeChild(c) { this.children = this.children.filter((x) => x !== c); return c; }
@@ -144,6 +145,18 @@ const scenarios = {
     out.one = part(oneBar, "highest").textContent;
     out.oneName = links(oneBar)[0].attrs["aria-label"];
     out.noEvents = !!chart({ buckets: [{ time: "2026-12-19T02:00:00Z", counts: {} }] });
+  },
+  scrollBoxes() {
+    const watched = [];
+    globalThis.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe(n) { watched.push([n, this.fn]); } disconnect() {} };
+    const box = card(draw(), "applications").all((n) => n.className === "table-wrap")[0];
+    const measure = (content) => {
+      Object.assign(box, { clientWidth: 100, clientHeight: 100, scrollHeight: 100, scrollWidth: content });
+      watched.filter(([n]) => n === box).forEach(([, fn]) => fn([]));
+      return { stop: box.attrs.tabindex ?? null, role: box.attrs.role ?? null, name: box.attrs["aria-label"] ?? null };
+    };
+    out.wide = measure(300);
+    out.fits = measure(100);
   },
   lists() {
     const page = draw();

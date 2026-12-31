@@ -100,6 +100,7 @@ public sealed partial class DarlingCollectorRunner
         {
             rows = await DropAlreadyStoredJobHistoryRowsAsync(
                 pgConnection, definition, dedupe, rows, server, cancellationToken);
+            dedupe.MeasureUnstored(rows, context);
 
             if (rows.Count == 0)
             {

@@ -187,10 +187,10 @@ public sealed class RdsLogEventIngestor
             _logger?.LogWarning(
                 "RDS log unavailable for {Server}: {Message} — log-event capture is skipped for this target "
                 + "this cycle; every other collector is unaffected.",
-                storageName, ex.Message);
+                storageName, RdsControlPlaneUnavailableException.TextOf(ex));
 
             throw new RdsLogUnavailableException(
-                ex.Message, RdsLogUnavailableException.IsAuthorizationRefusal(ex), ex);
+                RdsControlPlaneUnavailableException.TextOf(ex), RdsLogUnavailableException.IsAuthorizationRefusal(ex), ex);
         }
 
         if (chunk is null)

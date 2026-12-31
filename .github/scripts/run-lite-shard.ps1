@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-  Runs one shard of the Lite.Tests suite: cuts the class list (by recorded timings when a source is pinned,
-  else by class-name hash), chunks it under the command-line budget, and runs the test host once per chunk
+  Runs one shard of the Lite.Tests suite: cuts the class list (by the timings of a pinned run,
+  else by the committed weights in lite-shard-weights.json), chunks it under the command-line budget, and runs the test host once per chunk
   (#5616).
 
 .DESCRIPTION
@@ -18,7 +18,7 @@
   -GuardBuildUsed        'true' only when this leg used the Guard job's build (see the Darling script).
   -ScopeMode             'reads' runs only the classes that read a Darling tree; anything else cuts the whole suite.
   -TimingRun / -TimingArtifacts
-                         the timing source the gate pinned for the whole run (empty: none, so the hash cut)
+                         the timing source the gate pinned for the whole run (empty: none, so the committed weights)
                          and the exact artifact names it pinned. The nightly passes neither.
   -RunAttempt            the workflow's run attempt, in the timing file name.
   -SelectionFile         the test map selection the pull request's test-map-select job wrote (#5459); empty or
@@ -72,11 +72,9 @@ if ($ScopeMode -eq 'reads') {
 }
 else {
     # #5208: all four legs must cut the suite from the SAME inputs (see the lite-tests job header in build.yml). The gate
-    # pinned one timing source for the whole run. With none pinned the cut is the class-name hash
-    # (SHA-256, first byte, modulo the shard count), exactly as before the packer. With one, this
-    # leg downloads that run's timings and packs by duration. A pinned source this leg cannot
-    # fetch FAILS the leg: falling back to the hash here alone, while the other legs cut by
-    # duration, would leave the four cuts not partitioning the suite.
+    # pinned one timing source for the whole run. With none pinned the cut is by the committed weights.
+    # With one, this leg downloads that run's timings and packs by duration. A pinned source this leg
+    # cannot fetch FAILS the leg: another cut here alone would leave the legs not partitioning the suite.
     $shards = $ShardCount
     # job-total is the shard count only while `shard` is the matrix's one axis. A second axis would cut into
     # buckets no leg reads; on a one-axis matrix job-index equals the shard value.
@@ -129,13 +127,18 @@ else {
         $planId = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($planText))).Substring(0, 12).ToLower()
         Write-Host "::notice title=Lite shard plan::cut by $method (timings of run $TimingRun); plan $planId. Every shard of this run must print this same id."
     }
+    elseif ($shards -le 1) {
+        $mine = $classes
+    }
     else {
-        $sha = [System.Security.Cryptography.SHA256]::Create()
-        $mine = @($classes | Where-Object {
-            $hash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($_))
-            ($hash[0] % $shards) -eq $Shard
-        })
-        Write-Host "::notice title=Lite shard plan::no timing source pinned, so this run cuts by class-name hash"
+        # #14348: the packer proves every class lands in exactly one shard before it prints this one's. Its failure fails the
+        # leg: another cut here alone could run a class twice or never.
+        $classesFile = Join-Path ([System.IO.Path]::GetTempPath()) "lite-shard-classes-${Shard}.txt"
+        [System.IO.File]::WriteAllLines($classesFile, [string[]]$classes)
+        $packed = @(python .github/scripts/darling-shard-pack.py pack --classes $classesFile --shards $shards --shard $Shard --weights .github/scripts/lite-shard-weights.json)
+        if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py failed with exit code $LASTEXITCODE" }
+        $mine = @($packed | Where-Object { $_ -and $_ -notlike '#*' })
+        Write-Host "::notice title=Lite shard plan::cut by the committed weights: $($packed | Where-Object { $_ -like '#*' })"
     }
     Write-Host "shard ${Shard}: $($mine.Count) of $($classes.Count) classes"
 }

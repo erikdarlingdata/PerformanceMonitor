@@ -1781,6 +1781,9 @@ public partial class FinOpsTab : UserControl
             part.Clear();
         }
 
+        /* The part keeps a typed name for a refresh of the same server. Run Analysis would send it to the new one. */
+        IndexAnalysisDatabaseInput.Text = "";
+
         /* Emptying a grid's rows puts "No data" over it, and nothing has been read for the new server yet. */
         foreach (var grid in _filterManagers.Keys)
         {
