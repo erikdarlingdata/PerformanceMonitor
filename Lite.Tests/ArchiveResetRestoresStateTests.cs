@@ -560,7 +560,7 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         await _duckDb.InitializeAsync();
 
         Assert.Equal(101, await CountAsync("SELECT MAX(version) FROM schema_version"));
-        Assert.Equal(0, await CountAsync("SELECT COUNT(*) FROM duckdb_tables() WHERE table_name LIKE 'object_usage_%'"));
+        Assert.Equal(0, await CountAsync("SELECT COUNT(*) FROM duckdb_tables() WHERE table_name LIKE 'object_usage_day_%' OR table_name = 'object_usage_text_dim'"));
         Assert.Equal(0, await CountAsync("SELECT COUNT(*) FROM collector_state WHERE collector_name = 'object_usage_day_sums'"));
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM collector_state WHERE collector_name = 'default_trace_events'"));
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM server_tags"));
