@@ -200,8 +200,9 @@ const scenarios = {
     startScenario(Number(process.env.OWN_MS || 700));
     await boot(hashFor("use1", ROUTE));
     await advance(4000);
+    const textOf = (n) => (typeof n === "string" ? n : (n.textContent || "") + (n.children || []).map(textOf).join(""));
     const found = [];
-    const walk = (n) => { if (!n || typeof n !== "object") return; if (n.textContent === process.env.BUTTON && n.listeners && n.listeners.click) found.push(n); (n.children || []).forEach(walk); };
+    const walk = (n) => { if (!n || typeof n !== "object") return; if (n.tag === "button" && textOf(n) === process.env.BUTTON && n.listeners.click) found.push(n); (n.children || []).forEach(walk); };
     walk(byId.main);
     if (found.length) { found[0].dispatch("click"); await advance(500); }
     return { buttons: found.length, posts: fetchLog.filter((r) => r.method === "POST").map((r) => ({ url: r.url, body: JSON.parse(r.body) })), finalHash: location.hash };
