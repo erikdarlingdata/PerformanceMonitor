@@ -554,7 +554,7 @@ public static partial class DarlingWebEndpoints
 
             try
             {
-                var (serverId, resolveError) = await resolveServer(server, context.RequestAborted);
+                var (serverId, resolveError) = await resolveServer(null, server, context.RequestAborted);
                 if (resolveError is not null)
                 {
                     return CollectorRunResolveFailure(resolveError, logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
