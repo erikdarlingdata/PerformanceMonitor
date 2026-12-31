@@ -300,4 +300,20 @@ public sealed class SidebarSearchGroupTests
         Assert.DoesNotContain("darling.fleet.", sidebar, StringComparison.Ordinal);
         Assert.DoesNotContain("innerHTML", sidebar, StringComparison.Ordinal);
     }
+
+    /// <summary>A role on the row would hide the star and the badge inside it from a screen reader (#14323).</summary>
+    [Fact]
+    public void AServerRow_HasNoRole_AndItsNameIsTheButton()
+    {
+        if (!TryRun("nameButton", out var r)) return;
+
+        var rows = r.GetProperty("rows").EnumerateArray().ToList();
+        Assert.Equal(3, rows.Count);
+        Assert.All(rows, row => Assert.Equal(JsonValueKind.Null, row.GetProperty("role").ValueKind));
+        Assert.All(rows, row => Assert.Equal(JsonValueKind.Null, row.GetProperty("stop").ValueKind));
+        var names = rows.Select(row => Assert.Single(row.GetProperty("buttons").EnumerateArray()).GetString()).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(new[] { "Solo", "Twintwin-a", "Twintwin-b" }, names);
+        Assert.Single(rows, row => row.GetProperty("active").GetBoolean());
+        Assert.Contains("solo", r.GetProperty("hash").GetString(), StringComparison.Ordinal);
+    }
 }
