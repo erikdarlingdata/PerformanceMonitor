@@ -189,60 +189,68 @@ public partial class DuckDbInitializer
         }
     }
 
-    /// <summary>Reads the day rows of the Query Store archive files that have none kept, in one statement, drops those of files no longer listed,
-    /// and returns the number of files read (#12953). It takes a limiter slot, then the read lock, as <see cref="GetArchiveSpanAsync"/> does.
-    /// A failed read is logged and leaves the reads on the archive view.</summary>
+    /// <summary>Archive files per read-lock hold of the fill, so a waiting writer gets in between two of them (#14220).</summary>
+    private const int DayRowFilesPerHold = 8;
+
+    /// <summary>Reads the day rows of the Query Store archive files that have none kept, a few files per hold, drops those of files no longer
+    /// listed, and returns the number of files read (#12953). Each hold takes a limiter slot, then the read lock, as <see cref="GetArchiveSpanAsync"/>
+    /// does. A failed read is logged and leaves the reads on the archive view, and the next fill reads only the files still missing.</summary>
     internal async Task<int> WarmArchiveDayRowsAsync(CancellationToken cancellationToken, ArchiveReadLimiter? limiter = null, int maxRows = MaxArchiveDayRows)
     {
         await _archiveDayRowsFill.WaitAsync(cancellationToken);
+        var filesRead = 0;
         try
         {
-            if (_archiveDayRowsOverLimit || ListDayRowFiles() is not { } listed)
+            while (!_archiveDayRowsOverLimit && ListDayRowFiles() is { } listed)
             {
-                return 0;
-            }
-
-            if (listed.All(_archiveDayRows.ContainsKey))
-            {
-                _archiveDayRows = listed.ToDictionary(f => f, f => _archiveDayRows[f]);
-                return 0;
-            }
-
-            using var slot = await (limiter ?? ArchiveReadLimiter.Shared).EnterAsync(cancellationToken);
-            using var connection = await OpenSpanConnectionAsync(cancellationToken);
-            /* Listed again under the read lock: an archive pass can have changed the files during the waits. */
-            if (ListDayRowFiles() is not { } relisted)
-            {
-                return 0;
-            }
-
-            listed = relisted;
-            var kept = listed.Where(_archiveDayRows.ContainsKey).ToDictionary(f => f, f => _archiveDayRows[f]);
-            var added = listed.Where(f => !kept.ContainsKey(f)).ToList();
-            if (added.Count > 0)
-            {
-                var read = await ReadArchiveDayRowsAsync(connection, added, maxRows - kept.Values.Sum(r => r.Count), cancellationToken);
-                if (read is null)
+                if (listed.All(_archiveDayRows.ContainsKey))
                 {
-                    _archiveDayRowsOverLimit = true;
-                    _archiveDayRows = [];
-                    AppLogger.Warn("ArchiveDayRows", $"The {DayRowsTable} archive has more than {maxRows} rows per file, server, database and day; get_object_usage reads the archive view one day at a time until the next start");
-                    return 0;
+                    _archiveDayRows = listed.ToDictionary(f => f, f => _archiveDayRows[f]);
+                    return filesRead;
                 }
 
-                foreach (var file in added)
+                if (filesRead > 0)
                 {
-                    kept[file] = read[file.Name];
+                    await YieldToPollingWriterAsync(cancellationToken);
                 }
+
+                using var slot = await (limiter ?? ArchiveReadLimiter.Shared).EnterAsync(cancellationToken);
+                using var connection = await OpenSpanConnectionAsync(cancellationToken);
+                /* Listed again under the read lock: an archive pass can have changed the files during the waits. */
+                if (ListDayRowFiles() is not { } relisted)
+                {
+                    return filesRead;
+                }
+
+                var kept = relisted.Where(_archiveDayRows.ContainsKey).ToDictionary(f => f, f => _archiveDayRows[f]);
+                var added = relisted.Where(f => !kept.ContainsKey(f)).Take(DayRowFilesPerHold).ToList();
+                if (added.Count > 0)
+                {
+                    var read = await ReadArchiveDayRowsAsync(connection, added, maxRows - kept.Values.Sum(r => r.Count), cancellationToken);
+                    if (read is null)
+                    {
+                        _archiveDayRowsOverLimit = true;
+                        _archiveDayRows = [];
+                        AppLogger.Warn("ArchiveDayRows", $"The {DayRowsTable} archive has more than {maxRows} rows per file, server, database and day; get_object_usage reads the archive view one day at a time until the next start");
+                        return 0;
+                    }
+
+                    foreach (var file in added)
+                    {
+                        kept[file] = read[file.Name];
+                    }
+                }
+
+                _archiveDayRows = kept;
+                filesRead += added.Count;
             }
 
-            _archiveDayRows = kept;
-            return added.Count;
+            return filesRead;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            AppLogger.Warn("ArchiveDayRows", $"Could not read the day rows of the {DayRowsTable} archive ({ex.GetType().Name}: {ex.Message}); get_object_usage reads the archive view");
-            return 0;
+            AppLogger.Warn("ArchiveDayRows", $"Could not read the day rows of the {DayRowsTable} archive ({ex.GetType().Name}: {ex.Message}); get_object_usage reads the archive view one day at a time");
+            return filesRead;
         }
         finally
         {

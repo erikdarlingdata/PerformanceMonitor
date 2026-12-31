@@ -134,9 +134,9 @@ public partial class LocalDataService
 
     /// <summary>
     /// Runs <paramref name="sqlOf"/> for each slice of the window's raw rows, each in its own hold, and hands every row to <paramref name="addRow"/>.
-    /// With a <paramref name="sliceDatabase"/> the days and the files are those that hold that database's rows. With no kept day rows
-    /// the slices are the window's days up to <paramref name="throughUtc"/>, read over the archive view. On the caller's connection, or with no
-    /// <paramref name="throughUtc"/> either, there is one slice over the view. False when the store changed between two slices.
+    /// With a <paramref name="sliceDatabase"/> the days and the files are those that hold that database's rows. With no kept day rows,
+    /// and on the caller's connection, the slices are the window's days up to <paramref name="throughUtc"/> or now, read over the archive view.
+    /// False when the store changed between two slices.
     /// </summary>
     private async Task<bool> ReadObjectUsageSlicesAsync(
         ObjectUsageHolds holds, int serverId, string databaseName, string? sliceDatabase, DateTime start, ObjectUsageDayPlan plan, DateTime? throughUtc,
@@ -154,9 +154,10 @@ public partial class LocalDataService
                 {
                     slices = ObjectUsageSlice.Between(kept.SliceCuts(serverId, start, throughUtc, plan.SummedDays, sliceDatabase));
                 }
-                else if (index == 0 && holds.Open is null && throughUtc is { } through && !DuckDbInitializer.ArchiveViewDedups("query_store_stats"))
+                else if (index == 0)
                 {
-                    slices = ObjectUsageSlice.Between(ObjectUsageSlice.CalendarCuts(start, through, plan.SummedDays));
+                    /* Never one statement over all days: with every snapshot's text it ran out of memory on a store of 31 days (#14220). */
+                    slices = ObjectUsageSlice.Between(ObjectUsageSlice.CalendarCuts(start, throughUtc ?? DateTime.UtcNow, plan.SummedDays));
                 }
 
                 var sql = sqlOf(slices[index]);
