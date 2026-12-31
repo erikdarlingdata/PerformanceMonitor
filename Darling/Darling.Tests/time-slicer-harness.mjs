@@ -244,8 +244,8 @@ out.queriesDragged = {
 /* 9. Picking a Query Store row overlays THAT query's history (get_query_store_query_history, keyed on its query id) over the page range, only its own plan. */
 asks.length = 0;
 const qsRow = all(qroot).find((n) => n.tag === "tr" && pressedOf(n) === "false" && /select qs/.test(n.textContent));
-/* A click that lands on a button inside the row (the plan and History buttons) is that button's, not a pick. */
-qsRow.fire("click", { target: new FakeNode("button") });
+/* A click on a button inside the row (plan, History) or on the summary that opens the statement is that control's, not a pick. */
+for (const tag of ["button", "summary"]) qsRow.fire("click", { target: new FakeNode(tag) });
 await flush();
 const buttonPicked = asks.some((a) => a.name === "get_query_store_query_history");
 qsRow.fire("click", {});
