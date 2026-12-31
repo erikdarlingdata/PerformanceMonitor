@@ -453,12 +453,19 @@ public sealed class StoreAlertSequenceModelTests
                 }
             }
 
+            var (firedMetric, recoveryTitle) = alert switch
+            {
+                "disk" => (DarlingSelfAlertEvaluator.DiskPressureMetric, DarlingSelfAlertEvaluator.DiskPressureResolvedMetric),
+                "holds" => (DarlingSelfAlertEvaluator.RetentionHoldMetric, DarlingSelfAlertEvaluator.RetentionHoldClearedMetric),
+                _ => (DarlingSelfAlertEvaluator.CompressionJobMetric, "Compression Job Recovered"),
+            };
             foreach (var r in h.History.Records.Skip(records))
             {
-                See(Subject(r.ServerId, alert == "holds" ? "hold" : "stuck"), "clear");
-                foreach (var row in rows.Keys.Where(k => k.Item1 == r.ServerId).ToList())
+                var isClear = r.MetricName == recoveryTitle;
+                See(Subject(r.ServerId, alert == "holds" ? "hold" : "stuck"), isClear ? "clear" : $"record {r.MetricName}");
+                if (isClear)
                 {
-                    rows.Remove(row);
+                    rows.Remove((r.ServerId, firedMetric));
                 }
             }
 
