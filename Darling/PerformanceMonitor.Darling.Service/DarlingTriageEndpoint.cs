@@ -719,6 +719,14 @@ internal static class DarlingTriageEndpoint
         return ((row.ServerId, row.ServerName), null);
     }
 
+    /// <summary>The server id whose stored alerts a sent link reads when no monitored server answers to it: the link's own
+    /// <c>sid</c>, else the one server its name finds (<see cref="DarlingAlertReader.FindLinkedServerIdAsync"/>). A <c>sid</c> is
+    /// never looked up as text, because a display name can hold the same digits (#14199).</summary>
+    internal static async Task<int?> LinkedServerIdAsync(
+        NpgsqlDataSource postgres, string? sid, string linkServer, DateTime sinceUtc, DateTime untilUtc, CancellationToken cancellationToken) =>
+        TriageLink.ParseServerId(sid)
+        ?? await DarlingAlertReader.FindLinkedServerIdAsync(postgres, linkServer, sinceUtc, untilUtc, cancellationToken);
+
     /// <summary>#5506 part 3: the admission route name of <c>/api/triage</c>.</summary>
     internal const string TriageRoute = "triage";
 
@@ -832,8 +840,8 @@ internal static class DarlingTriageEndpoint
                 /* A disabled or removed server's rows still carry its name and id, as the alert notebook reads them (#12681). */
                 if (unresolvedLink)
                 {
-                    serverId = await DarlingAlertReader.FindLinkedServerIdAsync(
-                        postgres, linkServer!, anchor - AlertMatchLookback, until, context.RequestAborted);
+                    serverId = await LinkedServerIdAsync(
+                        postgres, sid, linkServer!, anchor - AlertMatchLookback, until, context.RequestAborted);
                 }
 
                 /* An external alert with no server of its own reads the no-server bucket (id 0). Any other link with no server

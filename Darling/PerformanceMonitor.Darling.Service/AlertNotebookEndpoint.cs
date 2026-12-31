@@ -161,14 +161,14 @@ internal static partial class AlertNotebookEndpoint
                 /* A disabled or removed server's rows still carry its name and id: an exact, unshared match scopes the reads. */
                 if (unresolvedLink)
                 {
-                    serverId = await DarlingAlertReader.FindLinkedServerIdAsync(
-                        postgres, linkServer!, anchor - DarlingTriageEndpoint.AlertMatchLookback, windowEnd, context.RequestAborted);
+                    serverId = await DarlingTriageEndpoint.LinkedServerIdAsync(
+                        postgres, sid, linkServer!, anchor - DarlingTriageEndpoint.AlertMatchLookback, windowEnd, context.RequestAborted);
                 }
 
                 /* An external alert with no server of its own reads the no-server bucket (id 0), never another server's rows. */
                 historyServerId = externalNoServer
-                    ? await DarlingAlertReader.FindLinkedServerIdAsync(
-                        postgres, linkServer!, anchor - DarlingTriageEndpoint.AlertMatchLookback, windowEnd, context.RequestAborted) ?? 0
+                    ? await DarlingTriageEndpoint.LinkedServerIdAsync(
+                        postgres, sid, linkServer!, anchor - DarlingTriageEndpoint.AlertMatchLookback, windowEnd, context.RequestAborted) ?? 0
                     : serverId;
 
                 /* #7918: dismissed rows are in the match window. Dismissal is the operator's acknowledgement, not a
