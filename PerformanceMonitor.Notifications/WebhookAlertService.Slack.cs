@@ -888,8 +888,9 @@ public partial class WebhookAlertService
         if (context?.Details is { Count: > 0 } details)
         {
             var proseReserve = prose is not null ? 1 : 0;
-            detailsShown?.Set(AddSlackDetailBlocks(detailBlocks, details,
-                blockBudget: SlackMessageBlockLimit - blocks.Count - footerBlocks.Count - proseReserve));
+            var kept = AddSlackDetailBlocks(detailBlocks, details,
+                blockBudget: SlackMessageBlockLimit - blocks.Count - footerBlocks.Count - proseReserve);
+            detailsShown?.Set(kept);
         }
 
         /* #3297: the prose detail, before the per-incident dividers; #3493: split across as many section
