@@ -221,8 +221,7 @@ internal static partial class DarlingDataReader
         by_query AS (
             SELECT
                 database_name,
-                MAX(query_id) AS query_id,
-                MIN(query_id) AS lowest_query_id,
+                {{QueryStoreTopIdRuns}}
                 CAST(NULL AS bigint) AS plan_id,
                 query_hash,
                 CAST(NULL AS text) AS execution_type_desc,
@@ -249,25 +248,21 @@ internal static partial class DarlingDataReader
 
         """ + QueryStoreTopByQueryTextIdSql;
 
+    /// <summary>The highest and the lowest query id of a grouped row, each in an array with that id's own last execution in microseconds
+    /// (negative for the lowest, so MIN takes the latest). A text is of the statement that ran under its id, not of the group's newest run.</summary>
+    private const string QueryStoreTopIdRuns = """
+        MAX(ARRAY[query_id, CAST(EXTRACT(EPOCH FROM last_execution_time) * 1000000 AS bigint)]) FILTER (WHERE query_id IS NOT NULL) AS highest_run,
+                        MIN(ARRAY[query_id, CAST(EXTRACT(EPOCH FROM last_execution_time) * -1000000 AS bigint)]) FILTER (WHERE query_id IS NOT NULL) AS lowest_run,
+        """;
+
     /// <summary>The grouped rows with the query id whose text the tail shows: the highest, or the lowest when the text of the highest is not
     /// stored or is of a later statement (#14177). The collector writes a new id's runtime rows before its text.</summary>
     private static string QueryStoreTopByQueryTextIdSql => $$"""
         ranked AS (
             SELECT
                 g.database_name,
-                CASE WHEN EXISTS
-                          (
-                              SELECT 1
-                              FROM query_store_text AS x
-                              WHERE x.server_id = $1
-                              AND   x.database_name = g.database_name
-                              AND   x.query_id = g.query_id
-                              AND   x.query_sql_text IS NOT NULL
-                              AND   {{QueryStoreTextStore.OfThisStatement("x", "g.last_execution_time")}}
-                          )
-                     THEN g.query_id
-                     ELSE g.lowest_query_id
-                END AS query_id,
+                c.run[1] AS query_id,
+                TIMESTAMP 'epoch' + ABS(c.run[2]) * INTERVAL '1 microsecond' AS text_execution_time,
                 g.plan_id,
                 g.query_hash,
                 g.execution_type_desc,
@@ -283,9 +278,30 @@ internal static partial class DarlingDataReader
                 g.last_execution_time,
                 g.query_plan_hash
             FROM by_query AS g
+            CROSS JOIN LATERAL
+            (
+                SELECT
+                    CASE WHEN EXISTS
+                              (
+                                  SELECT 1
+                                  FROM query_store_text AS x
+                                  WHERE x.server_id = $1
+                                  AND   x.database_name = g.database_name
+                                  AND   x.query_id = g.highest_run[1]
+                                  AND   x.query_sql_text IS NOT NULL
+                                  AND   {{QueryStoreTextStore.OfThisStatement("x", "TIMESTAMP 'epoch' + g.highest_run[2] * INTERVAL '1 microsecond'")}}
+                              )
+                         THEN g.highest_run
+                         ELSE g.lowest_run
+                    END AS run
+                OFFSET 0
+            ) AS c
         ),
 
         """;
+
+    /// <summary>The run the tail tests a text against. The grouped read tests the run of the id it shows.</summary>
+    private const string QueryStoreTopTextTime = "r.last_execution_time";
 
     /// <summary><see cref="QueryStoreTopTail"/> for the interval-start-hour read (#10929, <see cref="QueryStoreTopStartHours.BuildSql"/>), which shares it.</summary>
     internal static string QueryStoreTopTailSql => QueryStoreTopTail;
@@ -363,7 +379,7 @@ internal static partial class DarlingDataReader
                    ON s.database_name = r.database_name
                   AND s.query_id = r.query_id
             /* #14177: a row that last ran before the stored statement was first compiled is of an earlier statement of its query id. */
-            CROSS JOIN LATERAL (SELECT {{QueryStoreTextStore.TextFor("s", "r.last_execution_time")}} AS query_text) AS t
+            CROSS JOIN LATERAL (SELECT {{QueryStoreTextStore.TextFor("s", QueryStoreTopTextTime)}} AS query_text) AS t
             /* #6665: the monitor's own statement is left out here too, before the LIMIT, by the shared read-side predicate
                (QueryStoreSelfStatement): on Darling its row is stored, because the collector's drop tests an inline text column
                that the separate text fetch leaves empty, and the marker is only in the text resolved above. */
@@ -533,7 +549,7 @@ internal static partial class DarlingDataReader
     /// <summary>#13200: <see cref="QueryStoreTopDailyRankedSql"/> with one row per database and query hash, as
     /// <see cref="QueryStoreTopRankedByQueryHead"/> is for the other statements. The self-statement test is on a query id, which is no key
     /// here, so both steps carry it.</summary>
-    private static string QueryStoreTopDailyRankedByQuerySql => """
+    private static string QueryStoreTopDailyRankedByQuerySql => $$"""
         top_keys AS (
             SELECT database_name, query_hash
             FROM parts
@@ -547,8 +563,7 @@ internal static partial class DarlingDataReader
         by_query AS (
             SELECT
                 database_name,
-                MAX(query_id) AS query_id,
-                MIN(query_id) AS lowest_query_id,
+                {{QueryStoreTopIdRuns}}
                 CAST(NULL AS bigint) AS plan_id,
                 query_hash,
                 CAST(NULL AS text) AS execution_type_desc,
@@ -589,7 +604,7 @@ internal static partial class DarlingDataReader
             .Replace(QueryStoreTopDailyRankedSql, QueryStoreTopDailyRankedByQuerySql, StringComparison.Ordinal);
         return grouped == sql
             ? throw new InvalidOperationException("The Query Store top statement carries no rank step to group by query.")
-            : grouped;
+            : grouped.Replace(QueryStoreTopTextTime, "r.text_execution_time", StringComparison.Ordinal);
     }
 
     /// <summary>

@@ -297,7 +297,7 @@ public partial class LocalDataService
     /// <summary>The <c>query_store_stats</c> row a text is read from, and the query and hash it belongs to.</summary>
     private sealed record TextKey(string DatabaseName, long QueryId, string? QueryHash, long CollectionId, DateTime CollectionTime);
 
-    /// <summary>One row of the statement's page. <c>OtherHashBaseline</c> is the newest baseline row when its hash is not the recent one's.</summary>
+    /// <summary>One row of the statement's page. <c>OtherHashBaseline</c> is the oldest baseline row when its hash is not the recent one's.</summary>
     private sealed record RegressionPageRow(QueryStoreRegressionRow Row, bool IsCost, TextKey Recent, TextKey? OtherHashBaseline);
 
     /// <summary>
@@ -394,8 +394,8 @@ baseline_performance AS (
     SELECT
         database_name,
         query_id,
-        /* The newest kept row: its hash, and the key its text is read by. Both columns of the order are NOT NULL. */
-        arg_max({'collection_id': collection_id, 'collection_time': collection_time, 'query_hash': query_hash}, (collection_time, collection_id)) AS newest,
+        /* The oldest kept row: an id reused inside the baseline has the earlier statement there, and its later rows are the recent statement's. */
+        arg_min({'collection_id': collection_id, 'collection_time': collection_time, 'query_hash': query_hash}, (collection_time, collection_id)) AS oldest,
         SUM(CAST(avg_duration_us AS DOUBLE PRECISION) * execution_count) FILTER (WHERE execution_type_desc = 'Regular')
             / NULLIF(SUM(execution_count) FILTER (WHERE execution_type_desc = 'Regular'), 0) / 1000.0 AS avg_duration_ms,
         SUM(CAST(avg_cpu_time_us AS DOUBLE PRECISION) * execution_count) FILTER (WHERE execution_type_desc = 'Regular')
@@ -468,10 +468,10 @@ joined AS (
         r.exception_cpu_us AS recent_exception_cpu_us,
         b.exception_dur_us AS base_exception_dur_us,
         r.exception_dur_us AS recent_exception_dur_us,
-        b.newest AS base_newest,
+        b.oldest AS base_oldest,
         r.newest AS recent_newest,
         /* #14177: maybe another statement under a reused query_id. The hash alone does not tell, the read compares the texts. */
-        COALESCE(b.newest.query_hash <> r.newest.query_hash, FALSE) AS hash_differs
+        COALESCE(b.oldest.query_hash <> r.newest.query_hash, FALSE) AS hash_differs
     FROM candidates AS k
     JOIN recent_performance AS r ON r.database_name = k.database_name AND r.query_id = k.query_id
     LEFT JOIN baseline_performance AS b ON b.database_name = k.database_name AND b.query_id = k.query_id
@@ -609,7 +609,7 @@ SELECT
     ) AS page_ord,
     r.recent_newest.query_hash AS text_query_hash,
     r.hash_differs,
-    r.base_newest
+    r.base_oldest
 FROM ranked AS r
 CROSS JOIN slots AS s
 /* A row whose hash differs is returned only ahead of a certain row that has a place, so it can be judged and replaced. */
@@ -631,14 +631,14 @@ coverage AS (
     WHERE rn = 1
 )
 SELECT
-    p.* EXCLUDE (text_query_hash, hash_differs, base_newest),
+    p.* EXCLUDE (text_query_hash, hash_differs, base_oldest),
     c.has_baseline,
     c.has_recent,
     p.text_query_hash,
     p.hash_differs,
-    p.base_newest.collection_id AS base_text_collection_id,
-    p.base_newest.collection_time AS base_text_collection_time,
-    p.base_newest.query_hash AS base_text_query_hash
+    p.base_oldest.collection_id AS base_text_collection_id,
+    p.base_oldest.collection_time AS base_text_collection_time,
+    p.base_oldest.query_hash AS base_text_query_hash
 FROM coverage AS c
 LEFT JOIN page AS p ON TRUE
 ORDER BY p.page_ord";

@@ -218,8 +218,12 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
             await SeedAsync(baseNow.AddMinutes(-30), 500, 900_000, 900_000, 5, id, queryHash: "0xB", queryText: $"SELECT new_{id}");
         }
 
-        /* The newest baseline row of this one holds no text: an older row of its hash does. */
-        await SeedAsync(baseNow.AddHours(-39), 100, 1_000, 1_000, 4, 101, queryHash: "0xA", queryText: null);
+        /* The oldest baseline row of this one holds no text: a later row of its hash does. */
+        await SeedAsync(baseNow.AddHours(-41), 100, 1_000, 1_000, 4, 101, queryHash: "0xA", queryText: null);
+
+        /* These were reused inside the baseline: its newest row is the recent statement's own. */
+        for (var id = 102; id <= 104; id++)
+            await SeedAsync(baseNow.AddHours(-30), 1, 900_000, 900_000, 4, id, queryHash: "0xB", queryText: $"SELECT new_{id}");
 
         for (var id = 131; id <= 135; id++)
         {

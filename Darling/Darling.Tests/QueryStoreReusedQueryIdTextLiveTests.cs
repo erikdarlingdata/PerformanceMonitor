@@ -176,6 +176,36 @@ VALUES (1, $1 + interval '6 minutes', {ServerId}, 'srv', '{Db}', $2, $3, 'Regula
         Assert.Equal(expected, page.Rows.Select(r => r.QueryHash + "|" + r.QueryText).Order(StringComparer.Ordinal));
     });
 
+    /// <summary>One statement ran as query 9 before the ids were given out again, and as query 3 after. Query 9 is another statement now, first
+    /// compiled between the two runs. Query 4 and 6 are the other way round: the later id is the living one.</summary>
+    [Fact]
+    public Task ByQuery_TestsATextAgainstTheRunOfItsOwnId() => RunAsync(async (connection, connectionString, ct) =>
+    {
+        await AddServerAsync(connection, ct);
+        await AddRowAsync(connection, 9, 91, "0xMOVED", Compiled.AddHours(-1), ct);
+        await AddRowAsync(connection, 3, 31, "0xMOVED", Compiled.AddHours(1), ct);
+        await AddRowAsync(connection, 4, 41, "0xLATER", Compiled.AddHours(-1), ct);
+        await AddRowAsync(connection, 6, 61, "0xLATER", Compiled.AddHours(1), ct);
+        await AddRowAsync(connection, 5, 51, "0xGONE", Compiled.AddHours(-1), ct);
+        await AddRowAsync(connection, 2, 21, "0xGONE", Compiled.AddHours(-2), ct);
+        await QueryStoreTextWriter.WriteAsync(
+            connection, ServerId, Db,
+            [
+                new FetchedQueryText(9, "SELECT other_9", "0x9", Compiled), new FetchedQueryText(3, "SELECT moved", "0xMOVED", Compiled),
+                new FetchedQueryText(4, "SELECT other_4", "0x4", Compiled), new FetchedQueryText(6, "SELECT later", "0xLATER", Compiled),
+                new FetchedQueryText(5, "SELECT other_5", "0x5", Compiled), new FetchedQueryText(2, "SELECT other_2", "0x2", Compiled),
+            ],
+            Landed, TimeoutSeconds, cancellationToken: ct);
+
+        await using var source = NpgsqlDataSource.Create(connectionString);
+        var page = await DarlingDataReader.GetQueryStoreTopWithReachAsync(
+            source, ServerId, QueryStorePlanMap.Naive(Compiled.AddHours(-3)), QueryStorePlanMap.Naive(Compiled.AddHours(3)), 20, DatabaseFilter.All, null, null, ct,
+            byQuery: true);
+        Assert.Equal(
+            ["0xGONE|2|" + QueryStoreTextStore.TextNotKept, "0xLATER|6|SELECT later", "0xMOVED|3|SELECT moved"],
+            page.Rows.Select(r => $"{r.QueryHash}|{r.QueryId}|{r.QueryText}").Order(StringComparer.Ordinal));
+    });
+
     [Fact]
     public Task TheComparison_ShowsTheTextOfAnIdThatWasNotReused() => RunAsync(async (connection, connectionString, ct) =>
     {
