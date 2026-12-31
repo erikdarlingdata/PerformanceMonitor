@@ -261,7 +261,6 @@ OR    t >= $4::timestamp - interval '8 hours'",
         Assert.Single(connections.Drops);
     });
 
-    /// <summary>The connections that drops open. Each one reaches <see cref="Reached"/>, as a listener that picks the replica does.</summary>
     /// <summary>The worker's own step for an edited entry: the session stays on the instance the new definition reaches too (#14257).</summary>
     [Theory]
     [InlineData("SQL-A", 0)]
@@ -293,6 +292,7 @@ OR    t >= $4::timestamp - interval '8 hours'",
         Assert.Equal((drops, drops), (connections.Drops.Count, attentionDrops));
     });
 
+    /// <summary>The connections that drops open. Each one reaches <see cref="Reached"/>, as a listener that picks the replica does.</summary>
     internal sealed class DropConnections
     {
         public string? Reached { get; set; }

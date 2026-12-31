@@ -789,9 +789,12 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
 
     /// <summary>Another entry of this install that has the collector on and reaches the same instance, or the same database, keeps the session.</summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ACollectorThatIsOff_LeavesTheSession_WhereAnotherEntryHasItOn(bool otherIsOn)
+    [InlineData(true, null, null, "alpha,beta")]
+    [InlineData(true, null, "alpha", "beta")]
+    [InlineData(true, "beta", null, "beta")]
+    [InlineData(false, null, null, "")]
+    [InlineData(false, "beta", null, "")]
+    public async Task ACollectorThatIsOff_LeavesTheSession_WhereAnotherEntryHasItOn(bool otherIsOn, string? otherDatabase, string? otherExcludes, string kept)
     {
         static Task<Dictionary<string, string>> SameInstance(int id, string carrier, CancellationToken token) =>
             Task.FromResult(new Dictionary<string, string> { [ServerEpoch.IdentityStateKey] = ServerEpoch.Serialize(new ServerEpoch.Stamp(null, "SAME")) });
@@ -804,14 +807,14 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
         Assert.Equal(otherIsOn ? 0 : 1, server.AttentionDrops.Count);
 
         var azure = BuildRig();
-        var azureOther = Another(Host);
+        var azureOther = Another(Host, otherExcludes is null ? [] : [otherExcludes]);
+        azureOther.Database = otherDatabase;
         azure.Runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "beta" });
-        azure.Runner.AlwaysOnChoices.Set(KeyOf(azureOther), "beta", AlwaysOnXeSessionKind.Attention, AlwaysOnXeChoice.Own);
         await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(
             StateOf(azure, applied: false), azure.Runner, DateTime.UtcNow, azure.Logger, CancellationToken.None, attentionEnabled: false,
             DarlingWorker.AttentionKeepersFor(azure.Config, new[] { azure.Config, azureOther }, id => otherIsOn && id == azureOther.ServerId, azure.Runner, SameInstance));
-        Assert.Contains(Drop(azure, AlwaysOnXeSessionKind.Attention), azure.Statements["alpha"]);
-        Assert.Equal(!otherIsOn, azure.Statements["beta"].Contains(Drop(azure, AlwaysOnXeSessionKind.Attention)));
+        var notDropped = new[] { "alpha", "beta" }.Where(name => !azure.Statements[name].Contains(Drop(azure, AlwaysOnXeSessionKind.Attention)));
+        Assert.Equal(kept, string.Join(',', notDropped));
     }
 
     private static MonitoredServer Entry(string host = "old-sql", int port = 1433, bool readOnlyIntent = false, string name = "entry") =>

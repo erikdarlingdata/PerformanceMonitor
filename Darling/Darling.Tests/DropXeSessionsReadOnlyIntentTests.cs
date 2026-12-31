@@ -211,6 +211,21 @@ public sealed class DropXeSessionsReadOnlyIntentTests
         Assert.Equal(ApplicationIntent.ReadWrite, IntentOf(Assert.Single(calls).ConnectionString));
     }
 
+    /// <summary>A replica's sessions are still found when the connection without the intent does not open, and the failed half is one problem.</summary>
+    [Fact]
+    public async Task AServerScopedSearch_ThatCannotOpenWithoutTheIntent_KeepsTheOthersAndReportsAProblem()
+    {
+        var (target, _) = Rig("Server=sql01,1433;Encrypt=True;ApplicationIntent=ReadOnly", azure: false, running: true);
+        target.ReadServerNamesForTests = (connectionString, _, _) => IntentOf(connectionString) == ApplicationIntent.ReadWrite
+            ? Task.FromException<List<string>>(new InvalidOperationException("primary unreachable"))
+            : Task.FromResult(new List<string> { DeadlocksCollector.XeSessionName });
+
+        var search = await target.FindSessionsAsync(CancellationToken.None);
+
+        Assert.Equal(DeadlocksCollector.XeSessionName, Assert.Single(search.Sessions).Name);
+        Assert.Contains("primary unreachable", Assert.Single(search.Problems), StringComparison.Ordinal);
+    }
+
     /// <summary>A name the target may not drop is refused for the stop as for the drop, before any connection opens.</summary>
     [Theory]
     [InlineData("system_health")]
