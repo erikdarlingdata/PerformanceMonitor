@@ -34,7 +34,8 @@ public partial class SnoozeBalloon : UserControl
         string serverName,
         string metricName,
         MuteRuleService muteRuleService,
-        Action closePopup)
+        Action closePopup,
+        int? serverId = null)
     {
         InitializeComponent();
         /* #8475: the card sits in a popup with no window above it, so a theme change has to be brought to it. */
