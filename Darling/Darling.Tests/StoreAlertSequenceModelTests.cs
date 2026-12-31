@@ -482,7 +482,7 @@ public sealed class StoreAlertSequenceModelTests
         return null;
     }
 
-    private sealed class Channel(Func<bool> failing) : IAlertDeliverer
+    internal sealed class Channel(Func<bool> failing) : IAlertDeliverer
     {
         public Task DeliverAsync(AlertOutcome outcome, CancellationToken cancellationToken = default) => Task.CompletedTask;
 

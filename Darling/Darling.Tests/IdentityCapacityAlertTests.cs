@@ -109,6 +109,32 @@ public sealed class IdentityCapacityAlertTests
         Assert.Equal(4, h.Deliverer.Outcomes.Count);
     }
 
+    /// <summary>A server that is removed and added again starts anew: the severity delivered before the removal is not remembered.</summary>
+    [Fact]
+    public async Task ACriticalAfterTheServerWasAddedAgain_IsSent_WhenTheFirstWarningHadToBeRetried()
+    {
+        var h = new DarlingSelfAlertTests.Harness { IdentityCapacityEnabled = true };
+        var failing = false;
+        h.Deliverer.Inner = new StoreAlertSequenceModelTests.Channel(() => failing);
+        var e = h.Build();
+        async Task<AlertSeverityLevel?[]> CheckAsync(double percent)
+        {
+            var earlier = h.Deliverer.Outcomes.Count;
+            h.Now = h.Now.AddMinutes(5);
+            await e.ApplyIdentityCapacityAsync(ServerId, Name, Read(Column("Sales", "Orders", percent)), Ct);
+            return h.Deliverer.Outcomes.Skip(earlier).Select(o => o.Severity).ToArray();
+        }
+
+        Assert.Equal([AlertSeverityLevel.Critical], await CheckAsync(95));
+        e.Forget(ServerId);
+
+        failing = true;
+        Assert.Equal([AlertSeverityLevel.Warning], await CheckAsync(75));
+        failing = false;
+        Assert.Equal([AlertSeverityLevel.Warning], await CheckAsync(75));
+        Assert.Equal([AlertSeverityLevel.Critical], await CheckAsync(95));
+    }
+
     /// <summary>#14256: scans of other databases say nothing about the one that was alerted.</summary>
     [Fact]
     public async Task AnAlertedDatabaseWithNoScanInTheRead_HoldsTheClear_UntilItIsScannedAgain()
