@@ -1873,6 +1873,7 @@ public partial class RemoteCollectorService
         if (definition is INaturalKeyDedupedCollector<TRow> dedupe)
         {
             rows = DropAlreadyStoredJobHistoryRows(duckConnection, definition, dedupe, rows, serverId);
+            dedupe.MeasureUnstored(rows, context);
 
             if (rows.Count == 0)
             {
