@@ -197,7 +197,7 @@ public static partial class DarlingWebEndpoints
 
             if (body is null)
             {
-                return ErrorResult("The body must be a JSON object: {server_name, key, value, database_name?, clear?}.", StatusCodes.Status400BadRequest);
+                return ErrorResult("The body must be a JSON object: {server_id or server_name, key, value, database_name?, clear?}.", StatusCodes.Status400BadRequest);
             }
 
             var stopwatch = Stopwatch.StartNew();

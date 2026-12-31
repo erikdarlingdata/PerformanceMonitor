@@ -2223,7 +2223,8 @@ export function overrideOutcome(verb, res) {
   };
 }
 
-/* The form's entries and the last answer, in module scope so the 60 s repaint keeps what was typed. */
+/* The form's entries and the last answer, in module scope so the 60 s repaint keeps what was typed. `server` is the server_id,
+   because a name can fit two servers (#14262). */
 const EMPTY_OVERRIDE_FORM = { server: "", tag: "", key: "", database: "", value: "" };
 let overrideEntries = { ...EMPTY_OVERRIDE_FORM };
 let overrideStatus = null;
@@ -2244,7 +2245,7 @@ async function changeOverride(verb, entry) {
   try {
     const payload = { key: entry.key, database_name: entry.database || null };
     if (entry.tag) payload.tag = String(entry.tag);
-    else payload.server_name = entry.server;
+    else payload.server_id = Number(entry.server);
     if (verb === "clear") payload.clear = true;
     else payload.value = Number(String(entry.value).trim());
     out = overrideOutcome(verb, await apiWrite("PUT", "/api/threshold-overrides", payload));
@@ -2260,11 +2261,11 @@ async function changeOverride(verb, entry) {
 
 function overrideFormNode(servers, keys, tags) {
   const field = (label, control) => el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: label }), control]);
-  const choose = (items, textOf) => [el("option", { value: "", text: "(choose)" })].concat(items.map((i) => el("option", { value: textOf(i), text: textOf(i) })));
-  const server = el("select", { class: "tag-input", "data-field": "server" }, choose(servers, (s) => s.server_name));
+  const choose = (items, valueOf, textOf) => [el("option", { value: "", text: "(choose)" })].concat(items.map((i) => el("option", { value: valueOf(i), text: textOf(i) })));
+  const server = el("select", { class: "tag-input", "data-field": "server" }, choose(servers, (s) => String(s.server_id), (s) => s.server_name));
   const tag = el("select", { class: "tag-input", "data-field": "tag" },
     [el("option", { value: "", text: "(none)" })].concat((Array.isArray(tags) ? tags : []).map((t) => el("option", { value: String(t.tag_id), text: t.tag_name }))));
-  const key = el("select", { class: "tag-input", "data-field": "key" }, choose(keys, (k) => k.key));
+  const key = el("select", { class: "tag-input", "data-field": "key" }, choose(keys, (k) => k.key, (k) => k.key));
   const database = el("input", { type: "text", class: "tag-input", "data-field": "database", placeholder: "blank = whole server" });
   const value = el("input", { type: "text", class: "tag-input", "data-field": "value", inputmode: "numeric" });
   server.value = overrideEntries.server;
@@ -2298,7 +2299,7 @@ function overrideActions(row) {
   const edit = el("button", {
     class: "btn", type: "button", text: "Edit", "aria-label": "Edit " + row.key + " for " + row.scope_text,
     onClick: async () => {
-      overrideEntries = { server: row.tag_id == null ? row.server_name : "", tag: row.tag_id == null ? "" : String(row.tag_id), key: row.key, database: row.database || "", value: String(row.value) };
+      overrideEntries = { server: row.tag_id == null ? String(row.server_id) : "", tag: row.tag_id == null ? "" : String(row.tag_id), key: row.key, database: row.database || "", value: String(row.value) };
       await redrawOverrides();
     },
   });
@@ -2308,7 +2309,7 @@ function overrideActions(row) {
       /* #7954: Remove sits beside Edit, so it asks first and names what goes away, as the route Delete does. */
       const where = row.scope_text + (row.database ? ", database " + row.database : "");
       if (!window.confirm("Remove the " + row.key + " override for " + where + "? Its value " + row.value + " goes away and the global value applies at the engine's next reload.")) return undefined;
-      return changeOverride("clear", { server: row.tag_id == null ? row.server_name : "", tag: row.tag_id == null ? "" : String(row.tag_id), key: row.key, database: row.database });
+      return changeOverride("clear", { server: row.tag_id == null ? String(row.server_id) : "", tag: row.tag_id == null ? "" : String(row.tag_id), key: row.key, database: row.database });
     },
   });
   return el("span", { class: "row-actions" }, [edit, remove]);
