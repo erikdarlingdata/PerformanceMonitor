@@ -29,29 +29,41 @@ public sealed partial class LiteWalkTests
 
     private void Look(AutomationElement main)
     {
-        // The gap leaves the past hour first, so its server goes first.
-        Open(main, "Ev A", "1h");
-        Scene("S1", () => Panels(main, "S1 gap", "System Events", "SystemEventsSubTabControl", s_systemTabs, "L01-S1", "Severe Errors", true));
-        Scene("S4", () => Blocking(main, "S4 gap", "L02-S4"));
-        Scene("S7", () =>
+        // Second run: what the first left open, the chart panels and the long queries with the trace on.
+        foreach (var (server, scene) in new[] { ("Ev A", "S4"), ("Ev B", "S5"), ("Ev C", "S6") })
         {
-            SetRange(main, "RangePicker", "24h");
-            Panels(main, "S7 gap, past day", "System Events", "SystemEventsSubTabControl", s_systemTabs, "L04-S7", "Severe Errors", false);
-        });
+            Open(main, server, "1h");
+            Scene(scene + " long", () => { TabIn(main, "Long Queries"); Read(main, scene, "Long Queries", null, true); Element("C-" + scene + "-long", main); });
+            Scene(scene + " charts", () =>
+            {
+                TabIn(main, "Blocking");
+                Charts(main, scene, "BlockingSubTabControl", "Trends");
+                Charts(main, scene, "BlockingSubTabControl", "Blocking Stats");
+                TabIn(main, "System Events");
+                Charts(main, scene, "SystemEventsSubTabControl", "Corruption Events");
+                Charts(main, scene, "SystemEventsSubTabControl", "Contention Events");
+            });
+            if (server != "Ev A") continue;
+            Scene("S7 blocking", () =>
+            {
+                SetRange(main, "RangePicker", "24h");
+                Panels(main, "S7 gap, past day", "Blocking", "BlockingSubTabControl", ["Blocked Process Reports", "Deadlocks"], "", "", false);
+                Charts(main, "S7", "BlockingSubTabControl", "Trends");
+                TabIn(main, "Long Queries");
+                Read(main, "S7 gap, past day", "Long Queries", null, false);
+            });
+        }
+    }
 
-        Open(main, "Ev B", "1h");
-        Scene("S2", () => Panels(main, "S2 cut off", "System Events", "SystemEventsSubTabControl", s_systemTabs, "L05-S2", "Corruption Events", true));
-        Scene("S5", () => Blocking(main, "S5 cut off", "L06-S5"));
-        Scene("S8", () =>
-        {
-            Resize(main, 1280, 800);
-            Panels(main, "S8 cut off, 1280x800", "System Events", "SystemEventsSubTabControl", ["Severe Errors", "Corruption Events"], "L08-S8", "Severe Errors", false);
-            Panels(main, "S8 cut off, 1280x800", "Blocking", "BlockingSubTabControl", ["Blocked Process Reports", "Deadlocks"], "L09-S8", "Blocked Process Reports", false);
-        });
-
-        Open(main, "Ev C", "1h");
-        Scene("S3", () => Panels(main, "S3 lost", "System Events", "SystemEventsSubTabControl", s_systemTabs, "L10-S3", "Severe Errors", true));
-        Scene("S6", () => Blocking(main, "S6 lost", "L11-S6"));
+    private static void Charts(AutomationElement main, string scene, string container, string sub)
+    {
+        TabIn(Get(main, container), sub);
+        Thread.Sleep(5000);
+        var name = $"C-{scene}-{sub.Replace(' ', '-')}";
+        Element(name + "-1", Get(main, container));
+        Get(main, "RefreshDataButton").AsButton().Invoke();
+        Thread.Sleep(5000);
+        Element(name + "-2", Get(main, container));
     }
 
     private void Open(AutomationElement main, string server, string range) => Scene("open " + server, () =>

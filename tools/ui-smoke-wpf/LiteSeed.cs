@@ -185,6 +185,14 @@ FROM {table} WHERE server_id = {ServerId} HAVING COUNT(*) > 0";
         }
         if (hosts.SaveProblem != null)
             throw new InvalidOperationException($"the seed could not write {ServerHostBindings.FileName}: {hosts.SaveProblem}");
+        // The long query trace is off by default. Lite writes its own schedule file, then the one collector is turned on.
+        _ = new ScheduleManager(config);
+        var schedulePath = Path.Combine(config, "collection_schedule.json");
+        var schedule = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(schedulePath))!;
+        var trace = schedule["default_schedule"]!.AsArray().Single(c => (string?)c!["name"] == "long_query_completions")!;
+        trace["enabled"] = true;
+        trace["frequency_minutes"] = 5;
+        File.WriteAllText(schedulePath, schedule.ToJsonString());
         File.WriteAllText(Path.Combine(config, "settings.json"), "{ \"default_time_range\": \"2d\" }");
     }
 
