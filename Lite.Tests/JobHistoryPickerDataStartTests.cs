@@ -197,7 +197,8 @@ public sealed class JobHistoryPickerDataStartTests : IDisposable
                 using (_initializer!.AcquireWriteLock())
                 {
                     held.Set();
-                    System.Threading.Thread.Sleep(TimeSpan.FromSeconds(35));
+                    using var never = new System.Threading.ManualResetEventSlim();
+                    never.Wait(TimeSpan.FromSeconds(35));
                 }
             }) { IsBackground = true }.Start();
             held.Wait();
