@@ -12,7 +12,9 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.SqlClient;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
@@ -103,11 +105,11 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
         }
 
         /// <summary>Saves an edit of the server the way the window and MCP do, keeping its id.</summary>
-        public void Edit(Action<ServerConnection> change)
+        public void Edit(Action<ServerConnection> change, string? username = null, string? password = null)
         {
             var edited = Server.CopyForEdit();
             change(edited);
-            Servers.UpdateServer(edited);
+            ServerEditSave.Persist(Servers, edited, useProfile: false, username, password);
         }
 
         /// <summary>Records the instance name that a run of the server last read.</summary>
@@ -136,8 +138,9 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
         await duckDb.InitializeFromTemplateAsync();
 
         var server = new ServerConnection { ServerName = "attention-removal-sql", DisplayName = "attention-" + Guid.NewGuid().ToString("N")[..8] };
-        var servers = new ServerManager(_configDir);
+        var servers = new ServerManager(_configDir, credentialService: new CredentialService(new InMemoryCredentialStore()));
         servers.AddServer(server);
+        servers.ConfirmHost(server);
         servers.GetConnectionStatus(server.Id).SqlEngineEdition = engineEdition;
 
         var schedules = new ScheduleManager(_configDir);
@@ -148,6 +151,8 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
         var rig = new Rig { Service = service, Servers = servers, Server = server, Schedules = schedules, DuckDb = duckDb };
         service.AttentionSessionDropOverrideForTests = (target, sessionName, _) =>
         {
+            /* The production drop resolves its connection string first, and a refusal ends it there. */
+            _ = servers.CredentialResolver.GetConnectionString(target);
             rig.Drops.Add(sessionName);
             rig.DropTargets.Add(target.ServerName);
             return rig.DropFailure is { } failure ? Task.FromException(failure) : Task.CompletedTask;
@@ -162,6 +167,7 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
         {
             if (!create)
             {
+                _ = servers.CredentialResolver.GetConnectionString(target);
                 rig.TraceDrops.Add((target.ServerName, database, sessionName));
             }
 
@@ -356,5 +362,131 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
             Assert.Empty(opens);
             Assert.Equal(AlwaysOnXeChoice.Own, rig.Service.AlwaysOnChoices.Get(rig.Server.Id, "alpha", AlwaysOnXeSessionKind.Attention));
         }
+    }
+
+    /// <summary>Records the connection string of each long-query step, below the seam that hides it.</summary>
+    private static List<(string Connection, LongQueryTraceStep Step)> RecordTraceSteps(Rig rig)
+    {
+        var steps = new List<(string Connection, LongQueryTraceStep Step)>();
+        rig.Service.LongQueryTraceDatabaseOverrideForTests = null;
+        rig.Service.LongQueryTraceStepOverrideForTests = (_, _, connectionString, step, _, _) =>
+        {
+            steps.Add((connectionString, step));
+            return Task.CompletedTask;
+        };
+        return steps;
+    }
+
+    private static void UseSqlLogin(Rig rig) => rig.Edit(
+        server => server.AuthenticationType = AuthenticationTypes.SqlServer, "old-login", "old-secret");
+
+    [Fact]
+    public async Task AMovedServer_WithANewLogin_IsLeftWithTheOldLogin_AndTheNewOneNeverGoesToTheOldHost()
+    {
+        var rig = await BuildRigAsync(engineEdition: 3);
+        var oldName = rig.Server.ServerName;
+        UseSqlLogin(rig);
+        rig.Set(rig.Server, "long_query_completions", enabled: true);
+        var steps = RecordTraceSteps(rig);
+        await rig.PassAsync();
+        steps.Clear();
+
+        rig.Edit(server => server.ServerName = "attention-moved-sql", "new-login", "new-secret");
+        await rig.PassAsync();
+        await rig.PassAsync();
+
+        var onOldHost = steps.Select(step => (Builder: new SqlConnectionStringBuilder(step.Connection), step.Step))
+            .Where(step => step.Builder.DataSource.Contains(oldName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        Assert.Contains(onOldHost, step => step.Step == LongQueryTraceStep.Drop);
+        Assert.All(onOldHost, step =>
+        {
+            Assert.Equal("old-login", step.Builder.UserID);
+            Assert.Equal("old-secret", step.Builder.Password);
+        });
+        Assert.All(steps.Where(step => !step.Connection.Contains(oldName, StringComparison.OrdinalIgnoreCase)),
+            step => Assert.Equal("new-login", new SqlConnectionStringBuilder(step.Connection).UserID));
+        Assert.Equal(oldName, Assert.Single(rig.DropTargets));
+    }
+
+    [Fact]
+    public async Task AHostChangedWithoutAConfirmation_IsStillRefused_BeforeAndAfterAnEdit()
+    {
+        var rig = await BuildRigAsync(engineEdition: 3);
+        UseSqlLogin(rig);
+        var oldDefinition = rig.Server.CopyForEdit();
+        await rig.PassAsync();
+
+        /* The list names another host, as a changed servers.json would. */
+        rig.Server.ServerName = "attention-unconfirmed-sql";
+        Assert.Throws<ServerHostNotConfirmedException>(() => rig.Servers.CredentialResolver.GetConnectionString(rig.Server));
+        rig.Server.ServerName = oldDefinition.ServerName;
+
+        rig.Edit(server => server.ServerName = "attention-moved-sql", "new-login", "new-secret");
+        var elsewhere = rig.Server.CopyForEdit();
+        elsewhere.ServerName = "attention-unconfirmed-sql";
+        Assert.Throws<ServerHostNotConfirmedException>(() => rig.Servers.CredentialResolver.GetConnectionString(elsewhere));
+        Assert.Throws<ServerHostNotConfirmedException>(() => rig.Servers.CredentialResolver.GetConnectionString(oldDefinition));
+
+        await rig.PassAsync();
+        Assert.Throws<ServerHostNotConfirmedException>(() => rig.Servers.CredentialResolver.GetConnectionString(elsewhere));
+        Assert.Throws<ServerHostNotConfirmedException>(() => rig.Servers.CredentialResolver.GetConnectionString(oldDefinition));
+    }
+
+    [Fact]
+    public async Task AnEditAwayFromAnUnconfirmedHost_SendsItNoDrop()
+    {
+        var rig = await BuildRigAsync(engineEdition: 3);
+        UseSqlLogin(rig);
+        rig.Server.ServerName = "attention-unconfirmed-sql";
+        await rig.Service.ReconcileOwnXeSessionsAsync(rig.Server, CancellationToken.None);
+
+        rig.Edit(server => server.ServerName = "attention-moved-sql", "new-login", "new-secret");
+        await rig.PassAsync();
+
+        Assert.DoesNotContain("attention-unconfirmed-sql", rig.DropTargets);
+        Assert.DoesNotContain(rig.TraceDrops, drop => drop.Server == "attention-unconfirmed-sql");
+    }
+
+    [Fact]
+    public async Task AServerMovedTwiceBetweenPasses_IsLeftOnTheHostThePassLastSaw()
+    {
+        var rig = await BuildRigAsync(engineEdition: 3);
+        var oldName = rig.Server.ServerName;
+        await rig.PassAsync();
+
+        rig.Edit(server => server.ServerName = "attention-moved-sql");
+        rig.Edit(server => server.ServerName = "attention-moved-again-sql");
+        await rig.PassAsync();
+
+        Assert.Equal(oldName, Assert.Single(rig.DropTargets));
+    }
+
+    [Fact]
+    public async Task AMoveFromAzureSqlDatabaseToAServer_DropsPerDatabaseOnTheOldHost_AndNothingServerScoped()
+    {
+        var rig = await BuildRigAsync(engineEdition: 5);
+        var oldName = rig.Server.ServerName;
+        rig.Set(rig.Server, "long_query_completions", enabled: true);
+        rig.Service.AlwaysOnChoices.Set(rig.Server.Id, "alpha", AlwaysOnXeSessionKind.Attention, AlwaysOnXeChoice.Own);
+        var opens = new List<(string Server, string Database)>();
+        rig.Service.AlwaysOnXeDatabaseForTests = (target, database, _) =>
+        {
+            _ = rig.Servers.CredentialResolver.GetConnectionString(target);
+            opens.Add((target.ServerName, database));
+            throw new InvalidOperationException("only the open is recorded");
+        };
+        await rig.Service.ReconcileOwnXeSessionsAsync(rig.Server, CancellationToken.None);
+        rig.TraceDrops.Clear();
+
+        rig.Edit(server => server.ServerName = "attention-moved-sql");
+        rig.Servers.GetConnectionStatus(rig.Server.Id).SqlEngineEdition = 3;
+        await rig.Service.ReconcileOwnXeSessionsAsync(rig.Server, CancellationToken.None);
+
+        var longQuerySession = LongQueryCompletionsCollector.TryXeSessionNameFor(LongQueryCompletionsCollector.LiteProduct, rig.Service.GetInstallId());
+        var onOldHost = rig.TraceDrops.Where(drop => drop.Server == oldName && drop.Session == longQuerySession).Select(drop => drop.Database);
+        Assert.Equal(new[] { "alpha", "beta" }, onOldHost.Order());
+        Assert.Contains((oldName, "alpha"), opens);
+        Assert.Empty(rig.Drops);
     }
 }
