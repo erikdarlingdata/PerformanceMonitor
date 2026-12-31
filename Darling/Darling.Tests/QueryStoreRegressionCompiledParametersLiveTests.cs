@@ -266,7 +266,7 @@ public sealed class QueryStoreRegressionCompiledParametersLiveTests
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await OpenAsync(ct);
         await StorePlanAsync(rig.Connection, 831, PlanWith(), rig.Start, ct);
-        foreach (var table in new[] { "query_store_stats", "collect.query_store_interval_wide" })
+        foreach (var table in new[] { "query_store_stats", "collect.query_store_interval_wide", "collect.query_store_interval_latest" })
         {
             await using var clear = new NpgsqlCommand($"UPDATE {table} SET plan_id = NULL WHERE server_id = $1 AND query_id = 87", rig.Connection);
             clear.Parameters.AddWithValue(ServerId);

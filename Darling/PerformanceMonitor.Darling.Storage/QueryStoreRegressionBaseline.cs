@@ -1014,8 +1014,8 @@ CROSS JOIN LATERAL
         ? $"1 interval is counted from a snapshot collected after {end}, because the snapshot as of that time is no longer kept, so its figures can include runs after {end}."
         : $"{count.ToString(System.Globalization.CultureInfo.InvariantCulture)} intervals are counted from a snapshot collected after {end}, because the snapshot as of that time is no longer kept, so their figures can include runs after {end}.";
 
-    /// <summary>The ordinal of <see cref="AsOfAfterEndColumn"/> in an as-of statement's projection: the column after <c>total_count</c>.</summary>
-    internal const int AsOfAfterEndOrdinal = 36;
+    /// <summary>The ordinal of <see cref="AsOfAfterEndColumn"/> in an as-of statement's projection: the column after <c>recent_plan_id</c>.</summary>
+    internal const int AsOfAfterEndOrdinal = 37;
 
     /// <summary>#11340: the as-of read's note count, as a last column of the statement's projection. It comes from <c>asof_late</c>, the
     /// materialized late set the arms already read, so no second read is needed. The value is the one <c>AsOfAfterEndCountSql</c> gives:
@@ -1038,7 +1038,7 @@ CROSS JOIN LATERAL
 
     private static string WithAsOfAfterEndColumn(string suffix)
     {
-        const string last = "r.total_count";
+        const string last = "r.last_plan[2] AS recent_plan_id";
         if (suffix.Split(last).Length != 2)
         {
             throw new InvalidOperationException("#11340: the projection's last column was not found once in the suffix");
@@ -1112,7 +1112,7 @@ CROSS JOIN LATERAL
         nonregular_rows AS (
             /* #5506: the Aborted and Exception rows, the same dedupe, both sides in one set. is_recent splits them at the
                window start by the interval's last_execution_time, the line the Regular arms use. */
-            SELECT database_name, query_id, execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time,
+            SELECT database_name, query_id, plan_id, execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time,
                    (last_execution_time >= $2) AS is_recent
             FROM latest
             WHERE rn = 1
@@ -1426,7 +1426,7 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
 
             UNION ALL
 
-            SELECT database_name, query_id, execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time,
+            SELECT database_name, query_id, plan_id, execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time,
                    (last_execution_time >= $2) AS is_recent
             FROM asof_late
             WHERE execution_type_desc <> 'Regular'
@@ -1482,7 +1482,7 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                is the partial background index's own (NonRegularPredicate), so on a store that has built it the scan reads only
                those rows; on one that has not, it reads what the Regular arms read, just slower. The daily totals hold no
                such row. is_recent splits at the window start by last_execution_time, as the Regular arms do. */
-            SELECT database_name, query_id, execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time,
+            SELECT database_name, query_id, plan_id, execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time,
                    (last_execution_time >= $2) AS is_recent
             FROM query_store_interval_wide
             WHERE server_id = $1
@@ -1628,7 +1628,10 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                 CAST(SUM(cpu_us) AS double precision) / NULLIF(SUM(execs), 0) / 1000.0 AS avg_cpu_time_ms,
                 CAST(SUM(execs) AS bigint) AS exec_count,
                 CAST(COUNT(plan_id) AS integer) AS plan_count,
-                MAX(last_execution_time) AS last_execution_time
+                MAX(last_execution_time) AS last_execution_time,
+                /* #14284: the newest run's plan, a tie to the higher plan_id: an array compares item by item. An aggregate with ORDER BY
+                   would force a sort in place of the hash aggregate. */
+                MAX(ARRAY[CAST(EXTRACT(EPOCH FROM last_execution_time) * 1000000 AS bigint), plan_id]) FILTER (WHERE plan_id IS NOT NULL AND last_execution_time IS NOT NULL) AS last_plan
             FROM
             (
                 SELECT
@@ -1664,7 +1667,8 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                 CAST(SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) FILTER (WHERE is_recent AND execution_type_desc = 'Exception') AS double precision) AS recent_exception_cpu_us,
                 CAST(SUM(CAST(avg_duration_us AS numeric) * execution_count) FILTER (WHERE is_recent AND execution_type_desc = 'Exception') AS double precision) AS recent_exception_dur_us,
                 MAX(last_execution_time) FILTER (WHERE is_recent) AS recent_last_time,
-                MIN(last_execution_time) FILTER (WHERE NOT is_recent) AS base_first_exec
+                MIN(last_execution_time) FILTER (WHERE NOT is_recent) AS base_first_exec,
+                MAX(ARRAY[CAST(EXTRACT(EPOCH FROM last_execution_time) * 1000000 AS bigint), plan_id]) FILTER (WHERE is_recent AND plan_id IS NOT NULL AND last_execution_time IS NOT NULL) AS last_plan
             FROM nonregular_rows
             GROUP BY database_name, query_id
         )
@@ -1769,7 +1773,8 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                 w.recent_hours,
                 w.base_fail_hours,
                 w.recent_fail_hours,
-                LEAST(b.base_first_exec, f.base_first_exec) AS base_first_exec
+                LEAST(b.base_first_exec, f.base_first_exec) AS base_first_exec,
+                GREATEST(r.last_plan, f.last_plan) AS last_plan
             FROM candidate_keys AS k
             LEFT JOIN recent_performance AS r ON r.database_name = k.database_name AND r.query_id = k.query_id
             LEFT JOIN baseline_performance AS b ON b.database_name = k.database_name AND b.query_id = k.query_id
@@ -1919,7 +1924,9 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
             r.base_exception_execs / NULLIF(r.base_fail_hours, 0) AS baseline_exception_per_hour,
             r.recent_exception_execs / NULLIF(r.recent_fail_hours, 0) AS recent_exception_per_hour,
             /* #6128: the rows that passed the flags, before the cap. */
-            r.total_count
+            r.total_count,
+            /* #14284: the plan of the last run of any outcome in the recent window. */
+            r.last_plan[2] AS recent_plan_id
         FROM ranked AS r
         CROSS JOIN slots AS s
         WHERE (r.is_cost AND r.class_rn <= CAST(@@LIMIT AS integer) - s.failure_slots)
