@@ -911,8 +911,9 @@ internal sealed class Walker : IDisposable
 
             // A very long page or grid: the frame cap stops the overlapping steps, so one last frame shows the bottom and says
             // where the steps stopped.
-            if (position < 99.9 && !Expired)
+            if (position < 99.9)
             {
+                if (Expired) return false;
                 sp.SetScroll(-1, 100);
                 Thread.Sleep(_o.SettleMs);
                 var info = label + " at the bottom: the " + MaxScrollFrames + "-frame cap stopped the overlapping steps at " + Math.Round(position) + "%, so the part between is not framed";

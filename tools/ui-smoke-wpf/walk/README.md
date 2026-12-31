@@ -119,6 +119,8 @@ The cut-off check compares an element with what the user can see of its parent: 
 
 Before UiWalk saves a tab's top frame it waits, for up to 30 seconds, while any visible Text on the page starts with "Loading" (ignoring case). A page that has loaded adds no time. When the wait runs out the frame is saved anyway, its row in the Frames table and the Notes say it was saved while the page still read Loading, and the summary counts those frames. `--max-minutes` still ends the wait.
 
+The report also lists unexpected windows, servers it failed to open, tabs it skipped, and the point where `--max-minutes` stopped it.
+
 ## What it did not reach
 
 The log and the report's Not reached section list each planned tab that the walk did not finish, by size and server, with counts. The GitHub job summary gets the same list when `GITHUB_STEP_SUMMARY` is set, and a GitHub Actions run also gets a warning with the counts. The exit code does not change. When nothing is missing, one line says that every planned screen was reached.
@@ -126,8 +128,6 @@ The log and the report's Not reached section list each planned tab that the walk
 * A server or size whose walk never began shows as `not started`, because its tabs were never read.
 * A tab that was not opened can have nested tabs. They are listed only when the same run walked that server at another size, so the count says `at least`.
 * A tab whose scrolled frames were cut short counts as not reached.
-
-The report also lists unexpected windows, servers it failed to open, tabs it skipped, and the point where `--max-minutes` stopped it.
 
 ## What it touches
 
