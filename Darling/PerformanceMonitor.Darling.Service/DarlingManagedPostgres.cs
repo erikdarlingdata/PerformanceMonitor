@@ -1168,7 +1168,7 @@ public sealed partial class DarlingManagedPostgres
             var initDb = Path.Combine(binDirectory, "initdb.exe");
             var (exitCode, output) = await RunInitdbWithMarkerAsync(
                 _dataDirectory,
-                () => RunToolAsync(
+                () => RunBootstrapToolAsync(
                     initDb,
                     $"-D \"{_dataDirectory}\" -U {UserName} -A scram-sha-256 --pwfile=\"{passwordFile}\" -E UTF8 --locale=C --data-checksums",
                     s_initDbTimeout,
@@ -1783,7 +1783,8 @@ public sealed partial class DarlingManagedPostgres
                 message += interrupted;
             }
 
-            throw new InvalidOperationException(message);
+            throw new ManagedStoreStartException(
+                message, mayPass: interrupted is null && !DarlingToolExitCode.IsLoaderStatus(exitCode));
         }
 
         _logger.LogInformation("Managed Postgres started");

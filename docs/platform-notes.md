@@ -42,7 +42,13 @@ Choose one of these:
 
 ### Google Cloud SQL for SQL Server
 
-Cloud SQL does not let you set `blocked process threshold (s)`, so there are no blocked process reports. The `dmv_blocking_snapshot` collector still collects blocking. For the grants, see [Permissions](permissions.md#google-cloud-sql-for-sql-server).
+Cloud SQL does not let you set `blocked process threshold (s)`, so there are no blocked process reports. The `dmv_blocking_snapshot` collector still collects blocking. SQL Agent status, running jobs, job history and Agent alerts are not collected, because Cloud SQL refuses the msdb user that they need. For the grants, see [Permissions](permissions.md#google-cloud-sql-for-sql-server).
+
+Darling can also read metrics, events and maintenance from Google Cloud. Set `googleResourceName` on the server entry, and see the [configuration reference](darling/configuration.md#googlecloud-object-optional).
+
+### Azure SQL Database and Azure SQL Managed Instance: figures from Azure (Darling)
+
+Darling can read metrics, events and state from Azure. Set `azureResourceId` on the server entry, and give the identity in the `azureMonitor` block of `darling.json` the **Monitoring Reader** role. Both are in the [configuration reference](darling/configuration.md#azuremonitor-object-optional).
 
 ### Azure SQL Database: a server that is added without a database name
 
@@ -72,7 +78,7 @@ Darling reads the logs and Performance Insights data of an RDS or Aurora target 
 
 Darling recognises an Azure Database for PostgreSQL target, and its advice on extensions uses steps that Azure supports.
 
-A flexible server can also report CPU and memory from Azure Monitor. Set `azureResourceId` on its server entry, and give the identity in the `azureMonitor` block of `darling.json` the **Monitoring Reader** role. Both are in the [configuration reference](darling/configuration.md#azuremonitor-object-optional).
+A flexible server can also report CPU and memory from Azure Monitor, its events and its server log files. Set `azureResourceId` on its server entry, and give the identity in the `azureMonitor` block of `darling.json` the **Monitoring Reader** role. Both are in the [configuration reference](darling/configuration.md#azuremonitor-object-optional).
 
 ### Google Cloud SQL and AlloyDB for PostgreSQL (Darling)
 
@@ -80,4 +86,4 @@ A server can also report CPU, memory, storage, events and its server log from Go
 
 ### Azure HorizonDB (Darling)
 
-Darling recognises a HorizonDB cluster by its host, which ends in `.horizondb.azure.com`. The default parameter group records no statements, and the Azure role goes on the resource group. See [Azure HorizonDB](darling/postgresql-targets.md#azure-horizondb).
+Darling recognises a HorizonDB cluster by its host, which ends in `.horizondb.azure.com`. The default parameter group records no statements. Azure offers no log files for a cluster, so there are no deadlock reports, log events or captured plans. The Azure role goes on the resource group. See [Azure HorizonDB](darling/postgresql-targets.md#azure-horizondb).

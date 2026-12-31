@@ -61,7 +61,7 @@ function Fail-Leg([string]$reason) {
 }
 
 function Show-ServiceLogTail {
-    Get-ChildItem (Join-Path $storeFolder 'logs') -ErrorAction SilentlyContinue | Select-Object -Last 1 | ForEach-Object { Write-Host "----- tail of $($_.FullName)"; Get-Content $_.FullName -Tail 40 }
+    Get-ChildItem (Join-Path $storeFolder 'logs') -ErrorAction SilentlyContinue | Select-Object -Last 1 | ForEach-Object { Write-Host "----- tail of $($_.FullName)"; Get-Content $_.FullName -Tail 200 }
 }
 
 # Runs a script in Windows PowerShell 5.1 (the engine an operator's elevated prompt starts, and the one the MSI's custom

@@ -28,6 +28,9 @@ internal static class DarlingToolExitCode
     /// </summary>
     private const uint NtStatusErrorFloor = 0xC0000000;
 
+    /// <summary>Another program holds the image, or a DLL it loads, without sharing it (#14080).</summary>
+    private const uint FileHeldStatus = 0xC0000043;
+
     /// <summary>
     /// The statuses worth naming. Loader statuses (the image or a dependency never loaded) carry <c>Loader = true</c> and
     /// get the full two-causes-two-checks diagnosis. The rest get a shorter paragraph.
@@ -39,6 +42,7 @@ internal static class DarlingToolExitCode
         [0xC000007B] = ("STATUS_INVALID_IMAGE_FORMAT", StatusKind.Loader),
         [0xC0000142] = ("STATUS_DLL_INIT_FAILED", StatusKind.Loader),
         [0xC0000022] = ("STATUS_ACCESS_DENIED", StatusKind.Loader),
+        [FileHeldStatus] = ("STATUS_SHARING_VIOLATION", StatusKind.FileHeld),
         [0xC0000005] = ("STATUS_ACCESS_VIOLATION", StatusKind.Crash),
         [0xC0000374] = ("STATUS_HEAP_CORRUPTION", StatusKind.Crash),
         [0xC0000409] = ("STATUS_STACK_BUFFER_OVERRUN", StatusKind.Crash),
@@ -48,6 +52,7 @@ internal static class DarlingToolExitCode
     private enum StatusKind
     {
         Loader,
+        FileHeld,
         Crash,
         Terminated,
     }
@@ -84,6 +89,9 @@ internal static class DarlingToolExitCode
                && s_knownStatuses.TryGetValue(status, out var known)
                && known.Kind == StatusKind.Loader;
     }
+
+    /// <summary>True when the tool never ran because another program held one of its files, which passes by itself (#14080).</summary>
+    internal static bool IsFileHeld(int exitCode) => unchecked((uint)exitCode) == FileHeldStatus;
 
     /// <summary>
     /// Names WHICH binary could not load, from a <c>--version</c> probe of each (#2185). <c>initdb</c> spawns <c>postgres.exe</c>
@@ -143,6 +151,10 @@ internal static class DarlingToolExitCode
         return kind switch
         {
             StatusKind.Loader => LoaderDiagnosis(toolName, exePath),
+            StatusKind.FileHeld =>
+                $"\nWindows could not load {toolName} because another program holds it, or a DLL it loads, open without sharing it. " +
+                "An installer that is still finishing, a virus scanner or a backup can do this for a moment. " +
+                $"If it lasts, find the program that holds a file in {SafeDirectoryName(exePath)}.",
             StatusKind.Crash =>
                 $"\n{toolName} started and then crashed — Windows ended it, so anything it had to say may be truncated or missing entirely. " +
                 "A crash is not a configuration problem and restarting is unlikely to clear it: capture the matching entry from Event Viewer > Windows Logs > Application " +
