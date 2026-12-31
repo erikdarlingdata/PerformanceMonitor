@@ -67,7 +67,10 @@ public partial class LocalDataService
         /* In time order, so each statement's time range is short and the scan skips the row groups outside it. */
         foreach (var chunk in rows.Distinct().OrderBy(r => r.CollectionTime).Chunk(QueryStoreTextKeyChunk))
         {
+            var asked = chunk.ToHashSet();
             using var command = connection.CreateCommand();
+            /* Streamed, so DuckDB does not hold every text of the statement beside the copy this read keeps. */
+            command.UseStreamingMode = true;
             /* #7256: the rows were found in the window's relation, so their text is read from it too. */
             command.CommandText = SwapArchiveView(TextByRowSql(chunk.Select(r => r.CollectionId)), "query_store_stats", relation);
             QueryStoreTextStatements.Value?.Add(command.CommandText);
@@ -77,8 +80,11 @@ public partial class LocalDataService
             using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-text-by-row", cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                /* A row held twice (a hot row with no text and the same row archived with its text) keeps the text. */
+                /* The statement filters on ids and one time range, so a row with an asked id and another time is dropped here. */
                 var key = (reader.GetInt64(0), reader.GetDateTime(1));
+                if (!asked.Contains(key))
+                    continue;
+                /* A row held twice (a hot row with no text and the same row archived with its text) keeps the text. */
                 if (!reader.IsDBNull(2) || !result.ContainsKey(key))
                     result[key] = reader.IsDBNull(2) ? null : reader.GetString(2);
             }
