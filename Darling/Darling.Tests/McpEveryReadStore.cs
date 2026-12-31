@@ -330,6 +330,20 @@ CROSS JOIN generate_series($4::timestamp, now() AT TIME ZONE 'UTC', interval '1 
         return name;
     }
 
+    /// <summary>
+    /// Drops every table a collector stores rows in, with the views over them. A read that still answers the same afterwards never needed
+    /// collected data. Nothing else in this store can be asked once it ran.
+    /// </summary>
+    public async Task DropCollectedTablesAsync(CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(_scratch!.ConnectionString);
+        await connection.OpenAsync(ct);
+        foreach (var table in CollectorCatalog.All.Select(c => c.TargetTable).Distinct(StringComparer.Ordinal))
+        {
+            await ExecAsync(connection, ct, $"DROP TABLE IF EXISTS collect.{table} CASCADE");
+        }
+    }
+
     /// <summary>The event types the nine health parser reads ask for, one or more per read.</summary>
     private static readonly string[] s_healthParserEventTypes =
     [

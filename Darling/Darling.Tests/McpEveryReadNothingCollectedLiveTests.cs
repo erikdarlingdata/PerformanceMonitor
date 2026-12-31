@@ -20,6 +20,9 @@ namespace Darling.Tests;
 /// A server whose collectors only ever failed has nothing stored, so no read may answer <c>empty</c> for it: that word says somebody
 /// looked and there was nothing. This asks every read the MCP server lists that takes a <c>server_name</c>, for one such server of each
 /// engine, over the read's own default window and over the seed's window, with and without a database, and once per view.
+///
+/// <para>No read is left out by name. An <c>empty</c> that stays the same when every collected table is gone is about the store's own
+/// records (its mutes, tags, investigations), and is not held to the rule.</para>
 /// </summary>
 [Collection("gap-cache-serial")]
 [Trait("Covers", "AllMcpTools")]
@@ -45,13 +48,12 @@ public sealed class McpEveryReadNothingCollectedLiveTests : IClassFixture<McpEve
         }
 
         var asked = _store.Tools.Where(t => t.Takes("server_name")).ToList();
-        var broken = new List<string>();
+        var empties = new List<(McpEveryReadTool Tool, Dictionary<string, object?> Arguments, McpEveryReadAnswer Answer)>();
         var notAnswered = new List<string>();
         foreach (var tool in asked)
         {
             var answered = false;
             var refusal = "";
-            var empties = new SortedSet<string>(StringComparer.Ordinal);
             foreach (var arguments in servers.SelectMany(server => Calls(tool, server)))
             {
                 var answer = await _store.CallAsync(tool.Name, arguments);
@@ -64,21 +66,37 @@ public sealed class McpEveryReadNothingCollectedLiveTests : IClassFixture<McpEve
                 answered = true;
                 if (answer.Status == "empty")
                 {
-                    empties.Add($"{tool.Name}: {answer.NotDataReason} [{McpEveryReadStore.Describe(arguments)}]");
+                    empties.Add((tool, arguments, answer));
                 }
             }
 
-            broken.AddRange(empties);
             if (!answered) notAnswered.Add($"{tool.Name}: {refusal}");
+        }
+
+        await _store.DropCollectedTablesAsync(ct);
+        var broken = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        var ownRecords = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var (tool, arguments, answer) in empties)
+        {
+            if ((await _store.CallAsync(tool.Name, arguments)).Status == "empty")
+            {
+                ownRecords.Add(tool.Name);
+            }
+            else
+            {
+                var call = arguments.TryGetValue("view", out var view) ? $"{tool.Name} {view}" : tool.Name;
+                broken.TryAdd(call, $"{call}: {answer.NotDataReason} [{McpEveryReadStore.Describe(arguments)}]");
+            }
         }
 
         TestContext.Current.TestOutputHelper?.WriteLine(
             $"{_store.Tools.Count} tools listed, {asked.Count} take a server_name and were asked, {notAnswered.Count} only refused the call."
+            + Environment.NewLine + $"{ownRecords.Count} answered empty about the store's own records: {string.Join(", ", ownRecords)}"
             + Environment.NewLine + string.Join(Environment.NewLine, notAnswered));
 
         Assert.True(broken.Count == 0,
-            $"{broken.Count} answer(s) say empty for a server whose collectors only failed. The word for that is unavailable:"
-            + Environment.NewLine + string.Join(Environment.NewLine, broken));
+            $"{broken.Count} read(s) say empty for a server whose collectors only failed. The word for that is unavailable: {string.Join(", ", broken.Keys)}"
+            + Environment.NewLine + string.Join(Environment.NewLine, broken.Values));
         Assert.True(asked.Count - notAnswered.Count >= asked.Count * AnsweredShare,
             $"{notAnswered.Count} of the {asked.Count} asked reads only refused the call, so the rule did not reach them:"
             + Environment.NewLine + string.Join(Environment.NewLine, notAnswered));
