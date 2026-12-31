@@ -16,7 +16,12 @@ $since = (Get-Process -Id $PID).StartTime
 $secret = 'PASSWORD|PASSWD|PWD|TOKEN|SECRET'
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 
-function Hide-Secret([string]$line) { if ($line -match $secret) { '(left out: it can hold a secret)' } else { $line } }
+function Hide-Secret([string]$line) {
+    if ($line -match $secret) { return '(left out: it can hold a secret)' }
+    # The package's custom action passes its whole script as one -EncodedCommand argument.
+    if ($line.Length -gt 500) { return $line.Substring(0, 500) + '...' }
+    $line
+}
 
 function Get-Report([double]$minutes) {
     "##### the leg is still running after $minutes minutes ($([DateTime]::UtcNow.ToString('u')))"
