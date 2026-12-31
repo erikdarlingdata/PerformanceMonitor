@@ -161,8 +161,8 @@ VALUES ($1, $2, $3, $4, $2, 'rpc_completed', 'testdb', 'EXEC p', 5000000)",
         Task<string> BlockedAsync() => McpBlockingTools.GetBlockedProcessReports(Service(), _serverManager, ServerName, 24, 15, as_of: AsOf);
         var plain = Root(await BlockedAsync());
 
-        /* Reading a note through the view is a bad cast, so only a read that looks at the notes fails. */
-        await ExecuteAsync("CREATE OR REPLACE VIEW v_collection_log AS SELECT * REPLACE (CAST(CAST(collector_name AS INTEGER) AS VARCHAR) AS error_message) FROM collection_log");
+        /* A note read through the view is a bad cast in a statement that names the loss label, so only the lost-events read fails. */
+        await ExecuteAsync($"CREATE OR REPLACE VIEW v_collection_log AS SELECT * REPLACE (CASE WHEN current_query() LIKE '%{RingBufferLossNote.EvictedLabel}%' THEN CAST(CAST(collector_name AS INTEGER) AS VARCHAR) ELSE error_message END AS error_message) FROM collection_log");
 
         var rows = Root(await DeadlocksAsync());
         Assert.Equal(1, rows.GetProperty("deadlocks_returned").GetInt32());

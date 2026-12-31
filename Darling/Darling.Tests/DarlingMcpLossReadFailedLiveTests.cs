@@ -31,15 +31,15 @@ public sealed class DarlingMcpLossReadFailedLiveTests
 {
     private const string ServerName = "darling-mcp-loss-read-failed";
 
-    /// <summary>Makes every read of a run's note through <c>v_collection_log</c> a division by zero. The other columns still read.</summary>
+    /// <summary>Makes a note read through <c>v_collection_log</c> a division by zero in a statement that names the loss label, so only the lost-events read fails.</summary>
     internal static async Task BreakNotesAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        await using var command = new NpgsqlCommand("""
+        await using var command = new NpgsqlCommand($"""
             DO $$
             BEGIN
                 EXECUTE (
                     SELECT 'CREATE OR REPLACE VIEW collect.v_collection_log AS SELECT '
-                        || string_agg(CASE WHEN column_name = 'error_message' THEN '(1 / (length(status) * 0))::text AS error_message' ELSE quote_ident(column_name) END, ', ' ORDER BY ordinal_position)
+                        || string_agg(CASE WHEN column_name = 'error_message' THEN 'CASE WHEN current_query() LIKE ''%{RingBufferLossNote.EvictedLabel}%'' THEN (1 / (length(status) * 0))::text ELSE error_message END AS error_message' ELSE quote_ident(column_name) END, ', ' ORDER BY ordinal_position)
                         || ' FROM collect.collection_log'
                     FROM information_schema.columns
                     WHERE table_schema = 'collect'
@@ -82,7 +82,8 @@ VALUES ($1,$2,$3,$4,$2,'process1','select 1','<deadlock/>','testdb')",
         await BreakNotesAsync(connection, ct);
 
         var rows = Parse(await DarlingMcpBlockingTools.GetDeadlocks(postgres, ServerName, 24, 15, as_of: asOf));
-        Assert.Equal(1, rows.GetProperty("deadlocks_returned").GetInt32());
+        Assert.True(rows.TryGetProperty("deadlocks_returned", out var returned), rows.GetRawText());
+        Assert.Equal(1, returned.GetInt32());
         Assert.True(rows.GetProperty("ring_buffer_loss").GetProperty("read_failed").GetBoolean());
 
         var empty = await BlockingAsync();
