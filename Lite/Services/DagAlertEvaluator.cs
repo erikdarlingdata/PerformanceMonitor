@@ -144,6 +144,11 @@ public sealed class DagAlertEvaluator
                         DagAlertPolicy.HealthyAgainDetail(link.DagName, link.MemberAgName)));
                 }
             }
+
+            if (DagAlertPolicy.IsOwnGlobalPrimary(link))
+            {
+                alerts.AddRange(EndLag(key, serverId, serverName, link.DagName, link.MemberAgName));
+            }
         }
 
         return Stamp(alerts, serverId, serverName);
@@ -198,19 +203,24 @@ public sealed class DagAlertEvaluator
             }
             else if (judgement == AgSyncJudgement.CaughtUp)
             {
-                _lastLag.Remove(key);
-                _retries.Clear(RetryKey(DagAlertPolicy.LagMetric, key));
-                if (_activeLag.Remove(key))
-                {
-                    alerts.AddRange(Recoveries(
-                        DagAlertPolicy.LagMetric, key, serverId, serverName, first.DagName, first.MemberAgName,
-                        DagAlertPolicy.LagRecoveredMetric, "caught up", "caught up",
-                        DagAlertPolicy.LagRecoveredDetail(first.DagName, first.MemberAgName) + "."));
-                }
+                alerts.AddRange(EndLag(key, serverId, serverName, first.DagName, first.MemberAgName));
             }
         }
 
         return Stamp(alerts, serverId, serverName);
+    }
+
+    /// <summary>Ends a link's lag alert, with its recoveries when one is open.</summary>
+    private IEnumerable<AgAlert> EndLag(string key, int serverId, string serverName, string dagName, string memberAgName)
+    {
+        _lastLag.Remove(key);
+        _retries.Clear(RetryKey(DagAlertPolicy.LagMetric, key));
+        return _activeLag.Remove(key)
+            ? Recoveries(
+                DagAlertPolicy.LagMetric, key, serverId, serverName, dagName, memberAgName,
+                DagAlertPolicy.LagRecoveredMetric, "caught up", "caught up",
+                DagAlertPolicy.LagRecoveredDetail(dagName, memberAgName) + ".")
+            : [];
     }
 
     /// <summary>Records a send's answer, the way <see cref="AgAlertEvaluator.NoteSent"/> does (#2426, #4795). The re-fire window of a
