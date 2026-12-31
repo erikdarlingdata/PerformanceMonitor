@@ -225,7 +225,7 @@ for name, given, good in (("a Windows list", "11  SHA256SUMS.txt\r\n22  a.nupkg\
         code, out = run([bash, "step.sh"], folder, WINDOWS_FILES=given, GITHUB_RUN_ID="1")
         path = os.path.join(folder, "release-files.txt")
         lines = open(path, encoding="utf-8", newline="").read().split("\n") if os.path.exists(path) else []
-    names = [line[line.index("  ") + 2:] for line in lines if line]
+    names = [re.split(r" [ *]", line, maxsplit=1)[1] for line in lines if line]
     check(f"the list of files to attest with {name}", (code == 0 and names == ["SHA256SUMS.txt", "a.nupkg", "a.tar.gz"]) if good else code != 0,
           f"exit {code}, names {names}: {out[-400:]}")
 
