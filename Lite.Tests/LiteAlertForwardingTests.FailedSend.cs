@@ -190,6 +190,7 @@ public partial class LiteAlertForwardingTests
     public async Task Deliverer_DeliverAndReportAsync_ReturnsTheDeliveryTheSendAnswered_OnTheDirectAndSummaryRoads()
     {
         var failed = FailedByEmail();
+        var shown = failed with { ReachedSomebody = true };
         var (deliverer, _, sends) = BuildReportingDeliverer(() => failed);
 
         /* The direct road: every metric but the three that carry incidents. */
