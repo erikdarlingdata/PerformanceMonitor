@@ -58,6 +58,31 @@ public static class QueryStoreTextStore
     PRIMARY KEY (server_id, database_name, query_id)
 );";
 
+    /// <summary>The store schema version that has <c>first_compiled</c>.</summary>
+    public const int FirstCompiledVersion = 423;
+
+    /// <summary>
+    /// V423 (#14177): when Query Store first compiled the statement of this text, naive UTC. NULL is not known. A living
+    /// <c>query_id</c> keeps this time while its hash changes, and an id given to another statement has a later one.
+    /// </summary>
+    public const string AddFirstCompiledSql =
+        "ALTER TABLE collect.query_store_text ADD COLUMN IF NOT EXISTS first_compiled timestamp;";
+
+    /// <summary>What a reader shows for figures of an earlier statement of the same <c>query_id</c>.</summary>
+    public const string TextNotKept = "(Text not kept: Query Store gave this query id to another statement)";
+
+    /// <summary>
+    /// SQL for the text of figures that last ran at <paramref name="lastExecutionSql"/> (naive UTC): <see cref="TextNotKept"/> when the
+    /// stored statement was first compiled after them, else the stored text. A NULL on either side gives the stored text.
+    /// </summary>
+    public static string TextFor(string textAlias, string lastExecutionSql) => $"{textAlias}.query_sql_text";
+
+    /// <summary>
+    /// SQL that is true when figures that last ran at <paramref name="lastExecutionSql"/> (naive UTC) can belong to the stored
+    /// statement, and never NULL: a NULL on either side is true, as in <see cref="TextFor"/>.
+    /// </summary>
+    public static string OfThisStatement(string textAlias, string lastExecutionSql) => "TRUE";
+
     /// <summary>
     /// Records what a text fetch landed.
     /// <para>The conflict arm overwrites the TEXT: a Query Store reset reuses <c>query_id</c> for a different statement

@@ -19,7 +19,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <param name="QueryHash">SQL Server's <c>query_hash</c>, the renumbering detector (#2312): query_id is
 /// only unique until a Query Store reset, so the stored hash is what lets the probe see that an id now
 /// names a DIFFERENT statement and refetch its text.</param>
-public readonly record struct FetchedQueryText(long QueryId, string? QueryText, string? QueryHash);
+/// <param name="FirstCompiledUtc">When Query Store first compiled the statement (UTC). Null is not known.</param>
+public readonly record struct FetchedQueryText(long QueryId, string? QueryText, string? QueryHash, DateTime? FirstCompiledUtc = null);
 
 /// <summary>
 /// Lands what the query-text fetch returned into <see cref="QueryStoreTextStore"/> (#2150). There is no content dimension to write
