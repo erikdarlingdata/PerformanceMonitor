@@ -1751,6 +1751,8 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                 COALESCE(r.plan_count, 0) AS recent_plans,
                 r.query_text_sample,
                 COALESCE(r.last_execution_time, f.recent_last_time) AS last_execution_time,
+                /* The last run of any outcome (#14177): last_execution_time prefers a Regular run over a later failed one. */
+                GREATEST(r.last_execution_time, f.recent_last_time) AS recent_last_run,
                 COALESCE(f.base_aborted_execs, 0) AS base_aborted_execs,
                 COALESCE(f.recent_aborted_execs, 0) AS recent_aborted_execs,
                 f.base_aborted_cpu_us,
@@ -1833,7 +1835,7 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                                             AND   t.database_name = f.database_name
                                             AND   t.query_id = f.query_id
                                             AND   t.first_compiled > f.base_first_exec
-                                            AND   {{QueryStoreTextStore.OfThisStatement("t", "f.last_execution_time")}})
+                                            AND   {{QueryStoreTextStore.OfThisStatement("t", "f.recent_last_run")}})
                        ELSE false END
         ),
         ranked AS (
@@ -1885,7 +1887,7 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                or NULL, as the join did.
                The MAX(query_text) sample stays as the fallback: it is where text lived before the
                cutover, and it is what keeps the regression rows readable for existing history. */
-            COALESCE((SELECT {{QueryStoreTextStore.TextFor("x", "r.last_execution_time")}}
+            COALESCE((SELECT {{QueryStoreTextStore.TextFor("x", "r.recent_last_run")}}
                       FROM query_store_text AS x
                       WHERE x.server_id = $1
                       AND   x.database_name = r.database_name
