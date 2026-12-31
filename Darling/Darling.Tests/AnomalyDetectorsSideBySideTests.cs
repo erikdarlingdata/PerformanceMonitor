@@ -600,4 +600,49 @@ VALUES (987800001, $1 - interval '1 day', $2, $3, 'db1', 1, 'dbo', 401, 'Staging
         Assert.Equal(serial.Facts, sideBySide.Facts);
         Assert.Equal(serial.Log, sideBySide.Log);
     }
+
+    /// <summary>#14245: a pass that gets one store connection still finds a write latency jump, so no detector asks for a second while it holds one.</summary>
+    [Fact]
+    public async Task AWriteLatencyJump_IsFoundWithOneStoreConnection()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live one-connection anomaly pass.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var end = DateTime.SpecifyKind(new DateTime(DateTime.UtcNow.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond), DateTimeKind.Unspecified);
+
+        /* 29 days of log writes 15 minutes apart: 1 to 3 ms each, then 200 ms across the last four hours. */
+        await using (var io = new NpgsqlCommand(@"
+INSERT INTO collect.file_io_stats
+(collection_id, collection_time, server_id, server_name, database_name, file_name, file_type, delta_reads, delta_writes, delta_stall_read_ms, delta_stall_write_ms)
+SELECT 987700000 + g, $1 - make_interval(mins => 1 + g * 15), $2, $3, 'db1', 'db1_log', 'LOG', 0, 1000, 0,
+       1000 * CASE WHEN g < 16 THEN 200 ELSE 1 + (g % 3) END
+FROM generate_series(0, 2783) AS g", connection))
+        {
+            io.Parameters.AddWithValue(end);
+            io.Parameters.AddWithValue(ServerId);
+            io.Parameters.AddWithValue(ServerName);
+            await io.ExecuteNonQueryAsync(ct);
+        }
+
+        await TimescaleSupport.EnsureBaselineFallbackViewsAsync(connection, null, ct);
+        await using var postgres = AgentIdentityLiveTests.PoolOfOne(scratch.ConnectionString);
+        var logger = new CapturingTestLogger();
+        var facts = await new PgAnomalyDetector(postgres, new PgBaselineProvider(postgres), logger).DetectAnomaliesAsync(new AnalysisContext
+        {
+            ServerId = ServerId,
+            ServerName = ServerName,
+            TimeRangeStart = DateTime.SpecifyKind(end.AddHours(-4), DateTimeKind.Utc),
+            TimeRangeEnd = DateTime.SpecifyKind(end, DateTimeKind.Utc),
+            ServerUtcOffset = TimeSpan.Zero,
+            DetectorParallelism = 1,
+            CancellationToken = ct
+        });
+
+        Assert.True(facts.Any(f => f.Key == "ANOMALY_WRITE_LATENCY"), logger.Joined);
+    }
 }
