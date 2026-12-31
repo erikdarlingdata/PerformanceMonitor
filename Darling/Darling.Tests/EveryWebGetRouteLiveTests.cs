@@ -23,6 +23,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Hosting;
@@ -356,6 +357,8 @@ public sealed class EveryWebGetRouteLiveTests
                 v.usr, v.app, v.n, 0, 0, v.n, 1, 10, false
             FROM (VALUES (900001, true, NULL, NULL, NULL, NULL, 3), (900002, false, 'active', 'sales', 'app', 'web', 3)) AS v (id, total, state, db, usr, app, n)
             """, ct);
+        await SeedCollectorRunsAsync(owner, SqlServerId, SqlServerName, CollectorTargetEngine.SqlServer, ct);
+        await SeedCollectorRunsAsync(owner, PostgresServerId, PostgresServerName, CollectorTargetEngine.PostgreSql, ct);
         var tagId = await ScalarAsync(owner, "INSERT INTO config.query_tags (name) VALUES ('every-route') RETURNING id", ct);
 
         return new Seed(
@@ -368,6 +371,22 @@ public sealed class EveryWebGetRouteLiveTests
             await CommandAsync(owner, "snapshot_now", ct),
             await CommandAsync(owner, "fetch_active_queries", ct),
             await CommandAsync(owner, "analyze_now", ct));
+    }
+
+    /// <summary>One good run of every collector of the engine: a read that first looks for a run stops there when it finds none.</summary>
+    private static async Task SeedCollectorRunsAsync(NpgsqlDataSource owner, int serverId, string serverName, CollectorTargetEngine engine, CancellationToken ct)
+    {
+        var collectors = CollectorCatalog.All.Where(c => c.TargetEngine == engine).Select(c => c.Name).Distinct(StringComparer.Ordinal).ToArray();
+        Assert.NotEmpty(collectors);
+        await using var command = owner.CreateCommand("""
+            INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+            SELECT $1::bigint * 1000 + run.n, $1, $2, run.collector, now() AT TIME ZONE 'UTC' - interval '5 minutes', 10, 'SUCCESS', 0
+            FROM unnest($3::text[]) WITH ORDINALITY AS run (collector, n)
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value = serverId });
+        command.Parameters.Add(new NpgsqlParameter { Value = serverName });
+        command.Parameters.Add(new NpgsqlParameter { Value = collectors });
+        Assert.Equal(collectors.Length, await command.ExecuteNonQueryAsync(ct));
     }
 
     private static Task<string> CommandAsync(NpgsqlDataSource owner, string type, CancellationToken ct) =>
