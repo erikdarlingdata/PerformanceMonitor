@@ -365,6 +365,7 @@ LIMIT 1", firstExecution, ct);
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(timescale: true, ct);
         var added = S.AddHours(12);
+        await PurgeTableAsync(rig.Connection, S, ct);
         await SeedOlderServerAsync(rig.Connection, "query_store_interval_wide", S.AddDays(-3), ct);
         await ForceFilledSinceAsync(rig.Connection, added, ct);
         await ExecAsync(rig.Connection, "DELETE FROM collect.collection_log WHERE server_id = @server_id AND collection_time < @cutoff", added, ct);
