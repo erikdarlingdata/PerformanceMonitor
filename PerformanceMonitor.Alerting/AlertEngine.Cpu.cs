@@ -154,8 +154,15 @@ public sealed partial class AlertEngine
                    rows (SeedRestoredCpuIncidentAsync). Whole minutes in the watermark's int, rounded down, which is safe because the
                    previous incident's last fire row is at least the 15 minute clear hold older than this edge. */
                 var openedAt = now;
-                /* A tier the start-up seed read belongs to an earlier incident: one that ended under suppression wrote no clear row. */
-                _cpuEscalation.Close(key);
+                /* An incident that ended under suppression wrote no clear row, so the start-up seed can hold its tier. Its last page is
+                   at least the clear hold old. A newer page is this incident's own, when its open state was not saved. */
+                if (!_cpuEscalation.IsTouched(key) && _cpuEscalation.Highest(key) is not null
+                    && await ReadStandingAsync(key, CpuPersistenceMetric, EscalationSeed.CpuResolvedTitle, ct, countMuted: false) is { } standing
+                    && standing.Fires.All(f => f.FireAtUtc <= now - SqlCpuClearHold))
+                {
+                    _cpuEscalation.Close(key);
+                }
+
                 _cpuIncidentOpenedUtc[key] = openedAt;
                 try
                 {
@@ -306,7 +313,8 @@ public sealed partial class AlertEngine
     /// <item>An open delivered fire: paged. Its highest tier, however old, is restored (a tierless legacy row counts as Warning), so
     /// only a rise above it pages. The one-cooldown seed (<see cref="EnsureEscalationSeededAsync"/>) misses a Warning older than the
     /// cooldown.</item>
-    /// <item>No open delivered fire: nothing paged. The restart's cooldown stamp is dropped and the fire is an opening page.</item>
+    /// <item>No open delivered fire: nothing paged. The restart's cooldown stamp and any seeded tier are dropped and the fire is an
+    /// opening page.</item>
     /// <item>No reader, or the read failed (logged and counted): unknown. The stamp stays, so the opening page comes one cooldown
     /// after the restart rather than never.</item>
     /// </list>
@@ -348,14 +356,12 @@ public sealed partial class AlertEngine
             }
         }
 
+        /* This read is bounded to the incident. The start-up seed is not, so its tier never outranks this one. */
+        _cpuEscalation.Restore(key, highest);
         if (highest is null)
         {
             _lastCpuAlert.TryRemove(key, out _);
-            return;
         }
-
-        var current = _cpuEscalation.Highest(key);
-        _cpuEscalation.Restore(key, current is { } seeded && seeded > highest ? seeded : highest);
     }
 
     private async Task FireCpuAsync(
