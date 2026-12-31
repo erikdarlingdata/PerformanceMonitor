@@ -899,6 +899,15 @@ VALUES (987654399, $3::timestamp - interval '5 minutes', $1, $2, 'db', '0x01', '
             var ceilings = (await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings");
             Assert.Empty(Sources(Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x01")));
             Assert.Equal(DarlingMcpHeadroomCeilings.PlanTooLargeNote(1), ceilings.GetProperty("links_note").GetString());
+
+            /* The byte cut leaves 0x01 off the list, so the note no longer counts it. */
+            var answer = await DarlingMcpHeadroomTools.ComputeProjectionAsync(postgres, BoxServer, 21, 28, 1.0, null, HeadroomCeilingsReadLiveTests.AsOfText, NameClash.StoredNameWins, ct);
+            var computed = Assert.IsType<DarlingMcpHeadroomTools.HeadroomComputation>(answer.Computation);
+            var section = await DarlingMcpHeadroomCeilings.ReadSectionAsync(postgres, BoxId, BoxServer, computed.WindowEnd, 21, 28, computed.Projection, 30, null, ct);
+            var cut = JsonSerializer.SerializeToElement(
+                DarlingMcpHeadroomCeilings.Fitted(Assert.IsType<DarlingMcpHeadroomCeilings.CeilingsFit>(section.Result), 0), McpHelpers.JsonOptions);
+            Assert.NotEqual("0x01", Assert.Single(Consumers(cut)).GetProperty("key").GetString());
+            Assert.Equal(JsonValueKind.Null, cut.GetProperty("links_note").ValueKind);
         });
     }
 

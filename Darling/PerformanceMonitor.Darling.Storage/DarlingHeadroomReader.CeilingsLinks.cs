@@ -41,16 +41,24 @@ public enum OlderPlanEnd
     Failed = 2,
 }
 
-/// <summary>The missing_index links of the listed query hashes (#11159), keyed by hash, and how many listed hashes have no stored plan in
-/// the window, so an absent link is not read as a plan that asks for nothing. <paramref name="NotSearched"/> counts the listed hashes with at
+/// <summary>The missing_index links of the listed query hashes (#11159), keyed by hash, and the listed hashes with no stored plan in
+/// the window, so an absent link is not read as a plan that asks for nothing. <paramref name="NotSearchedHashes"/> are the listed hashes with at
 /// least one pair the read did not finish (#11191, #11385): the older-plan statement failed or ran past the bound, or the parse stopped
-/// at the bound. Such a hash can still show a link from a sibling database. They are not in <paramref name="WithoutPlan"/>.
+/// at the bound. Such a hash can still show a link from a sibling database. They are not in <paramref name="WithoutPlanHashes"/>.
 /// <paramref name="NotSearchedEnd"/> says why, and <paramref name="OlderPlanFailure"/> is the failed older-plan statement's exception,
-/// for the caller to log. <paramref name="PlanTooLarge"/> counts the listed hashes with a pair whose newest plan is over the capture cap and whose
-/// newest hour holds no stored plan (#14205), as its older plans are not looked for. Such a hash can still show a sibling database's link. It is not in <paramref name="WithoutPlan"/>.</summary>
+/// for the caller to log. <paramref name="PlanTooLargeHashes"/> are the listed hashes with a pair whose newest plan is over the capture cap and
+/// whose newest hour holds no stored plan (#14205), as its older plans are not looked for. Such a hash can still show a sibling database's link,
+/// and it can be in <paramref name="NotSearchedHashes"/> for another database. It is not in <paramref name="WithoutPlanHashes"/>.</summary>
 public sealed record CeilingsMissingIndexRead(
-    IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>> Links, int WithoutPlan, int NotSearched = 0,
-    OlderPlanEnd NotSearchedEnd = OlderPlanEnd.None, Exception? OlderPlanFailure = null, int PlanTooLarge = 0);
+    IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>> Links, IReadOnlySet<string> WithoutPlanHashes, IReadOnlySet<string> NotSearchedHashes,
+    OlderPlanEnd NotSearchedEnd, Exception? OlderPlanFailure, IReadOnlySet<string> PlanTooLargeHashes)
+{
+    public int WithoutPlan => WithoutPlanHashes.Count;
+
+    public int NotSearched => NotSearchedHashes.Count;
+
+    public int PlanTooLarge => PlanTooLargeHashes.Count;
+}
 
 public static partial class DarlingHeadroomReader
 {
@@ -466,7 +474,8 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
         var withPlan = new HashSet<string>(StringComparer.Ordinal);
         if (hashes.Length == 0)
         {
-            return new(new Dictionary<string, IReadOnlyList<CeilingConsumerLink>>(StringComparer.Ordinal), 0);
+            var none = new HashSet<string>(StringComparer.Ordinal);
+            return new(new Dictionary<string, IReadOnlyList<CeilingConsumerLink>>(StringComparer.Ordinal), none, none, OlderPlanEnd.None, null, none);
         }
 
         var request = requestToken ?? cancellationToken;
@@ -533,12 +542,10 @@ ORDER BY w2.query_hash, 3 DESC, w2.database_name";
         }
 
         var tooLarge = new HashSet<string>(read.TooLarge, StringComparer.Ordinal);
-        var planless = hashes.Where(h => !withPlan.Contains(h) && !notSearched.Contains(h)).ToList();
+        var withoutPlan = hashes.Where(h => !withPlan.Contains(h) && !notSearched.Contains(h) && !tooLarge.Contains(h)).ToHashSet(StringComparer.Ordinal);
         return new(
             links.ToDictionary(p => p.Key, p => (IReadOnlyList<CeilingConsumerLink>)p.Value, StringComparer.Ordinal),
-            planless.Count(h => !tooLarge.Contains(h)),
-            notSearched.Count, notSearched.Count == 0 ? OlderPlanEnd.None : why, read.Failure,
-            hashes.Count(h => tooLarge.Contains(h) && !notSearched.Contains(h)));
+            withoutPlan, notSearched, notSearched.Count == 0 ? OlderPlanEnd.None : why, read.Failure, tooLarge);
     }
 
     /// <summary>Test seam (#11385): runs before each plan of the parse, with the plan's position and the source of the parse's bound, so a

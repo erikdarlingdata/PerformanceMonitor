@@ -676,6 +676,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
                 await RowAsync(c, ct, At(29, 20, 15), "App", "0x61", 60, "none");
                 Assert.Equal(Before, await AnswerAsync(Measured(RollupFloor, RollupCeiling, OldestRaw)));
                 Assert.Equal(Before, await AnswerAsync(Unmeasured));
+
+                /* A third database of 0x61 needs the search and the search fails: both reasons count the hash. */
+                await RowAsync(c, ct, At(29, 20, 30), "Ops", "0x61", 60);
+                DarlingHeadroomReader.TestOnlyBeforeOlderPlansRead.Value = _ => throw new InvalidOperationException("the older-plan statement fails");
+                Assert.Equal(" | without 0 | too large 1 | not searched 2", await AnswerAsync(Measured(RollupFloor, RollupCeiling, OldestRaw)));
             }
             finally
             {

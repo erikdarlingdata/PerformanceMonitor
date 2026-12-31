@@ -65,7 +65,8 @@ internal static class DarlingMcpHeadroomCeilings
 
     /// <summary>The engine's answer and the findings read for its listed query consumers (#10533), keyed by query hash.
     /// Null <paramref name="Links"/> means no links were read, and <paramref name="LinksNote"/> says why. On a good read the
-    /// note also names the spill source's shorter reach, unstored plans and a failed or timed-out missing_index read.
+    /// note also names the spill source's shorter reach and a failed or timed-out missing_index read.
+    /// <paramref name="MissingIndex"/> lets each fit count its unstored, too large and unsearched plans from what it still lists (#14205).
     /// <paramref name="AsOfUtc"/> is the section's window end (<see cref="LinkWindow"/>).
     /// <paramref name="RankedLowerKeys"/> are the hashes <see cref="RankByClassAsync"/> lists last (#10536), already
     /// reordered in <paramref name="Result"/>. Null is not judged, and <paramref name="ClassRankNote"/> says why.
@@ -76,7 +77,7 @@ internal static class DarlingMcpHeadroomCeilings
         CeilingsResult Result, IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>>? Links, string? LinksNote = null,
         DateTime? AsOfUtc = null, string? ServerName = null, IReadOnlySet<string>? RankedLowerKeys = null, string? ClassRankNote = null,
         IReadOnlyDictionary<string, PerfCastAppliedClassRecord>? FarBelowClasses = null, string? LeadRankedLowerKey = null,
-        bool Replay = false);
+        bool Replay = false, CeilingsMissingIndexRead? MissingIndex = null);
 
     /// <summary>The most links one consumer lists, newest sighting first. links_left_off counts the rest.</summary>
     internal const int LinksPerConsumer = 3;
@@ -228,6 +229,19 @@ internal static class DarlingMcpHeadroomCeilings
             : string.Create(Inv, $"{notSearched} listed queries may lack a missing_index link from a stored plan the search did not reach, because {why}, and the lack of one does not mean their plans ask for no index. The other links are complete.");
     }
 
+    /// <summary>links_note for the consumers a fit still lists, so no sentence counts one the byte cut left off (#14205).</summary>
+    private static string? LinksNoteOf(CeilingsFit fit, IEnumerable<ConsumerCeiling> listed)
+    {
+        if (fit.MissingIndex is not { } read)
+        {
+            return fit.LinksNote;
+        }
+
+        var keys = listed.Where(c => c.Kind == DarlingHeadroomReader.QueryKind).Select(c => c.Key).ToHashSet(StringComparer.Ordinal);
+        return LinksNote(fit.LinksNote, NoStoredPlanNote(keys.Count(read.WithoutPlanHashes.Contains)),
+            PlanTooLargeNote(keys.Count(read.PlanTooLargeHashes.Contains)), NotSearchedNote(keys.Count(read.NotSearchedHashes.Contains), read.NotSearchedEnd));
+    }
+
     /// <summary>The links_note sentences that apply, in order, joined by a space. Null when none does.</summary>
     private static string? LinksNote(params string?[] sentences)
     {
@@ -285,9 +299,7 @@ internal static class DarlingMcpHeadroomCeilings
                     .ToList(),
                 StringComparer.Ordinal);
             return new(result, links,
-                LinksNote(SpillReachNote(spillFloor, start, end), NoStoredPlanNote(missingIndex?.WithoutPlan ?? 0), PlanTooLargeNote(missingIndex?.PlanTooLarge ?? 0),
-                    NotSearchedNote(missingIndex?.NotSearched ?? 0, missingIndex?.NotSearchedEnd ?? OlderPlanEnd.None), missingIndexNote),
-                AsOfUtc: end, ServerName: serverName);
+                LinksNote(SpillReachNote(spillFloor, start, end), missingIndexNote), AsOfUtc: end, ServerName: serverName, MissingIndex: missingIndex);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -714,7 +726,7 @@ internal static class DarlingMcpHeadroomCeilings
         consumers_note = shown < result.Consumers.Count
             ? string.Create(Inv, $"The reply budget listed {shown} of the {result.Consumers.Count} consumers the section shows, so consumers_left_off counts {result.ConsumersLeftOff + result.Consumers.Count - shown} consumers left off the list.")
             : null,
-        links_note = fit.LinksNote,
+        links_note = LinksNoteOf(fit, result.Consumers.Take(shown)),
         class_rank_note = ClassRankNoteOf(fit, result.Consumers.Take(shown)),
     };
 
