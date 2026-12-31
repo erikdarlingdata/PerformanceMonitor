@@ -146,6 +146,15 @@ function describeResult(result) {
   return parts.join(" ");
 }
 
+/* The name that reads the log of the server a run was sent to: the stored name of the card with that id, because the page's name can
+   be another server's stored name. Null when no card has the id. A run sent by name is read by the same name. */
+async function logNameOf(server, id) {
+  if (id == null) return server;
+  const res = await apiGetFleet();
+  const card = res.kind === "data" ? (res.data.cards || []).find((c) => c.server_id === id) : null;
+  return card ? card.server_name : null;
+}
+
 /* The newest collection log row of each named collector (or of every collector seen when no names are given). */
 async function newestRows(server, names) {
   const r = await readTool("get_collection_log", { server, hours: 1, limit: 200 });
@@ -183,13 +192,14 @@ async function startRun(server, collectors, serverId) {
   notify(server);
   say(server, collectors && collectors.length ? "Running " + collectors.join(", ") + " now..." : "Running every enabled collector now...");
   try {
-    const outcome = await runCollectors(server, collectors, cardIdOf(serverId));
+    const id = cardIdOf(serverId);
+    const outcome = await runCollectors(server, collectors, id);
     const text = (outcome.ok ? "" : "Not run: ") + outcome.message + (outcome.ok ? " " + describeResult(outcome.result) : "");
     say(server, text);
     /* Only a finished run has new rows to show; after a failure the newest rows would be old ones under a "Not run". */
     if (outcome.ok && outcome.result) {
-      const rows = await newestRows(server, collectors);
-      say(server, text, rows);
+      const logName = await logNameOf(server, id);
+      if (logName) say(server, text, await newestRows(logName, collectors));
     }
   } finally {
     running.set(server, false);
