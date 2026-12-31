@@ -152,7 +152,7 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
         service.AttentionSessionDropOverrideForTests = (target, sessionName, _) =>
         {
             /* The production drop resolves its connection string first, and a refusal ends it there. */
-            _ = servers.CredentialResolver.GetConnectionString(target);
+            servers.CredentialResolver.GetConnectionString(target);
             rig.Drops.Add(sessionName);
             rig.DropTargets.Add(target.ServerName);
             return rig.DropFailure is { } failure ? Task.FromException(failure) : Task.CompletedTask;
@@ -167,7 +167,7 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
         {
             if (!create)
             {
-                _ = servers.CredentialResolver.GetConnectionString(target);
+                servers.CredentialResolver.GetConnectionString(target);
                 rig.TraceDrops.Add((target.ServerName, database, sessionName));
             }
 
@@ -472,7 +472,7 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
         var opens = new List<(string Server, string Database)>();
         rig.Service.AlwaysOnXeDatabaseForTests = (target, database, _) =>
         {
-            _ = rig.Servers.CredentialResolver.GetConnectionString(target);
+            rig.Servers.CredentialResolver.GetConnectionString(target);
             opens.Add((target.ServerName, database));
             throw new InvalidOperationException("only the open is recorded");
         };
