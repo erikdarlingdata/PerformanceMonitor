@@ -915,4 +915,4 @@ keep or revert; Darling only ever read the log it produced.
   RDS and Performance Insights calls for that server (step 1's cross-account subsection). It does not change the
   database login, which stays the SQL login from step 2, and it does not apply to SQL Server targets.
 - **The Viewer does not open the tree behind a root blocker.** It lists the blocking chains. The web
-  dashboard and `get_pg_blocking_tree` show the sessions behind a root.
+  dashboard opens the tree from its Blocking Chains grid.
