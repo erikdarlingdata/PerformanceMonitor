@@ -115,18 +115,7 @@ internal static class ObjectUsageDayFiles
         var days = new Dictionary<(DateOnly Day, string Fingerprint), DayFile>();
         var texts = new List<TextFile>();
         var folder = FolderFor(archivePath, serverId);
-        string[] paths;
-        try
-        {
-            paths = Directory.GetFiles(folder);
-        }
-        catch (DirectoryNotFoundException)
-        {
-            /* No day is built yet, or the sweep removed the empty folder. */
-            return new Listing(days, texts);
-        }
-
-        foreach (var path in paths)
+        foreach (var path in FilesOf(folder))
         {
             if (ParseDay(path) is { } day && day.Token == Token)
             {
@@ -332,9 +321,7 @@ internal static class ObjectUsageDayFiles
     internal static int DeleteDaysOfMonth(string archivePath, int serverId, DateOnly month, ILogger? logger)
     {
         var folder = FolderFor(archivePath, serverId);
-        return Directory.Exists(folder)
-            ? DeleteWhere(folder, path => ParseDay(path) is { } day && !day.File.IsMarker && MonthOf(day.File.Day) == MonthOf(month), logger)
-            : 0;
+        return DeleteWhere(folder, path => ParseDay(path) is { } day && !day.File.IsMarker && MonthOf(day.File.Day) == MonthOf(month), logger);
     }
 
     /// <summary>
@@ -536,7 +523,20 @@ COPY
     }
 
     private static int DeleteWhere(string folder, Func<string, bool> mayGo, ILogger? logger) =>
-        Directory.GetFiles(folder).Where(mayGo).Count(path => TryDelete(path, logger));
+        FilesOf(folder).Where(mayGo).Count(path => TryDelete(path, logger));
+
+    /* No day is built yet, or the sweep removed the empty folder: no files. */
+    private static string[] FilesOf(string folder)
+    {
+        try
+        {
+            return Directory.GetFiles(folder);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return [];
+        }
+    }
 
     private static bool TryDelete(string path, ILogger? logger)
     {
