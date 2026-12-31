@@ -505,7 +505,7 @@ public static class DarlingXeSessions
     /// (#14257): <paramref name="InstanceGuard"/> for a server-scoped session, <paramref name="KeptInDatabase"/> for one Azure SQL
     /// Database database.
     /// </summary>
-    internal sealed record AttentionKeepers(Func<CancellationToken, Task<LongQueryTraceInstanceGuard>> InstanceGuard, Func<string, bool> KeptInDatabase)
+    public sealed record AttentionKeepers(Func<CancellationToken, Task<LongQueryTraceInstanceGuard>> InstanceGuard, Func<string, bool> KeptInDatabase)
     {
         public static AttentionKeepers None { get; } = new(_ => Task.FromResult(LongQueryTraceInstanceGuard.NoKeepers), _ => false);
     }
