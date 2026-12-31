@@ -1555,12 +1555,8 @@ public sealed partial class DarlingWorker : BackgroundService
     private readonly ConcurrentDictionary<string, DateTime> _newestPgLongRunningQueryReading = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _newestPgBlockingReading = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _newestPgDeadlockReading = new(StringComparer.Ordinal);
-    /* #12274: the connection saturation and idle in transaction alerts. The cooldown stamp is per server|metric|subject|severity, and the standing set (server|metric|subject)
-       is what a cleared notice is judged against. Both live in memory, as the Long-Running Query alert's active flag does. */
-    private readonly ConcurrentDictionary<string, DateTime> _lastPgStandingAlert = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, bool> _pgStandingSubjects = new(StringComparer.Ordinal);
-    /// <summary>#12287: the persistence gate's state per standing subject (server, metric, subject) for the families that sit behind <see cref="AlertPersistenceGate"/>, with the sample instant last counted. In memory, like the standing set.</summary>
-    private readonly ConcurrentDictionary<string, (PersistenceState State, DateTime? LastSampleUtc)> _pgStandingGate = new(StringComparer.Ordinal);
+    private readonly PgStandingAlerts _pgStandingAlerts;
+    internal PgStandingAlerts PgStandingAlertsForTests => _pgStandingAlerts;
     /* #2711: Poison Wait is an ACCUMULATION check (how much wait time accrued in the read's own window),
        the same shape as AlertEngine.CheckPoisonWaitsAsync for SQL Server — so it carries that method's
        exact state kit rather than RollingCountAlertGate: a cooldown stamp, an active flag for the
@@ -1893,6 +1889,12 @@ LIMIT 1";
 
         /* #5592: the retention drain's "is collection behind" read, built from the fleet gate's own counts. */
         _collectionPressure = new CollectionPressure(_fleetGateStats);
+
+        _pgStandingAlerts = new PgStandingAlerts(
+            static () => DateTime.UtcNow,
+            (outcome, ct) => _alertDeliverer!.DeliverAndReportAsync(outcome, ct),
+            r => NotifyPgResolutionAsync(r.ServerKey, r.ServerName, r.MetricName, r.Title, r.Message, r.Subject),
+            JudgeMute, _pgFailedSends, logger);
     }
 
     /* #5592: the retention drain's pressure read (see CollectionPressure). */
