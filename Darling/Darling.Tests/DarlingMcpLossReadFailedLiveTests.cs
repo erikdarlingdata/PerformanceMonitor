@@ -65,12 +65,12 @@ public sealed class DarlingMcpLossReadFailedLiveTests
 
         var end = DateTime.SpecifyKind(DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow), DateTimeKind.Utc);
         var serverId = ServerIdHelper.GetDeterministicHashCode(ServerName);
-        await WindowFloorLiveHarness.SeedServerAsync(connection, ServerName, end.AddDays(-30), "wait_stats", null, 30, end, ["deadlocks", "blocked_process_reports"], ct);
+        await WindowFloorLiveHarness.SeedServerAsync(connection, ServerName, end.AddDays(-30), "wait_stats", null, 30, end, ["deadlocks", "blocked_process_reports", "long_query_completions"], ct);
         await DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, victim_process_id, victim_sql_text, deadlock_graph_xml, database_name)
 VALUES ($1,$2,$3,$4,$2,'process1','select 1','<deadlock/>','testdb')",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-2)), serverId, ServerName);
-        foreach (var collector in new[] { DeadlocksCollector.Instance.Name, BlockedProcessReportCollector.Instance.Name })
+        foreach (var collector in new[] { DeadlocksCollector.Instance.Name, BlockedProcessReportCollector.Instance.Name, LongQueryCompletionsCollector.Instance.Name })
         {
             await WindowFloorLiveHarness.SeedRunAsync(connection, ServerName, collector, "SUCCESS", end.AddHours(-3), ct);
             await WindowFloorLiveHarness.SeedRunAsync(connection, ServerName, collector, "SUCCESS", end.AddMinutes(-2), ct);
@@ -78,7 +78,9 @@ VALUES ($1,$2,$3,$4,$2,'process1','select 1','<deadlock/>','testdb')",
 
         var asOf = WebDataStartNote.FormatWindowEnd(end);
         async Task<JsonElement> BlockingAsync() => Parse(await DarlingMcpBlockingTools.GetBlocking(postgres, ServerName, 24, 15, as_of: asOf));
+        async Task<JsonElement> LongQueriesAsync() => Parse(await DarlingMcpLongQueryTools.GetLongQueryCompletions(postgres, ServerName, 24, 15, asOf, include_monitor: true));
         var plain = await BlockingAsync();
+        var plainLong = await LongQueriesAsync();
         await BreakNotesAsync(connection, ct);
 
         var rows = Parse(await DarlingMcpBlockingTools.GetDeadlocks(postgres, ServerName, 24, 15, as_of: asOf));
@@ -86,11 +88,13 @@ VALUES ($1,$2,$3,$4,$2,'process1','select 1','<deadlock/>','testdb')",
         Assert.Equal(1, returned.GetInt32());
         Assert.True(rows.GetProperty("ring_buffer_loss").GetProperty("read_failed").GetBoolean());
 
-        var empty = await BlockingAsync();
-        Assert.Equal("empty", plain.GetProperty("status").GetString());
-        Assert.Equal("empty", empty.GetProperty("status").GetString());
-        Assert.NotEqual(plain.GetProperty("message").GetString(), empty.GetProperty("message").GetString());
-        Assert.True(empty.GetProperty("hints").GetProperty("ring_buffer_loss").GetProperty("read_failed").GetBoolean());
+        foreach (var (before, after) in new[] { (plain, await BlockingAsync()), (plainLong, await LongQueriesAsync()) })
+        {
+            Assert.Equal("empty", before.GetProperty("status").GetString());
+            Assert.Equal("empty", after.GetProperty("status").GetString());
+            Assert.NotEqual(before.GetProperty("message").GetString(), after.GetProperty("message").GetString());
+            Assert.True(after.GetProperty("hints").GetProperty("ring_buffer_loss").GetProperty("read_failed").GetBoolean());
+        }
     }
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement.Clone();
