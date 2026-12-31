@@ -779,7 +779,8 @@ the bloat estimate reports `estimate_unavailable`, and every other collector is 
 
 ## 9. Alerting
 
-Eight alert families fire on a PostgreSQL target, in two groups that are tuned differently.
+The alerts on a PostgreSQL target are in three groups that are tuned differently. The
+[alert table](darling/alerts-and-notifications.md#which-engine-each-built-in-alert-and-health-band-covers) has the full list.
 
 **The three Tier 0 outage predictors** — `PostgreSQL Wraparound Risk`, `PostgreSQL Vacuum Horizon
 Blocked` and `PostgreSQL Replication Slot Retention`, reading `pg_wraparound_stats`, `pg_xmin_horizon`
@@ -790,16 +791,15 @@ and `pg_replication_slots`:
 - Read only data collected in the last **2 hours**. A stale target alerts on nothing — which is what the
   separate collection-stopped self-alert is for.
 - Delivered through the same deliverer, history and mute rules as every SQL Server alert.
-- Thresholds derive from the target's own settings — wraparound grades against *that cluster's*
-  `autovacuum_freeze_max_age`, not a constant — and **these three have no knob**, by decision rather than
-  by omission: each bar is a ratio of a setting the row itself carries, so there is no number a user would
-  set differently, and [`postgres-alerting-design-note.md`](design/postgres-alerting-design-note.md) is the record
-  of that decision. Do not widen it into "PostgreSQL alert thresholds are not configurable"; the next
-  group's are.
+- These three have no threshold that you can change. Wraparound compares against
+  `autovacuum_freeze_max_age` of that cluster and against fixed shares of the transaction ID space. A blocked
+  vacuum horizon starts at a fixed age of 50 million transactions. Slot retention starts at a fixed 10 GiB of
+  retained WAL, or at any size when `wal_status` is `lost` or `unreserved`. The alerts in the next group do
+  have thresholds. The design is in [`postgres-alerting-design-note.md`](design/postgres-alerting-design-note.md).
 
-**The five that ride alongside** carry the SAME alert names a SQL Server target raises — deliberately, so
-a mute rule, a history filter or a dashboard built against `Deadlocks Detected` does not have to know
-which engine a server runs. They are switched and tuned through the shared `alerts` settings, and the
+**The shared-settings group** is the six alerts in the table below. `Capacity at ceiling` is PostgreSQL-only.
+The other five carry the same alert names that a SQL Server target raises. A mute rule, a history filter
+or a dashboard built against `Deadlocks Detected` therefore works for both engines. All six are switched and tuned through the shared `alerts` settings, and the
 same seed-once rule as step 2 applies: the `alerts` section of `darling.json` seeds
 `config.config_alert_settings` when that table is empty, and after that the store is authoritative —
 tune through `get_alert_settings` / `update_alert_settings` over MCP or the Viewer's alert settings, and
@@ -822,11 +822,19 @@ blocking count is distinct roots in a periodic SAMPLE of `pg_stat_activity` (ste
 sample, not an event log). Moving one does not move the other; the `enabled` switch in each pair governs
 both engines; both PostgreSQL keys are inert on a store with no PostgreSQL targets.
 
+**The other PostgreSQL alerts** cover sequence exhaustion, failed pg_cron jobs, failing WAL archiving,
+connection saturation and sessions idle in transaction. They also cover replication lag, low storage, a
+Patroni cluster without a leader or with a member down, and PgBouncer clients waiting. `PostgreSQL pg_cron Job Failed` follows the
+failed job settings, and `PostgreSQL Low Storage` follows the low disk settings. The
+[alert table](darling/alerts-and-notifications.md#which-engine-each-built-in-alert-and-health-band-covers)
+gives the source, the severity bars and the settings of each one.
+
 **Where they land.** Every alert above goes to every channel configured in the Viewer's Settings →
 Notifications by default. Since V131 (#3598) that is the *parent* channel set, and a sparse routes table
 layered over it (Settings → Notifications → Manage Notification Routes…, read back by
-`get_notification_routes`) can send an alert *family* somewhere else: all eight PostgreSQL alerts are
-`performance` — the pages family — so a route on `performance` moves them together with their SQL Server
+`get_notification_routes`) can send an alert *family* somewhere else: the PostgreSQL alerts are
+`performance`, the pages family, except `PostgreSQL pg_cron Job Failed`, which is `agent-jobs`. So a
+route on `performance` moves them together with their SQL Server
 namesakes, an exact-metric route on `PostgreSQL Wraparound Risk` moves that one alone, and an empty
 channel on a route inherits the parent's. The pre-routes workaround — a generic-webhook template branching
 on `{{metric}}` in an external router — still works. The Darling README's
@@ -893,47 +901,17 @@ monitored instance, so there is nothing to clean up there — dropping `darling_
 unrelated to Darling's state. If you enabled `auto_explain` for plan capture, that parameter is yours to
 keep or revert; Darling only ever read the log it produced.
 
-## 12. What this does not cover, because it does not exist yet
+## 12. Limits
 
-This list used to be longer, and everything struck from it is covered in the steps above — each strike
-names the step that now carries it, because a runbook that says "not built" about a shipped feature
-sends a new operator away from the thing that would have answered their first week's questions (#3608):
-
-- **Plan capture** shipped: `pg_plan_capture` — #2566 self-hosted via the server log, #2538/#2692 on
-  Aurora/RDS via the log API — with `pg_plan_capture_readiness` naming any missing precondition. The
-  grants are step 1's log-reader and IAM subsections, the cadence trap is in step 7, and `get_pg_plans` /
-  `get_pg_plan_capture_readiness` are in step 8's table. Its sibling `get_pg_logging_audit` (#3607) applies
-  the same facet-and-remedy shape to the rest of the logging surface — lock waits, temp files, autovacuum
-  runs, checkpoints, connection churn, slow statements — so the two together are the onboarding answer to
-  "is this target telling us everything it could"; read both before concluding anything from an empty
-  target-side log.
-- **Blocking chains** shipped: `pg_blocking` (step 7 — a sample, not an event log), `get_pg_blocking`
-  (step 8) and the `Blocking Detected` alert with its own count knob (step 9). The
-  [blocking design note](design/postgres-blocking-design-note.md) records what building it changed.
-- **Configurable alert thresholds** shipped for the alerts that have a number worth moving:
-  `pgDeadlockCountThreshold` and `pgBlockingCountThreshold` (#3444, V122), on `get_alert_settings` /
-  `update_alert_settings`, the Viewer and `darling.json`. Step 9 has the table. The three Tier 0
-  predictors still carry no knob, and that is a decision the alerting design note defends rather than
-  a gap — their bars are ratios of the target's own settings.
-- **The Viewer's PostgreSQL surfaces** shipped (#2530 — a PostgreSQL target gets seven inner tabs in
-  place of the nineteen SQL Server ones).
-
-What genuinely remains, re-checked against `dev` at the time of this revision:
-
-- **Scheduled analysis findings.** The analysis pass now runs for a PostgreSQL target: the service
-  routes by the registry's `engine_kind`, measures the 24-hour data-span gate on `pg_database_stats`
-  and scores the PostgreSQL-target vocabulary (`PG_*` / `CONFIG_PG_*` / `ANOMALY_PG_*`). The #3542
-  v1 detector families have landed, so a pass over a target with a day of history can return findings;
-  `analysis_state` clears on the first real pass (no more "does not apply" tombstone).
-  A target whose registry row has no engine stamp yet says so in its insufficient-data message and is
-  measured correctly from its next connect.
-- **Knobs on the three Tier 0 predictors.** Not a gap in the sense the rest of this list is — see above
-  and step 9 — but listed so nobody goes looking for a `pgWraparound...` setting that does not exist.
+- **Findings need a day of history.** Scheduled analysis runs for a PostgreSQL target when
+  `pg_database_stats` holds 24 hours of rows. Until then, the analysis reports insufficient data.
+- **The three Tier 0 predictors have no thresholds that you can change.** Step 9 gives
+  their bars.
 - **The `pg_stats` helper-function route.** Step 8 documents `pg_read_all_data` and the
   `SECURITY DEFINER` alternative; only the grant is implemented. A fleet that will not widen the role
   gets measured sizes and suppressed estimates, exactly as step 8 describes.
 - **What a per-server AWS role covers, and what it does not.** `awsRoleArn` changes which AWS identity makes the
   RDS and Performance Insights calls for that server (step 1's cross-account subsection). It does not change the
   database login, which stays the SQL login from step 2, and it does not apply to SQL Server targets.
-- **Charts on the PostgreSQL tabs.** Both UIs render tables over the window — no correlated timeline,
-  and no drill-down from a blocking root to the sessions behind it.
+- **The Viewer does not open the tree behind a root blocker.** It lists the blocking chains. The web
+  dashboard opens the tree from its Blocking Chains grid.
