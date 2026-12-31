@@ -145,6 +145,16 @@ public class CustomAlertDisplayNameTests
     /// when the viewer re-parses that detail_text for the mute-from-history pre-fill.
     /// </summary>
     [Fact]
+    public void BuildFireOutcome_ASmallValue_KeepsItsDigits()
+    {
+        var outcome = CustomAlertEvaluator.BuildFireOutcome(
+            Rule(42, name: "Error rate", description: "x"), Definition(), serverKey: "7", serverDisplayName: "PROD01",
+            value: 0.0004, severity: AlertSeverityLevel.Warning, muted: false);
+
+        Assert.Equal("0.0004", outcome.CurrentValue);
+    }
+
+    [Fact]
     public void BuildFireOutcome_NewlineBearingName_DefeatsMutePreFillSpoof()
     {
         var row = Rule(
