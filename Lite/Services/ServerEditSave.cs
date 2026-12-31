@@ -24,22 +24,32 @@ internal static class ServerEditSave
     /// </summary>
     internal static void Persist(ServerManager manager, ServerConnection server, bool useProfile, string? username, string? password)
     {
-        if (useProfile)
+        /* Before the first write: the old host is still the confirmed one, with its own password stored (#14258). */
+        var leftHost = manager.KeepConnectionToLeftHost(server);
+        try
         {
-            server.AzureClientId = null;
-            server.AzureTenantId = null;
-            server.ManagedIdentityClientId = null;
-            manager.UpdateServer(server, null, null);
-            if (ServerCredentialIds.Allows(server.Id, server.DisplayName))
+            if (useProfile)
             {
-                manager.CredentialService.DeleteCredential(server.Id);
+                server.AzureClientId = null;
+                server.AzureTenantId = null;
+                server.ManagedIdentityClientId = null;
+                manager.UpdateServer(server, null, null);
+                if (ServerCredentialIds.Allows(server.Id, server.DisplayName))
+                {
+                    manager.CredentialService.DeleteCredential(server.Id);
+                }
             }
-        }
-        else
-        {
-            manager.UpdateServer(server, username, password);
-        }
+            else
+            {
+                manager.UpdateServer(server, username, password);
+            }
 
-        manager.ConfirmHost(server);
+            manager.ConfirmHost(server);
+        }
+        catch
+        {
+            manager.DiscardConnectionToLeftHost(leftHost);
+            throw;
+        }
     }
 }

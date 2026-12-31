@@ -46,7 +46,7 @@ public partial class RemoteCollectorService
         || !IsSameHost(before, after);
 
     private static bool IsSameHost(ServerConnection before, ServerConnection after) =>
-        string.Equals(before.ServerName.Trim(), after.ServerName.Trim(), StringComparison.OrdinalIgnoreCase);
+        LeftHostConnections.IsSameHost(before.ServerName, after.ServerName);
 
     /// <summary>The registered definition of this server when it has moved away from the given one, otherwise null.</summary>
     private ServerConnection? MovedDefinitionOf(ServerConnection server) =>
@@ -73,21 +73,27 @@ public partial class RemoteCollectorService
         }
 
         var known = _lastPassDefinitions.TryGetValue(server.Id, out var last);
-        _lastPassDefinitions[server.Id] = (server.CopyForEdit(), !_serverManager.GetConnectionStatus(server.Id).IsAwsRdsWebOrExpress);
-        if (!known || !IsMoved(last.Definition, server))
+        var current = server.CopyForEdit();
+        _lastPassDefinitions[server.Id] = (current, !_serverManager.GetConnectionStatus(server.Id).IsAwsRdsWebOrExpress);
+
+        /* Taken on every pass, so none outlives the pass it was kept for. */
+        var leftHost = _serverManager.TakeLeftHostDefinition(server.Id, known ? last.Definition.ServerName : null, current.ServerName);
+        if (!known || !IsMoved(last.Definition, current))
         {
             return;
         }
 
         /* With only the read-only intent changed, Azure SQL Database has the same databases, and their sessions stay in use. */
-        var sameDatabases = IsSameHost(last.Definition, server)
+        var sameDatabases = IsSameHost(last.Definition, current)
             && _engineEditions.IsAzureSqlDatabase(last.Definition, LiveEngineEditionFor(last.Definition));
         if (last.TakesXeSessions && !sameDatabases)
         {
             AppLogger.Info("XeSession", $"[{server.DisplayName}] The server now points at {server.ServerNameDisplay}: dropping this install's XE sessions on {last.Definition.ServerNameDisplay}");
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(LongQueryTraceRemovalTimeout);
-            await DropOwnXeSessionsOfLeftServerAsync(last.Definition, limit.Token);
+
+            /* Without a kept definition the drops resolve the last one through the confirmed-host check, which refuses a left host. */
+            await DropOwnXeSessionsOfLeftServerAsync(leftHost ?? last.Definition, limit.Token);
         }
 
         _longQueryTraceApplied.TryRemove(server.Id, out _);
