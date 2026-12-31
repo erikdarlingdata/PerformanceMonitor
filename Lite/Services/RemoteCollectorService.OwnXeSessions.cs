@@ -43,18 +43,23 @@ public partial class RemoteCollectorService
     /// <summary>Whether two definitions of one server connect to different places: another server name or read-only intent.</summary>
     private static bool IsMoved(ServerConnection before, ServerConnection after) =>
         before.ReadOnlyIntent != after.ReadOnlyIntent
-        || !string.Equals(before.ServerName.Trim(), after.ServerName.Trim(), StringComparison.OrdinalIgnoreCase);
+        || !IsSameHost(before, after);
+
+    private static bool IsSameHost(ServerConnection before, ServerConnection after) =>
+        string.Equals(before.ServerName.Trim(), after.ServerName.Trim(), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The registered definition of this server when it has moved away from the given one, otherwise null.</summary>
     private ServerConnection? MovedDefinitionOf(ServerConnection server) =>
         _serverManager.GetServerById(server.Id) is { } current && IsMoved(server, current) ? current : null;
 
     /// <summary>
-    /// The live engine edition for this definition. The connection status is kept by id, so after a move it describes the new
-    /// host: the old definition gets 0, and is judged by the edition remembered under its own name.
+    /// The live engine edition for this definition. The connection status is kept by id, so after a move to another host it
+    /// describes the new one: the old definition gets 0, and is judged by the edition remembered under its own name.
     /// </summary>
     private int LiveEngineEditionFor(ServerConnection server) =>
-        MovedDefinitionOf(server) is null ? _serverManager.GetConnectionStatus(server.Id).SqlEngineEdition : 0;
+        _serverManager.GetServerById(server.Id) is { } current && !IsSameHost(server, current)
+            ? 0
+            : _serverManager.GetConnectionStatus(server.Id).SqlEngineEdition;
 
     /// <summary>
     /// Drops this install's own sessions on the host a server was edited away from (#14258), with the removal's drops, guards and
@@ -74,7 +79,10 @@ public partial class RemoteCollectorService
             return;
         }
 
-        if (last.TakesXeSessions)
+        /* With only the read-only intent changed, Azure SQL Database has the same databases, and their sessions stay in use. */
+        var sameDatabases = IsSameHost(last.Definition, server)
+            && _engineEditions.IsAzureSqlDatabase(last.Definition, LiveEngineEditionFor(last.Definition));
+        if (last.TakesXeSessions && !sameDatabases)
         {
             AppLogger.Info("XeSession", $"[{server.DisplayName}] The server now points at {server.ServerNameDisplay}: dropping this install's XE sessions on {last.Definition.ServerNameDisplay}");
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -132,8 +140,12 @@ public partial class RemoteCollectorService
                     LongQueryTraceRegistrationsFor(server, "attention"),
                     KnownEngineEditions.SeparatelyMonitoredDatabasesOnServer(server.ServerName, _serverManager.GetAllServers()));
                 var plan = LongQueryTraceDatabases.Plan(enabled: false, listed, Array.Empty<string>(), SeparatelyMonitoredDatabasesFor(server), kept);
-                await DropLongQueryTraceInEachAsync(
-                    server, sessionName, plan.Drop, afterTheCap: _attentionDropWarned.ContainsKey(server.Id), cancellationToken, "client timeout");
+                await LongQueryTraceDatabases.DropEachAsync(
+                    plan.Drop,
+                    (databaseName, token) => DropAttentionSessionInDatabaseAsync(server, databaseName, sessionName, token),
+                    (databaseName, ex) => LogAttentionDropFailure(server, $"[{server.DisplayName}] [{databaseName}] Could not drop this install's client timeout XE session: {ex.Message}"),
+                    createNote: null,
+                    cancellationToken);
             }
             else if ((await LongQueryTraceInstanceGuardFor(server, cancellationToken, "attention")).Kept)
             {
@@ -157,14 +169,47 @@ public partial class RemoteCollectorService
         {
             retry.RecordFailure(string.Empty, utcNow);
             var line = $"[{server.DisplayName}] Could not drop this install's client timeout XE session after its collector was turned off. A later pass tries again: {(ex as LongQueryTraceDropException)?.InnerException?.Message ?? ex.Message}";
-            if (_attentionDropWarned.TryAdd(server.Id, true))
+            LogAttentionDropFailure(server, line);
+            _attentionDropWarned[server.Id] = true;
+        }
+    }
+
+    /// <summary>The first failed attempt of a run is a warning, the repeats are Debug.</summary>
+    private void LogAttentionDropFailure(ServerConnection server, string line)
+    {
+        if (_attentionDropWarned.ContainsKey(server.Id))
+        {
+            AppLogger.Debug("XeSession", line);
+        }
+        else
+        {
+            AppLogger.Warn("XeSession", line);
+        }
+    }
+
+    /// <summary>
+    /// Drops this install's own client-timeout session in one Azure SQL Database database, where it exists. The database then
+    /// reads the shared session, until an ensure chooses again.
+    /// </summary>
+    private async Task DropAttentionSessionInDatabaseAsync(ServerConnection server, string databaseName, string sessionName, CancellationToken cancellationToken)
+    {
+        SqlConnection? connection = null;
+        IAlwaysOnXeDatabase? database = null;
+        try
+        {
+            database = await OpenAlwaysOnXeDatabaseAsync(server, databaseName, c => connection = c, cancellationToken);
+            if (await database.ReadCatalogAsync(AlwaysOnXeSessionKind.Attention, sessionName, cancellationToken) != AlwaysOnXeCatalog.Missing)
             {
-                AppLogger.Warn("XeSession", line);
+                await AlwaysOnXeAzureEnsure.DropOwnSessionAsync(database, AlwaysOnXeSessionKind.Attention, sessionName, cancellationToken);
+                AppLogger.Info("XeSession", $"[{server.DisplayName}] [{databaseName}] Dropped this install's client timeout XE session: its collector is off");
             }
-            else
-            {
-                AppLogger.Debug("XeSession", line);
-            }
+
+            _alwaysOnChoices.Set(server.Id, databaseName, AlwaysOnXeSessionKind.Attention, AlwaysOnXeChoice.Shared);
+        }
+        finally
+        {
+            (database as IDisposable)?.Dispose();
+            connection?.Dispose();
         }
     }
 

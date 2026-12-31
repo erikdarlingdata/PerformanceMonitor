@@ -1264,13 +1264,13 @@ END;", connection);
     /// Drops the session in each database, tries every one, and logs a warning naming each database where the drop failed
     /// (<see cref="LongQueryTraceDatabases.DropEachAsync"/>). The hourly attempt after the cap logs at Debug instead.
     /// </summary>
-    private Task DropLongQueryTraceInEachAsync(ServerConnection server, string sessionName, IReadOnlyList<string> databases, bool afterTheCap, CancellationToken cancellationToken, string label = "long-query completion") =>
+    private Task DropLongQueryTraceInEachAsync(ServerConnection server, string sessionName, IReadOnlyList<string> databases, bool afterTheCap, CancellationToken cancellationToken) =>
         LongQueryTraceDatabases.DropEachAsync(
             databases,
             (databaseName, token) => DropLongQueryTraceInDatabaseAsync(server, sessionName, databaseName, token),
             (databaseName, ex) =>
             {
-                var line = $"[{server.DisplayName}] [{databaseName}] Could not drop the {label} XE session: {ex.Message}";
+                var line = $"[{server.DisplayName}] [{databaseName}] Could not drop the long-query completion XE session: {ex.Message}";
                 if (afterTheCap)
                 {
                     AppLogger.Debug("XeSession", line);
