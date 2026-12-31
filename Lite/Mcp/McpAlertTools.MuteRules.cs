@@ -527,10 +527,15 @@ public sealed partial class McpAlertTools
                 change.Apply(merged);
             }
 
-            /* A rule with an id matches on the id alone, so a new name sent without one brings its server's id. */
+            /* A rule with an id matches on the id alone, so a new name sent without one brings its server's id. The name of today of the
+               rule's own server keeps the id, also when another server has that name. The id is a change either way, so the undo carries it. */
             if (existing.ServerId is not null && !Same(existing.ServerName, merged.ServerName) && !changes.Exists(c => c.Field == "server_id"))
             {
-                merged.ServerId = ServerIdForName(merged.ServerName, serverNames);
+                if (!KnownServer(existing.ServerId.Value, serverNames, out var nameToday) || !Same(nameToday, merged.ServerName))
+                {
+                    merged.ServerId = ServerIdForName(merged.ServerName, serverNames);
+                }
+
                 changes.Add(("server_id", _ => { }));
             }
 

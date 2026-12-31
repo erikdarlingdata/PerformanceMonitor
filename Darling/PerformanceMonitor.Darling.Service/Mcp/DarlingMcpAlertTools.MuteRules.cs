@@ -130,23 +130,24 @@ public sealed partial class DarlingMcpAlertTools
         return await command.ExecuteScalarAsync() as string;
     }
 
-    /// <summary>The id of the one monitored server with this name, or null when no server or more than one has it.</summary>
-    internal static async Task<int?> MonitoredServerIdByNameAsync(NpgsqlDataSource postgres, string name)
+    /// <summary>The id a rule that holds <paramref name="ruleServerId"/> takes for a new name: see <see cref="MuteRuleServerId.ForTypedNameSql"/>.</summary>
+    internal static async Task<int?> ServerIdForTypedNameAsync(NpgsqlDataSource postgres, string name, int ruleServerId)
     {
-        await using var command = postgres.CreateCommand("SELECT (" + MuteRuleServerId.ByNameSql + ") FROM (SELECT $1::text AS name) AS n");
+        await using var command = postgres.CreateCommand("SELECT (" + MuteRuleServerId.ForTypedNameSql + ") FROM (SELECT $1::text AS name, $2::integer AS server_id) AS n");
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = name });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = ruleServerId });
         return await command.ExecuteScalarAsync() as int?;
     }
 
     /// <summary>
-    /// #13493: an id-keyed rule matches on its id alone, so a changed <c>server_name</c> sent without a <c>server_id</c> adds the id of the
-    /// server with that name to <paramref name="body"/>, or null when there is none. True when it added one.
+    /// #13493: an id-keyed rule matches on its id alone, so a changed <c>server_name</c> sent without a <c>server_id</c> adds the id
+    /// <paramref name="serverIdLookup"/> gives for that name and the rule's id to <paramref name="body"/>, so an undo carries the id too. True when it added one.
     /// The agent paths call it before they judge the rule's scope.
     /// </summary>
-    internal static async Task<bool> AddServerIdForNewNameAsync(MuteRule before, JsonObject body, Func<string, Task<int?>>? serverIdLookup)
+    internal static async Task<bool> AddServerIdForNewNameAsync(MuteRule before, JsonObject body, Func<string, int, Task<int?>>? serverIdLookup)
     {
-        if (before.ServerId is null || body.ContainsKey("server_id") || !body.TryGetPropertyValue("server_name", out var sent))
+        if (before.ServerId is not { } ruleServerId || body.ContainsKey("server_id") || !body.TryGetPropertyValue("server_name", out var sent))
         {
             return false;
         }
@@ -162,7 +163,7 @@ public sealed partial class DarlingMcpAlertTools
             return false;
         }
 
-        int? serverId = string.IsNullOrWhiteSpace(name) || serverIdLookup is null ? null : await serverIdLookup(name.Trim());
+        int? serverId = string.IsNullOrWhiteSpace(name) || serverIdLookup is null ? null : await serverIdLookup(name.Trim(), ruleServerId);
         body["server_id"] = serverId;
         return true;
     }
@@ -547,7 +548,7 @@ public sealed partial class DarlingMcpAlertTools
         : DarlingAgentActionSeat.IsGated(agentSeat)
             ? DarlingMcpAgentActions.UpdateMuteAsync(agentSeat!, postgres, logger, agent_action, rule_id, changes_json)
             : UpdateMuteRuleCore(new PgMuteRuleStore(postgres), rule_id, changes_json, id => MonitoredServerDisplayNameAsync(postgres, id),
-                name => MonitoredServerIdByNameAsync(postgres, name));
+                (name, ruleServerId) => ServerIdForTypedNameAsync(postgres, name, ruleServerId));
 
     /// <summary>
     /// update_mute_rule's body over the <see cref="IMuteRuleStore"/> seam. The partial update is merged onto the stored rule
@@ -559,7 +560,7 @@ public sealed partial class DarlingMcpAlertTools
     /// counts). A rule deleted before the re-read reports the absence.</para>
     /// </summary>
     internal static async Task<string> UpdateMuteRuleCore(IMuteRuleStore store, string ruleId, string changesJson,
-        Func<int, Task<string?>>? serverNameLookup = null, Func<string, Task<int?>>? serverIdLookup = null)
+        Func<int, Task<string?>>? serverNameLookup = null, Func<string, int, Task<int?>>? serverIdLookup = null)
     {
         try
         {

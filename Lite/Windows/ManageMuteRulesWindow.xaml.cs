@@ -58,7 +58,7 @@ public partial class ManageMuteRulesWindow : Window
         if (PendingRestoreNotice.Refuse("config_mute_rules", this)) return;
         if (SelectedRule is not { } selected) return;
         var opened = selected.Clone();
-        var dialog = new MuteRuleDialog(selected) { Owner = this };
+        var dialog = new MuteRuleDialog(selected, _sharedNames()) { Owner = this };
         dialog.Save = () => PendingRestoreNotice.MuteEditRefusalAsync(_muteRuleService, dialog.Rule, opened);
         dialog.ShowDialog();
         /* After a refused save too: the list still holds the rule as it was, and a second try on it would be refused again. */
