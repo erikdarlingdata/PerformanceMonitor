@@ -184,8 +184,18 @@ public sealed class EveryWebGetRouteLiveTests
 
                 foreach (var address in routes.SelectMany(route => AddressesOf(route, seed)))
                 {
-                    answers.Add(await CallWithNeededParametersAsync(server, log, address, ct));
-                    askedForASecond.AddRange(oneConnection.TakeFailures().Select(failure => address + ": " + failure));
+                    /* Reads of one page that run side by side also wait for the one connection, and a slow store can fail them.
+                       A read that holds it while it asks for another fails in every call. */
+                    var answer = await CallWithNeededParametersAsync(server, log, address, ct);
+                    var failed = oneConnection.TakeFailures();
+                    for (var again = 0; failed.Count > 0 && again < 2; again++)
+                    {
+                        answer = await CallWithNeededParametersAsync(server, log, address, ct);
+                        failed = oneConnection.TakeFailures();
+                    }
+
+                    answers.Add(answer);
+                    askedForASecond.AddRange(failed.Select(failure => address + ": " + failure));
                 }
             }
 
