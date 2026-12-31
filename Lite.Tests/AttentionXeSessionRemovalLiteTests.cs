@@ -566,6 +566,7 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
     {
         var rig = await BuildRigAsync(engineEdition: 5);
         rig.Edit(server => server.ReadOnlyIntent = true);
+        rig.Servers.GetConnectionStatus(rig.Server.Id).SqlEngineEdition = 5;
         rig.Set(rig.Server, "long_query_completions", enabled: true);
         var steps = new List<LongQueryTraceStep>();
         rig.Service.LongQueryTraceDatabaseOverrideForTests = null;
