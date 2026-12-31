@@ -92,18 +92,10 @@ public sealed class ObjectUsageImportStraddleTests : IDisposable
 
         if (withSums)
         {
-            await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+            await ObjectUsageDayBuilderTests.BuildAllAsync(_store, _today.AddHours(12));
 
             /* One day without its sums is read from its rows, which is where an imported file's rows land unseen by the plan. */
-            using (_store.AcquireReadLock())
-            using (var c = _store.CreateConnection())
-            {
-                c.Open();
-                foreach (var table in new[] { "object_usage_day_catalog", "object_usage_day_statements", "object_usage_day_modules", "object_usage_day_texts" })
-                {
-                    Run(c, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, rawDay);
-                }
-            }
+            ObjectUsageDayBuilderTests.DeleteDays(_store, ServerId, day => day == DateOnly.FromDateTime(rawDay));
         }
 
         return new LocalDataService(_store);

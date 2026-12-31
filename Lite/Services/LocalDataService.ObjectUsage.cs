@@ -188,53 +188,7 @@ sums AS
         database_name,
         query_id,
         text_hash
-)" + ObjectUsageStatementRowsSql;
-
-    /// <summary>The plan's summed days (#12402) with the columns of <see cref="ObjectUsageStatementsSql"/>. The sums keep executions per text hash
-    /// (#14155). $1 server_id, $2 database_name.</summary>
-    internal const string ObjectUsageSummedStatementsSql = @"
-WITH texts AS
-(
-    SELECT
-        t.database_name,
-        t.query_id,
-        t.text_hash,
-        d.query_text
-    FROM
-    (
-        SELECT DISTINCT
-            database_name,
-            query_id,
-            text_hash
-        FROM object_usage_day_texts
-        WHERE server_id = $1
-        AND   day IN (/*DAYS*/)
-        AND   database_name IS NOT NULL
-    ) AS t
-    JOIN object_usage_text_dim AS d
-      ON d.text_hash = t.text_hash
-    WHERE d.query_text IS NOT NULL
-),
-sums AS
-(
-    SELECT
-        database_name,
-        query_id,
-        text_hash,
-        CAST(SUM(executions) AS BIGINT) AS executions,
-        MAX(last_execution_time) AS last_execution_time
-    FROM object_usage_day_statements
-    WHERE server_id = $1
-    AND   day IN (/*DAYS*/)
-    AND   database_name IS NOT NULL
-    GROUP BY
-        database_name,
-        query_id,
-        text_hash
-)" + ObjectUsageStatementRowsSql;
-
-    /// <summary>The rows <see cref="ObjectUsageStatementMerge.Add"/> reads. A text whose every interval has a newer text has a row with no executions.</summary>
-    private const string ObjectUsageStatementRowsSql = @"
+)
 SELECT
     COALESCE(t.database_name, s.database_name) AS database_name,
     COALESCE(t.query_id, s.query_id) AS query_id,
@@ -248,6 +202,73 @@ FULL JOIN sums AS s
   ON  s.database_name = t.database_name
   AND s.query_id IS NOT DISTINCT FROM t.query_id
   AND s.text_hash IS NOT DISTINCT FROM t.text_hash";
+
+    /// <summary>
+    /// The plan's summed days (#14293) with the columns of <see cref="ObjectUsageStatementsSql"/>, and whether a row's text is in no text file.
+    /// A text whose every interval has a newer text has a row with no executions. $1 database_name.
+    /// </summary>
+    private static string ObjectUsageSummedStatementsSqlFor(ObjectUsageDayPlan plan) => $@"
+WITH sums AS MATERIALIZED
+(
+    SELECT
+        database_name,
+        query_id,
+        text_hash,
+        CAST(SUM(executions) AS BIGINT) AS executions,
+        MAX(last_execution_time) AS last_execution_time,
+        bool_or(has_text) AS has_text
+    FROM {ObjectUsageDayFiles.RowsOf(plan.DayPaths)}
+    WHERE module_name IS NULL
+    GROUP BY
+        database_name,
+        query_id,
+        text_hash
+),
+texts AS
+(
+    SELECT
+        text_hash,
+        any_value(mentions) AS mentions,
+        any_value(query_text) AS query_text
+    FROM
+    (
+        SELECT
+            f.text_hash,
+            f.mentions,
+            CASE WHEN f.mentions OR o.text_hash IS NOT NULL THEN f.query_text END AS query_text
+        FROM
+        (
+            SELECT
+                text_hash,
+                query_text,
+                regexp_matches(query_text, $1, 'il') AS mentions
+            FROM {ObjectUsageDayFiles.TextsOf(plan.TextPaths)}
+        ) AS f
+        LEFT JOIN
+        (
+            SELECT DISTINCT
+                text_hash
+            FROM sums
+            WHERE database_name = $1
+            AND   has_text
+        ) AS o
+          ON o.text_hash = f.text_hash
+    )
+    GROUP BY
+        text_hash
+)
+SELECT
+    s.database_name,
+    s.query_id,
+    s.text_hash,
+    s.executions,
+    s.last_execution_time,
+    CASE WHEN s.database_name = $1 OR t.mentions THEN t.query_text END AS query_text,
+    s.has_text,
+    (s.has_text AND t.text_hash IS NULL) AS text_missing
+FROM sums AS s
+LEFT JOIN texts AS t
+  ON t.text_hash = s.text_hash";
 
     /// <summary>The parsed statements, shared across reads for the life of the app. A statement text is parsed once whichever window asks for it (#9885).</summary>
     internal static readonly QueryTextScanCache ObjectUsageScanCache = new();
@@ -274,7 +295,7 @@ FULL JOIN sums AS s
         var holds = new ObjectUsageHolds(ObjectUsageStatementsReadName, open, canGoOn, phases);
         var aggregator = new ObjectReferenceAggregator(cache: scanCache ?? ObjectUsageScanCache);
         var readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-        /* #12459: no plan reads the rows. Only ReadObjectUsageStatementsAsync plans, and it reads the summed days' catalog rows again after its reads (#12496): an equal row means no build moved a day. */
+        /* #12459: no plan reads the rows. Only ReadObjectUsageStatementsAsync plans, and it handles a day file that cannot be read (#14293). */
         var statements = await ReadObjectUsageStatementTextsAsync(holds, serverId, databaseName, windowStartUtc, dayPlan ?? ObjectUsageDayPlan.None, throughUtc);
 
         /* The parse runs with no lock held, unless the caller holds one. */
