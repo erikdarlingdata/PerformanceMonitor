@@ -275,7 +275,7 @@ public class SystemTrayService : IDisposable
 
     /// <summary>
     /// Shows a custom balloon with snooze buttons that create a temporary mute rule scoped to
-    /// <paramref name="serverName"/> + <paramref name="metricName"/>. Falls back to a plain balloon before the tray icon is
+    /// <paramref name="serverId"/> + <paramref name="metricName"/>. Falls back to a plain balloon before the tray icon is
     /// initialized.
     /// </summary>
     public bool ShowSnoozableNotification(
@@ -284,6 +284,7 @@ public class SystemTrayService : IDisposable
         BalloonIcon icon,
         string serverName,
         string metricName,
+        int serverId,
         MuteRuleService muteRuleService) =>
         Toast(() =>
         {
@@ -291,7 +292,7 @@ public class SystemTrayService : IDisposable
                 return false;
 
             var trayIcon = _trayIcon;
-            var balloon = new SnoozeBalloon(title, message, icon, serverName, metricName, muteRuleService, () => trayIcon.CloseBalloon());
+            var balloon = new SnoozeBalloon(title, message, icon, serverName, metricName, muteRuleService, () => trayIcon.CloseBalloon(), serverId);
             trayIcon.ShowCustomBalloon(balloon, System.Windows.Controls.Primitives.PopupAnimation.Slide, SnoozeToastTimeoutMs);
             HoldWhileRead(balloon, trayIcon, SnoozeToastTimeoutMs);
             return true;

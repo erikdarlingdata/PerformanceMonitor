@@ -9,6 +9,8 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -196,16 +198,46 @@ public sealed class PgKnownPatternStore
 
     /// <summary>Replaces an entry's scope, window, note and expiry (not its creator or creation time) and stamps the editor and the time of
     /// the edit. False when no such entry exists. A server id that names no registered server throws <see cref="ArgumentException"/>.</summary>
-    public async Task<bool> UpdateAsync(long id, KnownPatternInput input, string? updatedBy, CancellationToken cancellationToken = default)
+    public Task<bool> UpdateAsync(long id, KnownPatternInput input, string? updatedBy, CancellationToken cancellationToken = default) =>
+        UpdateAsync(id, input, updatedBy, expectedVersion: null, cancellationToken);
+
+    /// <summary>The same edit, refused when the entry is no longer the <paramref name="expectedVersion"/> (<see cref="KnownPattern.Version"/>)
+    /// it was opened at. NULL checks nothing.</summary>
+    public async Task<KnownPatternEditResult> UpdateIfUnchangedAsync(
+        long id, KnownPatternInput input, string? updatedBy, DateTime? expectedVersion, CancellationToken cancellationToken = default)
+    {
+        if (await UpdateAsync(id, input, updatedBy, expectedVersion, cancellationToken))
+        {
+            return KnownPatternEditResult.Saved;
+        }
+
+        return (await LoadAllAsync(cancellationToken)).Any(e => e.Id == id) ? KnownPatternEditResult.Changed : KnownPatternEditResult.Gone;
+    }
+
+    private const string VersionFormat = "yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'";
+
+    /// <summary>An entry's version as the web list carries it: UTC to the microsecond, all that PostgreSQL keeps.</summary>
+    internal static string VersionText(KnownPattern entry) => entry.Version.ToString(VersionFormat, CultureInfo.InvariantCulture);
+
+    internal static bool TryParseVersion(string text, out DateTime version) =>
+        DateTime.TryParseExact(text, VersionFormat, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out version);
+
+    private async Task<bool> UpdateAsync(long id, KnownPatternInput input, string? updatedBy, DateTime? expectedVersion, CancellationToken cancellationToken)
     {
         var clean = Checked(input);
-        await using var command = _postgres.CreateCommand(
-            "SELECT config.update_known_pattern($1, $2, $3, $4, $5, $6, $7, $8, $9)");
+        await using var command = _postgres.CreateCommand(expectedVersion is null
+            ? "SELECT config.update_known_pattern($1, $2, $3, $4, $5, $6, $7, $8, $9)"
+            : "SELECT config.update_known_pattern($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)");
         command.CommandTimeout = CommandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = id });
         AddScope(command, clean);
         command.Parameters.Add(Timestamp(clean.ExpiresAtUtc));
         command.Parameters.Add(Text(string.IsNullOrWhiteSpace(updatedBy) ? null : updatedBy.Trim()));
+        if (expectedVersion is not null)
+        {
+            command.Parameters.Add(Timestamp(expectedVersion));
+        }
+
         try
         {
             return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;

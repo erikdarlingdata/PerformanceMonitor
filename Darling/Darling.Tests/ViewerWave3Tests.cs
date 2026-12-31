@@ -445,7 +445,7 @@ public sealed class ViewerWave3LivePostgresTests
             /* Update swaps metric + reason. */
             rule.MetricName = "Poison Wait";
             rule.Reason = "updated";
-            await viewer.UpdateMuteRuleAsync(rule);
+            await viewer.UpdateMuteRuleAsync(rule, inserted);
             var updated = Assert.Single(await viewer.GetMuteRulesAsync(), r => r.Id == MuteRuleId);
             Assert.Equal("Poison Wait", updated.MetricName);
             Assert.Equal("updated", updated.Reason);

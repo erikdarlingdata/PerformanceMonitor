@@ -13,7 +13,7 @@ namespace PerformanceMonitorLite.Mcp;
 /// <summary>
 /// #9639: the mute-rule writes, twins of Darling's mute rule tools. Each saves through <see cref="MuteRuleService"/>, the same
 /// code Manage Mute Rules runs, so the running app's mute cache follows with no restart. Darling's start time, repeat schedule,
-/// digest action, server id and external source have no column here and no argument.
+/// digest action and external source have no column here and no argument.
 /// </summary>
 public sealed partial class McpAlertTools
 {
@@ -32,6 +32,7 @@ public sealed partial class McpAlertTools
         expires_at_utc = r.ExpiresAtUtc?.ToString("o"),
         reason = r.Reason,
         server_name = r.ServerName,
+        server_id = r.ServerId,
         metric_name = r.MetricName,
         /* #5654: always null in Lite (no external alert intake); the key keeps one rule shape across products. */
         external_source = (string?)null,
@@ -42,6 +43,22 @@ public sealed partial class McpAlertTools
         client_app_pattern = r.ClientAppPattern,
         match_summary = r.Summary
     };
+
+    private static bool KnownServer(int serverId, IReadOnlyDictionary<int, string>? serverNames, out string? name)
+    {
+        name = null;
+        return serverNames is not null && serverNames.TryGetValue(serverId, out name);
+    }
+
+    private static string UnknownServerId(int serverId) =>
+        $"server_id {serverId} is not a listed server. Use a server_id from list_servers, or leave it out to scope by server_name.";
+
+    /// <summary>The id of the one listed server with this name, or null when none or several have it.</summary>
+    private static int? ServerIdForName(string? name, IReadOnlyDictionary<int, string>? serverNames)
+    {
+        var ids = (serverNames ?? new Dictionary<int, string>()).Where(s => Same(s.Value, name)).Select(s => s.Key).Take(2).ToArray();
+        return ids.Length == 1 ? ids[0] : null;
+    }
 
     private static string? Trimmed(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
@@ -87,9 +104,11 @@ public sealed partial class McpAlertTools
         "Served only when mcp_allow_writes is true. server_name and metric_name match the alert's exact values (see get_alert_history, get_mute_rules); the *_pattern fields are case-insensitive substrings, and each applies only to the metrics whose alerts carry that dimension (the window hides the other boxes), so a pattern the metric never carries is refused. " +
         "expires_at is an optional ISO-8601 UTC instant in the future after which the rule stops applying; omit it for a permanent rule. The running app uses the rule at once. " +
         "Returns {status:\"created\", mute_rule:{...} as stored, previous:null, undo (the delete_mute_rule call)}, or {status:\"already_exists\", rule_id, mute_rule} when an enabled, unexpired rule already holds the same scope, patterns and expiry (nothing is written; a retry is safe), {status:\"invalid\"} with nothing written, or {status:\"unavailable\"} while an earlier database reset's saved-settings restore is pending. " +
-        "Lite has no start time, repeat schedule, digest action, server_id or external_source for a rule, so this tool takes none of them.")]
+        "server_id scopes the rule to one server when several share a name: only that server's alerts match, and server_name is then only a label. " +
+        "Lite has no start time, repeat schedule, digest action or external_source for a rule, so this tool takes none of them.")]
     public static Task<string> CreateMuteRule(
         LocalDataService dataService,
+        ServerManager serverManager,
         MuteRuleService muteRuleService,
         [Description("Scope the rule to this server (its display name, as get_alert_history reports). Omit for all servers.")] string? server_name = null,
         [Description("Scope to this alert metric (e.g. 'High CPU', 'Blocking Detected', 'Deadlocks Detected'). Omit for all metrics.")] string? metric_name = null,
@@ -99,13 +118,16 @@ public sealed partial class McpAlertTools
         [Description("Case-insensitive substring the alert's job name must contain. Omit for any job.")] string? job_name_pattern = null,
         [Description("Case-insensitive substring of the alert's client application name (e.g. 'Management Studio'). Omit for any.")] string? client_app_pattern = null,
         [Description("Optional human-readable reason, shown in the mute-rule list.")] string? reason = null,
-        [Description("Optional ISO-8601 UTC expiry (e.g. 2027-08-01T00:00:00Z), which must be in the future; after this the rule no longer mutes. Omit for a permanent rule.")] string? expires_at = null) =>
+        [Description("Optional ISO-8601 UTC expiry (e.g. 2027-08-01T00:00:00Z), which must be in the future; after this the rule no longer mutes. Omit for a permanent rule.")] string? expires_at = null,
+        [Description("Scope to this server's id (from list_servers), so a server with the same name still alerts. Omit to scope by server_name.")] int? server_id = null) =>
         CreateMuteRuleAsync(muteRuleService, dataService.Database.ArchivePath, server_name, metric_name, database_pattern, query_text_pattern,
-            wait_type_pattern, job_name_pattern, client_app_pattern, reason, expires_at);
+            wait_type_pattern, job_name_pattern, client_app_pattern, reason, expires_at,
+            server_id: server_id, serverNames: ServerNames(serverManager.GetAllServers()));
 
     internal static async Task<string> CreateMuteRuleAsync(
         MuteRuleService service, string archivePath, string? server_name, string? metric_name, string? database_pattern, string? query_text_pattern,
-        string? wait_type_pattern, string? job_name_pattern, string? client_app_pattern, string? reason, string? expires_at, DateTime? nowUtc = null)
+        string? wait_type_pattern, string? job_name_pattern, string? client_app_pattern, string? reason, string? expires_at, DateTime? nowUtc = null,
+        int? server_id = null, IReadOnlyDictionary<int, string>? serverNames = null)
     {
         try
         {
@@ -126,13 +148,21 @@ public sealed partial class McpAlertTools
                 expiresAtUtc = parsed;
             }
 
+            /* An id of no listed server would make a rule that mutes nothing. */
+            string? registeredName = null;
+            if (server_id is { } id && !KnownServer(id, serverNames, out registeredName))
+            {
+                return Invalid("server_id", UnknownServerId(id));
+            }
+
             var rule = new MuteRule
             {
                 Enabled = true,
                 CreatedAtUtc = now,
                 ExpiresAtUtc = expiresAtUtc,
                 Reason = Trimmed(reason),
-                ServerName = Trimmed(server_name),
+                ServerName = Trimmed(server_name) ?? registeredName,
+                ServerId = server_id,
                 MetricName = Trimmed(metric_name),
                 DatabasePattern = Trimmed(database_pattern),
                 QueryTextPattern = Trimmed(query_text_pattern),
@@ -192,7 +222,7 @@ public sealed partial class McpAlertTools
     }
 
     private static bool SameScope(MuteRule a, MuteRule b) =>
-        Same(a.ServerName, b.ServerName) && Same(a.MetricName, b.MetricName) && Same(a.DatabasePattern, b.DatabasePattern)
+        a.ServerId == b.ServerId && Same(a.ServerName, b.ServerName) && Same(a.MetricName, b.MetricName) && Same(a.DatabasePattern, b.DatabasePattern)
         && Same(a.QueryTextPattern, b.QueryTextPattern) && Same(a.WaitTypePattern, b.WaitTypePattern) && Same(a.JobNamePattern, b.JobNamePattern)
         && Same(a.ClientAppPattern, b.ClientAppPattern) && a.ExpiresAtUtc == b.ExpiresAtUtc;
 
@@ -288,6 +318,7 @@ public sealed partial class McpAlertTools
             }
 
             Add("server_name", existing.ServerName);
+            Add("server_id", existing.ServerId);
             Add("metric_name", existing.MetricName);
             Add("database_pattern", existing.DatabasePattern);
             Add("query_text_pattern", existing.QueryTextPattern);
@@ -312,23 +343,25 @@ public sealed partial class McpAlertTools
     }
 
     private static readonly string[] MuteEditableFields =
-        ["server_name", "metric_name", "database_pattern", "query_text_pattern", "wait_type_pattern", "job_name_pattern", "client_app_pattern", "reason", "expires_at_utc"];
+        ["server_name", "server_id", "metric_name", "database_pattern", "query_text_pattern", "wait_type_pattern", "job_name_pattern", "client_app_pattern", "reason", "expires_at_utc"];
 
     [McpServerTool(Name = "update_mute_rule"), Description(
         "Write: edits an existing alert mute rule IN PLACE by its id. PARTIAL update: send only the fields to change, in the shape get_mute_rules returns; a field you do NOT send stays as stored, and an EXPLICIT JSON null CLEARS that field. enabled is NOT editable here (use set_mute_rule_enabled); created_at_utc never moves. Clearing scope fields WIDENS the rule: one left with none mutes EVERY alert. Returns updated, unchanged, not_found, or invalid (nothing written). Served only when mcp_allow_writes is true.<<GUIDE>>" +
         "Write: edits an existing alert mute rule IN PLACE by its id, the Edit button in Manage Mute Rules. PARTIAL update: send only the fields to change, in the shape get_mute_rules returns; a field you do not send stays as stored, and an explicit JSON null CLEARS it. " +
-        "Editable fields: server_name, metric_name, database_pattern, query_text_pattern, wait_type_pattern, job_name_pattern, client_app_pattern, reason, expires_at_utc (null makes the rule permanent; create_mute_rule's expires_at is accepted as an alias, send only one). " +
+        "Editable fields: server_name, server_id (a listed server's id, null scopes by name again; a changed server_name sent without it takes that server's id when the rule had one), metric_name, database_pattern, query_text_pattern, wait_type_pattern, job_name_pattern, client_app_pattern, reason, expires_at_utc (null makes the rule permanent; create_mute_rule's expires_at is accepted as an alias, send only one). " +
         "enabled is not editable here (use set_mute_rule_enabled) and created_at_utc never moves. Clearing scope fields WIDENS the rule: one left with none mutes EVERY alert. A pattern the (resulting) metric's alerts never carry is refused. " +
         "Served only when mcp_allow_writes is true. Returns {status:\"updated\", updated_fields, mute_rule as stored, previous (the sent fields as they were), undo (the update_mute_rule call that sets them back)}, {status:\"unchanged\"} when nothing differs (writes nothing), {status:\"not_found\"}, {status:\"invalid\"} with nothing written, or {status:\"unavailable\"} while an earlier database reset's saved-settings restore is pending. " +
-        "Lite has no start time, repeat schedule, digest action, server_id or external_source for a rule, so those fields are refused.")]
+        "Lite has no start time, repeat schedule, digest action or external_source for a rule, so those fields are refused.")]
     public static Task<string> UpdateMuteRule(
         LocalDataService dataService,
+        ServerManager serverManager,
         MuteRuleService muteRuleService,
         [Description("The id of the mute rule to edit (from get_mute_rules or create_mute_rule).")] string rule_id,
         [Description("A JSON object with ONLY the mute-rule fields to change, in the shape get_mute_rules returns (e.g. {\"reason\":\"root cause found\"}). An explicit null clears a field; a field not sent does not change.")] string changes_json) =>
-        UpdateMuteRuleAsync(muteRuleService, dataService.Database.ArchivePath, rule_id, changes_json);
+        UpdateMuteRuleAsync(muteRuleService, dataService.Database.ArchivePath, rule_id, changes_json, ServerNames(serverManager.GetAllServers()));
 
-    internal static async Task<string> UpdateMuteRuleAsync(MuteRuleService service, string archivePath, string rule_id, string changes_json)
+    internal static async Task<string> UpdateMuteRuleAsync(MuteRuleService service, string archivePath, string rule_id, string changes_json,
+        IReadOnlyDictionary<int, string>? serverNames = null)
     {
         try
         {
@@ -399,6 +432,25 @@ public sealed partial class McpAlertTools
                 switch (field)
                 {
                     case "server_name": error = AddText(field, prop.Value, (r, v) => r.ServerName = v); break;
+                    case "server_id":
+                        if (prop.Value is null)
+                        {
+                            changes.Add((field, r => r.ServerId = null));
+                        }
+                        else if (prop.Value is not JsonValue idValue || !idValue.TryGetValue<int>(out var id))
+                        {
+                            error = "'server_id' must be a whole number, or null to scope the rule by server_name.";
+                        }
+                        else if (!KnownServer(id, serverNames, out _))
+                        {
+                            error = UnknownServerId(id);
+                        }
+                        else
+                        {
+                            changes.Add((field, r => r.ServerId = id));
+                        }
+
+                        break;
                     case "metric_name": error = AddText(field, prop.Value, (r, v) => r.MetricName = v); break;
                     case "database_pattern": error = AddText(field, prop.Value, (r, v) => r.DatabasePattern = v); break;
                     case "query_text_pattern": error = AddText(field, prop.Value, (r, v) => r.QueryTextPattern = v); break;
@@ -436,7 +488,7 @@ public sealed partial class McpAlertTools
                         error = $"'{field}' is derived from the scope fields and is not stored: edit the fields it summarizes instead.";
                         break;
                     default:
-                        error = $"Unknown field '{field}'. Editable fields: {string.Join(", ", MuteEditableFields)}. Lite has no start time, repeat schedule, digest action, server_id or external_source for a rule.";
+                        error = $"Unknown field '{field}'. Editable fields: {string.Join(", ", MuteEditableFields)}. Lite has no start time, repeat schedule, digest action or external_source for a rule.";
                         break;
                 }
             }
@@ -467,6 +519,13 @@ public sealed partial class McpAlertTools
             foreach (var change in changes)
             {
                 change.Apply(merged);
+            }
+
+            /* A rule with an id matches on the id alone, so a new name sent without one brings its server's id. */
+            if (existing.ServerId is not null && !Same(existing.ServerName, merged.ServerName) && !changes.Exists(c => c.Field == "server_id"))
+            {
+                merged.ServerId = ServerIdForName(merged.ServerName, serverNames);
+                changes.Add(("server_id", _ => { }));
             }
 
             if (PatternScopeRefusal(merged, out var scopeParameter, existing) is { } scopeProblem)
@@ -505,7 +564,8 @@ public sealed partial class McpAlertTools
     }
 
     private static bool SameEditable(MuteRule a, MuteRule b) =>
-        string.Equals(a.ServerName, b.ServerName, StringComparison.Ordinal)
+        a.ServerId == b.ServerId
+        && string.Equals(a.ServerName, b.ServerName, StringComparison.Ordinal)
         && string.Equals(a.MetricName, b.MetricName, StringComparison.Ordinal)
         && string.Equals(a.DatabasePattern, b.DatabasePattern, StringComparison.Ordinal)
         && string.Equals(a.QueryTextPattern, b.QueryTextPattern, StringComparison.Ordinal)

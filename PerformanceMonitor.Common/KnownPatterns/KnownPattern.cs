@@ -33,4 +33,16 @@ public sealed record KnownPattern(
     DateTime CreatedAtUtc,
     DateTime? ExpiresAtUtc,
     string? UpdatedBy = null,
-    DateTime? UpdatedAtUtc = null);
+    DateTime? UpdatedAtUtc = null)
+{
+    /// <summary>What an edit sends back to say which version it opened: the time of the last edit, or of the add when there was none.</summary>
+    public DateTime Version => UpdatedAtUtc ?? CreatedAtUtc;
+}
+
+/// <summary>How an edit of an entry ended. Only <see cref="Saved"/> wrote anything.</summary>
+public enum KnownPatternEditResult
+{
+    Saved,
+    Changed,
+    Gone,
+}
