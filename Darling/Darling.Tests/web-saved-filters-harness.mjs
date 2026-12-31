@@ -39,6 +39,9 @@ if (mode === "check" && passText === undefined) {
 /* ── the fake page ── */
 const noop = () => {};
 let created = []; // every element made since the route changed, attached or not
+/* A page that loops over a made-up value (a bucket width, a last page) would never end: it is stopped with an error instead. */
+let steps = 0;
+const step = () => { if (++steps > 2000000) throw new Error("the page never stops reading the made-up reply"); };
 class FakeNode {
   constructor(tag) {
     Object.assign(this, { tagName: String(tag).toUpperCase(), attrs: {}, dataset: {}, children: [], listeners: {}, parentNode: null, className: "", value: "", checked: false, disabled: false, hidden: false, own: "", options: [], selectedIndex: -1 });
@@ -50,6 +53,7 @@ class FakeNode {
       contains: (c) => names().includes(c),
       toggle: (c, on) => { const put = on === undefined ? !names().includes(c) : on; if (put) this.classList.add(c); else this.classList.remove(c); return put; },
     };
+    step();
     created.push(this);
   }
   get childNodes() { return this.children; }
@@ -147,7 +151,7 @@ globalThis.setTimeout = (fn, ms) => { if (typeof fn === "function" && !(ms > 100
 
 const pageErrors = [];
 let route = "startup";
-const pageError = (e) => pageErrors.push(route + ": " + (e && e.stack ? e.stack.split("\n").slice(0, 3).join(" | ") : String(e)));
+const pageError = (e) => pageErrors.push(route + ": " + (e && e.stack ? e.stack.split("\n").slice(0, 4).join(" | ") : String(e)));
 process.on("unhandledRejection", pageError);
 process.on("uncaughtException", pageError);
 
@@ -156,6 +160,7 @@ const TIME = new Date(Date.now() - 600000).toISOString();
 /* Words that say a reply is not data, or that there is more to fetch: absent. */
 const ABSENT = /^(then|toJSON|status|error|message|hints|reason|code)$|cursor|next_|unavailable|not_collected|truncated|partial|disabled|refused/i;
 function field(k) {
+  step();
   if (ABSENT.test(k)) return undefined;
   if (/(_utc|_at|time|date|_since|_start|_end)$/i.test(k)) return TIME;
   if (/^(is|has|can|was)_/.test(k)) return true;
@@ -171,6 +176,7 @@ function list() {
   return new Proxy([row()], { get: (t, k) => (k in t ? t[k] : k === Symbol.toPrimitive ? toText : typeof k === "symbol" ? undefined : inReply(k)) });
 }
 function inReply(k) {
+  step();
   if (ABSENT.test(k)) return undefined;
   if (/(_utc|_at|_time|_start|_end|_count|_ms|_mb|_pct|_hours|_minutes|_seconds|_id|_name|_note)$/.test(k)) return field(k);
   return list();
@@ -240,6 +246,7 @@ const collected = new Map();
 if (mode === "check") localStorage.setItem(STORE_KEY, JSON.stringify({ v: 1, grids: saved.map((s) => [s.key, Object.fromEntries(s.columns.map((c) => [c.id, { op: "contains", text: c.text }]))]) }));
 for (const r of routes) {
   route = r;
+  steps = 0;
   created = [];
   location.hash = r;
   for (const fn of listeners.hashchange || []) fn({});
