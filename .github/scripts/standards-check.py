@@ -4,7 +4,8 @@
 It reads `git diff <base>...<head>` and the PR body, never the source tree. The rules:
   removed-test  A [Fact] or [Theory] method goes and no file adds it again. Passes when the body names the method or its
                 class. A file that adds at least as many test methods as it removes is a rewrite: printed, not failed.
-  skip          A test gets `Skip = ...` on an attribute, or a call to `Assert.Skip(`.
+  skip          A test gets `Skip = ...` on an attribute, or an `Assert.Skip(` that no `if`, `else` or `catch`
+                guards. A guarded one is the same as `Assert.SkipWhen`, the normal form for a missing database or tool.
   warning       A NoWarn entry, a `#pragma warning disable` or a SuppressMessage is added.
   time-limit    A line in a test file changes only in one number, names a time limit, and the number goes up.
   quarantine    A line in .github/ci-quarantine.txt has no `#<issue>`. Only the issue number passes it.
@@ -41,7 +42,8 @@ PRAGMA = re.compile(r"^[ \t]*#pragma warning disable\b([^\n/]*)", re.MULTILINE)
 SUPPRESS = re.compile(r'\bSuppressMessage(?:Attribute)?\s*\(\s*"[^"\n]*"\s*,\s*"([^":\n]*)')
 NOWARN = re.compile(r'<NoWarn\b[^>]*>([^<]*)</NoWarn>|\bNoWarn\s*=\s*"([^"]*)"')
 NUMBER = re.compile(r"(?<![\w.#])\d[\d_]*(?:\.\d[\d_]*)?")
-TIME_LIMIT = re.compile(r"timeout|budget|deadline|patience|limit", re.IGNORECASE)
+# A bare upper-case LIMIT is the SQL keyword.
+TIME_LIMIT = re.compile(r"(?i:timeout|budget|deadline|patience)|[Ll]imit|_LIMIT")
 
 
 class FileDiff:
@@ -116,13 +118,30 @@ def test_methods(text):
     return counts, classes
 
 
+def is_guarded(text, position):
+    """Whether the statement at `position` is the first one under an `if`, `else` or `catch`."""
+    before = text[:position].rstrip()
+    if before.endswith("{"):
+        before = before[:-1].rstrip()
+    if before.endswith(")"):
+        depth = 0
+        for i in range(len(before) - 1, -1, -1):
+            depth += {")": 1, "(": -1}.get(before[i], 0)
+            if depth == 0:
+                before = before[:i].rstrip()
+                break
+        return re.search(r"\b(?:if|catch|when)$", before) is not None
+    return re.search(r"\b(?:else|catch)$", before) is not None
+
+
 def skips(text):
     found = Counter()
     for match in SKIP_ATTRIBUTE.finditer(text):
         method = METHOD.search(text, match.end())
         found["Skip on " + (method.group(1) if method else "?")] += 1
     for match in SKIP_CALL.finditer(text):
-        found["Assert.Skip in " + last_before(METHOD, text, match.start())] += 1
+        if not is_guarded(text, match.start()):
+            found["Assert.Skip in " + last_before(METHOD, text, match.start())] += 1
     return found
 
 
