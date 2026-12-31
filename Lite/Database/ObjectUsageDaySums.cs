@@ -455,6 +455,10 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /* The row that says a removal's rewrite has not finished, so a restart does not forget it (#12815). */
     private const string RewriteOwedKey = "rewrite_owed";
 
+    /* One row for each server with its newest removed day, so a restart on the same UTC day does not build that day again (#14222). */
+    private const string RemovedKey = "removed_day";
+    private const string RemovedDateFormat = "yyyy-MM-dd";
+
     /// <summary>How long a failed rewrite waits before its next try (#12815).</summary>
     internal static readonly TimeSpan RewriteRetryWait = TimeSpan.FromHours(1);
 
@@ -581,7 +585,7 @@ AND   c.day < CAST($3 AS DATE)";
         internal int LastDays;
 
         /// <summary>The newest day a pass removed of each asked server, and the UTC day it did. The bytes per unit of weight move when a day goes, so until
-        /// midnight no pass builds that day or an older one of the server again (#14204).</summary>
+        /// midnight no pass builds that day or an older one of the server again (#14204). Stored, and loaded with the asked servers (#14222).</summary>
         internal Dictionary<int, (DateTime On, DateTime Day)> Removed { get; } = [];
 
         /// <summary>The last UTC day the log said that removed days wait for the next one (#14204).</summary>
@@ -1184,6 +1188,13 @@ WHERE c.usable";
                 foreach (var server in removing.GroupBy(k => k.ServerId))
                 {
                     var days = server.Select(k => k.Day).ToList();
+                    (DateTime On, DateTime Day)? noted = null;
+                    if (askedNow.ContainsKey(server.Key))
+                    {
+                        var newest = days.Max();
+                        noted = (today, IsRemoved(server.Key, newest) ? boundState.Removed[server.Key].Day : newest);
+                    }
+
                     var isRemoved = holds.Run("make room", connection =>
                     {
                         /* Other work runs before this hold gets the lock, so a server can be read for the first time since the plan was made. It keeps its days. */
@@ -1196,6 +1207,7 @@ WHERE c.usable";
                         {
                             RemoveDays(connection, server.Key, days);
                             MarkRewriteOwed(connection, nowUtc);
+                            StoreRemoved(connection, server.Key, noted, today);
                         });
                         return true;
                     });
@@ -1208,10 +1220,9 @@ WHERE c.usable";
                     boundState.RewritePending = true;
                     boundState.RewriteOwed = true;
                     marks.TryRemove(server.Key, out _);
-                    if (askedNow.ContainsKey(server.Key))
+                    if (noted is { } last)
                     {
-                        var newest = days.Max();
-                        boundState.Removed[server.Key] = (today, IsRemoved(server.Key, newest) ? boundState.Removed[server.Key].Day : newest);
+                        boundState.Removed[server.Key] = last;
                     }
                 }
             }
@@ -1494,7 +1505,7 @@ SELECT $1, CAST($2 AS DATE), count(*), max(collection_id), sum(execution_count),
 " + DayRows + @"
 HAVING count(*) > 0", serverId, dayStart, dayEnd, usable);
 
-    /// <summary>Loads the stored asked servers once, the later time winning, then stores each server whose row is missing or over a day old and
+    /// <summary>Loads the stored asked servers and today's removed days once, the later value winning, then stores each server whose row is missing or over a day old and
     /// drops the rows past <see cref="AskedDays"/> (#12815). A failed load or write is tried again at the next pass.</summary>
     private static void SyncAsked(PassHolds holds, DuckDbInitializer duckDb, BoundState state, ILogger? logger, DateTime nowUtc)
     {
@@ -1503,8 +1514,17 @@ HAVING count(*) > 0", serverId, dayStart, dayEnd, usable);
         {
             if (state.Stored is null)
             {
-                var (loaded, owed) = holds.Run("asked load", connection => (ReadAsked(connection, nowUtc), ReadRewriteOwed(connection)));
+                var (loaded, owed, removed) = holds.Run(
+                    "asked load", connection => (ReadAsked(connection, nowUtc), ReadRewriteOwed(connection), ReadRemoved(connection, nowUtc.Date)));
                 state.RewriteOwed |= owed;
+                foreach (var (serverId, last) in removed)
+                {
+                    if (!state.Removed.TryGetValue(serverId, out var known) || last.CompareTo(known) > 0)
+                    {
+                        state.Removed[serverId] = last;
+                    }
+                }
+
                 foreach (var (serverId, at) in loaded)
                 {
                     live.AddOrUpdate(serverId, at, (_, known) => known > at ? known : at);
@@ -1563,6 +1583,50 @@ INSERT INTO collector_state (server_id, collector_name, state_key, state_value, 
 VALUES (0, $1, $2, $3, $4)
 ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = excluded.state_value, updated_at = excluded.updated_at",
             AskedCollector, RewriteOwedKey, at.ToString("o", CultureInfo.InvariantCulture), at);
+    }
+
+    /// <summary>Stores a server's newest removed day, when there is one, and drops the rows of earlier UTC days. The caller holds the store's lock
+    /// and the removal's transaction.</summary>
+    private static void StoreRemoved(DuckDBConnection connection, int serverId, (DateTime On, DateTime Day)? removed, DateTime today)
+    {
+        Execute(connection, "DELETE FROM collector_state WHERE collector_name = $1 AND state_key = $2 AND updated_at < $3",
+            AskedCollector, RemovedKey, DateTime.SpecifyKind(today, DateTimeKind.Unspecified));
+        if (removed is not { } last)
+        {
+            return;
+        }
+
+        Execute(connection, @"
+INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = excluded.state_value, updated_at = excluded.updated_at",
+            serverId, AskedCollector, RemovedKey,
+            last.On.ToString(RemovedDateFormat, CultureInfo.InvariantCulture) + " " + last.Day.ToString(RemovedDateFormat, CultureInfo.InvariantCulture),
+            DateTime.SpecifyKind(last.On, DateTimeKind.Unspecified));
+    }
+
+    /// <summary>The newest removed day of each server that lost one on <paramref name="today"/>. A value that does not parse is left out.</summary>
+    private static Dictionary<int, (DateTime On, DateTime Day)> ReadRemoved(DuckDBConnection connection, DateTime today)
+    {
+        var removed = new Dictionary<int, (DateTime On, DateTime Day)>();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT server_id, state_value FROM collector_state WHERE collector_name = $1 AND state_key = $2";
+        command.Parameters.Add(new DuckDBParameter { Value = AskedCollector });
+        command.Parameters.Add(new DuckDBParameter { Value = RemovedKey });
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            var parts = (reader.IsDBNull(1) ? string.Empty : reader.GetString(1)).Split(' ');
+            if (parts.Length == 2 && TryParseDay(parts[0], out var on) && TryParseDay(parts[1], out var day) && on == today)
+            {
+                removed[reader.GetInt32(0)] = (on, day);
+            }
+        }
+
+        return removed;
+
+        static bool TryParseDay(string text, out DateTime day) =>
+            DateTime.TryParseExact(text, RemovedDateFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out day);
     }
 
     private static bool ReadRewriteOwed(DuckDBConnection connection) =>

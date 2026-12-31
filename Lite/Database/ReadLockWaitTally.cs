@@ -208,12 +208,13 @@ internal sealed class ReadLockWaitTally : IDisposable
 
 /// <summary>
 /// The phases of one MCP read in the order they ran, each timed apart, for the slow-read line. Whatever part of the total no
-/// phase accounts for is "other".
+/// phase accounts for is "other". The longest single read-lock hold is a value of its own, not a phase.
 /// </summary>
 internal sealed class ReadPhaseSplit
 {
     private readonly List<(string Name, long Ticks)> _phases = new();
     private readonly long _startedAt = Stopwatch.GetTimestamp();
+    private long? _longestHold;
 
     /// <summary>Awaits <paramref name="read"/> and adds its time to <paramref name="phase"/>. A phase run twice adds up.</summary>
     internal async System.Threading.Tasks.Task<T> TimeAsync<T>(string phase, Func<System.Threading.Tasks.Task<T>> read)
@@ -237,9 +238,13 @@ internal sealed class ReadPhaseSplit
         else _phases[i] = (phase, _phases[i].Ticks + ticks);
     }
 
+    /// <summary>Notes one read-lock hold of <paramref name="ticks"/> of stopwatch time. The longest one is kept (#14220).</summary>
+    internal void NoteHold(long ticks) => _longestHold = Math.Max(_longestHold ?? 0, ticks);
+
     internal TimeSpan Total => Stopwatch.GetElapsedTime(_startedAt);
 
-    /// <summary><c>tag scope 3 ms, top read 900 ms, other 12 ms</c>, in the order the phases first ran.</summary>
+    /// <summary><c>tag scope 3 ms, top read 900 ms, other 12 ms, longest hold 850 ms</c>, the phases in the order they first ran and the hold only
+    /// when a read noted one.</summary>
     internal string Describe(TimeSpan total)
     {
         long accounted = 0;
@@ -252,6 +257,11 @@ internal sealed class ReadPhaseSplit
 
         var other = total - Stopwatch.GetElapsedTime(0, accounted);
         parts.Add(string.Create(CultureInfo.InvariantCulture, $"other {(long)Math.Max(0, other.TotalMilliseconds)} ms"));
+        if (_longestHold is { } hold)
+        {
+            parts.Add(string.Create(CultureInfo.InvariantCulture, $"longest hold {(long)Stopwatch.GetElapsedTime(0, hold).TotalMilliseconds} ms"));
+        }
+
         return string.Join(", ", parts);
     }
 }

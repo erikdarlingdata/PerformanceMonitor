@@ -13,6 +13,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Darling.Tests;
@@ -964,15 +965,29 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         var scanned = await ScannedReplyAsync(service, "Sales", start);
         var pruned = new[] { -3, -2, -1 };
         var fired = 0;
+        var phases = new ReadPhaseSplit();
+        var inTheTransaction = TimeSpan.FromMilliseconds(1500);
+        var statementReads = 0;
+        service.InObjectUsageHoldForTests = (read, _) => statementReads += fired == 3 && read == LocalDataService.ObjectUsageStatementsReadName ? 1 : 0;
 
-        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, afterPlan: () =>
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, phases, afterPlan: () =>
         {
             /* Every try's plan is changed by the time its reads end: two split tries, then the one-transaction read. */
             MakeDayUnusable(_today.AddDays(pruned[fired++]));
+            if (fired == 3)
+            {
+                TestWait.Elapse(inTheTransaction);
+            }
+
             return Task.CompletedTask;
         });
 
         Assert.Equal(3, fired);
+        /* The days -3, -2 and -1 are raw by then, and one statement over several days with their texts can need more memory than DuckDB may take. */
+        Assert.True(statementReads >= 3, $"{statementReads} statements read the raw days");
+        /* The transaction is one hold, and the slow-read line names it when it is the longest (#14220). */
+        var longest = Regex.Match(phases.Describe(phases.Total), @"longest hold (\d+) ms");
+        Assert.True(longest.Success && long.Parse(longest.Groups[1].Value, CultureInfo.InvariantCulture) >= inTheTransaction.TotalMilliseconds - 50, longest.Value);
         Assert.Equal(scanned.Executions, Canon(executions));
         Assert.Equal(scanned.References, Canon(references));
     }

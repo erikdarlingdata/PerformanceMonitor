@@ -15,6 +15,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Darling.Tests;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
@@ -96,7 +97,7 @@ public sealed class ObjectUsageSlicesTests : IDisposable
         Assert.True(await _store.WarmArchiveDayRowsAsync(TestContext.Current.CancellationToken, new ArchiveReadLimiter(1)) > 0);
 
     /// <summary>One statement of its own per day, each day in an archive file of its own, and one in the hot table.</summary>
-    private async Task SeedDaysApartAsync()
+    private async Task SeedDaysApartAsync(bool warm = true)
     {
         foreach (var day in new[] { 10, 12, 14 })
         {
@@ -106,7 +107,10 @@ public sealed class ObjectUsageSlicesTests : IDisposable
 
         Run(Simple(Day(16, 6), "Sales", 16, 16, 16, "dbo.P16", "select 1 from dbo.T16"));
         await _store.CreateArchiveViewsAsync();
-        await WarmAsync();
+        if (warm)
+        {
+            await WarmAsync();
+        }
     }
 
     private static string[] Modules(ObjectExecutionWindow window) =>
@@ -164,20 +168,25 @@ public sealed class ObjectUsageSlicesTests : IDisposable
             "DELETE FROM object_usage_day_statements WHERE day <> DATE '2026-03-15'",
             "DELETE FROM object_usage_day_modules WHERE day <> DATE '2026-03-15'",
             "DELETE FROM object_usage_day_texts WHERE day <> DATE '2026-03-15'");
-        await WarmAsync();
         var plan = await _service.PlanObjectUsageDaysAsync(ServerId, WindowStart);
         Assert.Equal(new DateOnly(2026, 3, 15), Assert.Single(plan.SummedDays));
 
         var holds = 0;
         _service.InObjectUsageHoldForTests = (read, _) => holds += read == Statements ? 1 : 0;
-        async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References, int Holds)> ReadAsync(string database, LockedConnection? open = null)
+        async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References, int Holds)> ReadAsync(string database, LockedConnection? open = null, DateTime? through = null)
         {
             holds = 0;
-            var executions = await _service.GetObjectExecutionsAsync(ServerId, database, WindowStart, null, plan, open);
-            var references = await _service.GetObjectReferencesAsync(ServerId, database, WindowStart, executions, null, null, plan, open);
+            var executions = await _service.GetObjectExecutionsAsync(ServerId, database, WindowStart, null, plan, open, through);
+            var references = await _service.GetObjectReferencesAsync(ServerId, database, WindowStart, executions, null, null, plan, open, through);
             return (executions, references, holds);
         }
 
+        /* With no kept day rows the cuts are the midnights of the window: days 9 to 14 and 16, and the summed day. */
+        var salesByCalendar = await ReadAsync("Sales", through: Day(16, 3, 20));
+        var otherByCalendar = await ReadAsync("Other", through: Day(16, 3, 20));
+        Assert.Equal(8, salesByCalendar.Holds);
+
+        await WarmAsync();
         var sales = await ReadAsync("Sales");
         var other = await ReadAsync("Other");
         /* Days 10, 11, 12 and 14 of the archive, the hot day with the last of them, and the summed day. */
@@ -188,17 +197,17 @@ public sealed class ObjectUsageSlicesTests : IDisposable
         Assert.Equal(["Elsewhere 70"], Names(other.References));
         Assert.Equal((3L, 0L), (other.References.Statements, other.References.StatementsWithoutText));
 
-        /* On a caller's connection the read is one slice over the archive view. */
+        /* On a caller's connection the read takes the calendar days too, over the archive view. */
         var held = _store.AcquireReadLock();
         var connection = _store.CreateConnection();
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         using var open = new LockedConnection(connection, held);
-        foreach (var (database, sliced) in new[] { ("Sales", sales), ("Other", other) })
+        foreach (var (database, sliced) in new[] { ("Sales", sales), ("Other", other), ("Sales", salesByCalendar), ("Other", otherByCalendar) })
         {
-            var whole = await ReadAsync(database, open);
-            Assert.Equal(0, whole.Holds);
-            Assert.Equal(Canon(whole.Executions), Canon(sliced.Executions));
-            Assert.Equal(Canon(whole.References), Canon(sliced.References));
+            var onOne = await ReadAsync(database, open, Day(16, 3, 20));
+            Assert.Equal(8, onOne.Holds);
+            Assert.Equal(Canon(onOne.Executions), Canon(sliced.Executions));
+            Assert.Equal(Canon(onOne.References), Canon(sliced.References));
         }
     }
 
@@ -209,14 +218,101 @@ public sealed class ObjectUsageSlicesTests : IDisposable
     public async Task AWriterThatWaitsDuringTheFirstSlice_HasTheLockBeforeTheSecondSliceOpens(string slicedRead, int firstSlice)
     {
         await SeedDaysApartAsync();
+        _ = await ReadWithAWriterInTheFirstSliceAsync(slicedRead, firstSlice, async () =>
+        {
+            var executions = await _service.GetObjectExecutionsAsync(ServerId, "Sales", WindowStart);
+            return (executions, await _service.GetObjectReferencesAsync(ServerId, "Sales", WindowStart, executions));
+        });
+    }
+
+    /// <summary>#14220: while the fill of the day rows cannot finish, the read is cut at the midnights of its window, so a writer gets in between.</summary>
+    [Theory]
+    [InlineData(Executions, 1, 10)]
+    [InlineData(Statements, 0, 8)]
+    public async Task WithoutDayRows_TheReadIsCutAtMidnights_AndAWriterGetsInBetween(string slicedRead, int firstSlice, int expectedHolds)
+    {
+        await SeedDaysApartAsync(warm: false);
+        var limiter = new ArchiveReadLimiter(1);
+        _service.ArchiveReadLimiterForTests = limiter;
+        _service.ObjectUsageDayRowsWaitForTests = TimeSpan.FromMilliseconds(50);
+        var phases = new ReadPhaseSplit();
+        (ObjectExecutionWindow Executions, ObjectReferenceWindow References, int Holds) cold;
+        using (await limiter.EnterAsync(TestContext.Current.CancellationToken))
+        {
+            cold = await ReadWithAWriterInTheFirstSliceAsync(
+                slicedRead, firstSlice, () => _service.ReadObjectUsageStatementsAsync(ServerId, "Sales", WindowStart, phases));
+        }
+
+        Assert.Equal(expectedHolds, cold.Holds);
+        Assert.Matches(@"longest hold \d+ ms", phases.Describe(phases.Total));
+
+        _service.InObjectUsageHoldForTests = null;
+        _ = await _store.WarmArchiveDayRowsAsync(TestContext.Current.CancellationToken, limiter);
+        Assert.NotNull(_store.ArchiveDayRowsNow());
+        var warm = await _service.ReadObjectUsageStatementsAsync(ServerId, "Sales", WindowStart);
+        Assert.Equal(Canon(warm.Executions), Canon(cold.Executions));
+        Assert.Equal(Canon(warm.References), Canon(cold.References));
+    }
+
+    /// <summary>#14220: a call that comes during the fill of the day rows waits for it with no lock held, then reads the slices of the kept rows.</summary>
+    [Fact]
+    public async Task ACallDuringTheFill_WaitsWithNoLockHeld_ThenReadsWithTheKeptRows()
+    {
+        await SeedDaysApartAsync(warm: false);
+        var limiter = new ArchiveReadLimiter(1);
+        _service.ArchiveReadLimiterForTests = limiter;
+        _service.ObjectUsageDayRowsWaitForTests = Hang;
+        /* The fill lists the files with no lock held, right before it waits for its slot. */
+        using var listed = new ManualResetEventSlim(false);
+        _store.ArchiveListingForTests = table =>
+        {
+            listed.Set();
+            return _store.ArchiveParquetFiles(table);
+        };
+        var released = false;
+        var holdsBeforeRelease = 0;
+        var statementHolds = 0;
+        _service.InObjectUsageHoldForTests = (read, _) =>
+        {
+            holdsBeforeRelease += Volatile.Read(ref released) ? 0 : 1;
+            statementHolds += read == Statements ? 1 : 0;
+        };
+
+        Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> call;
+        using (await limiter.EnterAsync(TestContext.Current.CancellationToken))
+        {
+            call = Task.Run(() => _service.ReadObjectUsageStatementsAsync(ServerId, "Sales", WindowStart), TestContext.Current.CancellationToken);
+            await TestWait.UntilAsync(() => listed.IsSet, "the fill to list the archive", Hang, TestContext.Current.CancellationToken);
+            using (_store.AcquireWriteLock(Hang))
+            {
+                Volatile.Write(ref released, true);
+            }
+        }
+
+        var (executions, references) = await call.WaitAsync(Hang, TestContext.Current.CancellationToken);
+        Assert.Equal(0, holdsBeforeRelease);
+        Assert.Equal(3, statementHolds);
+        Assert.Equal(["dbo.P10 10", "dbo.P12 12", "dbo.P14 14", "dbo.P16 16"], Modules(executions));
+        Assert.Equal(["T10 10", "T12 12", "T14 14", "T16 16"], Names(references));
+    }
+
+    /// <summary>Runs <paramref name="readAsync"/> with a writer that asks for the lock during the sliced read's first slice, and checks that it had
+    /// the lock before the second one. Holds is the number of the sliced read's holds.</summary>
+    private async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References, int Holds)> ReadWithAWriterInTheFirstSliceAsync(
+        string slicedRead, int firstSlice, Func<Task<(ObjectExecutionWindow, ObjectReferenceWindow)>> readAsync)
+    {
         _store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
         _store.NotesNoMeasuredReadHoldForTests = true;
         using var writerHeld = new ManualResetEventSlim(false);
         Exception? writerFailure = null;
         Thread? writer = null;
         bool? heldBeforeSecondSlice = null;
+        var holds = 0;
+        ObjectExecutionWindow executions;
+        ObjectReferenceWindow references;
         _service.InObjectUsageHoldForTests = (read, hold) =>
         {
+            holds += read == slicedRead ? 1 : 0;
             if (read == slicedRead && hold == firstSlice)
             {
                 writer = new Thread(() =>
@@ -246,8 +342,7 @@ public sealed class ObjectUsageSlicesTests : IDisposable
         DuckDbInitializer.PollingWriterYieldBoundForTests = Hang;
         try
         {
-            var executions = await _service.GetObjectExecutionsAsync(ServerId, "Sales", WindowStart);
-            var references = await _service.GetObjectReferencesAsync(ServerId, "Sales", WindowStart, executions);
+            (executions, references) = await readAsync();
             Assert.Equal(["T10 10", "T12 12", "T14 14", "T16 16"], Names(references));
         }
         finally
@@ -258,6 +353,7 @@ public sealed class ObjectUsageSlicesTests : IDisposable
 
         Assert.Null(writerFailure);
         Assert.True(heldBeforeSecondSlice, "the second slice opened before the waiting writer had the lock");
+        return (executions, references, holds);
     }
 
     /// <summary>During each slice the files of the other days are locked, so a slice that opens one of them fails.</summary>

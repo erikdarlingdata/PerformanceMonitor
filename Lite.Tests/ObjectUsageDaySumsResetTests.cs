@@ -1737,6 +1737,37 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         Assert.Empty(removed.Intersect(CatalogDays()));
     }
 
+    /// <summary>#14222: the passes after the restart have ample room, so only the stored removal keeps the removed days out.</summary>
+    [Fact]
+    public async Task AfterARestart_ADayRemovedToMakeRoom_IsNotBuiltAgainUntilTheNextUtcDay()
+    {
+        await OpenStoreAsync();
+        AddFullDays(ServerId, 2000, Enumerable.Range(2, 25).ToArray());
+        ObjectUsageDaySums.NoteAsked(_store!, ServerId, _today.AddHours(11));
+        Assert.Equal(25, await UnboundedPassAsync());
+        var limit = LimitWithTarget(CheckpointedSumsBytes());
+        AddFullDays(ServerId, 2000, 1);
+        var before = CatalogDays();
+        _ = await PassAsync(limit);
+        _ = CheckpointedSumsBytes();
+        var removed = before.Except(CatalogDays()).ToArray();
+        Assert.NotEmpty(removed);
+
+        await RestartStoreAsync();
+        _ = await BuildTheRestWithRoomAsync();
+        Assert.Contains((ServerId, 1), CatalogDays());
+        Assert.Empty(removed.Intersect(CatalogDays()));
+
+        await RestartStoreAsync();
+        for (var pass = 0; pass < 3; pass++)
+        {
+            _ = await PassAtAsync(_today.AddDays(1).AddHours(12), Roomy());
+            _ = CheckpointedSumsBytes();
+        }
+
+        Assert.Empty(removed.Except(CatalogDays()));
+    }
+
     private const int ThirdServerId = ServerId + 2;
 
     private int[] DaysOf(int serverId) => [.. CatalogDays().Where(d => d.Server == serverId).Select(d => d.DaysAgo)];

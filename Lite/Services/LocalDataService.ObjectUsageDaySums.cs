@@ -202,6 +202,7 @@ FROM ";
     /// A changed summed day or archive view, or a Query Store write (#12715), reruns the split read once, then the one-transaction read runs.
     /// A finished write or an archive change seen between two holds of one read ends the try at once.
     /// Both reads take their raw rows up to the newest finished Query Store run (#12648, #12758).
+    /// Right after a start it first waits for the archive's day rows, which cut the reads into slices (#14220).
     /// <paramref name="afterPlan"/>, <paramref name="betweenReads"/> and <paramref name="betweenBoundReads"/> are test seams.
     /// </summary>
     internal async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> ReadObjectUsageStatementsAsync(
@@ -209,6 +210,9 @@ FROM ";
         Func<Task>? afterPlan = null, Func<Task>? betweenReads = null, Func<Task>? betweenBoundReads = null)
     {
         var token = ReadScope.Effective(CancellationToken.None);
+        var waitStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        await WaitForArchiveDayRowsAsync(token);
+        phases?.Add("day rows wait", System.Diagnostics.Stopwatch.GetTimestamp() - waitStarted);
         for (var attempt = 0; attempt < SplitReadTries; attempt++)
         {
             var generation = _duckDb.ArchiveViewGeneration;
@@ -403,29 +407,37 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*//*RECENT*/";
         int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases, QueryTextScanCache? scanCache, Func<Task>? afterPlan)
     {
         using var connection = await OpenConnectionAsync();
-        using (var begin = connection.CreateCommand())
+        var opened = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
         {
-            begin.CommandText = "BEGIN TRANSACTION";
-            await begin.ExecuteNonQueryAsync();
-        }
+            using (var begin = connection.CreateCommand())
+            {
+                begin.CommandText = "BEGIN TRANSACTION";
+                await begin.ExecuteNonQueryAsync();
+            }
 
-        var plan = phases is null
-            ? await PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection)
-            : await phases.TimeAsync("day sums plan", () => PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection));
-        if (afterPlan is not null)
+            var plan = phases is null
+                ? await PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection)
+                : await phases.TimeAsync("day sums plan", () => PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection));
+            if (afterPlan is not null)
+            {
+                await afterPlan();
+            }
+
+            var executions = await GetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, connection);
+            var references = await GetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan, connection);
+            using (var commit = connection.CreateCommand())
+            {
+                commit.CommandText = "COMMIT";
+                await commit.ExecuteNonQueryAsync();
+            }
+
+            return (executions, references);
+        }
+        finally
         {
-            await afterPlan();
+            phases?.NoteHold(System.Diagnostics.Stopwatch.GetTimestamp() - opened);
         }
-
-        var executions = await GetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, connection);
-        var references = await GetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan, connection);
-        using (var commit = connection.CreateCommand())
-        {
-            commit.CommandText = "COMMIT";
-            await commit.ExecuteNonQueryAsync();
-        }
-
-        return (executions, references);
     }
 
     /// <summary><paramref name="sql"/> with its raw rows limited to the slice, the plan's raw days and <paramref name="throughUtc"/>.</summary>

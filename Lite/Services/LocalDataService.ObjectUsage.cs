@@ -271,7 +271,7 @@ FULL JOIN sums AS s
     {
         ArgumentNullException.ThrowIfNull(databaseName);
         ArgumentNullException.ThrowIfNull(executions);
-        var holds = new ObjectUsageHolds(ObjectUsageStatementsReadName, open, canGoOn);
+        var holds = new ObjectUsageHolds(ObjectUsageStatementsReadName, open, canGoOn, phases);
         var aggregator = new ObjectReferenceAggregator(cache: scanCache ?? ObjectUsageScanCache);
         var readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         /* #12459: no plan reads the rows. Only ReadObjectUsageStatementsAsync plans, and it reads the summed days' catalog rows again after its reads (#12496): an equal row means no build moved a day. */
@@ -350,7 +350,7 @@ FULL JOIN sums AS s
         int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases, ObjectUsageDayPlan? dayPlan, LockedConnection? open, DateTime? throughUtc, Func<bool>? canGoOn)
     {
         var callStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-        var holds = new ObjectUsageHolds(ObjectUsageExecutionsReadName, open, canGoOn);
+        var holds = new ObjectUsageHolds(ObjectUsageExecutionsReadName, open, canGoOn, phases);
         try
         {
             var start = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);

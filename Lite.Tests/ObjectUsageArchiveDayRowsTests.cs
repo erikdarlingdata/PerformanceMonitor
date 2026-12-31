@@ -12,6 +12,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
@@ -30,12 +31,17 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
 {
     private const int ServerId = 4250;
     private const int OtherServerId = 4251;
-    private const string OldFile = "20260314_0100_query_store_stats.parquet";
-    private const string MiddleFile = "20260318_0100_query_store_stats.parquet";
-    private const string NewFile = "20260319_0100_query_store_stats.parquet";
-    private const string NoStartFile = "20260319_0200_query_store_stats.parquet";
 
-    private static readonly DateTime Today = new(2026, 3, 20);
+    /* The real day: a read without an end is cut at every midnight up to now, so old dates would give hundreds of slices. */
+    private static readonly DateTime Today = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified);
+
+    private static readonly string OldFile = FileOf(Today.AddDays(-6), "0100");
+    private static readonly string MiddleFile = FileOf(Today.AddDays(-2), "0100");
+    private static readonly string NewFile = FileOf(Today.AddDays(-1), "0100");
+    private static readonly string NoStartFile = FileOf(Today.AddDays(-1), "0200");
+
+    private static string FileOf(DateTime day, string time) =>
+        day.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) + "_" + time + "_query_store_stats.parquet";
 
     /* The old file ends inside day -6 and the middle file inside day -3, so day -6 is over two files and day -3 is partly hot. */
     private static readonly DateTime OldFileEnd = Today.AddDays(-6).AddHours(8);
@@ -276,6 +282,72 @@ public sealed class ObjectUsageArchiveDayRowsTests : IDisposable
         _store.ArchiveListingForTests = null;
 
         Assert.Equal(1, await WarmAsync());
+        Assert.True(HasKeptRows());
+        await AssertSameAnswersAsync();
+    }
+
+    /// <summary>#14220: the fill reads a few files per hold, so a writer that waits during the first hold gets in before the last file is read.</summary>
+    [Fact]
+    public async Task AWriterThatWaitsDuringTheFill_HasTheLockBeforeEveryFileIsRead()
+    {
+        var hang = TimeSpan.FromSeconds(60);
+        Seed();
+        for (var day = Today.AddDays(-9); day < Today; day = day.AddDays(1))
+        {
+            Archive(FileOf(day, "1200"), day.AddHours(12));
+            Archive(FileOf(day, "2359"), day.AddDays(1));
+        }
+
+        await BuildSumsAsync();
+        _store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
+        _store.NotesNoMeasuredReadHoldForTests = true;
+        var listings = 0;
+        bool? everyFileKept = null;
+        Exception? writerFailure = null;
+        Thread? writer = null;
+        _store.ArchiveListingForTests = table =>
+        {
+            /* The fill's second listing is the first one under its read lock. */
+            if (++listings == 2)
+            {
+                writer = new Thread(() =>
+                {
+                    try
+                    {
+                        using (_store.AcquireWriteLock(hang))
+                        {
+                            everyFileKept = _store.ArchiveDayRowsNow() is not null;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        writerFailure = ex;
+                    }
+                }) { IsBackground = true };
+                writer.Start();
+                Assert.True(SpinWait.SpinUntil(() => _store.PollingWriterCountForTests > 0, hang), "the writer never asked for the lock");
+            }
+
+            return _store.ArchiveParquetFiles(table);
+        };
+
+        var shippedBound = DuckDbInitializer.PollingWriterYieldBoundForTests;
+        DuckDbInitializer.PollingWriterYieldBoundForTests = hang;
+        int read;
+        try
+        {
+            read = await WarmAsync();
+            Assert.True(writer!.Join(hang), "the writer never ended");
+        }
+        finally
+        {
+            DuckDbInitializer.PollingWriterYieldBoundForTests = shippedBound;
+        }
+
+        Assert.Null(writerFailure);
+        Assert.Equal(18, read);
+        Assert.False(everyFileKept);
+        _store.ArchiveListingForTests = null;
         Assert.True(HasKeptRows());
         await AssertSameAnswersAsync();
     }
