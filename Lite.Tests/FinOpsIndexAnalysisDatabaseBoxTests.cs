@@ -17,6 +17,7 @@ using System.Windows.Controls;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 using Xunit;
 
@@ -111,6 +112,29 @@ public sealed class FinOpsIndexAnalysisDatabaseBoxTests : IDisposable
         Assert.Null(FinOpsTab.IndexAnalysisListNote(null, tokyo));
     }
 
+    /// <summary>#14353: Run Analysis sends the name in the box to the picked server, so a name typed for another server goes.</summary>
+    [Fact]
+    public void AnotherServer_EmptiesTheTypedName()
+    {
+        OnTheTab(tab =>
+        {
+            var selector = (ComboBox)tab.FindName("ServerSelector");
+            selector.ItemsSource = new[]
+            {
+                new ServerConnection { DisplayName = "first", ServerName = "first.invalid" },
+                new ServerConnection { DisplayName = "second", ServerName = "second.invalid" },
+            };
+            selector.SelectedIndex = 0;
+            var box = DatabaseBox(tab);
+            box.Text = "SalesDb";
+
+            selector.SelectedIndex = 1;
+
+            Assert.Equal("", box.Text);
+            return Task.CompletedTask;
+        });
+    }
+
     private async Task<DuckDbInitializer> StoreAsync()
     {
         _store = new DuckDbInitializer(Path.Combine(_tempDir, "box.duckdb"));
@@ -170,6 +194,45 @@ public sealed class FinOpsIndexAnalysisDatabaseBoxTests : IDisposable
     private static (string[] Items, string Text, string? Note) OnTheBox(LocalDataService dataService, string typed)
     {
         (string[] Items, string Text, string? Note) result = (Array.Empty<string>(), "", null);
+        OnTheTab(async tab =>
+        {
+            /* The tab's data service, without the server picker's own loads: this test drives the one fill of the box. */
+            typeof(FinOpsTab).GetField("_dataService", Instance)!.SetValue(tab, dataService);
+
+            var window = new Window { Content = tab, Width = 900, Height = 600, Left = 0, Top = 0, WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                var box = DatabaseBox(tab);
+                for (DependencyObject? at = box; at is not null; at = LogicalTreeHelper.GetParent(at))
+                {
+                    if (at is TabItem item && ItemsControl.ItemsControlFromItemContainer(item) is TabControl owner)
+                    {
+                        owner.SelectedItem = item;
+                    }
+                }
+
+                window.UpdateLayout();
+                box.Text = typed;
+
+                await (Task)typeof(FinOpsTab).GetMethod("PopulateIndexAnalysisDatabasesAsync", Instance)!.Invoke(tab, new object[] { ServerId })!;
+                window.UpdateLayout();
+
+                result = (box.Items.OfType<string>().OrderBy(name => name, StringComparer.Ordinal).ToArray(), box.Text, box.ToolTip as string);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+        return result;
+    }
+
+    private static ComboBox DatabaseBox(FinOpsTab tab) =>
+        tab.FindName("IndexAnalysisDatabaseInput") as ComboBox ?? throw new Xunit.Sdk.XunitException("IndexAnalysisDatabaseInput is not on the tab");
+
+    /// <summary>Runs <paramref name="body"/> over a new tab on the STA thread, with the theme that the tab needs.</summary>
+    private static void OnTheTab(Func<FinOpsTab, Task> body) =>
         StaTestThread.Run(async () =>
         {
             var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -186,35 +249,7 @@ public sealed class FinOpsIndexAnalysisDatabaseBoxTests : IDisposable
 
             try
             {
-                var tab = new FinOpsTab();
-                /* The tab's data service, without the server picker's own loads: this test drives the one fill of the box. */
-                typeof(FinOpsTab).GetField("_dataService", Instance)!.SetValue(tab, dataService);
-
-                var window = new Window { Content = tab, Width = 900, Height = 600, Left = 0, Top = 0, WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize };
-                StaTestThread.ShowOffScreen(window);
-                try
-                {
-                    var box = tab.FindName("IndexAnalysisDatabaseInput") as ComboBox ?? throw new Xunit.Sdk.XunitException("IndexAnalysisDatabaseInput is not on the tab");
-                    for (DependencyObject? at = box; at is not null; at = LogicalTreeHelper.GetParent(at))
-                    {
-                        if (at is TabItem item && ItemsControl.ItemsControlFromItemContainer(item) is TabControl owner)
-                        {
-                            owner.SelectedItem = item;
-                        }
-                    }
-
-                    window.UpdateLayout();
-                    box.Text = typed;
-
-                    await (Task)typeof(FinOpsTab).GetMethod("PopulateIndexAnalysisDatabasesAsync", Instance)!.Invoke(tab, new object[] { ServerId })!;
-                    window.UpdateLayout();
-
-                    result = (box.Items.OfType<string>().OrderBy(name => name, StringComparer.Ordinal).ToArray(), box.Text, box.ToolTip as string);
-                }
-                finally
-                {
-                    window.Close();
-                }
+                await body(new FinOpsTab());
             }
             finally
             {
@@ -224,6 +259,4 @@ public sealed class FinOpsIndexAnalysisDatabaseBoxTests : IDisposable
                 }
             }
         });
-        return result;
-    }
 }
