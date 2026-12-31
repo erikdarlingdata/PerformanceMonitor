@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
@@ -281,7 +280,7 @@ FROM generate_series(1, 60) AS n",
 
     private static async Task<bool> WaitsForAsync(NpgsqlDataSource store, string[] tables, CancellationToken ct)
     {
-        for (var clock = Stopwatch.StartNew(); clock.Elapsed < TimeSpan.FromSeconds(10); await Task.Delay(50, ct))
+        for (var tries = 0; tries < 200; tries++, await Task.Delay(50, ct))
         {
             if (await WaitingAsync(store, tables, ct) == tables.Length)
             {
