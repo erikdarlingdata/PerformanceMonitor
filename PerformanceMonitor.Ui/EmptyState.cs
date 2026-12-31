@@ -224,6 +224,11 @@ public static class EmptyState
         }
     }
 
+    /// <summary>True while <see cref="Show"/>'s sentence is on screen over <paramref name="surface"/>.</summary>
+    public static bool IsShown(FrameworkElement surface)
+        => Anchor(surface).Parent is Grid parent
+            && parent.Children.OfType<TextBlock>().Any(t => t.Name == ElementName + "_" + SurfaceKey(surface) && t.Visibility == Visibility.Visible);
+
     /// <summary>What a surface says between the moment its tab is picked and the moment its first read returns (#8647).</summary>
     public const string LoadingText = "Loading...";
 

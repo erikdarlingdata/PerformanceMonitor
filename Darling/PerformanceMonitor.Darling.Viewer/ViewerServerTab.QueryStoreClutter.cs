@@ -81,21 +81,33 @@ public partial class ViewerServerTab
         PerformanceMonitor.Ui.EmptyState.Show(QueryStoreOverheadGrid, result.Overhead.Waits.Count == 0, result.Overhead.WaitsNote);
         ShowQueryStoreOverheadNote(QueryStoreOverheadNote, result.Overhead);
 
-        ShowServerNote(result.Overhead.ServerNote);
+        var asksForReason = result.Databases.Count == 0 && result.Overhead.ServerNote is null;
+        if (!asksForReason)
+        {
+            ShowServerNote(result.Overhead.ServerNote);
+        }
 
         /* A reload keeps whichever row is still selected explained, and clears the pane when the selection
            did not survive the refresh — a stale paragraph under a different row is worse than no paragraph. */
         ShowSelectedQueryStoreClutterRecommendation();
         await ShowQueryStoreClutterDataStartAsync(QueryStoreClutterTruncationBanner, dataStartTask, startUtc);
 
-        /* #14217: an empty grid says why, for example on a readable secondary, where Query Store is not collected. */
-        if (result.Databases.Count == 0 && result.Overhead.ServerNote is null)
+        /* #14217: an empty grid says why, for example on a readable secondary, where Query Store is not collected. A refresh keeps the reason shown until the new answer. */
+        if (asksForReason)
         {
-            var (readableSecondary, staleCapture) = await Timed(timer, "empty reason read",
-                QueriesReadsOverride?.ClutterEmptyReason?.Invoke() ?? _dataService.GetQueryStoreEmptyReasonAsync(_server.ServerId, _server.DisplayName));
-            if (load == _queryStoreClutterLoad && !ViewerReadScope.Current.IsCancellationRequested)
+            string? reason = null;
+            try
             {
-                ShowServerNote(readableSecondary ?? staleCapture);
+                var (readableSecondary, staleCapture) = await Timed(timer, "empty reason read",
+                    QueriesReadsOverride?.ClutterEmptyReason?.Invoke() ?? _dataService.GetQueryStoreEmptyReasonAsync(_server.ServerId, _server.DisplayName));
+                reason = readableSecondary ?? staleCapture;
+            }
+            finally
+            {
+                if (load == _queryStoreClutterLoad && !ViewerReadScope.Current.IsCancellationRequested)
+                {
+                    ShowServerNote(reason);
+                }
             }
         }
 

@@ -506,7 +506,6 @@ public partial class ViewerServerTab
     private void RenderMemoryPressureEventsChart(List<MemoryPressureEventRow> data, DateTime startUtc, DateTime endUtc)
     {
         _pressureRowsShown = data;
-        ChartPanel.ShowUnwatched(MemoryPressureEventsChart, null);
         ClearChart(MemoryPressureEventsChart);
         _memoryPressureEventsHover?.Clear();
         ApplyTheme(MemoryPressureEventsChart);
@@ -611,13 +610,16 @@ public partial class ViewerServerTab
             ShowChartLegend(MemoryPressureEventsChart);
         }
 
-        /* Also takes an earlier load's sentence or loading text away. */
-        EmptyState.Show(MemoryPressureEventsChart, false);
-        if (!hasData)
+        /* #14216: ShowPressureNotesAsync words an empty chart once it knows whether the range was watched. An empty chart keeps its words until then. */
+        var keepsWords = pressureRows.Count == 0
+            && (MemoryPressureEventsNoDataMessage.Visibility == Visibility.Visible
+                || MemoryPressureEventsChart.Parent is ChartPanel { IsEmpty: true }
+                || EmptyState.IsShown(MemoryPressureEventsChart));
+        if (!keepsWords)
         {
-            /* #14216: ShowPressureNotesAsync words the empty chart once it knows whether the range was watched. */
-            MemoryPressureEventsNoDataMessage.Visibility = Visibility.Collapsed;
-            EmptyState.ShowLoading(MemoryPressureEventsChart, true);
+            ChartPanel.ShowUnwatched(MemoryPressureEventsChart, null);
+            EmptyState.Show(MemoryPressureEventsChart, false);
+            EmptyState.ShowLoading(MemoryPressureEventsChart, pressureRows.Count == 0);
         }
 
         MemoryPressureEventsChart.Refresh();
@@ -687,6 +689,7 @@ public partial class ViewerServerTab
             {
                 if (unwatched is null)
                 {
+                    ChartPanel.ShowUnwatched(MemoryPressureEventsChart, null);
                     /* The sentence gives way to a visible engine gap message in the same cell. */
                     EmptyState.Show(MemoryPressureEventsChart, true, MemoryPressureBars.EmptyText(rows.Count), clearOfBaseline: true);
                 }
