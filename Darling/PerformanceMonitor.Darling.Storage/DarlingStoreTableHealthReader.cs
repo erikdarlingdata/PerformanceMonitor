@@ -1090,10 +1090,10 @@ ORDER BY (SELECT count(*) FROM pleaves AS l WHERE l.root_oid = p.root_oid)
 WITH {BuildMembersCtes(timescale)},
 {StatsInfoCte},
 cancel_log AS (
-    /* The grouping key of a cancel names its relation, database first: canceling autovacuum task: db.schema.rel. A row whose
+    /* The grouping key of a cancel names its relation, database first: canceling autovacuum task: db.schema.rel, or canceling autovacuum analyze: db.schema.rel. A row whose
        key names no relation is left out here; the settings read counts every cancel. */
     SELECT
-        pg_catalog.regexp_match(e.message_text, '^{AutovacuumCancelKeyPattern}(.+)\.([^.]+)\.([^.]+)$') AS p,
+        pg_catalog.regexp_match(e.message_text, '^{StoreLogClassifier.AutovacuumCancelKeyPattern}(.+)\.([^.]+)\.([^.]+)$') AS p,
         e.occurrences,
         e.capture_time
     FROM collect.store_log_events AS e
@@ -1146,9 +1146,6 @@ FROM rel AS r
 GROUP BY r.obj_schema, r.obj_name, r.kind
 HAVING sum(r.cancels) > 0 OR bool_or(r.is_past)";
     }
-
-    /// <summary>The cancel key's prefix as a regular expression (<c>canceling autovacuum task: </c>).</summary>
-    private const string AutovacuumCancelKeyPattern = "canceling autovacuum task: ";
 
     /// <summary>
     /// Reads every store object's autovacuum progress as of <paramref name="asOfUtc"/>. Throws
@@ -1258,7 +1255,7 @@ WITH cancels AS (
     FROM collect.store_log_events AS e
     LEFT JOIN LATERAL (
         SELECT c.oid
-        FROM pg_catalog.regexp_match(e.message_text, '^{AutovacuumCancelKeyPattern}(.+)\.([^.]+)\.([^.]+)$') AS p(m)
+        FROM pg_catalog.regexp_match(e.message_text, '^{StoreLogClassifier.AutovacuumCancelKeyPattern}(.+)\.([^.]+)\.([^.]+)$') AS p(m)
         JOIN pg_catalog.pg_namespace AS n ON n.nspname = p.m[2]
         JOIN pg_catalog.pg_class AS c ON c.relnamespace = n.oid AND c.relname = p.m[3]
         WHERE p.m[1] = pg_catalog.current_database()

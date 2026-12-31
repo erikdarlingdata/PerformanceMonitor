@@ -128,16 +128,23 @@ JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace";
 
     /// <summary>
     /// One wait row. A <c>waiting</c> row is written only when the same process has none open on the same lock, because PostgreSQL 18 logs
-    /// <c>still waiting</c> again on each wake of a wait that has not ended.
+    /// <c>still waiting</c> again on each wake of a wait that has not ended. Only a row opened within <see cref="OpenWaitMaxAge"/> before
+    /// counts, as in <see cref="CloseSql"/>. No row at all is written when the store has this wait already: the same process, lock and start
+    /// (within half a second, because the start is worked out from a log stamp), which a second read of the same lines gives.
     /// </summary>
     public const string InsertSql = @"
 INSERT INTO collect.store_lock_waits
     (wait_started_at, captured_at, waiter_pid, waiter_role, waiter_application, holder_pids, holder_roles, holder_applications,
      lock_mode, lock_object, relation_name, duration_ms, outcome)
 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
-WHERE $13 <> 'waiting'
-OR    NOT EXISTS (SELECT 1 FROM collect.store_lock_waits AS w
-                  WHERE w.waiter_pid = $3 AND w.lock_object = $10 AND w.outcome = 'waiting')";
+WHERE NOT EXISTS (SELECT 1 FROM collect.store_lock_waits AS w
+                  WHERE w.waiter_pid = $3 AND w.lock_object = $10
+                  AND   w.wait_started_at BETWEEN $1::timestamp - interval '500 milliseconds' AND $1::timestamp + interval '500 milliseconds')
+AND   ($13 <> 'waiting'
+       OR NOT EXISTS (SELECT 1 FROM collect.store_lock_waits AS w
+                      WHERE w.waiter_pid = $3 AND w.lock_object = $10 AND w.outcome = 'waiting'
+                      AND   w.wait_started_at <= $1::timestamp
+                      AND   w.wait_started_at >= $1::timestamp - interval '1 day'))";
 
     /// <summary>
     /// Closes one process's open waits, opened in an earlier read. $1 pid, $2 outcome, $3 duration ms or null, $4 end (naive UTC), $5 lock
@@ -330,14 +337,19 @@ AND   a.backend_start IS NOT NULL";
         double? ClosedAfterMs);
 
     /// <summary>The end of a wait whose opening line an earlier read saw.</summary>
-    public readonly record struct ParsedClose(int Pid, string Outcome, DateTime Stamp, double? AfterMs);
+    /// <param name="Pid">The process whose wait ended.</param>
+    /// <param name="Outcome">How it ended.</param>
+    /// <param name="Stamp">The stamp of the line that ended it.</param>
+    /// <param name="AfterMs">The wait's whole length when the line gives it, else null.</param>
+    /// <param name="WaitsBefore">How many of the slab's waits ended before this line: its place in the log among <see cref="ParseResult.Waits"/>.</param>
+    public readonly record struct ParsedClose(int Pid, string Outcome, DateTime Stamp, double? AfterMs, int WaitsBefore);
 
     /// <summary>An end the store held no open wait for when its slab was written, with its end time as naive UTC. The sweep retries it after it has read on, because the wait it ends may be opened by a slab it reads later.</summary>
     internal readonly record struct UnmatchedClose(ParsedClose Close, DateTime EndUtc);
 
     /// <summary>What <see cref="Parse"/> found in one slab.</summary>
-    /// <param name="Waits">Waits opened in the slab, ended or still open.</param>
-    /// <param name="Closes">Ends of waits opened before the slab.</param>
+    /// <param name="Waits">Waits opened in the slab: the ended ones in the order they ended, then those still open.</param>
+    /// <param name="Closes">Ends of waits opened before the slab, in log order.</param>
     /// <param name="ApplicationByPid">The application every process that wrote an entry in the slab had, for a holder that wrote nothing else.</param>
     public sealed record ParseResult(
         IReadOnlyList<ParsedWait> Waits,
@@ -602,7 +614,7 @@ AND   a.backend_start IS NOT NULL";
             else
             {
                 /* The opening line may be in an earlier read. WriteAsync checks the store for an open wait of this process first. */
-                closes.Add(new ParsedClose(e.Pid, outcome, e.Stamp, null));
+                closes.Add(new ParsedClose(e.Pid, outcome, e.Stamp, null, waits.Count));
             }
         }
     }
@@ -615,7 +627,7 @@ AND   a.backend_start IS NOT NULL";
         }
         else
         {
-            closes.Add(new ParsedClose(e.Pid, outcome, e.Stamp, afterMs));
+            closes.Add(new ParsedClose(e.Pid, outcome, e.Stamp, afterMs, waits.Count));
         }
     }
 
@@ -672,33 +684,31 @@ AND   a.backend_start IS NOT NULL";
 
         var written = 0;
         var shortIds = new List<long>();
-        /* The slab's ends come first: each closes a wait an earlier slab opened, so it is earlier in the log than anything the loop below
-           handles. Handled the other way round, a later wait of the same process on the same lock would take over the older open row. */
-        if (parsed.Closes.Count > 0)
+        var closeUtc = utc.GetRange(parsed.Waits.Count * 2, parsed.Closes.Count);
+        HashSet<int> openPids = closeUtc.Count > 0 ? await ReadOpenPidsAsync(connection, transaction, closeUtc.Min(), cancellationToken) : [];
+        var nextClose = 0;
+
+        /* Waits and ends are handled in log order: an end takes only a row opened before it, and a wait that ended first keeps its own end. */
+        async Task CloseUpToAsync(int waitsHandled)
         {
-            var closeUtc = new List<DateTime>(parsed.Closes.Count);
-            for (var i = 0; i < parsed.Closes.Count; i++)
+            for (; nextClose < parsed.Closes.Count && parsed.Closes[nextClose].WaitsBefore <= waitsHandled; nextClose++)
             {
-                closeUtc.Add(utc[(parsed.Waits.Count * 2) + i]);
-            }
-
-            var openPids = await ReadOpenPidsAsync(connection, transaction, closeUtc.Min(), cancellationToken);
-            for (var i = 0; i < parsed.Closes.Count; i++)
-            {
-                var c = parsed.Closes[i];
-                if (!openPids.Contains(c.Pid))
+                var c = parsed.Closes[nextClose];
+                var (closed, kept) = openPids.Contains(c.Pid)
+                    ? await CloseAsync(connection, transaction, c.Pid, c.Outcome, c.AfterMs is { } ms ? (long)Math.Round(ms) : null, closeUtc[nextClose], null, shortIds, cancellationToken)
+                    : (0, 0);
+                written += kept;
+                if (closed == 0)
                 {
-                    unmatched?.Add(new UnmatchedClose(c, closeUtc[i]));
-                    continue;
+                    unmatched?.Add(new UnmatchedClose(c, closeUtc[nextClose]));
                 }
-
-                written += (await CloseAsync(connection, transaction, c.Pid, c.Outcome, c.AfterMs is { } ms ? (long)Math.Round(ms) : null, closeUtc[i], null, shortIds, cancellationToken)).Kept;
             }
         }
 
         var index = 0;
         foreach (var w in parsed.Waits)
         {
+            await CloseUpToAsync(index / 2);
             var openedUtc = utc[index++];
             var closedUtc = utc[index++];
             var startedUtc = openedUtc.AddMilliseconds(-w.OpenedAfterMs);
@@ -762,6 +772,8 @@ AND   a.backend_start IS NOT NULL";
             insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = w.Outcome });
             written += await insert.ExecuteNonQueryAsync(cancellationToken);
         }
+
+        await CloseUpToAsync(parsed.Waits.Count);
 
         if (shortIds.Count > 0)
         {
