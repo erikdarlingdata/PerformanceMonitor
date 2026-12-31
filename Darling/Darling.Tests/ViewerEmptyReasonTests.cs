@@ -73,6 +73,45 @@ public sealed class ViewerEmptyReasonTests
         tab.Dispose();
     });
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(Reason)]
+    public void ARefreshOfAnEmptyPressureChart_KeepsItsWords_UntilItsNotesAnswer(string? first) => RunThemed(async () =>
+    {
+        var asked = Signal<bool>();
+        var held = Signal<string?>();
+        var refreshes = false;
+        var tab = OpenMemoryTab(14216003);
+        tab.MemoryReadsOverride = MemoryReads(() => [], () =>
+        {
+            if (!refreshes)
+            {
+                return Task.FromResult(first);
+            }
+
+            asked.TrySetResult(true);
+            return held.Task;
+        });
+        var chart = Chart(tab, "MemoryPressureEventsChart");
+
+        await tab.LoadInnerTabAsync(ViewerServerTab.MemoryInnerTabIndex, new ViewerLoadTimer(0));
+        var words = ViewerFailedReadPartsCpuMemoryTests.SentencesOf(chart);
+        Assert.Equal(first is not null, Card(chart).IsEmpty);
+
+        refreshes = true;
+        var refresh = tab.LoadInnerTabAsync(ViewerServerTab.MemoryInnerTabIndex, new ViewerLoadTimer(0));
+        await asked.Task;
+        Assert.False(EmptyState.IsShowingLoading(chart));
+        Assert.Equal(first is not null, Card(chart).IsEmpty);
+        Assert.Equal(words, ViewerFailedReadPartsCpuMemoryTests.SentencesOf(chart));
+
+        held.SetResult(first is null ? Reason : null);
+        await refresh;
+        Assert.Equal(first is null, Card(chart).IsEmpty);
+        Assert.False(EmptyState.IsShowingLoading(chart));
+        tab.Dispose();
+    });
+
     [Fact]
     public void ALateNoteOfAnOlderLoad_LeavesTheNewerPressureChartAlone() => RunThemed(async () =>
     {
@@ -126,6 +165,45 @@ public sealed class ViewerEmptyReasonTests
         await tab.LoadInnerTabAsync(ViewerServerTab.QueriesInnerTabIndex, new ViewerLoadTimer(0));
         Assert.Equal(Visibility.Collapsed, note.Visibility);
         Assert.NotEmpty(recommendation.Text);
+        tab.Dispose();
+    });
+
+    [Fact]
+    public void ARefreshOfAnEmptyClutterGrid_KeepsItsReason_AndItsLateAnswerLeavesNewerRowsAlone() => RunThemed(async () =>
+    {
+        var asked = Signal<bool>();
+        var held = Signal<(string?, string?)>();
+        var refreshes = false;
+        var rows = new List<ViewerDataService.QueryStoreClutterRow>();
+        var tab = OpenTab(FailingStore(), new DarlingServer(14217002, "clutter", "clutter", true, null), ViewerServerTab.QueriesInnerTabIndex, "QueriesSubTabControl", ClutterSubTabIndex);
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            ClutterDataStart = (_, _) => Task.FromResult<DateTime?>(null),
+            Clutter = (_, _) => Task.FromResult(new ViewerDataService.QueryStoreClutterResult(rows, new ViewerDataService.QueryStoreOverheadSummary())),
+            ClutterEmptyReason = () =>
+            {
+                if (!refreshes)
+                {
+                    return Task.FromResult<(string?, string?)>((Reason, null));
+                }
+
+                asked.TrySetResult(true);
+                return held.Task;
+            },
+        };
+        var note = (TextBlock)tab.FindName("QueryStoreClutterServerNote");
+        await tab.LoadInnerTabAsync(ViewerServerTab.QueriesInnerTabIndex, new ViewerLoadTimer(0));
+
+        refreshes = true;
+        var older = tab.LoadInnerTabAsync(ViewerServerTab.QueriesInnerTabIndex, new ViewerLoadTimer(0));
+        await asked.Task;
+        Assert.Equal(Visibility.Visible, note.Visibility);
+
+        rows = [new()];
+        await tab.LoadInnerTabAsync(ViewerServerTab.QueriesInnerTabIndex, new ViewerLoadTimer(0));
+        held.SetResult((Reason, null));
+        await older;
+        Assert.Equal(Visibility.Collapsed, note.Visibility);
         tab.Dispose();
     });
 
