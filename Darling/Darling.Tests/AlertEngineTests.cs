@@ -160,6 +160,7 @@ public sealed class AlertEngineTests
         /* The blocking read throws while this is set, so a pin can drive the engine's log-and-skip arm through a streak of
            failures and a recovery, the way a store fault that comes and goes does. */
         public bool BlockingThrows { get; set; }
+        public bool DeadlocksThrows { get; set; }
 
         /// <summary>#13784: what happens while the blocking read runs.</summary>
         public Action? OnBlockingFetch { get; set; }
@@ -201,6 +202,11 @@ public sealed class AlertEngineTests
         public Task<List<DeadlockAlertRow>> GetRecentDeadlocksAsync(string serverKey, int hoursBack, CancellationToken cancellationToken = default)
         {
             DeadlockFetches++;
+            if (DeadlocksThrows)
+            {
+                throw new InvalidOperationException("the deadlock read failed");
+            }
+
             return Task.FromResult(new List<DeadlockAlertRow>(Deadlocks));
         }
 
