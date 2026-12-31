@@ -102,6 +102,9 @@ public sealed class DeadlockAndBlockedProcessEnsureLogLevelLiteTests : IDisposab
            PERMISSIONS and then skips for the rest of the session; any other number is recorded as ERROR on every cycle. */
         public int RefusalNumber { get; set; } = 262;
 
+        /* The number one refusing database says instead of RefusalNumber. */
+        public Dictionary<string, int> RefusalNumberOf { get; } = new(StringComparer.OrdinalIgnoreCase);
+
         /* The server-scoped arm: the error its one connection and ensure fail with, or null when they succeed. */
         public SqlException? ServerFailure { get; set; }
         public List<string> ServerCalls { get; } = new();
@@ -158,7 +161,7 @@ public sealed class DeadlockAndBlockedProcessEnsureLogLevelLiteTests : IDisposab
         {
             rig.Calls.Add((session, database));
             return rig.Refuse.Contains(database)
-                ? Task.FromException(SqlExceptionFactory.Create(rig.RefusalNumber, errorClass: 14, message: $"The create was refused in {database}."))
+                ? Task.FromException(SqlExceptionFactory.Create(rig.RefusalNumberOf.GetValueOrDefault(database, rig.RefusalNumber), errorClass: 14, message: $"The create was refused in {database}."))
                 : Task.CompletedTask;
         };
 
@@ -767,6 +770,31 @@ public sealed class DeadlockAndBlockedProcessEnsureLogLevelLiteTests : IDisposab
     {
         var rig = await BuildRigAsync();
         rig.ListFailure = SqlExceptionFactory.Create(errorNumber, (byte)errorClass, "The server said no.");
+
+        Assert.Equal(namesTheGap, await NamesAGapBeforeThisRunAsync(rig, "The server said no."));
+    }
+
+    /// <summary>
+    /// #14254: one database that refused the session recorded nothing, whatever the others said and in whichever order they were asked.
+    /// </summary>
+    [Theory]
+    [InlineData(-2, 262, -2, true)]
+    [InlineData(262, -2, -2, true)]
+    [InlineData(-2, -2, -2, false)]
+    public async Task AMixOfTimeoutsAndARefusal_KeepsTheGapUnwatched(int alpha, int beta, int gamma, bool namesTheGap)
+    {
+        var rig = await BuildRigAsync();
+        rig.RefuseEveryDatabase();
+        rig.RefusalNumberOf["alpha"] = alpha;
+        rig.RefusalNumberOf["beta"] = beta;
+        rig.RefusalNumberOf["gamma"] = gamma;
+
+        Assert.Equal(namesTheGap, await NamesAGapBeforeThisRunAsync(rig, "The create was refused in"));
+    }
+
+    /// <summary>Stores good runs with a gap of 40 minutes, runs the deadlock collector once, and tells whether the range names the gap.</summary>
+    private static async Task<bool> NamesAGapBeforeThisRunAsync(Rig rig, string loggedText)
+    {
         rig.Readable["master"] = () => DeadlockReader(DateTime.UtcNow.AddMinutes(-1), "alpha", "<deadlock id=\"telemetry\"/>");
         var start = DateTime.UtcNow.AddMinutes(-90);
         using (var connection = rig.DuckDb.CreateConnection())
@@ -783,9 +811,9 @@ WHERE m = 5 OR m > 40";
 
         await RunCollectorAsync(rig, Deadlock);
 
-        Assert.Contains(await ReadRunsAsync(rig, Deadlock), run => run.Error?.Contains("The server said no.", StringComparison.Ordinal) == true);
+        Assert.Contains(await ReadRunsAsync(rig, Deadlock), run => run.Error?.Contains(loggedText, StringComparison.Ordinal) == true);
         var verdict = await new LocalDataService(rig.DuckDb).JudgeWatchedRangeAsync(rig.ServerId, "deadlocks", start, DateTime.UtcNow);
-        Assert.Equal(namesTheGap, verdict.Sentence is not null);
+        return verdict.Sentence is not null;
     }
 
     /// <summary>
