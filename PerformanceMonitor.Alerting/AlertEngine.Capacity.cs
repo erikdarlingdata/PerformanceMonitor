@@ -736,10 +736,12 @@ public sealed partial class AlertEngine
                 if (standing is not null)
                 {
                     var told = ToldVolumeLevels(standing, breached, fingerprintServer);
+                    var allTold = told.Count == breached.Count;
+                    AddUnreadVolumes(told, standing, Unread);
                     if (told.Count > 0)
                     {
                         _lastAlertedLowDisk[key] = told;
-                        if (told.Count == breached.Count)
+                        if (allTold)
                         {
                             _lastLowDiskAlert[key] = standing.FireAtUtc;
                         }
@@ -754,7 +756,11 @@ public sealed partial class AlertEngine
                    page again. One that was not read keeps it, because nothing says that it recovered (#13309). */
                 var lastLevels = _lastAlertedLowDisk.TryGetValue(key, out var heldVolumes)
                     ? new Dictionary<string, (double Percent, double FreeGb)>(
-                        heldVolumes.Where(h => Unread(h.Key) || breached.Any(v => string.Equals(v.MountPoint, h.Key, StringComparison.OrdinalIgnoreCase))),
+                        heldVolumes
+                            .Select(h => (h.Key, h.Value, Read: breached.Find(v => string.Equals(v.MountPoint, h.Key, StringComparison.OrdinalIgnoreCase))))
+                            .Where(h => h.Read is not null || Unread(h.Key))
+                            .Select(h => KeyValuePair.Create(
+                                h.Key, h.Read is { } read && double.IsNaN(h.Value.FreeGb) ? (read.FreePercent, read.FreeGb) : h.Value)),
                         StringComparer.OrdinalIgnoreCase)
                     : new Dictionary<string, (double Percent, double FreeGb)>(StringComparer.OrdinalIgnoreCase);
                 _lastAlertedLowDisk[key] = lastLevels;
@@ -906,6 +912,21 @@ public sealed partial class AlertEngine
         return levels;
     }
 
+    /// <summary>Adds the volumes of the open alert that the newest reading lacks, at the level their card shows. One without a level
+    /// gets NaN, and counts as told at the first level that a check reads.</summary>
+    private static void AddUnreadVolumes(
+        Dictionary<string, (double Percent, double FreeGb)> told, AlertHistoryFire fire, Func<string, bool> unread)
+    {
+        var headings = AlertContextSerializer.ReadDetailHeadings(fire.ContextJson);
+        var details = AlertContextSerializer.ReadDetails(fire.ContextJson);
+        foreach (var mount in (AlertContextSerializer.TryReadStandingFor(fire.ContextJson) ?? []).Where(unread))
+        {
+            told[mount] = (
+                AlertContextBuilders.TryReadHeadingPercent(headings, mount, out var percent) ? percent : double.NaN,
+                AlertContextBuilders.TryReadFreeGb(details, mount, out var freeGb) ? freeGb : double.NaN);
+        }
+    }
+
     /// <summary>The card lists a capped number of items. Past the cap, the ones that made this alert fire are listed first.</summary>
     private static List<T> ListFirst<T>(List<T> breached, List<T> newOrWorse) =>
         breached.Count <= AlertContextBuilders.CapacityCardItems
@@ -913,9 +934,9 @@ public sealed partial class AlertEngine
             : newOrWorse.Concat(breached.Except(newOrWorse)).ToList();
 
     /// <summary>
-    /// The level each breached item was told at by an open fire row, from the percent in its card heading. An item past the cap
-    /// of a full card counts as told at its current level: one that <see cref="AlertContext.StandingFor"/> names, or any
-    /// item when the row has no such list. Every other item is new. The heading is rounded to a whole percent, so a level within that rounding is the current one.
+    /// The level each breached item was told at by an open fire row, from the percent in its card heading. An item that
+    /// <see cref="AlertContext.StandingFor"/> names and the card does not counts as told at its current level, as does any item
+    /// past a full card when the row has no such list. Every other item is new. The heading is rounded to a whole percent, so a level within that rounding is the current one.
     /// </summary>
     private static Dictionary<string, double> ToldLevels<T>(
         AlertHistoryFire fire, List<T> breached, Func<T, string> name, Func<T, double> percent,
@@ -938,7 +959,7 @@ public sealed partial class AlertEngine
         }
 
         var all = AlertContextSerializer.TryReadStandingFor(fire.ContextJson);
-        if ((all is not null || levels.Count > 0) && AlertContextBuilders.CapacityCardWasFull(headings))
+        if (all is not null || (levels.Count > 0 && AlertContextBuilders.CapacityCardWasFull(headings)))
         {
             foreach (var item in breached.Where(i => all is null || all.Contains(name(i), comparer)))
             {
@@ -960,13 +981,12 @@ public sealed partial class AlertEngine
     /// <param name="FromHistory">Known only by name, from the alert row before a restart, so no threshold can judge it.</param>
     private sealed record OpenPvsDatabase(PvsPressureInfo Row, DateTime SeenAt, DateTime? AbsentSince = null, bool FromHistory = false);
 
-    /// <summary>Takes over the databases and the told levels of the alert that was open before the restart. A database past the
-    /// cap of a full card gets the level NaN, and counts as told at the first level that a check reads.</summary>
+    /// <summary>Takes over the databases and the told levels of the alert that was open before the restart. A database whose
+    /// level the card does not show gets the level NaN, and counts as told at the first level that a check reads.</summary>
     private void ResumePvsAlert(string key, AlertHistoryFire standing)
     {
         var headings = AlertContextSerializer.ReadDetailHeadings(standing.ContextJson);
         var all = AlertContextSerializer.TryReadStandingFor(standing.ContextJson);
-        var pastTheCap = all is not null && AlertContextBuilders.CapacityCardWasFull(headings);
         var names = (all ?? AlertContextBuilders.ReadHeadingDatabases(headings)).Distinct(StringComparer.Ordinal).ToList();
         _openPvsDatabases[key] = names.ConvertAll(n => new OpenPvsDatabase(
             new PvsPressureInfo { DatabaseName = n }, DateTime.SpecifyKind(standing.FireAtUtc, DateTimeKind.Unspecified), FromHistory: true));
@@ -977,7 +997,7 @@ public sealed partial class AlertEngine
             {
                 levels[name] = shown;
             }
-            else if (pastTheCap)
+            else if (all is not null)
             {
                 levels[name] = double.NaN;
             }
