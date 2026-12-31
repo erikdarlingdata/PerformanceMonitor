@@ -126,7 +126,7 @@ public partial class ViewerServerTab
         {
             ClientStep(timer, "Memory pressure events chart draw", () => RenderMemoryPressureEventsChart(pressure, startUtc, endUtc));
             await ShowMemoryPressureEventsDataStartAsync(MemoryPressureEventsTruncationBanner, pressureDataStartTask, startUtc, pressure);
-            var notesTask = ShowPressureNotesAsync(pressure);
+            var notesTask = ShowPressureNotesAsync(pressure, startUtc, endUtc, timer);
             await LoadParts.SettleAsync(notesTask);
             parts.Answered(notesTask, "Memory pressure events note read");
         }
@@ -172,12 +172,6 @@ public partial class ViewerServerTab
                 noted ? ViewerRefreshFailure.PlainText("Memory", read) : null,
                 noted ? ViewerRefreshFailure.PlainText("Memory", read, failure: failed.Exception?.InnerException, hasRange: true) : null);
         }
-
-        async Task ShowPressureNotesAsync(List<MemoryPressureEventRow> rows)
-        {
-            await Timed(timer, "Memory pressure events engine gap read", ShowEngineGapAsync(MemoryPressureEventsNoDataMessage, "memory_pressure_events", rows.Count, range: (startUtc, endUtc)));
-            await ShowMemoryPressureWatchedAsync(rows, startUtc, endUtc, timer);
-        }
     }
 
     private void ShowNoMemoryClerkTotals()
@@ -201,7 +195,9 @@ public partial class ViewerServerTab
         Func<DateTime, DateTime, Task<List<PlanCacheGroupRow>>> PlanCacheByType,
         Func<DateTime, DateTime, Task<PlanCacheSummary>> PlanCacheSummary,
         Func<DateTime, DateTime, Task<List<MemoryGrantWindowRow>>> SemaphoreWindow,
-        Func<DateTime, DateTime, Task<List<ResourceSemaphoreRow>>> SemaphoreLatest);
+        Func<DateTime, DateTime, Task<List<ResourceSemaphoreRow>>> SemaphoreLatest,
+        Func<DateTime, DateTime, Task<(string Text, Visibility Visibility)>>? PressureGap = null,
+        Func<DateTime, DateTime, Task<string?>>? PressureWatched = null);
 
     /// <summary>A test's stand-in for the Memory tab's reads; null in the product.</summary>
     internal MemoryTabReads? MemoryReadsOverride { get; set; }
@@ -510,7 +506,6 @@ public partial class ViewerServerTab
     private void RenderMemoryPressureEventsChart(List<MemoryPressureEventRow> data, DateTime startUtc, DateTime endUtc)
     {
         _pressureRowsShown = data;
-        ChartPanel.ShowUnwatched(MemoryPressureEventsChart, null);
         ClearChart(MemoryPressureEventsChart);
         _memoryPressureEventsHover?.Clear();
         ApplyTheme(MemoryPressureEventsChart);
@@ -615,8 +610,18 @@ public partial class ViewerServerTab
             ShowChartLegend(MemoryPressureEventsChart);
         }
 
-        /* #13855: empty axes read as a chart that failed to draw. An unwatched range replaces this sentence with its own. */
-        EmptyState.Show(MemoryPressureEventsChart, !hasData, MemoryPressureBars.EmptyText(data.Count), clearOfBaseline: true);
+        /* #14216: ShowPressureNotesAsync words an empty chart once it knows whether the range was watched. An empty chart keeps its words until then. */
+        var keepsWords = pressureRows.Count == 0
+            && (MemoryPressureEventsNoDataMessage.Visibility == Visibility.Visible
+                || MemoryPressureEventsChart.Parent is ChartPanel { IsEmpty: true }
+                || EmptyState.IsShown(MemoryPressureEventsChart));
+        if (!keepsWords)
+        {
+            ChartPanel.ShowUnwatched(MemoryPressureEventsChart, null);
+            EmptyState.Show(MemoryPressureEventsChart, false);
+            EmptyState.ShowLoading(MemoryPressureEventsChart, pressureRows.Count == 0);
+        }
+
         MemoryPressureEventsChart.Refresh();
     }
 
@@ -652,25 +657,49 @@ public partial class ViewerServerTab
     private List<MemoryPressureEventRow>? _pressureRowsShown;
 
     /// <summary>
-    /// A pressure chart with no bar says how much of its range was watched (#13021). An engine gap answers first, and the banner does not
-    /// repeat the sentence.
+    /// Words a pressure chart with no bar: the engine gap first, then how much of the range was watched (#13021), else the plain
+    /// sentence, also when a note read fails (#14216). A load that a newer one replaced writes nothing.
     /// </summary>
-    private async Task ShowMemoryPressureWatchedAsync(List<MemoryPressureEventRow> rows, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    private async Task ShowPressureNotesAsync(List<MemoryPressureEventRow> rows, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
-        if (PressureRowsDrawn(rows).Count > 0 || MemoryPressureEventsNoDataMessage.Visibility == Visibility.Visible)
+        var scope = ViewerReadScope.Current;
+        bool IsNewest() => !scope.IsCancellationRequested && ReferenceEquals(rows, _pressureRowsShown);
+        var isEmpty = PressureRowsDrawn(rows).Count == 0;
+        string? unwatched = null;
+        try
         {
-            return;
-        }
+            var (gap, gapVisibility) = await Timed(timer, "Memory pressure events engine gap read",
+                MemoryReadsOverride?.PressureGap?.Invoke(startUtc, endUtc) ?? EngineGapStateAsync("memory_pressure_events", rows.Count, (startUtc, endUtc)));
+            if (!IsNewest())
+            {
+                return;
+            }
 
-        var unwatched = await Timed(timer, "Memory pressure watched range read", UnwatchedSentenceAsync("memory_pressure_events", startUtc, endUtc));
-        /* A newer load words its own chart. */
-        if (unwatched is null || !ReferenceEquals(rows, _pressureRowsShown))
+            EmptyState.SetMessage(MemoryPressureEventsNoDataMessage, gap);
+            MemoryPressureEventsNoDataMessage.Visibility = gapVisibility;
+            if (isEmpty && gapVisibility != Visibility.Visible)
+            {
+                unwatched = await Timed(timer, "Memory pressure watched range read",
+                    MemoryReadsOverride?.PressureWatched?.Invoke(startUtc, endUtc) ?? UnwatchedSentenceAsync("memory_pressure_events", startUtc, endUtc));
+            }
+        }
+        finally
         {
-            return;
+            if (isEmpty && IsNewest())
+            {
+                if (unwatched is null)
+                {
+                    ChartPanel.ShowUnwatched(MemoryPressureEventsChart, null);
+                    /* The sentence gives way to a visible engine gap message in the same cell. */
+                    EmptyState.Show(MemoryPressureEventsChart, true, MemoryPressureBars.EmptyText(rows.Count), clearOfBaseline: true);
+                }
+                else
+                {
+                    ChartPanel.ShowUnwatched(MemoryPressureEventsChart, unwatched);
+                    MemoryPressureEventsTruncationBanner.Visibility = Visibility.Collapsed;
+                }
+            }
         }
-
-        ChartPanel.ShowUnwatched(MemoryPressureEventsChart, unwatched);
-        MemoryPressureEventsTruncationBanner.Visibility = Visibility.Collapsed;
     }
 
     /* ========== Memory Clerks Picker (mirrors ViewerServerTab.Perfmon.cs) ========== */

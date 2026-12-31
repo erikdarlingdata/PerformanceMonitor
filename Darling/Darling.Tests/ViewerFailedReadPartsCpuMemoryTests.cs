@@ -181,7 +181,7 @@ public sealed class ViewerFailedReadPartsCpuMemoryTests
     });
 
     /// <summary>The sentences on screen in the card's cell: the chart's own text, the card's, and the page's message. Hidden parents hide theirs.</summary>
-    private static List<string> SentencesOf(WpfPlot chart)
+    internal static List<string> SentencesOf(WpfPlot chart)
     {
         var found = new List<string>();
         Walk((Grid)((ChartPanel)chart.Parent).Parent);
