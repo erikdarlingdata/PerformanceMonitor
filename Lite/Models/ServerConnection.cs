@@ -172,6 +172,35 @@ public class ServerConnection : INotifyPropertyChanged
         return copy;
     }
 
+    /// <summary>
+    /// Whether every setting that the Edit Server window and edit_server write is the same here. Left out, since neither edits them:
+    /// CreatedDate, LastConnected, ExcludedDatabases, XeSessionDatabases and ViewFilterDatabases.
+    /// </summary>
+    internal bool HasSameEditedSettings(ServerConnection other)
+    {
+        static bool Same(string? a, string? b) => string.Equals(a ?? "", b ?? "", StringComparison.Ordinal);
+
+        return Same(ServerName, other.ServerName)
+            && Same(DisplayName, other.DisplayName)
+            && Same(AuthenticationType, other.AuthenticationType)
+            && Same(AzureClientId, other.AzureClientId)
+            && Same(AzureTenantId, other.AzureTenantId)
+            && Same(ManagedIdentityClientId, other.ManagedIdentityClientId)
+            && Same(CredentialProfileId, other.CredentialProfileId)
+            && Same(Description, other.Description)
+            && IsFavorite == other.IsFavorite
+            && IsEnabled == other.IsEnabled
+            && Same(EncryptMode, other.EncryptMode)
+            && TrustServerCertificate == other.TrustServerCertificate
+            && MonthlyCostUsd == other.MonthlyCostUsd
+            && AlertDeliveryModeOverride == other.AlertDeliveryModeOverride
+            && Same(DatabaseName, other.DatabaseName)
+            && Same(UtilityDatabase, other.UtilityDatabase)
+            && ReadOnlyIntent == other.ReadOnlyIntent
+            && MultiSubnetFailover == other.MultiSubnetFailover
+            && Same(QueryStoreReplica, other.QueryStoreReplica);
+    }
+
     /// <summary>Takes every setting servers.json holds except the id. The live status stays.</summary>
     internal void CopySettingsFrom(ServerConnection other)
     {

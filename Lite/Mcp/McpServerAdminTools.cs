@@ -528,7 +528,7 @@ public sealed class McpServerAdminTools
             return Refuse(EditTool, "collides", ServerManager.DescribeIdHolder(candidate, holder, isEdit: true), "host");
         }
 
-        var baseline = Fields(stored);
+        var opened = stored.CopyForEdit();
         var before = Fields(stored);
         var after = Fields(next);
         /* The user name of a SQL or Entra MFA login lives in the credential store, and a service principal's client id is the user name too. */
@@ -601,17 +601,10 @@ public sealed class McpServerAdminTools
         McpServerAdminHooks.Save(hooks, () =>
         {
             /* The connection test above can take a while, and a window Save, a second edit or an add_servers update may land meanwhile.
-               Writing the copy made before it would undo that change, so a server that no longer reads as it did is left alone. The
-               comparison is against what the list holds now. A server removed meanwhile is a change too. */
+               Writing the copy made before it would undo that change, so UpdateServer refuses a server that no longer reads as it did.
+               A server removed meanwhile is a change too. */
             var live = serverManager.GetServerById(stored.Id);
             if (live is null)
-            {
-                changedWhileRunning = true;
-                return;
-            }
-
-            var now = Fields(live);
-            if (baseline.Any(kv => !JsonNode.DeepEquals(kv.Value, now[kv.Key])))
             {
                 changedWhileRunning = true;
                 return;
@@ -620,7 +613,14 @@ public sealed class McpServerAdminTools
             written = live;
             var edited = live.CopyForEdit();
             CopyOnto(edited, next);
-            ServerEditSave.Persist(serverManager, edited, useProfile, username, password);
+            try
+            {
+                ServerEditSave.Persist(serverManager, edited, opened, useProfile, username, password);
+            }
+            catch (ServerChangedException)
+            {
+                changedWhileRunning = true;
+            }
         });
 
         if (changedWhileRunning)

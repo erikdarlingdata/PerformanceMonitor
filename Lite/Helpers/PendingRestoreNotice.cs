@@ -39,11 +39,22 @@ internal static class PendingRestoreNotice
     internal static async Task<string?> MuteSaveRefusalAsync(Func<Task<bool>> write, string? archiveDirectory = null) =>
         RefusalText("config_mute_rules", archiveDirectory ?? App.ArchiveDirectory) ?? (await write() ? null : SaveFailedText);
 
+    /// <summary><see cref="MuteSaveRefusalAsync"/> for an edit: a rule that changed since <paramref name="opened"/> is refused too (#14260).</summary>
+    internal static async Task<string?> MuteEditRefusalAsync(MuteRuleService service, MuteRule edited, MuteRule opened)
+    {
+        var result = MuteRuleEditResult.NotSaved;
+        var refusal = await MuteSaveRefusalAsync(async () =>
+            (result = await service.UpdateRuleAsync(edited, opened)) == MuteRuleEditResult.Saved);
+        return result == MuteRuleEditResult.Changed ? MuteRuleChangedText : refusal;
+    }
+
     /// <summary><see cref="MuteSaveRefusalAsync"/> for a new rule: one that repeats a rule in force is refused too (#12952).</summary>
     internal static async Task<string?> MuteAddRefusalAsync(MuteRuleService service, MuteRule rule) =>
         MuteRuleDuplicates.Find(service.GetRules(), rule, DateTime.UtcNow) is null
             ? await MuteSaveRefusalAsync(() => service.AddRuleAsync(rule))
             : MuteRuleDuplicates.Notice;
+
+    internal const string MuteRuleChangedText = "This mute rule changed while it was open. Close this window and open it again.";
 
     internal const string SaveFailedText = "The mute rule change couldn't be saved, so it wasn't applied. The log has the reason.";
 

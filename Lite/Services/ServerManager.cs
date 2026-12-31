@@ -524,7 +524,9 @@ public class ServerManager
     /// </summary>
     /// <remarks>#6352: the host check compares against the manager's own copy of the last saved host, never the live list
     /// object, which a caller can pass here already changed.</remarks>
-    public void UpdateServer(ServerConnection server, string? username = null, string? password = null)
+    /// <param name="opened">A copy of the entry the edit was made on. When the listed entry no longer has its edited settings, or
+    /// is gone, nothing is written and <see cref="ServerChangedException"/> is thrown. Null skips the check.</param>
+    public void UpdateServer(ServerConnection server, string? username = null, string? password = null, ServerConnection? opened = null)
     {
         lock (_serversLock)
         {
@@ -587,6 +589,9 @@ public class ServerManager
             RememberSavedText(server);
             _savedReplicas[server.Id] = server.QueryStoreReplica ?? "";
             NotificationRouteCache.Invalidate();
+
+            /* A later step of the same save can still fail, and its retry must not count this write as someone else's. */
+            opened?.CopySettingsFrom(server);
         }
 
         _logger?.LogInformation("Updated server '{DisplayName}' ({ServerName})", server.DisplayName, server.ServerName);

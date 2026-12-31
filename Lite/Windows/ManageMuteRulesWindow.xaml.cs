@@ -51,8 +51,9 @@ public partial class ManageMuteRulesWindow : Window
     {
         if (PendingRestoreNotice.Refuse("config_mute_rules", this)) return;
         if (RulesGrid.SelectedItem is not MuteRule selected) return;
+        var opened = selected.Clone();
         var dialog = new MuteRuleDialog(selected) { Owner = this };
-        dialog.Save = () => PendingRestoreNotice.MuteSaveRefusalAsync(() => _muteRuleService.UpdateRuleAsync(dialog.Rule));
+        dialog.Save = () => PendingRestoreNotice.MuteEditRefusalAsync(_muteRuleService, dialog.Rule, opened);
         if (dialog.ShowDialog() == true) RefreshList();
     }
 

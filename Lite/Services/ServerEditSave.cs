@@ -6,9 +6,14 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using PerformanceMonitorLite.Models;
 
 namespace PerformanceMonitorLite.Services;
+
+/// <summary>The entry an edit was made on changed or was removed before the save, so nothing was written (#14260).</summary>
+public sealed class ServerChangedException()
+    : InvalidOperationException("This server changed while it was open. Close this window and open it again.");
 
 /// <summary>
 /// #9640: the write the Edit Server window's Save makes once its checks pass, shared with the <c>edit_server</c> MCP tool.
@@ -22,14 +27,15 @@ internal static class ServerEditSave
     /// Otherwise the username and password go to <see cref="ServerManager.UpdateServer"/>. The host the server now names is
     /// then confirmed for this user.
     /// </summary>
-    internal static void Persist(ServerManager manager, ServerConnection server, bool useProfile, string? username, string? password)
+    /// <param name="opened">A copy of the entry the edit was made on: see <see cref="ServerManager.UpdateServer"/>.</param>
+    internal static void Persist(ServerManager manager, ServerConnection server, ServerConnection opened, bool useProfile, string? username, string? password)
     {
         if (useProfile)
         {
             server.AzureClientId = null;
             server.AzureTenantId = null;
             server.ManagedIdentityClientId = null;
-            manager.UpdateServer(server, null, null);
+            manager.UpdateServer(server, null, null, opened);
             if (ServerCredentialIds.Allows(server.Id, server.DisplayName))
             {
                 manager.CredentialService.DeleteCredential(server.Id);
@@ -37,7 +43,7 @@ internal static class ServerEditSave
         }
         else
         {
-            manager.UpdateServer(server, username, password);
+            manager.UpdateServer(server, username, password, opened);
         }
 
         manager.ConfirmHost(server);
