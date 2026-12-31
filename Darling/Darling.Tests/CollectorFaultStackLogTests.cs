@@ -11,6 +11,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using Amazon.Runtime;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Targets;
 using Xunit;
@@ -47,6 +48,19 @@ public class CollectorFaultStackLogTests
         Assert.Contains("System.InvalidOperationException", text, StringComparison.Ordinal);
         Assert.Contains("Collection was modified", text, StringComparison.Ordinal);
         Assert.Contains(nameof(Thrown), text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ARejectedCredential_KeepsItsCodeAndItsFrame_AndLosesTheTextAwsSent()
+    {
+        var aws = Thrown(new AmazonServiceException("signed with TOKEN-TEXT", null, ErrorType.Sender, "ExpiredToken", "r", System.Net.HttpStatusCode.Forbidden));
+
+        var text = new CollectorFaultStackLog().TakeFirst("pg_instance_events", Thrown(new InvalidOperationException("the read failed", aws)));
+
+        Assert.NotNull(text);
+        Assert.Contains("ExpiredToken", text, StringComparison.Ordinal);
+        Assert.Contains(nameof(Thrown), text, StringComparison.Ordinal);
+        Assert.DoesNotContain("TOKEN-TEXT", text, StringComparison.Ordinal);
     }
 
     [Fact]
