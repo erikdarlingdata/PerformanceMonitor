@@ -165,7 +165,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
         catch (Exception ex)
         {
-            NoteDroppedJobReadFailure(family.Metric, prefix, readClock.ElapsedMilliseconds, ex);
+            _logger?.LogWarning("Could not read the open {Metric} incidents for {Key} from alert history after {ElapsedMs} ms; the alert of a job dropped before this start may stay open until the next pass: {Message}", family.Metric, prefix, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(null, "dropped store job close self-alert", readClock.ElapsedMilliseconds);
             return null;
         }
     }
@@ -187,14 +188,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
         catch (Exception ex)
         {
-            NoteDroppedJobReadFailure(family.Metric, historyKey, readClock.ElapsedMilliseconds, ex);
+            _logger?.LogWarning("Could not read the open {Metric} incident for {Key} from alert history after {ElapsedMs} ms; the alert of a dropped job may stay open until the next pass: {Message}", family.Metric, historyKey, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(null, "dropped store job close self-alert", readClock.ElapsedMilliseconds);
             return null;
         }
-    }
-
-    private void NoteDroppedJobReadFailure(string metric, string key, long elapsedMs, Exception ex)
-    {
-        _logger?.LogWarning("Could not read the open {Metric} incidents for {Key} from alert history after {ElapsedMs} ms; the alert of a dropped job may stay open until the next pass: {Message}", metric, key, elapsedMs, ex.Message);
-        _readFailures?.RecordReadFailure(null, "dropped store job close self-alert", elapsedMs);
     }
 }
