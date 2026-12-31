@@ -200,7 +200,7 @@ FROM ";
     /// <summary>
     /// The executions and references reads of one window and their plan (#12402), in short read-lock holds so a writer gets in between them (#12566, #12739).
     /// A changed summed day or archive view, or a Query Store write (#12715), reruns the split read once, then the one-transaction read runs.
-    /// A write or an archive change seen between two holds of one read ends the try at once.
+    /// A finished write or an archive change seen between two holds of one read ends the try at once.
     /// Both reads take their raw rows up to the newest finished Query Store run (#12648, #12758).
     /// <paramref name="afterPlan"/>, <paramref name="betweenReads"/> and <paramref name="betweenBoundReads"/> are test seams.
     /// </summary>
@@ -232,8 +232,12 @@ FROM ";
 
             bool IsCurrent() => generation == _duckDb.ArchiveViewGeneration && _duckDb.QueryStoreRuns.NoWriteSince(serverId, writes);
 
+            /* A write that still runs does not end the try: the next one would start inside it and fail as well, and the one-transaction read holds the lock longest. */
+            bool CanGoOn() => generation == _duckDb.ArchiveViewGeneration
+                && (_duckDb.QueryStoreRuns.NoWriteSince(serverId, writes) || _duckDb.QueryStoreRuns.Mark(serverId).Writing);
+
             await _duckDb.YieldToPollingWriterAsync(token);
-            var executions = await TryGetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, open: null, through, IsCurrent);
+            var executions = await TryGetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, open: null, through, CanGoOn);
             if (executions is null)
             {
                 continue;
@@ -245,7 +249,7 @@ FROM ";
                 await betweenReads();
             }
 
-            var references = await TryGetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan, open: null, through, IsCurrent);
+            var references = await TryGetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan, open: null, through, CanGoOn);
             if (references is null)
             {
                 continue;

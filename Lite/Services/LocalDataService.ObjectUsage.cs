@@ -262,16 +262,16 @@ FULL JOIN sums AS s
     internal async Task<ObjectReferenceWindow> GetObjectReferencesAsync(
         int serverId, string databaseName, DateTime windowStartUtc, ObjectExecutionWindow executions, ReadPhaseSplit? phases = null,
         QueryTextScanCache? scanCache = null, ObjectUsageDayPlan? dayPlan = null, LockedConnection? open = null, DateTime? throughUtc = null) =>
-        (await TryGetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, dayPlan, open, throughUtc, isCurrent: null))!;
+        (await TryGetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, dayPlan, open, throughUtc, canGoOn: null))!;
 
-    /// <summary><see cref="GetObjectReferencesAsync"/>, or null as soon as <paramref name="isCurrent"/> is false between two holds (#12739).</summary>
+    /// <summary><see cref="GetObjectReferencesAsync"/>, or null as soon as <paramref name="canGoOn"/> is false between two holds (#12739).</summary>
     private async Task<ObjectReferenceWindow?> TryGetObjectReferencesAsync(
         int serverId, string databaseName, DateTime windowStartUtc, ObjectExecutionWindow executions, ReadPhaseSplit? phases,
-        QueryTextScanCache? scanCache, ObjectUsageDayPlan? dayPlan, LockedConnection? open, DateTime? throughUtc, Func<bool>? isCurrent)
+        QueryTextScanCache? scanCache, ObjectUsageDayPlan? dayPlan, LockedConnection? open, DateTime? throughUtc, Func<bool>? canGoOn)
     {
         ArgumentNullException.ThrowIfNull(databaseName);
         ArgumentNullException.ThrowIfNull(executions);
-        var holds = new ObjectUsageHolds(ObjectUsageStatementsReadName, open, isCurrent);
+        var holds = new ObjectUsageHolds(ObjectUsageStatementsReadName, open, canGoOn);
         var aggregator = new ObjectReferenceAggregator(cache: scanCache ?? ObjectUsageScanCache);
         var readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         /* #12459: no plan reads the rows. Only ReadObjectUsageStatementsAsync plans, and it reads the summed days' catalog rows again after its reads (#12496): an equal row means no build moved a day. */
@@ -343,14 +343,14 @@ FULL JOIN sums AS s
     /// rows collected at or before it, the span included (#12648, #12758).
     /// </summary>
     internal async Task<ObjectExecutionWindow> GetObjectExecutionsAsync(int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null, ObjectUsageDayPlan? dayPlan = null, LockedConnection? open = null, DateTime? throughUtc = null) =>
-        (await TryGetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, dayPlan, open, throughUtc, isCurrent: null))!;
+        (await TryGetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, dayPlan, open, throughUtc, canGoOn: null))!;
 
-    /// <summary><see cref="GetObjectExecutionsAsync"/>, or null as soon as <paramref name="isCurrent"/> is false between two holds (#12739).</summary>
+    /// <summary><see cref="GetObjectExecutionsAsync"/>, or null as soon as <paramref name="canGoOn"/> is false between two holds (#12739).</summary>
     private async Task<ObjectExecutionWindow?> TryGetObjectExecutionsAsync(
-        int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases, ObjectUsageDayPlan? dayPlan, LockedConnection? open, DateTime? throughUtc, Func<bool>? isCurrent)
+        int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases, ObjectUsageDayPlan? dayPlan, LockedConnection? open, DateTime? throughUtc, Func<bool>? canGoOn)
     {
         var callStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-        var holds = new ObjectUsageHolds(ObjectUsageExecutionsReadName, open, isCurrent);
+        var holds = new ObjectUsageHolds(ObjectUsageExecutionsReadName, open, canGoOn);
         try
         {
             var start = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);

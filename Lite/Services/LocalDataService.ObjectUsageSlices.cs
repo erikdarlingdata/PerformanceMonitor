@@ -35,14 +35,14 @@ public partial class LocalDataService
     internal const string ObjectUsageStatementsReadName = "statements";
 
     /// <summary>One read's holds and where its time went. <paramref name="open"/> is the caller's connection, which stands for every hold.
-    /// <paramref name="isCurrent"/> says whether the store is still the one the read started on.</summary>
-    private sealed class ObjectUsageHolds(string read, LockedConnection? open, Func<bool>? isCurrent)
+    /// <paramref name="canGoOn"/> says between two holds whether the read's answer can still be used.</summary>
+    private sealed class ObjectUsageHolds(string read, LockedConnection? open, Func<bool>? canGoOn)
     {
         internal string Read => read;
 
         internal LockedConnection? Open => open;
 
-        internal bool IsCurrent => isCurrent is null || isCurrent();
+        internal bool CanGoOn => canGoOn is null || canGoOn();
 
         internal int Count { get; set; }
 
@@ -54,7 +54,7 @@ public partial class LocalDataService
     }
 
     /// <summary>Runs <paramref name="work"/> in the read's next hold, after a waiting writer had its turn. False, with nothing run, when the
-    /// store changed since the read started.</summary>
+    /// read cannot go on.</summary>
     private async Task<bool> InNextHoldAsync(ObjectUsageHolds holds, Func<LockedConnection, Task> work)
     {
         if (holds.Open is { } open)
@@ -73,7 +73,7 @@ public partial class LocalDataService
                 await before(holds.Read, holds.Count);
             }
 
-            if (!holds.IsCurrent)
+            if (!holds.CanGoOn)
             {
                 return false;
             }
