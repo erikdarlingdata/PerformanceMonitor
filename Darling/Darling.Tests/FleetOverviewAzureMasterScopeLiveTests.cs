@@ -80,7 +80,7 @@ public sealed class FleetOverviewAzureMasterScopeLiveTests
     {
         var scoped = await RunAsync(async (_, registry, now, ct) =>
         {
-            var single = new NpgsqlConnectionStringBuilder(DarlingStoreConnection.PinSessionTimeZoneUtc(
+            var single = new NpgsqlConnectionStringBuilder(DarlingStoreConnection.PinStoreSession(
                 ConnectionString!)) { MaxPoolSize = 1, MinPoolSize = 0 };
             await using var one = NpgsqlDataSource.Create(single.ConnectionString);
             return await FleetAsync(one, registry, now, ct);
@@ -410,9 +410,9 @@ public sealed class FleetOverviewAzureMasterScopeLiveTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
         /* #4981: the data source the code under test reads through is pinned to UTC the way every product store
-           connection is (DarlingStoreConnection.PinSessionTimeZoneUtc), so this class does not lean on the test
+           connection is (DarlingStoreConnection.PinStoreSession), so this class does not lean on the test
            run's own pin of the connection string. */
-        await using var postgres = NpgsqlDataSource.Create(DarlingStoreConnection.PinSessionTimeZoneUtc(cs!));
+        await using var postgres = NpgsqlDataSource.Create(DarlingStoreConnection.PinStoreSession(cs!));
         var bodySucceeded = false;
         try
         {

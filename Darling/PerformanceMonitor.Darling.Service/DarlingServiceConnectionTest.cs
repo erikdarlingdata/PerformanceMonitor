@@ -399,7 +399,7 @@ public static class DarlingServiceConnectionTest
                 try
                 {
                     _dataSource = PostgresTlsChainPolicy.CreateDataSource(
-                        DarlingStoreConnection.PinSessionTimeZoneUtc(
+                        DarlingStoreConnection.PinStoreSession(
                             DarlingStoreConnection.WithApplicationName(_connectionString, DarlingManagedPostgres.CliApplicationName)));
                     _inner = new QueuedServiceConnectionTester(
                         new PostgresServiceCommandPlane(_dataSource),

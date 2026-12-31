@@ -468,7 +468,7 @@ public sealed partial class DarlingManagedPostgres
         var builder = new NpgsqlConnectionStringBuilder(connectionString) { Database = "postgres" };
         for (var attempt = 1; ; attempt++)
         {
-            var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
+            var connection = PostgresTlsChainPolicy.CreateConnection(DarlingStoreConnection.PinStoreSession(builder.ConnectionString));
             try
             {
                 await connection.OpenAsync(cancellationToken);

@@ -547,7 +547,7 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         }
 
         return PostgresTlsChainPolicy.CreateDataSource(
-            DarlingStoreConnection.PinSessionTimeZoneUtc(
+            DarlingStoreConnection.PinStoreSession(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
     }
 
@@ -1423,7 +1423,7 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         try
         {
             await using var connection = PostgresTlsChainPolicy.CreateConnection(
-                DarlingStoreConnection.PinSessionTimeZoneUtc(
+                DarlingStoreConnection.PinStoreSession(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             await connection.OpenAsync(cancellationToken);
             var installId = await StoreInstallId.TryReadAsync(connection, cancellationToken);

@@ -163,7 +163,7 @@ public sealed partial class DarlingManagedPostgres
         Func<CancellationToken, Task<IReadOnlyList<FileSettingRow>>> snapshot = async ct =>
         {
             await using var connection = PostgresTlsChainPolicy.CreateConnection(
-                DarlingStoreConnection.PinSessionTimeZoneUtc(MigrationSnapshotConnectionString(connectionString)));
+                DarlingStoreConnection.PinStoreSession(MigrationSnapshotConnectionString(connectionString)));
             await connection.OpenAsync(ct);
             await using var command = new NpgsqlCommand(ManagedConfFileSettings.SnapshotSql, connection)
             {

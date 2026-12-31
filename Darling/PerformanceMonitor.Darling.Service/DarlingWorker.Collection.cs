@@ -107,7 +107,7 @@ public sealed partial class DarlingWorker
 
         DarlingSelfAlertEvaluator.CollectionGapReport? collectionGapReport = null;
         await using var postgres = PostgresTlsChainPolicy.CreateDataSource(
-            DarlingStoreConnection.PinSessionTimeZoneUtc(
+            DarlingStoreConnection.PinStoreSession(
                 DarlingStoreConnection.WithApplicationName(
                     DarlingStoreConnection.EnsureStoreSearchPath(storeConnectionString), DarlingManagedPostgres.ServiceApplicationName)));
         _postgres = postgres;
@@ -930,7 +930,7 @@ public sealed partial class DarlingWorker
            investigation tables costs an alert pass at most that long and touches no other connection's settings. */
         await using var investigationPostgres = PostgresTlsChainPolicy.CreateDataSource(
             InvestigationDispatcher.WithLockTimeout(
-                DarlingStoreConnection.PinSessionTimeZoneUtc(
+                DarlingStoreConnection.PinStoreSession(
                     DarlingStoreConnection.WithApplicationName(
                         DarlingStoreConnection.EnsureStoreSearchPath(storeConnectionString), StoreSessionNames.Investigation))));
         var investigationStore = new InvestigationRequestStore(
@@ -1027,7 +1027,7 @@ public sealed partial class DarlingWorker
 
         await using var customAlertViewerSource =
             customAlertViewerConnString is not null
-                ? PostgresTlsChainPolicy.CreateDataSource(DarlingStoreConnection.PinSessionTimeZoneUtc(customAlertViewerConnString))
+                ? PostgresTlsChainPolicy.CreateDataSource(DarlingStoreConnection.PinStoreSession(customAlertViewerConnString))
                 : null;
         if (customAlertViewerSource is not null)
         {

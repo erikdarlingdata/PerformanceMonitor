@@ -279,7 +279,7 @@ internal static class StoreServerCertificate
             /* This one builder owns its chain policy and its validation callback, because it opens only to read the certificate the store
                presents. It stays outside PostgresTlsChainPolicy, and the suppression covers these statements alone (#10270). */
 #pragma warning disable RS0030
-            var dataSourceBuilder = new NpgsqlDataSourceBuilder(PerformanceMonitor.Darling.Storage.DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
+            var dataSourceBuilder = new NpgsqlDataSourceBuilder(PerformanceMonitor.Darling.Storage.DarlingStoreConnection.PinStoreSession(builder.ConnectionString));
             dataSourceBuilder.UseSslClientAuthenticationOptionsCallback(options =>
             {
                 /* A policy made for this connection alone. SslStream copies it, adds the certificates the store sent to the copy's

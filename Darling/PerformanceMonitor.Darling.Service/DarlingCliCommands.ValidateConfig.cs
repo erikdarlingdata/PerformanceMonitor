@@ -396,7 +396,7 @@ public static partial class DarlingCliCommands
         }
 
         await using var connection = PostgresTlsChainPolicy.CreateConnection(
-            DarlingStoreConnection.PinSessionTimeZoneUtc(
+            DarlingStoreConnection.PinStoreSession(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
         try
         {
@@ -534,7 +534,7 @@ public static partial class DarlingCliCommands
             }
 
             using var proof = PostgresTlsChainPolicy.CreateConnection(
-                DarlingStoreConnection.PinSessionTimeZoneUtc(
+                DarlingStoreConnection.PinStoreSession(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             return true;
         }
@@ -682,7 +682,7 @@ public static partial class DarlingCliCommands
                 try
                 {
                     opened = PostgresTlsChainPolicy.CreateDataSource(
-                        DarlingStoreConnection.PinSessionTimeZoneUtc(
+                        DarlingStoreConnection.PinStoreSession(
                             DarlingStoreConnection.WithApplicationName(attemptString, DarlingManagedPostgres.CliApplicationName)));
                     using var probeBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
                     probeBudget.CancelAfter(TimeSpan.FromSeconds(ServiceCommandDeadlines.CliStoreReadSeconds * 2));
@@ -855,7 +855,7 @@ public static partial class DarlingCliCommands
         }
 
         await using var connection = PostgresTlsChainPolicy.CreateConnection(
-            DarlingStoreConnection.PinSessionTimeZoneUtc(
+            DarlingStoreConnection.PinStoreSession(
                 DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
         try
         {

@@ -2071,7 +2071,7 @@ public sealed partial class DarlingWorker
         var connectionString = DarlingStoreConnection.WithApplicationName(DarlingStoreConnection.EnsureStoreSearchPath(storeConnectionString), applicationName);
         // The pin stays inline on the data source call, where StoreSessionTimeZonePinCensusTests looks for it (#4277).
         return PostgresTlsChainPolicy.CreateDataSource(
-            DarlingStoreConnection.PinSessionTimeZoneUtc(minPoolSize > 0 ? WithPoolFloor(connectionString, minPoolSize) : connectionString));
+            DarlingStoreConnection.PinStoreSession(minPoolSize > 0 ? WithPoolFloor(connectionString, minPoolSize) : connectionString));
     }
 
     /// <summary>

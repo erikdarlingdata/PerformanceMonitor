@@ -458,7 +458,7 @@ VALUES (7, 'alpha-sql-01', 'alpha-sql-01', TRUE, 16, now() AT TIME ZONE 'UTC', n
         await using var f = (await OpenAsync())!;
         var ct = TestContext.Current.CancellationToken;
 
-        var connectionString = DarlingStoreConnection.PinSessionTimeZoneUtc(
+        var connectionString = DarlingStoreConnection.PinStoreSession(
             DarlingStoreConnection.WithApplicationName(f.OwnerConnectionString, DarlingManagedPostgres.McpApplicationName));
         var builder = new NpgsqlConnectionStringBuilder(connectionString);
         Assert.True(string.IsNullOrEmpty(builder.Options), $"the MCP store connection string must not carry Options, got '{builder.Options}'");
@@ -480,7 +480,7 @@ VALUES (7, 'alpha-sql-01', 'alpha-sql-01', TRUE, 16, now() AT TIME ZONE 'UTC', n
         await using var f = (await OpenAsync())!;
         var ct = TestContext.Current.CancellationToken;
 
-        var builder = new NpgsqlConnectionStringBuilder(DarlingStoreConnection.PinSessionTimeZoneUtc(
+        var builder = new NpgsqlConnectionStringBuilder(DarlingStoreConnection.PinStoreSession(
             DarlingStoreConnection.WithApplicationName(f.OwnerConnectionString, DarlingManagedPostgres.McpApplicationName)))
         {
             MaxPoolSize = 1,

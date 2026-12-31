@@ -183,7 +183,7 @@ public static partial class DarlingCliCommands
         try
         {
             await using var dataSource = PostgresTlsChainPolicy.CreateDataSource(
-                DarlingStoreConnection.PinSessionTimeZoneUtc(
+                DarlingStoreConnection.PinStoreSession(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
             rows = await DarlingSecretReferenceAllowList.ReadRegistryAsync(connection, cancellationToken);

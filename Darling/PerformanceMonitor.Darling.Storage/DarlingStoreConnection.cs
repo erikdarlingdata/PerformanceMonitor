@@ -30,7 +30,7 @@ public static class DarlingStoreConnection
     /// (<c>Password=''</c>) into "not set" and lets Npgsql fall back to <c>PG*</c> variables (#4285). Npgsql keeps the
     /// last repeat of a keyword.
     /// </summary>
-    public static string PinSessionTimeZoneUtc(string connectionString)
+    public static string PinStoreSession(string connectionString)
     {
         /* Parse once, so a malformed string fails here exactly as Npgsql's own constructor would — the
            discarded builder exists only for that validation, never for re-serializing the string. */
@@ -50,7 +50,7 @@ public static class DarlingStoreConnection
     /// <summary>
     /// Adds the collect/config search path if ABSENT, so an operator's own path wins. <c>ALTER DATABASE ... SET
     /// search_path</c> misses connections opened before it and non-owner logins (#6630).
-    /// <para>APPENDS, for the reason in <see cref="PinSessionTimeZoneUtc"/>.</para>
+    /// <para>APPENDS, for the reason in <see cref="PinStoreSession"/>.</para>
     /// </summary>
     public static string EnsureStoreSearchPath(string connectionString)
     {
@@ -91,7 +91,7 @@ public static class DarlingStoreConnection
     /// <summary>
     /// The ONE place every STORE connection string picks up its surface's <c>ApplicationName</c> (#4479, #4442): the service's
     /// collection loop, the CLI verbs, the managed-runtime bootstrap/upgrade, and the viewer. Set-if-ABSENT, unlike
-    /// <see cref="PinSessionTimeZoneUtc"/>'s overwrite: an <c>ApplicationName</c> the operator set keeps, because this is only a label
+    /// <see cref="PinStoreSession"/>'s overwrite: an <c>ApplicationName</c> the operator set keeps, because this is only a label
     /// for <c>pg_stat_activity</c> and a store log's <c>%a</c>.
     /// </summary>
     public static string WithApplicationName(string connectionString, string applicationName)
@@ -147,7 +147,7 @@ public static class DarlingStoreConnection
             }
 
             using var dataSource = PostgresTlsChainPolicy.CreateDataSource(
-                DarlingStoreConnection.PinSessionTimeZoneUtc(
+                DarlingStoreConnection.PinStoreSession(
                     DarlingStoreConnection.WithApplicationName(connectionString, ProofApplicationName)));
             return null;
         }

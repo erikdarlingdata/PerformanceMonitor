@@ -329,7 +329,7 @@ public static partial class DarlingCliCommands
 
         try
         {
-            await using var dataSource = PostgresTlsChainPolicy.CreateDataSource(DarlingStoreConnection.PinSessionTimeZoneUtc(connectionString));
+            await using var dataSource = PostgresTlsChainPolicy.CreateDataSource(DarlingStoreConnection.PinStoreSession(connectionString));
             var required = StorageVersion.SchemaVersion;
 
             async Task<int?> ReadVersionAsync(CancellationToken token)
