@@ -116,13 +116,14 @@ VALUES (1, 'flag-a', 'flag-a-host', 'integrated', TRUE, 'sqlserver'),
             Assert.Equal("flag-a, flag-b", admin["flag-c"].GetString());
             Assert.Equal(JsonValueKind.Null, admin["flag-d"].ValueKind);
 
-            /* The Viewer's sidebar read. */
-            await using (var viewer = new ViewerDataService(scratch.ConnectionString))
+            /* The Viewer's sidebar read and its read of the collected servers, on a pool of one connection (#14252). */
+            await using (var viewer = new ViewerDataService(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { MaxPoolSize = 1, Timeout = 3 }.ConnectionString))
             {
                 var servers = (await viewer.GetManagedServersAsync(ct)).ToDictionary(s => s.DisplayName);
                 Assert.Equal(new[] { "flag-b" }, servers["flag-a"].SameMachineAs);
                 Assert.Contains("same machine as flag-b", servers["flag-a"].SidebarDetail, StringComparison.Ordinal);
                 Assert.Empty(servers["flag-d"].SameMachineAs);
+                Assert.Equal(new[] { "flag-b" }, (await viewer.GetServersAsync(ct)).Single(s => s.DisplayName == "flag-a").SameMachineAs);
             }
 
             /* Nothing is stored: when b's address reaches another machine the flag is gone from every read, with nothing cleared. */
@@ -133,7 +134,7 @@ VALUES (1, 'flag-a', 'flag-a-host', 'integrated', TRUE, 'sqlserver'),
 
             /* A store older than the identity column (V212) shows no flag and still lists every server. */
             await ExecAsync(owner, "ALTER TABLE collect.servers DROP COLUMN machine_identity", ct);
-            await using (var viewer = new ViewerDataService(scratch.ConnectionString))
+            await using (var viewer = new ViewerDataService(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { MaxPoolSize = 1, Timeout = 3 }.ConnectionString))
             {
                 var servers = await viewer.GetManagedServersAsync(ct);
                 Assert.Equal(5, servers.Count);

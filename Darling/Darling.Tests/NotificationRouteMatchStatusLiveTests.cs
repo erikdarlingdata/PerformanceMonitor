@@ -35,7 +35,12 @@ public sealed class NotificationRouteMatchStatusLiveTests
         var ct = TestContext.Current.CancellationToken;
 
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
-        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var source = AgentIdentityLiveTests.PoolOfOne(scratch.ConnectionString);
+
+        /* A scoped route makes the read ask for the server names as well (#14252). */
+        await ExecAsync(source, @"
+INSERT INTO config.config_monitored_servers (server_id, name, host, auth, is_enabled, engine) VALUES (1, 'route-scope', 'route-scope-host', 'integrated', TRUE, 'sqlserver');
+INSERT INTO config.config_notification_routes (metric_match, slack_url, scope_server_id) VALUES ('Deadlocks', 'sealed', 1)", ct);
 
         foreach (var match in new[] { "performance", "High CPU", "Raised By A Script", "Nobody Raises This" })
         {
@@ -54,6 +59,7 @@ INSERT INTO config.config_alert_log (alert_time, server_id, server_name, metric_
         var routes = reply.GetProperty("routes").EnumerateArray().ToDictionary(r => r.GetProperty("metric_match").GetString()!);
 
         Assert.True(reply.GetProperty("match_status_read").GetBoolean());
+        Assert.Equal("route-scope", routes["Deadlocks"].GetProperty("scope_server_name").GetString());
         Assert.Equal(JsonValueKind.Null, routes["performance"].GetProperty("match_status").ValueKind);
         Assert.Equal(JsonValueKind.Null, routes["performance"].GetProperty("last_seen_utc").ValueKind);
         Assert.Equal("in_taxonomy", routes["High CPU"].GetProperty("match_status").GetString());

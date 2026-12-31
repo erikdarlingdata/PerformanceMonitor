@@ -52,7 +52,7 @@ public sealed class ViewerQueryTagColumnLiveTests
                 await SeedAsync(connection, ct);
             }
 
-            await using var viewer = new ViewerDataService(cs!);
+            await using var viewer = new ViewerDataService(new NpgsqlConnectionStringBuilder(cs!) { MaxPoolSize = 1, Timeout = 3 }.ConnectionString);
             var end = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc).AddMinutes(5);
             await body(viewer, end.AddHours(-2), end, ct);
             bodySucceeded = true;

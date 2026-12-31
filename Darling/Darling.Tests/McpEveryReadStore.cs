@@ -278,6 +278,9 @@ FROM (SELECT DISTINCT server_id, server_name, engine FROM seed_rows) s
 JOIN seed_collectors c ON c.sql_server = (s.engine = '" + SqlServer + @"')
 CROSS JOIN (SELECT DISTINCT at FROM seed_rows) t");
 
+        /* The figures a run over several databases leaves, which the Query Store read cost is computed from. */
+        await ExecAsync(connection, ct, "UPDATE collect.collection_log SET fanout_item_count = 3, slowest_item = 'seed', slowest_item_ms = 40 WHERE collector_name = 'query_store'");
+
         foreach (var (table, columns) in tables)
         {
             /* Every column the seed has a value for first; when the store refuses that row (a check constraint on a column the seed

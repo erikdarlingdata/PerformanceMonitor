@@ -202,6 +202,10 @@ VALUES ($1, $2, $3, $4, $5)";
         Guid requestId, CancellationToken cancellationToken = default)
     {
         var detail = new InvestigationRequestDetail { RequestId = requestId };
+        /* A store below V193 has no report fields; a probe that could not answer reads the older shape too.
+           Read before the connection is opened, because the probe takes its own (#13139). */
+        var storeVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
+        var withFields = storeVersion is int version && version >= ReportFieldsStoreSchemaVersion;
         await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
 
         await using (var brief = Command(connection, InvestigationBriefSelectSql, requestId))
@@ -224,9 +228,6 @@ VALUES ($1, $2, $3, $4, $5)";
             }
         }
 
-        /* A store below V193 has neither column; a probe that could not answer reads the older shape too. */
-        var storeVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        var withFields = storeVersion is int version && version >= ReportFieldsStoreSchemaVersion;
         await using (var reports = Command(connection, withFields ? InvestigationReportsWithFieldsSelectSql : InvestigationReportsSelectSql, requestId))
         await using (var reader = await reports.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken)))
         {

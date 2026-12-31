@@ -529,6 +529,8 @@ GROUP BY s.server_id";
             });
         }
 
+        await reader.CloseAsync(); // #13139: the next read takes its own connection
+
         DarlingServer.NameApart(servers);
         await AttachSameMachineAsync(servers, cancellationToken);
         await AttachAwsRdsAsync(servers, cancellationToken);

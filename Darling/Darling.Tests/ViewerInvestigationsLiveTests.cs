@@ -350,8 +350,10 @@ SELECT (SELECT state FROM config.investigation_requests) || '|' || (SELECT state
             }
 
             var asSeat = new NpgsqlConnectionStringBuilder(ownerString) { Username = roleName, Password = RolePassword }.ConnectionString;
-            await using var viewer = new ViewerDataService(asSeat);
+            using var oneConnection = new OneConnectionWatch(timeoutSeconds: 6);
+            await using var viewer = new ViewerDataService(oneConnection.PoolOfOne(asSeat));
             await body(viewer, owner, requestId, ct);
+            Assert.Empty(oneConnection.TakeFailures());
         }
         finally
         {

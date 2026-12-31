@@ -430,9 +430,13 @@ LIMIT 1";
                 var xeMaxWait = reader.IsDBNull(1) ? 0L : Convert.ToInt64(reader.GetValue(1));
                 var dmvCount = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2));
                 var dmvMaxWait = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3));
+                DateTime? lastBlocking = reader.IsDBNull(4) ? null : reader.GetDateTime(4);
+                var dmvLast = reader.IsDBNull(5) ? (DateTime?)null : reader.GetDateTime(5);
                 peakSnapshotWaitMs = reader.IsDBNull(6) ? 0L : Convert.ToInt64(reader.GetValue(6));
                 if (separate.Count > 0)
                 {
+                    await reader.CloseAsync(); // #13139: the next read takes its own connection
+
                     /* Both sources without the rows of the separately monitored databases. */
                     try
                     {
@@ -452,8 +456,6 @@ LIMIT 1";
 
                 /* Newest blocking event across both sources (unbounded) → "Last: N ago" when the window is
                    clear. Stored times are naive UTC; the tick subtraction against UtcNow is a true elapsed. */
-                DateTime? lastBlocking = reader.IsDBNull(4) ? null : reader.GetDateTime(4);
-                var dmvLast = reader.IsDBNull(5) ? (DateTime?)null : reader.GetDateTime(5);
                 if (dmvLast.HasValue && (!lastBlocking.HasValue || dmvLast.Value > lastBlocking.Value))
                 {
                     lastBlocking = dmvLast;

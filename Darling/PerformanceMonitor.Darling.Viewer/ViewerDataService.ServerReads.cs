@@ -54,6 +54,8 @@ public sealed partial class ViewerDataService
                 reader.IsDBNull(9) ? null : reader.GetDateTime(9)));
         }
 
+        await reader.CloseAsync(); // #13139: the next read takes its own connection
+
         DarlingServer.NameApart(servers);
         await AttachSameMachineAsync(servers, cancellationToken);
         await AttachAwsRdsAsync(servers, cancellationToken);

@@ -70,7 +70,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 100, $13)", connectio
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteAsync(connection, serverId, ct);
 
-        await using var postgres = NpgsqlDataSource.Create(cs!);
+        await using var postgres = AgentIdentityLiveTests.PoolOfOne(cs!);
 
         var bodySucceeded = false;
         try

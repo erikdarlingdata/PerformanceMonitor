@@ -32,6 +32,10 @@ public sealed class ViewerFleetAzureMasterScopeLiveTests
     private const int PlainId = 8104;
     private const int LoneMasterId = 8105;
 
+    /* #14252: a read that asks for a second connection while it holds one times out here, and the card falls back to the unscoped counts. */
+    private static string OneConnection(ScratchPostgres scratch) =>
+        new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { MaxPoolSize = 1, Timeout = 3 }.ConnectionString;
+
     private static string Graph(string db) =>
         "<deadlock><process-list><process id=\"p0\" currentdbname=\"" + db + "\" /></process-list></deadlock>";
 
@@ -88,7 +92,7 @@ public sealed class ViewerFleetAzureMasterScopeLiveTests
             await BprAsync(connection, LoneMasterId, null, at, ct);
             await DeadlockAsync(connection, LoneMasterId, "GP", at, ct);
 
-            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            await using var viewer = new ViewerDataService(OneConnection(scratch));
 
             var master = await viewer.GetServerSummaryAsync(MasterId, "master", null, ct);
             Assert.Equal(4, master.BlockingCount);
