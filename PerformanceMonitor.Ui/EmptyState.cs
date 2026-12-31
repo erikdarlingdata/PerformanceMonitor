@@ -22,8 +22,8 @@ namespace PerformanceMonitor.Ui;
 /// The "nothing here" text for a grid or chart that came back empty (Lite click-through F15), so a user can tell
 /// "nothing happened in this window" from "not collected". It is a <see cref="TextBlock"/> in the SAME grid cell as the
 /// surface, in the shared <c>EmptyHint</c> look, made the first time a surface is empty and only toggled afterwards.
-/// A <c>*NoDataMessage</c> or other <c>*Message</c> element in the cell wins while it is visible with text, so two
-/// strings are never drawn over each other.
+/// A <c>*NoDataMessage</c> or other <c>*Message</c> element in the cell, or in the cell of the card the surface sits in, wins
+/// while it is visible with text, so one sentence shows at a time.
 /// </summary>
 public static class EmptyState
 {
@@ -100,10 +100,7 @@ public static class EmptyState
             Grid.SetColumn(existing, column);
             Grid.SetRowSpan(existing, Grid.GetRowSpan(anchor));
             Grid.SetColumnSpan(existing, Grid.GetColumnSpan(anchor));
-            var messages = parent.Children.OfType<TextBlock>()
-                .Where(t => t.Name.EndsWith("Message", System.StringComparison.Ordinal)
-                    && Grid.GetRow(t) == row && Grid.GetColumn(t) == column)
-                .ToList();
+            var messages = MessagesBeside(surface, parent).ToList();
             FollowTextClip(existing, surface);
             parent.Children.Add(existing);
             if (messages.Count > 0)
@@ -506,8 +503,11 @@ public static class EmptyState
     private static System.Collections.Generic.IEnumerable<TextBlock> MessagesBeside(FrameworkElement surface, Grid parent)
     {
         var anchor = Anchor(surface);
-        return parent.Children.OfType<TextBlock>().Where(t => t.Name.EndsWith("Message", StringComparison.Ordinal)
+        var beside = parent.Children.OfType<TextBlock>().Where(t => t.Name.EndsWith("Message", StringComparison.Ordinal)
             && Grid.GetRow(t) == Grid.GetRow(anchor) && Grid.GetColumn(t) == Grid.GetColumn(anchor));
+
+        /* #14206: in a card the surface's cell is the card's own, and the page's message stands beside the card. */
+        return anchor.TemplatedParent is ChartPanel card && Anchor(card).Parent is Grid page ? beside.Concat(MessagesBeside(card, page)) : beside;
     }
 
     /// <summary>
