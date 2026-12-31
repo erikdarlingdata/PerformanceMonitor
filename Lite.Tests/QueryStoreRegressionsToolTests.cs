@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -202,7 +203,7 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
             {
                 var rows = await service.GetQueryStoreRegressionsAsync(_serverId, hoursBack: 24, maxRows: limit);
                 lists.Add(string.Join("; ", rows.Select(r =>
-                    $"{r.QueryId} {r.RegressionReason} {r.Severity} {r.BaselineDurationMs} {r.RecentDurationMs} {r.BaselineExecCount} {r.RecentExecCount} {r.RecentAbortedCount} {r.TotalCount}")));
+                    $"{r.QueryId} {r.RegressionReason} {r.Severity} {r.BaselineDurationMs} {r.RecentDurationMs} {r.BaselineExecCount} {r.RecentExecCount} {r.RecentAbortedCount}{(limit == 50 ? $" of {r.TotalCount}" : "")}")));
             }
 
             return lists;
