@@ -1,0 +1,338 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Notifications;
+using Xunit;
+using Harness = Darling.Tests.AlertEngineTests.Harness;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// Runs fixed-seed event sequences through the real <see cref="AlertEngine"/> and through a model of the Blocking wait time rules in
+/// docs/alerts.md. A difference fails with the shortest sequence that still shows it.
+/// </summary>
+public sealed class BlockingWaitAlertSequenceModelTests
+{
+    private const int FirstSeed = 1701;
+    private const int Sequences = 300;
+    private const int Steps = 120;
+
+    /* Three cycles of 5 minutes are more than the floor of 10 minutes that a snapshot counts as current. */
+    private const int Cadence = 5;
+
+    private sealed record Snapshot(DateTime At, int WaitSeconds);
+
+    private sealed class World
+    {
+        public DateTime Now, LastRun;
+        public bool Failing, Muted, Suppressed, SwitchedOff;
+        public int Limit = 60;
+        public string SendResult => Muted ? "muted" : Failing ? "failed" : "told";
+    }
+
+    /// <summary>3 snapshots in a row over the limit open the alert, or one at 3 times the limit. One under it, or a later run, ends it.</summary>
+    private sealed class Model(TimeSpan cooldown, bool lite)
+    {
+        private int _streak, _failures;
+        private bool _open, _told;
+        private DateTime _judged, _next, _lastFailure;
+
+        /// <summary>What is due for this check: a send result, "clear", "unread" for an end that no run confirmed, or null.</summary>
+        public string? Check(World w, Snapshot? newest)
+        {
+            /* An alert that is switched off, a failed read and a server without a snapshot decide nothing. */
+            if (w.SwitchedOff || w.Limit == 0 || newest is not { } s)
+            {
+                return null;
+            }
+
+            var over = s.WaitSeconds >= w.Limit;
+            var staleAt = s.At.AddMinutes(3 * Cadence);
+            var stale = w.Now > staleAt;
+            /* A changed limit judges the next snapshot, not the one that was judged already. */
+            var isNew = !stale && s.At != _judged;
+            if (isNew)
+            {
+                /* A gap of more than one and a half cycles is a quiet collection, also when no run filled it. */
+                var adjacent = s.At - _judged <= TimeSpan.FromMinutes(1.5 * Cadence);
+                _streak = !over ? 0 : adjacent ? _streak + 1 : 1;
+                _open |= _streak >= 3 || s.WaitSeconds >= 3 * w.Limit;
+                _judged = s.At;
+            }
+
+            var runAfter = w.LastRun > s.At;
+            var ended = stale ? !over || runAfter || w.Now - staleAt >= TimeSpan.FromMinutes(30) : isNew && !over;
+            _streak = stale ? 0 : _streak;
+            if (_open && ended)
+            {
+                var told = _told;
+                (_open, _told, _streak) = (false, false, 0);
+                return !told ? null : over && !runAfter ? "unread" : "clear";
+            }
+
+            /* The cooldown belongs to the server and the alert, so an alert that opens again soon waits for it too. */
+            if (!_open || !over || stale || w.Suppressed || w.Now < _next)
+            {
+                return null;
+            }
+
+            Sent(w.Now, w.SendResult == "failed");
+            /* Lite shows a toast beside a failed send. */
+            _told |= w.SendResult == "told" || (lite && w.SendResult == "failed");
+            return w.SendResult;
+        }
+
+        /* A send that reaches nobody is tried again after 1, 2, 4 ... minutes, never later than the cooldown. */
+        private void Sent(DateTime now, bool failed)
+        {
+            _failures = !failed ? 0 : now - _lastFailure > 2 * cooldown ? 1 : _failures + 1;
+            _lastFailure = failed ? now : _lastFailure;
+            var wait = failed ? TimeSpan.FromMinutes(Math.Pow(2, Math.Min(_failures - 1, 10))) : cooldown;
+            _next = now + (wait < cooldown ? wait : cooldown);
+        }
+
+        /* A told alert is not repeated by the restart. One that reached nobody has no reason to wait. */
+        public void Restart(DateTime now) => (_failures, _next) = (0, _told ? now + cooldown : default);
+    }
+
+    private readonly record struct Step(string Do, int Arg = 0)
+    {
+        public override string ToString() => $"{Do}:{Arg}";
+    }
+
+    private static List<Step> Generate(int seed)
+    {
+        var random = new Random(seed);
+        int Pick(params int[] values) => values[random.Next(values.Length)];
+        /* Runs, so that the 3 snapshots are reached often. */
+        IEnumerable<Step> Snapshots() =>
+            Enumerable.Repeat(new Step("snap", Pick(30, 59, 60, 90, 90, 120, 180, 360)), Pick(1, 2, 3, 3, 4));
+        Step Quiet() => new("quiet", Pick(5, 5, 10, 15, 20, 60));
+        Step NoRun() => new("norun", Pick(1, 1, 2, 4, 5, 15, 31, 61, 120));
+
+        var steps = new List<Step>();
+        while (steps.Count < Steps)
+        {
+            switch (random.Next(22))
+            {
+                case < 8: steps.AddRange(Snapshots()); break;
+                case < 10: steps.Add(Quiet()); break;
+                case < 13: steps.Add(NoRun()); break;
+                case 13: steps.Add(new Step(random.Next(2) == 0 ? "nosnapshot" : "readfails")); break;
+                case < 16: steps.Add(new Step("sendfails")); break;
+                case 16: steps.Add(new Step("mute")); break;
+                case 17: steps.Add(new Step("suppress")); break;
+                case 18: steps.Add(new Step("limit", Pick(60, 120))); break;
+                case 19:
+                    /* Off for a few steps, by its switch or by the limit 0. */
+                    var bySwitch = random.Next(2) == 0;
+                    steps.Add(bySwitch ? new Step("switch") : new Step("limit", 0));
+                    steps.AddRange(random.Next(3) switch { 0 => Snapshots(), 1 => [Quiet()], _ => [NoRun()] });
+                    steps.Add(bySwitch ? new Step("switch") : new Step("limit", Pick(60, 60, 120)));
+                    break;
+                default: steps.Add(new Step("restart")); break;
+            }
+        }
+
+        return steps;
+    }
+
+    /// <summary>Runs both and returns the first difference, or null.</summary>
+    private static async Task<string?> RunAsync(IReadOnlyList<Step> steps, int cooldownMinutes, bool lite)
+    {
+        var h = new Harness();
+        var w = new World { Now = h.Now, LastRun = h.Now };
+        h.Settings.CooldownMinutes = cooldownMinutes;
+        h.Settings.BlockingEnabled = true;
+        h.Settings.BlockingWaitSecondsThreshold = w.Limit;
+        h.IsMuted = _ => w.Muted;
+        h.Deliverer.Report = o => w.Failing && !o.Muted && o.Hold is null ? Failed with { ReachedSomebody = lite } : null;
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, w.LastRun, Cadence);
+        var history = new SequenceAlertHistory(lite);
+        h.OpenFireReader = (q, _) => Task.FromResult(history.Answer(q));
+
+        var model = new Model(TimeSpan.FromMinutes(cooldownMinutes), lite);
+        var engine = h.Build();
+        Snapshot? newest = null;
+        (DateTime At, string Kind)? owed = null;
+
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var (what, arg) = steps[i];
+            switch (what)
+            {
+                case "sendfails": w.Failing = !w.Failing; continue;
+                case "mute": w.Muted = !w.Muted; continue;
+                case "suppress": w.Suppressed = !w.Suppressed; continue;
+                case "limit": w.Limit = h.Settings.BlockingWaitSecondsThreshold = arg; continue;
+                case "switch":
+                    w.SwitchedOff = !w.SwitchedOff;
+                    h.Settings.BlockingEnabled = !w.SwitchedOff;
+                    continue;
+                case "restart":
+                    h.Now = w.Now = w.Now.AddSeconds(1);
+                    engine = h.Build();
+                    model.Restart(w.Now);
+                    /* The first check after the start loads the saved state, so it is part of the restart. */
+                    break;
+                default:
+                    h.Now = w.Now = w.Now.AddMinutes(what switch { "snap" => Cadence, "quiet" or "norun" => arg, _ => 1 });
+                    break;
+            }
+
+            /* A run stores a snapshot only while something is blocked. */
+            w.LastRun = what is "snap" or "quiet" ? w.Now : w.LastRun;
+            newest = what == "snap" ? new Snapshot(w.Now, arg) : newest;
+            var seen = what is "nosnapshot" or "readfails" ? null : newest;
+            h.Adapter.DuringBlockingWaitRead = what == "readfails" ? () => throw new InvalidOperationException("snapshot read failed") : null;
+            h.Adapter.BlockingWait = seen is null
+                ? null
+                : new CurrentBlockingWaitResult(
+                    seen.At, seen.WaitSeconds * 1000L, 2,
+                    w.Now - seen.At <= CurrentBlockingWaitResult.MaxSnapshotAge(Cadence), Cadence);
+
+            var (outcomes, resolutions) = (h.Deliverer.Outcomes.Count, h.Resolutions.Count);
+            await engine.EvaluateServerAsync(Harness.Snapshot(suppressed: w.Suppressed));
+
+            var got = new List<string>();
+            foreach (var clear in h.Resolutions.Skip(resolutions))
+            {
+                history.Clears.Add(w.Now);
+                if (!clear.ReachedNobody)
+                {
+                    got.Add(clear.NotRechecked ? "unread" : "clear");
+                }
+            }
+
+            foreach (var o in h.Deliverer.Outcomes.Skip(outcomes).Where(o => o.Hold is null))
+            {
+                var result = o.Muted ? "muted" : w.Failing ? "failed" : "told";
+                got.Add(result);
+                /* A row after the clear of the same pass, as in the stores. */
+                history.Fire(w.Now.AddMilliseconds(1), result, o.NumericCurrentValue ?? 0);
+            }
+
+            var expected = model.Check(w, seen);
+            if (w.Suppressed)
+            {
+                /* The clear waits for the end of the silence. */
+                owed = expected is not null ? owed ?? (w.Now, expected) : owed;
+                expected = null;
+            }
+            else if (owed is { } ended)
+            {
+                expected = expected is null ? ended.Kind : $"{ended.Kind}+{expected}";
+                owed = null;
+                var stamp = $"{ended.At:yyyy-MM-dd HH:mm}";
+                if (!h.Resolutions.Skip(resolutions).Any(r => r.Message.Contains(stamp, StringComparison.Ordinal)))
+                {
+                    return $"step {i} ({steps[i]}): no clear names {stamp}";
+                }
+            }
+
+            var actual = got.Count == 0 ? null : string.Join("+", got);
+            if (expected != actual)
+            {
+                return $"step {i} ({steps[i]}): expected {expected ?? "nothing"}, engine sent {actual ?? "nothing"}";
+            }
+        }
+
+        return null;
+    }
+
+    private static readonly AlertDelivery Failed = AlertDelivery.FromFanout(
+        new EmailFanoutResult(
+            EmailOutcome: AlertChannelOutcome.Failed, SendError: "SMTP: refused",
+            WebhookOutcome: AlertChannelOutcome.NotAttempted, WebhookSendError: null, AnyChannelConfigured: true),
+        muted: false, trayChannelPresent: false);
+
+    private static async Task<string> ShrinkAsync(List<Step> steps, int cooldown, bool lite)
+    {
+        for (var size = steps.Count / 2; size > 0;)
+        {
+            var cut = false;
+            for (var at = 0; at + size <= steps.Count; at++)
+            {
+                var shorter = steps.Take(at).Concat(steps.Skip(at + size)).ToList();
+                if (await RunAsync(shorter, cooldown, lite) is not null)
+                {
+                    (steps, cut) = (shorter, true);
+                    at--;
+                }
+            }
+
+            size = cut ? Math.Min(size, steps.Count) : size / 2;
+        }
+
+        return $"cooldown {cooldown}: {string.Join(' ', steps)} => {await RunAsync(steps, cooldown, lite)}";
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheEngineAgreesWithTheRules_OverLongSequences(bool lite)
+    {
+        var differences = new List<string>();
+        for (var seed = FirstSeed; seed < FirstSeed + Sequences && differences.Count < 8; seed++)
+        {
+            var steps = Generate(seed);
+            var cooldown = seed % 2 == 0 ? 5 : 30;
+            if (await RunAsync(steps, cooldown, lite) is not null)
+            {
+                differences.Add($"seed {seed}, {await ShrinkAsync(steps, cooldown, lite)}");
+            }
+        }
+
+        Assert.True(differences.Count == 0, string.Join("\n", differences));
+    }
+
+    /// <summary>
+    /// Azure SQL Database: a run that missed the blocked database does not end the alert, before or after a restart. The read of that
+    /// database does, once. A new process knows no read from before its start.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnAzure_TheAlertEndsOnceTheBlockedDatabaseWasReadAgain_AlsoAfterARestart(bool lite)
+    {
+        var h = new Harness();
+        h.Settings.BlockingEnabled = true;
+        h.Settings.BlockingWaitSecondsThreshold = 60;
+        var history = new SequenceAlertHistory(lite);
+        h.OpenFireReader = (q, _) => Task.FromResult(history.Answer(q));
+        var blockedAt = h.Now;
+        DateTime? run = blockedAt, shop = blockedAt;
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, run, Cadence, new Dictionary<string, DateTime?> { ["shop"] = shop, ["ledger"] = run });
+        var engine = h.Build();
+
+        async Task<int> CheckAsync(int minutes, bool ledgerRead = false, bool shopRead = false)
+        {
+            h.Now = h.Now.AddMinutes(minutes);
+            run = ledgerRead ? h.Now : run;
+            shop = shopRead ? h.Now : shop;
+            h.Adapter.BlockingWait = new CurrentBlockingWaitResult(
+                blockedAt, 600_000, 2, h.Now - blockedAt <= CurrentBlockingWaitResult.MaxSnapshotAge(Cadence), Cadence) { BlockedDatabases = ["shop"] };
+            await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: true));
+            return h.Resolutions.Count;
+        }
+
+        Assert.Equal(0, await CheckAsync(0));
+        Assert.Single(h.Deliverer.Outcomes);
+        history.Fire(h.Now, "told", 600);
+        Assert.Equal(0, await CheckAsync(16, ledgerRead: true));
+
+        engine = h.Build();
+        (run, shop) = (null, null);
+        Assert.Equal(0, await CheckAsync(1));
+        Assert.Equal(0, await CheckAsync(5, ledgerRead: true));
+        Assert.Equal(1, await CheckAsync(5, ledgerRead: true, shopRead: true));
+        Assert.Equal(1, await CheckAsync(5, ledgerRead: true, shopRead: true));
+
+        var clear = Assert.Single(h.Resolutions);
+        Assert.False(clear.NotRechecked);
+        Assert.False(clear.ReachedNobody);
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+}
