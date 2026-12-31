@@ -998,6 +998,7 @@ public sealed partial class AlertEngine
                     var saved = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, firedMetric);
                     foreach (var number in ofSource.Where(e => !(InstanceEventMark(e.CollectedAtUtc) <= saved)).Select(e => e.ErrorNumber).Distinct())
                     {
+                        seedClock.Restart();
                         if (await _stateStore.LoadEdgeTriggerWatermarkAsync(key, SevereErrorNumberMetric(firedMetric, number)) is { } sent)
                         {
                             fired.Sent[number] = (sent, true);
