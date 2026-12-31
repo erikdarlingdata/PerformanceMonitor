@@ -41,6 +41,7 @@ public sealed class PgBouncerAlertsSweepLiveTests
         public required CancellationToken Ct { get; init; }
         public required DarlingWorker Worker { get; set; }
         public required Func<Task> Sweep { get; set; }
+        public Action<string?> SetAddresses { get; init; } = null!;
 
         /// <summary>One run of one address: the total row, and when it answered a pool row with this wait.</summary>
         public async Task RunOfAsync(string address, DateTime at, long? waitSeconds, bool answered = true)
@@ -104,19 +105,21 @@ VALUES ($1, $2, $3, 'pgbouncer', $4, FALSE, 'app', 'web', $5, $6, 14, 3, 1, 2, 2
         var flags = BindingFlags.NonPublic | BindingFlags.Instance;
         typeof(DarlingWorker).GetField("_alertDeliverer", flags)!.SetValue(worker, deliverer);
         typeof(DarlingWorker).GetField("_historyStore", flags)!.SetValue(worker, history);
-        var runtime = new ServerRuntime
+        ServerRuntime Runtime(string? pgBouncer) => new()
         {
             Config = new MonitoredServer { Name = ServerName, Host = ServerName },
             ConnectionString = "Host=unused",
-            Target = new CollectorTargetInfo { PgBouncerAddresses = addresses },
+            Target = new CollectorTargetInfo { PgBouncerAddresses = pgBouncer },
             StorageName = ServerName,
             ServerId = ServerId,
         };
+        var runtime = Runtime(addresses);
         var snapshot = new AlertServerSnapshot(ServerId.ToString(CultureInfo.InvariantCulture), ServerName, true, null, null, false, false, null) { ServerId = ServerId };
         var evaluate = typeof(DarlingWorker).GetMethod("EvaluatePostgresAlertsAsync", flags)!;
         await body(new Harness
         {
             Source = source, Connection = connection, Ct = ct, Worker = worker,
+            SetAddresses = to => runtime = Runtime(to),
             Sweep = () => (Task)evaluate.Invoke(worker, new object[] { runtime, snapshot, config, ct })!,
         });
     }
@@ -193,6 +196,23 @@ VALUES ($1, $2, $3, 'pgbouncer', $4, FALSE, 'app', 'web', $5, $6, 14, 3, 1, 2, 2
             await h.ObserveAsync(now.AddMinutes(-31), 20);
             await h.ObserveAsync(now.AddMinutes(-30), 20);
             Assert.Equal(0, await h.RowsAsync(Waiting));
+        });
+    }
+
+    [Fact]
+    public async Task OpenAlert_ClosesOnce_WhenTheAddressesAreRemoved()
+    {
+        await RunAsync(async h =>
+        {
+            var now = Now();
+            await h.ObserveAsync(now.AddMinutes(-2), 20);
+            await h.ObserveAsync(now.AddMinutes(-1), 20);
+            Assert.Equal(1, await h.RowsAsync(Waiting));
+
+            h.SetAddresses(null);
+            await h.Sweep();
+            await h.Sweep();
+            Assert.Equal(1, await h.RowsAsync(Cleared));
         });
     }
 
