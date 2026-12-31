@@ -274,6 +274,12 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
         Assert.Equal("500|5002|5001|<null>", $"{row[0]}|{row[10]}|{row[11]}|{row[12]}");
         Assert.Equal(["500|0xX1|"], await DrillDownTextsAsync(postgres, route, ct));
 
+        /* A text stored before the store kept first compile times has none: another known hash still means another statement. */
+        await ExecAsync(connection, "UPDATE collect.query_store_text SET first_compiled = NULL WHERE server_id = @s", ct);
+        row = Assert.Single(await FactRowsAsync(connection, route, ct)).Split('|');
+        Assert.Equal("500|5002|5001|<null>", $"{row[0]}|{row[10]}|{row[11]}|{row[12]}");
+        Assert.Equal(["500|0xX1|"], await DrillDownTextsAsync(postgres, route, ct));
+
         await ExecAsync(connection, "UPDATE collect.query_store_text SET first_compiled = @c WHERE server_id = @s", ct, ("c", T0.AddDays(-30)));
         row = Assert.Single(await FactRowsAsync(connection, route, ct)).Split('|');
         Assert.Equal("500|5002|5001|SELECT newer", $"{row[0]}|{row[10]}|{row[11]}|{row[12]}");

@@ -46,6 +46,9 @@ public sealed class QueryStoreRegressionReusedIdLiveTests
     /// <summary>First compiled at the window start, with Aborted and Exception runs only.</summary>
     private const long ReusedAndFailing = 21;
 
+    /// <summary>First compiled after the window's end, so both sides are of the earlier statement.</summary>
+    private const long ReusedAfterTheWindow = 26;
+
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private const string SkipReason = "Set DARLING_TEST_PG to a Postgres connection string to run the #14177 live tests.";
@@ -60,7 +63,7 @@ public sealed class QueryStoreRegressionReusedIdLiveTests
 
     /// <summary>
     /// The seed's store with its window start moved to the midnight where the newest whole 4-day block begins, so each side holds a
-    /// whole block on any date. The five ids above get four times the cost per run from there on. The returned store shares the
+    /// whole block on any date. The ids above get four times the cost per run from there on. The returned store shares the
     /// connections of <paramref name="seeded"/>, which the caller disposes.
     /// </summary>
     private static async Task<PartialDay.Store> SeedReusedIdsAsync(PartialDay.Store seeded, CancellationToken ct)
@@ -88,7 +91,7 @@ UPDATE collect.query_store_interval_latest
 SET avg_cpu_time_us = CASE WHEN {isRecent} THEN 400000 ELSE 100000 END,
     avg_duration_us = CASE WHEN {isRecent} THEN 440000 ELSE 110000 END,
     query_hash = CASE WHEN {isRecent} THEN '0xBB' ELSE '0xAA' END
-WHERE server_id = {ServerId} AND query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing});
+WHERE server_id = {ServerId} AND query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing}, {ReusedAfterTheWindow});
 
 /* The wide table: every Regular interval, and beside each one of the failing id an Aborted and an Exception row. */
 INSERT INTO collect.query_store_interval_wide
@@ -107,16 +110,17 @@ WHERE server_id = {ServerId} AND query_id = {ReusedAndFailing} AND execution_typ
 DELETE FROM collect.query_store_interval_latest
 WHERE server_id = {ServerId} AND query_id = {ReusedAndFailing};
 
-DELETE FROM collect.query_store_text WHERE server_id = {ServerId} AND query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing});
+DELETE FROM collect.query_store_text WHERE server_id = {ServerId} AND query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing}, {ReusedAfterTheWindow});
 INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen, first_compiled)
 SELECT DISTINCT w.server_id, w.database_name, w.query_id, 'SELECT ' || w.query_id, TIMESTAMP '{Stamp(s.Now)}',
        CASE w.query_id
            WHEN {ReusedInsideBaseline} THEN TIMESTAMP '{Stamp(start.AddDays(-2))}'
            WHEN {LivingStatement} THEN TIMESTAMP '{Stamp(s.BaselineStart.AddDays(-1))}'
            WHEN {UnknownFirstCompile} THEN NULL
+           WHEN {ReusedAfterTheWindow} THEN TIMESTAMP '{Stamp(s.Now.AddDays(1))}'
            ELSE TIMESTAMP '{Stamp(start)}' END
 FROM collect.query_store_interval_wide AS w
-WHERE w.server_id = {ServerId} AND w.query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing});
+WHERE w.server_id = {ServerId} AND w.query_id IN ({Reused}, {ReusedInsideBaseline}, {LivingStatement}, {UnknownFirstCompile}, {ReusedAndFailing}, {ReusedAfterTheWindow});
 
 /* The raw fallback reads the same rows from query_store_stats. */
 INSERT INTO collect.query_store_stats
@@ -189,7 +193,7 @@ DELETE FROM collect.plan_regression_daily_built WHERE server_id = {ServerId};", 
     }
 
     [Fact]
-    public async Task AnIdWithAnEarlierStatementInTheBaseline_IsNotListed_AndALivingOrUnknownOneIs_OnEveryForm()
+    public async Task AnIdWithAnotherStatementInTheBaseline_IsNotListed_AndEveryOtherOneIs_OnEveryForm()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
@@ -207,12 +211,15 @@ DELETE FROM collect.plan_regression_daily_built WHERE server_id = {ServerId};", 
                 }
             }
 
-            foreach (var id in new[] { LivingStatement, UnknownFirstCompile })
+            foreach (var (id, text) in new[]
+            {
+                (LivingStatement, "SELECT 11"), (UnknownFirstCompile, "SELECT 16"), (ReusedAfterTheWindow, QueryStoreTextStore.TextNotKept),
+            })
             {
                 var row = rows.SingleOrDefault(r => r.QueryId == id);
-                if (row is not { RegressionReason: "cost", BaselineExecCount: > 0, BaselineCpuMs: 100, RecentCpuMs: 400 })
+                if (row is not { RegressionReason: "cost", BaselineExecCount: > 0, BaselineCpuMs: 100, RecentCpuMs: 400 } || row.QueryTextSample != text)
                 {
-                    wrong.Add($"{form}: id {id} should be a cost regression from 100 to 400 ms, got {row?.ToString() ?? "no row"}");
+                    wrong.Add($"{form}: id {id} should be a cost regression from 100 to 400 ms with the text '{text}', got {row?.ToString() ?? "no row"}");
                 }
             }
 
