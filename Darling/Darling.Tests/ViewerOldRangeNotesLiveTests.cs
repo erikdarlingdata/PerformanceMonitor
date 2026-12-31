@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,12 +18,14 @@ using Npgsql;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
 
 /// <summary>#13313: what the Viewer says about a range older than part of the history.</summary>
 /* #1776 own-store: each test mints its own scratch database through ScratchPostgres. */
+[Collection("application-theme")]
 public sealed class ViewerOldRangeNotesLiveTests
 {
     private const int Server = 9401;
@@ -274,4 +277,116 @@ public sealed class ViewerOldRangeNotesLiveTests
         await RunAsync(connection, "DELETE FROM collect.wait_stats", ct);
         Assert.Equal((null, now.AddDays(-60)), await StartsAsync());
     }
+
+    /// <summary>#14292: the charts have their start while the picker's read still waits. The picker then names the older hourly row. A read
+    /// that is out when the tab closes ends with it.</summary>
+    [Fact]
+    public Task TheChartsStart_DoesNotWaitForThePickersStart()
+    {
+        NpgsqlConnection? store = null;
+        return ViewerWatchedRangeEmptyLiveTests.RunTabAsync(24, async (connection, start, end) =>
+        {
+            store = connection;
+            await RunAsync(connection, HourlyTables, TestContext.Current.CancellationToken);
+            await SeedStartsAsync(connection, end);
+        }, 0, async (tab, start, end) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var picker = (TimeRangePicker)tab.FindName("RangePicker");
+            var lanes = (CorrelatedTimelineLanesControl)tab.FindName("OverviewLanes");
+            const string lockHourly = "LOCK TABLE collect.query_stats_hourly IN ACCESS EXCLUSIVE MODE";
+            await using (var hold = await store!.BeginTransactionAsync(ct))
+            {
+                await RunAsync(store, lockHourly, ct);
+                await tab.RefreshServerDataStartAsync().WaitAsync(TimeSpan.FromSeconds(8), ct);
+                Assert.Equal(end.AddDays(-30), tab.ServerDataStartUtc);
+                Assert.Equal(end.AddDays(-30), lanes.ServerDataStartUtc);
+                Assert.False(tab.PickerDataStartRead.IsCompleted);
+                Assert.Null(picker.DataStartUtc);
+                await hold.RollbackAsync(ct);
+            }
+
+            await tab.PickerDataStartRead;
+            Assert.Equal(end.AddDays(-60), picker.DataStartUtc);
+            Assert.Equal(end.AddDays(-30), tab.ServerDataStartUtc);
+
+            ExpireDataStart(tab);
+            await using var closing = await store!.BeginTransactionAsync(ct);
+            await RunAsync(store, lockHourly, ct);
+            await tab.RefreshServerDataStartAsync().WaitAsync(TimeSpan.FromSeconds(8), ct);
+            Assert.False(tab.PickerDataStartRead.IsCompleted);
+            tab.Dispose();
+            await tab.PickerDataStartRead.WaitAsync(TimeSpan.FromSeconds(8), ct);
+        });
+    }
+
+    /// <summary>#14292: a picker read that ends after a newer refresh, or after the tab closed, writes nothing.</summary>
+    [Fact]
+    public Task ALatePickerStart_DoesNotReplaceANewerOne() =>
+        ViewerWatchedRangeEmptyLiveTests.RunTabAsync(24, (connection, _, end) => SeedStartsAsync(connection, end, hourly: false), 0, async (tab, _, end) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var picker = (TimeRangePicker)tab.FindName("RangePicker");
+            var late = new TaskCompletionSource<DateTime?>();
+            tab.PickerDataStartReadOverride = _ => late.Task;
+            await tab.RefreshServerDataStartAsync().WaitAsync(TimeSpan.FromSeconds(8), ct);
+            var lateRead = tab.PickerDataStartRead;
+
+            tab.PickerDataStartReadOverride = _ => Task.FromResult<DateTime?>(end.AddDays(-50));
+            ExpireDataStart(tab);
+            await tab.RefreshServerDataStartAsync();
+            await tab.PickerDataStartRead;
+            Assert.Equal(end.AddDays(-50), picker.DataStartUtc);
+
+            late.SetResult(end.AddDays(-70));
+            await lateRead;
+            Assert.Equal(end.AddDays(-50), picker.DataStartUtc);
+
+            var closing = new TaskCompletionSource<DateTime?>();
+            tab.PickerDataStartReadOverride = _ => closing.Task;
+            ExpireDataStart(tab);
+            await tab.RefreshServerDataStartAsync();
+            tab.Dispose();
+            closing.SetResult(end.AddDays(-80));
+            await tab.PickerDataStartRead;
+            Assert.Equal(end.AddDays(-50), picker.DataStartUtc);
+        });
+
+    /// <summary>#14292: a failed picker read leaves the note out and the charts' start alone, and is not read again before its turn.</summary>
+    [Fact]
+    public Task AFailedPickerRead_LeavesTheChartsStart_AndWaitsItsTurn() =>
+        ViewerWatchedRangeEmptyLiveTests.RunTabAsync(24, (connection, _, end) => SeedStartsAsync(connection, end, hourly: false), 0, async (tab, _, end) =>
+        {
+            var picker = (TimeRangePicker)tab.FindName("RangePicker");
+            var reads = 0;
+            tab.PickerDataStartReadOverride = _ => { reads++; return Task.FromResult<DateTime?>(end.AddDays(-50)); };
+            await tab.RefreshServerDataStartAsync();
+            await tab.PickerDataStartRead;
+            Assert.Equal((1, end.AddDays(-50)), (reads, picker.DataStartUtc));
+
+            tab.PickerDataStartReadOverride = _ => { reads++; return Task.FromException<DateTime?>(new TimeoutException()); };
+            ExpireDataStart(tab);
+            await tab.RefreshServerDataStartAsync();
+            await tab.PickerDataStartRead;
+            await tab.RefreshServerDataStartAsync();
+            Assert.Equal((2, (DateTime?)null), (reads, picker.DataStartUtc));
+            Assert.Equal(end.AddDays(-30), tab.ServerDataStartUtc);
+        });
+
+    /// <summary>Raw waits from 30 days before <paramref name="end"/>, and an hourly row 60 days before it.</summary>
+    private static async Task SeedStartsAsync(NpgsqlConnection connection, DateTime end, bool hourly = true)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await RunAsync(connection, """
+            INSERT INTO collect.wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_wait_time_ms)
+            SELECT 1, $1, server_id, 's', 'W', 1 FROM collect.servers
+            """, ct, end.AddDays(-30));
+        if (hourly)
+        {
+            await RunAsync(connection, "INSERT INTO collect.query_stats_hourly (server_id, bucket) SELECT server_id, $1 FROM collect.servers", ct, end.AddDays(-60));
+        }
+    }
+
+    private static void ExpireDataStart(ViewerServerTab tab) =>
+        typeof(ViewerServerTab).GetField("_serverDataStartReadUtc", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(tab, DateTime.MinValue);
 }
