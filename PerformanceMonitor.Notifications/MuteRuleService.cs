@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 
@@ -35,8 +34,8 @@ public class MuteRuleService
     private readonly IMuteRuleStore _store;
     private readonly ILogger<MuteRuleService> _logger;
     private readonly object _lock = new object();
-    /* Held from an edit's comparison to its cache write, so a second edit compares with the first one's result. */
-    private readonly SemaphoreSlim _editGate = new(1, 1);
+    /* The rules an edit is writing now: the cache shows that edit only after its store write, so a second one is refused. */
+    private readonly HashSet<string> _editsInProgress = new();
     private List<MuteRule> _rules = new();
     private readonly Func<DateTime> _utcNow;
 
@@ -154,7 +153,6 @@ public class MuteRuleService
     /// <summary>Saves an edit, unless the rule no longer has the settings of <paramref name="opened"/>, the rule the edit was made on.</summary>
     public async Task<MuteRuleEditResult> UpdateRuleAsync(MuteRule updated, MuteRule opened)
     {
-        await _editGate.WaitAsync();
         try
         {
             try
@@ -182,7 +180,10 @@ public class MuteRuleService
         }
         finally
         {
-            _editGate.Release();
+            lock (_lock)
+            {
+                _editsInProgress.Remove(updated.Id);
+            }
         }
     }
 

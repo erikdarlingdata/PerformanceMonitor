@@ -115,7 +115,7 @@ public sealed class MuteRuleDialogSaveTests
         Assert.DoesNotContain("late", store.Written);
     }
 
-    /// <summary>Two edits of the same opened rule at once: the second waits for the first one's write and is then refused.</summary>
+    /// <summary>Two edits of the same opened rule at once: the second is refused, since the first one is being written.</summary>
     [Fact]
     public async Task ASecondEditThatStartsDuringTheFirstOnesWrite_IsRefused()
     {
