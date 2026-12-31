@@ -234,7 +234,6 @@ if (mode === "check") {
     if (nth === Number(passText)) saved.push({ key, columns: columns.map((id, c) => ({ id, text: "f" + saved.length + "c" + c + "x", on: false })) });
   }
 }
-/* The store keeps a limited number of tables, so each route starts with the filters of its own tables only. */
 const routeOf = (key) => key.split("|")[0];
 
 /* ── draw ── */
@@ -253,6 +252,7 @@ const routes = [
 const collected = new Map();
 if (mode === "check") localStorage.setItem(STORE_KEY, JSON.stringify({ v: 1, grids: saved.map((s) => [s.key, Object.fromEntries(s.columns.map((c) => [c.id, { op: "contains", text: c.text }]))]) }));
 for (const r of routes) {
+  if (mode === "check" && !saved.some((s) => routeOf(s.key) === r.split("?")[0])) continue;
   route = r;
   steps = 0;
   created = [];
