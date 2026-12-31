@@ -175,7 +175,7 @@ SELECT count(*) FROM
     internal bool UsesSums => SummedDays.Count > 0;
 
     /// <summary>The summed days as a list of DATE literals.</summary>
-    internal string DayList => string.Join(", ", SummedDays.Select(d => "DATE '" + d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "'"));
+    private string DayList => string.Join(", ", SummedDays.Select(d => "DATE '" + d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "'"));
 
     /// <summary>The predicate that keeps the raw rows of the days the sums do not cover, for the statements' <c>collection_time</c> and interval start.</summary>
     internal string RawPredicate

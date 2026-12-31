@@ -477,7 +477,7 @@ internal sealed class ObjectUsagePassHolds(DuckDbInitializer duckDb, ILogger? lo
     }
 
     /// <summary>Runs <paramref name="body"/> on a new connection under one read-lock hold and returns how long the hold lasted.</summary>
-    internal static T Held<T>(DuckDbInitializer duckDb, Func<DuckDBConnection, T> body, out TimeSpan hold)
+    private static T Held<T>(DuckDbInitializer duckDb, Func<DuckDBConnection, T> body, out TimeSpan hold)
     {
         using (duckDb.AcquireReadLock())
         {
