@@ -329,7 +329,8 @@ public partial class WebhookAlertService
             var triageUrl = TriageLink.Build(
                 _settings.TriageBaseUrl, serverName, metricName, nowUtc,
                 DerivePagerDutyDedupKey(
-                    string.IsNullOrEmpty(serverId) ? serverName : serverId, metricName, renderContext, autoResolveFlag));
+                    string.IsNullOrEmpty(serverId) ? serverName : serverId, metricName, renderContext, autoResolveFlag),
+                serverId);
 
             /* #3598: WHERE each channel posts, resolved ONCE for the whole fan-out (see the snapshot and the route
                at the top of this method: the cooldown key needs the PagerDuty answer, and the resolution is pure

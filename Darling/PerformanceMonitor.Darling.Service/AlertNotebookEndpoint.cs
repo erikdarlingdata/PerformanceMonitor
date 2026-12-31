@@ -78,6 +78,8 @@ internal static partial class AlertNotebookEndpoint
 
             using var run = new DarlingWebEndpoints.WebRouteRun(readLatencyRecorder, NotebookRoute, ReadWindowBand.OneDay, context, readScope.Scope);
             var serverQuery = Query(context, "server");
+            var sid = Query(context, "sid");
+            var linkServer = DarlingTriageEndpoint.LinkServerText(serverQuery, sid);
             var metric = Query(context, "metric");
             var dedup = Query(context, "dedup");
             var now = DateTime.UtcNow;
@@ -85,7 +87,7 @@ internal static partial class AlertNotebookEndpoint
 
             var notes = new JsonArray();
 
-            var fleetLevelStore = DarlingTriageEndpoint.IsFleetLevelStoreServer(serverQuery)
+            var fleetLevelStore = DarlingTriageEndpoint.IsFleetLevelStoreServer(linkServer)
                 || DarlingTriageEndpoint.IsFleetLevelStoreMetric(metric);
             var isExternal = IsExternalMetric(metric);
 
@@ -94,16 +96,17 @@ internal static partial class AlertNotebookEndpoint
             var unresolvedLink = false;
             var registryFaultReported = false;
             var externalNoServer = false;
-            if (!fleetLevelStore && !string.IsNullOrWhiteSpace(serverQuery))
+            if (!fleetLevelStore && !string.IsNullOrWhiteSpace(linkServer))
             {
                 var resolveStopwatch = Stopwatch.StartNew();
                 try
                 {
-                    var (resolved, error) = await DarlingServerResolver.ResolveLinkAsync(postgres, serverQuery, context.RequestAborted);
+                    var (resolved, error) = await DarlingTriageEndpoint.ResolveLinkServerAsync(postgres, serverQuery, sid, context.RequestAborted);
                     if (error is null)
                     {
                         serverId = resolved.ServerId;
                         serverName = resolved.ServerName;
+                        linkServer = resolved.ServerName;
                     }
                     else if (error.StartsWith(DarlingServerResolver.RegistryReadFaultPrefix, StringComparison.Ordinal))
                     {
@@ -159,13 +162,13 @@ internal static partial class AlertNotebookEndpoint
                 if (unresolvedLink)
                 {
                     serverId = await DarlingAlertReader.FindLinkedServerIdAsync(
-                        postgres, serverQuery!, anchor - DarlingTriageEndpoint.AlertMatchLookback, windowEnd, context.RequestAborted);
+                        postgres, linkServer!, anchor - DarlingTriageEndpoint.AlertMatchLookback, windowEnd, context.RequestAborted);
                 }
 
                 /* An external alert with no server of its own reads the no-server bucket (id 0), never another server's rows. */
                 historyServerId = externalNoServer
                     ? await DarlingAlertReader.FindLinkedServerIdAsync(
-                        postgres, serverQuery!, anchor - DarlingTriageEndpoint.AlertMatchLookback, windowEnd, context.RequestAborted) ?? 0
+                        postgres, linkServer!, anchor - DarlingTriageEndpoint.AlertMatchLookback, windowEnd, context.RequestAborted) ?? 0
                     : serverId;
 
                 /* #7918: dismissed rows are in the match window. Dismissal is the operator's acknowledgement, not a
@@ -173,7 +176,7 @@ internal static partial class AlertNotebookEndpoint
                    the dedup match finds nothing and the nearest-row fallback in MatchAlert shows a different firing
                    of the same metric as this one. The envelope carries the row's dismissed flag so the page can say so. */
                 /* A link that names a server with no id reads nothing: a read over every server would show another's row. */
-                if (serverId is not null || fleetLevelStore || string.IsNullOrWhiteSpace(serverQuery))
+                if (serverId is not null || fleetLevelStore || string.IsNullOrWhiteSpace(linkServer))
                 {
                     /* The metric filters in SQL, so the row cap counts this metric only. */
                     historyRows = await DarlingAlertReader.GetAlertHistoryPageAsync(
@@ -207,7 +210,7 @@ internal static partial class AlertNotebookEndpoint
                name, which the compose runner's server_name filter does not match; resolve the row's server_id
                (else the link's server) to servers.server_name here and send that. */
             var (scopeServer, scopeReadFailed) = await ResolveScopeServerAsync(
-                postgres, matchedRow, fleetLevelStore ? null : serverQuery, unresolvedLink ? serverId : null,
+                postgres, matchedRow, fleetLevelStore ? null : linkServer, unresolvedLink ? serverId : null,
                 notes, logger, "/api/alert-notebook:scope-server", registryFaultReported, context.RequestAborted);
 
             /* #4755: status arms 1 and 2 read the FIRST resolution row and the FIRST later firing straight from

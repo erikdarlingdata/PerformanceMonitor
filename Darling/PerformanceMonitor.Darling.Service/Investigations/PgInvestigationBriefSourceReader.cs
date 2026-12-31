@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -369,7 +370,8 @@ ORDER BY m.metric_name, f.alert_time DESC";
                     reader.GetString(14),
                     reader.IsDBNull(15) ? null : reader.GetString(15));
                 requestUrl = reader.IsDBNull(10) ? null : TriageLink.Build(_publicBaseUrl, request.ServerName, request.FirstMetric,
-                    DateTime.SpecifyKind(reader.GetFieldValue<DateTime>(10), DateTimeKind.Utc), reader.IsDBNull(11) ? null : reader.GetString(11));
+                    DateTime.SpecifyKind(reader.GetFieldValue<DateTime>(10), DateTimeKind.Utc), reader.IsDBNull(11) ? null : reader.GetString(11),
+                    request.ServerId.ToString(CultureInfo.InvariantCulture));
                 practiceOf = reader.IsDBNull(13) ? null : reader.GetGuid(13);
                 if (!reader.IsDBNull(16) && !reader.IsDBNull(17))
                     forceCheck = new InvestigationBriefForceCheck(reader.GetInt64(16), reader.GetInt16(17), InvestigationRequestStore.MaxForceChecks,

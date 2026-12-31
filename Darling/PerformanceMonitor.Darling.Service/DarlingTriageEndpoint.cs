@@ -13,6 +13,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -685,6 +686,39 @@ internal static class DarlingTriageEndpoint
             : end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
     }
 
+    /// <summary>The text that finds a sent link's server: its <c>sid</c> when that is a server id, else its <c>server</c> name. An id
+    /// is never exchanged for the name, which can belong to another server (#14199).</summary>
+    internal static string? LinkServerText(string? server, string? sid) =>
+        TriageLink.ParseServerId(sid)?.ToString(CultureInfo.InvariantCulture) ?? server;
+
+    /// <summary>The monitored server of a sent link, for <c>/api/triage</c> and <c>/api/alert-notebook</c>, found by
+    /// <see cref="LinkServerText"/>. It checks no server grant: the host refuses both routes to a login held to some servers
+    /// (<see cref="DarlingWebEndpoints.SupportsScopedRead"/>).</summary>
+    internal static async Task<((int ServerId, string ServerName) resolved, string? error)> ResolveLinkServerAsync(
+        NpgsqlDataSource postgres, string? server, string? sid, CancellationToken cancellationToken)
+    {
+        if (TriageLink.ParseServerId(sid) is not { } serverId)
+        {
+            var (named, error) = await DarlingServerResolver.ResolveLinkAsync(postgres, server ?? "", cancellationToken);
+            return ((named.ServerId, named.ServerName), error);
+        }
+
+        var (servers, fault) = await DarlingServerResolver.LoadEnabledOrFaultAsync(postgres, cancellationToken);
+        if (fault is not null)
+        {
+            return (default, fault);
+        }
+
+        if (servers.Find(s => s.ServerId == serverId) is not { } row)
+        {
+            return (default, McpHelpers.Refusal("sid", $"Could not resolve server. No monitored server has the id {serverId}."));
+        }
+
+        ReadScope.NoteServer(row.ServerId, row.AddedUtc);
+        DarlingWebFailureLog.NoteResolvedServer(row.ServerName);
+        return ((row.ServerId, row.ServerName), null);
+    }
+
     /// <summary>#5506 part 3: the admission route name of <c>/api/triage</c>.</summary>
     internal const string TriageRoute = "triage";
 
@@ -698,6 +732,8 @@ internal static class DarlingTriageEndpoint
         app.MapGet("/api/triage", async (HttpContext context) =>
         {
             var serverQuery = Query(context, "server");
+            var sid = Query(context, "sid");
+            var linkServer = LinkServerText(serverQuery, sid);
             var metric = Query(context, "metric");
             var dedup = Query(context, "dedup");
             var now = DateTime.UtcNow;
@@ -725,7 +761,7 @@ internal static class DarlingTriageEndpoint
                reading it here too keeps the note, the skipped collection log and the section choice on ONE
                answer — and a store alert whose server param was lost or rewritten in transit through a
                channel still renders as the fleet-level alert it is. */
-            var fleetLevelStore = IsFleetLevelStoreServer(serverQuery) || IsFleetLevelStoreMetric(metric);
+            var fleetLevelStore = IsFleetLevelStoreServer(linkServer) || IsFleetLevelStoreMetric(metric);
 
             /* Server resolution — a failure is a NOTE, not a 500: the page still renders, with the rows
                of the server the link names in full (#12681) and the sections that need no server. */
@@ -733,16 +769,17 @@ internal static class DarlingTriageEndpoint
             string? serverName = serverQuery;
             var unresolvedLink = false;
             var registryFaultReported = false;
-            if (!fleetLevelStore && !string.IsNullOrWhiteSpace(serverQuery))
+            if (!fleetLevelStore && !string.IsNullOrWhiteSpace(linkServer))
             {
                 var resolveStopwatch = Stopwatch.StartNew();
                 try
                 {
-                    var (resolved, error) = await DarlingServerResolver.ResolveLinkAsync(postgres, serverQuery, context.RequestAborted);
+                    var (resolved, error) = await ResolveLinkServerAsync(postgres, serverQuery, sid, context.RequestAborted);
                     if (error is null)
                     {
                         serverId = resolved.ServerId;
                         serverName = resolved.ServerName;
+                        linkServer = resolved.ServerName;
                     }
                     else if (error.StartsWith(DarlingServerResolver.RegistryReadFaultPrefix, StringComparison.Ordinal))
                     {
@@ -796,7 +833,7 @@ internal static class DarlingTriageEndpoint
                 if (unresolvedLink)
                 {
                     serverId = await DarlingAlertReader.FindLinkedServerIdAsync(
-                        postgres, serverQuery!, anchor - AlertMatchLookback, until, context.RequestAborted);
+                        postgres, linkServer!, anchor - AlertMatchLookback, until, context.RequestAborted);
                 }
 
                 /* An external alert with no server of its own reads the no-server bucket (id 0). Any other link with no server
@@ -869,7 +906,7 @@ internal static class DarlingTriageEndpoint
             if (unresolvedLink)
             {
                 (sectionServer, sectionReadFailed) = await AlertNotebookEndpoint.ResolveScopeServerAsync(
-                    postgres, null, serverQuery, serverId, notes, logger, "/api/triage:scope-server",
+                    postgres, null, linkServer, serverId, notes, logger, "/api/triage:scope-server",
                     registryFaultReported, context.RequestAborted);
             }
 
