@@ -398,7 +398,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
             if (!offOnEngine
                 && _standingCaptureDown.TryGetValue(key, out var standing)
-                && UnsettledCaptures(standing, ensure) is { Count: > 0 } unsettled)
+                && UnsettledCaptures(standing, ensure) is { Length: > 0 } unsettled)
             {
                 /* #8528: nothing is known about the session of a capture the alert is about, so the alert stands as it is, with no
                    closing row and no repeat, until a run that read the session says whether it is running. */
@@ -548,7 +548,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// (<see cref="CaptureSessionRestarts.StatusSettles"/> is false). A capture known only from the history row must be proven
     /// (<see cref="IsCaptureProven"/>), so one that has not run in this process counts too.
     /// </summary>
-    private static IReadOnlyList<string> UnsettledCaptures(StandingCaptureDown standing, CaptureSessionEnsureReport ensure) =>
+    private static string[] UnsettledCaptures(StandingCaptureDown standing, CaptureSessionEnsureReport ensure) =>
         (standing.Names ?? AllCaptures).Where(capture =>
         {
             if (standing.Unproven.Contains(capture))
