@@ -261,17 +261,15 @@ LIMIT 10";
         }
     }
 
-    public const string CpuUtilizationSql = @"
+    /// <summary>The CPU samples measured in [$2, $3] (#14261). <see cref="CpuSampleTimeSql.Samples"/> leaves its start out.</summary>
+    public static string CpuUtilizationSql => @"
 SELECT
     AVG(sqlserver_cpu_utilization) AS avg_sql_cpu,
     MAX(sqlserver_cpu_utilization) AS max_sql_cpu,
     AVG(other_process_cpu_utilization) AS avg_other_cpu,
     MAX(other_process_cpu_utilization) AS max_other_cpu,
     COUNT(*) AS sample_count
-FROM v_cpu_utilization_stats
-WHERE server_id = $1
-AND   collection_time >= $2
-AND   collection_time <= $3";
+FROM (" + CpuSampleTimeSql.Samples("($2::timestamp - INTERVAL '1 microsecond')", "$3") + @") AS measured";
 
     /// <summary>
     /// Collects CPU utilization: average and max SQL Server CPU % over the period.

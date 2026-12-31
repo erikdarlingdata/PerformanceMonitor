@@ -8,6 +8,7 @@
 
 using System;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Lite.Tests.Helpers;
@@ -97,6 +98,50 @@ public sealed class CpuUtilizationCollectorDefinitionTests
             "DATEADD(\n        MILLISECOND, -((@ms_ticks - t.timestamp) % 1000),\n        DATEADD(SECOND, -((@ms_ticks - t.timestamp) / 1000), SYSDATETIME())),",
             plan.Text.Replace("\r\n", "\n"),
             StringComparison.Ordinal);
+    }
+
+    /// <summary>The TOP numbers of a ring buffer query: the rows it returns, then the records it converts.</summary>
+    private static int[] Tops(CollectorQuery query) =>
+        Regex.Matches(query.Text, @"TOP \((\d+)\)\r?\n").Select(m => int.Parse(m.Groups[1].Value)).ToArray();
+
+    /// <summary>#14261: only a UTC watermark that the small read may not reach gets the whole ring.</summary>
+    [Theory]
+    [InlineData(2, true, 60)]
+    [InlineData(50, true, 60)]
+    [InlineData(51, true, 256)]
+    [InlineData(180, true, 256)]
+    [InlineData(180, false, 60)]
+    [InlineData(null, false, 60)]
+    public void BuildQuery_RingBuffer_ReadsTheWholeRing_OnlyAfterAnOutage(int? minutesOld, bool fromUtc, int returned)
+    {
+        var context = CollectorTestContext.Make(s_deltas, isAzureSqlDb: false);
+        context = CollectorTestContext.Make(
+            s_deltas, isAzureSqlDb: false, watermark: minutesOld is { } m ? context.CollectionTime.AddMinutes(-m) : null, watermarkFromUtcColumn: fromUtc);
+
+        var tops = Tops(CpuUtilizationCollector.Instance.BuildQuery(context));
+
+        Assert.Equal(2, tops.Length);
+        Assert.Equal(returned, tops[0]);
+        Assert.InRange(tops[1], returned, 256);
+    }
+
+    /// <summary>#14261: the server holds 200 one-minute records past the watermark, and hands back as many as the query asks for.</summary>
+    [Fact]
+    public async Task ReadAsync_RingBuffer_AfterAnOutage_StoresEveryRecordSinceTheWatermark()
+    {
+        var now = CollectorTestContext.Make(s_deltas, isAzureSqlDb: false).CollectionTime;
+        var context = CollectorTestContext.Make(
+            s_deltas, isAzureSqlDb: false, watermark: now.AddMinutes(-200), watermarkFromUtcColumn: true);
+        var asked = Tops(CpuUtilizationCollector.Instance.BuildQuery(context)).Min();
+        using var reader = new FakeCollectorDataReader(Enumerable.Range(0, 256)
+            .Select(i => new object[] { now.AddMinutes(-i), 50, 10, now.AddMinutes(-i) })
+            .Take(asked)
+            .ToArray());
+
+        var rows = await CpuUtilizationCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+
+        Assert.Equal(200, rows.Count);
+        Assert.Equal(now.AddMinutes(-199), rows.Min(r => r.SampleTimeUtc));
     }
 
     [Fact]

@@ -13,7 +13,7 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The rows of <c>cpu_utilization_stats</c> that were measured in a window, each at the time it was measured (#13535). One collection
-/// stores up to an hour of samples, so <c>collection_time</c> only prunes chunks.
+/// stores up to 256 minutes of samples, so <c>collection_time</c> only prunes chunks.
 /// <para>The monitored server's clock is not trusted. A collection's newest sample is at most about a minute old, so the distance from
 /// it to <c>collection_time</c> is the clock's error plus its UTC offset. A distance within <see cref="NewestSampleToleranceSeconds"/>
 /// of a whole quarter hour is taken out as that quarter hour, which keeps a right clock's stamps exact. Any other is taken out whole.</para>
@@ -21,9 +21,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class CpuSampleTimeSql
 {
-    /// <summary>How long after a window's end a collection can still store samples of that window. The collector stores the newest 60
-    /// ring buffer records, or the hour <c>sys.dm_db_resource_stats</c> keeps.</summary>
-    public static readonly TimeSpan LongestCatchup = TimeSpan.FromHours(4);
+    /// <summary>How long after a window's end a collection can still store samples of that window. After an outage the
+    /// collector stores up to 256 one-minute ring buffer records, or the hour <c>sys.dm_db_resource_stats</c> keeps.</summary>
+    public static readonly TimeSpan LongestCatchup = TimeSpan.FromHours(5);
 
     /// <summary>How far a collection's newest sample may be from <c>collection_time</c> and still be a right clock's.
     /// A stamp can be this far after its own <c>collection_time</c>, so the read starts this long before the window.</summary>

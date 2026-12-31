@@ -139,6 +139,22 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(WatchKind.PartlyWatched, WatchVerdict.Both(stopped.Judge(), Held().Judge()).Kind);
     }
 
+    /// <summary>#14261: the ring buffer holds about four hours, so a longer gap in the CPU runs lost samples.</summary>
+    [Theory]
+    [InlineData(3, WatchKind.AllClear)]
+    [InlineData(5, WatchKind.PartlyWatched)]
+    public void ACpuGap_CountsAsCaughtUp_OnlyWithinWhatTheServerHolds(int hours, WatchKind kind)
+    {
+        const string cpu = "cpu_utilization";
+        var gap = Held(CollectorWatchRules.CatchesUp(cpu)) with
+        {
+            CollectorName = cpu, HoleCount = 1, HoleFromUtc = Start.AddHours(2), HoleToUtc = Start.AddHours(2 + hours),
+            MaxCatchup = CollectorWatchRules.MaxCatchup(cpu),
+        };
+
+        Assert.Equal(kind, gap.Judge().Kind);
+    }
+
     /// <summary>#13971: a range watched from end to end apart from its gaps names the gap, not its own two ends.</summary>
     [Fact]
     public void AWholeRangeWithGaps_NamesTheGap_AndNotItsOwnEnds()

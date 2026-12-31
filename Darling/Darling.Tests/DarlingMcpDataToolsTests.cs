@@ -319,20 +319,6 @@ public sealed class DarlingMcpDataToolsSurfaceAndSqlTests
         Assert.Contains("PARTITION BY server_id, collection_time", sql, StringComparison.Ordinal); /* #1262 per-batch de-skew */
     }
 
-    /// <summary>#2320: the attribution denominator windows on collection_time — the SAME bounds the
-    /// rankings use, so numerator and denominator share collection gaps — and aggregates rather than
-    /// pulling sample rows.</summary>
-    [Fact]
-    public void CpuWindowAggregateSql_WindowsOnCollectionTime_BothEdges()
-    {
-        var sql = DarlingDataReader.CpuWindowAggregateSql;
-        Assert.Contains("FROM cpu_utilization_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("AVG(sqlserver_cpu_utilization)", sql, StringComparison.Ordinal);
-        Assert.Contains("MIN(collection_time)", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(collection_time)", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void WaitStatsSql_AggregatesDeltas_HeaviestFirst()
     {

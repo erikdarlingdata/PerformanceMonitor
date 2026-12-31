@@ -319,9 +319,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)", connection);
             {
                 using var plant = new NpgsqlCommand(@"
 INSERT INTO cpu_utilization_stats
-    (collection_id, collection_time, server_id, server_name,
+    (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc,
      sqlserver_cpu_utilization, other_process_cpu_utilization)
-VALUES ($1, $2, $3, $4, $5, $6)", connection);
+VALUES ($1, $2, $3, $4, $2, $2, $5, $6)", connection);
                 plant.Parameters.AddWithValue(CollectionIdGenerator.Next());
                 plant.Parameters.AddWithValue(sampleTime);
                 plant.Parameters.AddWithValue(TestServerId);

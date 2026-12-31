@@ -90,15 +90,42 @@ public sealed class EventCollectorLastReadTests
         Assert.Contains(LastReadState.StateKey, collector.StateKeys);
     }
 
+    /* What a file read that stopped at the cap returns when every event it reached is older than the cutoff. */
+    private static FakeCollectorDataReader CappedReadOfOldEvents()
+    {
+        var n = DBNull.Value;
+        return FakeCollectorDataReader.WithResultSets(
+            Array.Empty<object[]>(),
+            new[] { new object[] { n, n, n, n, n, n, "system_health_0_1.xel", 4096L } });
+    }
+
+    /* #14261: the first read's time is the only record of where its window started, so a capped one is kept too. */
+    [Fact]
+    public async Task SystemHealth_ACappedFirstRead_KeepsItsWindowForTheNextRead()
+    {
+        var collector = Of("system_health_events");
+        var first = Context(s_firstRead);
+        var firstCutoff = (DateTime)Cutoff(collector, first)!;
+        using var reader = CappedReadOfOldEvents();
+        await collector.Read(first, reader);
+        first.LandStagedItemState();
+
+        var next = Context(s_firstRead.AddMinutes(5), first.PendingState);
+
+        var eventTime = firstCutoff.AddMinutes(2);
+        Assert.True((DateTime)Cutoff(collector, next)! < eventTime, "the second read's cutoff skips an event of the first read's window");
+        Assert.Equal(4096L, collector.Build(next).Parameters.Single(p => p.Name == "@bookmark_offset").Value);
+    }
+
     /* A file read that stopped at the cap has not reached the newest events, so the next cutoff must stay behind them. */
     [Fact]
     public async Task SystemHealth_ACappedRead_DoesNotMoveTheLastRead()
     {
-        var context = Context(s_firstRead);
-        var n = DBNull.Value;
-        using var reader = FakeCollectorDataReader.WithResultSets(
-            Array.Empty<object[]>(),
-            new[] { new object[] { n, n, n, n, n, n, "system_health_0_1.xel", 4096L } });
+        var context = Context(s_firstRead, new Dictionary<string, string>
+        {
+            [LastReadState.StateKey] = s_firstRead.AddMinutes(-15).ToString("o"),
+        });
+        using var reader = CappedReadOfOldEvents();
 
         await SystemHealthEventsCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
         context.LandStagedItemState();

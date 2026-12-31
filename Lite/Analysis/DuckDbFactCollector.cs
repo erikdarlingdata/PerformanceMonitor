@@ -38,6 +38,9 @@ public partial class DuckDbFactCollector : IFactCollector
     /// </summary>
     private readonly PlanInputOutcomeCache _planInputCache;
 
+    /// <summary><see cref="Services.LocalDataService.LiveEngineEditionLookup"/> for the CPU samples.</summary>
+    internal Func<int, int>? LiveEngineEditionLookup { get; set; }
+
     public DuckDbFactCollector(
         DuckDbInitializer duckDb,
         Func<int, string, int?>? collectorFrequencyMinutes = null,

@@ -125,9 +125,9 @@ public partial class LocalDataService
     /// </summary>
     internal static string CpuUtilizationTrendSql => CpuUtilizationTrendSqlFor(CpuTimeFrame.ServerLocal);
 
-    /// <summary>How long after a window's end a collection can still store samples of that window (#13535). The collector stores the newest
-    /// 60 ring buffer records, or the hour <c>sys.dm_db_resource_stats</c> keeps.</summary>
-    private const int CpuLongestCatchupHours = 4;
+    /// <summary>How long after a window's end a collection can still store samples of that window (#13535). After an outage the collector
+    /// stores up to 256 one-minute ring buffer records, or the hour <c>sys.dm_db_resource_stats</c> keeps.</summary>
+    private const int CpuLongestCatchupHours = 5;
 
     /// <summary>How far a collection's newest sample may be from <c>collection_time</c> and still be a right clock's (#13535).
     /// A stamp can be this far after its own <c>collection_time</c>, so the read starts this long before the window.</summary>
@@ -220,29 +220,30 @@ ORDER BY 1";
     }
 
     /// <summary>
-    /// The attributed-CPU denominator's pieces (#2320): sample count, coverage bounds and average SQL CPU% over the window.
-    /// Windowed on collection_time (UTC), the same bounds the top-queries and top-procedures rankings use, so numerator and denominator
-    /// share collection gaps. Takes the window explicitly so the caller hands identical bounds to CpuAttribution.Compute.
+    /// The attributed-CPU denominator's pieces (#2320): sample count, coverage bounds and average SQL CPU% of the
+    /// samples measured in the window, at their clock-corrected times (#14261). $1 to $4 as in <see cref="CpuSamplesSql"/>.
     /// </summary>
+    internal static string CpuWindowAggregateSql => $@"
+SELECT
+    COUNT(*),
+    MIN(measured_utc),
+    MAX(measured_utc),
+    AVG(CAST(sqlserver_cpu_utilization AS DOUBLE))
+FROM ({CpuSamplesSql}) AS measured";
+
+    /// <summary>Runs <see cref="CpuWindowAggregateSql"/>. Takes the window explicitly so the caller hands identical bounds to CpuAttribution.Compute.</summary>
     public async Task<CpuWindowAggregateRow> GetCpuWindowAggregateAsync(int serverId, DateTime startUtc, DateTime endUtc)
     {
+        var stampsArePlatformUtc = await CpuStampsArePlatformUtcAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
-        command.CommandText = @"
-SELECT
-    COUNT(*),
-    MIN(collection_time),
-    MAX(collection_time),
-    AVG(CAST(sqlserver_cpu_utilization AS DOUBLE))
-FROM v_cpu_utilization_stats
-WHERE server_id = $1
-AND   collection_time > $2
-AND   collection_time <= $3";
+        command.CommandText = CpuWindowAggregateSql;
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startUtc });
         command.Parameters.Add(new DuckDBParameter { Value = endUtc });
+        command.Parameters.Add(new DuckDBParameter { Value = stampsArePlatformUtc });
 
         using var reader = await command.ExecuteReaderAsync();
         if (!await reader.ReadAsync())

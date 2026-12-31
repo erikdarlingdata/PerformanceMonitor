@@ -32,6 +32,29 @@ public class AnomalyDetector
     /// </summary>
     private readonly Dictionary<string, double> _deviationThresholds = new();
 
+    /// <summary><see cref="Services.LocalDataService.LiveEngineEditionLookup"/> for the CPU samples.</summary>
+    internal Func<int, int>? LiveEngineEditionLookup { get; set; }
+
+    /// <summary>
+    /// One row per target-local hour tile (#3653), from the samples measured in [$2, $3), each under its measured time as <c>collection_time</c>
+    /// (#14261). $4 to $6 bind the window's own clock, $7 is $4 of <see cref="LocalDataService.CpuSamplesSql"/>.
+    /// <para>The peak time orders by value, then the later time (#4731). DuckDB ranks a NULL STRUCT field above any value, so the FILTER drops it.</para>
+    /// </summary>
+    internal static string CpuTileWindowSql => @"
+SELECT " + WindowTiles.LocalHourSql + @" AS local_hour,
+       MAX(sqlserver_cpu_utilization) AS peak_cpu,
+       AVG(sqlserver_cpu_utilization) AS avg_cpu,
+       COUNT(*) AS sample_count,
+       arg_max(collection_time, (sqlserver_cpu_utilization, collection_time)) FILTER (WHERE sqlserver_cpu_utilization IS NOT NULL) AS peak_time,
+       " + WindowTiles.CoverageColumnsSql + @"
+FROM
+(
+SELECT measured_utc AS collection_time, sqlserver_cpu_utilization
+FROM (" + LocalDataService.CpuSamplesSqlFor("($2 - INTERVAL 1 MICROSECOND)", "($3 - INTERVAL 1 MICROSECOND)", "$7") + @") AS measured
+) AS samples
+GROUP BY local_hour
+ORDER BY local_hour";
+
     public AnomalyDetector(DuckDbInitializer duckDb, BaselineProvider baselineProvider)
     {
         _duckDb = duckDb;
@@ -129,7 +152,9 @@ public class AnomalyDetector
         ArchiveReadPlan plan = null!;
         await timer.RunAsync("archive read plan", async () =>
             plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken,
-                [.. WindowReadTables.Select(t => new ArchiveWindow(t, "collection_time", context.TimeRangeStart))]), isPart: false);
+                [.. WindowReadTables.Select(t => new ArchiveWindow(t, "collection_time",
+                    /* A CPU sample can be stamped shortly after its own collection_time, so that read starts before the window. */
+                    t == "cpu_utilization_stats" ? context.TimeRangeStart.AddSeconds(-LocalDataService.CpuNewestSampleToleranceSeconds - 1) : context.TimeRangeStart))]), isPart: false);
 
         (string Name, Func<List<Fact>, Task> Detect)[] detectors =
         [
@@ -590,42 +615,21 @@ SELECT (SELECT COUNT(*) FROM v_wait_stats
             var cpuThreshold = GetDeviationThreshold(MetricNames.Cpu);
             var map = await _baselineProvider.GetBucketMapAsync(
                 context.ServerId, MetricNames.Cpu, context.TimeRangeStart, context.TimeRangeEnd, context.CancellationToken);
+            var stampsArePlatformUtc = await new LocalDataService(_duckDb) { LiveEngineEditionLookup = LiveEngineEditionLookup }.CpuStampsArePlatformUtcAsync(context.ServerId);
 
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
 
             using var cmd = connection.CreateCommand();
-            /* #3653 A8 option B: one row per target-local hour tile — arg_max is DuckDB's per-tile twin of
-               Darling's array_agg for the peak time. $4..$6
-               bind BaselineLocalClock's window clock (map.WindowClock), never the cached baseline clock.
-
-               #4731: the peak time orders by value, then collection_time DESC - Darling's
-               array_agg(collection_time ORDER BY value DESC NULLS LAST, collection_time DESC)[1], so two rows
-               tied on the peak report the later time on every run, and a row with no value is never the peak
-               time. The key is a STRUCT; DuckDB compares STRUCTs
-               field by field, and treats a NULL field as LARGER than any value. The FILTER keeps a row with a NULL
-               value out of the aggregate, as arg_max(arg, val) itself always ignored it. */
-            cmd.CommandText = @"
-SELECT " + WindowTiles.LocalHourSql + @" AS local_hour,
-       MAX(sqlserver_cpu_utilization) AS peak_cpu,
-       AVG(sqlserver_cpu_utilization) AS avg_cpu,
-       COUNT(*) AS sample_count,
-       arg_max(collection_time, (sqlserver_cpu_utilization, collection_time)) FILTER (WHERE sqlserver_cpu_utilization IS NOT NULL) AS peak_time,
-       " + WindowTiles.CoverageColumnsSql + @"
-FROM v_cpu_utilization_stats
-WHERE server_id = $1
-AND   collection_time >= $2 AND collection_time < $3
-GROUP BY local_hour
-ORDER BY local_hour";
-
-            cmd.CommandText = plan.Apply(cmd.CommandText);
+            cmd.CommandText = plan.Apply(CpuTileWindowSql);
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
             cmd.Parameters.Add(new DuckDBParameter { Value = map.WindowClock.TransitionAtUtc });
             cmd.Parameters.Add(new DuckDBParameter { Value = map.WindowClock.OffsetBeforeMinutes });
             cmd.Parameters.Add(new DuckDBParameter { Value = map.WindowClock.OffsetAfterMinutes });
+            cmd.Parameters.Add(new DuckDBParameter { Value = stampsArePlatformUtc });
 
             var tiles = new List<WindowTile>();
             using (var reader = await cmd.ExecuteProfiledReaderAsync("anomaly-cpu-window", context.CancellationToken))
