@@ -470,6 +470,12 @@ public partial class RemoteCollectorService
         var stepOnServer = LongQueryTraceStepOverrideForTests;
         using var connection = await OpenForServerEnsureAsync(server, createOnServer is not null || stepOnServer is not null, cancellationToken);
 
+        /* A removal that ran during the open found no session to drop. */
+        if (IsRemovalBegun(server))
+        {
+            return;
+        }
+
         /* A test replaces the server-scoped create, called with no database name. Null in production. */
         if (createOnServer is not null)
         {
@@ -681,6 +687,16 @@ public partial class RemoteCollectorService
         {
             try
             {
+                using var definition = step is null
+                    ? await OpenAzureDatabaseConnectionAsync(server, databaseName, cancellationToken, withoutReadOnlyIntent: true)
+                    : null;
+
+                /* A removal that ran since the first open found no session to drop. */
+                if (IsRemovalBegun(server))
+                {
+                    return;
+                }
+
                 if (step is not null)
                 {
                     await RunLongQueryTraceStepAsync(step, server, databaseName, AzureDatabaseConnectionString(server, databaseName, withoutReadOnlyIntent: true), LongQueryTraceStep.CreateDefinition, sessionName, cancellationToken);
@@ -688,8 +704,7 @@ public partial class RemoteCollectorService
                 }
                 else
                 {
-                    using var definition = await OpenAzureDatabaseConnectionAsync(server, databaseName, cancellationToken, withoutReadOnlyIntent: true);
-                    created = await CreateLongQueryCompletionsDefinitionAzureSqlDbAsync(definition, sessionName, cancellationToken);
+                    created = await CreateLongQueryCompletionsDefinitionAzureSqlDbAsync(definition!, sessionName, cancellationToken);
                 }
             }
             catch (SqlException ex) when (IsBenignXeSessionAlreadyPresent(ex))
@@ -1122,6 +1137,13 @@ END;", connection);
         }
 
         using var connection = await OpenAzureDatabaseConnectionAsync(server, databaseName, cancellationToken);
+
+        /* A removal that ran during the open found no session to drop. */
+        if (IsRemovalBegun(server))
+        {
+            return;
+        }
+
         try
         {
             await EnsureLongQueryCompletionsXeSessionOverConnectionAsync(server, connection, sessionName, cancellationToken);

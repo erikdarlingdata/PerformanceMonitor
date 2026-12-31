@@ -139,12 +139,14 @@ public partial class RemoteCollectorService
             if (_engineEditions.IsAzureSqlDatabase(server, LiveEngineEditionFor(server)))
             {
                 var listed = await ListEveryLongQueryTraceDatabaseAsync(server, cancellationToken);
+
+                /* Unlike the long-query trace, a server entry's attention collector also reads databases that have their own entry. */
                 var kept = LongQueryTraceDatabases.KeptElsewhere(
                     server.Id,
                     server.ServerName,
                     listed,
                     LongQueryTraceRegistrationsFor(server, "attention"),
-                    KnownEngineEditions.SeparatelyMonitoredDatabasesOnServer(server.ServerName, _serverManager.GetAllServers()));
+                    separatelyMonitored: Array.Empty<string>());
                 var plan = LongQueryTraceDatabases.Plan(enabled: false, listed, Array.Empty<string>(), SeparatelyMonitoredDatabasesFor(server), kept);
                 await LongQueryTraceDatabases.DropEachAsync(
                     plan.Drop,

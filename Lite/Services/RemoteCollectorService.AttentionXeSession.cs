@@ -64,7 +64,8 @@ public partial class RemoteCollectorService
         /* On-prem, Azure MI, and AWS RDS: create the server-scoped session */
         await EnsureServerScopedXeSessionAsync(
             server, "client timeout", AttentionXeSessionName,
-            (connection, token) => EnsureAttentionXeSessionOnPremAsync(connection, server, token), cancellationToken);
+            (connection, token) => EnsureAttentionXeSessionOnPremAsync(connection, server, token), cancellationToken,
+            droppedOnRemoval: true);
     }
 
     /// <summary>The probe of the server-scoped client-timeout session: no row when it does not exist, else its state (<see cref="AlwaysOnXeSessions.BuildAttentionServerProbeSql"/>).</summary>

@@ -351,7 +351,8 @@ WHERE ses.name = @session_name;", connection))
         string captureName,
         string sessionName,
         Func<SqlConnection, CancellationToken, Task> ensureAsync,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool droppedOnRemoval = false)
     {
         /* #4964: the same rule as the Azure ensure, from the same per-server, per-session state. The first failing cycle logs at
            Warning or Error; the cycles after it log the same line at Debug, until a cycle of this session on this server
@@ -365,6 +366,13 @@ WHERE ses.name = @session_name;", connection))
             /* A test replaces the open and the ensure. Null in production. */
             var ensureOnServer = XeSessionServerEnsureOverrideForTests;
             using var connection = await OpenForServerEnsureAsync(server, ensureOnServer is not null, cancellationToken);
+
+            /* A removal that ran during the open found no session to drop. */
+            if (droppedOnRemoval && IsRemovalBegun(server))
+            {
+                return;
+            }
+
             if (ensureOnServer is not null)
             {
                 await ensureOnServer(server, sessionName, cancellationToken);
