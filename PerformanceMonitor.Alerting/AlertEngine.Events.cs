@@ -196,14 +196,14 @@ public sealed partial class AlertEngine
                     readClock.Restart();
                 }
             }
-            else if (_activeLongRunningJobAlert.TryGetValue(key, out var wasJob) && wasJob) /* :616 */
+            else if (_activeLongRunningJobAlert.TryGetValue(key, out var wasJob) ? wasJob : await LongRunningJobOpenAtStartAsync(key, ct)) /* :616 */
             {
                 _activeLongRunningJobAlert[key] = false;
                 await ClearOccurrencesAsync(key, AnomalousJobWatermarkMetric);                            /* :618 */
                 readClock.Restart();
                 await ClearAsync(new AlertResolution(
                     key, serverName, "Long-Running Job",
-                    "Long-Running Jobs Cleared",                                /* :622 */
+                    LongRunningJobsClearedTitle,                                /* :622 */
                     $"{serverName}: No jobs exceeding threshold"), suppressed, now, ct);         /* :623 */
             }
             _checkFailures.Succeeded((key, "anomalous jobs"));
@@ -217,6 +217,27 @@ public sealed partial class AlertEngine
             LogCheckFailure(key, "anomalous jobs", ex, "Failed to check anomalous jobs for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message); /* :630 */
             _readFailures?.RecordReadFailure(key, "anomalous jobs", readClock.ElapsedMilliseconds);
         }
+    }
+
+    private const string LongRunningJobsClearedTitle = "Long-Running Jobs Cleared";
+
+    /// <summary>
+    /// Whether a restart left a delivered alert open, for the first sweep of this process that finds no slow job. A failed history
+    /// read is tried again on the next sweep.
+    /// </summary>
+    private async Task<bool> LongRunningJobOpenAtStartAsync(string key, CancellationToken ct)
+    {
+        if (await ReadStandingAsync(key, "Long-Running Job", LongRunningJobsClearedTitle, ct, countMuted: false, onlyReached: true) is not { } standing)
+        {
+            return false;
+        }
+
+        _activeLongRunningJobAlert[key] = false;
+
+        /* An alert that ended while the server was silenced has no clear row from before the start. */
+        var alreadyEnded = _clearedSinceStart.ContainsKey((key, "Long-Running Job", null))
+            || (_owedClears.TryGetValue(key, out var owed) && owed.Any(o => o.MetricName == "Long-Running Job"));
+        return !alreadyEnded && standing.NewestOpen() is not null;
     }
 
     private static AlertMuteContext LongRunningJobMuteContext(string serverName, int? serverId, AnomalousJobInfo job) /* :585 */
