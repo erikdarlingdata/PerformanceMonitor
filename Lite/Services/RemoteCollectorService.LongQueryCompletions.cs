@@ -466,8 +466,12 @@ public partial class RemoteCollectorService
     /// </summary>
     private async Task EnsureLongQueryCompletionsXeSessionOnServerAsync(ServerConnection server, string sessionName, CancellationToken cancellationToken)
     {
+        var createOnServer = LongQueryTraceDatabaseOverrideForTests;
+        var stepOnServer = LongQueryTraceStepOverrideForTests;
+        using var connection = await OpenForServerEnsureAsync(server, createOnServer is not null || stepOnServer is not null, cancellationToken);
+
         /* A test replaces the server-scoped create, called with no database name. Null in production. */
-        if (LongQueryTraceDatabaseOverrideForTests is { } createOnServer)
+        if (createOnServer is not null)
         {
             await createOnServer(server, string.Empty, true, sessionName, cancellationToken);
             LookForLegacyLongQuerySessionForTests(server, string.Empty);
@@ -475,14 +479,13 @@ public partial class RemoteCollectorService
         }
 
         /* Below it, a test replaces the open and the work, and sees the registration's own connection string (#4961). */
-        if (LongQueryTraceStepOverrideForTests is { } stepOnServer)
+        if (stepOnServer is not null)
         {
             await stepOnServer(server, string.Empty, RegistrationConnectionString(server), LongQueryTraceStep.CreateAndStart, sessionName, cancellationToken);
             return;
         }
 
-        using var connection = await CreateConnectionAsync(server, cancellationToken);
-        await EnsureLongQueryCompletionsXeSessionOnPremAsync(connection, server, sessionName, cancellationToken);
+        await EnsureLongQueryCompletionsXeSessionOnPremAsync(connection!, server, sessionName, cancellationToken);
     }
 
     /// <summary>

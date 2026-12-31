@@ -491,4 +491,97 @@ public sealed class AttentionXeSessionRemovalLiteTests : IDisposable
         Assert.Contains(opens, open => open.Server == oldName && string.Equals(open.Database, "alpha", StringComparison.OrdinalIgnoreCase));
         Assert.Empty(rig.Drops);
     }
+    /// <summary>
+    /// The server's own entry reads client timeouts in every database, also in one that has its own entry. So that entry with its
+    /// collector off keeps the session while the server's entry, or its read-only intent partner, has the collector on.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    public async Task ADatabaseEntryTurnedOff_KeepsTheSessionAServerEntryReadsThere(bool serverOn, bool partnerOn, bool dropped)
+    {
+        var rig = await BuildRigAsync(engineEdition: 5);
+        var partner = new ServerConnection { ServerName = rig.Server.ServerName, DisplayName = "attention-partner", ReadOnlyIntent = true };
+        var database = new ServerConnection { ServerName = rig.Server.ServerName, DisplayName = "attention-beta", DatabaseName = "beta" };
+        foreach (var added in new[] { partner, database })
+        {
+            rig.Servers.AddServer(added);
+            rig.Servers.GetConnectionStatus(added.Id).SqlEngineEdition = 5;
+        }
+
+        rig.Set(rig.Server, "attention", serverOn);
+        rig.Set(partner, "attention", partnerOn);
+        rig.Set(database, "attention", enabled: false);
+        var opens = new List<string>();
+        rig.Service.AlwaysOnXeDatabaseForTests = (_, name, _) =>
+        {
+            opens.Add(name);
+            throw new InvalidOperationException("only the open is recorded");
+        };
+
+        await rig.Service.ReconcileOwnXeSessionsAsync(database, CancellationToken.None);
+
+        Assert.Equal(dropped, opens.Contains("beta"));
+    }
+
+    /// <summary>A removal that runs while an ensure opens its connection finds no session to drop, so the ensure creates none after it.</summary>
+    [Theory]
+    [InlineData("attention")]
+    [InlineData("long_query_completions")]
+    public async Task ARemovalDuringTheOpen_LeavesNoSessionBehind(string collector)
+    {
+        var rig = await BuildRigAsync(engineEdition: 3);
+        rig.Set(rig.Server, "long_query_completions", enabled: true);
+        var traceCreates = 0;
+        rig.Service.LongQueryTraceDatabaseOverrideForTests = (_, _, create, _, _) =>
+        {
+            traceCreates += create ? 1 : 0;
+            return Task.CompletedTask;
+        };
+        var opening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Service.XeSessionServerOpenForTests = _ =>
+        {
+            opening.TrySetResult();
+            return opened.Task;
+        };
+
+        var ensure = collector == "attention"
+            ? rig.Service.EnsureAttentionXeSessionAsync(rig.Server, engineEdition: 3, CancellationToken.None)
+            : rig.Service.ReconcileLongQueryCompletionsXeSessionAsync(rig.Server, CancellationToken.None);
+        await opening.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await rig.Service.DropLongQueryTraceOfRemovedServerAsync(rig.Server, CancellationToken.None);
+        opened.SetResult();
+        await ensure;
+
+        Assert.Single(rig.Drops);
+        Assert.Empty(rig.Ensures);
+        Assert.Equal(0, traceCreates);
+    }
+
+    /// <summary>With read-only intent the definition goes over a second connection, opened after the check of the replica.</summary>
+    [Fact]
+    public async Task ARemovalBeforeTheSecondOpen_LeavesNoLongQuerySessionBehind()
+    {
+        var rig = await BuildRigAsync(engineEdition: 5);
+        rig.Edit(server => server.ReadOnlyIntent = true);
+        rig.Set(rig.Server, "long_query_completions", enabled: true);
+        var steps = new List<LongQueryTraceStep>();
+        rig.Service.LongQueryTraceDatabaseOverrideForTests = null;
+        rig.Service.LongQueryTraceStepOverrideForTests = async (_, _, _, step, _, _) =>
+        {
+            steps.Add(step);
+            if (step == LongQueryTraceStep.Check)
+            {
+                await rig.Service.DropLongQueryTraceOfRemovedServerAsync(rig.Server, CancellationToken.None);
+            }
+        };
+
+        await rig.Service.ReconcileLongQueryCompletionsXeSessionAsync(rig.Server, CancellationToken.None);
+
+        Assert.Single(steps, LongQueryTraceStep.Check);
+        Assert.DoesNotContain(LongQueryTraceStep.CreateDefinition, steps);
+        Assert.DoesNotContain(LongQueryTraceStep.Start, steps);
+    }
 }
