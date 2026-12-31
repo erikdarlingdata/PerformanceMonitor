@@ -27,7 +27,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/* Each case mints its own scratch database through ScratchPostgres and touches nothing on the shared one, so the class is
+/* #1776 own-store: each case mints its own scratch database through ScratchPostgres and touches nothing on the shared one, so the class is
    deliberately NOT [Collection("live-postgres")]. */
 
 /// <summary>
