@@ -20,12 +20,12 @@ public sealed class AlertSequenceVolumeSpaceTests
     private const int Steps = 120;
     private const int Gone = 9;
 
-    /* The levels of D: are far apart, E: is small enough to reach the GB limits first, and F: has two levels a half point
-       apart on both sides of the 3% limit. Level 0 is healthy. */
+    /* The levels of D: are far apart, E: is small enough to reach the GB limits first, with two levels less than a point apart
+       on both sides of the 2 GB limit, and F: has two levels a half point apart on both sides of the 3% limit. Level 0 is healthy. */
     private static readonly (string Mount, double TotalGb, double[] Percents)[] s_volumes =
     [
         ("D:\\", 100, [50, 8, 6, 2, 1]),
-        ("E:\\", 40, [50, 12, 9, 4, 2]),
+        ("E:\\", 45, [50, 11, 5, 4.2, 2]),
         ("F:\\", 1000, [50, 8, 3.4, 2.9, 1]),
     ];
 
@@ -38,7 +38,7 @@ public sealed class AlertSequenceVolumeSpaceTests
     private sealed class World
     {
         public DateTime Now;
-        public bool Failing, Muted, Suppressed;
+        public bool Failing, Muted, Suppressed, HistoryFails;
         public (int Percent, int Gb, int CriticalPercent, int CriticalGb) Limits = s_limits[0];
         public readonly int[] Levels = new int[s_volumes.Length];
         public readonly HashSet<int> Excluded = [];
@@ -60,6 +60,9 @@ public sealed class AlertSequenceVolumeSpaceTests
         private int _tier;                    /* 0 none, 1 Warning, 2 Critical */
         private DateTime _nextUtc, _lastFailure;
         private int _failures;
+        /// <summary>An alert ended since the start, so the history is not asked any more whether an alert reached anyone.</summary>
+        public bool Cleared { get; set; }
+
         private (DateTime At, int Tier, Dictionary<int, Level> Volumes)? _row;    /* the newest alert row of the open alert */
 
         private static int Grade(World w, Level v) =>
@@ -69,13 +72,26 @@ public sealed class AlertSequenceVolumeSpaceTests
         {
             var low = rows.Where(r => !w.Excluded.Contains(r.Key)
                 && ((w.Limits.Percent > 0 && r.Value.Percent < w.Limits.Percent) || (w.Limits.Gb > 0 && r.Value.Gb < w.Limits.Gb))).ToDictionary();
-            if (_restarted)
+            if (_restarted && w.HistoryFails)
+            {
+                if (low.Count == 0)
+                {
+                    /* Nothing is known yet: the next check reads the history again. */
+                    return null;
+                }
+
+                (_restarted, _tier, _told) = (false, 0, []);
+            }
+            else if (_restarted)
             {
                 Resume(low);
             }
 
             if (low.Count == 0)
             {
+                /* When the history cannot say whether the alert reached anyone, it counts as reached. */
+                _reached |= _open && w.HistoryFails && !Cleared;
+                Cleared |= _open;
                 /* The docs do not name a volume that is not read any more: it does not keep the alert open. */
                 var clears = _open && _reached;
                 /* Not documented: an alert that was only muted and ended in a silence leaves its row open. */
@@ -114,7 +130,7 @@ public sealed class AlertSequenceVolumeSpaceTests
             return $"{w.SendResult} {tier}";
         }
 
-        public void Restart() => (_restarted, _failures, _nextUtc) = (true, 0, default);
+        public void Restart() => (_restarted, _failures, _nextUtc, Cleared) = (true, 0, default, false);
 
         /* Not documented: after a restart the newest alert row is all that is known. It holds whole percents and only the
            volumes that were low then, and the cooldown goes on when it names every low volume. */
@@ -129,7 +145,7 @@ public sealed class AlertSequenceVolumeSpaceTests
             foreach (var (volume, now) in low.Where(v => row.Volumes.ContainsKey(v.Key)))
             {
                 var shown = Math.Round(row.Volumes[volume].Percent);
-                _told[volume] = new Level(Math.Abs(shown - now.Percent) > 0.5 ? shown : now.Percent, now.Gb);
+                _told[volume] = Math.Abs(shown - now.Percent) > 0.5 ? new Level(shown, shown * s_volumes[volume].TotalGb / 100) : now;
             }
 
             _tier = _told.Count > 0 ? row.Tier : 0;
@@ -149,7 +165,7 @@ public sealed class AlertSequenceVolumeSpaceTests
         var steps = new List<Step>();
         while (steps.Count < Steps)
         {
-            steps.Add(random.Next(20) switch
+            steps.Add(random.Next(22) switch
             {
                 < 7 => new Step("volume", (random.Next(s_volumes.Length) * 10) + Pick(0, 0, 1, 2, 3, 4, Gone)),
                 7 => new Step("healthy"),
@@ -160,7 +176,8 @@ public sealed class AlertSequenceVolumeSpaceTests
                 16 => new Step("suppress"),
                 17 => new Step("limit", random.Next(s_limits.Length)),
                 18 => new Step("exclude", random.Next(s_volumes.Length)),
-                _ => new Step("restart", Pick(0, 0, 0, 1)),
+                19 => new Step("restart", Pick(0, 0, 0, 1)),
+                _ => new Step("historyfails"),
             });
         }
 
@@ -180,7 +197,7 @@ public sealed class AlertSequenceVolumeSpaceTests
         /* The rows of the alert history: a muted alert has one, an alert that reached nobody has none here. */
         var fires = new List<(DateTime At, bool Muted, AlertOutcome Outcome)>();
         var clears = new List<DateTime>();
-        h.OpenFireReader = (q, _) => Task.FromResult(new AlertHistoryStanding(
+        h.OpenFireReader = (q, _) => w.HistoryFails ? throw new InvalidOperationException("history is down") : Task.FromResult(new AlertHistoryStanding(
             fires.Where(f => f.At < q.UntilUtc && (!f.Muted || (q.CountMuted && !q.OnlyReached))).Reverse()
                 .Select(f => new AlertHistoryFire(f.At, f.Outcome.NumericCurrentValue ?? 0, AlertContextSerializer.Serialize(f.Outcome.Context!))).ToList(),
             clears.Where(c => c < q.UntilUtc).Reverse().Select(c => new AlertHistoryClear(c, null, null)).ToList()));
@@ -201,6 +218,7 @@ public sealed class AlertSequenceVolumeSpaceTests
             switch (what)
             {
                 case "sendfails": w.Failing = !w.Failing; continue;
+                case "historyfails": w.HistoryFails = true; continue;    /* until the end of the next check */
                 case "mute": w.Muted = !w.Muted; continue;
                 case "suppress": w.Suppressed = !w.Suppressed; continue;
                 case "limit":
@@ -264,7 +282,9 @@ public sealed class AlertSequenceVolumeSpaceTests
                 }
             }
 
+            model.Cleared |= owed is not null && !w.Suppressed;
             var expected = readFails ? null : model.Check(w, rows);
+            w.HistoryFails = false;
             if (w.Suppressed)
             {
                 /* The clear waits for the end of the silence. */
@@ -351,7 +371,16 @@ public sealed class AlertSequenceVolumeSpaceTests
     public async Task AnAlertThatEndedWhileTheServerWasSilenced_DoesNotSwallowTheNextOneAfterARestart(string steps) =>
         Assert.Null(await RunAsync(Parse(steps), 5));
 
-    /* E: at 4% is under 2 GB while D: at 2% or F: at 3.4% has the lowest percent. */
+    /* E: is told at 5% of 45 GB, which is 2.25 GB, and is at 1.89 GB at the first check after the restart. */
+    [Fact]
+    public async Task AVolumeThatTurnsCriticalByGbOverARestart_IsTold() =>
+        Assert.Null(await RunAsync(Parse("volume:23 pass:6 volume:12 pass:6 restart:1 volume:13 pass:6"), 5));
+
+    [Fact]
+    public async Task AnAlertThatEndsOverARestart_ClearsAfterAFailedHistoryRead() =>
+        Assert.Null(await RunAsync(Parse("volume:1 restart:1 historyfails healthy pass:1 pass:1"), 5));
+
+    /* E: at 4.2% is under 2 GB while D: at 2% or F: at 3.4% has the lowest percent. */
     [Theory]
     [InlineData("volume:22 volume:13")]
     [InlineData("volume:3 pass:6 volume:22 pass:6 volume:23 pass:6")]
