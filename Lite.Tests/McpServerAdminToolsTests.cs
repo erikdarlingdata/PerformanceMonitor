@@ -68,10 +68,12 @@ public sealed class McpServerAdminToolsTests : IDisposable
         public string? LastPassword;
         public string? LastHost;
         public int EngineEdition;
+        public Action? DuringTest;
 
         public Task<string?> RunAsync(ServerConnection server, string? user, string? password, CancellationToken token)
         {
             Calls++;
+            DuringTest?.Invoke();
             LastUser = user;
             LastPassword = password;
             LastHost = server.ServerName;
@@ -113,6 +115,38 @@ public sealed class McpServerAdminToolsTests : IDisposable
         Assert.True(moved["status"]!.GetValue<string>() == "updated", moved.ToJsonString());
         Assert.Contains("no history and no tags", moved["note"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.Equal(2, changes);
+    }
+
+    /// <summary>An edit made elsewhere while the call reads the credential or tests the connection is kept, and the call says so.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Edit_WhenTheServerChangesDuringTheCall_IsRefused_AndTheOtherEditStays(bool duringCredentialRead)
+    {
+        var manager = Seeded();
+        void EditElsewhere()
+        {
+            var other = manager.GetAllServers().Single(s => s.DisplayName == "Orders").CopyForEdit();
+            other.Description = "edited elsewhere";
+            manager.UpdateServer(other);
+        }
+
+        var probe = new Probe();
+        if (duringCredentialRead)
+        {
+            _store.OnNextRead = EditElsewhere;
+        }
+        else
+        {
+            probe.DuringTest = EditElsewhere;
+        }
+
+        var answer = await Edit(manager, "Orders", "{\"multi_subnet_failover\":true,\"password\":\"" + NewSecret + "\"}", probe);
+
+        Assert.Equal("edited elsewhere", Reread("Orders").Description);
+        Assert.False(Reread("Orders").MultiSubnetFailover);
+        Assert.Equal("refused", Status(answer));
+        Assert.Equal(1, probe.Calls);
     }
 
     [Fact]
