@@ -139,7 +139,7 @@ internal static class QueryStoreTopStartHours
         "            AND   ($5::text[] IS NULL OR database_name = ANY($5))\n"
         + "            AND   ($6::text IS NULL OR execution_type_desc = $6)\n";
 
-    private const string SummaryArm = """
+    private static string SummaryArm(Plan plan) => $"""
             SELECT
                 database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role, module_name,
                 execution_count_sum AS ec,
@@ -152,7 +152,7 @@ internal static class QueryStoreTopStartHours
                 last_execution_time_max AS last_execution_time, query_plan_hash_max AS query_plan_hash
             FROM query_store_top_hourly
             WHERE server_id = $1
-            AND   hour = ANY($11::timestamp[])
+            AND   {PeriodRuns.Predicate("hour", HoursParameter, plan.SummaryHours, TimeSpan.FromHours(1))}
             AND   start_hour >= $8::timestamp
             AND   start_hour < $9::timestamp
 
@@ -252,7 +252,7 @@ internal static class QueryStoreTopStartHours
     /// </summary>
     internal static string BuildSql(Plan plan)
     {
-        var arms = new List<string> { SummaryArm + Trailing };
+        var arms = new List<string> { SummaryArm(plan) + Trailing };
         var next = HoursParameter + 1;
         foreach (var run in plan.WideRuns)
         {
@@ -286,9 +286,9 @@ internal static class QueryStoreTopStartHours
             + DarlingDataReader.QueryStoreTopTailSql;
     }
 
-    /// <summary>The summary hours as the <c>timestamp[]</c> parameter's values (<see cref="HoursParameter"/>).</summary>
+    /// <summary>The summary hours as the <c>timestamp[]</c> parameter's values (<see cref="HoursParameter"/>), in the form <see cref="PeriodRuns"/> binds.</summary>
     internal static DateTime[] HourValues(Plan plan) =>
-        plan.SummaryHours.Select(h => DateTime.SpecifyKind(h, DateTimeKind.Unspecified)).ToArray();
+        PeriodRuns.Values(plan.SummaryHours, TimeSpan.FromHours(1));
 
     /// <summary>The run bounds after <see cref="HoursParameter"/>, in parameter order: each run's start, then its end when it has one.</summary>
     internal static IEnumerable<DateTime> RangeValues(Plan plan)

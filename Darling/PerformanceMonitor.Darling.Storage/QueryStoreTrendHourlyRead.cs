@@ -77,10 +77,10 @@ FROM hours";
            AND interval_start_time_utc < $3";
 
     /// <summary>
-    /// $1 server, $2/$3 range, $4 databases or NULL, $5 the built hours, $6 the other hours. A row with no interval start gives a point with no time,
+    /// $1 server, $2/$3 range, $4 databases or NULL, $5 the built hours as <see cref="PeriodRuns"/> binds them, $6 the other hours. A row with no interval start gives a point with no time,
     /// and the reader then leaves the range to the older route. The interval table is read per run of hours with the bounds the hourly build uses.
     /// </summary>
-    internal static readonly string PointsSql = $@"
+    internal static string PointsSql(IReadOnlyCollection<DateTime> builtHours) => $@"
 WITH {QueryStoreTrendOpenInterval.Ctes},
 parts AS
 (
@@ -93,7 +93,7 @@ parts AS
         t.dur_wsum
     FROM collect.query_store_trend_hourly AS t
     WHERE t.server_id = $1
-    AND   t.hour = ANY($5)
+    AND   {PeriodRuns.Predicate("t.hour", 5, builtHours, TimeSpan.FromHours(1))}
     AND   ($4::text[] IS NULL OR t.database_name = ANY($4))
     AND   (({StraddlesStart})
            OR (t.interval_start_time_utc IS NULL AND t.last_collection_time >= $2))
@@ -232,12 +232,12 @@ ORDER BY point_time NULLS FIRST";
                 otherHours = reader.GetFieldValue<DateTime[]>(1);
             }
 
-            await using var command = new NpgsqlCommand(PointsSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+            await using var command = new NpgsqlCommand(PointsSql(builtHours), connection, transaction) { CommandTimeout = commandTimeoutSeconds };
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             command.Parameters.Add(Timestamp(startUtc));
             command.Parameters.Add(Timestamp(endUtc));
             command.Parameters.Add(databases.Parameter());
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = builtHours });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = PeriodRuns.Values(builtHours, TimeSpan.FromHours(1)) });
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = otherHours });
 
             var points = new List<Point>();
