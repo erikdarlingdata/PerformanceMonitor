@@ -17,6 +17,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using DuckDB.NET.Data;
 using Hardcodet.Wpf.TaskbarNotification;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
@@ -80,6 +81,41 @@ public sealed class MuteRuleServerIdStoreTests : IDisposable
         Assert.Equal(MuteRuleEditResult.Saved, await service.UpdateRuleAsync(renamed, opened));
         Assert.Equal(("another-server", (int?)null), await StoredServerAsync(store));
         Assert.Null(service.GetRules().Single().ServerId);
+    }
+
+    /// <summary>The list shows the server's name of today and the edit window the saved one, so the name of today, with or without
+    /// the address, still means the rule's own server.</summary>
+    [Theory]
+    [InlineData("shared-name", "shared-name", ServerA)]
+    [InlineData("SHARED-NAME (host-a)", "shared-name", ServerA)]
+    [InlineData("shared-name (host-b)", "shared-name (host-b)", null)]
+    [InlineData("Other", "Other", null)]
+    public void AnEditThatTypesTheServersNameOfToday_KeepsItsId(string typed, string savedName, int? savedId)
+    {
+        var listed = SharedServerNames.Of([(ServerA, SharedName, "host-a"), (ServerB, SharedName, "host-b"), (ServerC, "Other", "host-c")]);
+        var opened = new MuteRule { Id = "r", ServerName = "old-name", ServerId = ServerA, MetricName = Metric };
+
+        var edited = SaveFrom(() => new MuteRuleDialog(opened, listed), typed);
+
+        Assert.Equal((savedName, savedId), (edited.ServerName, edited.ServerId));
+    }
+
+    [Fact]
+    public async Task UpdateMuteRule_WithTheServersNameOfToday_KeepsItsId_AndSoDoesItsUndo()
+    {
+        using var initializer = new DuckDbInitializer(_dbPath);
+        await initializer.InitializeFromTemplateAsync();
+        var store = new DuckDbMuteRuleStore(initializer);
+        var service = NewService(store);
+        await service.AddRuleAsync(new MuteRule { Id = "r", ServerName = "old-name", ServerId = ServerA, MetricName = Metric });
+
+        using var updated = JsonDocument.Parse(await McpAlertTools.UpdateMuteRuleAsync(service, Archive, "r", $"{{\"server_name\":\"{SharedName}\"}}", Registered));
+        Assert.Equal((SharedName, (int?)ServerA), await StoredServerAsync(store));
+        Assert.Equal((true, false), Muted(service));
+
+        var args = updated.RootElement.GetProperty("undo").GetProperty("arguments");
+        await McpAlertTools.UpdateMuteRuleAsync(service, Archive, "r", args.GetProperty("changes_json").GetString()!, Registered);
+        Assert.Equal(("old-name", (int?)ServerA), await StoredServerAsync(store));
     }
 
     [Fact]

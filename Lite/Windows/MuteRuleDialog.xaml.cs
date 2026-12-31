@@ -11,6 +11,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Models;
@@ -35,7 +36,8 @@ public partial class MuteRuleDialog : Window
     /// <summary>The alert the dialog opened from, or null.</summary>
     private readonly AlertMuteContext? _alert;
 
-    public MuteRuleDialog(MuteRule? existingRule = null)
+    /// <param name="listed">The listed servers' names of today, for an edit of a rule that holds a server's id.</param>
+    public MuteRuleDialog(MuteRule? existingRule = null, SharedServerNames? listed = null)
     {
         InitializeComponent();
         _saver = new DialogSave(this, SaveButton, StatusText);

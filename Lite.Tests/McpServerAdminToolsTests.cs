@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json.Nodes;
@@ -145,6 +146,55 @@ public sealed class McpServerAdminToolsTests : IDisposable
         Assert.Equal((true, false), (Muted(service, newId), Muted(service, oldId)));
         await service.LoadAsync();
         Assert.Equal((true, false), (Muted(service, newId), Muted(service, oldId)));
+    }
+
+    /// <summary>A mute rule store whose rule update waits until the test lets it go.</summary>
+    private sealed class HeldMuteRuleStore : IMuteRuleStore
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<IReadOnlyList<MuteRule>> LoadAllAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<MuteRule>>([]);
+        public Task InsertAsync(MuteRule rule) => Task.CompletedTask;
+        public Task SetEnabledAsync(string ruleId, bool enabled) => Task.CompletedTask;
+        public Task DeleteAsync(string ruleId) => Task.CompletedTask;
+        public Task DeleteExpiredAsync(IReadOnlyList<string> expiredIds) => Task.CompletedTask;
+
+        public Task UpdateAsync(MuteRule rule)
+        {
+            Entered.TrySetResult();
+            return Release.Task;
+        }
+    }
+
+    /// <summary>A second save while the first edit's mute rules still move changes the same live entry.</summary>
+    [Fact]
+    public async Task Edit_AnswersWithItsOwnValues_WhenASecondSaveLandsWhileItsMuteRulesMove()
+    {
+        var manager = Seeded();
+        var held = new HeldMuteRuleStore();
+        var service = new MuteRuleService(held, new AppLoggerAdapter<MuteRuleService>());
+        manager.MuteRules = service;
+        Assert.True(await service.AddRuleAsync(new MuteRule { ServerId = StoreId(Reread("Orders")), ServerName = "Orders" }));
+
+        var first = Edit(manager, "Orders", "{\"host\":\"sql09\",\"password\":\"" + NewSecret + "\"}", new Probe());
+        try
+        {
+            await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            var second = manager.GetAllServers().Single(s => s.DisplayName == "Orders").CopyForEdit();
+            second.ServerName = "sql10";
+            second.DisplayName = "Invoices";
+            manager.UpdateServer(second, "collector", NewSecret);
+        }
+        finally
+        {
+            held.Release.TrySetResult();
+        }
+
+        var answer = Parse(await first);
+        Assert.Equal("sql10", Reread("Invoices").ServerName);
+        Assert.Equal(("updated", "sql09", "Orders", "sql09"), (answer["status"]!.GetValue<string>(), answer["server"]!.GetValue<string>(),
+            answer["display_name"]!.GetValue<string>(), answer["undo"]!["arguments"]!["server_name"]!.GetValue<string>()));
     }
 
     /// <summary>Two entries for one host share an id, so its rules stay for the one that keeps the host.</summary>

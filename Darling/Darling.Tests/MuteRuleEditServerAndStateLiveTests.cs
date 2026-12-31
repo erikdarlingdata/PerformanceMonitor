@@ -160,6 +160,48 @@ public sealed class MuteRuleEditServerAndStateLiveTests
         Assert.Null((await ReadAsync(viewer, "r", ct)).ServerId);
     }
 
+    /// <summary>Server 9 is named Shared today, and so is server 10. The rule holds an earlier name of server 9.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnEditThatTypesTheServersNameOfToday_KeepsItsId_WhenAnotherServerHasThatNameToo(bool inTheViewer)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        await using var viewer = new ViewerDataService(ViewerConnection(scratch));
+        await using var source = NpgsqlDataSource.Create(ViewerConnection(scratch));
+
+        async Task<JsonNode?> SaveNameAsync(string id, string name)
+        {
+            if (!inTheViewer)
+                return JsonNode.Parse(await DarlingMcpAlertTools.UpdateMuteRule(source, id, $"{{\"server_name\":\"{name}\"}}"));
+            var before = await ReadAsync(viewer, id, ct);
+            var edited = before.Clone();
+            edited.ServerName = name;
+            await viewer.UpdateMuteRuleAsync(edited, before, ct);
+            return null;
+        }
+
+        foreach (var name in new[] { "shared", "SRV-9" })
+        {
+            await viewer.InsertMuteRuleAsync(Rule(name, 9, "Old label"), ct);
+            var answer = await SaveNameAsync(name, name);
+            var saved = await ReadAsync(viewer, name, ct);
+            Assert.Equal((name, (int?)9), (saved.ServerName, saved.ServerId));
+
+            if (answer is not null)
+            {
+                await DarlingMcpAlertTools.UpdateMuteRule(source, name, (string)answer["undo"]!["arguments"]!["changes_json"]!);
+                var undone = await ReadAsync(viewer, name, ct);
+                Assert.Equal(("Old label", (int?)9), (undone.ServerName, undone.ServerId));
+            }
+        }
+
+        await viewer.InsertMuteRuleAsync(Rule("other", 7, "Old label"), ct);
+        await SaveNameAsync("other", "Shared");
+        Assert.Null((await ReadAsync(viewer, "other", ct)).ServerId);
+    }
+
     [Fact]
     public async Task PausingARule_InAListSortedByStatus_KeepsThatRuleSelected()
     {
