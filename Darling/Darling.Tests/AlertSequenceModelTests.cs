@@ -343,8 +343,9 @@ public sealed class AlertSequenceModelTests
 
             foreach (var o in h.Deliverer.Outcomes.Skip(outcomes).Where(o => o.Hold is null))
             {
-                got.Add(cpu ? $"{w.SendResult} {(o.Severity == AlertSeverityLevel.Critical ? 2 : 1)}" : w.SendResult);
-                if (w.SendResult == "told")
+                var result = o.Muted ? "muted" : w.Failing ? "failed" : "told";
+                got.Add(cpu ? $"{result} {(o.Severity == AlertSeverityLevel.Critical ? 2 : 1)}" : result);
+                if (result == "told")
                 {
                     fires.Add((w.Now, o.Severity ?? AlertSeverityLevel.Warning));
                 }
@@ -420,11 +421,11 @@ public sealed class AlertSequenceModelTests
     public async Task Blocking_APagedAlert_StillClearsAfterARestart_WhenTheNewWaitsReachedNobody(string steps) =>
         Assert.Null(await RunAsync(Parse(steps), cpu: false, cooldownMinutes: 5));
 
-    [Fact]
-    public async Task Cpu_AnIncidentThatEndedUnderSuppression_DoesNotSwallowTheNextOneAfterARestart() =>
-        Assert.Null(await RunAsync(
-            Parse("read:90 read:90 read:90 read:90 read:90 suppress read:60 pass:15 read:60 suppress restart read:90 read:90 read:90 read:90 read:90"),
-            cpu: true, cooldownMinutes: 30));
+    [Theory]
+    [InlineData("read:90 read:90 read:90 read:90 read:90 suppress read:60 pass:15 read:60 suppress restart read:90 read:90 read:90 read:90 read:90")]
+    [InlineData("read:97 read:97 read:97 read:97 read:97 suppress read:60 pass:15 read:60 read:97 read:97 read:97 read:97 read:97 restart suppress read:97 pass:31 read:97")]
+    public async Task Cpu_AnIncidentThatEndedUnderSuppression_DoesNotSwallowTheNextOneAfterARestart(string steps) =>
+        Assert.Null(await RunAsync(Parse(steps), cpu: true, cooldownMinutes: 30));
 
     [Theory]
     [InlineData(true)]
