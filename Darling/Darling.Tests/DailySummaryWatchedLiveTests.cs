@@ -253,7 +253,8 @@ FROM generate_series(1, 60) AS n",
         {
             await WindowFloorLiveHarness.SeedServerAsync(connection, Server, purged.AddDays(-10), "wait_stats", null, 1, today, ["collection_log"], ct);
             await WindowFloorLiveHarness.SeedDaysWatchedAsync(connection, Server, purged, purged.AddDays(1).AddMinutes(-1), ct);
-            await WindowFloorLiveHarness.SeedDaysWatchedAsync(connection, Server, half, half.AddHours(12), ct);
+            /* The hours before the first run stay unwatched: a later run catches up only on the ones after the last. */
+            await WindowFloorLiveHarness.SeedDaysWatchedAsync(connection, Server, half.AddHours(8), half.AddHours(16), ct);
             await WindowFloorLiveHarness.SeedDaysWatchedAsync(connection, Server, today, DateTime.UtcNow, ct);
         }
 
