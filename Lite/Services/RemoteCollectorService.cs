@@ -74,9 +74,16 @@ public class XeSessionEnsureException : Exception
     public bool RepeatsAtDebug { get; internal set; }
 
     public XeSessionEnsureException(string sessionKind, SqlException inner)
-        : this(sessionKind, inner, $"{CollectorWatchRules.SessionEnsureFailed}{sessionKind}{CollectorWatchRules.SessionFailedSubject}{AlwaysOnXeSessions.DescribeFailure(inner)}")
+        : this(sessionKind, inner, SaysNothingOfTheSession(inner)
+            ? $"Could not connect to check the {sessionKind}{CollectorWatchRules.SessionFailedSubject}{inner.Message}"
+            : $"{CollectorWatchRules.SessionEnsureFailed}{sessionKind}{CollectorWatchRules.SessionFailedSubject}{AlwaysOnXeSessions.DescribeFailure(inner)}")
     {
     }
+
+    /// <summary>A connection that failed, dropped or timed out: the session can still be recording, so the watched range must not
+    /// count the run as lost (#14254). SqlClient reports a broken connection with class 20 or higher.</summary>
+    private static bool SaysNothingOfTheSession(SqlException inner) =>
+        inner.Class >= 20 || SqlErrorClassification.IsTransient(inner.Number);
 
     private XeSessionEnsureException(string sessionKind, SqlException inner, string message)
         : base(message, inner)
